@@ -48,6 +48,9 @@ check regress_futex_abs_clock '0 failed'
 build regress_fcntl_lock_noinode
 check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 
+build regress_pipe_pollhup
+check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
+
 build regress_posix_timer
 for c in normal fork signo ids thread_id stale exit; do
     check regress_posix_timer "$c: 0 failure(s)" "$c"
