@@ -23,21 +23,25 @@ build() {
 }
 
 # check <fixture> <marker line> [args...]
+# With MAX_MS set, each lane must also finish within that many milliseconds.
 check() {
     local name=$1 marker=$2; shift 2
-    local lane status log
+    local lane status log start ms
     for lane in native guest; do
         log="$TMP/$name-$lane.log"
         local cmd=("$TMP/root/$name" "$@")
         if [ "$lane" = guest ]; then cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@"); fi
         status=0
+        start=$(date +%s%N)
         timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2>&1 || status=$?
-        if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$log"; then
-            echo "FAIL $name ($lane, exit $status)"
+        ms=$(( ($(date +%s%N) - start) / 1000000 ))
+        if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$log" ||
+                { [ -n "${MAX_MS:-}" ] && [ "$ms" -ge "$MAX_MS" ]; }; then
+            echo "FAIL $name ($lane, exit $status, ${ms} ms)"
             cat "$log"
             failed=1
         else
-            echo "ok   $name ($lane)"
+            echo "ok   $name ($lane, ${ms} ms)"
         fi
     done
 }
@@ -50,6 +54,9 @@ check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
+
+build regress_init_thread_exit
+MAX_MS=2000 check regress_init_thread_exit 'init-thread-exit-ok'
 
 build regress_posix_timer
 for c in normal fork signo ids thread_id stale exit; do
