@@ -110,6 +110,9 @@ if ! diff "$HERE/regress_signal_eintr.expected" - < <("$TMP/root/regress_signal_
 fi
 LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=900 check regress_signal_eintr ''
 
+build regress_unlink_dir
+LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
+
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
 
