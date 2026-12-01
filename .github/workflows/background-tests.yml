@@ -51,7 +51,9 @@ jobs:
 
   macos:
     name: Background unit tests (macOS)
-    runs-on: macos-26
+    # Intel Mac runners can do this job; set the repository variable MACOS_RUNNER (for example to
+    # macos-26-intel) when Apple-silicon runners are scarce, and delete it to go back.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 10
     steps:
       - name: Check out

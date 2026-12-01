@@ -138,6 +138,7 @@ jobs:
     name: Run in the iOS simulator
     needs: [native, guest]
     if: always() && needs.native.result == 'success'
+    # Needs an Apple-silicon runner: the simulator must run arm64 code.
     runs-on: macos-26
     timeout-minutes: 60
     steps:

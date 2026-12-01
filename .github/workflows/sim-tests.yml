@@ -67,6 +67,7 @@ concurrency:
 jobs:
   simulator:
     name: Launch and self-test in the iOS Simulator (${{ inputs.ref || github.ref_name }})
+    # Needs an Apple-silicon runner: the simulator must run arm64 code.
     runs-on: macos-26
     timeout-minutes: 150
     env:
