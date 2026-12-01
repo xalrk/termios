@@ -71,8 +71,6 @@ its mount point, and forgets the modes and owners set in the guest for files
 in it. Settings > Reset ios mounts removes all of them.
 The files in the folder are never changed by removing a mount.
 
-At most 32 folders and files can be mounted at once.
-
 ### iCloud Drive
 
 Files in iCloud Drive that are not downloaded to the device may be missing in
@@ -147,6 +145,23 @@ paths to `safe.directory` in the caller's `~/.gitconfig`. `--git` cannot be
 combined with `--ro`, which leaves the folder unchanged. The output gains a
 `git` member with `repositories`, `settings` and `applied`. For a repository
 cloned later, set the same values with `git config`.
+
+## Limits
+
+- At most 32 folders and files can be mounted at once.
+- Guest metadata for files in a mounted folder is matched to the host file by
+  device, inode, birth time, size and modification time. A file renamed by
+  another app keeps its mode and owner when it is next looked up; a file
+  deleted and recreated gets the default mode. Entries for files that other
+  apps deleted stay in the metadata database until the folder is unmounted.
+- Switching a mount to read-only applies to files opened afterwards.
+- Lookups inside a mounted folder resolve one path component at a time, and
+  the guest resolves host links itself, so a link never leads outside the
+  folder. If another app replaces a folder with a link during that lookup,
+  between the moment the guest checks a component and the moment the host
+  opens the path, the host follows the new link for that one operation. Other apps that write
+  the mounted folder at the same moment as the guest are the only way this
+  can happen.
 
 ## Performance
 
@@ -281,9 +296,10 @@ name is taken, and its owner is that user. A notice at the top of the screen
 shows the guest path; tapping it copies the path. Nothing is typed into the
 running program.
 
-Text dropped on the terminal is pasted, as with the Paste command: in
-bracketed paste mode when the running program asked for it, so a shell does
-not run the lines as they arrive.
+Text dropped on the terminal is pasted, as with the Paste command. Programs
+that turn on bracketed paste mode, such as many editors and recent versions of
+bash and zsh, receive it as one paste. Others, BusyBox ash among them, receive
+it as typed input, so each line of a multi-line drop runs when it arrives.
 
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or
