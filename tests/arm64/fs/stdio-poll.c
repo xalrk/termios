@@ -311,9 +311,10 @@ static void matrix(void) {
     unlink(tpath);
     matrix_one("tmpfs-file", tmp);
     close(tmp);
-    if (mounted)
-        umount(tdir);
-    rmdir(tdir);
+    // No umount: the emulator aborts on a tmpfs umount ("TODO: tmpfs
+    // umount"), and its mounts end with the emulator process anyway.
+    if (!mounted)
+        rmdir(tdir);
     matrix_one("stdin", 0);
     matrix_one("stdout", 1);
 
