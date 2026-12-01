@@ -254,6 +254,9 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
         mode = S_IFLNK | 0777;
     else
         mode = S_IFREG | ((host_stat.st_mode & 0111) ? 0755 : 0644);
+    /* Files and folders on a read-only mount show no write permission. */
+    if (!S_ISLNK(mode) && is_under_readonly_bind_mount(path))
+        mode &= ~(uint32_t) 0222;
 
     struct ish_stat ishstat = {.mode = mode, .uid = 0, .gid = 0, .rdev = 0};
     db_begin_write(fs);
