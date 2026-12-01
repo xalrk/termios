@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Profile the ish interpreter on JavaScript runtimes, Git, ripgrep and shells.
+
+Subcommands:
+  run      run each workload three ways: under `perf record` with the profiling
+           build, once with the counters build (ISH_PROFILE_COUNTERS and
+           ISH_ARM64_BLOCK_STATS), and natively in a chroot of the same guest
+  analyze  turn the perf data and counters into per-workload reports, a JSON
+           summary and a Markdown summary
+
+Standard library only. `run` needs passwordless sudo for the native chroot.
+"""
+
+import argparse
+import collections
+import json
+import os
+import re
+import resource
+import shlex
+import subprocess
+import sys
+import time
+
+PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+PRELUDE = f"export PATH={PATH} HOME=/root LANG=C.UTF-8 TERM=dumb NO_COLOR=1; cd /bench || exit 99; "
+# The guest kernel adds these to every node and bun execve (kernel/exec.c);
+# the native runs add them explicitly so both sides run the same engine mode.
+NODE_GUEST_FLAGS = "--jitless --no-lazy --max-old-space-size=512"
+JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 "
+                 "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0")
+CRASH = re.compile(r"SAFETY-VALVE|Segmentation fault|Bun has crashed|[Ii]llegal instruction|"
+                   r"page fault on|Assertion failed|HOST CRASH")
+
+# id, group, guest command, native command (None: same), timeout seconds
+WORKLOADS = [
+    ("startup-bun", "startup", "for i in 1 2 3; do bun --version; done", None, 180),
+    ("startup-node", "startup", "for i in 1 2 3; do node --version; done", None, 240),
+    ("parse-bun", "parse", "bun load.mjs /bench/bundle.mjs", None, 600),
+    ("parse-node", "parse", "node load.mjs /bench/bundle.mjs",
+     f"node {NODE_GUEST_FLAGS} load.mjs /bench/bundle.mjs", 900),
+    ("parse-node-lazy", "parse",
+     "ISH_NODE_NO_ARG_INJECTION=1 node --jitless load.mjs /bench/bundle.mjs",
+     "node --jitless load.mjs /bench/bundle.mjs", 600),
+    ("cpu-bun-nojit", "cpu", "BUN_JSC_useJIT=0 bun cpu.js 400", None, 600),
+    ("cpu-bun-jit", "cpu", "bun cpu.js 400", None, 600),
+    ("cpu-node-jitless", "cpu", "node cpu.js 400", f"node {NODE_GUEST_FLAGS} cpu.js 400", 600),
+    ("cpu-node-jit", "cpu", "ISH_NODE_NO_ARG_INJECTION=1 node cpu.js 400", "node cpu.js 400", 600),
+    ("git-status", "tools",
+     "cd /bench/repo && git status --porcelain | wc -l && git status --porcelain | wc -l", None, 300),
+    ("ripgrep", "tools",
+     "rg -c static /bench/repo | wc -l && rg -i --stats 'tlb_[a-z]+' /bench/repo | tail -4", None, 300),
+    ("fork-exec", "shell",
+     "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; "
+     "for j in $(seq 50); do echo $j | cat | wc -c >/dev/null; done; echo $i $j", None, 300),
+    ("threads-node", "threads", "node workers.js 4 600",
+     f"node {NODE_GUEST_FLAGS} workers.js 4 600", 600),
+    ("threads-bun", "threads", "bun workers.js 4 600", None, 600),
+]
+
+
+def guest_script(cmd):
+    return f"{PRELUDE}{{ {cmd}; }}; printf '\\n__STATUS:%s\\n' $?"
+
+
+def timed(argv, env, log_path):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = time.monotonic()
+    with open(log_path, "wb") as log:
+        proc = subprocess.run(argv, env=env, stdout=log, stderr=subprocess.STDOUT)
+    wall = time.monotonic() - start
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    with open(log_path, "rb") as log:
+        text = log.read().decode("utf-8", "replace")
+    ok = proc.returncode == 0 and "\n__STATUS:0" in text and not CRASH.search(text)
+    return {
+        "ok": ok,
+        "rc": proc.returncode,
+        "wall_s": round(wall, 3),
+        "user_s": round(after.ru_utime - before.ru_utime, 3),
+        "sys_s": round(after.ru_stime - before.ru_stime, 3),
+        "maxrss_mib": round(after.ru_maxrss / 1024, 1),
+        "tail": text[-600:],
+    }
+
+
+def cmd_run(args):
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    only = set(args.only.split(",")) if args.only else None
+    results_path = os.path.join(out, "results.json")
+    results = {}
+    if os.path.exists(results_path):
+        with open(results_path) as f:
+            results = json.load(f)
+    base_env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+                "LANG": "C.UTF-8", "TERM": "dumb"}
+    for wid, group, cmd, native_cmd, timeout in WORKLOADS:
+        if only and wid not in only:
+            continue
+        res = {"group": group, "command": cmd}
+        script = guest_script(cmd)
+        if args.ish_prof:
+            data = os.path.join(out, f"{wid}.perf.data")
+            argv = ["perf", "record", "-e", args.event, "-F", str(args.freq), "-g", "-o", data, "--",
+                    "timeout", "-k", "10", str(timeout), args.ish_prof, "-f", args.fakefs, "/bin/sh", "-c", script]
+            res["perf"] = timed(argv, base_env, os.path.join(out, f"{wid}.perf.log"))
+            print(f"{wid}: perf {res['perf']['wall_s']}s ok={res['perf']['ok']}", flush=True)
+        if args.ish_count:
+            env = dict(base_env, ISH_PROFILE_COUNTERS_FILE=os.path.join(out, f"{wid}.counters"),
+                       ISH_ARM64_BLOCK_STATS="1")
+            argv = ["timeout", "-k", "10", str(timeout), args.ish_count, "-f", args.fakefs, "/bin/sh", "-c", script]
+            res["counters"] = timed(argv, env, os.path.join(out, f"{wid}.counters.log"))
+            print(f"{wid}: counters {res['counters']['wall_s']}s ok={res['counters']['ok']}", flush=True)
+        if args.native:
+            ncmd = native_cmd or cmd
+            if "bun " in ncmd:
+                ncmd = f"export {JSC_GUEST_ENV}; {ncmd}"
+            argv = ["sudo", "timeout", "-k", "10", str(timeout), "chroot", args.native,
+                    "/usr/bin/env", "-i", f"PATH={PATH}", "HOME=/root", "/bin/sh", "-c", guest_script(ncmd)]
+            res["native"] = timed(argv, base_env, os.path.join(out, f"{wid}.native.log"))
+            print(f"{wid}: native {res['native']['wall_s']}s ok={res['native']['ok']}", flush=True)
+        results[wid] = res
+        with open(results_path, "w") as f:
+            json.dump(results, f, indent=2)
+
+
+# ---------------------------------------------------------------- analysis
+
+GADGET_FILES = ("memory.S", "control.S", "math.S", "bits.S", "crypto.S", "entry.S")
+DISPATCH_ASM = {"fiber_enter", "fiber_ret_chain", "fiber_ret", "fiber_exit", "poke",
+                "chain_null_gadget", "fiber_ret_chain_memcheck", "fiber_ret_chain_execute"}
+MEMORY_ASM = re.compile(r"^(handle_(read|write)_miss|crosspage_(load|store)|segfault_read_cp|segfault_write_cp)")
+LIBC_MEM = re.compile(r"^(__)?(memset|memcpy|memmove|memcmp|bzero|__memcpy|__memset|__memmove)")
+LOCK_SYM = re.compile(r"^(pthread_(mutex|rwlock|cond|spin)|__pthread_(mutex|rwlock)|__lll_|lll_|___pthread_|"
+                      r"__aarch64_(cas|ldadd|swp|ldclr|ldset|ldeor)|futex_|__futex)")
+ALLOC_SYM = re.compile(r"^(malloc|free|calloc|realloc|_int_malloc|_int_free|cfree|__libc_(malloc|free|calloc|realloc)|"
+                       r"malloc_consolidate|tcache_|unlink_chunk|sysmalloc|_int_realloc)")
+FRAME_RE = re.compile(r"^\s+([0-9a-f]+)\s+(.*?)\s+\((.*)\)\s*$")
+
+SRC_CATEGORIES = [
+    ("gen.c", "translation"),
+    ("asbestos.c", "dispatch"),
+    ("tlb.c", "memory"),
+    ("kernel_memory.c", "memory"),
+    ("kernel_mmap.c", "syscall"),
+    ("native_fault", "memory"),
+    ("fpu.c", "interpreter"),
+    ("crypto_helpers.c", "interpreter"),
+    ("helpers.c", "interpreter"),
+    ("util_sync.c", "locking"),
+    ("kernel_task.c", "dispatch"),
+    ("main.c", "memory"),
+]
+
+
+def obj_source(path):
+    base = os.path.basename(path)
+    if base.endswith(".o"):
+        base = base[:-2]
+    return base
+
+
+def load_symbols(build_dir):
+    """Map symbol name -> object basename for every object in the build."""
+    sym2src = {}
+    gadget_objs = []
+    for root, _, files in os.walk(build_dir):
+        for name in files:
+            if not name.endswith(".o"):
+                continue
+            path = os.path.join(root, name)
+            src = obj_source(path)
+            try:
+                out = subprocess.run(["nm", "--defined-only", path], capture_output=True, text=True).stdout
+            except OSError:
+                continue
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[1] in "tTwW":
+                    sym2src.setdefault(parts[2], src)
+            if any(src.endswith(g) for g in GADGET_FILES) and "gadgets" in src:
+                gadget_objs.append(path)
+    return sym2src, gadget_objs
+
+
+def classify_instructions(gadget_objs):
+    """Return ({(sym, off): class}, {sym: owner gadget}, {sym: family file})."""
+    klass = {}
+    owner = {}
+    family = {}
+    sym_re = re.compile(r"^[0-9a-f]+ <(.+)>:$")
+    ins_re = re.compile(r"^\s+([0-9a-f]+):\s+(.*)$")
+    for path in gadget_objs:
+        fam = obj_source(path).rsplit("_", 1)[-1].replace(".S", "")
+        out = subprocess.run(["objdump", "-d", "--no-show-raw-insn", path],
+                             capture_output=True, text=True).stdout
+        cur = None
+        cur_start = 0
+        last_gadget = None
+        insns = []
+
+        def flush():
+            if cur is None:
+                return
+            in_tlb = False
+            in_chain = False
+            slow = cur.startswith(("handle_miss_", "segfault_", "crosspage_", "watch_hit_"))
+            for i, (off, text) in enumerate(insns):
+                c = "other"
+                if text.startswith("and\tw8, w7, #0xfff"):
+                    in_tlb = True
+                if re.match(r"tbnz\tx\d+, #(0x3f|63)", text):
+                    in_chain = True
+                if slow:
+                    c = "slowpath"
+                elif in_tlb:
+                    c = "tlb"
+                    if text.startswith("add\tx7, x10, x7"):
+                        in_tlb = False
+                elif in_chain:
+                    c = "chain"
+                    if text.startswith("br\tx8") or text.startswith("b\t"):
+                        in_chain = False
+                elif "nzcv" in text:
+                    c = "flags"
+                elif text.startswith("br\tx8") or re.match(r"ldr\tx8, \[x28(, #\d+)?\](, #8|!)", text) or \
+                        text.startswith("add\tx28, x28, #0x8"):
+                    c = "dispatch"
+                elif re.search(r"\[x1(, #|\])", text) or re.search(r"\[x(9|11|13), x\d+, lsl #3\]", text):
+                    c = "regfile"
+                if c == "other" and i > 0 and insns[i - 1][1].startswith("mrs\tx17, nzcv"):
+                    c = "flags"
+                if c == "other" and i + 1 < len(insns) and insns[i + 1][1].startswith("msr\tnzcv"):
+                    c = "flags"
+                if off == 0 and cur.startswith("gadget_"):
+                    c = "entry"
+                klass[(cur, off)] = c
+
+        for line in out.splitlines():
+            m = sym_re.match(line)
+            if m:
+                flush()
+                cur = m.group(1)
+                insns = []
+                cur_start = None
+                if cur.startswith("gadget_"):
+                    last_gadget = cur
+                owner[cur] = last_gadget if last_gadget and not cur.startswith("gadget_") else cur
+                if fam == "entry" and not cur.startswith("gadget_"):
+                    owner[cur] = cur
+                family[cur] = fam
+                continue
+            m = ins_re.match(line)
+            if m and cur is not None:
+                addr = int(m.group(1), 16)
+                if cur_start is None:
+                    cur_start = addr
+                insns.append((addr - cur_start, m.group(2).strip()))
+        flush()
+    return klass, owner, family
+
+
+def gadget_family(name, fam):
+    n = name[len("gadget_"):] if name.startswith("gadget_") else name
+    if re.search(r"(^|_)(ld|st|load|store|ldr|str|ldp|stp|ldx|stx|ld1|st1|ld1r|ld2r|ld3r|ld4r)(\d|_|$)", n) or \
+            n.startswith(("atomic", "calc_addr", "fused_adrp_ldr", "simd_load", "simd_store", "dc_zva")):
+        return "memory"
+    if fam == "math":
+        if re.search(r"(_vec|_scalar|_simd|^f|^v|fmov|fcvt|dup_|ins_|umov|movi|^tbl|^tbx|^ext_|addv|cnt_)", n):
+            return "fp-simd"
+        return "alu"
+    return {"memory": "memory", "control": "control", "bits": "alu", "crypto": "crypto",
+            "entry": "control"}.get(fam, fam)
+
+
+def categorize(sym, dso, src, binary_name):
+    """Top-level category for a sample whose leaf is (sym, dso)."""
+    if dso.startswith("[kernel") or dso == "[vdso]":
+        return "kernel"
+    if os.path.basename(dso) == binary_name:
+        if src is None:
+            if LOCK_SYM.match(sym):
+                return "locking"
+            if sym in DISPATCH_ASM:
+                return "dispatch"
+            if MEMORY_ASM.match(sym):
+                return "memory"
+            return "ish-other"
+        if src.endswith(GADGET_FILES):
+            if src.endswith("entry.S"):
+                if sym in DISPATCH_ASM or sym.startswith(("fiber_", "poke", "chain_null")):
+                    return "dispatch"
+                if MEMORY_ASM.match(sym):
+                    return "memory"
+            return "interpreter"
+        for key, cat in SRC_CATEGORIES:
+            if key in src:
+                return cat
+        if any(k in src for k in ("kernel_", "fs_", "platform_", "util_")):
+            return "syscall"
+        return "ish-other"
+    if "sqlite" in dso:
+        return "syscall"
+    if LIBC_MEM.match(sym):
+        return "libc-mem"
+    if LOCK_SYM.match(sym):
+        return "locking"
+    if ALLOC_SYM.match(sym):
+        return "allocator"
+    if "libc" in dso or "ld-linux" in dso:
+        return "libc-other"
+    return "other"
+
+
+def parse_perf(data, max_stack=8):
+    """Yield (period, [(sym, dso, off)...]) per sample, leaf first."""
+    argv = ["perf", "script", "-i", data, "-F", "tid,period,ip,sym,symoff,dso", f"--max-stack={max_stack}"]
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+    period = None
+    frames = []
+    for line in proc.stdout:
+        if not line.strip():
+            continue
+        m = FRAME_RE.match(line)
+        if m and line[0] in " \t" and period is not None:
+            symoff = m.group(2)
+            off = 0
+            sm = re.match(r"^(.*)\+0x([0-9a-f]+)$", symoff)
+            if sm:
+                sym, off = sm.group(1), int(sm.group(2), 16)
+            else:
+                sym = symoff
+            frames.append((sym, m.group(3), off))
+            continue
+        if period is not None and frames:
+            yield period, frames
+        nums = re.findall(r"\d+", line)
+        period = int(nums[-1]) if len(nums) >= 2 else 1
+        frames = []
+    if period is not None and frames:
+        yield period, frames
+    proc.wait()
+
+
+def syscall_names(source):
+    names = {}
+    path = os.path.join(source, "kernel/arch/arm64/calls.c")
+    try:
+        text = open(path).read()
+    except OSError:
+        return names
+    for m in re.finditer(r"\[(\d+)\]\s*=\s*\(syscall_t\)\s*(\w+),?\s*(?://\s*(\S+))?", text):
+        num, fn, comment = int(m.group(1)), m.group(2), m.group(3)
+        names[num] = comment if fn in ("syscall_stub", "syscall_silent_stub") and comment else fn.replace("sys_", "")
+    return names
+
+
+def load_counters(out, wid):
+    counters = collections.Counter()
+    syscalls = collections.defaultdict(lambda: [0, 0])
+    locks = collections.defaultdict(lambda: [0, 0])
+    files = 0
+    for name in os.listdir(out):
+        if not name.startswith(f"{wid}.counters.") or name.endswith(".log"):
+            continue
+        files += 1
+        with open(os.path.join(out, name)) as f:
+            for line in f:
+                p = line.split()
+                if not p or p[0].startswith("#"):
+                    continue
+                if p[0] == "counter" and len(p) == 3:
+                    counters[p[1]] += int(p[2])
+                elif p[0] == "syscall" and len(p) == 4:
+                    syscalls[int(p[1])][0] += int(p[2])
+                    syscalls[int(p[1])][1] += int(p[3])
+                elif p[0] == "lock" and len(p) == 5:
+                    locks[(p[1], p[2])][0] += int(p[3])
+                    locks[(p[1], p[2])][1] += int(p[4])
+    block_stats = {}
+    log = os.path.join(out, f"{wid}.counters.log")
+    if os.path.exists(log):
+        with open(log, errors="replace") as f:
+            for line in f:
+                if line.startswith("ARM64_BLOCK_STATS"):
+                    block_stats = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+    return {"files": files, "counters": dict(counters), "syscalls": {k: v for k, v in syscalls.items()},
+            "locks": {f"{k[0]} {k[1]}": v for k, v in locks.items()}, "block_stats": block_stats}
+
+
+def pct(part, total):
+    return 100.0 * part / total if total else 0.0
+
+
+def analyze_workload(data, binary_name, sym2src, klass, owner, family):
+    total = 0
+    cats = collections.Counter()
+    leaf_syms = collections.Counter()
+    leaf_cat = {}
+    kernel_by_user = collections.Counter()
+    kernel_syms = collections.Counter()
+    gadget_time = collections.Counter()
+    gadget_class = collections.defaultdict(collections.Counter)
+    insn_class = collections.Counter()
+    fam_time = collections.Counter()
+    libc_parent = collections.Counter()
+    samples = 0
+    for period, frames in parse_perf(data):
+        samples += 1
+        total += period
+        sym, dso, off = frames[0]
+        src = sym2src.get(sym) if os.path.basename(dso) == binary_name else None
+        cat = categorize(sym, dso, src, binary_name)
+        leaf_is_gadget = cat == "interpreter" and src is not None and src.endswith(GADGET_FILES)
+        label = f"{sym} [{os.path.basename(dso)}]"
+        if cat == "kernel":
+            kernel_syms[sym] += period
+            user = next(((s, d) for s, d, _ in frames[1:] if not d.startswith("[kernel")), None)
+            if user:
+                usrc = sym2src.get(user[0]) if os.path.basename(user[1]) == binary_name else None
+                ucat = categorize(user[0], user[1], usrc, binary_name)
+                if ucat in ("libc-mem", "libc-other", "allocator"):
+                    ucat = "syscall" if ucat == "libc-other" else ucat
+                kernel_by_user[ucat] += period
+                cat = f"kernel:{ucat}"
+            else:
+                kernel_by_user["kernel-only"] += period
+                cat = "kernel:kernel-only"
+        elif cat in ("libc-mem", "libc-other"):
+            parent = next(((s, d) for s, d, _ in frames[1:] if os.path.basename(d) == binary_name), None)
+            if parent:
+                pcat = categorize(parent[0], parent[1], sym2src.get(parent[0]), binary_name)
+                libc_parent[f"{sym} <- {parent[0]}"] += period
+                cat = pcat if pcat not in ("ish-other",) else cat
+        if leaf_is_gadget:
+            g = owner.get(sym, sym)
+            gadget_time[g] += period
+            c = klass.get((sym, off), "other")
+            gadget_class[g][c] += period
+            insn_class[c] += period
+            fam_time[gadget_family(g, family.get(sym, ""))] += period
+        leaf_syms[label] += period
+        leaf_cat[label] = cat
+        cats[cat] += period
+
+    # Requested split: dispatch, memory/TLB, syscall emulation, locking, host kernel.
+    split = collections.Counter()
+    split["interpreter dispatch"] = cats["dispatch"] + insn_class["dispatch"] + insn_class["entry"] + \
+        insn_class["chain"]
+    split["memory access and TLB"] = cats["memory"] + insn_class["tlb"] + cats["kernel:interpreter"] + \
+        cats["kernel:memory"]
+    split["guest flags (NZCV)"] = insn_class["flags"]
+    split["guest register file"] = insn_class["regfile"]
+    split["gadget compute"] = insn_class["other"] + insn_class["slowpath"]
+    split["translation and invalidation"] = cats["translation"]
+    split["syscall emulation"] = cats["syscall"]
+    split["locking and atomics"] = cats["locking"] + cats["kernel:locking"]
+    split["host kernel (syscall work)"] = sum(v for k, v in cats.items() if k.startswith("kernel:")) - \
+        cats["kernel:interpreter"] - cats["kernel:memory"] - cats["kernel:locking"]
+    split["allocator"] = cats["allocator"]
+    split["other"] = total - sum(split.values())
+
+    def table(counter, n):
+        return [(k, round(pct(v, total), 2)) for k, v in counter.most_common(n)]
+
+    gadgets = []
+    for g, v in gadget_time.most_common(30):
+        cls = gadget_class[g]
+        gadgets.append({
+            "gadget": g, "pct": round(pct(v, total), 2),
+            "family": gadget_family(g, family.get(g, "")),
+            "split": {k: round(pct(x, v), 1) for k, x in cls.most_common()},
+        })
+    return {
+        "samples": samples,
+        "split_pct": {k: round(pct(v, total), 2) for k, v in split.items()},
+        "categories_pct": table(cats, 40),
+        "top_symbols": [(k, p, leaf_cat[k]) for k, p in table(leaf_syms, 30)],
+        "kernel_symbols": table(kernel_syms, 12),
+        "kernel_by_user_pct": table(kernel_by_user, 10),
+        "gadget_instruction_classes_pct": table(insn_class, 10),
+        "gadget_families_pct": table(fam_time, 10),
+        "hot_gadgets": gadgets,
+        "libc_callers": table(libc_parent, 12),
+    }
+
+
+def fmt_ns(ns):
+    return f"{ns / 1e6:.1f} ms"
+
+
+def report_md(wid, res, prof, cnt, names):
+    lines = [f"## {wid}", "", f"`{res.get('command', '')}`", ""]
+    runs = []
+    for kind in ("perf", "counters", "native"):
+        r = res.get(kind)
+        if r:
+            runs.append(f"{kind}: {r['wall_s']} s wall, {r['user_s']} s user, {r['sys_s']} s sys, "
+                        f"{'ok' if r['ok'] else 'FAILED rc=' + str(r['rc'])}")
+    lines += [f"- {r}" for r in runs] + [""]
+    if prof:
+        lines += [f"Samples: {prof['samples']}", "", "| Time split | % |", "|---|---:|"]
+        lines += [f"| {k} | {v:.1f} |" for k, v in sorted(prof["split_pct"].items(), key=lambda kv: -kv[1])]
+        lines += ["", "| # | Symbol | % | Category |", "|---:|---|---:|---|"]
+        lines += [f"| {i + 1} | `{s}` | {p:.2f} | {c} |" for i, (s, p, c) in enumerate(prof["top_symbols"])]
+        lines += ["", "Gadget instruction classes (% of all samples): " +
+                  ", ".join(f"{k} {v:.1f}" for k, v in prof["gadget_instruction_classes_pct"])]
+        lines += ["", "Gadget families: " + ", ".join(f"{k} {v:.1f}" for k, v in prof["gadget_families_pct"])]
+        lines += ["", "| Hot gadget | % | Family | Split inside the gadget |", "|---|---:|---|---|"]
+        lines += [f"| `{g['gadget']}` | {g['pct']:.2f} | {g['family']} | " +
+                  ", ".join(f"{k} {v:.0f}" for k, v in g["split"].items()) + " |" for g in prof["hot_gadgets"]]
+        lines += ["", "Host kernel by user-space caller: " +
+                  ", ".join(f"{k} {v:.1f}" for k, v in prof["kernel_by_user_pct"])]
+        lines += ["", "Top kernel symbols: " + ", ".join(f"`{k}` {v:.1f}" for k, v in prof["kernel_symbols"])]
+        lines += ["", "libc memory/other functions by caller: " +
+                  ", ".join(f"`{k}` {v:.1f}" for k, v in prof["libc_callers"])]
+    if cnt and cnt["files"]:
+        c = cnt["counters"]
+        lines += ["", "Counters (counters build, summed over host processes):", ""]
+        lines += ["```"] + [f"{k} {v}" for k, v in sorted(c.items())] + ["```"]
+        if cnt["block_stats"]:
+            lines += ["", "Block stats (first guest exit): " +
+                      " ".join(f"{k}={v}" for k, v in cnt["block_stats"].items())]
+        sc = sorted(cnt["syscalls"].items(), key=lambda kv: -kv[1][1])
+        lines += ["", "| Syscall | Calls | Time | Mean |", "|---|---:|---:|---:|"]
+        for num, (n, ns) in sc[:20]:
+            lines.append(f"| {names.get(num, '?')} ({num}) | {n} | {fmt_ns(ns)} | {ns / max(n, 1) / 1000:.1f} us |")
+        lk = sorted(cnt["locks"].items(), key=lambda kv: -kv[1][1])
+        if lk:
+            lines += ["", "| Contended lock site | Waits | Wait time |", "|---|---:|---:|"]
+            lines += [f"| {k} | {n} | {fmt_ns(ns)} |" for k, (n, ns) in lk[:12]]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_analyze(args):
+    out = os.path.abspath(args.out)
+    with open(os.path.join(out, "results.json")) as f:
+        results = json.load(f)
+    binary_name = os.path.basename(args.binary)
+    sym2src, gadget_objs = load_symbols(args.build_dir)
+    klass, owner, family = classify_instructions(gadget_objs)
+    names = syscall_names(args.source)
+    print(f"symbols {len(sym2src)}, gadget objects {len(gadget_objs)}, classified instructions {len(klass)}",
+          flush=True)
+    summary = {}
+    md_all = []
+    for wid, *_ in WORKLOADS:
+        if wid not in results:
+            continue
+        res = results[wid]
+        data = os.path.join(out, f"{wid}.perf.data")
+        prof = None
+        if os.path.exists(data):
+            start = time.monotonic()
+            prof = analyze_workload(data, binary_name, sym2src, klass, owner, family)
+            print(f"{wid}: {prof['samples']} samples in {time.monotonic() - start:.0f}s", flush=True)
+        cnt = load_counters(out, wid)
+        summary[wid] = {"runs": res, "profile": prof, "counters": cnt}
+        text = report_md(wid, res, prof, cnt, names)
+        with open(os.path.join(out, f"{wid}.md"), "w") as f:
+            f.write(text)
+        md_all.append(text)
+    with open(os.path.join(out, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=1, default=str)
+    with open(os.path.join(out, "report.md"), "w") as f:
+        f.write("# Interpreter profile\n\n" + "\n".join(md_all))
+    # Compact summary for the job page.
+    keys = ["interpreter dispatch", "gadget compute", "guest register file", "guest flags (NZCV)",
+            "memory access and TLB", "translation and invalidation", "syscall emulation",
+            "locking and atomics", "host kernel (syscall work)", "allocator", "other"]
+    short = ["disp", "comp", "regs", "flags", "mem", "xlate", "sys", "lock", "kern", "alloc", "other"]
+    lines = ["| Workload | Guest s | Native s | Ratio | " + " | ".join(short) + " | Top symbol |",
+             "|---|---:|---:|---:|" + "---:|" * len(short) + "---|"]
+    for wid, s in summary.items():
+        runs = s["runs"]
+        g = runs.get("perf", {})
+        n = runs.get("native", {})
+        gw = g.get("wall_s")
+        nw = n.get("wall_s")
+        ratio = f"{gw / nw:.0f}x" if gw and nw and g.get("ok") and n.get("ok") else "-"
+        gws = f"{gw}" + ("" if g.get("ok") else " FAIL")
+        prof = s["profile"]
+        cells = [f"{prof['split_pct'].get(k, 0):.0f}" for k in keys] if prof else ["-"] * len(keys)
+        top = f"`{prof['top_symbols'][0][0].split(' [')[0]}` {prof['top_symbols'][0][1]:.0f}%" \
+            if prof and prof["top_symbols"] else "-"
+        lines.append(f"| {wid} | {gws} | {nw} | {ratio} | " + " | ".join(cells) + f" | {top} |")
+    legend = ("Columns are % of on-CPU samples of the host `ish` process: disp = gadget entry and "
+              "next-gadget dispatch plus the C dispatcher and chaining; comp = other gadget instructions; regs = "
+              "guest register loads/stores in cpu_state; flags = NZCV save/restore; mem = TLB lookup, miss "
+              "handling and host page faults under gadgets; xlate = decoding and invalidation; sys = syscall "
+              "emulation; lock = mutexes, rwlocks and atomics; kern = other host kernel time.")
+    with open(os.path.join(out, "summary.md"), "w") as f:
+        f.write("\n".join(lines) + "\n\n" + legend + "\n")
+    print("\n".join(lines))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--ish-prof")
+    r.add_argument("--ish-count")
+    r.add_argument("--fakefs", required=True)
+    r.add_argument("--native")
+    r.add_argument("--out", required=True)
+    r.add_argument("--event", default="cpu-clock")
+    r.add_argument("--freq", type=int, default=499)
+    r.add_argument("--only")
+    a = sub.add_parser("analyze")
+    a.add_argument("--out", required=True)
+    a.add_argument("--build-dir", required=True)
+    a.add_argument("--binary", required=True)
+    a.add_argument("--source", required=True)
+    args = ap.parse_args()
+    {"run": cmd_run, "analyze": cmd_analyze}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,148 @@
+name: Linux profile
+
+# Profiles the command-line runtime on an AArch64 Linux runner while the guest
+# runs JavaScript runtimes, Git, ripgrep, a fork/exec shell loop and worker
+# threads. Each workload runs under `perf record` (profiling build), once with
+# the counters build (-DISH_PROFILE_COUNTERS) and once natively in a chroot of
+# the same guest. tests/profile/profile.py writes the reports.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Comma-separated workload ids (empty runs all)
+        required: false
+        default: ''
+  push:
+    branches:
+      - feature/perf-profile
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Alpine v3.24 packages, installed natively with apk in a chroot of the
+  # pinned minirootfs; apk checks the index signatures. Update together when
+  # the branch publishes new builds.
+  APK_PACKAGES: nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0
+  BUNDLE_MIB: '20'
+  OUT: ${{ github.workspace }}/profile-out
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils linux-tools-common
+          sudo apt-get install -y -qq --no-install-recommends "linux-tools-$(uname -r)" ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-azure ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-generic
+
+      - name: Set up perf
+        run: |
+          perf_bin="$(command -v perf || true)"
+          if ! "${perf_bin:-false}" --version >/dev/null 2>&1; then
+            perf_bin="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -1)"
+          fi
+          "$perf_bin" --version
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$perf_bin" "$RUNNER_TEMP/bin/perf"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          event=cpu-clock
+          if "$perf_bin" record -q -e cycles -o "$RUNNER_TEMP/probe.data" -- true 2>"$RUNNER_TEMP/probe.err"; then
+            event=cycles
+          fi
+          echo "PERF_EVENT=$event" >> "$GITHUB_ENV"
+          mkdir -p "$OUT"
+          {
+            echo "commit: $GITHUB_SHA"
+            uname -a
+            lscpu
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            clang --version | head -1
+            "$perf_bin" --version
+            echo "perf event: $event"
+            cat "$RUNNER_TEMP/probe.err"
+          } | tee "$OUT/host.txt"
+
+      - name: Build profiling and counters binaries
+        run: |
+          flags='-g -fno-omit-frame-pointer'
+          meson setup build-prof -Dguest_arch=arm64 --buildtype=release -Dc_args="$flags"
+          meson setup build-count -Dguest_arch=arm64 --buildtype=release -Dc_args="$flags -DISH_PROFILE_COUNTERS=1"
+          ninja -C build-prof
+          ninja -C build-count ish
+          ls -l build-prof/ish build-count/ish
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-prof/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Run workloads
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py run --ish-prof build-prof/ish --ish-count build-count/ish \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --native "$RUNNER_TEMP/guest/native" \
+            --out "$OUT" --event "$PERF_EVENT" --freq 499 ${ONLY:+--only "$ONLY"}
+          cp "$RUNNER_TEMP/guest/guest.json" "$OUT/"
+
+      - name: Analyse
+        if: always()
+        run: |
+          python3 -I tests/profile/profile.py analyze --out "$OUT" --build-dir build-prof \
+            --binary build-prof/ish --source "$GITHUB_WORKSPACE"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Interpreter profile"
+            echo
+            echo "Runner: $(nproc) CPUs, $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1); perf event: ${PERF_EVENT:-?}"
+            echo
+            if [ -f "$OUT/summary.md" ]; then cat "$OUT/summary.md"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-reports
+          path: |
+            profile-out/*.md
+            profile-out/*.json
+            profile-out/*.log
+            profile-out/*.txt
+            profile-out/*.counters.*
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload perf data
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-perf-data
+          path: |
+            profile-out/*.perf.data
+            build-prof/ish
+          if-no-files-found: warn
+          retention-days: 7
