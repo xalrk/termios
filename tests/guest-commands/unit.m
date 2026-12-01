@@ -92,13 +92,17 @@ static void test_url_policy(void) {
 }
 
 static void test_text(void) {
-    NSString *clean = guest_clean_text(@"a\x01" "b\x1b[31mc\nd\te‮f\u0085", false, 0);
-    check([clean isEqualToString:@"ab[31mc\nd\te‮f"], "control characters removed, newline and tab kept");
-    clean = guest_clean_text(@"x‮y⁦z‏w", true, 0);
+    NSString *raw = [NSString stringWithFormat:@"a%Cb%C[31mc\nd\te%Cf%C", (unichar) 0x01, (unichar) 0x1b,
+            (unichar) 0x202e, (unichar) 0x85];
+    NSString *clean = guest_clean_text(raw, false, 0);
+    check([clean isEqualToString:[NSString stringWithFormat:@"ab[31mc\nd\te%Cf", (unichar) 0x202e]],
+            "control characters removed, newline and tab kept");
+    clean = guest_clean_text([NSString stringWithFormat:@"x%Cy%Cz%Cw", (unichar) 0x202e, (unichar) 0x2066,
+            (unichar) 0x200f], true, 0);
     check([clean isEqualToString:@"xyzw"], "bidirectional characters removed");
     clean = guest_clean_text(@"abcdefghij", true, 4);
     check([clean isEqualToString:@"abcd…"], "text shortened with an ellipsis");
-    clean = guest_clean_text(@"ab\U0001F600cd", false, 3);
+    clean = guest_clean_text([NSString stringWithFormat:@"ab%@cd", @"\U0001F600"], false, 3);
     check([clean isEqualToString:@"ab…"], "shortening never splits a composed character");
     check([guest_query_value(@"a b&c=d/e?f:g~h") isEqualToString:@"a%20b%26c%3Dd%2Fe%3Ff%3Ag~h"],
             "query values encode everything but unreserved");
