@@ -28,10 +28,26 @@ NOTES = {
         'The OpenSSH server process polls `{3, POLLIN}, {3, 0}, {5, POLLOUT}`; the entry with no events makes '
         'the whole call fail with EPERM ("poll: Operation not permitted") and the client sees the connection '
         'reset. Same cause as the Rust aborts.'),
+    'agent-doctor': POLL_EVENTS_ZERO + ' Here: the `rg --version | cat` check.',
     'glibc-jq': (
         'Fails natively as well: Ubuntu 24.04 builds use glibc 2.38 C23 symbols such as `__isoc23_strtol`, '
         'and `gamma`, which gcompat 1.1.0 does not provide.'),
 }
+
+# Phone defaults: (setting, row before, row after, what the profiles do).
+TUNING = [
+    ('zstd on all CPUs (`-T0`)', 'zstd', 'zstd-threads', '`base` exports `ZSTD_NBTHREADS=0`'),
+    ('xz on all CPUs (`-T0`)', 'xz', 'xz-threads', 'xz uses all CPUs by default; nothing to set'),
+    ('gzip `-1` instead of `-6`', 'gzip', 'gzip-fast', 'not set: prefer zstd for new archives'),
+    ('xz `-1 -T1` replaced by zstd `-3 -T0`', 'xz', 'zstd-threads', 'not set: a choice per archive'),
+    ('git `feature.manyFiles` (index v4, untracked cache)', 'git-status-default', 'git-status-tuned',
+     '`base` sets it when unset'),
+    ('npm: no audit, funding, progress or update check', 'npm-ci-default', 'npm-ci-tuned', '`node` writes them to `~/.npmrc`'),
+    ('npm: second install from the cache (`prefer-offline`)', 'npm-ci-tuned', 'npm-ci-warm', '`node` writes it to `~/.npmrc`'),
+    ('pip `--no-compile` (install plus two imports)', 'pip-compile', 'pip-nocompile', '@@PIP@@'),
+    ('make `-j2` instead of `-j1`', 'c-lua-build-j1', 'c-lua-build', ''),
+    ('make `-j4` instead of `-j1`', 'c-lua-build-j1', 'c-lua-build-j4', '`c-cpp` sets `MAKEFLAGS=-jN`, N = CPUs'),
+]
 
 LABEL = {
     'works': 'works',
@@ -151,6 +167,26 @@ def render(data):
         w(f"| {cell(r['title'])} (`{r['id']}`) | `{r['profile']}` | {result(g, r)}{native_note(n)} | {secs(g)} | {secs(n)} | "
           f"{ratio(g, n)} | {mib(g.get('rss_kib'))} | {mib(n.get('rss_kib'))} |")
     w('')
+
+    by_id = {r['id']: r for r in rows}
+    pairs = [t for t in TUNING if t[1] in by_id and t[2] in by_id]
+    if pairs:
+        w('## Phone defaults')
+        w('')
+        w('Settings the profiles adopt, measured before and after in the same run (`tuning:` rows above). '
+          'Change is the guest time after divided by the time before.')
+        w('')
+        w('| Setting | Guest before s | Guest after s | Change | Native before s | Native after s | Default |')
+        w('|---|---:|---:|---:|---:|---:|---|')
+        for name, before, after, note in pairs:
+            gb, ga = by_id[before].get('guest', {}), by_id[after].get('guest', {})
+            nb, na = by_id[before].get('native', {}), by_id[after].get('native', {})
+            change = ''
+            if gb.get('seconds') and ga.get('seconds') and gb.get('status') in ('works', 'slow') \
+                    and ga.get('status') in ('works', 'slow'):
+                change = f"{ga['seconds'] / gb['seconds']:.2f}x"
+            w(f"| {name} | {secs(gb)} | {secs(ga)} | {change} | {secs(nb)} | {secs(na)} | {note} |")
+        w('')
 
     problems = [r for r in rows if r.get('guest', {}).get('status') not in ('works', 'slow', None)
                 or r.get('native', {}).get('status') not in ('works', 'slow', None)]
