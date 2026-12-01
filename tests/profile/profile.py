@@ -30,12 +30,12 @@ NODE_GUEST_FLAGS = "--jitless --no-lazy --max-old-space-size=512"
 JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 "
                  "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0")
 CRASH = re.compile(r"SAFETY-VALVE|Segmentation fault|Bun has crashed|[Ii]llegal instruction|"
-                   r"page fault on|Assertion failed|HOST CRASH")
+                   r"page fault on|Assertion failed|HOST CRASH|GUEST_FATAL|^Aborted", re.M)
 
 # id, group, guest command, native command (None: same), timeout seconds
 WORKLOADS = [
-    ("startup-bun", "startup", "for i in 1 2 3; do bun --version; done", None, 180),
-    ("startup-node", "startup", "for i in 1 2 3; do node --version; done", None, 240),
+    ("startup-bun", "startup", "for i in $(seq 10); do bun --version; done", None, 180),
+    ("startup-node", "startup", "for i in $(seq 10); do node --version; done", None, 240),
     ("parse-bun", "parse", "bun load.mjs /bench/bundle.mjs", None, 600),
     ("parse-node", "parse", "node load.mjs /bench/bundle.mjs",
      f"node {NODE_GUEST_FLAGS} load.mjs /bench/bundle.mjs", 900),
@@ -49,7 +49,9 @@ WORKLOADS = [
     ("git-status", "tools",
      "cd /bench/repo && git status --porcelain | wc -l && git status --porcelain | wc -l", None, 300),
     ("ripgrep", "tools",
-     "rg -c static /bench/repo | wc -l && rg -i --stats 'tlb_[a-z]+' /bench/repo | tail -4", None, 300),
+     "for i in 1 2 3; do rg -j1 -c static /bench/repo | wc -l; done; rg -j1 -i --stats 'tlb_[a-z]+' /bench/repo | tail -4",
+     None, 300),
+    ("ripgrep-threads", "tools", "rg -c static /bench/repo | wc -l", None, 300),
     ("fork-exec", "shell",
      "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; "
      "for j in $(seq 50); do echo $j | cat | wc -c >/dev/null; done; echo $i $j", None, 300),
@@ -102,7 +104,7 @@ def cmd_run(args):
         script = guest_script(cmd)
         if args.ish_prof:
             data = os.path.join(out, f"{wid}.perf.data")
-            argv = ["perf", "record", "-e", args.event, "-F", str(args.freq), "-g", "-o", data, "--",
+            argv = ["perf", "record", "-B", "-e", args.event, "-F", str(args.freq), "-g", "-o", data, "--",
                     "timeout", "-k", "10", str(timeout), args.ish_prof, "-f", args.fakefs, "/bin/sh", "-c", script]
             res["perf"] = timed(argv, base_env, os.path.join(out, f"{wid}.perf.log"))
             print(f"{wid}: perf {res['perf']['wall_s']}s ok={res['perf']['ok']}", flush=True)
@@ -125,9 +127,70 @@ def cmd_run(args):
             json.dump(results, f, indent=2)
 
 
+def cmd_ab(args):
+    """Alternate two binaries on the same workloads and compare wall times."""
+    import statistics
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    only = set(args.only.split(",")) if args.only else None
+    env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+           "LANG": "C.UTF-8", "TERM": "dumb"}
+    binaries = {"a": args.a, "b": args.b}
+    rows = {}
+    for wid, group, cmd, _, timeout in WORKLOADS:
+        if only and wid not in only:
+            continue
+        samples = {"a": [], "b": [], "a_cpu": [], "b_cpu": []}
+        failures = 0
+        log = os.path.join(out, f"ab-{wid}.log")
+        for rep in range(args.reps + 1):
+            order = ("a", "b") if rep % 2 == 0 else ("b", "a")
+            for key in order:
+                argv = ["timeout", "-k", "10", str(timeout), binaries[key], "-f", args.fakefs,
+                        "/bin/sh", "-c", guest_script(cmd)]
+                r = timed(argv, env, log)
+                if not r["ok"]:
+                    failures += 1
+                    print(f"{wid} {key} rep {rep} FAILED: {r['tail'][-300:]}", flush=True)
+                    continue
+                if rep == 0:
+                    continue  # warm-up pair
+                samples[key].append(r["wall_s"])
+                samples[key + "_cpu"].append(r["user_s"] + r["sys_s"])
+        a, b = samples["a"], samples["b"]
+        row = {"a": a, "b": b, "a_cpu": samples["a_cpu"], "b_cpu": samples["b_cpu"], "failures": failures}
+        if a and b:
+            ma, mb = statistics.median(a), statistics.median(b)
+            pairs = [(x - y) / x * 100 for x, y in zip(a, b)]
+            row.update({"median_a": ma, "median_b": mb, "change_pct": round((mb - ma) / ma * 100, 2),
+                        "faster_pairs": sum(1 for d in pairs if d > 0), "pairs": len(pairs),
+                        "mean_paired_gain_pct": round(statistics.mean(pairs), 2),
+                        "median_cpu_a": statistics.median(samples["a_cpu"]),
+                        "median_cpu_b": statistics.median(samples["b_cpu"])})
+        rows[wid] = row
+        print(f"{wid}: {json.dumps({k: v for k, v in row.items() if not isinstance(v, list)})}", flush=True)
+        with open(os.path.join(out, "ab.json"), "w") as f:
+            json.dump(rows, f, indent=1)
+    lines = [f"A = `{args.a_label}`, B = `{args.b_label}`; {args.reps} alternating pairs after one warm-up pair.", "",
+             "| Workload | A median s | B median s | Change | B faster pairs | Mean paired gain | CPU A s | CPU B s |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for wid, r in rows.items():
+        if "median_a" in r:
+            lines.append(f"| {wid} | {r['median_a']:.3f} | {r['median_b']:.3f} | {r['change_pct']:+.2f}% | "
+                         f"{r['faster_pairs']}/{r['pairs']} | {r['mean_paired_gain_pct']:+.2f}% | "
+                         f"{r['median_cpu_a']:.2f} | {r['median_cpu_b']:.2f} |")
+        else:
+            lines.append(f"| {wid} | - | - | failed ({r['failures']}) | | | | |")
+    with open(os.path.join(out, "ab.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
 # ---------------------------------------------------------------- analysis
 
 GADGET_FILES = ("memory.S", "control.S", "math.S", "bits.S", "crypto.S", "entry.S")
+CACHE_RESET_PARENTS = {"cpu_run_to_interrupt", "cpu_step_to_interrupt", "task_run_current", "tlb_flush",
+                       "tlb_refresh", "tlb_handle_miss", "handle_read_miss", "handle_write_miss"}
 DISPATCH_ASM = {"fiber_enter", "fiber_ret_chain", "fiber_ret", "fiber_exit", "poke",
                 "chain_null_gadget", "fiber_ret_chain_memcheck", "fiber_ret_chain_execute"}
 MEMORY_ASM = re.compile(r"^(handle_(read|write)_miss|crosspage_(load|store)|segfault_read_cp|segfault_write_cp)")
@@ -315,7 +378,8 @@ def categorize(sym, dso, src, binary_name):
 
 def parse_perf(data, max_stack=8):
     """Yield (period, [(sym, dso, off)...]) per sample, leaf first."""
-    argv = ["perf", "script", "-i", data, "-F", "tid,period,ip,sym,symoff,dso", f"--max-stack={max_stack}"]
+    argv = ["perf", "script", "-i", data, "-F", "tid,period,ip,sym,symoff,dso", "--no-inline",
+            f"--max-stack={max_stack}"]
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
     period = None
     frames = []
@@ -433,6 +497,11 @@ def analyze_workload(data, binary_name, sym2src, klass, owner, family):
                 pcat = categorize(parent[0], parent[1], sym2src.get(parent[0]), binary_name)
                 libc_parent[f"{sym} <- {parent[0]}"] += period
                 cat = pcat if pcat not in ("ish-other",) else cat
+                # Frame-pointer unwinding skips the caller of a leaf libc
+                # routine; under the dispatcher these are the block-cache,
+                # return-cache and TLB clears.
+                if parent[0] in CACHE_RESET_PARENTS:
+                    cat = "cache-reset"
         if leaf_is_gadget:
             g = owner.get(sym, sym)
             gadget_time[g] += period
@@ -454,6 +523,7 @@ def analyze_workload(data, binary_name, sym2src, klass, owner, family):
     split["guest register file"] = insn_class["regfile"]
     split["gadget compute"] = insn_class["other"] + insn_class["slowpath"]
     split["translation and invalidation"] = cats["translation"]
+    split["block/TLB cache clears"] = cats["cache-reset"]
     split["syscall emulation"] = cats["syscall"]
     split["locking and atomics"] = cats["locking"] + cats["kernel:locking"]
     split["host kernel (syscall work)"] = sum(v for k, v in cats.items() if k.startswith("kernel:")) - \
@@ -566,15 +636,16 @@ def cmd_analyze(args):
     with open(os.path.join(out, "report.md"), "w") as f:
         f.write("# Interpreter profile\n\n" + "\n".join(md_all))
     # Compact summary for the job page.
-    keys = ["interpreter dispatch", "gadget compute", "guest register file", "guest flags (NZCV)",
+    keys = ["interpreter dispatch", "block/TLB cache clears", "gadget compute", "guest register file", "guest flags (NZCV)",
             "memory access and TLB", "translation and invalidation", "syscall emulation",
             "locking and atomics", "host kernel (syscall work)", "allocator", "other"]
-    short = ["disp", "comp", "regs", "flags", "mem", "xlate", "sys", "lock", "kern", "alloc", "other"]
-    lines = ["| Workload | Guest s | Native s | Ratio | " + " | ".join(short) + " | Top symbol |",
-             "|---|---:|---:|---:|" + "---:|" * len(short) + "---|"]
+    short = ["disp", "clear", "comp", "regs", "flags", "mem", "xlate", "sys", "lock", "kern", "alloc", "other"]
+    lines = ["| Workload | Guest s (perf) | Guest s (counters) | Native s | Ratio | " + " | ".join(short) +
+             " | Top symbol |", "|---|---:|---:|---:|---:|" + "---:|" * len(short) + "---|"]
     for wid, s in summary.items():
         runs = s["runs"]
         g = runs.get("perf", {})
+        cr = runs.get("counters", {})
         n = runs.get("native", {})
         gw = g.get("wall_s")
         nw = n.get("wall_s")
@@ -584,9 +655,10 @@ def cmd_analyze(args):
         cells = [f"{prof['split_pct'].get(k, 0):.0f}" for k in keys] if prof else ["-"] * len(keys)
         top = f"`{prof['top_symbols'][0][0].split(' [')[0]}` {prof['top_symbols'][0][1]:.0f}%" \
             if prof and prof["top_symbols"] else "-"
-        lines.append(f"| {wid} | {gws} | {nw} | {ratio} | " + " | ".join(cells) + f" | {top} |")
+        crs = f"{cr.get('wall_s')}" + ("" if cr.get("ok", True) else " FAIL")
+        lines.append(f"| {wid} | {gws} | {crs} | {nw} | {ratio} | " + " | ".join(cells) + f" | {top} |")
     legend = ("Columns are % of on-CPU samples of the host `ish` process: disp = gadget entry and "
-              "next-gadget dispatch plus the C dispatcher and chaining; comp = other gadget instructions; regs = "
+              "next-gadget dispatch plus the C dispatcher and chaining; clear = memsets of the block, return and TLB caches after invalidations or mapping changes; comp = other gadget instructions; regs = "
               "guest register loads/stores in cpu_state; flags = NZCV save/restore; mem = TLB lookup, miss "
               "handling and host page faults under gadgets; xlate = decoding and invalidation; sys = syscall "
               "emulation; lock = mutexes, rwlocks and atomics; kern = other host kernel time.")
@@ -607,13 +679,22 @@ def main():
     r.add_argument("--event", default="cpu-clock")
     r.add_argument("--freq", type=int, default=499)
     r.add_argument("--only")
+    c = sub.add_parser("ab")
+    c.add_argument("--a", required=True)
+    c.add_argument("--b", required=True)
+    c.add_argument("--a-label", default="A")
+    c.add_argument("--b-label", default="B")
+    c.add_argument("--fakefs", required=True)
+    c.add_argument("--out", required=True)
+    c.add_argument("--reps", type=int, default=5)
+    c.add_argument("--only")
     a = sub.add_parser("analyze")
     a.add_argument("--out", required=True)
     a.add_argument("--build-dir", required=True)
     a.add_argument("--binary", required=True)
     a.add_argument("--source", required=True)
     args = ap.parse_args()
-    {"run": cmd_run, "analyze": cmd_analyze}[args.cmd](args)
+    {"run": cmd_run, "ab": cmd_ab, "analyze": cmd_analyze}[args.cmd](args)
 
 
 if __name__ == "__main__":

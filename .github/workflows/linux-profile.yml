@@ -13,6 +13,14 @@ on:
         description: Comma-separated workload ids (empty runs all)
         required: false
         default: ''
+      ab_base:
+        description: Base commit for the paired A/B timing job (empty uses AB_BASE below)
+        required: false
+        default: ''
+      ab_only:
+        description: Workload ids for the A/B job
+        required: false
+        default: ''
   push:
     branches:
       - feature/perf-profile
@@ -32,6 +40,11 @@ env:
   APK_PACKAGES: nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0
   BUNDLE_MIB: '20'
   OUT: ${{ github.workspace }}/profile-out
+  # Paired A/B timing: base commit (A) against this commit (B), both plain
+  # release builds. Empty AB_BASE skips the job unless the dispatch input sets one.
+  AB_BASE: e96371230e88d2fe5ef4c62ed7b0ac93f1a6b62e
+  AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,startup-node,fork-exec
+  AB_REPS: '4'
 
 jobs:
   profile:
@@ -146,3 +159,104 @@ jobs:
             build-prof/ish
           if-no-files-found: warn
           retention-days: 7
+
+  ab:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select base
+        id: base
+        env:
+          INPUT_BASE: ${{ inputs.ab_base }}
+          INPUT_ONLY: ${{ inputs.ab_only }}
+        run: |
+          base="${INPUT_BASE:-$AB_BASE}"
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "only=${INPUT_ONLY:-$AB_ONLY}" >> "$GITHUB_OUTPUT"
+          if [ -z "$base" ]; then echo "no A/B base set; skipping"; fi
+
+      - name: Install host packages
+        if: steps.base.outputs.ref != ''
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build base and candidate
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
+          ninja -C build-arm64-linux
+          (cd "$RUNNER_TEMP/base" && meson setup build -Dguest_arch=arm64 --buildtype=release && ninja -C build ish)
+          mkdir -p "$OUT"
+          echo "A $(git -C "$RUNNER_TEMP/base" rev-parse HEAD) B $(git rev-parse HEAD)" | tee "$OUT/ab-commits.txt"
+          sha256sum "$RUNNER_TEMP/base/build/ish" build-arm64-linux/ish | tee -a "$OUT/ab-commits.txt"
+
+      - name: Prepare guest
+        if: steps.base.outputs.ref != ''
+        run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Paired timing
+        if: steps.base.outputs.ref != ''
+        env:
+          ONLY: ${{ steps.base.outputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py ab --a "$RUNNER_TEMP/base/build/ish" --b build-arm64-linux/ish \
+            --a-label "$(git -C "$RUNNER_TEMP/base" rev-parse --short HEAD)" --b-label "$(git rev-parse --short HEAD)" \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps "$AB_REPS" ${ONLY:+--only "$ONLY"}
+
+      - name: Regression targets on the candidate
+        if: steps.base.outputs.ref != ''
+        run: |
+          # Static-fixture targets with native oracles. They default to a
+          # Debian fakefs; the fixtures are static, so the Alpine guest serves.
+          cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
+          status=0
+          for t in test-arm64-upstream test-arm64-load64-fault-pc test-arm64-poke-stress test-arm64-fcvt-vector \
+                   test-arm64-proc-mem-seek test-arm64-scalar-saturation test-arm64-block-hash \
+                   test-arm64-proc-exit-race test-arm64-memory-policy; do
+            start=$(date +%s)
+            if timeout 900 make "$t" DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" REPORT_DIR="$OUT/make" >"$OUT/regress-$t.log" 2>&1; then
+              r=PASS
+            else
+              r=FAIL; status=1
+            fi
+            echo "$t: $r in $(( $(date +%s) - start ))s" | tee -a "$OUT/regress.txt"
+          done
+          exit $status
+
+      - name: Summary
+        if: always() && steps.base.outputs.ref != ''
+        run: |
+          {
+            echo "## Paired A/B timing"
+            echo
+            cat "$OUT/ab-commits.txt" 2>/dev/null || true
+            echo
+            cat "$OUT/ab.md" 2>/dev/null || true
+            echo
+            echo '```'
+            cat "$OUT/regress.txt" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload A/B reports
+        if: always() && steps.base.outputs.ref != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-ab
+          path: profile-out
+          if-no-files-found: warn
+          retention-days: 30
