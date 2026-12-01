@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -230,8 +232,8 @@ static void matrix_kind(const char *kind, int fd, bool with_epoll) {
 
     FD_ZERO(&rd); FD_ZERO(&wr);
     FD_SET(fd, &rd);
-    sigset_t mask;
-    sigemptyset(&mask);
+    sigset_t mask;  // the current mask: a signalfd row keeps its signal pending
+    sigprocmask(SIG_SETMASK, NULL, &mask);
     r = pselect(fd + 1, &rd, NULL, NULL, &zero, &mask);
     printf("%-12s %-10s ret=%d r=%d\n", kind, "pselect-r", r < 0 ? -errno : r, r > 0 && FD_ISSET(fd, &rd));
 
@@ -321,6 +323,48 @@ static void matrix(void) {
         rmdir(tdir);
     matrix_one("stdin", 0);
     matrix_one("stdout", 1);
+
+    // Descriptors with their own readiness. A signalfd with nothing pending
+    // and an empty epoll descriptor are never ready, natively and in the
+    // emulator. The emulator does not model the rest yet and reports them
+    // never ready (run-stdio-poll.sh lists them as expected differences): a
+    // signalfd with a signal pending, a message queue (Linux reports an
+    // empty queue writable) and an epoll descriptor with a ready member.
+    sigset_t usr;
+    sigemptyset(&usr);
+    sigaddset(&usr, SIGUSR1);
+    sigaddset(&usr, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &usr, NULL);
+    sigset_t one;
+    sigemptyset(&one);
+    sigaddset(&one, SIGUSR1);
+    int sfd_empty = signalfd(-1, &one, 0);
+    sigemptyset(&one);
+    sigaddset(&one, SIGUSR2);
+    int sfd_pending = signalfd(-1, &one, 0);
+    raise(SIGUSR2);
+    matrix_one("signalfd-0", sfd_empty);
+    matrix_one("signalfd-1", sfd_pending);
+    close(sfd_empty);
+    close(sfd_pending);
+    struct mq_attr attr = {.mq_maxmsg = 4, .mq_msgsize = 16};
+    mq_unlink("/stdio-poll-mq");
+    mqd_t mq = mq_open("/stdio-poll-mq", O_RDWR | O_CREAT | O_EXCL, 0600, &attr);
+    if (mq == (mqd_t) -1)
+        CHECK(0, "mq_open: %s", strerror(errno));
+    mq_unlink("/stdio-poll-mq");
+    if (mq != (mqd_t) -1) {
+        matrix_one("mqueue", mq);
+        mq_close(mq);
+    }
+    int ep_empty = epoll_create1(0), ep_ready = epoll_create1(0);
+    struct epoll_event member = {.events = EPOLLIN};
+    if (epoll_ctl(ep_ready, EPOLL_CTL_ADD, ph[0], &member) < 0)
+        CHECK(0, "epoll_ctl(pipe with data): %s", strerror(errno));
+    matrix_one("epoll-0", ep_empty);
+    matrix_one("epoll-1", ep_ready);
+    close(ep_empty);
+    close(ep_ready);
 
     // A closed descriptor: poll reports POLLNVAL in revents and succeeds,
     // select and epoll fail with EBADF. The epoll fd is made first so that it

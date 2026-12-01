@@ -31,6 +31,35 @@ run() {
     esac
 }
 
+# Expected differences in the matrix: Linux reports these ready, the emulator
+# does not model their readiness yet and must report them never ready (not
+# always ready, which made programs spin): a signalfd with a signal pending,
+# a message queue (Linux: an empty queue is writable) and an epoll
+# descriptor with a ready member. Their rows are left out of the byte
+# comparison; the guest's rows must show no readiness at all.
+EXPECTED_DIFF='^(signalfd-1|mqueue|epoll-1) '
+NEVER_READY=' (ret=0( 0)*|ret=0 waited=yes|ret=0 r=0 w=0|ret=0 r=0|add=0 n=0 events=0)$'
+
+# check_expected_diff: split the matrix reports and check the guest rows.
+check_expected_diff() {
+    local side
+    for side in native guest; do
+        grep -Ev "$EXPECTED_DIFF" "$TMP/$side-matrix.out" > "$TMP/$side-matrix.cmp" || true
+        grep -E "$EXPECTED_DIFF" "$TMP/$side-matrix.out" > "$TMP/$side-matrix.diff" || true
+    done
+    local kinds native_rows guest_rows bad
+    kinds=$(cut -d' ' -f1 "$TMP/native-matrix.diff" | sort -u | tr '\n' ' ')
+    native_rows=$(wc -l < "$TMP/native-matrix.diff")
+    guest_rows=$(wc -l < "$TMP/guest-matrix.diff")
+    bad=$(grep -Ev "$NEVER_READY" "$TMP/guest-matrix.diff" || true)
+    if [ "$native_rows" -eq 0 ] || [ "$native_rows" -ne "$guest_rows" ] || [ -n "$bad" ]; then
+        echo "expected differences: guest rows not as documented:"
+        diff "$TMP/native-matrix.diff" "$TMP/guest-matrix.diff" || true
+        return 1
+    fi
+    echo "matrix: expected differences, never ready in the emulator: $kinds"
+}
+
 status=0
 for mode in null-file file-file pipe-file null-null matrix; do
     native_rc=0; guest_rc=0
@@ -39,9 +68,14 @@ for mode in null-file file-file pipe-file null-null matrix; do
     if [ "$native_rc" -ne 0 ] || ! grep -qx "stdio-poll-ok $mode" "$TMP/native-$mode.out"; then
         echo "native oracle failed for $mode (exit $native_rc):"; cat "$TMP/native-$mode.out"; status=1; continue
     fi
-    if [ "$guest_rc" -ne 0 ] || ! cmp -s "$TMP/native-$mode.out" "$TMP/guest-$mode.out"; then
+    native_cmp="$TMP/native-$mode.out" guest_cmp="$TMP/guest-$mode.out"
+    if [ "$mode" = matrix ]; then
+        check_expected_diff || status=1
+        native_cmp="$TMP/native-matrix.cmp" guest_cmp="$TMP/guest-matrix.cmp"
+    fi
+    if [ "$guest_rc" -ne 0 ] || ! cmp -s "$native_cmp" "$guest_cmp"; then
         echo "guest differs for $mode (exit $guest_rc):"
-        diff "$TMP/native-$mode.out" "$TMP/guest-$mode.out" || true
+        diff "$native_cmp" "$guest_cmp" || true
         grep -v '^GUEST_SHUTDOWN: ' "$TMP/guest-$mode.err" || true
         status=1
         continue
