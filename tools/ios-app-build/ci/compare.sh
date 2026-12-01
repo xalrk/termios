@@ -6,7 +6,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 native="$1"
 guest="$2"
-samples="${SAMPLES:-Hello Lists Shapes}"
+samples="${SAMPLES:-Hello Lists Shapes Controls Game TodoWeb}"
 differ=0
 
 for sample in $samples; do
