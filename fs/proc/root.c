@@ -123,27 +123,6 @@ static void proc_print_mount_flags(struct proc_data *buf, struct mount *mount) {
         proc_printf_comma(buf, &at_start, "noexec");
 }
 
-int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct mount *mount;
-    lock(&mounts_lock);
-    list_for_each_entry(&mounts, mount, mounts) {
-        const char *point = mount->point;
-        if (point[0] == '\0')
-            point = "/";
-
-        proc_print_escaped(buf, mount->source);
-        proc_printf(buf, " ");
-        proc_print_escaped(buf, point);
-        proc_printf(buf, " %s ", mount->fs->name);
-        proc_print_mount_flags(buf, mount);
-        if (strcmp(mount->info, "") != 0)
-            proc_printf(buf, ",%s", mount->info);
-        proc_printf(buf, " 0 0\n");
-    };
-    unlock(&mounts_lock);
-    return 0;
-}
-
 // The mount a mount point lies in: the next mount in the list (which is
 // sorted by decreasing length of mount point, newest first among equals)
 // whose mount point is the same path or one of its parent directories.
@@ -158,38 +137,88 @@ static struct mount *proc_mount_parent(struct mount *mount) {
     return mount;
 }
 
+struct proc_mount_row {
+    struct mount *mount;
+    unsigned id, parent;
+};
+
+static int proc_mount_row_compare(const void *a, const void *b) {
+    unsigned x = ((const struct proc_mount_row *) a)->id, y = ((const struct proc_mount_row *) b)->id;
+    return x < y ? -1 : x > y;
+}
+
+// The mount table in the order the mounts were made, as Linux lists it. Each
+// mount is retained, so that it stays alive while the caller works without
+// mounts_lock (file systems may take it themselves); release with
+// proc_mount_rows_free.
+static struct proc_mount_row *proc_mount_rows(size_t *count) {
+    lock(&mounts_lock);
+    size_t capacity = list_size(&mounts);
+    struct proc_mount_row *rows = calloc(capacity ? capacity : 1, sizeof(*rows));
+    *count = 0;
+    if (rows != NULL) {
+        struct mount *mount;
+        list_for_each_entry(&mounts, mount, mounts) {
+            rows[*count].mount = mount;
+            rows[*count].id = mount->id;
+            rows[*count].parent = proc_mount_parent(mount)->id;
+            mount->refcount++;
+            (*count)++;
+        }
+    }
+    unlock(&mounts_lock);
+    if (rows != NULL)
+        qsort(rows, *count, sizeof(*rows), proc_mount_row_compare);
+    return rows;
+}
+
+static void proc_mount_rows_free(struct proc_mount_row *rows, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        mount_release(rows[i].mount);
+    free(rows);
+}
+
+// The root file system's source is the app's own path on the host: name it
+// "rootfs" instead.
+static const char *proc_mount_source(struct mount *mount) {
+    if (mount->point[0] == '\0' && strcmp(mount->fs->name, "fake") == 0)
+        return "rootfs";
+    return mount->source[0] != '\0' ? mount->source : "none";
+}
+
+int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    size_t count;
+    struct proc_mount_row *rows = proc_mount_rows(&count);
+    if (rows == NULL)
+        return _ENOMEM;
+    for (size_t i = 0; i < count; i++) {
+        struct mount *mount = rows[i].mount;
+        proc_print_escaped(buf, proc_mount_source(mount));
+        proc_printf(buf, " ");
+        proc_print_escaped(buf, mount->point[0] == '\0' ? "/" : mount->point);
+        proc_printf(buf, " %s ", mount->fs->name);
+        proc_print_mount_flags(buf, mount);
+        if (strcmp(mount->info, "") != 0) {
+            proc_printf(buf, ",");
+            proc_print_escaped(buf, mount->info);
+        }
+        proc_printf(buf, " 0 0\n");
+    }
+    proc_mount_rows_free(rows, count);
+    return 0;
+}
+
 // Linux's mountinfo format: mount id, parent id, major:minor, root of the
 // mount within its file system, mount point, mount options, optional fields
 // (none: there is no mount propagation), a hyphen, file system type, source
 // and super block options.
 int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct mountinfo_row {
-        struct mount *mount;
-        unsigned id, parent;
-    } *rows = NULL;
-    size_t count = 0;
-    lock(&mounts_lock);
-    size_t capacity = list_size(&mounts);
-    rows = calloc(capacity ? capacity : 1, sizeof(*rows));
-    if (rows == NULL) {
-        unlock(&mounts_lock);
+    size_t count;
+    struct proc_mount_row *rows = proc_mount_rows(&count);
+    if (rows == NULL)
         return _ENOMEM;
-    }
-    struct mount *mount;
-    // Retain each mount so that it stays alive while its root is stat'ed
-    // without mounts_lock, which file systems may take themselves.
-    list_for_each_entry(&mounts, mount, mounts) {
-        rows[count].mount = mount;
-        rows[count].id = mount->id;
-        rows[count].parent = proc_mount_parent(mount)->id;
-        mount->refcount++;
-        count++;
-    }
-    unlock(&mounts_lock);
-
-    // Root mount first, as Linux lists mounts in the order they were made.
-    for (size_t i = count; i-- > 0;) {
-        mount = rows[i].mount;
+    for (size_t i = 0; i < count; i++) {
+        struct mount *mount = rows[i].mount;
         struct statbuf stat = {0};
         if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
             stat.dev = 0;
@@ -200,7 +229,7 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
         proc_printf(buf, " ");
         proc_print_mount_flags(buf, mount);
         proc_printf(buf, " - %s ", mount->fs->name);
-        proc_print_escaped(buf, mount->source[0] != '\0' ? mount->source : "none");
+        proc_print_escaped(buf, proc_mount_source(mount));
         proc_printf(buf, " %s", mount->flags & MS_READONLY_ ? "ro" : "rw");
         if (strcmp(mount->info, "") != 0) {
             proc_printf(buf, ",");
@@ -208,9 +237,7 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
         }
         proc_printf(buf, "\n");
     }
-    for (size_t i = 0; i < count; i++)
-        mount_release(rows[i].mount);
-    free(rows);
+    proc_mount_rows_free(rows, count);
     return 0;
 }
 
