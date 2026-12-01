@@ -27,6 +27,7 @@ libobjc _objc_storeWeak                          # ARC __weak properties
 libobjc _objc_autoreleasePoolPush                # @autoreleasepool
 libobjc _objc_autoreleasePoolPop                 # @autoreleasepool
 libobjc _objc_enumerationMutation                # for (x in collection)
+libobjc ___objc_personality_v0                   # unwind tables of Objective-C code with cleanups (ARC, __weak)
 libSystem ___stack_chk_fail                      # stack protector
 libSystem ___stack_chk_guard                     # stack protector
 libSystem __NSConcreteStackBlock                 # blocks that capture variables
