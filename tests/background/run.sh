@@ -17,8 +17,11 @@ $cc $flags tests/background/keepalive_policy_test.c app/KeepAlivePolicy.c -lm -o
 
 if [ "$(uname -s)" = Darwin ]; then
     clang -fobjc-arc -Wall -Wextra -Werror -I app -framework Foundation \
-        tests/background/notify_store_test.m app/NotifyStore.m -o "$out/notify-store"
+        tests/background/notify_store_test.m app/NotifyStore.m app/SafeFile.c -o "$out/notify-store"
     "$out/notify-store"
+    clang -fobjc-arc -Wall -Wextra -Werror -I app -framework Foundation \
+        tests/background/journal_record_test.m app/JournalRecord.m app/SafeFile.c -o "$out/journal-record"
+    "$out/journal-record"
 else
-    echo "notify store: skipped (needs macOS)"
+    echo "notify store and journal record: skipped (needs macOS)"
 fi
