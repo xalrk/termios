@@ -14,6 +14,9 @@ void guest_commands_init(void);
 // Handles termios:// callback URLs opened by other apps. Returns YES when the
 // URL belongs to a guest command. Main thread only.
 BOOL guest_commands_handle_url(NSURL *url);
+// Hands background URL session events for termios download to the commands;
+// returns NO when the session is not theirs. Main thread only.
+BOOL guest_downloads_handle_events(NSString *identifier, void (^completion)(void));
 #endif
 
 #endif

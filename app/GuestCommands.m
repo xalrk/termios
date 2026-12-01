@@ -240,7 +240,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
-        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1,
+        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
     };
 }
 
@@ -297,6 +297,7 @@ static const struct {
     {"network", guest_network_main, "print network interfaces and the current path"},
     {"auth", guest_auth_main, "ask the device owner to authenticate"},
     {"secret", guest_secret_main, "store and read secrets in the Keychain"},
+    {"download", guest_download_main, "download a URL in the background, even while suspended"},
 };
 
 static void termios_usage(int fd) {

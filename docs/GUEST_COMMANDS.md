@@ -592,6 +592,25 @@ approves the prompt without thinking; once printed, the value is in the
 guest's memory, pipes and possibly its files; and any guest program can
 replace or delete a secret, or read the list of names.
 
+## termios download
+
+```sh
+termios download [-o FILE] [-T SECONDS] URL
+termios download --list
+termios download --collect ID FILE
+termios download --forget ID
+```
+
+Downloads an `http` or `https` URL with a background transfer, which iOS
+continues while TermiOS is suspended or even after it has been closed. The
+command waits for the transfer and copies the result to `FILE` (by default the
+last part of the URL, in the current directory), then prints its id, path and
+size. With `-T SECONDS` it stops waiting after that long and prints the id;
+the transfer continues. A transfer that finishes with no command waiting stays
+in the app's storage for up to seven days and posts a notification; copy it
+into the guest with `--collect ID FILE`, list transfers with `--list`, and
+delete one with `--forget ID`. A status of 400 or more counts as a failure.
+
 ## termios install-ipa
 
 ```sh
