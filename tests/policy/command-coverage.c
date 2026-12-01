@@ -75,8 +75,9 @@ static void scan_registrations(const char *directory) {
         size_t length = strlen(entry->d_name);
         if (length < 3 || strcmp(entry->d_name + length - 2, ".m") != 0)
             continue;
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+        char path[2048];
+        if (snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name) >= (int) sizeof(path))
+            continue;
         char *text = read_file(path);
         if (text == NULL)
             continue;

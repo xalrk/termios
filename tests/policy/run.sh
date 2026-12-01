@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds and runs the guest policy tests: the C decision core everywhere, and
-# on macOS also the broker (Foundation and Security) in standalone mode.
+# Builds and runs the guest policy tests: the C decision core and the command
+# coverage check everywhere, and on macOS also the broker (Foundation and
+# Security) in standalone mode.
 # Sanitizers are used when the compiler provides them.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,10 +17,14 @@ fi
 if [[ $(uname) == Linux ]]; then FLAGS+=(-D_DEFAULT_SOURCE); fi
 "$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/policy-core.c" "$PROJECT/app/GuestPolicyCore.c" -o "$TMP/policy-core"
 "$TMP/policy-core"
+"$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/command-coverage.c" "$PROJECT/app/GuestCommandPolicy.c" \
+    "$PROJECT/app/GuestPolicyCore.c" -o "$TMP/command-coverage"
+"$TMP/command-coverage" "$PROJECT"
 if [[ $(uname) == Darwin ]]; then
     clang -fobjc-arc -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Werror "${SANITIZE[@]}" \
         -DGUEST_POLICY_STANDALONE=1 -I"$PROJECT/app" -I"$PROJECT" \
         "$HERE/policy-broker.m" "$PROJECT/app/GuestPolicy.m" "$PROJECT/app/GuestActivity.m" \
-        "$PROJECT/app/GuestPolicyCore.c" -framework Foundation -framework Security -o "$TMP/policy-broker"
+        "$PROJECT/app/GuestPolicyCore.c" "$PROJECT/app/GuestCommandPolicy.c" \
+        -framework Foundation -framework Security -o "$TMP/policy-broker"
     "$TMP/policy-broker"
 fi

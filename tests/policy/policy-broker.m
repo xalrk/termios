@@ -327,6 +327,61 @@ static void test_safe_mode_and_status(void) {
     free(policy);
 }
 
+static void test_commands(void) {
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_ONCE;
+    int null_fd = open("/dev/null", O_WRONLY);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios-nope", NULL};
+        return guest_policy_command_gate("termios-nope", 1, argv, null_fd);
+    }) == GUEST_EXIT_DENIED);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios web", "teleport", NULL};
+        int status = guest_policy_command_gate("web", 2, argv, null_fd);
+        return status == GUEST_EXIT_DENIED && denial_contains("no permission rule") ? 0 : 1;
+    }) == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios web", "goto", "--session", "a", "https://Sub.Example.org/path", NULL};
+        return guest_policy_command_gate("web", 5, argv, null_fd);
+    }) == 0);
+    CHECK(prompts == 1 && strcmp(seen.target, "sub.example.org") == 0 &&
+            strcmp(seen.detail, "https://sub.example.org/path") == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios-info", NULL};
+        return guest_policy_command_gate("termios-info", 1, argv, null_fd);
+    }) == 0 && prompts == 1);
+    // Safe mode leaves termios info and termios permissions working.
+    struct guest_policy *policy = new_policy();
+    guest_policy_copy(policy);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios info", NULL};
+        return guest_policy_command_gate("info", 1, argv, null_fd);
+    }) == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios-permissions", "show", NULL};
+        return guest_policy_command_gate("termios-permissions", 2, argv, null_fd);
+    }) == 0);
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios notify", "hello", NULL};
+        return guest_policy_command_gate("notify", 2, argv, null_fd);
+    }) == GUEST_EXIT_DENIED);
+    policy->safe_mode = false;
+    guest_policy_apply(policy);
+    free(policy);
+    // A handler-checked command that succeeds without asking is logged.
+    guest_activity_clear();
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios open", "https://example.com", NULL};
+        int status = guest_policy_command_gate("open", 2, argv, null_fd);
+        return guest_policy_command_done("open", status);
+    }) == 0);
+    CHECK([guest_activity_entries().firstObject.capability isEqualToString:@"Unchecked command"]);
+    close(null_fd);
+}
+
 static void test_activity(void) {
     guest_activity_clear();
     for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 50; i++)
@@ -347,6 +402,7 @@ int main(void) {
         test_urls();
         test_test_requests();
         test_safe_mode_and_status();
+        test_commands();
         test_activity();
     }
     printf("policy-broker-ok %u checks\n", checks);
