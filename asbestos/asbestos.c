@@ -1378,6 +1378,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         jit_active_frame = frame;
         jit_exec_ready();
 #endif
+        unsigned cycle_before = (unsigned) frame->cpu.cycle;
         in_jit = 1;
         interrupt = fiber_enter(block, frame, tlb);
         in_jit = 0;
@@ -1442,8 +1443,18 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 __atomic_load_n(frame->cpu.poked_ptr, __ATOMIC_RELAXED) &&
                 __atomic_exchange_n(frame->cpu.poked_ptr, false, __ATOMIC_ACQUIRE))
             interrupt = INT_TIMER;
-        if (interrupt == INT_NONE && (++frame->cpu.cycle & ((1 << 10) - 1)) == 0)
-            interrupt = INT_TIMER;
+        // Chained and inline-looked-up transitions count cycles in the
+        // gadgets and leave exactly when the count reaches a multiple of
+        // 1024 (inline_chain, indirect_lookup); end the quantum then too, so
+        // that code running mostly inside the gadgets still releases
+        // mem->lock every 1024 transitions for a waiting writer.
+        if (interrupt == INT_NONE) {
+            unsigned cycle_now = (unsigned) frame->cpu.cycle;
+            if (cycle_now != cycle_before && (cycle_now & ((1 << 10) - 1)) == 0)
+                interrupt = INT_TIMER;
+            else if ((++frame->cpu.cycle & ((1 << 10) - 1)) == 0)
+                interrupt = INT_TIMER;
+        }
     }
     // _poked is owned by the live poked_ptr channel. Do not restore the stale
     // snapshot captured when this fiber frame was entered.
