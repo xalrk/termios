@@ -240,6 +240,19 @@ t_git_profile() {
     test -z "$(git status --porcelain)" && echo "committed with the git settings"
 }
 
+# Cost of stat on a mount, against the guest filesystem: 3000 files, five
+# passes of readdir and lstat. The detail gives both times.
+t_stat_cost() {
+    for dir in $M/statcost $G/statcost; do
+        mkdir -p $dir || return 1
+        i=0
+        while [ "$i" -lt 3000 ]; do : > $dir/f$i; i=$((i + 1)); done
+        $P stat-loop $dir 1 > /dev/null || return 1
+    done
+    m=$($P stat-loop $M/statcost 5) && g=$($P stat-loop $G/statcost 5) || return 1
+    echo "mount: $m; guest filesystem: $g"
+}
+
 # --- Second session ---
 
 t_mode_persists() { m=$(stat -c %a $M/persist) && echo "mode $m" && test "$m" = 700; }
@@ -263,7 +276,7 @@ if [ "$PHASE" = 1 ]; then
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
-            git_status_guest git_clone_to_mount git_clone_links git_profile file_mount_replace mount_point_unlink \
+            git_status_guest git_clone_to_mount git_clone_links git_profile stat_cost file_mount_replace mount_point_unlink \
             mount_point_rmdir mount_point_rename mount_parent_rename; do
         check "$t" "t_$t"
     done

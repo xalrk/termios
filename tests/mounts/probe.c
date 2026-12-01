@@ -7,6 +7,7 @@
 //   mounts-probe fcntl-hold FILE SECONDS hold a POSIX write lock for a while
 //   mounts-probe fcntl-try FILE          print "locked" or "free"
 //   mounts-probe mmap-write FILE         write "mmap" at offset 0 through MAP_SHARED
+//   mounts-probe stat-loop DIR PASSES    lstat every entry of DIR PASSES times, print the time
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -15,7 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int fail(const char *what) {
@@ -96,6 +99,30 @@ int main(int argc, char **argv) {
         printf("mmap-write ok\n");
         return 0;
     }
-    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write ...\n", argv[0]);
+    if (argc == 4 && strcmp(argv[1], "stat-loop") == 0) {
+        int passes = atoi(argv[3]);
+        long count = 0;
+        struct timespec start, end;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        for (int pass = 0; pass < passes; pass++) {
+            DIR *dir = opendir(argv[2]);
+            if (dir == NULL)
+                return fail("opendir");
+            struct dirent *entry;
+            while ((entry = readdir(dir)) != NULL) {
+                char path[4096];
+                struct stat st;
+                snprintf(path, sizeof(path), "%s/%s", argv[2], entry->d_name);
+                if (lstat(path, &st) == 0)
+                    count++;
+            }
+            closedir(dir);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &end);
+        long ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
+        printf("%ld stats in %ld ms\n", count, ms);
+        return 0;
+    }
+    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write|stat-loop ...\n", argv[0]);
     return 2;
 }

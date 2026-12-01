@@ -64,6 +64,7 @@ git_clone_to_guest ok Clone from the mount into the guest filesystem
 git_status_guest ok git status in the guest filesystem; detail is the time taken
 git_clone_to_mount ok Clone from the guest filesystem into the mount
 git_clone_links ok A clone on the mount keeps the executable bit and symbolic link
+stat_cost ok Time five lstat passes over 3000 files on the mount and in the guest filesystem
 git_profile ok Commit and edit in a repository with the settings of termios files -d --git
 host_sees_content ok The host reads what the guest wrote
 host_sees_many_files ok The host lists the 500 files
