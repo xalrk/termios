@@ -35,7 +35,8 @@ characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
 PATH` mounts the folder at another path instead, such as `~/src`; that path
 must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. `--ro` mounts the folder
-read-only: every change through the mount fails with `EROFS`, for root as well.
+read-only: creating, writing, deleting, renaming and `chmod` through the mount
+fail with `EROFS`, for root as well (see the table below for the exceptions).
 
 TermiOS keeps a security-scoped bookmark for each mount in its preferences
 and mounts every folder again at the next launch, also after an app update.
@@ -94,7 +95,7 @@ filesystem's metadata database, keyed by path:
 | Timestamps | Modification times set in the guest reach the file. The guest reads them in whole seconds. |
 | Locks | `flock` locks are real locks on the file, also against other apps that use `flock`. POSIX record locks (`fcntl`) apply only between guest processes. |
 | Renames across the mount boundary | `rename` between a mount and the rest of the guest works when both are on the same volume and fails with `EXDEV` otherwise; `mv` then copies. |
-| Read-only mounts | Every change fails with `EROFS`. Files still show their usual mode bits. |
+| Read-only mounts | Creating, writing, deleting, renaming, `chmod` and `chown` fail with `EROFS`. Setting a file's times with `touch` is not refused, and neither is a hard link from the rest of the guest filesystem to a file on the mount, through which the file can be changed. Files still show mode `644`. |
 
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same
 filesystem code, and the "Mount tests" workflow runs it on every change to the
