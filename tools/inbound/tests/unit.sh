@@ -11,6 +11,11 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIT=$(cd "$HERE/.." && pwd)
 RUN_SHELL=${1:-sh}
+# The scripts run with a reduced PATH, so name the shell by its full path.
+set -- $RUN_SHELL
+first=$(command -v "$1") || { echo "no shell: $1" >&2; exit 2; }
+shift
+RUN_SHELL="$first $*"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 PASS=0

@@ -63,11 +63,6 @@ jobs:
             openssh-client rsync sshfs fuse3 mosh smbclient gcc libc6-dev dash busybox
           clang --version | head -1
 
-      - name: Unit tests for the guest scripts
-        run: |
-          sh tools/inbound/tests/unit.sh dash
-          sh tools/inbound/tests/unit.sh 'busybox sh'
-
       - name: Build
         run: make -C "$EMU" build-arm64-linux
 
@@ -131,3 +126,9 @@ jobs:
             inbound-work/ctl/*.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Unit tests for the guest scripts
+        if: always()
+        run: |
+          sh tools/inbound/tests/unit.sh dash
+          sh tools/inbound/tests/unit.sh 'busybox sh'
