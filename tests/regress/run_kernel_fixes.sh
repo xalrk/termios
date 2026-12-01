@@ -49,7 +49,7 @@ build regress_fcntl_lock_noinode
 check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 
 build regress_posix_timer
-for c in normal fork; do
+for c in normal fork signo ids thread_id; do
     check regress_posix_timer "$c: 0 failure(s)" "$c"
 done
 

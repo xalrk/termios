@@ -144,12 +144,96 @@ static void case_fork(void) {
     check(k_timer_delete(id) == 0, "parent: timer_delete");
 }
 
+// Guest timer ids and signal numbers are checked before the kernel indexes or
+// stores anything with them: timer_delete had no upper bound on the id,
+// timer_settime let id == TIMERS_MAX through and used an empty slot's NULL
+// timer, and timer_create stored any signal number for the timer thread to
+// send.
+#define BAD_SIGNO 0x40814800
+static void case_signo(void) {
+    puts("timer_create: signal numbers");
+    struct ksigevent sev = { .notify = SIGEV_SIGNAL_, .signo = BAD_SIGNO };
+    int id = -1;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "SIGEV_SIGNAL, signo 0x40814800: EINVAL");
+    sev.signo = 0;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "SIGEV_SIGNAL, signo 0: EINVAL");
+    sev.signo = -1;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "SIGEV_SIGNAL, signo -1: EINVAL");
+    sev.signo = 65;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "SIGEV_SIGNAL, signo 65: EINVAL");
+    sev.notify = SIGEV_THREAD_ID_;
+    sev.tid = (int) syscall(SYS_gettid);
+    sev.signo = BAD_SIGNO;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "SIGEV_THREAD_ID, signo 0x40814800: EINVAL");
+    // SIGEV_NONE sends nothing: its signal number is not looked at (Linux).
+    sev = (struct ksigevent) { .notify = SIGEV_NONE_, .signo = BAD_SIGNO };
+    long r = k_timer_create(CLOCK_MONOTONIC, &sev, &id);
+    check(r == 0, "SIGEV_NONE, any signo: accepted");
+    if (r == 0)
+        check(k_timer_delete(id) == 0, "...and deleted");
+    sev = (struct ksigevent) { .notify = SIGEV_SIGNAL_, .signo = SIGRTMIN + 2 };
+    r = k_timer_create(CLOCK_MONOTONIC, &sev, &id);
+    check(r == 0, "SIGEV_SIGNAL, a real-time signal: accepted");
+    if (r == 0)
+        k_timer_delete(id);
+}
+
+static void case_ids(void) {
+    puts("timer ids out of range or never created");
+    struct itimerspec v;
+    const int bad[] = { TIMERS_MAX, TIMERS_MAX + 1, 1000, -1, 0x7fffffff };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char what[96];
+        snprintf(what, sizeof(what), "timer_delete(%d): EINVAL", bad[i]);
+        check(einval(k_timer_delete(bad[i])), what);
+        snprintf(what, sizeof(what), "timer_settime(%d): EINVAL", bad[i]);
+        check(einval(k_timer_settime(bad[i], 0, &in_50ms, NULL)), what);
+        snprintf(what, sizeof(what), "timer_gettime(%d): EINVAL", bad[i]);
+        check(einval(k_timer_gettime(bad[i], &v)), what);
+        snprintf(what, sizeof(what), "timer_getoverrun(%d): EINVAL", bad[i]);
+        check(einval(k_timer_getoverrun(bad[i])), what);
+    }
+    // An in-range slot that was never created holds a NULL timer.
+    check(einval(k_timer_settime(5, 0, &in_50ms, NULL)), "timer_settime(5), never created: EINVAL");
+    check(einval(k_timer_delete(5)), "timer_delete(5), never created: EINVAL");
+    check(einval(k_timer_gettime(5, &v)), "timer_gettime(5), never created: EINVAL");
+    // ...and one that was created and deleted.
+    struct ksigevent sev = { .notify = SIGEV_NONE_ };
+    int id = -1;
+    if (k_timer_create(CLOCK_MONOTONIC, &sev, &id) == 0 && k_timer_delete(id) == 0) {
+        check(einval(k_timer_settime(id, 0, &in_50ms, NULL)), "timer_settime on a deleted id: EINVAL");
+        check(einval(k_timer_delete(id)), "timer_delete twice: EINVAL");
+    } else {
+        check(0, "create + delete a SIGEV_NONE timer");
+    }
+}
+
+// SIGEV_THREAD_ID naming a missing thread returned EINVAL with pids_lock
+// held; the next fork, kill or wait then hung.
+static void case_thread_id(void) {
+    puts("SIGEV_THREAD_ID naming a thread that does not exist");
+    struct ksigevent sev = { .notify = SIGEV_THREAD_ID_, .signo = SIGALRM, .tid = 999999 };
+    int id = -1;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "timer_create: EINVAL");
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(7);
+    int status = 0;
+    check(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7,
+          "fork + waitpid afterwards (pids_lock was released)");
+    check(kill(getpid(), 0) == 0, "kill(self, 0) afterwards");
+}
+
 int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     if (!strcmp(which, "normal")) case_normal();
     else if (!strcmp(which, "fork")) case_fork();
+    else if (!strcmp(which, "signo")) case_signo();
+    else if (!strcmp(which, "ids")) case_ids();
+    else if (!strcmp(which, "thread_id")) case_thread_id();
     else {
-        fprintf(stderr, "usage: %s normal|fork\n", argv[0]);
+        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id\n", argv[0]);
         return 2;
     }
     printf("%s: %d failure(s)\n", which, failures);
