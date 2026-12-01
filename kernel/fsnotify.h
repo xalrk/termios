@@ -69,6 +69,7 @@ struct fsnotify_obj {
     ino_t ino;      // inode of the entry itself (valid if has_ino)
     bool has_dir, has_ino, isdir;
     unsigned nlink;
+    unsigned long gen; // namespace generation before the lookup
     char name[256];
 };
 

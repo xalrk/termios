@@ -867,6 +867,8 @@ static void obj_clear(struct fsnotify_obj *obj) {
 
 void fsnotify_lookup(struct mount *mount, const char *path, struct fsnotify_obj *obj) {
     obj_clear(obj);
+    // Taken first: a rename after it makes the result unusable for the cache.
+    obj->gen = atomic_load(&namespace_gen);
     if (!mount_watched(mount, NULL))
         return;
     obj->mount = mount;
@@ -901,7 +903,7 @@ void fsnotify_opened(const struct fsnotify_obj *before, struct fd *fd) {
     if (!before->has_ino && before->has_dir)
         deliver_common(before->mount, true, before->dir, before->name, false, 0, IN_CREATE_, 0, true);
     if (before->has_dir && fd->inode != NULL && fd->inode->mount == before->mount)
-        fd_cache_store(fd, atomic_load(&namespace_gen), before);
+        fd_cache_store(fd, before->gen, before);
 }
 
 void fsnotify_path_changed(struct mount *mount, const char *path, uint32_t mask) {
