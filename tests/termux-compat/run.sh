@@ -1,0 +1,107 @@
+#!/bin/sh
+# Checks the Termux:API compatibility commands (app/termux-compat.sh) against
+# the stub termios in tests/selftest-script/bin: for each command, the exact
+# termios invocation it makes and its exit status. JSON output is saved to
+# OUT/json/NAME.json for check_json.py.
+#
+#   sh tests/termux-compat/run.sh OUT
+
+OUT=${1:?usage: run.sh OUT}
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+COMPAT=$ROOT/app/termux-compat.sh
+export PATH="$ROOT/tests/selftest-script/bin:$PATH"
+export STUB_STATE=${TMPDIR:-/tmp}/termux-stub
+export HOME=${TMPDIR:-/tmp}/termux-home
+rm -rf "$STUB_STATE" "$HOME"
+mkdir -p "$STUB_STATE" "$HOME" "$OUT/json"
+cd "$HOME" || exit 1
+passed=0
+failed=0
+
+# t NAME STATUS EXPECTED-CALL COMMAND [ARGUMENT...]: runs termux-COMMAND and
+# compares its exit status and the last termios call ("-" for none).
+t() {
+    label=$1 want=$2 call=$3
+    shift 3
+    : > "$STUB_STATE/calls"
+    sh "$COMPAT" "$@" > "$OUT/json/$label.out" 2> "$OUT/json/$label.err" < "${STDIN:-/dev/null}"
+    got=$?
+    last=$(tail -n 1 "$STUB_STATE/calls")
+    [ -n "$last" ] || last=-
+    # An expected call ending in "*]" matches by prefix.
+    case $call in
+    *'*]') prefix=${call%\*]}; [ "${last#"$prefix"}" != "$last" ] && call=$last ;;
+    esac
+    if [ "$got" -ne "$want" ]; then
+        echo "FAIL $label: status $got, expected $want ($(head -c 200 "$OUT/json/$label.err"))"
+        failed=$((failed + 1))
+    elif [ "$last" != "$call" ]; then
+        echo "FAIL $label: called '$last', expected '$call'"
+        failed=$((failed + 1))
+    else
+        echo "PASS $label"
+        passed=$((passed + 1))
+    fi
+}
+
+t notification 0 'termios [notify] [-t] [Build] [--] [done]' notification -t Build -c done --priority high -i 7
+STDIN=$HOME/content
+echo 'from stdin' > "$STDIN"
+t notification-stdin 0 'termios [notify] [--] [from stdin]' notification
+STDIN=
+t notification-remove 1 - notification-remove 7
+t toast 0 - toast -g top hello
+t open-url 0 'termios [open] [--] [https://example.com/]' open-url https://example.com/
+t open-scheme 0 'termios [open] [-a] [--] [mailto:a@example.com]' open mailto:a@example.com
+echo hi > "$HOME/note.txt"
+t open-file 0 'termios [open-in] [--] [note.txt]' open note.txt
+t open-send 0 'termios [share] [--] [note.txt]' open --send note.txt
+t open-missing 1 - open no-such-file
+t share 0 'termios [share] [-t] [Title] [--] [note.txt]' share -t Title note.txt
+t share-view 0 'termios [open-in] [--] [note.txt]' share -a view note.txt
+t dialog-list 0 - dialog -l
+t dialog-confirm 0 'termios [dialog] [confirm] [--] [Proceed?]' dialog confirm -t Proceed?
+t dialog-text 0 'termios [dialog] [input] [--] [Name]' dialog -t Name
+STUB_ANSWER=b t dialog-radio 0 'termios [dialog] [choose] [--] [Pick] [a] [b] [c]' dialog radio -t Pick -v a,b,c
+t dialog-date 2 - dialog date
+t battery-status 0 'termios [info]' battery-status
+t brightness 0 'termios [brightness] [0.502]' brightness 128
+t brightness-auto 1 - brightness auto
+t vibrate 0 'termios [haptic] [heavy]' vibrate -d 500 -f
+t torch 0 'termios [torch] [on]' torch on
+t torch-bad 2 - torch maybe
+t tts-engines 0 - tts-engines
+t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
+t speech-to-text 0 'termios [listen]' speech-to-text
+echo '51.5,-0.12' > "$HOME/location"
+TERMIOS_LOCATION_DEVICE=$HOME/location t location 0 - location -r once
+t sensor-list 0 - sensor -l
+t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity
+t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
+t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5
+t microphone-quit 1 - microphone-record -q
+t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/file.tar.gz?x=1]' \
+    download https://example.com/file.tar.gz?x=1
+t fingerprint 0 'termios [auth] [-b] [--] [Unlock]' fingerprint -t Unlock
+t storage-get 0 "termios [pick] [-a] [--] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.jpg
+t setup-storage 1 'termios [help]' setup-storage
+t info 0 'termios [info]' info
+t reload-settings 0 - reload-settings
+t change-repo 0 - change-repo
+for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
+        sms-send contact-list call-log media-player nfc usb; do
+    t "$stub" 1 - "$stub"
+done
+t pkg-help 0 - pkg help
+t pkg-bad 2 - pkg frobnicate
+
+# storage-get moves the picked file into place.
+if [ -f "$HOME/picked.jpg" ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
+else echo "FAIL storage-get wrote the file"; failed=$((failed + 1)); fi
+# Impossible commands explain themselves on stderr.
+if grep -q 'not possible on iOS' "$OUT/json/sms-send.err"; then echo "PASS stubs explain"; passed=$((passed + 1))
+else echo "FAIL stubs explain"; failed=$((failed + 1)); fi
+
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]

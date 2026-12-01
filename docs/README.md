@@ -24,6 +24,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [FILES.md](FILES.md) | Mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, the event log, notifications that ask, memory and scheduled launches. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | The permission policy for Linux programs: capabilities, prompts, Keychain storage, safe mode and `termios-permissions`. |
+| [TERMUX_COMPAT.md](TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux: what works, what differs, what iOS does not allow. |
 | [SELFTEST.md](SELFTEST.md) | `termios selftest`: the on-device self-test, its guided checks and its report format. |
 | [termios-mcp](../tools/termios-mcp/README.md) | MCP server that offers the guest commands as tools to MCP clients in the guest. |
 | [LIMITATIONS.md](LIMITATIONS.md) | Security model, compatibility settings, incomplete Linux facilities and unsupported workloads. |
