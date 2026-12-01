@@ -9,8 +9,106 @@
  * the xterm.js renderer instead of Ghostty WebGL/Canvas2D.
  */
 
+// Pure helpers, kept free of DOM and xterm.js so tests/terminal can load this
+// file with plain node.
+const TerminalBridgeHelpers = (() => {
+    'use strict';
+
+    const PASTE_START = '\x1b[200~';
+    const PASTE_END = '\x1b[201~';
+
+    // Text as a terminal paste: line breaks become CR, like a typed Enter.
+    // In bracketed paste mode the text is wrapped in paste markers, and any
+    // markers inside it are dropped so pasted text cannot end the paste
+    // early and have the rest run as typed commands.
+    function preparePaste(text, bracketed) {
+        let data = String(text ?? '').replace(/\r\n|\n/g, '\r');
+        if (!bracketed)
+            return data;
+        data = data.split(PASTE_START).join('').split(PASTE_END).join('');
+        return PASTE_START + data + PASTE_END;
+    }
+
+    // Whether the program takes scroll gestures itself: on the alternate
+    // screen (which has no scrollback) or with mouse reporting that includes
+    // the wheel. X10 mode reports button presses only.
+    function wantsApplicationScroll(mouseTrackingMode, bufferType) {
+        if (bufferType === 'alternate')
+            return true;
+        return mouseTrackingMode === 'vt200' || mouseTrackingMode === 'drag' || mouseTrackingMode === 'any';
+    }
+
+    // Turns pixel deltas into whole lines, carrying the partial line over to
+    // the next call and dropping it when the direction changes.
+    function scrollLines(state, deltaY, lineHeight) {
+        if (!Number.isFinite(deltaY) || !Number.isFinite(lineHeight) || lineHeight <= 0)
+            return 0;
+        if (deltaY * state.remainder < 0)
+            state.remainder = 0;
+        state.remainder += deltaY;
+        const lines = Math.trunc(state.remainder / lineHeight) || 0;
+        state.remainder -= lines * lineHeight;
+        return lines;
+    }
+
+    // OSC 52 payload "<selections>;<base64>". Returns {query: true} for a
+    // read request, {text} for a write, or null when malformed or too large.
+    function parseOsc52(data, maxLength = 1 << 20) {
+        const value = String(data ?? '');
+        const split = value.indexOf(';');
+        if (split < 0)
+            return null;
+        const selections = value.slice(0, split);
+        const payload = value.slice(split + 1);
+        if (!/^[cpqs0-7]*$/.test(selections))
+            return null;
+        if (payload === '?')
+            return {query: true};
+        if (payload.length === 0 || payload.length > maxLength)
+            return null;
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload) || payload.length % 4 === 1)
+            return null;
+        let binary;
+        try {
+            binary = atob(payload);
+        } catch (error) {
+            return null;
+        }
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++)
+            bytes[i] = binary.charCodeAt(i);
+        try {
+            return {text: new TextDecoder('utf-8', {fatal: true}).decode(bytes)};
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // The link whose range covers the 1-based cell (x, y). Link ranges are
+    // inclusive and can span rows.
+    function linkContaining(links, x, y) {
+        for (const link of links || []) {
+            const range = link?.range;
+            if (!range?.start || !range?.end)
+                continue;
+            const afterStart = y > range.start.y || (y === range.start.y && x >= range.start.x);
+            const beforeEnd = y < range.end.y || (y === range.end.y && x <= range.end.x);
+            if (afterStart && beforeEnd)
+                return link;
+        }
+        return null;
+    }
+
+    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining};
+})();
+
+if (typeof module === 'object' && module.exports)
+    module.exports = TerminalBridgeHelpers;
+
 (async () => {
     'use strict';
+    if (typeof window === 'undefined')
+        return;
 
     window.exports = {
         write() {},
@@ -96,6 +194,9 @@
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    let replaying = 0;
+    let reportedFocus = null;
+    const applicationScrollState = {remainder: 0};
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -114,7 +215,10 @@
         allowTransparency: true,
         scrollback: 10000,
         convertEol: false,
-        disableStdin: true,  // iOS handles text input natively
+        // Keyboard input comes from TerminalView, and the hidden textarea is
+        // made read-only below. Stdin stays enabled so that xterm.js can
+        // answer the program: device attribute and cursor position reports,
+        // colour queries, mouse reports.
         allowProposedApi: true,
         overviewRuler: {width: 0},
         smoothScrollDuration: 0,
@@ -127,16 +231,29 @@
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
+        // Replayed output was answered once already; do not answer its
+        // queries again.
+        if (replaying)
+            return;
         native.sendInput(data);
-        syncApplicationCursor();
+        syncModes();
     });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
     });
     term.onScroll(scheduleScrollSync);
-    term.onCursorMove(syncApplicationCursor);
+    term.onCursorMove(syncModes);
+    term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    term.parser.registerOscHandler(52, (data) => {
+        // Clipboard writes only. Read requests are ignored so that output
+        // cannot pull the clipboard contents into the terminal.
+        const request = TerminalBridgeHelpers.parseOsc52(data);
+        if (request && typeof request.text === 'string' && request.text.length > 0 && !replaying)
+            native.clipboardWrite(request.text);
+        return true;
+    });
 
     term.open(terminalElement);
     installNativeFocusAdapter();
@@ -144,7 +261,7 @@
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
-    syncApplicationCursor();
+    syncModes();
     scheduleScrollSync();
 
     // ── Resize handling ──────────────────────────────────────────────────────
@@ -174,9 +291,7 @@
     window.exports = {
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            term.write(bytes, scheduleScrollSync);
-            if (bytes.includes(0x1b))
-                syncApplicationCursor();
+            term.write(bytes, afterWrite);
         },
         getSize() {
             return [term.cols, term.rows];
@@ -199,10 +314,33 @@
             term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(a - b) + 1);
         },
         selectAll() { term.selectAll(); },
+        // The URL of the link at a point: OSC 8 hyperlinks and plain URLs
+        // found by the web links addon, both through xterm.js's link
+        // providers, which answer synchronously.
+        linkAt(x, y) {
+            const cell = selectionCell(x, y);
+            if (!cell)
+                return null;
+            const line = cell.row + 1;
+            const links = [];
+            for (const provider of term._core?._linkProviderService?.linkProviders || []) {
+                try {
+                    provider.provideLinks(line, (found) => {
+                        if (Array.isArray(found))
+                            links.push(...found);
+                    });
+                } catch (error) {
+                    native.log(`terminal link lookup failed: ${error}`);
+                }
+            }
+            const link = TerminalBridgeHelpers.linkContaining(links, cell.col + 1, line);
+            return link ? String(link.text) : null;
+        },
         clearSelection() { selectionAnchor = null; term.clearSelection(); },
         setFocused(focused) {
             terminalElement.classList.toggle('terminal-focused', !!focused);
             setXtermAppActive(!!focused);
+            reportFocus(!!focused);
         },
         scrollToBottom() {
             term.scrollToBottom();
@@ -247,6 +385,41 @@
             term.clear();
             term.scrollToBottom();
             scheduleScrollSync();
+        },
+        // Scroll gestures for a program that takes them itself (see
+        // wantsApplicationScroll). Each line scrolled becomes a wheel event
+        // at the touch location, which xterm.js turns into a mouse wheel
+        // report in the program's encoding, or into an arrow key on the
+        // alternate screen, like xterm's alternate scroll mode.
+        applicationScroll(deltaY, x, y) {
+            const lines = TerminalBridgeHelpers.scrollLines(applicationScrollState, deltaY, getCellSize().height);
+            const count = Math.min(Math.abs(lines), 100);
+            for (let i = 0; i < count; i++) {
+                term.element?.dispatchEvent(new WheelEvent('wheel', {
+                    deltaY: Math.sign(lines),
+                    deltaMode: WheelEvent.DOM_DELTA_LINE,
+                    clientX: x,
+                    clientY: y,
+                    bubbles: true,
+                    cancelable: true,
+                }));
+            }
+        },
+        // Output shown before the web content process was restarted.
+        replay(data) {
+            replaying++;
+            term.write(latin1StringToBytes(data), () => {
+                replaying--;
+                afterWrite();
+            });
+        },
+        paste(text) {
+            const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
+            if (data.length > 0)
+                native.sendInput(data);
+            term.scrollToBottom();
+            scheduleScrollSync();
+            return true;
         },
         setUserGesture() {},
         setAccessibilityEnabled() {},
@@ -388,8 +561,27 @@
         lastNativeScrollTop = scrollTop;
     }
 
-    function syncApplicationCursor() {
-        syncProp('applicationCursor', !!term.modes?.applicationCursorKeysMode);
+    // Focus in/out reports (DECSET 1004). The hidden textarea never takes
+    // focus, so xterm.js does not send these itself; the app being active
+    // stands in for window focus.
+    function reportFocus(focused) {
+        if (reportedFocus === focused)
+            return;
+        reportedFocus = focused;
+        if (term.modes.sendFocusMode)
+            native.sendInput(focused ? '\x1b[I' : '\x1b[O');
+    }
+
+    function afterWrite() {
+        scheduleScrollSync();
+        syncModes();
+    }
+
+    function syncModes() {
+        const modes = term.modes;
+        syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
+        syncProp('applicationScroll',
+            TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
     }
 
     function syncProp(name, value) {

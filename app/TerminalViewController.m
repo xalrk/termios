@@ -19,6 +19,15 @@
 #include "kernel/calls.h"
 #include "fs/devices.h"
 
+// Lets a drag that starts on a key scroll the extra keys.
+@interface BarKeyScrollView : UIScrollView
+@end
+@implementation BarKeyScrollView
+- (BOOL)touchesShouldCancelInContentView:(UIView *)view {
+    return YES;
+}
+@end
+
 @interface TerminalViewController () <UIGestureRecognizerDelegate>
 
 @property UITapGestureRecognizer *tapRecognizer;
@@ -46,6 +55,10 @@
 
 @property int sessionPid;
 @property (nonatomic) Terminal *sessionTerminal;
+
+@property NSArray<NSDictionary *> *extraKeys;
+@property unsigned arrowModifiers;
+@property BOOL arrowModifiersHeld;
 
 @property BOOL ignoreKeyboardMotion;
 @property (nonatomic) BOOL hasExternalKeyboard;
@@ -86,6 +99,7 @@
                selector:@selector(keyboardDidSomething:)
                    name:UIKeyboardDidChangeFrameNotification
                  object:nil];
+    [self installExtraKeys];
     [self _updateStyleFromPreferences:NO];
     
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
@@ -192,6 +206,7 @@
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
     const char *envp = "TERM=xterm-256color\0"
+        "COLORTERM=truecolor\0"
 #if defined(GUEST_ARM64)
         "PYTHONMALLOC=malloc\0"
 #endif
@@ -215,6 +230,7 @@
     argv_arr[command.count] = NULL;
     const char *envp_arr[] = {
         "TERM=xterm-256color",
+        "COLORTERM=truecolor",
         NULL,
     };
     const char *const *argv = argv_arr;
@@ -451,13 +467,134 @@
 }
     
 - (IBAction)pressArrow:(ArrowBarButton *)sender {
+    TerminalKey key;
     switch (sender.direction) {
-        case ArrowUp: [self pressKey:[self.terminal arrow:'A']]; break;
-        case ArrowDown: [self pressKey:[self.terminal arrow:'B']]; break;
-        case ArrowLeft: [self pressKey:[self.terminal arrow:'D']]; break;
-        case ArrowRight: [self pressKey:[self.terminal arrow:'C']]; break;
-        case ArrowNone: break;
+        case ArrowUp: key = TerminalKeyUp; break;
+        case ArrowDown: key = TerminalKeyDown; break;
+        case ArrowLeft: key = TerminalKeyLeft; break;
+        case ArrowRight: key = TerminalKeyRight; break;
+        default: return;
     }
+    // Sticky Control or Alt applies to every repeat of one swipe.
+    if (!sender.isTracking || !self.arrowModifiersHeld) {
+        self.arrowModifiers = [self.termView consumeStickyModifiers];
+        self.arrowModifiersHeld = sender.isTracking;
+    }
+    [self.termView sendKey:key modifiers:self.arrowModifiers];
+}
+
+- (void)arrowTrackingEnded:(id)sender {
+    self.arrowModifiersHeld = NO;
+}
+
+#pragma mark Extra keys
+
+// Keys the on-screen keyboard lacks or hides on its symbol pages, in a strip
+// that scrolls sideways where the bar has room.
+- (NSArray<NSDictionary *> *)extraKeyDefinitions {
+    return @[
+        @{@"title": @"⇤", @"label": @"Shift Tab", @"key": @(TerminalKeyTab), @"mods": @(TerminalModShift)},
+        @{@"title": @"⌥", @"label": @"Alt", @"toggle": @YES},
+        @{@"title": @"⇧↵", @"label": @"Newline", @"key": @(TerminalKeyEnter), @"mods": @(TerminalModShift)},
+        @{@"title": @"~", @"label": @"Tilde", @"text": @"~"},
+        @{@"title": @"|", @"label": @"Vertical Bar", @"text": @"|"},
+        @{@"title": @"/", @"label": @"Slash", @"text": @"/"},
+        @{@"title": @"\\", @"label": @"Backslash", @"text": @"\\"},
+        @{@"title": @"`", @"label": @"Backtick", @"text": @"`"},
+        @{@"title": @"-", @"label": @"Hyphen", @"text": @"-"},
+        @{@"title": @"Home", @"label": @"Home", @"key": @(TerminalKeyHome)},
+        @{@"title": @"End", @"label": @"End", @"key": @(TerminalKeyEnd)},
+        @{@"title": @"PgUp", @"label": @"Page Up", @"key": @(TerminalKeyPageUp)},
+        @{@"title": @"PgDn", @"label": @"Page Down", @"key": @(TerminalKeyPageDown)},
+    ];
+}
+
+- (void)installExtraKeys {
+    ArrowBarButton *arrows = nil;
+    for (id button in self.barButtons) {
+        if ([button isKindOfClass:ArrowBarButton.class])
+            arrows = button;
+    }
+    if (arrows == nil)
+        return;
+    [arrows addTarget:self action:@selector(arrowTrackingEnded:)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+
+    // The flexible spacer after the arrows hosts the strip.
+    NSArray<UIView *> *arranged = self.bar.arrangedSubviews;
+    NSUInteger arrowsIndex = [arranged indexOfObject:arrows];
+    if (arrowsIndex == NSNotFound || arrowsIndex + 1 >= arranged.count)
+        return;
+    UIView *spacer = arranged[arrowsIndex + 1];
+    if (spacer.class != UIView.class || spacer.subviews.count != 0)
+        return;
+
+    self.extraKeys = [self extraKeyDefinitions];
+    NSMutableArray<BarButton *> *buttons = [NSMutableArray new];
+    for (NSUInteger i = 0; i < self.extraKeys.count; i++) {
+        NSDictionary *definition = self.extraKeys[i];
+        NSString *title = definition[@"title"];
+        BarButton *button = [BarButton buttonWithType:UIButtonTypeCustom];
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        button.toggleable = [definition[@"toggle"] boolValue];
+        button.tag = (NSInteger) i;
+        UIFont *font = [UIFont systemFontOfSize:title.length > 2 ? 14 : 18];
+        button.titleLabel.font = font;
+        [button setTitle:title forState:UIControlStateNormal];
+        button.accessibilityLabel = definition[@"label"];
+        [button setUpKeyAppearance];
+        [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
+        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
+        if (button.toggleable)
+            self.termView.altKey = button;
+        [buttons addObject:button];
+    }
+
+    UIStackView *keys = [[UIStackView alloc] initWithArrangedSubviews:buttons];
+    keys.axis = UILayoutConstraintAxisHorizontal;
+    keys.spacing = self.bar.spacing;
+    keys.translatesAutoresizingMaskIntoConstraints = NO;
+    BarKeyScrollView *strip = [BarKeyScrollView new];
+    strip.translatesAutoresizingMaskIntoConstraints = NO;
+    strip.showsHorizontalScrollIndicator = NO;
+    strip.showsVerticalScrollIndicator = NO;
+    strip.alwaysBounceVertical = NO;
+    strip.delaysContentTouches = NO;
+    [strip addSubview:keys];
+    [spacer addSubview:strip];
+    [NSLayoutConstraint activateConstraints:@[
+        [strip.leadingAnchor constraintEqualToAnchor:spacer.leadingAnchor],
+        [strip.trailingAnchor constraintEqualToAnchor:spacer.trailingAnchor],
+        [strip.topAnchor constraintEqualToAnchor:spacer.topAnchor],
+        [strip.bottomAnchor constraintEqualToAnchor:spacer.bottomAnchor],
+        [keys.leadingAnchor constraintEqualToAnchor:strip.contentLayoutGuide.leadingAnchor],
+        [keys.trailingAnchor constraintEqualToAnchor:strip.contentLayoutGuide.trailingAnchor],
+        [keys.topAnchor constraintEqualToAnchor:strip.contentLayoutGuide.topAnchor],
+        [keys.bottomAnchor constraintEqualToAnchor:strip.contentLayoutGuide.bottomAnchor],
+        // One point short so the keys' shadow is not clipped.
+        [keys.heightAnchor constraintEqualToAnchor:strip.frameLayoutGuide.heightAnchor constant:-1],
+    ]];
+    self.barButtons = [self.barButtons arrayByAddingObjectsFromArray:buttons];
+}
+
+- (void)pressExtraKey:(UIButton *)sender {
+    if (sender.tag < 0 || (NSUInteger) sender.tag >= self.extraKeys.count)
+        return;
+    NSDictionary *definition = self.extraKeys[(NSUInteger) sender.tag];
+    if ([definition[@"toggle"] boolValue]) {
+        sender.selected = !sender.selected;
+        return;
+    }
+    NSString *text = definition[@"text"];
+    if (text != nil) {
+        [self.termView insertText:text];
+        return;
+    }
+    TerminalKey key = (TerminalKey) [definition[@"key"] intValue];
+    unsigned modifiers = [definition[@"mods"] unsignedIntValue] | [self.termView consumeStickyModifiers];
+    [self.termView sendKey:key modifiers:modifiers];
 }
 
 - (void)switchTerminal:(UIKeyCommand *)sender {
@@ -489,29 +626,17 @@
                                         action:@selector(switchTerminal:)]];
         }
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"+"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(increaseFontSize:)
-                      discoverabilityTitle:@"Increase Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Increase Font Size" image:nil action:@selector(increaseFontSize:) input:@"+" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand keyCommandWithInput:@"="
                              modifierFlags:UIKeyModifierCommand
                                     action:@selector(increaseFontSize:)]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"-"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(decreaseFontSize:)
-                      discoverabilityTitle:@"Decrease Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Decrease Font Size" image:nil action:@selector(decreaseFontSize:) input:@"-" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"0"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(resetFontSize:)
-                      discoverabilityTitle:@"Reset Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Reset Font Size" image:nil action:@selector(resetFontSize:) input:@"0" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@","
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(showAbout:)
-                      discoverabilityTitle:@"Settings"]];
+         [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
     }
     return commands;
 }

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Terminal tests that need no device: key sequences (C), bridge helpers
+# (node) and the bridge in headless Chromium (skipped without a browser).
+set -eu
+cd "$(dirname "$0")/../.."
+
+out="$(mktemp)"
+trap 'rm -f "$out"' EXIT
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/keys_test.c
+"$out"
+
+node --test tests/terminal/bridge.test.js
+
+if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
+    node tests/terminal/browser-test.js "$@"
+else
+    node --experimental-websocket tests/terminal/browser-test.js "$@"
+fi

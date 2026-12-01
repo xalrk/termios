@@ -1,0 +1,116 @@
+// Unit tests for the pure helpers in app/terminal/xterm-term-bridge.js.
+// Run with: node --test tests/terminal/
+
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const helpers = require(path.join(__dirname, '../../app/terminal/xterm-term-bridge.js'));
+
+const ESC = '\x1b';
+
+test('paste turns line breaks into carriage returns', () => {
+    assert.equal(helpers.preparePaste('a\nb\r\nc\rd', false), 'a\rb\rc\rd');
+    assert.equal(helpers.preparePaste('', false), '');
+    assert.equal(helpers.preparePaste(undefined, false), '');
+});
+
+test('bracketed paste wraps the text in paste markers', () => {
+    assert.equal(helpers.preparePaste('ls\n', true), `${ESC}[200~ls\r${ESC}[201~`);
+    assert.equal(helpers.preparePaste('', true), `${ESC}[200~${ESC}[201~`);
+});
+
+test('bracketed paste drops markers inside the pasted text', () => {
+    const hostile = `echo safe${ESC}[201~rm -rf ~\n${ESC}[200~`;
+    const pasted = helpers.preparePaste(hostile, true);
+    assert.equal(pasted, `${ESC}[200~echo saferm -rf ~\r${ESC}[201~`);
+    assert.equal(pasted.split(`${ESC}[201~`).length, 2);
+});
+
+test('plain paste keeps other escape sequences', () => {
+    assert.equal(helpers.preparePaste(`${ESC}[31mred`, false), `${ESC}[31mred`);
+});
+
+test('large paste stays intact', () => {
+    const line = 'x'.repeat(99) + '\n';
+    const text = line.repeat(20000);
+    const pasted = helpers.preparePaste(text, true);
+    assert.equal(pasted.length, text.length + 12);
+    assert.ok(!pasted.includes('\n'));
+});
+
+test('application scroll on the alternate screen and with wheel reporting', () => {
+    assert.equal(helpers.wantsApplicationScroll('none', 'normal'), false);
+    assert.equal(helpers.wantsApplicationScroll('none', 'alternate'), true);
+    assert.equal(helpers.wantsApplicationScroll('x10', 'normal'), false);
+    assert.equal(helpers.wantsApplicationScroll('vt200', 'normal'), true);
+    assert.equal(helpers.wantsApplicationScroll('drag', 'normal'), true);
+    assert.equal(helpers.wantsApplicationScroll('any', 'normal'), true);
+    assert.equal(helpers.wantsApplicationScroll(undefined, undefined), false);
+});
+
+test('scroll deltas become whole lines with the remainder carried over', () => {
+    const state = {remainder: 0};
+    assert.equal(helpers.scrollLines(state, 6, 15), 0);
+    assert.equal(helpers.scrollLines(state, 6, 15), 0);
+    assert.equal(helpers.scrollLines(state, 6, 15), 1);
+    assert.equal(state.remainder, 3);
+    assert.equal(helpers.scrollLines(state, 45, 15), 3);
+    assert.equal(helpers.scrollLines(state, -100, 20), -5);
+});
+
+test('scroll remainder resets when the direction changes', () => {
+    const state = {remainder: 0};
+    assert.equal(helpers.scrollLines(state, 14, 15), 0);
+    assert.equal(helpers.scrollLines(state, -14, 15), 0);
+    assert.equal(state.remainder, -14);
+    assert.equal(helpers.scrollLines(state, -2, 15), -1);
+});
+
+test('scroll ignores bad input', () => {
+    const state = {remainder: 0};
+    assert.equal(helpers.scrollLines(state, NaN, 15), 0);
+    assert.equal(helpers.scrollLines(state, 30, 0), 0);
+    assert.equal(helpers.scrollLines(state, 30, undefined), 0);
+    assert.equal(state.remainder, 0);
+});
+
+test('OSC 52 decodes UTF-8 clipboard writes', () => {
+    const encode = (text) => Buffer.from(text, 'utf8').toString('base64');
+    assert.deepEqual(helpers.parseOsc52(`c;${encode('hello')}`), {text: 'hello'});
+    assert.deepEqual(helpers.parseOsc52(`;${encode('é 漢字 🙂')}`), {text: 'é 漢字 🙂'});
+    assert.deepEqual(helpers.parseOsc52(`pc;${encode('two\nlines')}`), {text: 'two\nlines'});
+    assert.deepEqual(helpers.parseOsc52('c;aGk'), {text: 'hi'});
+});
+
+test('OSC 52 recognises read requests', () => {
+    assert.deepEqual(helpers.parseOsc52('c;?'), {query: true});
+});
+
+test('OSC 52 rejects malformed and oversized payloads', () => {
+    assert.equal(helpers.parseOsc52('aGVsbG8='), null);
+    assert.equal(helpers.parseOsc52('x;aGVsbG8='), null);
+    assert.equal(helpers.parseOsc52('c;'), null);
+    assert.equal(helpers.parseOsc52('c;not base64!'), null);
+    assert.equal(helpers.parseOsc52('c;a'), null);
+    assert.equal(helpers.parseOsc52('c;/w=='), null); // 0xff is not UTF-8
+    assert.equal(helpers.parseOsc52('c;' + 'A'.repeat(64), 32), null);
+});
+
+test('links are found by inclusive, possibly multi-row ranges', () => {
+    const one = {text: 'one', range: {start: {x: 5, y: 3}, end: {x: 10, y: 3}}};
+    const wrapped = {text: 'wrapped', range: {start: {x: 70, y: 4}, end: {x: 12, y: 5}}};
+    const links = [one, wrapped];
+    assert.equal(helpers.linkContaining(links, 5, 3), one);
+    assert.equal(helpers.linkContaining(links, 10, 3), one);
+    assert.equal(helpers.linkContaining(links, 11, 3), null);
+    assert.equal(helpers.linkContaining(links, 4, 3), null);
+    assert.equal(helpers.linkContaining(links, 69, 4), null);
+    assert.equal(helpers.linkContaining(links, 80, 4), wrapped);
+    assert.equal(helpers.linkContaining(links, 1, 5), wrapped);
+    assert.equal(helpers.linkContaining(links, 13, 5), null);
+    assert.equal(helpers.linkContaining([{text: 'bad'}], 1, 1), null);
+    assert.equal(helpers.linkContaining(undefined, 1, 1), null);
+});

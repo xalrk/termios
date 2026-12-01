@@ -7,6 +7,7 @@
 
 #import "ScrollbarView.h"
 #import "TerminalView.h"
+#import "TerminalKeys.h"
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
@@ -37,9 +38,11 @@ struct rowcol {
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
+@property UIPanGestureRecognizer *applicationScrollRecognizer;
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
+@property (nullable) NSString *linkAtPress;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -69,6 +72,14 @@ struct rowcol {
     scrollbarView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.clipsToBounds = YES;
     [self addSubview:scrollbarView];
+
+    // Takes over from the scroll view's pan when the program handles
+    // scrolling itself. Touch only: pointer and trackpad scrolling already
+    // reach xterm.js as wheel events.
+    UIPanGestureRecognizer *applicationScrollRecognizer = self.applicationScrollRecognizer =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleApplicationScroll:)];
+    applicationScrollRecognizer.enabled = NO;
+    [scrollbarView addGestureRecognizer:applicationScrollRecognizer];
 #if USE_XTERM_RENDERER
     UILongPressGestureRecognizer *selectionGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
     [self addGestureRecognizer:selectionGesture];
@@ -112,7 +123,9 @@ struct rowcol {
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
-    if (object == _terminal) {
+    if (object == _terminal && [keyPath isEqualToString:@"applicationScroll"]) {
+        [self updateApplicationScroll];
+    } else if (object == _terminal) {
         if (_terminal.loaded) {
             [self installTerminalView];
             [self _updateStyle];
@@ -125,15 +138,19 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         [_terminal removeObserver:self forKeyPath:@"loaded"];
+        [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
     }
 
     _terminal = terminal;
     self.selectedText = nil;
-    if (_terminal == nil)
+    if (_terminal == nil) {
+        [self updateApplicationScroll];
         return;
+    }
     [self _updateStyle];
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
+    [_terminal addObserver:self forKeyPath:@"applicationScroll" options:NSKeyValueObservingOptionInitial context:nil];
     [self installTerminalView];
 }
 
@@ -343,6 +360,25 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }
 
+- (void)updateApplicationScroll {
+    BOOL applicationScroll = self.terminal.applicationScroll;
+    self.scrollbarView.scrollEnabled = !applicationScroll;
+    self.applicationScrollRecognizer.enabled = applicationScroll;
+}
+
+- (void)handleApplicationScroll:(UIPanGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateChanged || !self.terminal.loaded)
+        return;
+    WKWebView *webView = self.terminal.webView;
+    CGPoint translation = [recognizer translationInView:webView];
+    [recognizer setTranslation:CGPointZero inView:webView];
+    CGPoint location = [recognizer locationInView:webView];
+    // Dragging the content up scrolls down, as in the scroll view.
+    [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.applicationScroll?.(%f, %f, %f)",
+                                 -translation.y, location.x, location.y]
+              completionHandler:nil];
+}
+
 - (void)setKeyboardAppearance:(UIKeyboardAppearance)keyboardAppearance {
     BOOL needsFirstResponderDance = self.isFirstResponder && _keyboardAppearance != keyboardAppearance;
     if (needsFirstResponderDance) {
@@ -363,32 +399,62 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 // implementing these makes a keyboard pop up when this view is first responder
 
+static BOOL consumeStickyKey(UIButton *key) {
+    if (key == nil)
+        return NO;
+    if (key.highlighted)
+        key.selected = YES;
+    if (!key.selected)
+        return NO;
+    if (!key.highlighted)
+        key.selected = NO;
+    return YES;
+}
+
+- (unsigned)consumeStickyModifiers {
+    unsigned modifiers = 0;
+    if (consumeStickyKey(self.controlKey))
+        modifiers |= TerminalModControl;
+    if (consumeStickyKey(self.altKey))
+        modifiers |= TerminalModAlt;
+    return modifiers;
+}
+
+- (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    NSString *sequence = [self sequenceForKey:key modifiers:modifiers];
+    if (sequence != nil)
+        [self sendString:sequence];
+}
+
 - (void)insertText:(NSString *)text {
     self.markedText = nil;
+    if (text.length == 0)
+        return;
 
-    if (self.controlKey.highlighted)
-        self.controlKey.selected = YES;
-    if (self.controlKey.selected) {
-        if (!self.controlKey.highlighted)
-            self.controlKey.selected = NO;
-        if (text.length == 1)
-            return [self insertControlChar:[text characterAtIndex:0]];
+    unsigned modifiers = [self consumeStickyModifiers];
+    if ((modifiers & TerminalModControl) && text.length == 1) {
+        int byte = terminal_control_byte([text characterAtIndex:0]);
+        if (byte < 0)
+            return;
+        char bytes[2] = {'\x1b', (char) byte};
+        BOOL alt = (modifiers & TerminalModAlt) != 0;
+        [self.terminal sendInput:[NSData dataWithBytes:bytes + (alt ? 0 : 1) length:alt ? 2 : 1]];
+        return;
     }
 
     text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
+    if (modifiers & TerminalModAlt)
+        text = [@"\x1b" stringByAppendingString:text];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     [self.terminal sendInput:data];
 }
 
 - (void)insertControlChar:(char)ch {
-    if (strchr(controlKeys, ch) != NULL) {
-        if (ch == ' ') ch = '\0';
-        if (ch == '2') ch = '@';
-        if (ch == '6') ch = '^';
-        if (ch != '\0')
-            ch = toupper(ch) ^ 0x40;
-        [self.terminal sendInput:[NSData dataWithBytes:&ch length:1]];
-    }
+    int byte = terminal_control_byte((unsigned char) ch);
+    if (byte < 0)
+        return;
+    char control = (char) byte;
+    [self.terminal sendInput:[NSData dataWithBytes:&control length:1]];
 }
 
 - (void)deleteBackward {
@@ -439,9 +505,26 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
-    if (string) {
-        [self insertText:string];
+    if (string.length == 0)
+        return;
+    // The web view knows whether the program asked for bracketed paste.
+    NSData *json = self.terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string] options:0 error:nil] : nil;
+    if (json == nil) {
+        [self sendPastedText:string];
+        return;
     }
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    __weak TerminalView *weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.paste.apply(null, %@)", args]
+                            completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSNumber.class] || ![result boolValue])
+            [weakSelf sendPastedText:string];
+    }];
+}
+
+- (void)sendPastedText:(NSString *)string {
+    string = [string stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\r"];
+    [self sendString:[string stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"]];
 }
 
 - (void)copy:(id)sender {
@@ -471,11 +554,13 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
+        if (gesture.state == UIGestureRecognizerStateBegan)
+            [self findLinkAtPoint:point];
         NSString *method = gesture.state == UIGestureRecognizerStateBegan ? @"beginSelection" : @"extendSelection";
         NSString *script = [NSString stringWithFormat:@"exports.%@(%f,%f)", method, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else if (gesture.state == UIGestureRecognizerStateEnded) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
         [self becomeFirstResponder];
         CGPoint anchor = [gesture locationInView:self];
         if (@available(iOS 16.0, *)) {
@@ -484,15 +569,40 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
             [UIMenuController.sharedMenuController showMenuFromView:self rect:CGRectMake(anchor.x, anchor.y, 1, 1)];
         }
     } else if (gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
     }
+}
+
+- (void)findLinkAtPoint:(CGPoint)point {
+    self.linkAtPress = nil;
+    __weak TerminalView *weakSelf = self;
+    NSString *script = [NSString stringWithFormat:@"exports.linkAt?.(%f,%f) ?? null", point.x, point.y];
+    [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSString.class])
+            return;
+        NSURL *url = [NSURL URLWithString:result];
+        NSString *scheme = url.scheme.lowercaseString;
+        if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+            weakSelf.linkAtPress = result;
+    }];
 }
 
 - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction menuForConfiguration:(UIEditMenuConfiguration *)configuration suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0)) {
     __weak TerminalView *view = self;
     UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
     UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
-    return [UIMenu menuWithChildren:@[copy, selectAll]];
+    NSString *link = self.linkAtPress;
+    if (link == nil)
+        return [UIMenu menuWithChildren:@[copy, selectAll]];
+    UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
+        [view clearTerminalSelection];
+        [UIApplication openURL:link];
+    }];
+    return [UIMenu menuWithChildren:@[open, copy, selectAll]];
+}
+
+- (void)clearTerminalSelection {
+    [self.terminal.webView evaluateJavaScript:@"exports.clearSelection?.()" completionHandler:nil];
 }
 
 - (void)clearScrollback:(UIKeyCommand *)command {
@@ -574,21 +684,85 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 #pragma mark Hardware Keyboard
 
+static TerminalKey terminalKeyForInput(NSString *input) {
+    static NSDictionary<NSString *, NSNumber *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @{
+            UIKeyInputUpArrow: @(TerminalKeyUp),
+            UIKeyInputDownArrow: @(TerminalKeyDown),
+            UIKeyInputRightArrow: @(TerminalKeyRight),
+            UIKeyInputLeftArrow: @(TerminalKeyLeft),
+            UIKeyInputHome: @(TerminalKeyHome),
+            UIKeyInputEnd: @(TerminalKeyEnd),
+            UIKeyInputPageUp: @(TerminalKeyPageUp),
+            UIKeyInputPageDown: @(TerminalKeyPageDown),
+            UIKeyInputF1: @(TerminalKeyF1),
+            UIKeyInputF2: @(TerminalKeyF2),
+            UIKeyInputF3: @(TerminalKeyF3),
+            UIKeyInputF4: @(TerminalKeyF4),
+            UIKeyInputF5: @(TerminalKeyF5),
+            UIKeyInputF6: @(TerminalKeyF6),
+            UIKeyInputF7: @(TerminalKeyF7),
+            UIKeyInputF8: @(TerminalKeyF8),
+            UIKeyInputF9: @(TerminalKeyF9),
+            UIKeyInputF10: @(TerminalKeyF10),
+            UIKeyInputF11: @(TerminalKeyF11),
+            UIKeyInputF12: @(TerminalKeyF12),
+            @"\t": @(TerminalKeyTab),
+            @"\r": @(TerminalKeyEnter),
+        };
+    });
+    if (input == nil)
+        return TerminalKeyNone;
+    return (TerminalKey) keys[input].intValue;
+}
+
+static unsigned terminalModifiers(UIKeyModifierFlags flags) {
+    unsigned mods = 0;
+    if (flags & UIKeyModifierShift)
+        mods |= TerminalModShift;
+    if (flags & UIKeyModifierAlternate)
+        mods |= TerminalModAlt;
+    if (flags & UIKeyModifierControl)
+        mods |= TerminalModControl;
+    return mods;
+}
+
+- (NSString *)sequenceForKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    char sequence[32];
+    size_t length = terminal_key_sequence(key, modifiers, self.terminal.applicationCursor, sequence, sizeof(sequence));
+    if (length == 0)
+        return nil;
+    return [[NSString alloc] initWithBytes:sequence length:length encoding:NSASCIIStringEncoding];
+}
+
+// Sends bytes as they are, without the sticky modifiers and newline
+// translation insertText: applies to typed text.
+- (void)sendString:(NSString *)string {
+    self.markedText = nil;
+    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 0)
+        [self.terminal sendInput:data];
+}
+
 - (void)handleKeyCommand:(UIKeyCommand *)command {
     NSString *key = command.input;
+    unsigned modifiers = terminalModifiers(command.modifierFlags);
+    TerminalKey special = terminalKeyForInput(key);
+    // Plain Tab keeps going through insertText: so the bar's Control key
+    // still applies to it.
+    if (special != TerminalKeyNone && !(special == TerminalKeyTab && modifiers == 0)) {
+        NSString *sequence = [self sequenceForKey:special modifiers:modifiers];
+        if (sequence != nil)
+            [self sendString:sequence];
+        return;
+    }
     if (command.modifierFlags == 0) {
         if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
             key = UIKeyInputEscape;
         if ([key isEqualToString:UIKeyInputEscape])
             key = @"\x1b";
-        else if ([key isEqualToString:UIKeyInputUpArrow])
-            key = [self.terminal arrow:'A'];
-        else if ([key isEqualToString:UIKeyInputDownArrow])
-            key = [self.terminal arrow:'B'];
-        else if ([key isEqualToString:UIKeyInputLeftArrow])
-            key = [self.terminal arrow:'D'];
-        else if ([key isEqualToString:UIKeyInputRightArrow])
-            key = [self.terminal arrow:'C'];
         [self insertText:key];
     } else if (command.modifierFlags & UIKeyModifierShift) {
         [self insertText:[key uppercaseString]];
@@ -610,7 +784,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
-static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-=[]\\ ";
+static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {
@@ -618,9 +792,33 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
     [self addKeys:controlKeys withModifiers:UIKeyModifierControl];
-    for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow,
-                                   UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
+    for (NSString *specialKey in @[UIKeyInputEscape, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
+    }
+    [self addKey:@"\t" withModifiers:UIKeyModifierShift];
+    [self addKey:@"\r" withModifiers:UIKeyModifierShift];
+    [self addKey:@"\r" withModifiers:UIKeyModifierAlternate];
+    // Navigation and function keys with every Shift/Alt/Control combination,
+    // so that e.g. Control+Right reaches the program as CSI 1;5C instead of
+    // being taken by the system. UIKeyInputDelete is left out on purpose: it
+    // matches Backspace, which must keep going through deleteBackward.
+    NSArray<NSString *> *navigationKeys = @[
+        UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow,
+        UIKeyInputHome, UIKeyInputEnd, UIKeyInputPageUp, UIKeyInputPageDown,
+        UIKeyInputF1, UIKeyInputF2, UIKeyInputF3, UIKeyInputF4, UIKeyInputF5, UIKeyInputF6,
+        UIKeyInputF7, UIKeyInputF8, UIKeyInputF9, UIKeyInputF10, UIKeyInputF11, UIKeyInputF12,
+    ];
+    for (NSString *navigationKey in navigationKeys) {
+        for (unsigned combination = 0; combination < 8; combination++) {
+            UIKeyModifierFlags flags = 0;
+            if (combination & 1)
+                flags |= UIKeyModifierShift;
+            if (combination & 2)
+                flags |= UIKeyModifierAlternate;
+            if (combination & 4)
+                flags |= UIKeyModifierControl;
+            [self addKey:navigationKey withModifiers:flags];
+        }
     }
     if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
         if (@available(iOS 13, *)); else {
@@ -636,10 +834,7 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     if (UserPreferences.shared.backtickMapEscape) {
         [self addKey:@"`" withModifiers:0];
     }
-    [_keyCommands addObject:[UIKeyCommand keyCommandWithInput:@"k"
-                                                modifierFlags:UIKeyModifierCommand|UIKeyModifierShift
-                                                       action:@selector(clearScrollback:)
-                                         discoverabilityTitle:@"Clear Scrollback"]];
+    [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand|UIKeyModifierShift propertyList:nil]];
     return _keyCommands;
 }
 
