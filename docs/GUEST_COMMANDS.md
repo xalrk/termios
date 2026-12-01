@@ -63,7 +63,8 @@ commands:
 | 3 | The command needs TermiOS in the foreground and it is not. |
 | 4 | Timed out. |
 | 5 | Denied by the permission policy ([GUEST_POLICY.md](GUEST_POLICY.md)); retrying does not help. |
-| 6 | Another command is showing a sheet or alert. |
+| 6 | Another command is showing a sheet or alert, or a permission prompt is open. |
+| 7 | A rate or prompt limit; stderr names the wait (`try again in N s`). |
 
 Commands that show a sheet or alert do so one at a time; a second one exits 6
 at once. If TermiOS is briefly inactive, for example under a system permission
@@ -223,7 +224,7 @@ another app copied.
 | 0 | Done. |
 | 1 | `get`: pasting was not allowed. |
 | 2 | Usage error; `set`: stdin unreadable, not UTF-8 or more than 8 MiB. |
-| 5 | Reserved for a request denied by policy. |
+| 5 | Denied by the permission policy. |
 
 The command form exists so that a refusal is reported as an exit status:
 reading or writing the device can only fail with an I/O error. Only text is

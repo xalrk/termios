@@ -263,7 +263,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         dispatch_semaphore_signal(done);
     };
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (ui_in_use) {
+        if (ui_in_use || guest_consent_showing()) {
             finish(GUEST_EXIT_BUSY);
             return;
         }

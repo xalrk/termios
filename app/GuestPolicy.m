@@ -35,6 +35,8 @@ void guest_permissions_command_init(void);
 #define STATUS_SCHEMA 1
 #define RELOAD_INTERVAL 30.0
 #define PROMPT_QUEUE_LIMIT 120.0
+// Rate limits shorter than this are waited out.
+#define RATE_WAIT_LIMIT 10.0
 #define PROMPT_QUEUE_POLL_US 100000
 #define DISPLAY_TARGET_CHARS 200
 #define DISPLAY_DETAIL_CHARS 600
@@ -60,6 +62,8 @@ static bool (*prompt_cancelled)(void);
 static pthread_mutex_t prompt_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static __thread char last_denial[512];
+// For statuses other than 5: what to tell the program.
+static __thread char last_status_text[160];
 // Requests made on this thread, for the dispatcher's check of handlers.
 static __thread unsigned thread_requests;
 // Set by the URL helpers for the prompt they lead to.
@@ -376,12 +380,34 @@ static bool acquire_prompt_lock(enum guest_answer *answer) {
     }
 }
 
+// Status and message for an answer that did not allow.
+static int answer_status(enum guest_capability capability, const char *key, enum guest_answer answer) {
+    deny_text(capability, key, guest_answer_text(answer));
+    switch (answer) {
+        case GUEST_ANSWER_UNAVAILABLE: return GUEST_EXIT_BACKGROUND;
+        case GUEST_ANSWER_TIMEOUT: return GUEST_EXIT_TIMEOUT;
+        case GUEST_ANSWER_CANCELLED: return 1;
+        default: return GUEST_EXIT_DENIED;
+    }
+}
+
+// Sleeps up to seconds in short slices; false when the command is cancelled.
+static bool wait_cancellable(double seconds) {
+    for (double waited = 0; waited < seconds; waited += PROMPT_QUEUE_POLL_US / 1e6) {
+        if (prompt_cancelled != NULL && prompt_cancelled())
+            return false;
+        usleep(PROMPT_QUEUE_POLL_US);
+    }
+    return true;
+}
+
 static int request(enum guest_capability capability, const char *target, const char *detail, bool test,
         bool *prompted) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     if (prompted != NULL)
         *prompted = false;
     thread_requests++;
+    last_status_text[0] = '\0';
     if (info == NULL) {
         snprintf(last_denial, sizeof(last_denial), "unknown capability");
         return GUEST_EXIT_DENIED;
@@ -395,23 +421,34 @@ static int request(enum guest_capability capability, const char *target, const c
             return GUEST_EXIT_DENIED;
         }
 
-        pthread_mutex_lock(&policy_lock);
-        ensure_loaded_locked();
-        struct guest_decision decision = guest_policy_decide(&policy, &session, capability, key, now());
-        if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-            guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
-        pthread_mutex_unlock(&policy_lock);
-
         enum guest_answer answer = GUEST_ANSWER_UNAVAILABLE;
-        bool asked = false;
-        if (decision.verdict == GUEST_VERDICT_PROMPT) {
+        bool asked = false, queue_full = false;
+        struct guest_decision decision;
+        for (;;) {
+            pthread_mutex_lock(&policy_lock);
+            ensure_loaded_locked();
+            decision = guest_policy_decide(&policy, &session, capability, key, now());
+            if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
+                guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
+            pthread_mutex_unlock(&policy_lock);
+            // Short rate-limit waits are waited out rather than refused.
+            bool limited = decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT;
+            if (decision.verdict != GUEST_VERDICT_DENY || !limited || decision.retry_after > RATE_WAIT_LIMIT)
+                break;
+            if (!wait_cancellable(decision.retry_after + 0.05)) {
+                answer = GUEST_ANSWER_CANCELLED;
+                asked = true;
+                break;
+            }
+        }
+        if (!asked && decision.verdict == GUEST_VERDICT_PROMPT) {
+            asked = true;
             if ([NSThread isMainThread] || prompt_handler == NULL) {
                 answer = GUEST_ANSWER_UNAVAILABLE;
-                asked = true;
             } else if (!acquire_prompt_lock(&answer)) {
-                asked = true;
+                queue_full = answer == GUEST_ANSWER_UNAVAILABLE;
             } else {
-                // Another prompt may have granted this target meanwhile.
+                // Another prompt may have decided this target meanwhile.
                 pthread_mutex_lock(&policy_lock);
                 ensure_loaded_locked();
                 decision = guest_policy_decide(&policy, &session, capability, key, now());
@@ -433,12 +470,24 @@ static int request(enum guest_capability capability, const char *target, const c
                         .rows = url_context.rows,
                     };
                     answer = prompt_handler(&prompt);
-                    asked = true;
+                    bool shown = answer != GUEST_ANSWER_UNAVAILABLE;
+                    bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION;
+                    // Recorded before the next prompt may start. A test
+                    // takes a prompt token and starts a cooldown like a real
+                    // request, but is never granted anything.
+                    pthread_mutex_lock(&policy_lock);
+                    if (!test)
+                        guest_session_record(&session, capability, key, allowed, shown, answer, now());
+                    else
+                        guest_session_record(&session, capability, key, false, shown,
+                                allowed ? GUEST_ANSWER_CANCELLED : answer, now());
+                    pthread_mutex_unlock(&policy_lock);
+                } else {
+                    asked = false;
                 }
                 pthread_mutex_unlock(&prompt_lock);
             }
         }
-        url_context.idn = url_context.insecure = url_context.rows = false;
 
         if (!asked) {
             bool allowed = decision.verdict == GUEST_VERDICT_ALLOW;
@@ -448,29 +497,44 @@ static int request(enum guest_capability capability, const char *target, const c
             if (allowed)
                 return 0;
             deny_text(capability, key, guest_reason_text(decision.reason));
+            if (decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT ||
+                    decision.reason == GUEST_REASON_DIALOG_BACKOFF) {
+                snprintf(last_status_text, sizeof(last_status_text), "%s; try again in %.0f s",
+                        guest_reason_text(decision.reason), decision.retry_after + 0.5);
+                return GUEST_EXIT_LATER;
+            }
+            if (decision.reason == GUEST_REASON_DIALOG_BUSY) {
+                snprintf(last_status_text, sizeof(last_status_text), "another dialog is open; try again");
+                return GUEST_EXIT_BUSY;
+            }
             return GUEST_EXIT_DENIED;
         }
 
-        // A prompt that could not be shown costs no prompt allowance.
-        bool shown = answer != GUEST_ANSWER_UNAVAILABLE;
         if (prompted != NULL)
-            *prompted = shown && answer != GUEST_ANSWER_CANCELLED;
+            *prompted = answer != GUEST_ANSWER_UNAVAILABLE && answer != GUEST_ANSWER_CANCELLED;
         bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION;
-        if (!test) {
-            pthread_mutex_lock(&policy_lock);
-            guest_session_record(&session, capability, key, allowed, shown, answer, now());
-            pthread_mutex_unlock(&policy_lock);
-        }
-        record_activity(info, key, detail, @(guest_answer_text(answer)), process, allowed, test);
+        record_activity(info, key, detail, queue_full ? @"another permission prompt stayed open" :
+                @(guest_answer_text(answer)), process, allowed, test);
         if (allowed)
             return 0;
-        deny_text(capability, key, guest_answer_text(answer));
-        return GUEST_EXIT_DENIED;
+        if (queue_full) {
+            deny_text(capability, key, "another permission prompt stayed open");
+            snprintf(last_status_text, sizeof(last_status_text), "another permission prompt is open; try again");
+            return GUEST_EXIT_BUSY;
+        }
+        int status = answer_status(capability, key, answer);
+        if (status == GUEST_EXIT_BACKGROUND)
+            snprintf(last_status_text, sizeof(last_status_text), "TermiOS is not in the foreground to ask");
+        else if (status == GUEST_EXIT_TIMEOUT)
+            snprintf(last_status_text, sizeof(last_status_text), "no answer to the permission prompt");
+        return status;
     }
 }
 
 int guest_policy_request(enum guest_capability capability, const char *target, const char *detail) {
-    return request(capability, target, detail, false, NULL);
+    int status = request(capability, target, detail, false, NULL);
+    url_context.idn = url_context.insecure = url_context.rows = false;
+    return status;
 }
 
 int guest_policy_check_rows(int fd, const char *name, enum guest_capability capability, const char *target,
@@ -482,8 +546,11 @@ int guest_policy_check_rows(int fd, const char *name, enum guest_capability capa
 int guest_policy_check(int fd, const char *name, enum guest_capability capability, const char *target,
         const char *detail) {
     int status = guest_policy_request(capability, target, detail);
-    if (status != 0 && fd >= 0)
+    if (status == GUEST_EXIT_DENIED && fd >= 0)
         dprintf(fd, "%s: denied by policy (%s)\n", name, last_denial);
+    else if (status != 0 && fd >= 0)
+        dprintf(fd, "%s: %s (%s)\n", name, last_status_text[0] != '\0' ? last_status_text : "not allowed now",
+                guest_capability_get(capability) != NULL ? guest_capability_get(capability)->id : "");
     return status;
 }
 
