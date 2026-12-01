@@ -544,6 +544,17 @@ void handle_interrupt(int interrupt) {
             }  // scope block
             if (g_trace_faults) {
                 printk("%d page fault on 0x%llx at 0x%llx (%s)\n", current->pid, (unsigned long long)cpu->segfault_addr, (unsigned long long)cpu->pc, cpu->segfault_was_write ? "write" : "read");
+                {
+                    extern long lazydiag_anon_pages(void);
+                    read_wrlock(&current->mem->lock);
+                    struct pt_entry *diag_pt = mem_pt(current->mem, PAGE(cpu->segfault_addr));
+                    struct mem_reservation *diag_res = mem_find_reservation(current->mem, PAGE(cpu->segfault_addr));
+                    printk("  LAZYDIAG pt=%s pt_flags=%#x res=%s res_flags=%#x anon_pages=%ld\n",
+                        diag_pt ? "yes" : "no", diag_pt ? diag_pt->flags : 0,
+                        diag_res ? "yes" : "no", diag_res ? diag_res->flags : 0,
+                        lazydiag_anon_pages());
+                    read_wrunlock(&current->mem->lock);
+                }
                 // Dump instruction bytes and key registers for debugging
                 uint32_t fault_insn = 0;
                 for (int j = 0; j < 4; j++) {

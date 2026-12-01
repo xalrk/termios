@@ -702,6 +702,9 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
             assert(old_debt <= maximum);
             if (!ish_memory_reserve_ticket(delta, maximum - old_debt, &ticket)) {
                 atomic_store(&backing->policy_bytes, old_debt);
+                if (g_trace_faults)
+                    printk("LAZYDIAG mprotect refused: page=%#llx flags=%#x->%#x anon_pages=%ld\n",
+                        (unsigned long long)page, old_flags, new_flags, lazydiag_anon_pages());
                 err = _ENOMEM;
                 goto out;
             }
@@ -802,6 +805,16 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
     if (type == MEM_WRITE && !P_WRITABLE(entry->flags))
         return NULL;
     return entry->data->data + entry->offset + PGOFFSET(addr);
+}
+
+// Fault diagnostics, printed only with ISH_TRACE_FAULTS=1.
+extern volatile bool g_trace_faults;
+long lazydiag_anon_pages(void) {
+#if ANON_MMAP_LIMIT_PAGES > 0
+    return (long)atomic_load(&anon_page_count);
+#else
+    return -1;
+#endif
 }
 
 void *mem_ptr(struct mem *mem, addr_t addr, int type) {
@@ -906,8 +919,17 @@ check_reservation: ;
         // Never retain a reservation pointer across an unlocked interval.
         res = mem_find_reservation(mem, page);
         if (entry == NULL && res != NULL && (res->flags & P_RWX)) {
-            if (pt_map_nothing(mem, page, 1, res->flags & ~P_GROWSDOWN) >= 0)
+            int map_err = pt_map_nothing(mem, page, 1, res->flags & ~P_GROWSDOWN);
+            if (map_err >= 0) {
                 mem_changed(mem);
+            } else if (g_trace_faults) {
+                int host_errno = errno;
+                printk("LAZYDIAG commit failed: page=%#llx err=%d errno=%d res_flags=%#x anon_pages=%ld\n",
+                    (unsigned long long)page, map_err, host_errno, res->flags, lazydiag_anon_pages());
+            }
+        } else if (entry == NULL && g_trace_faults) {
+            printk("LAZYDIAG no commit: page=%#llx res=%s res_flags=%#x\n", (unsigned long long)page,
+                res ? "yes" : "no", res ? res->flags : 0);
         }
         write_wrunlock(&mem->lock);
         read_wrlock(&mem->lock);
