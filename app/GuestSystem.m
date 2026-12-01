@@ -383,7 +383,9 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     NSString *line = guest_clean_line([parts componentsJoinedByString:@" "], 200);
     NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@", line];
     // Permission check point: capability "auth", target the reason text,
-    // after parsing and before the system prompt.
+    // after parsing and before the system prompt. The reason is free guest
+    // text, so it identifies nothing; a broker should key a grant on the
+    // calling program rather than on the reason.
     if (!guest_foreground(3)) {
         dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;

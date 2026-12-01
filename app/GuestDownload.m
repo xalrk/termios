@@ -383,7 +383,8 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         stored = job_file(identifier);
     });
     NSString *error = nil;
-    if (!guest_copy_into_guest([NSURL fileURLWithPath:stored], file.UTF8String, &error)) {
+    // The guest's own bytes for -o, so a name that is not UTF-8 is kept.
+    if (!guest_copy_into_guest([NSURL fileURLWithPath:stored], output != NULL ? output : file.UTF8String, &error)) {
         dprintf(stderr_fd, "%s: %s (the download is kept as %s)\n", name, error.UTF8String, identifier.UTF8String);
         return 1;
     }
