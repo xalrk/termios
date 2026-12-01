@@ -9,8 +9,9 @@ mirrors the project to it, runs `make` there and copies the outputs back. When i
 does not answer, the same command runs locally.
 
 The tool lives in [`tools/remote-run`](../tools/remote-run): a Python 3 client
-(`termios-remote`, standard library only) and a POSIX sh helper
-(`remote-helper.sh`) that the client installs on the build host.
+(the `termios-remote` launcher and `termios_remote.py`, standard library only)
+and a POSIX sh helper (`remote-helper.sh`) that the client installs on the build
+host.
 
 ## Requirements
 
@@ -26,15 +27,19 @@ sh, bash, zsh, fish or csh: every command line the client sends uses only
 
 ## Install
 
-Copy both files into one directory and link the client onto `PATH`:
+Copy the three files into one directory and link the launcher onto `PATH`:
 
 ```sh
 mkdir -p /usr/local/lib/termios-remote
-cp tools/remote-run/termios-remote tools/remote-run/remote-helper.sh /usr/local/lib/termios-remote/
+cp tools/remote-run/termios-remote tools/remote-run/termios_remote.py \
+  tools/remote-run/remote-helper.sh /usr/local/lib/termios-remote/
 ln -sf /usr/local/lib/termios-remote/termios-remote /usr/local/bin/termios-remote
 ```
 
-The client finds `remote-helper.sh` next to its resolved path.
+The launcher loads `termios_remote.py` and `remote-helper.sh` from the directory
+of its resolved path. Keep that directory writable on the first run: Python
+stores the compiled module in `__pycache__` there, which saves about two
+seconds per start in the guest.
 
 ## Set up a build host
 
@@ -258,7 +263,8 @@ from the local one.
 
 With `container.image` set (policy, host entry or `--image`), the helper runs
 `docker run --rm -i --init` (or `podman run`) with the mirror bind-mounted at
-the project's local absolute path, the mirrored working directory, forwarded
+the project's local absolute path, the
+mirrored working directory, forwarded
 variables passed as `--env NAME`, `-t` in terminal mode, and for docker the
 remote user's uid and gid so outputs stay writable. The image pins the
 toolchain. An Alpine AArch64 image produces binaries that run in the guest:

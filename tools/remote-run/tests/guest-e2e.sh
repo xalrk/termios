@@ -24,7 +24,8 @@ lua_sha=9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
 failures=0
 
 mkdir -p "$share"
-cp "$repo/tools/remote-run/termios-remote" "$repo/tools/remote-run/remote-helper.sh" "$share/"
+cp "$repo/tools/remote-run/termios-remote" "$repo/tools/remote-run/termios_remote.py" \
+    "$repo/tools/remote-run/remote-helper.sh" "$share/"
 cp -R "$repo/tools/remote-run/tests" "$share/tests"
 cp "$work/sshd/client_key" "$share/client_key"
 cp "$work/sshd/known_hosts" "$share/known_hosts"
@@ -57,7 +58,8 @@ step_packages() {
 
 step_install() {
     mkdir -p /usr/local/lib/termios-remote /root/.ssh
-    cp /mnt/share/termios-remote /mnt/share/remote-helper.sh /usr/local/lib/termios-remote/
+    cp /mnt/share/termios-remote /mnt/share/termios_remote.py /mnt/share/remote-helper.sh \
+        /usr/local/lib/termios-remote/
     chmod 755 /usr/local/lib/termios-remote/termios-remote
     ln -sf /usr/local/lib/termios-remote/termios-remote /usr/local/bin/termios-remote
     cp /mnt/share/client_key /root/.ssh/trr_key
@@ -79,6 +81,8 @@ CFG
     python3 --version
     clock_probe
     mark begin python-startup; python3 -c pass; mark end python-startup
+    # The first start compiles termios_remote.py into __pycache__.
+    mark begin termios-remote-version-first; termios-remote --version; mark end termios-remote-version-first
     mark begin termios-remote-version; termios-remote --version; mark end termios-remote-version
 }
 
@@ -125,7 +129,13 @@ step_smoke() {
 }
 
 step_suite() {
-    cd /mnt/share/tests || return 1
+    # Run from the fakefs: executing files on the bind mount fails with EACCES.
+    rm -rf /root/suite
+    mkdir -p /root/suite
+    cp -R /mnt/share/termios-remote /mnt/share/termios_remote.py /mnt/share/remote-helper.sh \
+        /mnt/share/tests /root/suite/ || return 1
+    chmod 755 /root/suite/termios-remote
+    cd /root/suite/tests || return 1
     TRR_SSH_CONFIG=/root/.ssh/trr_config TRR_TEST_BASE=.trr-guest-suite TRR_OVERHEAD_LIMIT=60 \
         python3 -m unittest -v \
         test_remote_run.RemoteRunTest.test_c_project_round_trip \

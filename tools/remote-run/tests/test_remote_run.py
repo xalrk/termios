@@ -103,11 +103,10 @@ class RemoteRunTest(unittest.TestCase):
 
     def remote_tree(self, proj):
         r = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
-            import importlib.machinery, importlib.util, os, sys
-            loader = importlib.machinery.SourceFileLoader("trr", {TOOL!r})
-            spec = importlib.util.spec_from_loader("trr", loader)
-            m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-            print(m.project_id({proj!r}))
+            import sys
+            sys.path.insert(0, {os.path.dirname(TOOL)!r})
+            import termios_remote
+            print(termios_remote.project_id({proj!r}))
         """)], env=self.env, capture_output=True, text=True, check=True)
         return f"{self.base}/p/{r.stdout.strip()}/tree"
 
