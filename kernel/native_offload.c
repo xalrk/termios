@@ -822,6 +822,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     (void)envp;
     native_handler_func handler = entry ? entry->handler : NULL;
     bool exact = entry && (entry->flags & NATIVE_HANDLER_EXACT_OUTPUT);
+    bool guest_args = entry && (entry->flags & NATIVE_HANDLER_GUEST_ARGS);
     if (!entry || !(handler || entry->context_handler) || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
             argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
     const char *root_source = get_root_source();
@@ -837,7 +838,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     int err = _ENOMEM;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
-        if (root_source && p[0] == '/' && !strstr(p, "://")) {
+        if (!guest_args && root_source && p[0] == '/' && !strstr(p, "://")) {
             char host_path[PATH_MAX];
             if (!build_host_path_for_guest(p, host_path, sizeof(host_path))) {
                 err = _ENAMETOOLONG;
@@ -852,7 +853,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     }
     // Resolve legacy CWD before starting workers/committing exec. Explicit
     // per-handler filesystem context will replace chdir for cooperative callers.
-    if (current->fs && current->fs->pwd) {
+    if (!guest_args && current->fs && current->fs->pwd) {
         host_cwd = get_host_cwd(&err);
         if (!host_cwd) goto rollback;
         saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -884,7 +885,8 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
-    register_new_files(argc, argv);
+    if (!guest_args)
+        register_new_files(argc, argv);
     do_exit((ret & 0xff) << 8);
     __builtin_unreachable();
 

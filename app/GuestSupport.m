@@ -21,8 +21,6 @@
 // The calling guest task's cancellation token while a command runs.
 static __thread struct native_cancel *cancel_token;
 
-extern struct mount *g_fakefs_mount;
-
 const char *guest_command_name(char **argv) {
     const char *name = strrchr(argv[0], '/');
     return name != NULL ? name + 1 : argv[0];
@@ -71,6 +69,26 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
         if (guest_cancelled() || (seconds > 0 && waited >= seconds))
             return false;
     }
+}
+
+int guest_open_url(NSURL *url, double seconds) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL opened = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+            opened = success;
+            dispatch_semaphore_signal(done);
+        }];
+    });
+    if (!guest_wait(done, seconds))
+        return GUEST_EXIT_TIMEOUT;
+    return opened ? 0 : 1;
+}
+
+NSString *guest_query_value(NSString *value) {
+    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
 }
 
 void guest_print_json(int fd, NSDictionary *object) {
@@ -176,44 +194,52 @@ int guest_run_ui(double seconds, guest_ui_start start) {
 
 // --- Files ---
 
-// The guest path for an argument, or NULL when the argument names a host file
-// outside the root filesystem (a bind mount), which is used directly.
-static const char *guest_path(const char *argument) {
-    if (argument[0] != '/')
-        return argument;
-    const char *source = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    size_t length = source != NULL ? strlen(source) : 0;
-    if (length > 0 && strncmp(argument, source, length) == 0 && argument[length] == '/')
-        return argument + length;
-    return NULL;
-}
-
-static NSString *guest_error(const char *argument, long err) {
-    return [NSString stringWithFormat:@"%@: %s", guest_string(argument), strerror((int) -err)];
-}
-
-NSData *guest_read_file(const char *argument, size_t limit, NSString **error) {
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        NSError *readError = nil;
-        NSData *data = [NSData dataWithContentsOfFile:guest_string(argument) options:0 error:&readError];
-        if (data == nil)
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), readError.localizedDescription];
-        else if (data.length > limit)
-            *error = [NSString stringWithFormat:@"%@: file is too large", guest_string(argument)];
-        return data.length > limit ? nil : data;
+// Built-in commands receive argv untranslated, so a file argument is always a
+// guest path, absolute or relative to the guest working directory. It is only
+// ever opened through the guest VFS, which also resolves bind mounts; there is
+// no host-path fallback, and messages show the guest path.
+static NSString *guest_errno_text(long err) {
+    switch (-err) {
+        case 1: case 13: return @"Permission denied";
+        case 2: return @"No such file or directory";
+        case 5: return @"Input/output error";
+        case 12: return @"Out of memory";
+        case 17: return @"File exists";
+        case 20: return @"Not a directory";
+        case 21: return @"Is a directory";
+        case 27: return @"File too large";
+        case 28: return @"No space left on device";
+        case 30: return @"Read-only file system";
+        case 36: return @"File name too long";
+        case 40: return @"Too many levels of symbolic links";
     }
+    return [NSString stringWithFormat:@"error %ld", -err];
+}
+
+static NSString *guest_error(const char *path, long err) {
+    return [NSString stringWithFormat:@"%@: %@", guest_string(path), guest_errno_text(err)];
+}
+
+// Opens a regular file for reading, or sets *error.
+static struct fd *open_regular(const char *path, NSString **error) {
     struct fd *fd = generic_open(path, O_RDONLY_, 0);
     if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
-        return nil;
+        *error = guest_error(path, PTR_ERR(fd));
+        return NULL;
     }
     struct statbuf stat;
     if (fd->mount->fs->fstat(fd, &stat) < 0 || (stat.mode & S_IFMT) != S_IFREG || fd->ops->read == NULL) {
         fd_close(fd);
-        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(argument)];
-        return nil;
+        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(path)];
+        return NULL;
     }
+    return fd;
+}
+
+NSData *guest_read_file(const char *path, size_t limit, NSString **error) {
+    struct fd *fd = open_regular(path, error);
+    if (fd == NULL)
+        return nil;
     NSMutableData *data = [NSMutableData data];
     char *buffer = malloc(GUEST_IO_CHUNK);
     ssize_t n = 0;
@@ -227,26 +253,17 @@ NSData *guest_read_file(const char *argument, size_t limit, NSString **error) {
     free(buffer);
     fd_close(fd);
     if (buffer == NULL || n < 0) {
-        *error = n == _EFBIG ? [NSString stringWithFormat:@"%@: file is too large", guest_string(argument)] :
-                guest_error(argument, buffer == NULL ? _ENOMEM : n);
+        *error = n == _EFBIG ? [NSString stringWithFormat:@"%@: file is too large", guest_string(path)] :
+                guest_error(path, buffer == NULL ? _ENOMEM : n);
         return nil;
     }
     return data;
 }
 
-bool guest_write_file(const char *argument, NSData *data, NSString **error) {
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        NSError *writeError = nil;
-        if (![data writeToFile:guest_string(argument) options:NSDataWritingAtomic error:&writeError]) {
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), writeError.localizedDescription];
-            return false;
-        }
-        return true;
-    }
+bool guest_write_file(const char *path, NSData *data, NSString **error) {
     struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
     if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
+        *error = guest_error(path, PTR_ERR(fd));
         return false;
     }
     const char *bytes = data.bytes;
@@ -259,50 +276,31 @@ bool guest_write_file(const char *argument, NSData *data, NSString **error) {
     }
     fd_close(fd);
     if (remaining > 0) {
-        *error = guest_error(argument, n < 0 ? n : _EIO);
+        *error = guest_error(path, n < 0 ? n : _EIO);
         return false;
     }
     return true;
 }
 
-NSURL *guest_copy_to_temporary(const char *argument, NSString **error) {
+NSURL *guest_copy_to_temporary(const char *path, NSString **error) {
+    struct fd *fd = open_regular(path, error);
+    if (fd == NULL)
+        return nil;
     NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
             [@"termios-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-    NSString *name = guest_string(argument).lastPathComponent;
+    NSString *name = guest_string(path).lastPathComponent;
     if (name.length == 0 || [name isEqualToString:@"/"] || [name isEqualToString:@".."])
         name = @"file";
     NSError *fileError = nil;
     if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
             attributes:nil error:&fileError]) {
+        fd_close(fd);
         *error = fileError.localizedDescription;
         return nil;
     }
     NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name]];
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        if (![NSFileManager.defaultManager copyItemAtURL:[NSURL fileURLWithPath:guest_string(argument)]
-                toURL:url error:&fileError]) {
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), fileError.localizedDescription];
-            guest_remove_temporary(url);
-            return nil;
-        }
-        return url;
-    }
     // Guest symlinks and metadata live in the fakefs database, so the backing
     // file on disk is not always the content; read through the guest VFS.
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
-    if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
-        guest_remove_temporary(url);
-        return nil;
-    }
-    struct statbuf stat;
-    if (fd->mount->fs->fstat(fd, &stat) < 0 || (stat.mode & S_IFMT) != S_IFREG || fd->ops->read == NULL) {
-        fd_close(fd);
-        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(argument)];
-        guest_remove_temporary(url);
-        return nil;
-    }
     FILE *out = fopen(url.fileSystemRepresentation, "wx");
     char *buffer = malloc(GUEST_IO_CHUNK);
     ssize_t n = out != NULL && buffer != NULL ? 0 : _EIO;
@@ -313,7 +311,7 @@ NSURL *guest_copy_to_temporary(const char *argument, NSString **error) {
     if (out != NULL && fclose(out) != 0 && n == 0)
         n = _EIO;
     if (n < 0) {
-        *error = guest_error(argument, n);
+        *error = guest_error(path, n);
         guest_remove_temporary(url);
         return nil;
     }

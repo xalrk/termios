@@ -22,6 +22,7 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // The command's name, from argv[0].
 const char *guest_command_name(char **argv);
@@ -40,6 +41,12 @@ bool guest_cancelled(void);
 // Runs a command handler with guest signals delivered as cancellation.
 int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
         int stdin_fd, int stdout_fd, int stderr_fd);
+// Opens a URL with the system; 0 when opened, 1 when declined, or
+// GUEST_EXIT_TIMEOUT without an answer within seconds.
+int guest_open_url(NSURL *url, double seconds);
+// Percent-encodes everything except unreserved characters, for query values
+// that may contain '&', '=', '?' or whole URLs.
+NSString *guest_query_value(NSString *value);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
@@ -57,16 +64,16 @@ UIViewController *guest_presenter(void);
 typedef UIViewController *(^guest_ui_start)(UIViewController *presenter, void (^finish)(int status));
 int guest_run_ui(double seconds, guest_ui_start start);
 
-// Files named by a command argument. Arguments that began with "/" arrive as
-// host paths; those inside the root filesystem are mapped back to guest paths
-// and accessed through the guest VFS, so symlinks and metadata behave as in
-// the guest. Bind-mounted host directories are accessed directly. Call these
-// on the guest thread. On failure they return nil/false and set *error.
-NSData *guest_read_file(const char *argument, size_t limit, NSString **error);
-bool guest_write_file(const char *argument, NSData *data, NSString **error);
+// Files named by a command argument: guest paths, absolute or relative to the
+// guest working directory, opened only through the guest VFS (bind mounts
+// included), so symlinks and metadata behave as in the guest. Call these on
+// the guest thread. On failure they return nil/false and set *error, which
+// names the guest path.
+NSData *guest_read_file(const char *path, size_t limit, NSString **error);
+bool guest_write_file(const char *path, NSData *data, NSString **error);
 // Copies the file to a new directory under the app's temporary directory and
 // returns its URL; remove it with guest_remove_temporary when done.
-NSURL *guest_copy_to_temporary(const char *argument, NSString **error);
+NSURL *guest_copy_to_temporary(const char *path, NSString **error);
 void guest_remove_temporary(NSURL *url);
 
 #endif

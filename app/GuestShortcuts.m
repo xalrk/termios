@@ -49,14 +49,6 @@ BOOL guest_commands_handle_url(NSURL *url) {
     return YES;
 }
 
-// Encodes everything except unreserved characters, so values may contain
-// '&', '=', '?' and complete URLs.
-static NSString *query_value(NSString *value) {
-    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
-            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
-}
-
 static void shortcut_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s NAME [-i TEXT | -f FILE] [-w SECONDS]\n", name);
 }
@@ -106,13 +98,13 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         }
         NSString *identifier = NSUUID.UUID.UUIDString;
         NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
-        NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", query_value(guest_string(shortcut))];
+        NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(guest_string(shortcut))];
         if (input != nil)
-            [query appendFormat:@"&input=text&text=%@", query_value(input)];
+            [query appendFormat:@"&input=text&text=%@", guest_query_value(input)];
         [query appendFormat:@"&x-success=%@&x-cancel=%@&x-error=%@",
-                query_value([callback stringByAppendingString:@"success"]),
-                query_value([callback stringByAppendingString:@"cancel"]),
-                query_value([callback stringByAppendingString:@"error"])];
+                guest_query_value([callback stringByAppendingString:@"success"]),
+                guest_query_value([callback stringByAppendingString:@"cancel"]),
+                guest_query_value([callback stringByAppendingString:@"error"])];
         NSURL *url = [NSURL URLWithString:[@"shortcuts://x-callback-url/run-shortcut?" stringByAppendingString:query]];
 
         TermiosShortcutWait *wait = [TermiosShortcutWait new];
