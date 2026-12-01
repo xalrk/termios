@@ -66,6 +66,13 @@ native() {
         timeout -k 5 600 "$out/fuzz" "$iters" "$seed" | tee -a "$EV/native-fuzz.log"
     done
     [[ $(grep -c '^hostbus-fuzz-ok' "$EV/native-fuzz.log") -eq 4 ]]
+    # The overlay ships copies of the guest tool sources; they must match.
+    local t
+    for t in termios-bus.c termios-ssh-agent.c termios_bus.h; do
+        cmp "$PROJECT/tools/guest/termios-bus/$t" "$PROJECT/app/RootfsPatch.bundle/files/usr/local/src/termios-bus/$t"
+    done
+    cmp "$PROJECT/tools/guest/termios-bus/termios-bus.sh" \
+        "$PROJECT/app/RootfsPatch.bundle/files/usr/local/share/termios-bus/termios-bus.sh"
     # Client tools against the bus through a pseudo-terminal bridge.
     if [[ -z ${SANITIZE:-} || $SANITIZE != thread ]]; then
         "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/pty-bridge.c" \
@@ -132,29 +139,47 @@ prepare() {
         echo "$ALPINE_SHA256  $tarball.part" | sha256sum -c -
         mv "$tarball.part" "$tarball"
     fi
-    # Build the static guest programs in an Alpine (musl) chroot.
+    # The overlay files the app installs (app/RootfsPatch.bundle), at their
+    # guest paths, with their modes.
+    local overlay=$WORK/overlay
+    rm -rf "$overlay"
+    mkdir -p "$overlay"
+    python3 - "$PROJECT/app/RootfsPatch.bundle" "$overlay" <<'PY'
+import os, plistlib, shutil, sys
+bundle, out = sys.argv[1], sys.argv[2]
+manifest = plistlib.load(open(os.path.join(bundle, "manifest.plist"), "rb"))
+for entry in manifest["files"]:
+    if "termios-bus" not in entry["dst"] and "termios-ssh-agent" not in entry["dst"] and \
+            "termios_bus.h" not in entry["dst"]:
+        continue
+    dst = os.path.join(out, entry["dst"].lstrip("/"))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(os.path.join(bundle, entry["src"]), dst)
+    os.chmod(dst, entry.get("mode", 0o644))
+PY
+    # Build the tools the way a user does on first use: the overlay's
+    # termios-bus-build with Alpine's compiler, in an Alpine (musl) chroot.
     local build=$WORK/build-root
     sudo rm -rf "$build"
     mkdir -p "$build"
     sudo tar -xzf "$tarball" -C "$build"
-    sudo mkdir -p "$build/src/termios-bus" "$build/out"
-    sudo cp "$PROJECT"/tools/guest/termios-bus/*.c "$PROJECT"/tools/guest/termios-bus/termios_bus.h \
-        "$HERE/guest-tests.c" "$build/src/termios-bus/"
+    sudo cp -a "$overlay/." "$build/"
+    sudo mkdir -p "$build/src/tests" "$build/out"
+    sudo cp "$HERE/guest-tests.c" "$build/src/tests/"
     chroot_run "$build" 'apk add --no-cache build-base >/dev/null
-        cd /src/termios-bus
-        for p in termios-bus termios-ssh-agent; do cc -static -O2 -Wall -Wextra -Werror -o /out/$p $p.c; done
-        cc -static -O2 -Wall -Wextra -o /out/hostbus-guest-tests guest-tests.c
-        file /out/termios-bus 2>/dev/null || true'
-    # The guest root: Alpine with the OpenSSH client and the tools.
+        termios-bus-build
+        cc -static -O2 -Wall -Wextra -I/usr/local/include -o /out/hostbus-guest-tests /src/tests/guest-tests.c'
+    # The guest root: Alpine with the OpenSSH client, the overlay files and
+    # the built tools, without a compiler (the shell fallback is tested too).
     local root=$WORK/guest-root
     sudo rm -rf "$root"
     mkdir -p "$root"
     sudo tar -xzf "$tarball" -C "$root"
     chroot_run "$root" 'apk add --no-cache openssh-client-default openssh-keygen >/dev/null
         command -v ssh ssh-add ssh-keygen'
-    sudo install -m 0755 "$build/out/termios-bus" "$build/out/termios-ssh-agent" \
-        "$PROJECT/tools/guest/termios-bus/termios-bus.sh" "$root/usr/local/bin/"
-    sudo mkdir -p "$root/usr/local/libexec/hostbus"
+    sudo cp -a "$overlay/." "$root/"
+    sudo mkdir -p "$root/usr/local/libexec/termios-bus" "$root/usr/local/libexec/hostbus"
+    sudo cp -a "$build/usr/local/libexec/termios-bus/." "$root/usr/local/libexec/termios-bus/"
     sudo install -m 0755 "$build/out/hostbus-guest-tests" "$HERE/guest.sh" "$root/usr/local/libexec/hostbus/"
     sudo rm -f "$root/etc/resolv.conf"
     sudo tar -C "$root" -czf "$WORK/guest-root.tar.gz" .
@@ -251,21 +276,28 @@ guest() {
     if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
         keys=$(start_sshd)
         trap stop_sshd EXIT
-        login=(2222 "$(id -un)")
+        login=(2222 "$(id -un)" "$(cut -d' ' -f1,2 "$WORK/sshd/ssh_host_ed25519_key.pub")")
     fi
     local before
     before=$(grep -c ' ssh-agent sign ' "$HOSTBUS_TEST_POLICY_LOG" || true)
-    HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
+    HOSTBUS_TEST_AGENT_LOG=$EV/agent.log HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
         /bin/sh /usr/local/libexec/hostbus/guest.sh agent "${login[@]}" >"$EV/guest-agent.log" 2>&1 || true
     cat "$EV/guest-agent.log"
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-agent.log" || { echo "agent acceptance failed"; return 1; }
     local signs
-    signs=$(grep -c 'policy allow ssh-agent sign call - pid=[0-9]* uid=[0-9]* exe=/usr/local/bin/termios-ssh-agent' \
+    signs=$(grep -c 'policy allow ssh-agent sign call - pid=[0-9]* uid=[0-9]* exe=/usr/local/libexec/termios-bus/termios-ssh-agent' \
         "$HOSTBUS_TEST_POLICY_LOG" || true)
     local want=2
     [[ ${HOSTBUS_SSHD:-0} == 1 ]] && want=3
     if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
         grep -q '^PASS ssh login' "$EV/guest-agent.log" || { echo "ssh login did not run"; return 1; }
+        # ssh sent session-bind with the sshd host key; the shim named the host
+        # from known_hosts and the provider verified the host's signature.
+        local fp
+        fp=$(ssh-keygen -lf "$WORK/sshd/ssh_host_ed25519_key.pub" | cut -d' ' -f2)
+        cat "$EV/agent.log" 2>/dev/null || true
+        grep -qF "session-bind hint=[127.0.0.1]:2222 fp=$fp verified=yes" "$EV/agent.log" ||
+            { echo "no verified session-bind for $fp"; return 1; }
     fi
     (( signs - before >= want )) || { echo "policy saw $((signs - before)) signatures, expected $want"; return 1; }
     echo "policy-checked-signatures $((signs - before))"
