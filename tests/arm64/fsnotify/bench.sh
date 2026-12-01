@@ -8,7 +8,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BASE=$1 CAND=$2 ROOTFS=$3 PAIRS=${4:-3}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-"${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/bench.c" -o "$TMP/bench"
+"${GUEST_CC:-musl-gcc}" -O2 -static -Wall -Wextra -Werror "$HERE/bench.c" -o "$TMP/bench"
 tar -C "$TMP" -cf - bench | "$CAND" -f "$ROOTFS" /bin/sh -c 'mkdir -p /tmp/fsn && tar -xf - -C /tmp/fsn'
 for pair in $(seq 1 "$PAIRS"); do
     for side in base:none cand:none cand:other cand:here; do

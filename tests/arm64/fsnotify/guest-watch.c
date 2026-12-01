@@ -26,12 +26,42 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef IN_MASK_CREATE
+#define IN_MASK_CREATE 0x10000000
+#endif
+
 static char base[512];
+
+// errno names; strerrorname_np() exists only in glibc, and the fixture is
+// built with musl, the guest's C library.
+static const char *ename(int e) {
+    switch (e) {
+        case EPERM: return "EPERM";
+        case ENOENT: return "ENOENT";
+        case EINTR: return "EINTR";
+        case EBADF: return "EBADF";
+        case EAGAIN: return "EAGAIN";
+        case EACCES: return "EACCES";
+        case EEXIST: return "EEXIST";
+        case ENOTDIR: return "ENOTDIR";
+        case EISDIR: return "EISDIR";
+        case EINVAL: return "EINVAL";
+        case EMFILE: return "EMFILE";
+        case ENOSPC: return "ENOSPC";
+        case ENOTTY: return "ENOTTY";
+        case ENOSYS: return "ENOSYS";
+        default: {
+            static char buf[16];
+            snprintf(buf, sizeof(buf), "E%d", e);
+            return buf;
+        }
+    }
+}
 static int failures;
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
-        printf("FAIL line %d: %s (errno=%s)\n", __LINE__, #cond, strerrorname_np(errno) ? strerrorname_np(errno) : "?"); \
+        printf("FAIL line %d: %s (errno=%s)\n", __LINE__, #cond, ename(errno)); \
         failures++; \
     } \
 } while (0)
@@ -51,8 +81,7 @@ static const char *p(const char *fmt, ...) {
 static const char *errname(int r) {
     if (r >= 0)
         return "ok";
-    const char *n = strerrorname_np(errno);
-    return n ? n : "?";
+    return ename(errno);
 }
 
 // Cookies are printed as labels in order of appearance.
@@ -541,9 +570,8 @@ static void t_wakeups(void) {
     int ifd = inotify_init1(IN_CLOEXEC);
     int wd = inotify_add_watch(ifd, p("w"), IN_CREATE | IN_DELETE);
     printf("watch: %d\n", wd);
-    // The thread check runs in a child process: under the emulator,
-    // pthread_create() in the first guest process fails with EINVAL
-    // independently of inotify, while it works in forked processes.
+    // A child process with its own instance blocks in read() while one of
+    // its threads creates a file; the parent's instance sees the same event.
     static char thread_path[600];
     snprintf(thread_path, sizeof(thread_path), "%s", p("w/thread"));
     char buf[4096] __attribute__((aligned(8)));

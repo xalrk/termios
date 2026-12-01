@@ -12,6 +12,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=$(cd "$HERE/../../.." && pwd)
 CC=${CC:-clang}
+GUEST_CC=${GUEST_CC:-musl-gcc}
 ISH_BIN=${ISH_BIN:-$PROJECT/build-arm64-linux/ish}
 ROOTFS=${ROOTFS:-$PROJECT/alpine-arm64-fakefs}
 TIMEOUT_S=${TIMEOUT_S:-120}
@@ -22,8 +23,10 @@ test "$(uname -m)" = aarch64 || { echo 'native AArch64 host required' >&2; exit 
 
 build_guest() {
     [ -x "$TMP/guest-watch" ] && return 0
-    "$CC" -O2 -static -pthread -Wall -Wextra -Werror "$HERE/guest-watch.c" -o "$TMP/guest-watch"
-    "$CC" -O2 -static -Wall -Wextra -Werror "$HERE/host-watch.c" -o "$TMP/host-watch"
+    # musl, the guest's C library: static glibc threads do not start under the
+    # emulator (pthread_create returns EINVAL), musl threads do.
+    "$GUEST_CC" -O2 -static -pthread -Wall -Wextra -Werror "$HERE/guest-watch.c" -o "$TMP/guest-watch"
+    "$GUEST_CC" -O2 -static -Wall -Wextra -Werror "$HERE/host-watch.c" -o "$TMP/host-watch"
     tar -C "$TMP" -cf - guest-watch host-watch |
         timeout 60 "$ISH_BIN" -f "$ROOTFS" /bin/sh -c 'mkdir -p /tmp/fsn && tar -xf - -C /tmp/fsn'
 }
