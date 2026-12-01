@@ -98,7 +98,10 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
         }
     }
     [store() recordAnswer:identifier kind:kind value:value error:nil];
-    journal_event(@"notify-answer", identifier);
+    journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@", identifier, kind]);
+    // Launched or woken in the background for this answer: stay up briefly,
+    // so a waiting program can act on it.
+    keepalive_hold_briefly(@"answer");
     NSCondition *condition = answers();
     [condition lock];
     [condition broadcast];
@@ -189,6 +192,9 @@ void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bo
         content.body = body;
         if (!quiet)
             content.sound = UNNotificationSound.defaultSound;
+        // Quiet updates (job progress) arrive without lighting the screen.
+        content.interruptionLevel = quiet ? UNNotificationInterruptionLevelPassive :
+                UNNotificationInterruptionLevelActive;
         content.userInfo = @{UserInfoQuiet: @(quiet)};
         [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:identifier content:content
                 trigger:nil] withCompletionHandler:nil];
@@ -611,6 +617,10 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             return GUEST_EXIT_USAGE;
         }
 
+        // Permission check point: capability "notify.ask" when asking, target
+        // the question's first 80 characters and the option labels; otherwise
+        // capability "notify", target the title and the body's first 80
+        // characters. After parsing, before the permission prompt.
         int status = authorize(stderr_fd, name);
         if (status != 0)
             return status;
