@@ -4,6 +4,9 @@
 #include "fs/dyndev.h"
 #include "kernel/errno.h"
 #include "debug.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestPolicy.h"
+#endif
 
 /**
  * buffer is dynamically sized buffer of size buffer_cap
@@ -230,6 +233,11 @@ static int clipboard_close(clip_fd *fd) {
 }
 
 static int clipboard_open(int major, int minor, clip_fd *fd) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    if ((!(fd->flags & O_TRUNC_) && guest_policy_device_open(GUEST_CAP_CLIPBOARD_READ) != 0) ||
+            ((fd->flags & (O_WRONLY_ | O_RDWR_)) && guest_policy_device_open(GUEST_CAP_CLIPBOARD_WRITE) != 0))
+        return _EACCES;
+#endif
     // Zero fd_priv data
     memset(&fd_priv(fd), 0, sizeof(fd_priv(fd)));
 

@@ -14,6 +14,9 @@
 #include "kernel/errno.h"
 #include <stdatomic.h>
 #import "LocationKeepAlive.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestPolicy.h"
+#endif
 
 // The location manager and the tracker belong to the main thread: they are
 // created, changed and released there.
@@ -281,9 +284,10 @@ bool location_data_allowed(void) {
 }
 
 static int location_open(int major, int minor, struct fd *fd) {
-    // Permission check point: capability "location", target "/dev/location"
-    // and the opening process. Off by default; `termios-keepalive
-    // location-data on` turns it on for this run of the app after a tap.
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    if (guest_policy_device_open(GUEST_CAP_LOCATION) != 0)
+        return _EACCES;
+#endif
     if (!location_data_allowed())
         return _EACCES;
     fd->data = (void *) CFBridgingRetain([LocationFile new]);
