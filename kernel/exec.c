@@ -624,6 +624,11 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
         current->sgid = current->egid;
         current->egid = stat.gid;
     }
+    // A new program is dumpable again, except a set-user-ID or set-group-ID
+    // one (Linux uses the suid_dumpable default, 0, for those).
+    lock(&current->group->lock);
+    current->group->undumpable = (stat.mode & (S_ISUID | S_ISGID)) != 0;
+    unlock(&current->group->lock);
 
     // save current->comm
     lock(&current->general_lock);

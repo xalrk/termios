@@ -3,11 +3,29 @@
 #include "kernel/calls.h"
 #include "kernel/task.h"
 
+#define PRCTL_GET_DUMPABLE_ 3
+#define PRCTL_SET_DUMPABLE_ 4
 #define PRCTL_SET_KEEPCAPS_ 8
 #define PRCTL_SET_NAME_ 15
 
 int_t sys_prctl(dword_t option, addr_t arg2, addr_t UNUSED(arg3), addr_t UNUSED(arg4), addr_t UNUSED(arg5)) {
     switch (option) {
+        case PRCTL_GET_DUMPABLE_: {
+            lock(&current->group->lock);
+            int_t dumpable = current->group->undumpable ? 0 : 1;
+            unlock(&current->group->lock);
+            return dumpable;
+        }
+        case PRCTL_SET_DUMPABLE_:
+            // Linux accepts SUID_DUMP_DISABLE (0) and SUID_DUMP_USER (1).
+            // OpenSSH's sftp-server and sshd exit when this fails.
+            STRACE("prctl(PR_SET_DUMPABLE, %d)", (int) arg2);
+            if (arg2 != 0 && arg2 != 1)
+                return _EINVAL;
+            lock(&current->group->lock);
+            current->group->undumpable = arg2 == 0;
+            unlock(&current->group->lock);
+            return 0;
         case PRCTL_SET_KEEPCAPS_:
             // stub
             return 0;

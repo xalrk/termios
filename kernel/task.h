@@ -211,6 +211,9 @@ struct tgroup {
     cond_t child_exit;
 
     dword_t personality;
+    // prctl(PR_SET_DUMPABLE, 0) was called; cleared by execve, inherited by
+    // fork like the rest of the group.
+    bool undumpable;
 
     // Monotonically increasing syscall counter for deadlock detection.
     atomic_uint syscall_count;
