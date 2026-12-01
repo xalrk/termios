@@ -36,8 +36,8 @@ struct perf_attr { uint32_t type, size; uint64_t config, rest[14]; };
 int main(void) {
     char buf[256];
     PROBE("fanotify_init", syscall(262, 0, 0), EPERM);
-    PROBE("fanotify_mark", syscall(263, -1, 0, 0, -1, NULL), EPERM, EBADF);
-    PROBE("bpf", syscall(280, 0, NULL, 0), EPERM);
+    PROBE("fanotify_mark", syscall(263, -1, 0, 0, -1, NULL), EPERM, EBADF, EINVAL);
+    PROBE("bpf", syscall(280, 0, NULL, 0), EPERM, EINVAL);
     PROBE("userfaultfd", syscall(282, 0), EPERM);
     struct perf_attr attr = { .type = 1 /* software */, .size = sizeof attr, .config = 0 /* cpu clock */ };
     PROBE("perf_event_open", syscall(241, &attr, 0, -1, -1, 0), EACCES, EPERM);

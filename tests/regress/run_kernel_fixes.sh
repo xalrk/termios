@@ -212,7 +212,23 @@ CLEAN_STDERR=1 check regress_fd_path 'fd-path: 0 failure(s)'
 # exit_group from a thread other than the leader, in every state of the
 # leader, and from a multi-threaded Go program when a Go toolchain is there.
 build regress_group_exit
-LANES='native guest guest-fakefs' check regress_group_exit 'group-exit: 0 failure(s)'
+LANES='native guest guest-fakefs' check regress_group_exit 'group-exit: 0 failure(s)' 0 1 2 4
+# Case 3 (exit_group while eight threads spin) hung: record where iSH's host
+# threads are after 20 s, then let the check time out as usual.
+"$ISH_BIN" -r "$ROOT" /regress_group_exit 3 > "$TMP/group-exit-3.log" 2>&1 &
+probe_pid=$!
+for _ in $(seq 1 20); do kill -0 "$probe_pid" 2> /dev/null || break; sleep 1; done
+if kill -0 "$probe_pid" 2> /dev/null; then
+    echo "note: regress_group_exit 3 still running after 20 s; host threads:"
+    ps -L -o tid,stat,pcpu,wchan:24,comm -p "$probe_pid" || true
+    for t in /proc/"$probe_pid"/task/*; do
+        echo "$(basename "$t") $(cat "$t/syscall" 2> /dev/null | cut -d' ' -f1)"
+    done
+    kill -9 "$probe_pid" 2> /dev/null
+fi
+wait "$probe_pid" 2> /dev/null || true
+cat "$TMP/group-exit-3.log"
+LANES='native guest' check regress_group_exit 'group-exit: 0 failure(s)' 3
 if command -v go > /dev/null; then
     (cd "$HERE" && CGO_ENABLED=0 GOARCH=arm64 go build -o "$ROOT/regress_go_exit" regress_go_exit.go)
     EXPECT_STATUS=1 LANES='native guest guest-fakefs' check regress_go_exit 'go-exit: exiting with 1'

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -73,13 +74,19 @@ static void child(int mode) {
     _exit(99);
 }
 
-int main(void) {
+// regress_group_exit [mode...]: run the given cases (default: all).
+int main(int argc, char **argv) {
     static const char *const names[] = {
         "leader in pthread_join", "leader in futex wait", "leader already exited",
         "eight busy threads", "leader exits with others running",
     };
     static const int want[] = {7, 7, 7, 7, 3};
     for (int mode = 0; mode < 5; mode++) {
+        int wanted = argc == 1;
+        for (int i = 1; i < argc; i++)
+            wanted |= atoi(argv[i]) == mode;
+        if (!wanted)
+            continue;
         for (int how = 0; how < 2; how++) {
             fflush(stdout);
             pid_t pid = fork();
