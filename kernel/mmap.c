@@ -137,26 +137,28 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
         if (!(flags & (MMAP_SHARED | MMAP_NORESERVE)) && (prot & P_WRITE) &&
                 !anon_range_can_fit(pages))
             return _ENOMEM;
-        // MAP_FIXED replaces whatever was there, reservations included, and
-        // gives back the charge of every written page it drops.
-        if (flags & MMAP_FIXED)
-            pt_unmap_always(current->mem, page, pages);
 #ifdef GUEST_ARM64
         if ((flags & MMAP_NORESERVE) && pages >= 0x10000) {
-            if (!caller_hint_used) {
-                pages_t align_pages = pages;
-                if (align_pages > 0x40000) align_pages = 0x40000;
-                page_t aligned = (page / align_pages) * align_pages;
-                if (aligned >= MMAP_HOLE_END && pt_is_hole(current->mem, aligned, pages) && !mem_range_has_reservation(current->mem, aligned, pages))
-                    page = aligned;
+            if (!(flags & MMAP_FIXED)) {
+                if (!caller_hint_used) {
+                    pages_t align_pages = pages;
+                    if (align_pages > 0x40000) align_pages = 0x40000;
+                    page_t aligned = (page / align_pages) * align_pages;
+                    if (aligned >= MMAP_HOLE_END && pt_is_hole(current->mem, aligned, pages) && !mem_range_has_reservation(current->mem, aligned, pages))
+                        page = aligned;
+                }
+                if (!pt_is_hole(current->mem, page, pages) || mem_range_has_reservation(current->mem, page, pages))
+                    return _ENOMEM;
             }
-            if (!pt_is_hole(current->mem, page, pages) || mem_range_has_reservation(current->mem, page, pages))
-                return _ENOMEM;
-            if ((err = pt_map_lazy(current->mem, page, pages, prot)) < 0)
+            // MAP_FIXED replaces whatever was there, reservations included,
+            // and gives back the charge of every written page it drops.
+            if ((err = pt_replace_lazy(current->mem, page, pages, prot)) < 0)
                 return err;
             return page << PAGE_BITS;
         }
 #endif
+        // On failure the old mapping stays: pt_map_nothing replaces old
+        // pages only once nothing can fail.
         if ((err = pt_map_nothing(current->mem, page, pages, prot)) < 0) {
 #ifdef GUEST_ARM64
             // A PROT_NONE reservation needs no host memory, only host address
@@ -169,14 +171,15 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             // mprotect'ed or mapped over. Only on failure: a lazy page differs
             // from a mapped PROT_NONE one on a stray write, so the normal path
             // stays as it was. A MAP_FIXED one replaces what was there.
-            if (err == _ENOMEM && !(prot & (P_RWX | P_SHARED))) {
-                pt_unmap_always(current->mem, page, pages);
-                if (pt_map_lazy(current->mem, page, pages, prot) == 0)
-                    return page << PAGE_BITS;
-            }
+            if (err == _ENOMEM && !(prot & (P_RWX | P_SHARED)) &&
+                    pt_replace_lazy(current->mem, page, pages, prot) == 0)
+                return page << PAGE_BITS;
 #endif
             return err;
         }
+        // Reservations under the new pages are replaced too.
+        if (flags & MMAP_FIXED)
+            mem_remove_reservations(current->mem, page, pages);
     } else {
         // fd must be valid
         struct fd *fd = f_get(fd_no);

@@ -78,6 +78,26 @@ struct mem_reservation *mem_find_reservation(struct mem *mem, page_t page) {
     return NULL;
 }
 
+static void insert_reservation(struct mem *mem, struct mem_reservation *res,
+        page_t start, pages_t pages, unsigned flags) {
+    res->start = start;
+    res->pages = pages;
+    res->flags = flags | P_ANONYMOUS;
+    res->next = mem->reservations;
+    mem->reservations = res;
+    mem_changed(mem);
+}
+
+int pt_replace_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags) {
+    // Allocate first: nothing can fail once the old contents are gone.
+    struct mem_reservation *res = malloc(sizeof(struct mem_reservation));
+    if (res == NULL)
+        return _ENOMEM;
+    pt_unmap_always(mem, start, pages);
+    insert_reservation(mem, res, start, pages, flags);
+    return 0;
+}
+
 int pt_map_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags) {
     struct mem_reservation *res = malloc(sizeof(struct mem_reservation));
     if (res == NULL)
