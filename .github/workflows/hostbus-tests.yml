@@ -5,6 +5,12 @@ on:
   push:
     branches:
       - feature/hostbus
+      - integration
+    paths:
+      - 'kernel/hostbus.*'
+      - 'tools/guest/termios-bus/**'
+      - 'tests/arm64/hostbus/**'
+      - '.github/workflows/hostbus-tests.yml'
 
 permissions:
   contents: read

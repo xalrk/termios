@@ -97,7 +97,7 @@ static void test_url_policy(void) {
             @"termios://x-callback/shortcut/1/success", @"file:///etc/passwd", @"javascript:alert(1)",
             @"data:text/html,x", @"blob:https://x/y", @"about:blank",
             @"apple-magnifier://install?url=https://h/x.ipa", @"itms-beta://x", @"esign://x", @"scarlet://x",
-            @"feather://x", @"ksign://x", @"altstore-classic://x"];
+            @"feather://x", @"ksign://x", @"altstore-classic://x", @"ictrl://x"];
     bool all = true;
     for (NSString *url in denied)
         all = all && !allowed(url, true);

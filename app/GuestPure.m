@@ -74,10 +74,13 @@ NSString *guest_url_refusal(NSURL *url, bool other_apps) {
         // Shortcuts, the settings, this app, and every installer's
         // install link (TrollStore's apple-magnifier, TestFlight and the
         // sideloading apps): installing goes through termios install-ipa.
+        // The single source of truth is hard_denied in GuestPolicyCore.c
+        // (the permission core); keep this list identical to it until the
+        // handlers ask the core directly.
         denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
                 @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
                 @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
-                @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
+                @"termios", @"ictrl", @"file", @"javascript", @"data", @"blob", @"about"]];
     });
     NSString *scheme = url.scheme.lowercaseString;
     if (url == nil || scheme.length == 0)
@@ -208,7 +211,7 @@ bool guest_local_host(NSString *host) {
     // "localhost." and "printer.local." name the same hosts as without the dot.
     while ([name hasSuffix:@"."] && name.length > 1)
         name = [name substringToIndex:name.length - 1];
-    struct in_addr v4;
+    struct in_addr v4 = {0};
     // inet_aton also reads the short and hexadecimal forms (127.1,
     // 0x7f.0.0.1) that WebKit canonicalises to dotted addresses.
     if ([name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefx."]

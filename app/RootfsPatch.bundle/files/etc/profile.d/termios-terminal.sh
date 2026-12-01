@@ -19,7 +19,8 @@ if [ -z "$TERM_PROGRAM_VERSION" ] && [ -r /proc/ish/version ]; then
 fi
 # Values the app hands a new session's login shell, which login does not
 # pass on: TZ, the app version and the directory to start in.
-termios_session_file=${TERMIOS_SESSION_DIR:-/run/termios}/session-$$
+termios_session_dir=${TERMIOS_SESSION_DIR:-/run/termios-session}
+termios_session_file=$termios_session_dir/session-$$
 if [ -r "$termios_session_file" ]; then
 	while IFS='=' read -r termios_key termios_value; do
 		case "$termios_key" in
@@ -30,4 +31,10 @@ if [ -r "$termios_session_file" ]; then
 	done < "$termios_session_file"
 	rm -f "$termios_session_file"
 fi
-unset termios_session_file termios_key termios_value
+# Files for sessions whose shell never read them (a launch command that is
+# not a login shell) are dropped once their process is gone.
+for termios_stale in "$termios_session_dir"/session-*; do
+	[ -e "$termios_stale" ] || break
+	[ -d "/proc/${termios_stale##*session-}" ] || rm -f "$termios_stale" 2>/dev/null
+done
+unset termios_session_dir termios_session_file termios_key termios_value termios_stale

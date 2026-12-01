@@ -13,7 +13,7 @@ view and exchanges files with the guest:
 guest: termios-jit tsc --noEmit -p .
    |  collects the project's files, builds a request (TLP1)
    v
-termios jit-exec REQUEST RESPONSE        (app; not built yet)
+jit-exec REQUEST RESPONSE                (planned app subcommand; not built yet)
    |  hands the request to a hidden WKWebView
    v
 runner.html (no network, own URL scheme)
@@ -38,7 +38,7 @@ end, the contract for the app, security, limits and later phases.
 | `tsc` adapter (TypeScript 6.0.3) | Built | Output equal to `tsc` under Node on every fixture, in both engines |
 | `esbuild` adapter (esbuild-wasm 0.28.2) | Built | Output, messages and output file bytes equal to esbuild-wasm under Node |
 | Guest front end `termios-jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
-| App transport `termios jit-exec` | Contract only | Nothing: the app side is a later step |
+| App transport, the planned `jit-exec` subcommand | Contract only | Nothing: the app side is a later step |
 | Behaviour inside `WKWebView` on a device | Unknown | Nothing yet; see [What a device has to show](#what-a-device-has-to-show) |
 
 ## Measurements
@@ -378,18 +378,18 @@ from `PATH`, with the same arguments.
 
 The test transport is `host/lane_host.py serve`, which runs the page in a
 browser and accepts requests on `POST /job`; `lane_host.py client URL REQUEST
-RESPONSE` behaves like `termios jit-exec` against it.
+RESPONSE` behaves like the planned `jit-exec` subcommand against it.
 
 ## Contract for the app
 
-### `termios jit-exec`
+### The planned `jit-exec` subcommand
 
-```sh
-termios jit-exec [-T SECONDS] REQUEST RESPONSE
+```text
+jit-exec [-T SECONDS] REQUEST RESPONSE
 ```
 
-A guest command, in the style of [the other guest commands](GUEST_COMMANDS.md),
-that reads one request file and writes one response file through the guest
+A planned subcommand of the `termios` command, in the style of [the other guest
+commands](GUEST_COMMANDS.md), that reads one request file and writes one response file through the guest
 filesystem.
 
 **Request.** A TLP1 container whose header is:
@@ -419,7 +419,7 @@ output files' contents as blobs. `status` is one of:
 | `cancelled` | The job was cancelled. | Exits 130. |
 | `error` | `error: {code, message}` with a page error code, or `lane-unavailable`, `lane-crashed`, `too-large`. | Falls back. |
 
-**Exit status of `termios jit-exec`.** 0 when a response file was written
+**Exit status of `jit-exec`.** 0 when a response file was written
 (whatever its status); 2 for a usage error or an unreadable or invalid
 request; 4 when the whole exchange passed `-T` (default: the job's timeout
 plus 60 seconds); 5 when denied by policy; 69 when the lane cannot start (no

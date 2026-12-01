@@ -41,6 +41,8 @@ extern NSString *const TerminalAllowClipboardReadsKey; // BOOL, default NO
 extern NSString *const TerminalWebGLRendererKey;       // BOOL, default NO
 extern NSString *const TerminalInlineImagesKey;        // BOOL, default NO
 extern NSString *const TerminalBellNotificationsKey;   // BOOL, default NO
+extern NSString *const TerminalConfirmPasteKey;        // BOOL, default YES
+extern NSString *const TerminalPreloadPageKey;         // BOOL, default NO
 
 // Settings > Terminal: the key bar and the terminal's own switches.
 @interface TerminalSettingsViewController : UITableViewController

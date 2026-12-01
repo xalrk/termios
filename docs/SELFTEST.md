@@ -148,7 +148,8 @@ shows no prompt and changes nothing.
 ## Testing the script
 
 `.github/workflows/selftest-script.yml` runs `app/termios-selftest.sh` under
-busybox `ash` in the official Alpine image, with no network, against stub
+busybox `ash` in the official Alpine image (with Alpine's `busybox-extras`
+for the stub's HTTP server), against stub
 `termios` and `native-probe` commands (`tests/selftest-script/bin/`) that
 answer like the real ones. `tests/selftest-script/run.sh` makes the stub
 probe end the script in the middle of `probe.default`, as an app crash would,

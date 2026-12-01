@@ -11,6 +11,8 @@ NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
+NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
+NSString *const TerminalPreloadPageKey = @"Pre-load Terminal Page";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -160,6 +162,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
           @"footer": @"Keeps each session's screen in the app's storage and shows it again after the app is closed; programs do not keep running.",
           @"default": @NO},
+        @{@"key": TerminalConfirmPasteKey, @"title": @"Confirm Multi-line Paste",
+          @"footer": @"Asks before pasting line breaks or control characters into a program that has not turned on bracketed paste, where they would act as typed keys such as Enter.",
+          @"default": @YES},
         @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
           @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
           @"default": @NO},
@@ -168,6 +173,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
           @"default": @NO},
         @{@"key": TerminalInlineImagesKey, @"title": @"Inline Images",
           @"footer": @"Shows images that programs print with sixel or the iTerm2 image protocol, up to 4 megapixels each and 32 MB in all per session.",
+          @"default": @NO},
+        @{@"key": TerminalPreloadPageKey, @"title": @"Pre-load Terminal",
+          @"footer": @"Starts loading the terminal page while Linux boots, for a quicker first prompt. Takes effect at the next launch.",
           @"default": @NO},
         @{@"key": TerminalBellNotificationsKey, @"title": @"Notify on Bell",
           @"footer": @"Posts a notification when a session that is not on screen rings the bell, at most one per session every 30 seconds.",

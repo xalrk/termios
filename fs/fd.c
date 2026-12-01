@@ -7,6 +7,7 @@
 #include "fs/poll.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
+#include "kernel/fsnotify.h"
 
 struct fd *fd_create(const struct fd_ops *ops) {
     struct fd *fd = malloc(sizeof(struct fd));
@@ -34,6 +35,8 @@ struct fd *fd_retain(struct fd *fd) {
 int fd_close(struct fd *fd) {
     int err = 0;
     if (--fd->refcount == 0) {
+        if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
+            fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
         poll_cleanup_fd(fd);
         if (fd->ops->close)
             err = fd->ops->close(fd);
@@ -44,6 +47,7 @@ int fd_close(struct fd *fd) {
                 err = new_err;
         }
 
+        free(fd->fsnotify_cache);
         if (fd->inode)
             inode_release(fd->inode);
         if (fd->mount)

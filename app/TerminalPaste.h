@@ -48,4 +48,82 @@ static inline size_t terminal_prepare_paste(const char *text, size_t length, boo
     return n;
 }
 
+// Whether a paste into a program that did not turn on bracketed paste
+// should be confirmed: it has a line break or another control character
+// (tab aside), which the program would take as typed keys, such as Enter.
+static inline bool terminal_paste_needs_confirmation(const char *text, size_t length) {
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char) text[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f)
+            return true;
+        // C1 controls U+0080-U+009F are C2 80-C2 9F in UTF-8.
+        if (c == 0xc2 && i + 1 < length && (unsigned char) text[i + 1] >= 0x80 && (unsigned char) text[i + 1] <= 0x9f)
+            return true;
+    }
+    return false;
+}
+
+// A preview of at most maxChars characters of text for the confirmation,
+// with control characters written as escapes (\n, \r, \t, \e, \xHH) so
+// they can be seen. Returns the bytes written to out, which must hold
+// 4 * maxChars + 4 bytes; "..." ends a cut preview.
+static inline size_t terminal_paste_preview(const char *text, size_t length, size_t maxChars, char *out) {
+    size_t n = 0, chars = 0, i = 0;
+    while (i < length && chars < maxChars) {
+        unsigned char c = (unsigned char) text[i];
+        if (c < 0x20 || c == 0x7f) {
+            const char *escape = c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t" : c == 0x1b ? "\\e" : NULL;
+            if (escape != NULL) {
+                memcpy(out + n, escape, 2);
+                n += 2;
+            } else {
+                static const char hex[] = "0123456789abcdef";
+                out[n++] = '\\';
+                out[n++] = 'x';
+                out[n++] = hex[c >> 4];
+                out[n++] = hex[c & 15];
+            }
+            i++;
+        } else {
+            // Copy one whole UTF-8 character.
+            size_t width = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 1;
+            if (i + width > length)
+                width = length - i;
+            memcpy(out + n, text + i, width);
+            n += width;
+            i += width;
+        }
+        chars++;
+    }
+    if (i < length) {
+        memcpy(out + n, "...", 3);
+        n += 3;
+    }
+    return n;
+}
+
+// The text on one line: each line break (CR LF, LF or CR) becomes a space
+// and other control characters except tab are left out. out must hold
+// length bytes. Returns the bytes written.
+static inline size_t terminal_paste_one_line(const char *text, size_t length, char *out) {
+    size_t n = 0;
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char) text[i];
+        if (c == '\r' && i + 1 < length && text[i + 1] == '\n')
+            continue;
+        if (c == '\r' || c == '\n') {
+            out[n++] = ' ';
+            continue;
+        }
+        if ((c < 0x20 && c != '\t') || c == 0x7f)
+            continue;
+        if (c == 0xc2 && i + 1 < length && (unsigned char) text[i + 1] >= 0x80 && (unsigned char) text[i + 1] <= 0x9f) {
+            i++;
+            continue;
+        }
+        out[n++] = (char) c;
+    }
+    return n;
+}
+
 #endif

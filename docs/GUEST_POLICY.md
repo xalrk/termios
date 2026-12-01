@@ -38,6 +38,13 @@ these for URLs (`guest_policy_check_open_url`, `guest_policy_check_preview_url`)
 Shortcuts and files. The URL helpers return the canonical URL, which is the URL
 the prompt showed and the one to open.
 
+On this revision the handlers do not call the broker yet: each marks where
+the call belongs with a `Permission check point` comment, so the levels below
+are stored and shown in settings but no command is refused by them, and status
+5 is reserved. The settings screen, safe mode switch, `termios-permissions`,
+test requests, the mount policy and the preference restrictions described in
+[Host folders and preferences](#host-folders-and-preferences) are active.
+
 A denied request makes the command exit with status 5 ("denied by policy")
 and print `NAME: denied by policy (CAPABILITY TARGET: REASON)` on stderr.
 Programs should not retry a status 5 in a loop: the broker answers repeated
@@ -45,9 +52,8 @@ requests from its cooldown and rate limits without asking again.
 
 The clipboard and location are device nodes, so a denial cannot be an exit
 status there: opening `/dev/clipboard` for reading or writing, or
-`/dev/location`, fails with `EACCES`. A `termios clipboard get|set`
-subcommand would give programs a proper exit status 5 and is proposed for the
-command set.
+`/dev/location`, fails with `EACCES`. Programs that need an exit status use
+the `termios clipboard get|set` subcommand, which exits 5 for a denial.
 
 ## Capabilities
 
@@ -294,7 +300,8 @@ phone features to offer:
 
 **Mounts.** The app sets `realfs_guest_mount_policy` at startup. A
 `mount -t real` from a guest program succeeds only for the app's Documents
-folder (the folder the Files app shows for TermiOS) and folders inside it,
+folder (shared with a computer through file sharing; the Files app does not
+show it) and folders inside it,
 checked on the directory actually opened, after symbolic links and `..` are
 resolved. Everything else, including the data container's `Library` and
 `tmp`, the app bundle and the root filesystems under the app group's

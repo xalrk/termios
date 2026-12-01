@@ -1,0 +1,678 @@
+#!/bin/sh
+# termios-setup: turn the Alpine guest into a development machine.
+# POSIX sh; needs only busybox and apk to start. See docs/GUEST_SETUP.md.
+
+TS_VERSION=1
+TS_YES=0
+TS_DRY=0
+TS_KEEPALIVE=0
+TS_SHA256=
+TS_SAVE=0
+TS_STATE_DIR=${TERMIOS_SETUP_STATE_DIR:-/var/lib/termios-setup}
+TS_UPDATED=0
+
+# ---------------------------------------------------------------- output
+
+ts_say() { printf '%s\n' "$*"; }
+ts_info() { printf '  %s\n' "$*"; }
+ts_warn() { printf 'warning: %s\n' "$*" >&2; }
+ts_die() { printf 'termios-setup: %s\n' "$*" >&2; exit 1; }
+ts_head() { printf '\n== %s\n' "$*"; }
+
+# Quote arguments for display so a dry run prints commands that can be pasted.
+ts_quote() {
+    _q=
+    for _a in "$@"; do
+        case $_a in
+            *[!A-Za-z0-9_./:=@%+,-]*|'') _a="'$(printf '%s' "$_a" | sed "s/'/'\\\\''/g")'" ;;
+        esac
+        _q="$_q${_q:+ }$_a"
+    done
+    printf '%s' "$_q"
+}
+
+# Run a command, or print it in a dry run.
+ts_do() {
+    if [ "$TS_DRY" = 1 ]; then
+        printf '  would run: %s\n' "$(ts_quote "$@")"
+        return 0
+    fi
+    printf '  + %s\n' "$(ts_quote "$@")"
+    "$@"
+}
+
+ts_have() { command -v "$1" >/dev/null 2>&1; }
+
+ts_interactive() { [ "$TS_YES" = 0 ] && [ -t 0 ]; }
+
+# ---------------------------------------------------------------- answers
+
+# ts_ask VAR "question" [default]
+# The answer comes from TERMIOS_SETUP_VAR when that is set (even to an empty
+# string), from the terminal when interactive, otherwise from the default.
+ts_ask() {
+    _var=$1 _question=$2 _default=${3-}
+    eval "_set=\${TERMIOS_SETUP_$_var+x}"
+    if [ -n "$_set" ]; then
+        eval "_answer=\$TERMIOS_SETUP_$_var"
+    elif ts_interactive; then
+        if [ -n "$_default" ]; then
+            printf '%s [%s]: ' "$_question" "$_default" >&2
+        else
+            printf '%s: ' "$_question" >&2
+        fi
+        IFS= read -r _answer || _answer=
+        [ -n "$_answer" ] || _answer=$_default
+    else
+        _answer=$_default
+    fi
+    eval "TS_$_var=\$_answer"
+    # Plans and changes run in separate subshells; keep the answer so the
+    # question is asked once per run.
+    if [ -n "${TS_ANSWERS-}" ] && [ -z "$_set" ]; then
+        printf 'TERMIOS_SETUP_%s=%s\n' "$_var" "$(ts_quote "$_answer")" >> "$TS_ANSWERS"
+    fi
+}
+
+# ts_yesno VAR "question" yes|no  -> sets TS_VAR to yes or no
+ts_yesno() {
+    ts_ask "$1" "$2 (yes/no)" "$3"
+    eval "_v=\$TS_$1"
+    case $_v in
+        y|Y|yes|YES|Yes|1|true) eval "TS_$1=yes" ;;
+        *) eval "TS_$1=no" ;;
+    esac
+}
+
+# ts_confirm "question": yes with --yes, asks on a terminal, no otherwise.
+ts_confirm() {
+    [ "$TS_YES" = 1 ] && return 0
+    if [ -t 0 ]; then
+        printf '%s (yes/no) [no]: ' "$1" >&2
+        IFS= read -r _reply || _reply=
+        case $_reply in y|Y|yes|YES|Yes) return 0 ;; esac
+        return 1
+    fi
+    ts_warn "no terminal to confirm on; rerun with --yes to accept the plan"
+    return 1
+}
+
+# ---------------------------------------------------------------- users
+
+ts_passwd_field() { awk -F: -v u="$1" -v f="$2" '$1 == u { print $f; exit }' /etc/passwd; }
+
+# Target user for per-user files: the user who called doas or sudo, else the
+# current user. TERMIOS_SETUP_TARGET_USER overrides.
+ts_init_user() {
+    TS_USER=${TERMIOS_SETUP_TARGET_USER:-${DOAS_USER:-${SUDO_USER:-$(id -un 2>/dev/null || echo root)}}}
+    TS_HOME=$(ts_passwd_field "$TS_USER" 6)
+    [ -n "$TS_HOME" ] || TS_HOME=${HOME:-/root}
+    TS_GROUP=$(id -gn "$TS_USER" 2>/dev/null || echo "$TS_USER")
+}
+
+# Give files created by root to the target user.
+ts_own() {
+    [ "$TS_DRY" = 1 ] && return 0
+    [ "$TS_USER" = root ] && return 0
+    [ "$(id -u)" = 0 ] || return 0
+    chown -R "$TS_USER:$TS_GROUP" "$@"
+}
+
+ts_need_root() {
+    [ "$TS_DRY" = 1 ] && return 0
+    [ "$(id -u)" = 0 ] && return 0
+    if ts_have doas; then
+        ts_die "this step installs packages; run it as root: doas termios-setup $TS_ARGS"
+    fi
+    ts_die "this step installs packages; run it as root"
+}
+
+# ---------------------------------------------------------------- files
+
+# ts_block FILE NAME: replace the block between termios-setup markers in FILE
+# with stdin, appending the block when absent. Content outside the markers is
+# left as it is, so reruns change nothing else.
+ts_block() {
+    _file=$1 _name=$2
+    _begin="# >>> termios-setup $_name >>>"
+    _end="# <<< termios-setup $_name <<<"
+    _new=$(cat)
+    if [ "$TS_DRY" = 1 ]; then
+        printf '  would update block "%s" in %s\n' "$_name" "$_file"
+        return 0
+    fi
+    _dir=$(dirname "$_file")
+    [ -d "$_dir" ] || mkdir -p "$_dir"
+    _tmp="$_file.termios-setup.$$"
+    if [ -f "$_file" ]; then
+        awk -v b="$_begin" -v e="$_end" '
+            $0 == b { skip = 1; next }
+            $0 == e { skip = 0; next }
+            !skip { print }
+        ' "$_file" > "$_tmp"
+    else
+        : > "$_tmp"
+    fi
+    { printf '%s\n' "$_begin"; printf '%s\n' "$_new"; printf '%s\n' "$_end"; } >> "$_tmp"
+    if [ -f "$_file" ] && cmp -s "$_tmp" "$_file"; then
+        rm -f "$_tmp"
+        printf '  unchanged: %s\n' "$_file"
+        return 0
+    fi
+    if [ -f "$_file" ]; then
+        chmod "$(stat -c %a "$_file")" "$_tmp" 2>/dev/null
+    fi
+    mv "$_tmp" "$_file"
+    printf '  updated: %s (block %s)\n' "$_file" "$_name"
+}
+
+# ts_write_new FILE MODE: write stdin to FILE only when FILE does not exist.
+ts_write_new() {
+    _file=$1 _mode=$2
+    if [ -e "$_file" ]; then
+        cat > /dev/null
+        printf '  kept existing: %s\n' "$_file"
+        return 0
+    fi
+    if [ "$TS_DRY" = 1 ]; then
+        cat > /dev/null
+        printf '  would create: %s\n' "$_file"
+        return 0
+    fi
+    mkdir -p "$(dirname "$_file")"
+    (umask 077; cat > "$_file")
+    chmod "$_mode" "$_file"
+    printf '  created: %s\n' "$_file"
+}
+
+# ---------------------------------------------------------------- packages
+
+ts_pkg_installed() {
+    apk info -e "$1" >/dev/null 2>&1 && return 0
+    grep -qx "P:$1" /lib/apk/db/installed 2>/dev/null
+}
+
+ts_pkg_available() {
+    ts_apk_update_once >/dev/null 2>&1
+    apk add --simulate --quiet "$1" >/dev/null 2>&1
+}
+
+ts_apk_update_once() {
+    [ "$TS_UPDATED" = 1 ] && return 0
+    [ "$TS_DRY" = 1 ] && return 0
+    TS_UPDATED=1
+    # Refresh indexes older than six hours or missing.
+    _fresh=$(find /var/cache/apk -maxdepth 1 -name 'APKINDEX.*.tar.gz' -mmin -360 2>/dev/null | head -n 1)
+    [ -n "$_fresh" ] && return 0
+    printf '  + apk update\n'
+    apk update
+}
+
+# ts_apk_add PKG...: install the packages that are missing.
+ts_apk_add() {
+    _missing=
+    for _p in "$@"; do
+        ts_pkg_installed "$_p" || _missing="$_missing $_p"
+    done
+    [ -n "$_missing" ] || return 0
+    ts_need_root
+    ts_apk_update_once || return 1
+    # shellcheck disable=SC2086
+    ts_do apk add $_missing
+}
+
+# ts_apk_add_optional PKG...: install the packages the repositories offer and
+# say which ones they do not.
+ts_apk_add_optional() {
+    for _p in "$@"; do
+        ts_pkg_installed "$_p" && continue
+        if [ "$TS_DRY" = 1 ] || ts_pkg_available "$_p"; then
+            ts_apk_add "$_p" || ts_warn "optional package $_p failed to install"
+        else
+            ts_warn "$_p is not available in the configured repositories; skipped"
+        fi
+    done
+    return 0
+}
+
+# ---------------------------------------------------------------- downloads
+
+ts_sha256() { sha256sum "$1" | cut -d ' ' -f 1; }
+
+# ts_fetch URL DEST SHA256: download over HTTPS and verify the checksum.
+ts_fetch() {
+    _url=$1 _dest=$2 _sum=$3
+    case $_url in https://*) ;; *) ts_die "refusing a download that is not HTTPS: $_url" ;; esac
+    [ "${#_sum}" = 64 ] || ts_die "a pinned SHA-256 is required for $_url"
+    if [ "$TS_DRY" = 1 ]; then
+        printf '  would download: %s\n  expected SHA-256: %s\n' "$_url" "$_sum"
+        return 0
+    fi
+    printf '  + download %s\n' "$_url"
+    rm -f "$_dest"
+    if ts_have curl; then
+        curl --proto '=https' --tlsv1.2 --fail --location --retry 3 --silent --show-error --output "$_dest" "$_url" || return 1
+    else
+        wget -q -O "$_dest" "$_url" || return 1
+    fi
+    _got=$(ts_sha256 "$_dest")
+    if [ "$_got" != "$_sum" ]; then
+        rm -f "$_dest"
+        ts_warn "checksum mismatch for $_url"
+        ts_warn "expected $_sum"
+        ts_warn "received $_got"
+        return 1
+    fi
+    printf '  verified SHA-256 %s\n' "$_sum"
+}
+
+# ---------------------------------------------------------------- profiles
+
+ts_libdir() {
+    if [ -n "${TERMIOS_SETUP_LIBDIR-}" ]; then
+        printf '%s\n' "$TERMIOS_SETUP_LIBDIR"
+        return
+    fi
+    _self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
+    dirname "$_self"
+}
+
+ts_profile_dirs() {
+    _old_ifs=$IFS
+    IFS=:
+    for _d in ${TERMIOS_SETUP_PROFILES-}; do [ -n "$_d" ] && printf '%s\n' "$_d"; done
+    IFS=$_old_ifs
+    printf '%s\n' "$TS_HOME/.config/termios-setup/profiles" /etc/termios-setup/profiles "$TS_LIBDIR/profiles"
+}
+
+# Print the file that defines profile NAME.
+ts_find_profile() {
+    case $1 in */*|.*|'') return 1 ;; esac
+    ts_profile_dirs | while IFS= read -r _d; do
+        if [ -f "$_d/$1.sh" ]; then
+            printf '%s\n' "$_d/$1.sh"
+            break
+        fi
+    done
+}
+
+# ts_meta FILE KEY: value of "# KEY: value" in the leading comment block.
+ts_meta() {
+    sed -n -e '/^[^#]/q' -e "s/^# $2:[[:space:]]*//p" "$1" | head -n 1
+}
+
+ts_all_profiles() {
+    ts_profile_dirs | while IFS= read -r _d; do
+        [ -d "$_d" ] || continue
+        for _f in "$_d"/*.sh; do
+            [ -f "$_f" ] || continue
+            basename "$_f" .sh
+        done
+    done | awk '!seen[$0]++'
+}
+
+ts_applied() { [ -f "$TS_STATE_DIR/applied/$1" ]; }
+
+# Default hooks; a profile file overrides the ones it needs.
+ts_reset_hooks() {
+    profile_plan() { :; }
+    profile_pre() { :; }
+    profile_apply() { :; }
+    profile_test() { :; }
+    profile_check() { ts_packages_present; }
+}
+
+ts_packages_present() {
+    for _p in $TS_P_PACKAGES; do
+        ts_pkg_installed "$_p" || return 1
+    done
+    return 0
+}
+
+# Load profile NAME (or a file path) into the current shell.
+ts_load() {
+    case $1 in
+        */*) TS_P_FILE=$1 ;;
+        *) TS_P_FILE=$(ts_find_profile "$1") ;;
+    esac
+    [ -n "$TS_P_FILE" ] && [ -f "$TS_P_FILE" ] || ts_die "unknown profile: $1 (see: termios-setup list)"
+    TS_P_NAME=$(ts_meta "$TS_P_FILE" name)
+    [ -n "$TS_P_NAME" ] || TS_P_NAME=$(basename "$TS_P_FILE" .sh)
+    TS_P_SUMMARY=$(ts_meta "$TS_P_FILE" summary)
+    TS_P_PACKAGES=$(ts_meta "$TS_P_FILE" packages)
+    TS_P_OPTIONAL=$(ts_meta "$TS_P_FILE" optional)
+    TS_P_REQUIRES=$(ts_meta "$TS_P_FILE" requires)
+    ts_reset_hooks
+    # shellcheck disable=SC1090
+    . "$TS_P_FILE"
+}
+
+# Expand requirements so each profile follows the ones it needs. The result
+# is left in TS_ORDER, one profile per word.
+ts_resolve() {
+    TS_ORDER=
+    for _r in "$@"; do
+        ts_resolve_one "$_r" ""
+    done
+}
+
+ts_resolve_one() {
+    case " $2 " in *" $1 "*) ts_die "profile requirement loop at $1" ;; esac
+    case $1 in
+        */*) _rf=$1 ;;
+        *) _rf=$(ts_find_profile "$1") ;;
+    esac
+    [ -n "$_rf" ] || ts_die "unknown profile: $1 (see: termios-setup list)"
+    for _req in $(ts_meta "$_rf" requires); do
+        ts_applied "$_req" || ts_resolve_one "$_req" "$2 $1"
+    done
+    case " $TS_ORDER " in
+        *" $1 "*) ;;
+        *) TS_ORDER="$TS_ORDER${TS_ORDER:+ }$1" ;;
+    esac
+}
+
+ts_plan_profile() {
+    (
+        ts_load_answers
+        ts_load "$1"
+        ts_head "$TS_P_NAME: $TS_P_SUMMARY"
+        _need=
+        for _p in $TS_P_PACKAGES; do
+            ts_pkg_installed "$_p" || _need="$_need $_p"
+        done
+        if [ -n "$_need" ]; then
+            ts_info "install packages:$_need"
+        elif [ -n "$TS_P_PACKAGES" ]; then
+            ts_info "packages already installed: $TS_P_PACKAGES"
+        fi
+        profile_plan
+        if ts_applied "$TS_P_NAME"; then
+            ts_info "applied before on $(cat "$TS_STATE_DIR/applied/$TS_P_NAME"); applying again only fills in what is missing"
+        fi
+    )
+}
+
+ts_load_answers() {
+    # shellcheck disable=SC1090
+    [ -n "${TS_ANSWERS-}" ] && [ -s "$TS_ANSWERS" ] && . "$TS_ANSWERS"
+    return 0
+}
+
+ts_apply_profile() {
+    (
+        ts_load_answers
+        ts_load "$1"
+        ts_head "applying $TS_P_NAME"
+        profile_pre || ts_die "$TS_P_NAME: preparation failed"
+        # shellcheck disable=SC2086
+        ts_apk_add $TS_P_PACKAGES || ts_die "$TS_P_NAME: package installation failed"
+        profile_apply || ts_die "$TS_P_NAME: setup step failed"
+        if [ "$TS_DRY" = 0 ]; then
+            mkdir -p "$TS_STATE_DIR/applied"
+            date -u '+%Y-%m-%d %H:%M UTC' > "$TS_STATE_DIR/applied/$TS_P_NAME"
+        fi
+        ts_say "$TS_P_NAME: done"
+    )
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_apply() {
+    [ "$#" -gt 0 ] || ts_die "name at least one profile (see: termios-setup list)"
+    ts_resolve "$@"
+    _order=$TS_ORDER
+    if [ "$TS_DRY" = 1 ]; then
+        ts_say "Dry run: nothing is changed."
+    fi
+    TS_ANSWERS=$(mktemp) || ts_die "cannot create a temporary file"
+    chmod 600 "$TS_ANSWERS"
+    for _n in $_order; do
+        ts_plan_profile "$_n" || { rm -f "$TS_ANSWERS"; exit 1; }
+    done
+    printf '\n'
+    if [ "$TS_DRY" = 0 ]; then
+        ts_need_root
+        ts_confirm "Apply the plan above?" || ts_die "cancelled; nothing was changed"
+        ts_keepalive_start
+    fi
+    _failed=
+    for _n in $_order; do
+        ts_apply_profile "$_n" || _failed="$_failed $_n"
+    done
+    ts_keepalive_stop
+    rm -f "$TS_ANSWERS"
+    TS_ANSWERS=
+    if [ -n "$_failed" ]; then
+        ts_die "failed:$_failed"
+    fi
+    if [ "$TS_DRY" = 0 ]; then
+        ts_say ""
+        ts_say "Finished. Start a new login shell (or run: . ~/.profile) to pick up the changes."
+    fi
+}
+
+ts_keepalive_start() {
+    if [ "$TS_KEEPALIVE" = 1 ] && [ -x /usr/local/bin/termios-keepalive ]; then
+        /usr/local/bin/termios-keepalive on >/dev/null 2>&1 && TS_KEEPALIVE_ON=1
+    elif [ -x /usr/local/bin/termios-keepalive ] && [ "$TS_KEEPALIVE" = 0 ]; then
+        ts_say "Tip: long installs stop when TermiOS is in the background; --keepalive keeps it running."
+    fi
+}
+
+ts_keepalive_stop() {
+    if [ "${TS_KEEPALIVE_ON-}" = 1 ]; then
+        /usr/local/bin/termios-keepalive off >/dev/null 2>&1
+        TS_KEEPALIVE_ON=
+    fi
+}
+
+cmd_list() {
+    printf '%-14s %-8s %s\n' PROFILE STATE SUMMARY
+    for _n in $(ts_all_profiles); do
+        _f=$(ts_find_profile "$_n")
+        _state=-
+        ts_applied "$_n" && _state=applied
+        printf '%-14s %-8s %s\n' "$_n" "$_state" "$(ts_meta "$_f" summary)"
+    done
+}
+
+cmd_show() {
+    [ "$#" = 1 ] || ts_die "usage: termios-setup show PROFILE"
+    (
+        ts_load "$1"
+        ts_say "profile:  $TS_P_NAME"
+        ts_say "file:     $TS_P_FILE"
+        ts_say "summary:  $TS_P_SUMMARY"
+        ts_say "requires: ${TS_P_REQUIRES:-none}"
+        ts_say "packages:"
+        for _p in $TS_P_PACKAGES; do
+            if ts_pkg_installed "$_p"; then ts_info "$_p (installed)"; else ts_info "$_p"; fi
+        done
+        if [ -n "$TS_P_OPTIONAL" ]; then
+            ts_say "optional packages (asked for): $TS_P_OPTIONAL"
+        fi
+        ts_say "plan:"
+        TS_DRY=1
+        profile_plan
+        ts_say "script:"
+        sed 's/^/  | /' "$TS_P_FILE"
+    )
+}
+
+cmd_status() {
+    if [ "$#" = 0 ]; then
+        # shellcheck disable=SC2046
+        set -- $(ts_all_profiles)
+    fi
+    _rc=0
+    printf '%-14s %-8s %s\n' PROFILE APPLIED CHECK
+    for _n in "$@"; do
+        _applied=no
+        ts_applied "$_n" && _applied=yes
+        if (ts_load "$_n" && profile_check) >/dev/null 2>&1; then
+            _check=ok
+        else
+            _check=missing
+            [ "$_applied" = yes ] && _rc=1
+        fi
+        printf '%-14s %-8s %s\n' "$_n" "$_applied" "$_check"
+    done
+    return $_rc
+}
+
+cmd_test() {
+    [ "$#" -gt 0 ] || ts_die "usage: termios-setup test PROFILE..."
+    _rc=0
+    for _n in "$@"; do
+        if (
+            ts_load "$_n"
+            ts_head "testing $TS_P_NAME"
+            profile_check || { ts_warn "$TS_P_NAME: packages missing"; exit 1; }
+            profile_test
+        ); then
+            ts_say "$_n: test passed"
+        else
+            ts_say "$_n: test FAILED"
+            _rc=1
+        fi
+    done
+    return $_rc
+}
+
+# Apply a profile from a local file or an HTTPS URL after showing it.
+cmd_run_file() {
+    [ "$#" = 1 ] || ts_die "usage: termios-setup run-file FILE|https://URL [--sha256 HASH] [--save]"
+    _src=$1
+    _tmpdir=$(mktemp -d) || ts_die "cannot create a temporary directory"
+    trap 'rm -rf "$_tmpdir"; ts_keepalive_stop' EXIT
+    case $_src in
+        https://*)
+            if ts_have curl; then
+                curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --max-filesize 1048576 \
+                    --output "$_tmpdir/profile.sh" "$_src" || ts_die "download failed: $_src"
+            else
+                wget -q -O "$_tmpdir/profile.sh" "$_src" || ts_die "download failed: $_src"
+            fi
+            ;;
+        *://*) ts_die "only https:// URLs are accepted" ;;
+        *) cp "$_src" "$_tmpdir/profile.sh" || ts_die "cannot read $_src" ;;
+    esac
+    _name=$(ts_meta "$_tmpdir/profile.sh" name)
+    case $_name in
+        ''|*[!a-z0-9_-]*) ts_die "$_src has no valid '# name:' line; it is not a termios-setup profile" ;;
+    esac
+    _sum=$(ts_sha256 "$_tmpdir/profile.sh")
+    ts_say "Profile from $_src"
+    ts_say "SHA-256: $_sum"
+    ts_say "----------------------------------------------------------------"
+    cat -n "$_tmpdir/profile.sh"
+    ts_say "----------------------------------------------------------------"
+    if [ -n "$TS_SHA256" ]; then
+        [ "$TS_SHA256" = "$_sum" ] || ts_die "SHA-256 does not match --sha256; nothing was run"
+        ts_say "SHA-256 matches --sha256."
+    elif [ -t 0 ]; then
+        # Ask even with --yes: the script was not reviewed before this run.
+        printf 'Run this script as %s? (yes/no) [no]: ' "$(id -un)" >&2
+        IFS= read -r _reply || _reply=
+        case $_reply in yes|YES|Yes|y|Y) ;; *) ts_die "cancelled" ;; esac
+    else
+        ts_die "no terminal to confirm on; pass --sha256 $_sum after reviewing the script"
+    fi
+    _target="$_tmpdir/$_name.sh"
+    mv "$_tmpdir/profile.sh" "$_target"
+    if [ "$TS_SAVE" = 1 ] && [ "$TS_DRY" = 0 ]; then
+        _dest="$TS_HOME/.config/termios-setup/profiles/$_name.sh"
+        mkdir -p "$(dirname "$_dest")"
+        cp "$_target" "$_dest"
+        ts_own "$TS_HOME/.config/termios-setup"
+        ts_say "saved as $_dest"
+    fi
+    _yes_before=$TS_YES
+    TS_YES=1
+    cmd_apply "$_target"
+    TS_YES=$_yes_before
+}
+
+ts_usage() {
+    cat <<'EOF'
+Usage: termios-setup [OPTIONS] COMMAND [ARGS]
+
+Commands:
+  base                 apply the base profile (repositories, shell, git, tools)
+  apply PROFILE...     apply profiles; profiles they require are applied first
+  list                 list profiles and whether they have been applied
+  show PROFILE         print a profile's packages, plan and script
+  status [PROFILE...]  check applied profiles (exit 1 when one is incomplete)
+  test PROFILE...      run a profile's smoke test
+  doctor               check DNS, HTTPS, clock, disk, repositories, PATH, terminal
+  run-file FILE|URL    show a profile from a file or an https:// URL, then apply
+                       it after confirmation (--sha256 HASH instead of asking,
+                       --save to keep it in ~/.config/termios-setup/profiles)
+
+Options:
+  -y, --yes        accept the plan and use defaults for unanswered questions
+  -n, --dry-run    print what would change without changing anything
+      --keepalive  keep TermiOS running in the background during the run
+  -h, --help       print this help
+
+Answers can be given as environment variables, for example
+TERMIOS_SETUP_GIT_NAME, TERMIOS_SETUP_GIT_EMAIL or TERMIOS_SETUP_TZ.
+EOF
+}
+
+# ---------------------------------------------------------------- main
+
+TS_ARGS="$*"
+TS_CMD=
+TS_REST=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -y|--yes) TS_YES=1 ;;
+        -n|--dry-run) TS_DRY=1 ;;
+        --keepalive) TS_KEEPALIVE=1 ;;
+        --sha256) shift; TS_SHA256=${1-} ;;
+        --sha256=*) TS_SHA256=${1#--sha256=} ;;
+        --save) TS_SAVE=1 ;;
+        -h|--help) ts_usage; exit 0 ;;
+        --version) echo "termios-setup $TS_VERSION"; exit 0 ;;
+        --) shift; break ;;
+        -*) ts_die "unknown option: $1 (see: termios-setup --help)" ;;
+        *)
+            if [ -z "$TS_CMD" ]; then
+                TS_CMD=$1
+            else
+                TS_REST="$TS_REST $1"
+            fi
+            ;;
+    esac
+    shift
+done
+# Words after "--" are arguments too.
+for _a in "$@"; do TS_REST="$TS_REST $_a"; done
+
+TS_LIBDIR=$(ts_libdir)
+ts_init_user
+trap 'ts_keepalive_stop' EXIT
+trap 'ts_keepalive_stop; exit 130' INT TERM
+
+set -f
+# shellcheck disable=SC2086
+set -- $TS_REST
+set +f
+case $TS_CMD in
+    base) cmd_apply base ;;
+    apply) cmd_apply "$@" ;;
+    list) cmd_list ;;
+    show) cmd_show "$@" ;;
+    status) cmd_status "$@" ;;
+    test) cmd_test "$@" ;;
+    doctor)
+        # shellcheck disable=SC1091
+        . "$TS_LIBDIR/doctor.sh"
+        ts_doctor
+        ;;
+    run-file) cmd_run_file "$@" ;;
+    help|'') ts_usage ;;
+    *) ts_die "unknown command: $TS_CMD (see: termios-setup --help)" ;;
+esac

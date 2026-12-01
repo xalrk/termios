@@ -67,8 +67,24 @@ serve)
         shift
     done
     [ "$port" -ge 1 ] 2>/dev/null || exit 2
+    # Like the real command, the line is printed once the port answers.
+    # Alpine's busybox-extras provides httpd.
+    if command -v httpd > /dev/null 2>&1; then
+        httpd -f -p "127.0.0.1:$port" -h "$dir" &
+    else
+        busybox-extras httpd -f -p "127.0.0.1:$port" -h "$dir" &
+    fi
+    server=$!
+    trap 'kill "$server" 2>/dev/null; exit 143' TERM INT
+    tries=0
+    until wget -q -O /dev/null "http://127.0.0.1:$port/" 2>/dev/null; do
+        kill -0 "$server" 2>/dev/null || exit 1
+        tries=$((tries + 1))
+        [ "$tries" -gt 50 ] && { kill "$server"; exit 1; }
+        sleep 0.1
+    done
     echo "{\"all_interfaces\":false,\"serving\":\"$dir\",\"url\":\"http://127.0.0.1:$port/\"}"
-    exec busybox httpd -f -p "127.0.0.1:$port" -h "$dir" ;;
+    wait "$server" ;;
 web)
     previous=
     # --session may come before or after the action, as in the real command.

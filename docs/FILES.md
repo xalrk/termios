@@ -54,7 +54,8 @@ location on the device and whether it is available, and offers a read-only
 switch that takes effect at once, Refresh, Copy Linux Path and Remove.
 `termios mounts remove NAME`, Remove, or swiping the row removes a mount and
 its mount point, and forgets the modes and owners set in the guest for files
-in it. Settings > Reset ios mounts removes all of them.
+in it. Reset ios mounts, in the advanced section of Settings that appears after
+holding the gear button for five seconds, removes all of them.
 The files in the folder are never changed by removing a mount.
 
 At most 32 folders and files can be mounted at once.
@@ -252,7 +253,7 @@ exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
 files, 2 for a missing file, 3 when TermiOS was not in the foreground, 4
 after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
-## The inbox
+## The Inbox
 
 TermiOS is listed in the Open in menu and offers Copy to TermiOS in the share
 sheet for any file. It registers as an alternate handler, so apps that own a
@@ -276,7 +277,8 @@ which the user chose TermiOS in iOS: Open in, Copy to TermiOS, drag and drop,
 the document picker and the clipboard.
 
 The app's Documents folder is not shown in the Files app. It holds themes and,
-after Settings > Export container, a copy of the root filesystems, and is
+after Export container (in the same advanced section), a copy of the root
+filesystems, and is
 visible through file sharing in Finder or the Apple Devices app on a computer
 connected to the device.
 

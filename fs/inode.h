@@ -38,6 +38,8 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t inode);
 
 // calls mount->fs->inode_orphaned if this inode is orphaned, while holding indoes_lock
 void inode_check_orphaned(struct mount *mount, ino_t ino);
+// true while something (an open file, a lock, a socket name) holds the inode
+bool inode_in_use(struct mount *mount, ino_t ino);
 
 // file locking stuff (maybe should go in kernel/calls.h?)
 

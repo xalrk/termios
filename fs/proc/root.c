@@ -139,6 +139,7 @@ static int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
+extern struct proc_children proc_sys_children; // kernel/fsnotify.c
 
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
@@ -149,6 +150,7 @@ struct proc_dir_entry proc_root_entries[] = {
     {"net", S_IFDIR, .children = &proc_net_children},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
     {"stat", .show = proc_show_stat},
+    {"sys", S_IFDIR, .children = &proc_sys_children},
     {"uptime", .show = proc_show_uptime},
     {"version", .show = proc_show_version},
 };

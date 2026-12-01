@@ -82,8 +82,7 @@ The subcommands are described on one page per area:
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
 | [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
-| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` |
-| [Self-test](SELFTEST.md) | `selftest`, `doctor`, `facts` |
+| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
 

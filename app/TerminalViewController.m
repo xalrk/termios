@@ -312,8 +312,10 @@ static const NSUInteger kMaximumSessions = 9;
 #if !ISH_LINUX
 // login keeps only TERM from the environment above, so values a login shell
 // should still get go in a file that /etc/profile.d/termios-terminal.sh
-// reads and deletes: /run/termios/session-<pid>, one NAME=value per line.
-// The shell keeps the session's pid because busybox login execs it.
+// reads and deletes: /run/termios-session/session-<pid>, one NAME=value per
+// line. The shell keeps the session's pid because busybox login execs it.
+// The directory is only used for this; /run/termios is where the session
+// journal mounts its status files.
 - (void)writeSessionStartFileForPid:(int)pid {
     NSMutableString *contents = [NSMutableString new];
     for (NSString *variable in self.sessionEnvironment) {
@@ -328,8 +330,8 @@ static const NSUInteger kMaximumSessions = 9;
     if (contents.length == 0)
         return;
     generic_mkdirat(AT_PWD, "/run", 0755);
-    generic_mkdirat(AT_PWD, "/run/termios", 0700);
-    NSString *path = [NSString stringWithFormat:@"/run/termios/session-%d", pid];
+    generic_mkdirat(AT_PWD, "/run/termios-session", 0700);
+    NSString *path = [NSString stringWithFormat:@"/run/termios-session/session-%d", pid];
     struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
     if (IS_ERR(fd))
         return;
@@ -443,7 +445,7 @@ static const NSUInteger kMaximumSessions = 9;
     [self.view addSubview:strip];
     // The terminal's top moves from the safe area to below the strip, which
     // has no height while there is one session.
-    for (NSLayoutConstraint *constraint in self.view.constraints) {
+    for (NSLayoutConstraint *constraint in [self.view.constraints copy]) {
         if ((constraint.firstItem == self.termView && constraint.firstAttribute == NSLayoutAttributeTop) ||
             (constraint.secondItem == self.termView && constraint.secondAttribute == NSLayoutAttributeTop))
             constraint.active = NO;
@@ -694,15 +696,20 @@ static NSString *const kSessionsWereRunningKey = @"Terminal Sessions Running";
 static NSString *const kRestoreHintDismissedKey = @"Restore Hint Dismissed";
 
 // Whether the previous run ended without the app being told it would
-// terminate (a kill or crash), read once per launch: from the shared hook
-// when another part of the app records that, otherwise from a flag that is
-// set while sessions run and cleared when the app is told it terminates.
+// terminate (a kill or crash), read once per launch. The session journal
+// knows best: when it has set TerminalPreviousRunEndDescription, a
+// description means an unclean end and nil a clean one (or no record).
+// Without it, a flag set while sessions run and cleared when the app is told
+// it terminates stands in.
 static BOOL previousRunEndedUncleanly(void) {
     static BOOL unclean;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
-        unclean = ending.length > 0 || [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        BOOL flag = [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        if (TerminalPreviousRunEndDescription != nil)
+            unclean = TerminalPreviousRunEndDescription().length > 0;
+        else
+            unclean = flag;
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kSessionsWereRunningKey];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
                                                     usingBlock:^(NSNotification *notification) {
@@ -1266,11 +1273,13 @@ static BOOL previousRunEndedUncleanly(void) {
         button.keyAppearance = UserPreferences.shared.keyboardAppearance;
         [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
         CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
-        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
-        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
         if (button.toggleable && self.termView.altKey == nil)
             self.termView.altKey = button;
+        // In the hierarchy first: a constraint to the info button needs a
+        // common ancestor when it is activated, or UIKit throws.
         [stack addArrangedSubview:button];
+        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
         [buttons addObject:button];
     }
     self.barButtons = [self.fixedBarButtons arrayByAddingObjectsFromArray:buttons];

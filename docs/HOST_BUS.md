@@ -337,7 +337,7 @@ both sides share one wire definition.
 ### How the tools reach the guest
 
 The app installs them through the root file system overlay
-(`app/RootfsPatch.bundle`, manifest version 10) as source plus scripts:
+(`app/RootfsPatch.bundle`, manifest version 13) as source plus scripts:
 
 | Guest path | Content |
 |---|---|

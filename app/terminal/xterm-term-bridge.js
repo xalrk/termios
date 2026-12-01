@@ -644,7 +644,11 @@ if (typeof module === 'object' && module.exports)
         pendingOutput() {
             return outputFlow.pending;
         },
+        // [0, 0] while the page is laid out at the off-screen placeholder
+        // size (10000 points), so a grid fitted to it is never reported.
         getSize() {
+            if (window.innerWidth >= 5000 || window.innerHeight >= 5000)
+                return [0, 0];
             return [term.cols, term.rows];
         },
         // The last line with text at or above the cursor, for previews.

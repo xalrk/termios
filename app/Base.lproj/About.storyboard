@@ -43,7 +43,7 @@
                             </constraints>
                         </view>
                         <sections>
-                            <tableViewSection footerTitle="When this option is enabled, the screen will not dim when ios-linuxkit is in the foreground." id="tuR-Og-SE8">
+                            <tableViewSection footerTitle="When this option is enabled, the screen will not dim when TermiOS is in the foreground." id="tuR-Og-SE8">
                                 <cells>
                                     <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" accessoryType="disclosureIndicator" indentationWidth="10" textLabel="1Co-nG-Sij" style="IBUITableViewCellStyleDefault" id="dqn-Cd-cNm" userLabel="Theme">
                                         <rect key="frame" x="0.0" y="18" width="320" height="43.5"/>

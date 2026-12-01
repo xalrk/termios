@@ -1,0 +1,216 @@
+name: fsnotify tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feature/fsnotify'
+      - integration
+    paths:
+      - 'kernel/**'
+      - 'fs/**'
+      - 'tests/arm64/fsnotify/**'
+      - '.github/workflows/fsnotify-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsnotify-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Branch point of this work on dev: the "before" side of the comparison.
+  BASE_SHA: f68dc6ee5934f99db98a13b911c45f276b135e78
+  ALPINE_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
+  ALPINE_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+  REGRESSION_TARGETS: >-
+    test-arm64-native-fs test-arm64-offload-local-copy test-arm64-offload-context
+    test-arm64-poll-regular test-arm64-poll-fixes test-arm64-socket-ownership
+    test-arm64-upstream
+  # Targets that already fail on BASE_SHA on these runners (stderr diagnostics
+  # in an exact comparison; a native open/unlink race in the fixture). They
+  # are still run and reported on both sides, but do not fail the job.
+  BASE_FAILURES: test-arm64-poll-regular test-arm64-upstream
+
+jobs:
+  fsnotify:
+    name: ${{ matrix.side }} (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [baseline, candidate]
+    env:
+      SIDE: ${{ matrix.side }}
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+
+      - name: Check out the base commit
+        if: matrix.side == 'baseline'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: base
+          persist-credentials: false
+
+      - name: Select source tree
+        run: |
+          if [ "$SIDE" = baseline ]; then src="$PWD/base"; else src="$PWD/head"; fi
+          echo "SRC=$src" >> "$GITHUB_ENV"
+          echo "TESTS=$PWD/head/tests/arm64/fsnotify" >> "$GITHUB_ENV"
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          git -C "$src" submodule update --init --recursive
+          git -C "$src" log -1 --format='%H %s'
+          uname -a
+
+      - name: Install build tools and native reference tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev inotify-tools nodejs python3 busybox entr gdb musl-tools
+          clang --version | head -n 1
+          cat /proc/sys/fs/inotify/max_queued_events /proc/sys/fs/inotify/max_user_watches
+
+      - name: Build the command-line runtime
+        working-directory: ${{ env.SRC }}
+        run: CC=clang make build-arm64-linux
+
+      - name: Prepare the Alpine fakefs
+        working-directory: ${{ env.SRC }}
+        run: |
+          curl -fsSLo alpine.tar.gz "$ALPINE_URL"
+          echo "$ALPINE_SHA256  alpine.tar.gz" | sha256sum -c -
+          ./build-arm64-linux/tools/fakefsify alpine.tar.gz alpine-arm64-fakefs
+          cp -a alpine-arm64-fakefs "$RUNNER_TEMP/clean-fakefs"
+
+      - name: Guest inotify fixture against the base build (expected to fail)
+        if: matrix.side == 'baseline'
+        run: |
+          ISH_BIN="$SRC/build-arm64-linux/ish" ROOTFS="$RUNNER_TEMP/clean-fakefs" \
+            EVIDENCE_DIR="$EVIDENCE/spec" bash "$TESTS/run.sh" spec | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Unit tests (queue, masks, coalescing, overflow, concurrency)
+        if: matrix.side == 'candidate'
+        run: |
+          ISH_BIN="$SRC/build-arm64-linux/ish" EVIDENCE_DIR="$EVIDENCE/unit" \
+            bash "$TESTS/run.sh" unit
+
+      - name: Guest fixture on fakefs, tmpfs, bind mount and realfs, compared with native Linux
+        if: matrix.side == 'candidate'
+        run: |
+          ISH_BIN="$SRC/build-arm64-linux/ish" ROOTFS="$RUNNER_TEMP/clean-fakefs" \
+            EVIDENCE_DIR="$EVIDENCE/guest" bash "$TESTS/run.sh" guest
+
+      - name: Host-side changes through the Linux host-watch backend
+        if: matrix.side == 'candidate'
+        run: |
+          ISH_BIN="$SRC/build-arm64-linux/ish" ROOTFS="$RUNNER_TEMP/clean-fakefs" \
+            EVIDENCE_DIR="$EVIDENCE/host" bash "$TESTS/run.sh" host
+
+      - name: Real tools natively on the runner (reference)
+        if: matrix.side == 'candidate'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/tools-native"
+          if busybox --list | grep -qx inotifyd; then ln -sf "$(command -v busybox)" "$RUNNER_TEMP/bin/inotifyd"; fi
+          PATH="$RUNNER_TEMP/bin:$PATH" TOOL_TIMEOUT=10 \
+            sh "$TESTS/tools.sh" "$RUNNER_TEMP/tools-native" inotifyd inotifywait node python entr |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Real tools in the Alpine guest
+        if: matrix.side == 'candidate'
+        run: |
+          ish="$SRC/build-arm64-linux/ish"
+          rootfs="$RUNNER_TEMP/tools-fakefs"
+          cp -a "$RUNNER_TEMP/clean-fakefs" "$rootfs"
+          timeout 1500 "$ish" -f "$rootfs" /bin/sh -c '
+            test -f /etc/resolv.conf || echo "nameserver 1.1.1.1" > /etc/resolv.conf
+            sed -i "s|https://|http://|g" /etc/apk/repositories
+            apk update >/dev/null && apk add --no-cache inotify-tools nodejs python3 entr' \
+            > "$EVIDENCE/apk.log" 2>&1 || { tail -n 30 "$EVIDENCE/apk.log"; echo "package install failed"; }
+          tar -C "$TESTS" -cf - tools.sh |
+            "$ish" -f "$rootfs" /bin/sh -c 'mkdir -p /tmp/fsn && tar -xf - -C /tmp/fsn'
+          timeout 1200 "$ish" -f "$rootfs" /bin/sh /tmp/fsn/tools.sh /tmp/tools inotifyd inotifywait node python entr |
+            tee "$EVIDENCE/tools-guest.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qx fsnotify-tools-ok "$EVIDENCE/tools-guest.log"
+
+      - name: Existing VFS regression targets
+        if: always()
+        working-directory: ${{ env.SRC }}
+        run: |
+          rm -rf alpine-arm64-fakefs
+          cp -a "$RUNNER_TEMP/clean-fakefs" alpine-arm64-fakefs
+          failed=0
+          echo "### Regression targets ($SIDE)" >> "$GITHUB_STEP_SUMMARY"
+          for target in $REGRESSION_TARGETS; do
+            if CC=clang timeout 1200 make "$target" DEBIAN_ROOTFS_DIR="$PWD/alpine-arm64-fakefs" \
+                > "$EVIDENCE/$target.log" 2>&1; then
+              echo "- $target: pass" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $target: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+              tail -n 40 "$EVIDENCE/$target.log"
+              case " $BASE_FAILURES " in
+                *" $target "*) echo "  (also fails on the base commit)" ;;
+                *) failed=1 ;;
+              esac
+            fi
+          done
+          if [ "$SIDE" = candidate ]; then exit "$failed"; fi
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fsnotify-evidence-${{ matrix.side }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14
+
+  perf:
+    name: Hook cost, base vs this branch (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out this branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+
+      - name: Check out the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: base
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar libsqlite3-dev libarchive-dev \
+            musl-tools
+
+      - name: Build both trees
+        run: |
+          for tree in base head; do
+            git -C "$tree" submodule update --init --recursive
+            (cd "$tree" && CC=clang make build-arm64-linux)
+          done
+
+      - name: Prepare the Alpine fakefs
+        run: |
+          curl -fsSLo alpine.tar.gz "$ALPINE_URL"
+          echo "$ALPINE_SHA256  alpine.tar.gz" | sha256sum -c -
+          ./head/build-arm64-linux/tools/fakefsify alpine.tar.gz "$RUNNER_TEMP/fakefs"
+
+      - name: Paired timing
+        run: |
+          bash head/tests/arm64/fsnotify/bench.sh "$PWD/base/build-arm64-linux/ish" \
+            "$PWD/head/build-arm64-linux/ish" "$RUNNER_TEMP/fakefs" 5 | tee -a "$GITHUB_STEP_SUMMARY"
