@@ -344,6 +344,8 @@
 		4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A1B7C3D2E1F0A9B801 /* NativeProgram.m */; };
 		4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A3B7C3D2E1F0A9B801 /* NativeRebind.c */; };
 		4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */; };
+		A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */; };
+		A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -884,6 +886,9 @@
 		4E5A11A3B7C3D2E1F0A9B801 /* NativeRebind.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = NativeRebind.c; sourceTree = "<group>"; };
 		4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestCommands.h; sourceTree = "<group>"; };
 		4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestCommands.m; sourceTree = "<group>"; };
+		A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestCommandsSupport.h; sourceTree = "<group>"; };
+		A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSupport.m; sourceTree = "<group>"; };
+		A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDevice.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1457,6 +1462,9 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */,
+				A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */,
+				A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */,
 				49087C14295DF0490058075B /* hook.c */,
 				49087C13295DF0490058075B /* hook.h */,
 				49087C26295DF1350058075B /* mach_exc.defs */,
@@ -2567,6 +2575,8 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,
+				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

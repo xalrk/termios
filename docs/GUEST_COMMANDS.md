@@ -10,7 +10,45 @@ command, and then exits with status 127.
 
 The commands run on the calling guest task with the legacy handler contract.
 Arguments that begin with `/` arrive as host paths, and guest signals such as
-Ctrl-C do not interrupt them.
+Ctrl-C do not interrupt them. Commands that take file names read and write
+those files through the guest filesystem, so symbolic links and ownership
+behave as they do for Linux programs.
+
+Every command prints its usage on stdout and exits 0 when given `-h`. Commands
+that report data print one JSON object on stdout. Exit statuses shared by the
+commands:
+
+| Status | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | The user cancelled or declined, or the system refused the request. |
+| 2 | Usage error or invalid argument. |
+| 3 | The command needs TermiOS in the foreground and it is not. |
+| 4 | Timed out. |
+
+## termios-info
+
+```sh
+termios-info
+```
+
+Prints device and app facts as one JSON object:
+
+| Key | Value |
+|---|---|
+| `model` | Model identifier, such as `iPhone15,2`. |
+| `system_name`, `system_version` | Operating system name and version. |
+| `app_version`, `app_build` | TermiOS version and build number. |
+| `physical_memory` | Device memory in bytes. |
+| `available_memory` | Memory the app can still allocate before iOS terminates it, in bytes. |
+| `processor_count`, `active_processor_count` | Processor cores. |
+| `thermal_state` | `nominal`, `fair`, `serious` or `critical`. |
+| `low_power_mode` | Whether Low Power Mode is on. |
+| `battery_level` | 0.0 to 1.0, or `null` when unknown. |
+| `battery_state` | `unplugged`, `charging`, `full` or `unknown`. |
+| `disk_free`, `disk_total` | Bytes free and total on the app's volume. |
+| `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
+| `keepalive` | Whether `termios-keepalive` is on. |
 
 ## termios-open, xdg-open
 

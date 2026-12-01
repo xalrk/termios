@@ -1,6 +1,6 @@
-// Built-in guest commands that reach iOS services: opening web links,
-// posting notifications and keeping the app running in the background. Each runs as a legacy native offload handler on the
-// calling guest thread, so arguments that begin with "/" arrive as host paths.
+// Built-in guest commands that reach iOS services, and their registration.
+// Each runs as a legacy native offload handler on the calling guest thread, so
+// arguments that begin with "/" arrive as host paths.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -12,46 +12,34 @@
 #include <string.h>
 #include <unistd.h>
 #include "GuestCommands.h"
+#import "GuestCommandsSupport.h"
 #include "LocationKeepAlive.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
-#define EXIT_USAGE 2
 #define OPEN_TIMEOUT_SECONDS 10
 #define AUTHORIZATION_TIMEOUT_SECONDS 120
 #define NOTIFY_TIMEOUT_SECONDS 10
-
-static const char *command_name(char **argv) {
-    const char *name = strrchr(argv[0], '/');
-    return name != NULL ? name + 1 : argv[0];
-}
-
-static bool wait_seconds(dispatch_semaphore_t semaphore, int64_t seconds) {
-    return dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, seconds * (int64_t) NSEC_PER_SEC)) == 0;
-}
-
-// Guest arguments need not be UTF-8; never let a conversion return nil.
-static NSString *argument_string(const char *argument) {
-    NSString *string = [NSString stringWithUTF8String:argument];
-    return string != nil ? string : [NSString stringWithCString:argument encoding:NSISOLatin1StringEncoding];
-}
 
 // --- termios-open, xdg-open ---
 
 static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
-    (void) stdout_fd;
-    const char *name = command_name(argv);
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, "usage: %s URL\nOpens an http or https URL in the system browser.\n", name);
+        return 0;
+    }
     if (argc != 2) {
         dprintf(stderr_fd, "usage: %s URL\n", name);
-        return EXIT_USAGE;
+        return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
-        NSURL *url = [NSURL URLWithString:argument_string(argv[1])];
+        NSURL *url = [NSURL URLWithString:guest_string(argv[1])];
         NSString *scheme = url.scheme.lowercaseString;
         if (url == nil || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
             dprintf(stderr_fd, "%s: only http and https URLs can be opened: %s\n", name, argv[1]);
-            return EXIT_USAGE;
+            return GUEST_EXIT_USAGE;
         }
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         __block BOOL opened = NO;
@@ -61,7 +49,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 dispatch_semaphore_signal(done);
             }];
         });
-        if (!wait_seconds(done, OPEN_TIMEOUT_SECONDS)) {
+        if (!guest_wait(done, OPEN_TIMEOUT_SECONDS)) {
             dprintf(stderr_fd, "%s: no answer from the system; the link may still open\n", name);
             return 0;
         }
@@ -97,14 +85,17 @@ static TermiosNotificationPresenter *notification_presenter;
 
 static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
-    (void) stdout_fd;
-    const char *name = command_name(argv);
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, "usage: %s [-t TITLE] MESSAGE...\nPosts a local notification.\n", name);
+        return 0;
+    }
     const char *title = "TermiOS";
     int first = 1;
     if (first < argc && strcmp(argv[first], "-t") == 0) {
         if (first + 1 >= argc) {
             dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-            return EXIT_USAGE;
+            return GUEST_EXIT_USAGE;
         }
         title = argv[first + 1];
         first += 2;
@@ -113,12 +104,12 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         first++;
     if (first >= argc) {
         dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-        return EXIT_USAGE;
+        return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
         NSMutableArray<NSString *> *words = [NSMutableArray array];
         for (int i = first; i < argc; i++)
-            [words addObject:argument_string(argv[i])];
+            [words addObject:guest_string(argv[i])];
 
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -138,7 +129,7 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             authorizationError = error.localizedDescription;
             dispatch_semaphore_signal(authorized);
         }];
-        if (!wait_seconds(authorized, AUTHORIZATION_TIMEOUT_SECONDS)) {
+        if (!guest_wait(authorized, AUTHORIZATION_TIMEOUT_SECONDS)) {
             dprintf(stderr_fd, "%s: no answer to the notification permission request\n", name);
             return 1;
         }
@@ -150,7 +141,7 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         }
 
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-        content.title = argument_string(title);
+        content.title = guest_string(title);
         content.body = [words componentsJoinedByString:@" "];
         content.sound = UNNotificationSound.defaultSound;
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
@@ -162,7 +153,7 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             postError = error.localizedDescription;
             dispatch_semaphore_signal(posted);
         }];
-        if (!wait_seconds(posted, NOTIFY_TIMEOUT_SECONDS)) {
+        if (!guest_wait(posted, NOTIFY_TIMEOUT_SECONDS)) {
             dprintf(stderr_fd, "%s: no answer from the notification system\n", name);
             return 1;
         }
@@ -189,7 +180,11 @@ static const char *authorization_name(int status) {
 
 static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
-    const char *name = command_name(argv);
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, "usage: %s on|off|status\nKeeps the app running in the background.\n", name);
+        return 0;
+    }
     const char *action = argc == 2 ? argv[1] : "";
     if (strcmp(action, "on") == 0) {
         location_keepalive_set(true);
@@ -197,7 +192,7 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
         location_keepalive_set(false);
     } else if (strcmp(action, "status") != 0) {
         dprintf(stderr_fd, "usage: %s on|off|status\n", name);
-        return EXIT_USAGE;
+        return GUEST_EXIT_USAGE;
     }
     struct location_keepalive_state state;
     location_keepalive_get(&state);
@@ -228,6 +223,7 @@ static const struct {
     {"xdg-open", open_main},
     {"termios-notify", notify_main},
     {"termios-keepalive", keepalive_main},
+    {"termios-info", guest_info_main},
 };
 
 void guest_commands_init(void) {
