@@ -67,8 +67,16 @@ echo "--- anonymous page cap probe"
 timeout -k 5 120 "$TMP/lazy-stress" cap > "$TMP/cap-native.log" 2>&1
 echo "native: status=$? $(tail -n 1 "$TMP/cap-native.log")"
 env ISH_TRACE_FAULTS=1 timeout -k 5 600 "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/lazy-stress" cap > "$TMP/cap-guest.log" 2>&1
-echo "guest: status=$?"
-grep -E 'LAZYDIAG|page fault on|lazy-stress' "$TMP/cap-guest.log" | head -n 20
+cap_status=$?
+echo "guest: status=$cap_status"
+grep -E 'ANONCAP|LAZYDIAG|page fault on|lazy-stress' "$TMP/cap-guest.log" | head -n 20
+# Expected failure: the emulator charges untouched ordinary anonymous memory
+# against ANON_MMAP_LIMIT_PAGES, so the lazy write faults where Linux succeeds.
+if grep -q '^lazy-stress-cap-ok' "$TMP/cap-guest.log"; then
+    echo "cap probe: UNEXPECTED PASS (the accounting defect looks fixed; make this probe a gate)"
+else
+    echo "cap probe: expected failure (untouched anonymous memory is charged at map time)"
+fi
 
 echo "lazy-reservation-stress: $failed of $ROUNDS rounds failed"
 [ "$failed" -eq 0 ]
