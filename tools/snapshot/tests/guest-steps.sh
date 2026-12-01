@@ -53,8 +53,20 @@ step_snapshot() {
 
 # shellcheck disable=SC2329 # called as "step_$step"
 step_journal() {
+    # One process per test, each with a time limit, so that one hang cannot
+    # hide the other results.
     cd "$src/tools/session-journal/tests" || return 1
-    TJ_REPORT=$out/journal-report.md python3 -m unittest -v test_journal 2>&1
+    tests=$(python3 -c 'import unittest
+for c in unittest.defaultTestLoader.loadTestsFromName("test_journal"):
+    for t in c:
+        print(t.id())')
+    failed=0
+    for t in $tests; do
+        TJ_REPORT=$out/journal-report.md TJ_TEST_TIMEOUT=600 timeout 700 python3 -m unittest -v "$t" 2>&1 ||
+            failed=$((failed + 1))
+    done
+    echo "journal tests failed: $failed"
+    [ "$failed" -eq 0 ]
 }
 
 # shellcheck disable=SC2329 # called as "step_$step"

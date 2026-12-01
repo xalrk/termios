@@ -14,7 +14,8 @@
 # Settings (environment): TERMIOS_JOURNAL=off disables it;
 # TERMIOS_JOURNAL_REDACT adds glob patterns of words to redact;
 # TERMIOS_JOURNAL_PROJECTS=off stops per-project journals;
-# TERMIOS_JOURNAL_ASH_TEXT=none keeps ash from reading its history file.
+# TERMIOS_JOURNAL_ASH_TEXT=tail makes ash read the last line of its history
+# file at each prompt (off by default: one more process per prompt).
 #
 # Copyright (C) 2026 the TermiOS contributors. GPLv3 with the additional
 # terms in LICENSE.IOS; see LICENSE.md.
@@ -279,7 +280,7 @@ ash)
         _tj_u=
         read -r _tj_u _tj_x </proc/uptime 2>/dev/null
         _tj_r=
-        if [ "${TERMIOS_JOURNAL_ASH_TEXT:-tail}" != none ] && [ -f "$_tj_hist" ]; then
+        if [ "${TERMIOS_JOURNAL_ASH_TEXT:-none}" = tail ] && [ -f "$_tj_hist" ]; then
             _tj_h=$(tail -n 1 "$_tj_hist" 2>/dev/null)
             _tj_redact "$_tj_h"
         fi

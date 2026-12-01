@@ -9,6 +9,7 @@ file for the measured per-prompt overhead. TJ_MAX_OVERHEAD_MS (default 5)
 is the limit per prompt.
 """
 
+import faulthandler
 import json
 import os
 import pty
@@ -154,8 +155,15 @@ class Shell:
         os.close(self.fd)
 
 
+# A test that hangs prints every thread's stack and exits, instead of
+# holding the whole run until the CI step times out.
+TEST_TIMEOUT = float(os.environ.get("TJ_TEST_TIMEOUT") or 900)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
+        faulthandler.dump_traceback_later(TEST_TIMEOUT, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.tmp = tempfile.mkdtemp(prefix="tj-test.")
         self.home = os.path.join(self.tmp, "home")
         os.mkdir(self.home)
@@ -164,7 +172,9 @@ class Base(unittest.TestCase):
         self.env.update({"HOME": self.home, "TERMIOS_JOURNAL_DIR": self.jdir, "TERMIOS_JOURNAL_BIN": JOURNAL,
                          "TERMIOS_GAPS_FILE": os.path.join(self.tmp, "gaps.log"),
                          "TERMIOS_LAST_EXIT_FILE": os.path.join(self.tmp, "last-exit.json"),
-                         "TERM": "dumb", "LC_ALL": "C.UTF-8", "SHELL": "/bin/sh"})
+                         "TERM": "dumb", "LC_ALL": "C.UTF-8", "SHELL": "/bin/sh",
+                         # The text checks need ash's history-file mode.
+                         "TERMIOS_JOURNAL_ASH_TEXT": "tail"})
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -389,15 +399,16 @@ class Overhead(Base):
         sh.exit()
         return best * 1000
 
-    def check(self, kind):
+    def check(self, kind, limit=True, label=None):
         if SHELLS.get(kind) is None:
             self.skipTest("%s is not installed" % kind)
         without = self.per_prompt(kind, False)
         with_j = self.per_prompt(kind, True)
         extra = with_j - without
-        OVERHEAD[kind] = (without, with_j, extra)
-        self.assertLess(extra, MAX_OVERHEAD_MS, "%s: %.2f ms per prompt with the journal (%.2f without)" % (
-            kind, with_j, without))
+        OVERHEAD[label or kind] = (without, with_j, extra)
+        if limit:
+            self.assertLess(extra, MAX_OVERHEAD_MS, "%s: %.2f ms per prompt with the journal (%.2f without)" % (
+                kind, with_j, without))
 
     def test_bash(self):
         self.check("bash")
@@ -406,7 +417,12 @@ class Overhead(Base):
         self.check("zsh")
 
     def test_ash(self):
+        self.env["TERMIOS_JOURNAL_ASH_TEXT"] = "none"  # the default
         self.check("ash")
+
+    def test_ash_with_text(self):
+        # Opt-in mode: measured and reported, not held to the limit.
+        self.check("ash", limit=False, label="ash, TERMIOS_JOURNAL_ASH_TEXT=tail")
 
 
 def tearDownModule():
