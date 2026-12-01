@@ -70,6 +70,7 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 | [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
+| [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
 | [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |

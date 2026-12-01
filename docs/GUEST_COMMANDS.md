@@ -459,6 +459,9 @@ outside TermiOS and gives the app only what the user picks, so no photo
 library permission is involved. Prints `{"files": [...]}` with the guest
 paths; exits 1 when the picker is cancelled.
 
+`termios files`, `termios mounts`, `termios export` and `termios quicklook` move
+files between the Files app and the guest; see [Files](FILES.md).
+
 ## termios camera
 
 ```sh

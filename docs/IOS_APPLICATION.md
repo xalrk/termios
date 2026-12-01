@@ -121,6 +121,8 @@ int fakefs_bind_mount(const char *linux_path,
 
 Validate both paths before accepting them from an external caller. A bind mount bypasses ordinary fakefs storage boundaries for the selected host directory.
 
+[Files](FILES.md) describes the folders the app mounts from the Files app and the commands that mount, import and export files.
+
 ### Native offload
 
 `native_offload_add_handler()` registers an in-process command handler. `kernel/exec.c` checks registered names during guest `execve`; signal and wait handling remain coupled to the guest task.
