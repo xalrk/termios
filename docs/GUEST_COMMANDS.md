@@ -171,6 +171,30 @@ if termios-dialog confirm "Delete build output?"; then rm -rf build; fi
 name=$(termios-dialog input -d world "Name to greet") && echo "hello $name"
 ```
 
+## termios-say
+
+```sh
+termios-say [-n] [-r RATE] [-l LANGUAGE] [TEXT...]
+```
+
+Speaks the text, or the text read from stdin when no `TEXT` is given, with the
+system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
+`LANGUAGE` is a code such as `en-US` or `fr-FR`; an unknown code is a usage
+error. Speech plays even with the silent switch on, and lowers other audio
+while it lasts. The command waits until speech ends and exits 0, or 1 when the
+speech was interrupted; `-n` returns at once. Speech stops when TermiOS is
+suspended in the background.
+
+## termios-haptic
+
+```sh
+termios-haptic [light|medium|heavy|success|warning|error]
+```
+
+Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
+(`success`, `warning`, `error`) haptic pattern. Haptics play only while
+TermiOS is in the foreground; otherwise the command exits 3.
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,

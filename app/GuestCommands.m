@@ -227,6 +227,8 @@ static const struct {
     {"termios-share", guest_share_main},
     {"termios-open-in", guest_open_in_main},
     {"termios-dialog", guest_dialog_main},
+    {"termios-say", guest_say_main},
+    {"termios-haptic", guest_haptic_main},
 };
 
 void guest_commands_init(void) {
