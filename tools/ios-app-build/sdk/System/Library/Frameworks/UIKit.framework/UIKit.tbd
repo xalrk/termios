@@ -9,10 +9,8 @@ install-name:    '/System/Library/Frameworks/UIKit.framework/UIKit'
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
     symbols:         [ _UIApplicationMain ]
-    objc-classes:    [ UIApplication, UIBarButtonItem, UIBezierPath, UIButton,
-                       UIColor, UIControl, UIFont, UIGraphicsImageRenderer,
-                       UIImage, UIImageView, UILabel, UINavigationController,
-                       UINavigationItem, UIResponder, UIScreen, UIScrollView,
-                       UITableView, UITableViewCell, UIView, UIViewController,
-                       UIWindow ]
+    objc-classes:    [ UIBarButtonItem, UIBezierPath, UIButton, UIColor, UIFont,
+                       UIGraphicsImageRenderer, UIImageView, UILabel,
+                       UINavigationController, UIResponder, UIScreen, UITableView,
+                       UITableViewCell, UIView, UIViewController, UIWindow ]
 ...

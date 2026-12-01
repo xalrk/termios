@@ -36,17 +36,18 @@ __attribute__((objc_root_class))
 - (id)objectAtIndexedSubscript:(NSUInteger)index;
 @end
 
+/* Used only as a type; no stub entry. */
 @interface NSDictionary : NSObject
 @end
 
-/* Foundation.tbd */
+/* CoreFoundation.tbd, where Xcode's SDK also binds it. */
 @interface NSUserDefaults : NSObject
 + (NSUserDefaults *)standardUserDefaults;
 - (NSInteger)integerForKey:(NSString *)key;
 - (void)setInteger:(NSInteger)value forKey:(NSString *)key;
 @end
 
-/* Foundation.tbd. row and section come from a UIKit category. */
+/* Used only as a type; row and section come from a UIKit category. */
 @interface NSIndexPath : NSObject
 - (NSInteger)row;
 - (NSInteger)section;

@@ -3,6 +3,8 @@
 # Lists only the symbols the samples link against; no content from Apple's SDK.
 # Add a symbol (C names take a leading underscore) or an Objective-C class
 # name when the linker reports it as undefined.
+# operator new and delete are weak definitions, so an app may replace them;
+# the linker then binds them by weak lookup, as Xcode's linker does.
 tbd-version:     4
 targets:         [ arm64-ios, arm64-ios-simulator ]
 install-name:    '/usr/lib/libc++.1.dylib'
@@ -10,7 +12,7 @@ exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
     symbols:         [ ___cxa_allocate_exception, ___cxa_begin_catch,
                        ___cxa_end_catch, ___cxa_throw, ___gxx_personality_v0,
-                       __ZdaPv, __ZdlPv, __ZdlPvm, __Znam, __Znwm,
                        __ZTVN10__cxxabiv117__class_type_infoE,
                        __ZTVN10__cxxabiv120__si_class_type_infoE ]
+    weak-symbols:    [ __ZdaPv, __ZdlPvm, __Znam, __Znwm ]
 ...

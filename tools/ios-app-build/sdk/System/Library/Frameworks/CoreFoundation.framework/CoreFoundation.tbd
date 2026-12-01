@@ -9,5 +9,5 @@ install-name:    '/System/Library/Frameworks/CoreFoundation.framework/CoreFounda
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
     symbols:         [ ___CFConstantStringClassReference ]
-    objc-classes:    [ NSArray, NSDictionary ]
+    objc-classes:    [ NSArray, NSUserDefaults ]
 ...
