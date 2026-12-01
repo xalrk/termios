@@ -27,6 +27,10 @@ static struct mmu_ops mem_mmu_ops;
 #include "kernel/memory_policy.h"
 #include "emu/tlb.h"
 
+// Fault diagnostics, printed only with ISH_TRACE_FAULTS=1.
+extern volatile bool g_trace_faults;
+long lazydiag_anon_pages(void);
+
 static void reacquire_read_after_failed_jit_upgrade(wrlock_t *lock) {
     // glibc rwlocks are writer-preferred in util/sync.h. If a JIT thread
     // releases its read lock, fails trywrlock, then blocks in rdlock while a
@@ -807,8 +811,6 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
     return entry->data->data + entry->offset + PGOFFSET(addr);
 }
 
-// Fault diagnostics, printed only with ISH_TRACE_FAULTS=1.
-extern volatile bool g_trace_faults;
 long lazydiag_anon_pages(void) {
 #if ANON_MMAP_LIMIT_PAGES > 0
     return (long)atomic_load(&anon_page_count);
