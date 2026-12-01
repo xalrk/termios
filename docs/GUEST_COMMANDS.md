@@ -31,15 +31,17 @@ and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
 only runs if the app could not handle the command, and then exits with status
 127. Output is passed to the guest byte for byte.
 
-The commands run on the calling guest task with the legacy handler contract.
-Arguments that begin with `/` arrive as host paths. Ctrl-C, `SIGTERM`,
+The commands run on the calling guest task. They receive their arguments
+exactly as typed: text that begins with `/` stays text, and a file name is a
+guest path, absolute or relative to the current directory. Ctrl-C, `SIGTERM`,
 `SIGHUP`, `SIGQUIT` and `SIGKILL` cancel a waiting command within about 0.1
 seconds: it closes any sheet or alert it showed and exits with 128 plus the
 signal number. Commands that take file names read and write
-those files through the guest filesystem, so symbolic links and ownership
-behave as they do for Linux programs, and a file a command creates, such as
-the `termios preview -s` snapshot, is visible to the guest at once in any
-directory.
+those files only through the guest filesystem, including folders mounted from
+the Files app, so symbolic links and ownership behave as they do for Linux
+programs, error messages name the guest path, and a file a command creates,
+such as the `termios preview -s` snapshot, is visible to the guest at once in
+any directory.
 
 Every command prints its usage on stdout and exits 0 when given `-h`. Commands
 that report data print one JSON object on stdout. Exit statuses shared by the

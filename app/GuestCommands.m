@@ -1,6 +1,6 @@
 // Built-in guest commands that reach iOS services, and their registration.
-// Each runs as a legacy native offload handler on the calling guest thread, so
-// arguments that begin with "/" arrive as host paths.
+// Each runs as a native offload handler on the calling guest thread, with the
+// guest's argv unchanged.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -314,12 +314,14 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 }
 
 // Output is forwarded byte for byte (JSON and files written to stdout stay
-// intact), and only /usr/local/bin/NAME runs the command, so a guest program
-// of the same name elsewhere is never shadowed.
+// intact), only /usr/local/bin/NAME runs the command, so a guest program of
+// the same name elsewhere is never shadowed, and argv arrives exactly as the
+// guest gave it, without host-path rewriting or a process-wide chdir.
 void guest_commands_init(void) {
     for (size_t i = 0; i < sizeof(guest_commands) / sizeof(guest_commands[0]); i++) {
         if (native_offload_add_context_handler(guest_commands[i].name, guest_command_main,
-                (void *) &guest_commands[i], NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN) != 0) {
+                (void *) &guest_commands[i],
+                NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN | NATIVE_HANDLER_GUEST_ARGS) != 0) {
             NSLog(@"guest command: cannot register %s", guest_commands[i].name);
             continue;
         }
