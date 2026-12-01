@@ -56,7 +56,7 @@ start_scenario() {
     rm -f "$G/$name".*
     GSTART=$(date +%s.%N)
     ISH_BIND_MOUNTS="/mnt/host=$SHARE:rw" "$ISH" -f "$FS" /bin/sh /mnt/host/gui/scenario.sh "$name" \
-        </dev/null >"$LOGS/gui-$name.out" 2>&1 666>"$LOGS/gui-$name.klog" &
+        </dev/null >"$LOGS/gui-$name.out" 2>&1 &
     GPID=$!
 }
 
@@ -74,6 +74,9 @@ stop_scenario() {
     kill -9 "$GPID" 2>/dev/null
     wait "$GPID" 2>/dev/null
     cp "$G/$name.guest.log" "$LOGS/gui-$name.guest.log" 2>/dev/null
+    # Each "RESULT <item>: <status> <detail>" line from the guest becomes a row.
+    sed -n 's/^\[[^]]*\] RESULT \([^:]*\): \([a-z]*\) *\(.*\)$/\1\t\2\t\3/p' "$G/$name.guest.log" 2>/dev/null |
+        while IFS=$'\t' read -r item status detail; do record "gui-$name" "$item" "$status" "$detail"; done
 }
 
 guest_log_tail() { grep -v '^[[:space:]]*$' "$G/$1.guest.log" 2>/dev/null | tail -n "${2:-4}" | tr '\n' ' '; }
@@ -98,10 +101,10 @@ vnc_scenario() {
     if [ "$port" = none ]; then
         stop_scenario "$name"
         notes=$(kernel_notes "gui-$name")
-        if grep -q 'RESULT .* running after' "$G/$name.guest.log" 2>/dev/null; then
-            record gui "$item" works "ready in ${ready_s}s; $(grep RESULT "$LOGS/gui-$name.guest.log" | tr '\n' ' ')${notes:+ [kernel: $notes]}"
+        if grep -q 'RESULT [^:]*client[^:]*: works' "$LOGS/gui-$name.guest.log" 2>/dev/null; then
+            record gui "$item" works "ready in ${ready_s}s${notes:+ [kernel: $notes]}"
         else
-            record gui "$item" fails "$(guest_log_tail "$name" 6)${notes:+ [kernel: $notes]}"
+            record gui "$item" fails "$(grep 'RESULT' "$LOGS/gui-$name.guest.log" 2>/dev/null | tail -n 2 | tr '\n' ' ')${notes:+ [kernel: $notes]}"
         fi
         return
     fi
@@ -140,32 +143,20 @@ json.dump(d,open(sys.argv[1],"w"))' "$OUT/$name-measure.json" "$c0" "$c1" "$t0" 
 
 servers() {
     vnc_scenario xvnc "TigerVNC Xvnc + xterm, xclock, xeyes" "" measure
-    vnc_scenario xvnc-auth "Xvnc with VNC password authentication" termios1
+    vnc_scenario xvnc-nolocal "Xvnc -nolisten local, VNC password" termios1
     vnc_scenario xvfb-x11vnc "Xvfb + x11vnc (MIT-SHM)" "" measure
     vnc_scenario xvfb-x11vnc-noshm "Xvfb + x11vnc -noshm" ""
     vnc_scenario weston "weston headless + weston-simple-shm (wl_shm)" ""
     vnc_scenario sway-wayvnc "sway headless (pixman) + foot + wayvnc" ""
     vnc_scenario cage-wayvnc "cage headless (pixman) + foot + wayvnc" ""
-    vnc_scenario toolkits "Tk, GTK (zenity), glxgears on Xvnc" ""
-    for t in "tk wish" "gtk zenity"; do
-        if grep -q "RESULT $t running" "$LOGS/gui-toolkits.guest.log" 2>/dev/null; then
-            record gui "toolkit: $t" works "$(grep "RESULT $t" "$LOGS/gui-toolkits.guest.log")"
-        else
-            record gui "toolkit: $t" fails "$(grep -A3 "RESULT $t\|started ${t#* }" "$LOGS/gui-toolkits.guest.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
-        fi
-    done
-    if grep -q 'frames in' "$LOGS/gui-toolkits.guest.log" 2>/dev/null; then
-        record gui "glxgears (Mesa, LIBGL_ALWAYS_SOFTWARE)" works "$(grep -E 'GL_RENDERER|frames in' "$LOGS/gui-toolkits.guest.log" | tr '\n' ' ' | cut -c1-300)"
-    else
-        record gui "glxgears (Mesa, LIBGL_ALWAYS_SOFTWARE)" fails "$(grep -iE 'glx|gl_|mesa|error' "$LOGS/gui-toolkits.guest.log" 2>/dev/null | tail -n 4 | tr '\n' ' ' | cut -c1-300)"
-    fi
+    vnc_scenario toolkits "Tk, GTK 3, Mesa on Xvnc" ""
 }
 
 # Headless Chromium from Debian packages in a native chroot on the runner.
 chromium_root() {
     local root="$OUT/chromium-root"
     if [ ! -x "$root/usr/bin/chromium" ]; then
-        bash "$REPO/tests/distro/make-debian-rootfs.sh" "$root" "$OUT/chromium-root-manifest.txt" >"$LOGS/chromium-debootstrap.out" 2>&1 || return 1
+        INCLUDE=ca-certificates bash "$REPO/tests/distro/make-debian-rootfs.sh" "$root" "$OUT/chromium-root-manifest.txt" >"$LOGS/chromium-debootstrap.out" 2>&1 || return 1
         sudo chroot "$root" apt-get update >>"$LOGS/chromium-debootstrap.out" 2>&1
         sudo chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium fonts-dejavu-core \
             >>"$LOGS/chromium-debootstrap.out" 2>&1 || return 1
@@ -244,13 +235,6 @@ tool() {
         fi
     fi
     stop_scenario tool
-    for what in "paste ok" "copy ok: from-x-selection" "termios-gui stop ok"; do
-        if grep -q "$what" "$LOGS/gui-tool.guest.log"; then
-            record tool "termios-gui ${what%% ok*}" works "$(grep -m1 "$what\|X clipboard now" "$LOGS/gui-tool.guest.log" | cut -c1-200)"
-        else
-            record tool "termios-gui ${what%% ok*}" fails "$(guest_log_tail tool 6)"
-        fi
-    done
 }
 
 case "${1:-}" in
