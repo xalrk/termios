@@ -160,10 +160,10 @@ static void test_mounts(const char *base) {
 
     // Other filesystem types and the app's own mounts are not checked.
     unsigned calls = policy_calls;
-    assert(guest_mount("tmpfs", "/mnt/t", "tmpfs") == 0); // tmpfs cannot be unmounted
+    assert(guest_mount("tmpfs", "/mnt/t", "tmpfs") == 0);
     assert(do_mount(&realfs, denied, "/mnt/b", "", 0) == 0);
     expect_file("/mnt/b/secret", "secret");
-    assert(do_umount("/mnt/b") == 0);
+    assert(do_umount("/mnt/b", 0) == 0);
     assert(policy_calls == calls);
     assert(!realfs_mounting_for_guest);
     realfs_guest_mount_policy = NULL;
@@ -267,7 +267,7 @@ static void test_host_links(const char *base) {
     struct stat info;
     assert(stat(secret, &info) == 0 && info.st_size == (off_t) strlen("secret") && (info.st_mode & 0777) != 0777);
     mount_release(mount);
-    assert(do_umount("/mnt/b") == 0);
+    assert(do_umount("/mnt/b", 0) == 0);
 }
 
 static void test_defaults(void) {
@@ -303,7 +303,7 @@ static void test_defaults(void) {
 
     // Reads are unchanged.
     expect_file("/proc/ish/.defaults/Boot Command", "[\"/sbin/init\"]\n");
-    assert(do_umount("/proc") == 0);
+    assert(do_umount("/proc", 0) == 0);
 }
 
 int main(int argc, char **argv) {

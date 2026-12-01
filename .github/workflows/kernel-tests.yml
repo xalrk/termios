@@ -148,6 +148,7 @@ jobs:
           mk test-arm64-symlink-types
           mk test-arm64-thread-churn
           mk test-arm64-proc-status
+          mk test-arm64-umount-tmpfs
           if [ -x tests/regress/run_kernel_fixes.sh ]; then
             run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" \
               RESULTS="$LOG_DIR/kernel-fixes-release.results" tests/regress/run_kernel_fixes.sh

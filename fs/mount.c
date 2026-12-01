@@ -54,17 +54,18 @@ struct mount *mount_find(char *path) {
     assert(path_is_normalized(path));
 
     // === FAST PATH: Check thread-local cache ===
+    // Checked under mounts_lock: the cached mount may have been unmounted and
+    // freed, which only the version, changed under the same lock, tells.
+    lock(&mounts_lock);
     struct mount *cached = last_mount_cache;
     if (mount_cache_check(cached, path)) {
         // Cache hit - just increment refcount
-        lock(&mounts_lock);
         cached->refcount++;
         unlock(&mounts_lock);
         return cached;
     }
 
     // === SLOW PATH: Full mount table search ===
-    lock(&mounts_lock);
     struct mount *mount = NULL;
     assert(!list_empty(&mounts)); // this would mean there's no root FS mounted
     list_for_each_entry(&mounts, mount, mounts) {
@@ -89,10 +90,21 @@ void mount_retain(struct mount *mount) {
     unlock(&mounts_lock);
 }
 
+static void mount_free(struct mount *mount) {
+    if (mount->fs->umount)
+        mount->fs->umount(mount);
+    free((void *) mount->info);
+    free((void *) mount->source);
+    free((void *) mount->point);
+    free(mount);
+}
+
 void mount_release(struct mount *mount) {
     lock(&mounts_lock);
-    mount->refcount--;
+    bool last = --mount->refcount == 0 && mount->detached;
     unlock(&mounts_lock);
+    if (last)
+        mount_free(mount);
 }
 
 int do_mount(const struct fs_ops *fs, const char *source, const char *point, const char *info, int flags) {
@@ -106,6 +118,7 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
     new_mount->fs = fs;
     new_mount->data = NULL;
     new_mount->refcount = 0;
+    new_mount->detached = false;
     static _Atomic unsigned next_mount_id = 1;
     new_mount->id = next_mount_id++;
     if (fs->mount) {
@@ -136,23 +149,42 @@ int mount_remove(struct mount *mount) {
     if (mount->refcount != 0)
         return _EBUSY;
 
-    if (mount->fs->umount)
-        mount->fs->umount(mount);
     list_remove(&mount->mounts);
-    free((void *) mount->info);
-    free((void *) mount->source);
-    free((void *) mount->point);
-    free(mount);
-
     // Invalidate all mount caches
     global_mount_version++;
-
+    mount_free(mount);
     return 0;
 }
 
-int do_umount(const char *point) {
+// Takes the mount off the list. Without references it is freed now, else by
+// the mount_release that drops the last one.
+static void mount_detach(struct mount *mount) {
+    list_remove(&mount->mounts);
+    global_mount_version++;
+    if (mount->refcount == 0)
+        mount_free(mount);
+    else
+        mount->detached = true;
+}
+
+// Whether other mounts lie below this mount's mount point.
+static bool mount_has_submounts(struct mount *mount) {
+    size_t n = strlen(mount->point);
+    struct mount *other;
+    list_for_each_entry(&mounts, other, mounts) {
+        if (other != mount && strncmp(other->point, mount->point, n) == 0 && other->point[n] == '/')
+            return true;
+    }
+    return false;
+}
+
+#define MNT_FORCE_ 1
+#define MNT_DETACH_ 2
+
+int do_umount(const char *point, int flags) {
     struct mount *mount;
     bool found = false;
+    // The first match is the mount made last on this point.
     list_for_each_entry(&mounts, mount, mounts) {
         if (strcmp(point, mount->point) == 0) {
             found = true;
@@ -161,7 +193,24 @@ int do_umount(const char *point) {
     }
     if (!found)
         return _EINVAL;
-    return mount_remove(mount);
+    // The root file system stays: every path resolves through it.
+    if (mount->point[0] == '\0')
+        return _EBUSY;
+    if (!(flags & MNT_DETACH_)) {
+        // MNT_FORCE only matters to network file systems.
+        if (mount_has_submounts(mount))
+            return _EBUSY;
+        return mount_remove(mount);
+    }
+    // A lazy unmount takes the mounts below this one with it.
+    size_t n = strlen(mount->point);
+    struct mount *other, *tmp;
+    list_for_each_entry_safe(&mounts, other, tmp, mounts) {
+        if (other != mount && strncmp(other->point, mount->point, n) == 0 && other->point[n] == '/')
+            mount_detach(other);
+    }
+    mount_detach(mount);
+    return 0;
 }
 
 // Parse a comma-separated mount option list for an exact flag token.
@@ -241,6 +290,11 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     char target_raw[MAX_PATH];
     if (user_read_string(target_addr, target_raw, sizeof(target_raw)))
         return _EFAULT;
+    STRACE("umount2(\"%s\", %#x)", target_raw, flags);
+    // MNT_EXPIRE (unmount only after two calls with no use between) is not
+    // supported.
+    if (flags & ~(MNT_FORCE_ | MNT_DETACH_ | UMOUNT_NOFOLLOW_))
+        return _EINVAL;
     char target[MAX_PATH];
     int err = path_normalize(AT_PWD, target_raw, target,
             flags & UMOUNT_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW);
@@ -248,7 +302,7 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
         return err;
 
     lock(&mounts_lock);
-    err = do_umount(target);
+    err = do_umount(target, flags);
     unlock(&mounts_lock);
     return err;
 }

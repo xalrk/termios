@@ -224,27 +224,25 @@ static int tmpfs_mount(struct mount *mount) {
     return 0;
 }
 
-#if 0
-// This is the only place where a tmpfs directory tree is recursively freed.
-static void tmpfs_unmount_tree(struct tmp_inode *tree) {
-    assert(refcount_get(tree) == 1); // otherwise mount_remove should have returned EBUSY
-    if (S_ISDIR(tree->stat.mode)) {
-        struct tmp_dirent *dirent, *tmp;
-        list_for_each_entry_safe(&tree->dir.entries, dirent, tmp, dir) {
-            if (dirent->inode != NULL)
-                tmpfs_unmount_tree(dirent->inode);
-            tmp_dirent_release(dirent);
+// Frees the whole tree. Only called once nothing refers to the mount, so no
+// descriptor holds a directory entry or a position in a directory: every
+// reference left is the tree's own (parent to child and child to parent).
+static int tmpfs_umount(struct mount *mount) {
+    struct tmp_dirent *dirent = mount->data;
+    while (dirent != NULL) {
+        if (!list_empty(&dirent->children)) {
+            dirent = list_first_entry(&dirent->children, struct tmp_dirent, dir);
+            continue;
         }
+        struct tmp_dirent *parent = dirent->parent;
+        if (parent != NULL)
+            list_remove(&dirent->dir);
+        if (dirent->inode != NULL)
+            tmp_inode_cleanup(dirent->inode);
+        free(dirent);
+        dirent = parent;
     }
-    tmp_inode_release(tree);
-}
-#endif
-
-static int tmpfs_umount(struct mount *UNUSED(mount)) {
-    // TODO: free the tmpfs inode tree when unmounting.
-    // struct tmp_inode *root = mount->data;
-    // tmpfs_unmount_tree(root);
-    TODO("tmpfs umount");
+    mount->data = NULL;
     return 0;
 }
 

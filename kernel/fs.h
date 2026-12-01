@@ -79,6 +79,8 @@ struct mount {
     const struct fs_ops *fs;
     unsigned refcount;
     unsigned id; // shown in /proc/PID/mountinfo; never reused
+    // Lazily unmounted: off the mount list, freed with its last reference.
+    bool detached;
     struct list mounts;
 
     int root_fd;
@@ -96,7 +98,8 @@ void mount_release(struct mount *mount);
 
 // must hold mounts_lock while calling these, or traversing mounts
 int do_mount(const struct fs_ops *fs, const char *source, const char *point, const char *info, int flags);
-int do_umount(const char *point);
+// flags are umount2's MNT_DETACH and MNT_FORCE
+int do_umount(const char *point, int flags);
 int mount_remove(struct mount *mount);
 extern struct list mounts;
 

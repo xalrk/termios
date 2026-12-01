@@ -48,6 +48,7 @@ help:
 	@echo "  make test-arm64-rwv2               Run preadv2/pwritev2 offset handling (offset -1 on pipes and files)"
 	@echo "  make test-arm64-symlink-types      Run link and special-file types from getdents64, stat and open"
 	@echo "  make test-arm64-proc-status        Run /proc/PID/status, mountinfo and /proc/mounts checks"
+	@echo "  make test-arm64-umount-tmpfs       Run tmpfs unmount: busy, lazy and plain"
 	@echo "  make test-arm64-thread-churn       Run thread create/join and exit while other threads spin"
 	@echo "  make test-arm64-load64-fault-pc    Run precise-PC load/retry regression gate"
 	@echo "  make test-arm64-upstream          Run imported correctness, lifetime and failure-injection gates"
@@ -259,6 +260,11 @@ test-arm64-rwv2: build-arm64-linux
 test-arm64-symlink-types: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-symlink-types.sh
+
+.PHONY: test-arm64-umount-tmpfs
+test-arm64-umount-tmpfs: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-umount-tmpfs.sh
 
 .PHONY: test-arm64-proc-status
 test-arm64-proc-status: build-arm64-linux
