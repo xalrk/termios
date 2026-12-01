@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #import "KeepAlive.h"
 #import "KeepAliveInternal.h"
@@ -67,6 +68,7 @@ static long continued_counter;
 static bool booted;
 static NSDate *on_until; // "on --for MINUTES" turns off at this time
 static bool progress_notifications = true;
+static atomic_bool disabled_by_app;
 static NSString *continued_identifier;
 
 static NSUserDefaults *defaults(void) {
@@ -178,6 +180,7 @@ static struct keepalive_conditions current_conditions(void) {
         .location_authorized = location_authorized(location.authorization),
         .location_undetermined = location.authorization == kCLAuthorizationStatusNotDetermined,
         .continued_available = continued_available(),
+        .disabled = atomic_load(&disabled_by_app),
     };
 }
 
@@ -386,6 +389,26 @@ static void refresh_notification_status(void) {
             notification_status = status;
         });
     }];
+}
+
+bool keepalive_disabled(void) {
+    return atomic_load(&disabled_by_app);
+}
+
+void keepalive_set_disabled(bool disabled) {
+    if (atomic_exchange(&disabled_by_app, disabled) == disabled)
+        return;
+    if (disabled)
+        location_data_allow(false);
+    dispatch_block_t apply = ^{
+        if (disabled)
+            on_until = nil;
+        journal_event(disabled ? @"keepalive-disabled" : @"keepalive-enabled", @"");
+        if (booted)
+            evaluate();
+    };
+    // Never wait for main from main; from other threads, apply before returning.
+    keepalive_on_main(apply);
 }
 
 bool keepalive_held(void) {
@@ -1272,6 +1295,10 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     // Permission check point: capability "keepalive", target the mode (MODE,
     // or the saved mode for "on") and "--for MINUTES", before any change;
     // "off" needs no check.
+    if (on != 0 && keepalive_disabled()) {
+        dprintf(stderr_fd, "%s: keep-alive is turned off by TermiOS (safe mode)\n", name);
+        return 1;
+    }
     __block NSDictionary *status;
     __block bool location_failed = false, audio_failed = false;
     keepalive_on_main(^{
@@ -1353,7 +1380,9 @@ static int doctor_command(int stdout_fd) {
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     NSString *reason = status[@"reason"];
     NSUInteger jobs_count = [status[@"busy_jobs"] count];
-    if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
+    if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_DISABLED))])
+        [notes addObject:@"TermiOS has turned the keep-alive off (safe mode). Fix: turn safe mode off in TermiOS."];
+    else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
         [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios-keepalive on"];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))])
         [notes addObject:@"Keep-alive is off and no job is busy. Fix: termios-keepalive on, or run long work as "
@@ -1440,6 +1469,10 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     }
     if (strcmp(action, "on") != 0)
         return keepalive_usage(stderr_fd, name);
+    if (keepalive_disabled()) {
+        dprintf(stderr_fd, "%s: location data is turned off by TermiOS (safe mode)\n", name);
+        return 1;
+    }
     // Permission check point: capability "location", target "data", before
     // asking; the broker may replace the confirmation below.
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
