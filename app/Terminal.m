@@ -269,7 +269,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 
 static NSString *const kTerminalMessageNames[] = {
     @"load", @"log", @"sendInput", @"sendBinary", @"resize", @"propUpdate",
-    @"clipboardWrite", @"notify", @"clipboardRead", @"bell",
+    @"clipboardWrite", @"notify", @"clipboardRead", @"bell", @"announce",
 };
 
 static WKWebView *spareWebView;
@@ -504,7 +504,7 @@ static CFAbsoluteTime spareCreated;
         }
         [self.refreshTask schedule];
         // make sure this setting works if it's set before loading
-        self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce;
+        self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce && UIAccessibilityIsVoiceOverRunning();
     } else if ([message.name isEqualToString:@"log"]) {
         NSLog(@"%@", message.body);
     } else if ([message.name isEqualToString:@"sendInput"]) {
@@ -547,6 +547,11 @@ static CFAbsoluteTime spareCreated;
             return;
         NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
         [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if ([message.name isEqualToString:@"announce"]) {
+        // New output lines, for VoiceOver, from the session on screen.
+        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0 && self.onScreen &&
+            UIAccessibilityIsVoiceOverRunning())
+            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message.body);
     } else if ([message.name isEqualToString:@"bell"]) {
         [NSNotificationCenter.defaultCenter postNotificationName:TerminalBellNotification object:self];
     } else if ([message.name isEqualToString:@"notify"]) {

@@ -156,6 +156,8 @@ struct rowcol {
     // counts as hidden there and its program never waits for the page.
     [center addObserver:self selector:@selector(sceneDidEnterBackground:)
                    name:UISceneDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(voiceOverStatusChanged:)
+                   name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
     [center addObserver:self selector:@selector(sceneWillEnterForeground:)
                    name:UISceneWillEnterForegroundNotification object:nil];
     [center addObserver:self
@@ -210,7 +212,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     WKWebView *webView = _terminal.webView;
     if (_terminal.loaded)
-        _terminal.enableVoiceOverAnnounce = YES;
+        _terminal.enableVoiceOverAnnounce = UIAccessibilityIsVoiceOverRunning();
     webView.scrollView.scrollEnabled = NO;
     webView.scrollView.delaysContentTouches = NO;
     webView.scrollView.canCancelContentTouches = NO;
@@ -404,6 +406,12 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
 - (void)windowDidResignKey:(NSNotification *)notif {
     [self syncTerminalRenderFocus];
 }
+// New output is announced only while VoiceOver runs; it costs work.
+- (void)voiceOverStatusChanged:(NSNotification *)notification {
+    if (self.terminalInstalled && self.terminal.loaded)
+        self.terminal.enableVoiceOverAnnounce = UIAccessibilityIsVoiceOverRunning();
+}
+
 - (BOOL)terminalInstalled {
     return self.terminal != nil && self.terminal.webView.superview == self.scrollbarView;
 }

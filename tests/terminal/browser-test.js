@@ -509,6 +509,22 @@ async function main() {
             await settle();
         });
 
+        await check('new output is announced only while VoiceOver is on', async () => {
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await write('quiet line\r\n');
+            await sleep(1200);
+            expectEqual(await named('announce'), [], 'off by default');
+            await devtools.evaluate('exports.setAccessibilityEnabled(true)');
+            await write('first result\r\nsecond result\r\n');
+            await waitFor('announcement', async () => (await named('announce')).length === 1, 3000);
+            expectEqual(await named('announce'), ['first result. second result'], 'announcement');
+            await devtools.evaluate('exports.setAccessibilityEnabled(false)');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

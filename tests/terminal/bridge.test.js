@@ -322,3 +322,9 @@ test('the mode prefix restores modes idempotently', () => {
     assert.equal(helpers.modePrefix({mouse: 'vt200', mouseEncoding: 'DEFAULT'}), `${ESC}[?1000h`);
     assert.equal(helpers.modePrefix({mouse: 'none', mouseEncoding: 'SGR'}), '');
 });
+
+test('announcements join new lines and stay short', () => {
+    assert.equal(helpers.announcement(['  build ok ', '', 'done\u001b']), 'build ok. done');
+    assert.equal(helpers.announcement(['x'.repeat(500)], 50).length, 50);
+    assert.equal(helpers.announcement([]), '');
+});

@@ -258,6 +258,13 @@ const TerminalBridgeHelpers = (() => {
     }
 
     // Allows `burst` events at once and then one per `interval` ms.
+    // What VoiceOver should say for new output: the non-empty lines, joined,
+    // cut to maxChars.
+    function announcement(lines, maxChars = 300) {
+        const text = lines.map((line) => cleanText(line, maxChars)).filter((line) => line.length > 0).join('. ');
+        return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+    }
+
     function createRateLimiter(burst, interval) {
         let tokens = burst;
         let last = null;
@@ -365,7 +372,7 @@ const TerminalBridgeHelpers = (() => {
     }
 
     return {
-        modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
+        announcement, modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -472,6 +479,11 @@ if (typeof module === 'object' && module.exports)
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    // While VoiceOver runs: new output lines are announced at most once a
+    // second, from the line after the last one announced.
+    let accessibilityOn = false;
+    let announcedLine = 0;
+    let announceTimer = null;
     let shellMarks = [];
     const loadedScripts = new Map();
     // Up to 512 KiB may wait in xterm.js's parser before the app is told to
@@ -921,7 +933,11 @@ if (typeof module === 'object' && module.exports)
             return true;
         },
         setUserGesture() {},
-        setAccessibilityEnabled() {},
+        setAccessibilityEnabled(on) {
+            accessibilityOn = !!on;
+            const buffer = term.buffer.active;
+            announcedLine = buffer.baseY + buffer.cursorY;
+        },
     };
 
     // ── Signal ready ─────────────────────────────────────────────────────────
@@ -1250,7 +1266,26 @@ if (typeof module === 'object' && module.exports)
             native.notify([notification.title, notification.body]);
     }
 
+    function scheduleAnnouncement() {
+        if (!accessibilityOn || announceTimer !== null)
+            return;
+        announceTimer = setTimeout(() => {
+            announceTimer = null;
+            const buffer = term.buffer.active;
+            const end = buffer.baseY + buffer.cursorY;
+            const start = Math.max(announcedLine, end - 20);
+            const lines = [];
+            for (let y = start; y < end; y++)
+                lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
+            announcedLine = end;
+            const text = TerminalBridgeHelpers.announcement(lines);
+            if (text && !replaying)
+                native.announce(text);
+        }, 1000);
+    }
+
     function afterWrite() {
+        scheduleAnnouncement();
         scheduleScrollSync();
         syncModes();
     }
