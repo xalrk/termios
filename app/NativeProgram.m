@@ -35,6 +35,7 @@
 #include <mach-o/loader.h>
 #include "NativeProgram.h"
 #include "NativeRebind.h"
+#import "GuestPure.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/native_offload.h"
@@ -790,24 +791,59 @@ void native_command_install_stub(const char *name) {
     generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = 0755}, false);
 }
 
-// Files the app manages carry this marker; older placeholders are managed too.
-static bool managed_file(const char *path, bool *exists) {
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
-    *exists = !IS_ERR(fd);
-    if (IS_ERR(fd))
-        return true;
-    char head[512] = "";
-    ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, head, sizeof(head) - 1) : -1;
+// Logs once per path that the app leaves a guest file alone.
+static void leave_once(const char *path, const char *why) {
+    // Main thread only, like the installers that call it.
+    static NSMutableSet<NSString *> *logged;
+    if (logged == nil)
+        logged = [NSMutableSet set];
+    NSString *key = @(path);
+    if ([logged containsObject:key])
+        return;
+    [logged addObject:key];
+    NSLog(@"native command: leaving %s alone: %s", path, why);
+}
+
+// Whether a guest path may receive one of the app's managed files. A guest
+// program can put anything there, and this runs at launch: so the decision
+// starts from lstat, a link is never followed, only a small regular file is
+// opened (non-blocking, so a FIFO swapped in meanwhile cannot hold the
+// launch) and at most GUEST_MANAGED_HEAD bytes are read.
+static enum guest_managed_verdict managed_verdict(const char *path) {
+    struct statbuf stat;
+    int err = generic_statat(AT_PWD, path, &stat, false);
+    if (err == _ENOENT)
+        return GUEST_MANAGED_CREATE;
+    if (err < 0) {
+        leave_once(path, "cannot inspect it");
+        return GUEST_MANAGED_LEAVE;
+    }
+    bool regular = (stat.mode & S_IFMT) == S_IFREG;
+    if (!regular || stat.size > GUEST_MANAGED_READ_LIMIT) {
+        leave_once(path, regular ? "too large to be ours" : "not a regular file");
+        return GUEST_MANAGED_LEAVE;
+    }
+    struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
+    if (IS_ERR(fd)) {
+        leave_once(path, "cannot open it");
+        return GUEST_MANAGED_LEAVE;
+    }
+    char head[GUEST_MANAGED_HEAD];
+    ssize_t n = -1;
+    struct statbuf opened;
+    if (fd->mount->fs->fstat(fd, &opened) == 0 && (opened.mode & S_IFMT) == S_IFREG && fd->ops->read != NULL)
+        n = fd->ops->read(fd, head, sizeof(head));
     fd_close(fd);
-    if (n < 0)
-        return false;
-    head[n] = '\0';
-    return strstr(head, "TermiOS-managed") != NULL || strncmp(head, "# Placeholder for the command", 29) == 0;
+    enum guest_managed_verdict verdict = guest_managed_decision(true, n >= 0, (unsigned long long) stat.size,
+            n >= 0 ? head : NULL, n >= 0 ? (size_t) n : 0);
+    if (verdict == GUEST_MANAGED_LEAVE)
+        leave_once(path, "not written by TermiOS");
+    return verdict;
 }
 
 void native_command_install_managed(const char *path, const void *content, size_t length, bool executable) {
-    bool exists;
-    if (!managed_file(path, &exists))
+    enum guest_managed_verdict verdict = managed_verdict(path);
+    if (verdict == GUEST_MANAGED_LEAVE)
         return;
     // Parent directories, as for the placeholders.
     char parent[MAX_PATH];
@@ -817,7 +853,12 @@ void native_command_install_managed(const char *path, const void *content, size_
         generic_mkdirat(AT_PWD, parent, 0755);
         *slash = '/';
     }
-    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, executable ? 0755 : 0644);
+    // Replaced by unlinking and creating anew, exclusively: whatever the
+    // guest puts there in between makes the create fail rather than be
+    // written through.
+    if (verdict == GUEST_MANAGED_REPLACE)
+        generic_unlinkat(AT_PWD, path);
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, executable ? 0755 : 0644);
     if (IS_ERR(fd)) {
         NSLog(@"native command: cannot write %s: %ld", path, (long) PTR_ERR(fd));
         return;

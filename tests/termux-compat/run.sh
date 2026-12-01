@@ -55,6 +55,8 @@ export STUB_NOTIFY_V2=1
 t notification-v2 0 'termios [notify] [--sound] [none] [-t] [Build] [--id] [7] [--level] [passive] [--] [done]' \
     notification -t Build -c done -i 7 --priority low --ongoing
 t notification-remove-v2 0 'termios [notify] [--remove] [7]' notification-remove 7
+t notification-odd-id 0 'termios [notify] [--sound] [none] [--id] [build_1] [--] [x]' notification -c x -i 'build 1'
+t notification-remove-odd-id 0 'termios [notify] [--remove] [build_1]' notification-remove 'build 1' 
 t notification-buttons 0 'termios [*]' notification -c 'Deploy?' --button1 Yes --button1-action "touch $HOME/pressed" \
     --button2 No
 sleep 1

@@ -386,9 +386,11 @@ static NSString *guest_error(const char *path, long err) {
     return [NSString stringWithFormat:@"%@: %@", guest_string(path), guest_errno_text(err)];
 }
 
-// Opens a regular file for reading, or sets *error.
+// Opens a regular file for reading, or sets *error. Non-blocking, so a FIFO
+// named by mistake or on purpose is refused instead of holding the thread;
+// the flag does not change how a regular file reads.
 static struct fd *open_regular(const char *path, NSString **error) {
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
+    struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_, 0);
     if (IS_ERR(fd)) {
         *error = guest_error(path, PTR_ERR(fd));
         return NULL;

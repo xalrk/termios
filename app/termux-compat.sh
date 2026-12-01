@@ -35,6 +35,13 @@ text_or_stdin() {
     if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi
 }
 
+# termios notify takes ids of letters, digits, '.', '_' and '-'; Termux takes
+# any text, so other characters become '_' (the same way for posting and
+# removing).
+notify_id() {
+    printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'
+}
+
 # Whether termios notify has ids and removal (version 2), asked once per
 # process from the features map of termios info.
 notify_features=unknown
@@ -82,13 +89,17 @@ notification)
         # questions with options.
         set -- --sound "$([ -n "$sound" ] && echo default || echo none)"
         [ -n "$title" ] && set -- "$@" -t "$title"
-        [ -n "$id" ] && set -- "$@" --id "$id"
+        [ -n "$id" ] && set -- "$@" --id "$(notify_id "$id")"
         [ -n "$group" ] && set -- "$@" --group "$group"
         case $priority in min|low) set -- "$@" --level passive ;; esac
         [ -n "$ongoing" ] && ignored "--ongoing (iOS has no pinned notifications)"
         if [ "$buttons" = 1 ]; then
             # Buttons become a question with options; a waiter in the
             # background runs the chosen button's action, as Termux would.
+            # termios notify (version 2) takes -t, --id, --group, --sound and
+            # --level together with --ask and --option; --wait 0 waits
+            # without a limit (the app bounds it at 12 hours), and without
+            # --json the chosen option's label is printed on its own line.
             for label in "$b1" "$b2" "$b3"; do
                 [ -n "$label" ] && set -- "$@" --option "$label"
             done
@@ -116,7 +127,7 @@ notification)
 notification-remove)
     [ $# -eq 1 ] || usage "notification-id"
     notify_v2 || impossible "this TermiOS version cannot remove a notification by id"
-    exec termios notify --remove "$1" ;;
+    exec termios notify --remove "$(notify_id "$1")" ;;
 
 toast)
     # The least intrusive equivalent: a line on the terminal, which is where
