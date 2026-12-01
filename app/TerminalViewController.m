@@ -276,6 +276,29 @@ static const NSUInteger kMaximumSessions = 9;
         [self reloadSessionStrip];
 }
 
+// The environment of a session's first process. login keeps only TERM, so
+// /etc/profile.d/termios-terminal.sh sets the others again for login shells.
+- (NSArray<NSString *> *)sessionEnvironment {
+    NSMutableArray<NSString *> *environment = [@[
+        @"TERM=xterm-256color",
+        @"COLORTERM=truecolor",
+        @"TERM_PROGRAM=TermiOS",
+        @"LANG=C.UTF-8",
+    ] mutableCopy];
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if ([version isKindOfClass:NSString.class] && version.length > 0)
+        [environment addObject:[@"TERM_PROGRAM_VERSION=" stringByAppendingString:version]];
+    // The zone name needs the guest's tzdata package; without it the C
+    // library falls back to UTC, as it would with no TZ.
+    NSString *zone = NSTimeZone.localTimeZone.name;
+    if (zone.length > 0 && [zone rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@" =\n"]].location == NSNotFound)
+        [environment addObject:[@"TZ=" stringByAppendingString:zone]];
+#if defined(GUEST_ARM64) && !ISH_LINUX
+    [environment addObject:@"PYTHONMALLOC=malloc"];
+#endif
+    return environment;
+}
+
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
     if (command.count == 0) {
@@ -303,15 +326,14 @@ static const NSUInteger kMaximumSessions = 9;
 
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
-    const char *envp = "TERM=xterm-256color\0"
-        "COLORTERM=truecolor\0"
-        "TERM_PROGRAM=TermiOS\0"
-        "LANG=C.UTF-8\0"
-#if defined(GUEST_ARM64)
-        "PYTHONMALLOC=malloc\0"
-#endif
-        ;
-    err = do_execve(command[0].UTF8String, command.count, argv, envp);
+    // NUL-separated, ending with an empty string.
+    NSMutableData *envp = [NSMutableData new];
+    for (NSString *variable in self.sessionEnvironment) {
+        const char *bytes = variable.UTF8String;
+        [envp appendBytes:bytes length:strlen(bytes) + 1];
+    }
+    [envp appendBytes:"" length:1];
+    err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
     if (err < 0)
         return err;
     int pid = current->pid;
@@ -337,13 +359,11 @@ static const NSUInteger kMaximumSessions = 9;
     for (NSUInteger i = 0; i < command.count; i++)
         argv_arr[i] = command[i].UTF8String;
     argv_arr[command.count] = NULL;
-    const char *envp_arr[] = {
-        "TERM=xterm-256color",
-        "COLORTERM=truecolor",
-        "TERM_PROGRAM=TermiOS",
-        "LANG=C.UTF-8",
-        NULL,
-    };
+    NSArray<NSString *> *environment = self.sessionEnvironment;
+    const char *envp_arr[environment.count + 1];
+    for (NSUInteger i = 0; i < environment.count; i++)
+        envp_arr[i] = environment[i].UTF8String;
+    envp_arr[environment.count] = NULL;
     const char *const *argv = argv_arr;
     const char *const *envp = envp_arr;
     __block Terminal *terminal = nil;
