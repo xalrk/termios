@@ -91,9 +91,13 @@ int main(void) {
         lines++;
     }
     CHECK(lines > 50000, "tail lines: %zu", lines);
-    char expected[96];
+    char expected[120];
     snprintf(expected, sizeof(expected), "[%llu bytes of output were skipped", b.dropped);
     CHECK(count_occurrences(b.data, b.length, expected) == 1, "marker counts the dropped bytes");
+
+    // A mode change in the dropped part cannot be replayed; the marker says
+    // how to recover.
+    CHECK(count_occurrences(b.data, b.length, "run reset") == 1, "marker suggests reset");
 
     // Shown again: the screen takes everything, then on-screen rules apply.
     terminal_output_reset(&b);
