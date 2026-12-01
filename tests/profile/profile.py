@@ -75,9 +75,11 @@ WORKLOADS = [
     ("curl-https", "network", f"curl -sS -o /dev/null -w '%{{size_download}} %{{speed_download}}\\n' {DOWNLOAD_URL}",
      None, 600),
     ("ripgrep", "tools",
-     "for i in 1 2 3; do rg -j1 -c static /bench/repo | wc -l; done; rg -j1 -i --stats 'tlb_[a-z]+' /bench/repo | tail -4",
+     # rg aborts when its stdio is a host file (see the census); give it guest files.
+     "for i in 1 2 3; do rg -j1 -c static /bench/repo </dev/null >/tmp/rg.out 2>&1; done; "
+     "rg -j1 -i --stats 'tlb_[a-z]+' /bench/repo </dev/null >/tmp/rg.out 2>&1; tail -3 /tmp/rg.out", None, 300),
+    ("ripgrep-threads", "tools", "rg -c static /bench/repo </dev/null >/tmp/rg.out 2>&1; wc -l < /tmp/rg.out",
      None, 300),
-    ("ripgrep-threads", "tools", "rg -c static /bench/repo | wc -l", None, 300),
     ("fork-exec", "shell",
      "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; "
      "for j in $(seq 50); do echo $j | cat | wc -c >/dev/null; done; echo $i $j", None, 300),
@@ -96,7 +98,7 @@ HLE_WORKLOADS = [
     ("git-status", "cd /bench/repo && git status --porcelain | wc -l"),
     ("git-log", "cd /bench/history && git log --oneline > /tmp/o.txt && git log -p -n 20 > /tmp/l.txt && "
                 "stat -c %s /tmp/o.txt /tmp/l.txt"),
-    ("ripgrep", "rg -j1 -c static /bench/repo | wc -l"),
+    ("ripgrep", "rg -j1 -c static /bench/repo </dev/null >/tmp/rg.out 2>&1; tail -1 /tmp/rg.out"),
     ("pigz", "pigz -p 1 -6 -c part2m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz > /tmp/p.out && stat -c %s /tmp/p.out"),
     ("zstd", "zstd -q -3 -T1 -c part2m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst > /tmp/p.out && "
              "stat -c %s /tmp/p.out"),

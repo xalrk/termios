@@ -131,6 +131,10 @@ jobs:
           ISH_SYSTRACE=1 timeout 120 build-prof/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
             'cd /bench && rg -j1 -c static /bench/repo/README.md; echo status=$?' > "$OUT/rg-systrace.txt" 2>&1 || true
           tail -60 "$OUT/rg-systrace.txt"
+          # Same with every stdio stream on a guest file instead of the host log.
+          timeout 120 build-prof/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+            'cd /bench && rg -j1 -c static /bench/repo/README.md </dev/null >/tmp/rg.out 2>&1; echo status=$?; cat /tmp/rg.out' \
+            2>&1 | tee "$OUT/rg-guest-stdio.txt"
 
       - name: Analyse
         if: always()
