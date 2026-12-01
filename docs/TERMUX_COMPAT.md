@@ -14,14 +14,23 @@ you wrote yourself is never replaced. `termux-clipboard-get` and
 `termux-clipboard-set` come with the terminal's clipboard commands, and
 keep-alive has its own commands, so they are not part of this set.
 
+Options, defaults and output formats were checked against Termux's own
+sources: the scripts of `termux/termux-api-package` at commit `24e3583`
+(30 November 2026) and the Android side, `termux/termux-api`, at commit
+`7f2b91e` (30 November 2026), for every command below that is marked works
+or partial. The Termux wiki was not consulted separately; where it and the
+sources disagree, the sources are what Termux does.
+
 Rules the commands follow:
 
-- Exit statuses pass through from `termios`: 0 success, 1 cancelled or
-  refused, 2 usage error, 3 TermiOS not in the foreground, 4 timeout, 6
-  another sheet or alert in the way. A command that cannot work on iOS
-  prints one line to stderr saying why and exits 1.
-- JSON output uses Termux's field names. A field iOS cannot provide is
-  `null`; nothing is filled in with a made-up value.
+- Usage errors exit 1, as Termux's commands do. Otherwise exit statuses pass
+  through from `termios`: 0 success, 1 cancelled or refused, 3 TermiOS not in
+  the foreground, 4 timeout, 6 another sheet or alert in the way. A command
+  that cannot work on iOS prints one line to stderr saying why and exits 1.
+- JSON output uses Termux's field names. Where Termux leaves a field out when
+  it has no value (`termux-battery-status`), so does TermiOS; elsewhere a
+  value iOS cannot provide is `null`. Nothing is filled in with a made-up
+  value.
 - Options iOS has no equivalent for are accepted and ignored, with a note on
   stderr, so a script does not stop on them.
 
@@ -29,32 +38,32 @@ Rules the commands follow:
 
 | Command | Status | What differs |
 |---|---|---|
-| `termux-battery-status` | Partial | `percentage` and `status` (`CHARGING`, `FULL`, `DISCHARGING`, `UNKNOWN`) are real. `plugged` is `UNPLUGGED` or `null` (iOS does not say whether power comes from AC, USB or wireless); `health`, `temperature` and `current` are `null`. |
+| `termux-battery-status` | Partial | `percentage` and `status` (`CHARGING`, `FULL`, `DISCHARGING`, `UNKNOWN`) are given; `plugged` only as `UNPLUGGED`, since iOS does not say whether power comes from AC, USB or wireless. `health`, `present`, `technology`, `temperature`, `voltage`, `current`, `current_average` and `level` are left out, as Termux leaves out fields it has no value for. |
 | `termux-brightness` | Partial | `0`–`255` sets the brightness (iOS applies it while TermiOS is in front). `auto` fails: automatic brightness is a Settings switch. |
 | `termux-call-log` | Not possible | Apps cannot read the call history. |
 | `termux-camera-info` | Not provided | No camera listing command exists. |
-| `termux-camera-photo` | Partial | `termios camera`: the system camera view opens and the user takes the picture. `-c` cannot pick a camera (the user switches in the view). The file is JPEG, or PNG when named `.png`; a name without either gets `.jpg` added. |
+| `termux-camera-photo` | Partial | `termios camera`: the system camera view opens and the user takes the picture. `-c` cannot pick a camera (the user switches in the view; `-c 0`, Termux's default, is silent). The file is JPEG under the given name, except PNG for a name ending in `.png`. |
 | `termux-clipboard-get`, `-set` | Works | Installed with the terminal's clipboard commands. |
 | `termux-contact-list` | Not possible | Apps cannot list all contacts here; `termios contacts` returns the ones the user picks. |
-| `termux-dialog` | Partial | `confirm`, `text` (the default), `radio`, `sheet` and `spinner` (choices from `-v a,b,c`) work, with Termux's `{"code": -1, "text": ...}` result (`index` for the choices, `code` -2 on cancel). `checkbox`, `counter`, `date`, `speech` and `time` exit 2 with a message; `-l` lists both groups. `-m`, `-n` and `-p` (multi-line, numeric, password input) are ignored. |
-| `termux-download` | Partial | A background download with `termios download`, into `~/storage/downloads` when it exists, otherwise the current directory, named after the URL; `-t` and `-d` are ignored. The command waits for the download. |
+| `termux-dialog` | Partial | `confirm`, `text` (the default), `radio`, `sheet` and `spinner` (choices from `-v a,b,c`) work, with Termux's result: `{"code": -1, "text": ...}` for OK, `index` for the choices, `confirm` answering `"yes"` with code -1 or `"no"` with code -2, and code -2 with empty text on cancel. `checkbox`, `counter`, `date`, `speech` and `time` exit 1 with a message; `-l` lists the widgets as text, as Termux does. `-m`, `-n` and `-p` (multi-line, numeric, password input) are ignored. |
+| `termux-download` | Partial | A background download with `termios download`, to `-p PATH` or else into `~/storage/downloads` when it exists, otherwise the current directory, named after the URL; `-t` and `-d` are ignored. Unlike Termux, the command waits for the download. |
 | `termux-fingerprint` | Partial | `termios auth -b`: Face ID or Touch ID after TermiOS's own confirmation alert. Result `auth_result` is `AUTH_RESULT_SUCCESS`, `AUTH_RESULT_FAILURE` or `AUTH_RESULT_UNKNOWN`, with `errors`; `failed_attempts` is `null` (iOS does not report it). |
 | `termux-infrared-*`, `termux-nfc`, `termux-usb` | Not possible | No API for this hardware. |
 | `termux-job-scheduler` | Not provided | iOS has no exact background scheduling; see keep-alive and Shortcuts automations. |
 | `termux-keystore` | Not provided | Termux's keystore creates and uses asymmetric keys (sign, verify) inside Android's keystore. `termios secret` stores secret values instead, a different thing; mapping one onto the other would mislead. |
 | `termux-location` | Partial | Reads `/dev/location`: `latitude` and `longitude` are real, the other fields (`altitude`, `accuracy`, `vertical_accuracy`, `bearing`, `speed`, `elapsedMs`, `provider`) are `null`. `-p` is ignored; `-r updates` prints one object per position. |
 | `termux-media-player`, `termux-media-scan` | Not possible yet | No media player command exists. |
-| `termux-microphone-record` | Partial | `termios record` with TermiOS's "recording" alert and Stop button. It records in the foreground and returns when done, so `-q` is not supported; `-l` is capped at 600 s (default 600). Encoder options are ignored; the file is AAC (`.m4a`) or WAV. `-i` prints `{"isRecording": false}`. |
-| `termux-notification` | Partial | `-t` title and `-c` content (or stdin). `-i`, `--priority`, `--ongoing`, buttons, actions, LEDs, images and sounds are ignored with a note: notifications cannot yet be replaced or removed by id. |
-| `termux-notification-remove` | Not possible yet | Exits 1: removal by id is not available. |
+| `termux-microphone-record` | Partial | `termios record` with TermiOS's "recording" alert and Stop button. It records in the foreground and returns when done, so `-q` is not supported. Termux's default limit is 15 minutes and `-l 0` means none; here both become 600 s, the most `termios record` takes. `-e`, `-b`, `-r` and `-c` are ignored; the file is AAC (`.m4a`) or WAV. `-i` prints `{"isRecording": false}`. |
+| `termux-notification` | Partial | `-t`/`--title` and `-c`/`--content` (or stdin) always. Where `termios notify` is version 2 (asked once per run from `termios info`), also `-i`/`--id` (replaces a notification with the same id), `--group`, `--priority min` or `low` (a passive notification), `--sound` (silent otherwise, as in Termux) and `--button1` to `--button3` with their actions: the buttons become a question's options, and a waiter in the background runs the chosen button's action with `sh -c`. `--ongoing` (iOS has no pinned notifications), `--action`, `--on-delete`, `--channel`, `--icon`, `--image-path`, LEDs, vibration patterns and media buttons are ignored with a note. With an older `termios notify`, only the title and content are used. |
+| `termux-notification-remove` | Partial | `termios notify --remove ID` where `termios notify` is version 2; otherwise exits 1. |
 | `termux-notification-list`, `-channel` | Not provided | An app can list only its own notifications. |
 | `termux-open` | Works | URLs open with `termios open -a`; files with `termios open-in`, or the share sheet with `--send`. `--content-type` and `--chooser` are ignored. |
 | `termux-open-url` | Works | `termios open`: `http` and `https` URLs. |
 | `termux-saf-*` | Not provided | Folders from the Files app are mounted into the guest instead; ordinary file commands work on them. |
-| `termux-sensor` | Partial | `-l` lists `Accelerometer`, `Gravity`, `Gyroscope`, `Magnetic Field`, `Pressure` and `Proximity`; `-s`, `-a`, `-n` and `-d` work, printing `{"NAME": {"values": [...]}}` per reading. Values are converted to Termux's units (m/s² for acceleration, hPa for pressure, 0 or 5 cm for proximity, which iOS reports only as near or far). Names are TermiOS's own, not Android sensor names. |
-| `termux-share` | Works | `termios share` for files or stdin; `-a view` and `-a edit` open the file in another app. `-c` and `-d` are ignored. |
+| `termux-sensor` | Partial | `-l` lists `Accelerometer`, `Gravity`, `Gyroscope`, `Magnetic Field`, `Pressure` and `Proximity`; `-s`, `-a`, `-n` and `-d` work, printing `{"NAME": {"values": [...]}}` per reading, continuously until interrupted unless `-n` gives a count, every second unless `-d` gives milliseconds (Termux's defaults). Values are converted to Termux's units (m/s² for acceleration, hPa for pressure, 0 or 5 cm for proximity, which iOS reports only as near or far). Names are TermiOS's own, not Android sensor names. |
+| `termux-share` | Works | Termux's default action is `view`: a file opens in another app (`termios open-in`); `-a send` offers it in the share sheet; text from stdin is always shared. `-c` and `-d` are ignored. |
 | `termux-sms-*` | Not possible | Apps cannot read or send text messages. |
-| `termux-speech-to-text` | Works | `termios listen`, on the device when the language allows; prints the recognised text. |
+| `termux-speech-to-text` | Partial | `termios listen`, on the device when the language allows; prints the final text once, where Termux prints partial results as they come. |
 | `termux-storage-get` | Partial | Only the photo picker is available to commands, so it returns a photo or video, not any file. |
 | `termux-telephony-*` | Not possible | Apps cannot place calls or read the cellular network or device identity. |
 | `termux-toast` | Partial | Prints the text on the terminal (stderr): the least intrusive equivalent, where the user is already looking. Colours and position are ignored. |
@@ -74,7 +83,7 @@ From Termux's own tools:
 | `termux-info` | Works | TermiOS version, `termios info` and the Alpine release. |
 | `termux-reload-settings` | Works | Nothing to reload; prints a message. |
 | `termux-change-repo` | Works | Explains `/etc/apk/repositories`. |
-| `termux-wake-lock`, `-unlock` | Elsewhere | Keep-alive has its own commands. |
+| `termux-wake-lock`, `-unlock` | Works | Call `termios-wake-lock` and `termios-wake-unlock` where TermiOS ships them, otherwise `termios keepalive on` and `off`. |
 | `pkg` | Partial | Runs Alpine's `apk`: `install`, `uninstall`, `reinstall` (`apk fix`), `update`, `upgrade` (update first), `search`, `show`, `list-installed`, `list-all`, `files` and `clean`. Package names follow Alpine, not Termux, for example `build-base` for build tools and `py3-pip` for pip. |
 
 ## Other conventions
