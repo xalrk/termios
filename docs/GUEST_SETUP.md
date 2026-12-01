@@ -109,10 +109,7 @@ reaches the shell history, the environment or the screen.
 
 It always installs `ca-certificates`, `curl`, `git`, `less`, the OpenSSH
 client, `tzdata`, `musl-locales`, `ripgrep`, `fd`, `jq`, `xz`, `zstd` and
-the common terminfo entries. `ripgrep` and `fd` are Rust programs; with the
-current runtime every Rust program stops with `SIGABRT` at startup (see
-[TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#failures-and-hangs)), so they
-start working only once that is fixed. Git also gets `init.defaultBranch=main`,
+the common terminfo entries. Git also gets `init.defaultBranch=main`,
 `pull.rebase=false` and `fetch.prune=true` when they are unset.
 
 The dotfiles get marked blocks that later runs replace; text outside the
@@ -198,9 +195,7 @@ Notes on individual profiles:
   `GOMAXPROCS=2` and `GODEBUG=asyncpreemptoff=1` (see
   [LIMITATIONS.md](LIMITATIONS.md#runtime-compatibility-settings)).
 - `rust` uses Alpine's `rust` and `cargo`; `rustup`'s default toolchains
-  target glibc hosts. Like every Rust program, `rustc` and `cargo` currently
-  stop with `SIGABRT` at startup under the runtime; the same applies to `uv`,
-  Helix (`hx`) and `websocat` in other profiles.
+  target glibc hosts.
 - `containers` installs the Docker client and optionally `podman-remote`.
   No container engine can run in the guest: the runtime has no namespaces,
   cgroups or overlay mounts. Point the clients at an engine on another
@@ -236,7 +231,7 @@ through npm.
 | HTTPS | `https://api.github.com` answers, besides the DNS, HTTPS and clock checks of the plain `doctor`. |
 | Memory | At least 1 GiB is available; less gives a warning. |
 | inotify | `inotifywait` reports a file created in a temporary directory within 10 seconds. Runtimes from before [inotify support](FSNOTIFY.md) accept the watch but deliver no event; there the check warns and file watchers have to poll. |
-| ripgrep | `rg --version \| cat` prints the version: Rust programs fail this under runtimes with the `poll()` fault listed in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#failures-and-hangs). |
+| ripgrep | `rg --version \| cat` prints the version: Rust programs fail this under runtimes from before the fix for `poll()` entries with no events, which made them abort at startup. |
 
 ## Custom profiles
 

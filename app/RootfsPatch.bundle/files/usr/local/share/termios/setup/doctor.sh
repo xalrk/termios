@@ -301,7 +301,7 @@ doc_agent() {
         case $_rg in
             ripgrep*) doc_ok "ripgrep: rg --version | cat works" ;;
             *) doc_fail "ripgrep: rg --version | cat failed: $(printf '%s' "$_rg" | tail -n 1)"
-               doc_note "Rust programs abort at startup under runtimes with the poll() bug listed in TOOL_COMPATIBILITY.md; update Termios" ;;
+               doc_note "Rust programs abort at startup under older runtimes with a poll() bug; update Termios" ;;
         esac
     else
         doc_warn "ripgrep: rg is not installed (apk add ripgrep)"
