@@ -10,7 +10,7 @@
 
 #define SHARE_TEXT_LIMIT ((size_t) 16 << 20)
 #define SHEET_CHECK_SECONDS 0.5
-#define OPEN_IN_SEND_GRACE_SECONDS 10
+#define OPEN_IN_DECIDE_SECONDS 1.0
 #define OPEN_IN_CLEANUP_SECONDS 60
 
 static void anchor_popover(UIPopoverPresentationController *popover, UIViewController *presenter) {
@@ -162,17 +162,13 @@ static NSMutableSet<TermiosOpenInSession *> *open_in_sessions;
     [self end];
 }
 
+// The menu may close before the sending callbacks arrive, and actions such as
+// saving to Files never "send to an application"; so the result is decided a
+// moment later, and the copy is kept long enough for any receiver to read it.
 - (void)documentInteractionControllerDidDismissOpenInMenu:(UIDocumentInteractionController *)controller {
-    if (!self.sending) {
-        self.finish(1);
-        [self end];
-        return;
-    }
-    // Sending has started; report success even if the end is never signalled,
-    // and keep the copy long enough for the receiving app to read it.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, OPEN_IN_SEND_GRACE_SECONDS * NSEC_PER_SEC),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (OPEN_IN_DECIDE_SECONDS * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
-        self.finish(0);
+        self.finish(self.sending ? 0 : 1);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, OPEN_IN_CLEANUP_SECONDS * NSEC_PER_SEC),
             dispatch_get_main_queue(), ^{

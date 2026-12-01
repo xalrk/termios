@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #include <stdbool.h>
 #include <stddef.h>
+#import "GuestPure.h"
 
 #define GUEST_EXIT_USAGE 2
 #define GUEST_EXIT_BACKGROUND 3
@@ -28,23 +29,8 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
-// The command's name, from argv[0].
-const char *guest_command_name(char **argv);
-// True when argv[1] is -h; the caller prints its usage to stdout and exits 0.
-bool guest_wants_help(int argc, char **argv);
-// Guest arguments need not be UTF-8; never returns nil.
-NSString *guest_string(const char *argument);
-// Parses single-letter options anywhere among the arguments ("-t TITLE" before
-// or after positional arguments); "--" ends the options. spec lists the
-// letters, a ':' after a letter meaning it takes a value. handler returns
-// false to reject a value. Positional arguments are stored in positional,
-// which must hold argc entries. Returns their number, or -1 for a usage error.
-typedef bool (^guest_option_handler)(char option, const char *value);
-int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional);
-// Parses a positive number of seconds for -T style options.
-bool guest_parse_timeout(const char *text, double *seconds);
-// Parses a non-negative number of seconds; false if the text is not one.
-bool guest_parse_seconds(const char *text, double *seconds);
+// Interface versions of the guest commands, by subcommand name.
+NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
 // Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
 // timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);
@@ -57,9 +43,8 @@ int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc,
 // Opens a URL with the system; 0 when opened, 1 when declined, or
 // GUEST_EXIT_TIMEOUT without an answer within seconds.
 int guest_open_url(NSURL *url, double seconds);
-// Percent-encodes everything except unreserved characters, for query values
-// that may contain '&', '=', '?' or whole URLs.
-NSString *guest_query_value(NSString *value);
+// True when the guest's own stdout is a terminal (a character device).
+bool guest_stdout_is_terminal(void);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
