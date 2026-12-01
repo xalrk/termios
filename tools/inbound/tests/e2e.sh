@@ -131,8 +131,17 @@ console_stop() {
     CONSOLE_PID=
 }
 
+# feed FIFO FORMAT [ARG...]: type into a terminal's input FIFO. Opening a
+# FIFO whose reader has exited blocks for ever, so give up after 10 seconds.
+feed() {
+    local f=$1
+    shift
+    timeout 10 bash -c 'f=$1; shift; printf "$@" > "$f"' feed "$f" "$@" ||
+        log "feed: nobody reads $f"
+}
+
 # Type into the console (\r ends a line, as a terminal does).
-console_type() { printf '%b' "$1" > "$CONSOLE_IN"; }
+console_type() { feed "$CONSOLE_IN" '%b' "$1"; }
 
 # wait_for FILE PATTERN SECONDS: wait until FILE contains PATTERN (ERE).
 wait_for() {
@@ -271,10 +280,10 @@ ssh_battery() {
     local p=$!
     sleep 1
     if wait_for "$l/login.log" '[#$] $|[#$] ' 90; then
-        printf 'echo login-$((6*7))\r' > "$in"
+        feed "$in" 'echo login-$((6*7))\r'
         if wait_for "$l/login.log" 'login-42' 30; then record "ssh.$s.login" works "$l/login.log"
         else record "ssh.$s.login" fails "$l/login.log"; fi
-        printf 'exit\r' > "$in"
+        feed "$in" 'exit\r'
     else
         record "ssh.$s.login" fails "$l/login.log"
     fi
@@ -409,16 +418,16 @@ shared_check() {
     sleep 15
     ssh_term "$name-B" "$attach"; local pb=$SP inb=$SIN
     sleep 15
-    printf 'echo shared-$((40+2))-%s\r' "$name" > "$ina"
+    feed "$ina" 'echo shared-$((40+2))-%s\r' "$name"
     if wait_for "$LOGS/$name-B.log" "shared-42-$name" 60; then
-        printf '%b' "$detach" > "$inb"
+        feed "$inb" '%b' "$detach"
         record "session.$name.two-ssh" works "$LOGS/$name-B.log"
     else
         { echo '--- A'; tail -c 2000 "$LOGS/$name-A.log"; echo '--- B'; tail -c 2000 "$LOGS/$name-B.log"; } > "$LOGS/$name-two.log"
         record "session.$name.two-ssh" fails "$LOGS/$name-two.log"
     fi
     sleep 3
-    printf 'exit\r' > "$ina"
+    feed "$ina" 'exit\r'
     sleep 3
     kill "$pa" "$pb" 2>/dev/null; wait "$pa" "$pb" 2>/dev/null
 }
@@ -437,13 +446,13 @@ sessions_shared() {
     gx -t 30 'tmux ls' > "$LOGS/console-tmux-ls.log" 2>&1
     ssh_term console-tmux-B 'TERM=xterm-256color tmux attach -t console'; local pb=$SP inb=$SIN
     sleep 15
-    printf 'echo from-ssh-$((50+5))\r' > "$inb"
+    feed "$inb" 'echo from-ssh-$((50+5))\r'
     if wait_for "$CONSOLE_LOG" 'from-ssh-55' 60; then record session.tmux.console-and-ssh works "$LOGS/console-tmux-ls.log"
     else
         { cat "$LOGS/console-tmux-ls.log"; echo '--- console'; tail -c 2000 "$CONSOLE_LOG"; echo '--- ssh'; tail -c 2000 "$LOGS/console-tmux-B.log"; } > "$LOGS/console-tmux.log"
         record session.tmux.console-and-ssh fails "$LOGS/console-tmux.log"
     fi
-    printf '\002d' > "$inb"; sleep 2; kill "$pb" 2>/dev/null; wait "$pb" 2>/dev/null
+    feed "$inb" '\002d'; sleep 2; kill "$pb" 2>/dev/null; wait "$pb" 2>/dev/null
     gx -t 30 'tmux kill-server' >/dev/null 2>&1
     console_type '\r'
 }

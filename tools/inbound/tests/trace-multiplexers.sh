@@ -9,7 +9,7 @@
 # host's standard error, kept apart from the terminal output.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-ISH=$(realpath "${ISH:?}")
+ISH=$(realpath -e "${ISH:?}") || exit 1
 FAKEFS=$(realpath "${FAKEFS:?}")
 OUT=${OUT:?}
 mkdir -p "$OUT"
@@ -27,7 +27,8 @@ run() {
         timeout -k 5 "$t" "$ISH" -f "$FAKEFS" /bin/sh -c "cd /root; $cmd; echo exit-status=\$?" &
     local p=$!
     sleep $((t / 2))
-    [ -n "$keys" ] && printf '%b' "$keys" > "$in"
+    # Opening a FIFO with no reader blocks for ever; give up after 10 s.
+    [ -n "$keys" ] && timeout 10 bash -c 'printf "%b" "$2" > "$1"' feed "$in" "$keys"
     wait "$p"
     python3 -I "$HERE/systrace-errors.py" "$OUT/$name.trace" > "$OUT/$name.errors"
     {
