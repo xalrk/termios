@@ -75,7 +75,7 @@ static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_add
                     bit_test(i, exceptfds) ? "x" : "");
             struct fd *fd = held[i] = f_get_retained(i);
             if (fd == NULL) { err = _EBADF; goto out; }
-            err = poll_add_fd(poll, fd, i, events, (union poll_fd_info) i);
+            err = poll_add_fd_flags(poll, fd, i, events, (union poll_fd_info) i, POLL_ADD_ALLOW_UNPOLLABLE);
             if (err < 0) goto out;
         }
     }
@@ -190,7 +190,8 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
             }
         }
 
-        res = poll_add_fd(poll, files[i], polls[i].fd, events | POLL_ALWAYS_LISTENING, (union poll_fd_info) (void *) files[i]);
+        res = poll_add_fd_flags(poll, files[i], polls[i].fd, events | POLL_ALWAYS_LISTENING,
+                (union poll_fd_info) (void *) files[i], POLL_ADD_ALLOW_UNPOLLABLE);
         if (res < 0) goto out_poll;
     }
 
