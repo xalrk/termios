@@ -1,0 +1,272 @@
+// Loads the real app/terminal/xterm-term.html in headless Chromium, with a
+// stand-in for the native WKWebView message handlers, and checks what the
+// bridge sends back to the app. Uses only node built-ins (fetch, WebSocket)
+// and the Chrome DevTools protocol.
+//
+// Usage: node tests/terminal/browser-test.js [path-to-chrome]
+// Without a browser path it looks for chromium or google-chrome on PATH and
+// skips (exit 0) when none is found.
+
+'use strict';
+
+const {spawn, execFileSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+
+const ESC = '\x1b';
+const page = path.join(__dirname, '../../app/terminal/xterm-term.html');
+
+function findBrowser() {
+    if (process.argv[2])
+        return process.argv[2];
+    for (const name of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']) {
+        try {
+            return execFileSync('which', [name], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
+        } catch (error) {
+        }
+    }
+    return null;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(what, check, timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const value = await check();
+        if (value)
+            return value;
+        if (Date.now() > deadline)
+            throw new Error(`timed out waiting for ${what}`);
+        await sleep(25);
+    }
+}
+
+class Devtools {
+    constructor(url) {
+        this.nextId = 1;
+        this.pending = new Map();
+        this.socket = new WebSocket(url);
+        this.socket.onmessage = (event) => {
+            const message = JSON.parse(event.data);
+            const waiter = this.pending.get(message.id);
+            if (!waiter)
+                return;
+            this.pending.delete(message.id);
+            if (message.error)
+                waiter.reject(new Error(message.error.message));
+            else
+                waiter.resolve(message.result);
+        };
+        this.opened = new Promise((resolve, reject) => {
+            this.socket.onopen = resolve;
+            this.socket.onerror = reject;
+        });
+    }
+
+    send(method, params = {}) {
+        const id = this.nextId++;
+        this.socket.send(JSON.stringify({id, method, params}));
+        return new Promise((resolve, reject) => this.pending.set(id, {resolve, reject}));
+    }
+
+    async evaluate(expression) {
+        const result = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+        if (result.exceptionDetails)
+            throw new Error(`page error: ${result.exceptionDetails.exception?.description || result.exceptionDetails.text}`);
+        return result.result.value;
+    }
+}
+
+// Records every message the page posts to a native handler.
+const nativeStub = `
+    window.__messages = [];
+    window.webkit = {messageHandlers: new Proxy({}, {
+        get: (_, name) => ({postMessage: (body) => window.__messages.push([name, body])}),
+    })};
+`;
+
+async function main() {
+    const browser = findBrowser();
+    if (!browser) {
+        console.log('browser-test: no Chromium or Chrome found, skipped');
+        return;
+    }
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-browser-test-'));
+    const child = spawn(browser, [
+        '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        '--allow-file-access-from-files', '--window-size=800,600',
+        '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
+    ], {stdio: 'ignore'});
+
+    let failures = 0;
+    try {
+        const portFile = path.join(profile, 'DevToolsActivePort');
+        const port = await waitFor('DevTools port', () =>
+            fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').split('\n')[0], 15000);
+        const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        const target = targets.find((t) => t.type === 'page');
+        const devtools = new Devtools(target.webSocketDebuggerUrl);
+        await devtools.opened;
+        await devtools.send('Page.enable');
+        await devtools.send('Runtime.enable');
+        await devtools.send('Page.addScriptToEvaluateOnNewDocument', {source: nativeStub});
+        await devtools.send('Page.navigate', {url: pathToFileURL(page).href});
+
+        const messages = () => devtools.evaluate('window.__messages');
+        const named = async (name) => (await messages()).filter(([n]) => n === name).map(([, body]) => body);
+        await waitFor('the bridge to load', async () => (await named('load')).length > 0, 15000);
+        const errors = (await named('log')).filter((line) => /error|failed|rejection/i.test(line));
+        if (errors.length)
+            throw new Error(`bridge logged errors: ${errors.join('; ')}`);
+
+        const clear = () => devtools.evaluate('window.__messages.length = 0');
+        const write = (data) => devtools.evaluate(`exports.write(${JSON.stringify(data)})`);
+        const inputs = async () => (await named('sendInput')).join('');
+        const props = async (name) => (await named('propUpdate')).filter(([n]) => n === name).map(([, v]) => v);
+
+        async function check(name, body) {
+            await clear();
+            try {
+                await body();
+                console.log(`ok - ${name}`);
+            } catch (error) {
+                failures++;
+                console.log(`not ok - ${name}: ${error.message}`);
+            }
+        }
+        const expectEqual = (actual, expected, what) => {
+            if (JSON.stringify(actual) !== JSON.stringify(expected))
+                throw new Error(`${what}: got ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`);
+        };
+        const settle = () => sleep(150);
+
+        // Cell centre in page coordinates, for the touch-driven exports.
+        const cellPoint = (col, row) => devtools.evaluate(`(() => {
+            const [w, h] = exports.getCharacterSize();
+            const rect = document.querySelector('.xterm-screen').getBoundingClientRect();
+            return [rect.left + (${col} + 0.5) * w, rect.top + (${row} + 0.5) * h, h];
+        })()`);
+
+        await check('hidden textarea cannot take typing', async () => {
+            expectEqual(await devtools.evaluate('document.querySelector(".xterm-helper-textarea").readOnly'), true, 'readOnly');
+        });
+
+        await check('answers cursor position and device attribute queries', async () => {
+            await write(`${ESC}[2J${ESC}[H${ESC}[3;5H${ESC}[6n`);
+            await waitFor('cursor position report', async () => (await inputs()).includes(`${ESC}[3;5R`));
+            await write(`${ESC}[c`);
+            await waitFor('device attributes', async () => /\x1b\[\?[0-9;]*c/.test(await inputs()));
+        });
+
+        await check('paste is plain until bracketed paste is on', async () => {
+            expectEqual(await devtools.evaluate('exports.paste("a\\nb")'), true, 'paste result');
+            expectEqual(await inputs(), 'a\rb', 'plain paste');
+            await clear();
+            await write(`${ESC}[?2004h`);
+            await settle();
+            await devtools.evaluate(`exports.paste("echo hi\\n${'\\x1b'}[201~x")`);
+            expectEqual(await inputs(), `${ESC}[200~echo hi\rx${ESC}[201~`, 'bracketed paste');
+            await write(`${ESC}[?2004l`);
+            await settle();
+        });
+
+        await check('alternate screen takes swipes as arrow keys', async () => {
+            await write(`${ESC}[?1049h`);
+            await waitFor('applicationScroll on', async () => (await props('applicationScroll')).includes(true));
+            const [x, y, h] = await cellPoint(10, 5);
+            await devtools.evaluate(`exports.applicationScroll(${h * 3}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[B${ESC}[B${ESC}[B`, 'scroll down');
+            await clear();
+            await devtools.evaluate(`exports.applicationScroll(${-h * 0.6}, ${x}, ${y})`);
+            await devtools.evaluate(`exports.applicationScroll(${-h * 0.6}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[A`, 'partial lines add up');
+            await write(`${ESC}[?1049l`);
+            await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
+        });
+
+        await check('mouse reporting gets SGR wheel reports at the touch', async () => {
+            await write(`${ESC}[?1000h${ESC}[?1006h`);
+            await waitFor('applicationScroll on', async () => (await props('applicationScroll')).includes(true));
+            const [x, y, h] = await cellPoint(9, 4);
+            await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
+            await devtools.evaluate(`exports.applicationScroll(${h}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[<64;10;5M${ESC}[<65;10;5M`, 'wheel reports');
+            await write(`${ESC}[?1006l${ESC}[?1000l`);
+            await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
+        });
+
+        await check('OSC 52 writes reach the clipboard and reads are ignored', async () => {
+            await write(`${ESC}]52;c;aGVsbG8gd29ybGQ=\x07`);
+            await waitFor('clipboard write', async () => (await named('clipboardWrite')).length > 0);
+            expectEqual(await named('clipboardWrite'), ['hello world'], 'clipboard');
+            await clear();
+            await write(`${ESC}]52;c;?\x07`);
+            await settle();
+            expectEqual(await inputs(), '', 'no clipboard read');
+        });
+
+        await check('focus reports follow the app when asked for', async () => {
+            await devtools.evaluate('exports.setFocused(false)');
+            expectEqual(await inputs(), '', 'no report before DECSET 1004');
+            await devtools.evaluate('exports.setFocused(true)');
+            // xterm.js reports the current state when the mode is turned on.
+            await write(`${ESC}[?1004h`);
+            await waitFor('initial report', async () => (await inputs()) === `${ESC}[I`);
+            await clear();
+            await devtools.evaluate('exports.setFocused(false)');
+            await devtools.evaluate('exports.setFocused(false)');
+            await devtools.evaluate('exports.setFocused(true)');
+            expectEqual(await inputs(), `${ESC}[O${ESC}[I`, 'focus reports');
+            await write(`${ESC}[?1004l`);
+            await settle();
+        });
+
+        await check('replayed output does not answer queries again', async () => {
+            await devtools.evaluate(`exports.replay(${JSON.stringify(`${ESC}[6n${ESC}[c${ESC}]52;c;aGk=\x07`)})`);
+            await settle();
+            await write(`${ESC}[6n`);
+            await waitFor('live query answered', async () => /R$/.test(await inputs()));
+            expectEqual((await inputs()).match(/\x1b\[[0-9;]*R/g).length, 1, 'one report');
+            expectEqual(await named('clipboardWrite'), [], 'no clipboard write');
+        });
+
+        await check('links under a touch are found, plain and OSC 8', async () => {
+            await write(`${ESC}[2J${ESC}[Hsee https://example.com/a?b=1 here\r\n` +
+                `${ESC}]8;;https://osc.example/x\x07label${ESC}]8;;\x07 after\r\n`);
+            await settle();
+            const [x1, y1] = await cellPoint(10, 0);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x1}, ${y1})`), 'https://example.com/a?b=1', 'plain URL');
+            const [x2, y2] = await cellPoint(2, 0);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x2}, ${y2})`), null, 'no link');
+            const [x3, y3] = await cellPoint(2, 1);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x3}, ${y3})`), 'https://osc.example/x', 'OSC 8');
+        });
+
+        await check('application cursor mode is reported', async () => {
+            await write(`${ESC}[?1h`);
+            await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
+            await write(`${ESC}[?1l`);
+            await waitFor('applicationCursor off', async () => (await props('applicationCursor')).includes(false));
+        });
+
+        devtools.socket.close();
+    } finally {
+        child.kill();
+        await sleep(200);
+        fs.rmSync(profile, {recursive: true, force: true});
+    }
+    if (failures) {
+        console.log(`browser-test: ${failures} failure(s)`);
+        process.exitCode = 1;
+    } else {
+        console.log('browser-test: all passed');
+    }
+}
+
+main().catch((error) => {
+    console.error(`browser-test: ${error.stack || error}`);
+    process.exitCode = 1;
+});
