@@ -170,6 +170,9 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
     if (no_wait)
         real_flags |= O_NONBLOCK;
 #if defined(__linux__)
+#ifndef O_PATH
+#define O_PATH 010000000 // the build does not define _GNU_SOURCE
+#endif
     // The host's O_PATH opens a link itself under O_NOFOLLOW. Fakefs keeps
     // links as regular files, so only realfs mounts need it.
     if ((flags & O_PATH_) && mount->fs == &realfs)
