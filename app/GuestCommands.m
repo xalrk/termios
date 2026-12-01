@@ -80,7 +80,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
-        @"files": @1, @"mounts": @1, @"export": @1, @"quicklook": @1,
+        @"serve": @1, @"facts": @1, @"selftest": @1, @"files": @1, @"mounts": @1, @"export": @1, @"quicklook": @1,
     };
 }
 
@@ -120,6 +120,8 @@ static const struct {
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+    {"serve", guest_serve_main, "serve a guest directory over HTTP on 127.0.0.1"},
+    {"facts", guest_facts_main, "print the app's signature, entitlements, memory and permission states"},
     {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
     {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
     {"camera", guest_camera_main, "take a photo; -c also reads barcodes and QR codes"},
@@ -148,6 +150,7 @@ static void termios_usage(int fd) {
     dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
         dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
+    dprintf(fd, "  %-12s %s\n", "selftest", "check what works on this device and write a report (also doctor)");
     dprintf(fd, "  %-12s %s\n\n", "help", "print this list");
     dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
 }
@@ -210,6 +213,33 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // intact), only /usr/local/bin/NAME runs the command, so a guest program of
 // the same name elsewhere is never shadowed, and argv arrives exactly as the
 // guest gave it, without host-path rewriting or a process-wide chdir.
+// "termios selftest" and "termios doctor" run the self-test script in the
+// guest: the native dispatcher declines them, so the exec falls back to the
+// guest file /usr/local/bin/termios, which the app installs as a small
+// dispatcher script.
+static bool termios_accept(void *context, const char *first) {
+    (void) context;
+    return first == NULL || (strcmp(first, "selftest") != 0 && strcmp(first, "doctor") != 0);
+}
+
+static const char termios_script[] =
+    "#!/bin/sh\n"
+    "# TermiOS-managed: the termios command. The app runs every subcommand itself\n"
+    "# except the self-test; TermiOS rewrites this file at startup.\n"
+    "case \"$1\" in\n"
+    "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
+    "esac\n"
+    "echo 'termios: the command provided by the app is unavailable' >&2\n"
+    "exit 127\n";
+
+static void install_guest_files(void) {
+    native_command_install_managed("/usr/local/bin/termios", termios_script, sizeof(termios_script) - 1, true);
+    NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
+    NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+    if (script != nil)
+        native_command_install_managed("/usr/local/share/termios/selftest.sh", script.bytes, script.length, true);
+}
+
 void guest_commands_init(void) {
     // Copies made for share, open-in and install-ipa by a session that ended
     // before it could remove them.
@@ -227,6 +257,8 @@ void guest_commands_init(void) {
         }
         native_command_install_stub(guest_commands[i].name);
     }
+    native_offload_set_context_accept("termios", termios_accept);
+    install_guest_files();
 }
 
 #endif

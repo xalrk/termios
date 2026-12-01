@@ -84,6 +84,12 @@ typedef int (*native_context_handler_func)(void *context, const char *guest_file
 // full or registration has closed.
 int native_offload_add_context_handler(const char *guest_name,
         native_context_handler_func handler, void *context, unsigned flags);
+// Optional, for a context handler: consulted before exec commits, with the
+// first argument (or NULL). Returning false declines the offload, so the
+// guest file at the executed path runs instead, as if nothing were
+// registered. Returns 0 on success, -1 if the name is not a context handler.
+typedef bool (*native_context_accept_func)(void *context, const char *first_argument);
+int native_offload_set_context_accept(const char *guest_name, native_context_accept_func accept);
 
 // Explicit guest filesystem context for cooperative handlers. Owned by
 // the calling guest thread; never use it from an unregistered host worker or

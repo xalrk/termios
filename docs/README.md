@@ -16,7 +16,8 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [NATIVE_AOT_IOS.md](NATIVE_AOT_IOS.md) | Build, sign and test an accelerated iOS app. |
 | [MEMORY_ADMISSION.md](MEMORY_ADMISSION.md) | Portable default-off admission, conservative backing debt, Linux sampling and deferred Darwin contract. |
 | [NATIVE_OFFLOAD.md](NATIVE_OFFLOAD.md) | Startup registration, legacy/cooperative ownership, guest VFS, cancellation, restricted TCP and test-only local-copy contracts. |
-| [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` guest command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
+| [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` guest command: conventions, exit statuses and an index of the subcommands, with one page per area in [guest-commands/](guest-commands/): links and other apps, notifications and downloads, dialogs and speech, web preview and web driver, media, and device information. |
+| [SELFTEST.md](SELFTEST.md) | `termios selftest`: the on-device self-test, its guided checks and its report format. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | What Linux programs may do on the phone: capabilities, prompts, Keychain storage, termios-permissions JSON. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, events, notifications that ask, memory, scheduled launches. |
 | [FILES.md](FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |

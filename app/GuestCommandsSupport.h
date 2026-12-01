@@ -46,6 +46,8 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
