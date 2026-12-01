@@ -69,6 +69,11 @@ check "say rejects empty text" 2 termios say "   "
 check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url
+check "serve rejects port 0" 2 termios serve -p 0
+check "facts exits 0" 0 termios facts
+contains "facts has the signature" '"signature"'
+check "selftest help reaches the script" 0 termios selftest -h
+contains "selftest help names the report" 'termios-selftest-RUN.json' 
 NO_OFFLOAD=1 termios help >/dev/null 2>&1
 if [ $? -eq 127 ]; then pass "NO_OFFLOAD=1 reaches the placeholder"; else fail "NO_OFFLOAD=1 reaches the placeholder"; fi
 
@@ -91,7 +96,16 @@ f.onsubmit = function (e) {
 HTML
 
 server=""
-if command -v python3 >/dev/null 2>&1; then
+termios serve -p "$PORT" "$WORK" > "$WORK/serve.out" 2>&1 &
+server=$!
+sleep 1
+if ! grep -q '"url"' "$WORK/serve.out"; then
+    kill "$server" 2>/dev/null
+    server=""
+fi
+if [ -n "$server" ]; then
+    pass "termios serve listens"
+elif command -v python3 >/dev/null 2>&1; then
     python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1 &
     server=$!
 elif busybox httpd --help >/dev/null 2>&1; then
@@ -100,7 +114,7 @@ elif busybox httpd --help >/dev/null 2>&1; then
 fi
 
 if [ -z "$server" ]; then
-    skip "web driver" "no python3 or busybox httpd to serve the test page"
+    skip "web driver" "no server for the test page"
 else
     sleep 1
     URL="http://127.0.0.1:$PORT/index.html"
