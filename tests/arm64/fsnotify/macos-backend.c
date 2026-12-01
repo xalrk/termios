@@ -79,19 +79,23 @@ static ino_t ino_of(const char *p) {
 struct ev { int32_t wd; uint32_t mask, cookie; char name[256]; };
 static struct ev evs[20000];
 
-// Reads events until `want` arrived or `timeout_ms` passed; returns the count.
-static int collect(struct fsnotify_group *g, int want, int timeout_ms) {
+// Reads events until `want` arrived and then nothing more for `quiet_ms`,
+// or until `timeout_ms` passed; returns the count. A quiet period keeps
+// late events of a burst from spilling into the next check.
+static int collect_quiet(struct fsnotify_group *g, int want, int quiet_ms, int timeout_ms) {
     static char buf[1 << 20];
     int n = 0;
     double end = now_s() + timeout_ms / 1000.0;
+    double last = now_s();
     for (;;) {
         ssize_t r = fsnotify_group_read(g, buf, sizeof(buf), true);
         if (r == _EAGAIN) {
-            if (n >= want || now_s() > end)
+            if ((n >= want && now_s() - last >= quiet_ms / 1000.0) || now_s() > end)
                 return n;
             msleep(10);
             continue;
         }
+        last = now_s();
         for (ssize_t off = 0; r > 0 && off < r;) {
             struct ev e = {0};
             uint32_t len;
@@ -109,6 +113,11 @@ static int collect(struct fsnotify_group *g, int want, int timeout_ms) {
     }
 }
 
+// Reads events until `want` arrived or `timeout_ms` passed; returns the count.
+static int collect(struct fsnotify_group *g, int want, int timeout_ms) {
+    return collect_quiet(g, want, 0, timeout_ms);
+}
+
 static const char *mask_name(uint32_t m) {
     static char b[128];
     snprintf(b, sizeof(b), "%s%s",
@@ -122,6 +131,16 @@ static const char *mask_name(uint32_t m) {
 static void show(int n) {
     for (int i = 0; i < n && i < 12; i++)
         printf("  %s %s\n", mask_name(evs[i].mask), evs[i].name);
+}
+
+// Prints the events of the last collect that do not have `mask`, at most 12.
+static void show_other(int n, uint32_t mask) {
+    int shown = 0;
+    for (int i = 0; i < n && i < 20000 && shown < 12; i++)
+        if (evs[i].mask != mask) {
+            printf("  unexpected %s %s\n", mask_name(evs[i].mask), evs[i].name);
+            shown++;
+        }
 }
 
 static bool has(int n, uint32_t mask, const char *name) {
@@ -199,22 +218,24 @@ static void test_events(void) {
         snprintf(name, sizeof(name), "w/b%05d", i);
         touch(P(name), NULL);
     }
-    m = collect(g, 5000, 20000);
+    m = collect_quiet(g, 5000, 500, 20000);
     int creates = 0;
     for (int i = 0; i < m && i < 20000; i++)
         creates += evs[i].mask == IN_CREATE_;
     printf("burst: 5000 files -> %d events (%d CREATE) in %.0f ms, %lu comparisons\n", m, creates,
             (now_s() - t0) * 1000, atomic_load(&fsnotify_stats.host_comparisons) - cmp0);
+    show_other(m, IN_CREATE_);
     CHECK(m == 5000 && creates == 5000, "5000 CREATE");
     for (int i = 0; i < 5000; i++) {
         snprintf(name, sizeof(name), "w/b%05d", i);
         unlink(P(name));
     }
-    m = collect(g, 5000, 20000);
+    m = collect_quiet(g, 5000, 500, 20000);
     int deletes = 0;
     for (int i = 0; i < m && i < 20000; i++)
         deletes += evs[i].mask == IN_DELETE_;
     printf("burst removal: %d events (%d DELETE)\n", m, deletes);
+    show_other(m, IN_DELETE_);
     CHECK(m == 5000 && deletes == 5000, "5000 DELETE");
 
     // A directory replaced by another one.
