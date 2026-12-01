@@ -47,6 +47,7 @@ int fd_close(struct fd *fd) {
                 err = new_err;
         }
 
+        free(fd->fsnotify_cache);
         if (fd->inode)
             inode_release(fd->inode);
         if (fd->mount)

@@ -51,6 +51,22 @@ atomic_uint fsnotify_max_user_instances = FSNOTIFY_DEFAULT_MAX_USER_INSTANCES;
 atomic_uint fsnotify_max_user_watches = FSNOTIFY_DEFAULT_MAX_USER_WATCHES;
 static atomic_uint group_count;
 static atomic_uint cookie_counter;
+// Changes whenever a cached parent entry of an open file may have become
+// stale: any rename or unlink while watches exist, any outside change seen by
+// a host backend, and the first watch after a period without watches (when
+// namespace changes were not observed).
+static atomic_ulong namespace_gen = 1;
+
+static void namespace_changed(void) {
+    atomic_fetch_add(&namespace_gen, 1);
+}
+
+struct fsnotify_fd_cache {
+    unsigned long gen;
+    bool has_dir;
+    ino_t dir;
+    char name[256];
+};
 
 // Bits a watch keeps from the mask given to inotify_add_watch().
 #define WATCH_KEEP (IN_ALL_EVENTS_ | IN_EXCL_UNLINK_ | IN_ONESHOT_)
@@ -680,7 +696,8 @@ int fsnotify_group_add_watch(struct fsnotify_group *g, struct mount *mount,
     w->mask = mask & WATCH_KEEP;
     list_add_tail(&in->watches, &w->inode_link);
     list_add_tail(&g->watches, &w->group_link);
-    atomic_fetch_add(&fsnotify_watch_count, 1);
+    if (atomic_fetch_add(&fsnotify_watch_count, 1) == 0)
+        namespace_changed();
     result = w->wd;
 out:
     unlock(&registry_lock);
@@ -837,6 +854,7 @@ void fsnotify_inode_released(struct mount *mount, ino_t ino) {
 }
 
 void fsnotify_unlinked(const struct fsnotify_obj *before) {
+    namespace_changed();
     if (before->mount == NULL)
         return;
     struct mount *mount = before->mount;
@@ -852,6 +870,7 @@ void fsnotify_unlinked(const struct fsnotify_obj *before) {
 }
 
 void fsnotify_renamed(const struct fsnotify_obj *src, const struct fsnotify_obj *dst) {
+    namespace_changed();
     if (src->mount == NULL)
         return;
     struct mount *mount = src->mount;
@@ -882,13 +901,42 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
     struct fsnotify_obj obj;
     obj_clear(&obj);
     if (dirs && mount == fd->mount && mount->fs->getpath != NULL) {
-        // Find the entry that names this file now. Skip the parent if the
-        // path no longer leads to this inode (unlinked or renamed away).
-        char path[MAX_PATH + 1];
-        struct statbuf st;
-        if (mount->fs->getpath(fd, path) == 0 &&
-                mount->fs->stat(mount, path, &st) == 0 && st.inode == ino)
-            lookup_parent(mount, path, &obj);
+        unsigned long gen = atomic_load(&namespace_gen);
+        // The cache is read and written under registry_lock: descriptors are
+        // shared between threads and processes.
+        lock(&registry_lock);
+        struct fsnotify_fd_cache *c = fd->fsnotify_cache;
+        bool hit = c != NULL && c->gen == gen;
+        if (hit) {
+            obj.has_dir = c->has_dir;
+            obj.dir = c->dir;
+            memcpy(obj.name, c->name, sizeof(obj.name));
+        }
+        unlock(&registry_lock);
+        if (!hit) {
+            // Find the entry that names this file now. Skip the parent if
+            // the path no longer leads to this inode (unlinked or renamed).
+            char path[MAX_PATH + 1];
+            struct statbuf st;
+            if (mount->fs->getpath(fd, path) == 0 &&
+                    mount->fs->stat(mount, path, &st) == 0 && st.inode == ino)
+                lookup_parent(mount, path, &obj);
+            struct fsnotify_fd_cache *fresh = c == NULL ? malloc(sizeof(*fresh)) : NULL;
+            lock(&registry_lock);
+            if (fd->fsnotify_cache == NULL && fresh != NULL) {
+                fd->fsnotify_cache = fresh;
+                fresh = NULL;
+            }
+            c = fd->fsnotify_cache;
+            if (c != NULL && atomic_load(&namespace_gen) == gen) {
+                c->gen = gen;
+                c->has_dir = obj.has_dir;
+                c->dir = obj.dir;
+                memcpy(c->name, obj.name, sizeof(c->name));
+            }
+            unlock(&registry_lock);
+            free(fresh);
+        }
     }
     deliver_common(mount, obj.has_dir, obj.dir, obj.name, true, ino,
             mask | isdir_bit(S_ISDIR(fd->type)), 0, true);
@@ -1289,6 +1337,8 @@ void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name
     }
     unlock(&t->lock);
 
+    if (reports != NULL || dead)
+        namespace_changed();
     while (reports != NULL) {
         struct host_report *r = reports;
         reports = r->next;

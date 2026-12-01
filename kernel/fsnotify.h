@@ -89,6 +89,11 @@ void fsnotify_path_changed(struct mount *mount, const char *path, uint32_t mask)
 #define FSNOTIFY_FD_OPENED 1    // opened by open(2): IN_CLOSE_* on last close
 #define FSNOTIFY_FD_TRUNCATED 2 // O_TRUNC truncated an existing file
 
+// Where an open file was last found in the namespace, so that events on it
+// need no path lookup until a rename or unlink anywhere changes the
+// namespace generation. Allocated by fsnotify_fd_event(), freed by fd_close().
+struct fsnotify_fd_cache;
+
 // Open-file hooks: IN_OPEN, IN_ACCESS, IN_MODIFY, IN_ATTRIB and IN_CLOSE_*.
 // The event goes to the file's own watches and to its parent directory.
 void fsnotify_fd_event(struct fd *fd, uint32_t mask);
