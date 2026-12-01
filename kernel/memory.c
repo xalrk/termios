@@ -957,6 +957,9 @@ bool mem_take_charge_refusal(void) {
 static bool anon_charge_first_write(struct pt_entry *entry) {
 #if ANON_MMAP_LIMIT_PAGES > 0
     if (!anon_pages_reserve(1)) {
+        // Another thread may be charging this very page with the last one.
+        if (__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_CHARGED)
+            return true;
         if (g_trace_faults)
             printk("LAZYDIAG first write refused: anon_pages=%ld\n", lazydiag_anon_pages());
         return false;
@@ -1115,13 +1118,19 @@ check_reservation: ;
             // TLB entry, translated block or cached pointer can refer to them,
             // and bumping the generation would flush every thread's TLB and
             // block cache for nothing.
-            page_t lo;
-            pages_t count;
-            lazy_commit_range(mem, res, page, &lo, &count);
+            page_t lo = page;
+            pages_t count = 1;
+            // Shared pages are charged when they get backing, so a shared
+            // reservation commits only the faulting page.
+            if (!(res->flags & P_SHARED))
+                lazy_commit_range(mem, res, page, &lo, &count);
             unsigned commit_flags = res->flags & ~P_GROWSDOWN;
             int map_err = map_nothing(mem, lo, count, commit_flags, false);
             if (map_err < 0 && count > 1)
                 map_err = map_nothing(mem, page, 1, commit_flags, false);
+            // No backing (cap, admission, host memory): the documented SIGBUS.
+            if (map_err < 0)
+                charge_refused = true;
             if (map_err < 0 && g_trace_faults) {
                 int host_errno = errno;
                 printk("LAZYDIAG commit failed: page=%#llx err=%d errno=%d res_flags=%#x anon_pages=%ld\n",
