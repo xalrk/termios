@@ -21,7 +21,7 @@ on a device.
 | Option | Effect |
 |---|---|
 | `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
-| `-e JAVASCRIPT` | Evaluate an expression after the load and report its value. A returned Promise is awaited (iOS 14 and later); a script that is not an expression is evaluated without awaiting. The value has to be JSON-compatible and at most 1 MiB once encoded. |
+| `-e JAVASCRIPT` | Evaluate a script after the load and report its value. A script that parses as an expression is awaited when it returns a Promise; anything else runs as statements without awaiting. It runs exactly once. The value has to be JSON-compatible and at most 1 MiB once encoded. |
 | `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
 | `-T SECONDS` | Give up on the load after this long (default 30). |
 | `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"...","origin":"http://127.0.0.1:8000","frame":"main"}`. |
