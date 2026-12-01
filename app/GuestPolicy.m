@@ -191,6 +191,13 @@ static NSString *store_group(void) {
 static void describe_storage_locked(void) {
     switch (storage) {
         case GUEST_POLICY_STORED:
+#ifndef GUEST_POLICY_STANDALONE
+            if (access_group == nil && CurrentAppIdentifier() != nil) {
+                snprintf(storage_text, sizeof(storage_text), "Stored in the Keychain's default group, not the app's "
+                        "own: another app signed by the same team may be able to read or replace it.");
+                break;
+            }
+#endif
             snprintf(storage_text, sizeof(storage_text),
                     "Stored in the Keychain on this device only (%s).", store_group().UTF8String);
             break;
