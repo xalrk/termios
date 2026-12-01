@@ -48,14 +48,14 @@ WORKLOADS = [
     ("node -e console.log(1)", "startup", "node -e 'console.log(1)'", 3, 5, 180),
     ("shell loop, 20k iterations", "shell", "i=0; s=0; while [ $i -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done; echo $s", 3, 5, 300),
     ("spawn 200 processes", "shell", "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; echo $i", 3, 5, 300),
-    ("git status", "tools", "cd /bench/repo && git status --porcelain | sort | sha1sum", 3, 5, 300),
-    ("rg search", "tools", "rg --count-matches --sort path static /bench/repo | sha1sum", 3, 5, 300),
-    ("bun JSON 4.6 MB", "json", "bun json.js 40000", 1, 3, 600),
-    ("node JSON 4.6 MB", "json", "node json.js 40000", 1, 3, 600),
-    ("bun CPU, JIT", "cpu", "bun cpu.js 3000", 1, 3, 600),
-    ("node CPU, JIT", "cpu", "node cpu.js 3000", 1, 3, 600),
-    ("bun CPU, no JIT", "cpu", "BUN_JSC_useJIT=0 JSC_useJIT=0 bun cpu.js 1000", 1, 3, 600),
-    ("node CPU, --jitless", "cpu", "node --jitless cpu.js 1000", 1, 3, 600),
+    ("git status", "tools", "cd /bench/repo && git status --porcelain >/tmp/out.txt; rc=$?; sort /tmp/out.txt | sha1sum; exit $rc", 3, 5, 300),
+    ("rg search", "tools", "rg --count-matches --sort path static /bench/repo >/tmp/out.txt; rc=$?; sha1sum </tmp/out.txt; wc -l </tmp/out.txt; exit $rc", 3, 5, 300),
+    ("bun JSON 4.6 MB", "json", "bun json.js 40000", 3, 5, 600),
+    ("node JSON 4.6 MB", "json", "node json.js 40000", 3, 5, 600),
+    ("bun CPU, JIT", "cpu", "bun cpu.js 3000", 3, 5, 600),
+    ("node CPU, JIT", "cpu", "node cpu.js 3000", 3, 5, 600),
+    ("bun CPU, no JIT", "cpu", "BUN_JSC_useJIT=0 JSC_useJIT=0 bun cpu.js 1000", 3, 5, 600),
+    ("node CPU, --jitless", "cpu", "node --jitless cpu.js 1000", 3, 5, 600),
     ("bun import 24 MiB bundle", "modules", "bun load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("node import 24 MiB bundle", "modules", "node load.mjs /bench/bundle.mjs", 1, 3, 900),
 ]
@@ -128,7 +128,7 @@ def run_once(argv, timeout, user=None, group=None):
 
 def measure(argv_for, command, repeats, timeout, warmup, user=None, group=None):
     argv = argv_for(PRELUDE + command)
-    samples, rss, output, status, detail, notices = [], 0, None, "ok", "", []
+    samples, rss, output, status, detail, notices, errors = [], 0, None, "ok", "", [], ""
     if warmup:
         run_once(argv, timeout, user, group)
     for _ in range(repeats):
@@ -156,6 +156,7 @@ def measure(argv_for, command, repeats, timeout, warmup, user=None, group=None):
         "output": (output or "").strip()[-300:],
         "detail": detail,
         "notices": notices,
+        "stderr_tail": errors.strip()[-600:] if errors else "",
     }
 
 
@@ -283,6 +284,10 @@ def run(args):
                 print(f"    {side} stderr: {line}", flush=True)
         if row["guest"]["status"] == "ok" and row["native"]["status"] == "ok":
             row["outputs_match"] = row["guest"]["output"] == row["native"]["output"]
+            if not row["outputs_match"]:
+                for side in ("native", "guest"):
+                    print(f"    {side} output: {row[side]['output']!r}", flush=True)
+                    print(f"    {side} stderr: {row[side]['stderr_tail']!r}", flush=True)
             if row["native"]["median_s"]:
                 row["ratio"] = round(row["guest"]["median_s"] / row["native"]["median_s"], 2)
         subprocess.run(["pkill", "-KILL", "-x", "ish"], check=False)

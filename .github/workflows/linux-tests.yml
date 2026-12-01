@@ -75,7 +75,6 @@ jobs:
               build-arm64-profile-exact 1200
               test-arm64-native-emitter 900
               test-arm64-tlb-stale 600
-              test-apple-aot 900
               test-aot-generator 300
               test-aot-kit 300
               test-xcode-gadget-guard 300
@@ -88,6 +87,11 @@ jobs:
               check-docs 300
               check-docs-style 300
               test-docs-style 300
+            not_run: |
+              | `test-apple-aot` | needs an Apple Silicon Mac (the script refuses other hosts) |
+              | `test-arm64-linked-aot` | needs recorded AOT images (`record-arm64-aot` output) and a separately linked CLI |
+              | `test-arm64-netlink` | needs an AArch64 musl cross compiler and a disposable realfs root |
+              | `test-arm64-runtime-coverage-debug`, `test-arm64-cli-package-runtime-coverage`, `test-arm64-npm-cli-runtime-coverage` | same suites as the release coverage job with a moving package set; too long for one hosted run |
           # Language runtimes installed with apk in the Alpine guest, then the
           # pinned multi-run benchmark that uses them.
           - suite: coverage
@@ -139,7 +143,10 @@ jobs:
 
       - name: Record host
         run: |
-          mkdir -p "$REPORTS"
+          # Some test scripts write evidence below /workspace/tmp, the
+          # Makefile's default REPORT_DIR on the reference host.
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /workspace/tmp
+          mkdir -p "$REPORTS/make" "$RUNNER_TEMP/debian-work"
           {
             echo "commit: $GITHUB_SHA"
             uname -a
@@ -158,6 +165,15 @@ jobs:
         run: |
           bash tests/linux-ci/prepare-rootfs.sh "$RUNNER_TEMP/rootfs"
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs/alpine-bun-root.tar.gz" alpine-arm64-fakefs
+
+      - name: Guest package manager check
+        if: matrix.suite == 'cli'
+        run: |
+          # The corner-case suite decides availability with apk queries; log
+          # what those queries return under the interpreter.
+          timeout 600 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+            'echo nameserver 1.1.1.1 > /etc/resolv.conf; apk --version; apk update; echo "update=$?"; apk policy bash; echo "policy=$?"; apk search -x bash; echo "search=$?"' \
+            2>&1 | tee "$REPORTS/guest-apk-check.log" || true
 
       - name: Run targets
         if: matrix.targets != ''
@@ -189,6 +205,8 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          NOT_RUN: ${{ matrix.not_run }}
         run: |
           {
             echo "## ${{ matrix.suite }}"
@@ -196,6 +214,14 @@ jobs:
             echo "Runner: $(nproc) CPUs, $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1), $(clang --version | head -1)"
             echo
             if [ -f "$REPORTS/summary.md" ]; then cat "$REPORTS/summary.md"; fi
+            if [ -n "$NOT_RUN" ]; then
+              echo "Targets not run in CI:"
+              echo
+              echo "| Target | Reason |"
+              echo "|---|---|"
+              printf '%s\n' "$NOT_RUN"
+              echo
+            fi
             if [ -f "$REPORTS/bench.md" ]; then
               echo "Median wall time per fresh process; ratio is guest / native. Same binaries on both sides."
               echo
