@@ -215,7 +215,7 @@ build regress_group_exit
 LANES='native guest guest-fakefs' check regress_group_exit 'group-exit: 0 failure(s)' 0 1 2 4
 # Case 3 (exit_group while eight threads spin) hung: record where iSH's host
 # threads are after 20 s, then let the check time out as usual.
-"$ISH_BIN" -r "$ROOT" /regress_group_exit 3 > "$TMP/group-exit-3.log" 2>&1 &
+ISH_SYSTRACE=1 "$ISH_BIN" -r "$ROOT" /regress_group_exit 3 > "$TMP/group-exit-3.log" 2> "$TMP/group-exit-3.trace" &
 probe_pid=$!
 for _ in $(seq 1 20); do kill -0 "$probe_pid" 2> /dev/null || break; sleep 1; done
 if kill -0 "$probe_pid" 2> /dev/null; then
@@ -228,6 +228,8 @@ if kill -0 "$probe_pid" 2> /dev/null; then
 fi
 wait "$probe_pid" 2> /dev/null || true
 cat "$TMP/group-exit-3.log"
+echo "note: the last system calls of each guest task in that run:"
+grep -o 'pid=[0-9]* n=[0-9]*([^)]*)[^[]*' "$TMP/group-exit-3.trace" | awk '{ last[$1] = $0 } END { for (p in last) print last[p] }' | sort || true
 LANES='native guest' check regress_group_exit 'group-exit: 0 failure(s)' 3
 if command -v go > /dev/null; then
     (cd "$HERE" && CGO_ENABLED=0 GOARCH=arm64 go build -o "$ROOT/regress_go_exit" regress_go_exit.go)
