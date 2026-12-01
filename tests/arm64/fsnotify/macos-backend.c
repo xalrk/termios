@@ -24,6 +24,8 @@
 #include "kernel/fsnotify.h"
 #include "app/FsnotifyBackend.h"
 
+int coordinated_append(const char *path, const char *text); // macos-coordinate.m
+
 static struct mount mnt = {.refcount = 1000};
 static char root[512];
 static int failures;
@@ -147,11 +149,32 @@ static void test_events(void) {
     show(m);
     CHECK(m == 1 && has(m, IN_CREATE_, "f"), "CREATE f");
 
-    touch(P("w/f"), "two");
-    m = collect(g, 1, 3000);
-    printf("modify: %d event(s)\n", m);
+    // An atomic save: a new file renamed over the old one. The temporary
+    // name is gone before the comparison; the old and new inodes differ.
+    touch(P("w/.f.tmp"), "two");
+    CHECK(rename(P("w/.f.tmp"), P("w/f")) == 0, "atomic save");
+    m = collect(g, 2, 3000);
+    printf("atomic save: %d event(s)\n", m);
     show(m);
-    CHECK(has(m, IN_MODIFY_, "f"), "MODIFY f");
+    CHECK(m == 2 && has(m, IN_DELETE_, "f") && has(m, IN_CREATE_, "f"), "DELETE f, CREATE f");
+
+    // In place, uncoordinated, to a file that is watched itself.
+    mount_retain(&mnt);
+    int wf = fsnotify_group_add_watch(g, &mnt, ino_of(P("w/f")), false, IN_ALL_EVENTS_, P("w/f"));
+    CHECK(wf > 0, "file watch");
+    msleep(200);
+    touch(P("w/f"), "three");
+    m = collect(g, 1, 3000);
+    printf("in-place write to a watched file: %d event(s)\n", m);
+    show(m);
+    CHECK(m >= 1 && evs[0].wd == wf && evs[0].mask == IN_MODIFY_, "MODIFY on the file watch");
+
+    // In place, coordinated, in the watched folder: the presenter hears it.
+    CHECK(coordinated_append(P("w/f"), "four") == 0, "coordinated write");
+    m = collect(g, 2, 3000);
+    printf("coordinated in-place write: %d event(s)\n", m);
+    show(m);
+    CHECK(has(m, IN_MODIFY_, "f"), "MODIFY f in the folder");
 
     CHECK(rename(P("w/f"), P("w/g")) == 0, "rename");
     m = collect(g, 2, 3000);
@@ -162,10 +185,11 @@ static void test_events(void) {
             evs[0].cookie == evs[1].cookie && evs[0].cookie != 0, "rename pair");
 
     CHECK(unlink(P("w/g")) == 0, "unlink");
-    m = collect(g, 1, 3000);
+    m = collect(g, 3, 3000);
     printf("delete: %d event(s)\n", m);
     show(m);
-    CHECK(m == 1 && has(m, IN_DELETE_, "g"), "DELETE g");
+    CHECK(has(m, IN_DELETE_, "g") && has(m, IN_DELETE_SELF_, NULL) && has(m, IN_IGNORED_, NULL),
+            "DELETE g, and the file watch ends");
 
     // A burst of 5,000 files, then their removal.
     unsigned long cmp0 = atomic_load(&fsnotify_stats.host_comparisons);

@@ -23,6 +23,7 @@ if [ "${1:-events}" = unit ]; then
     exit 0
 fi
 clang -fobjc-arc -O1 -g -Wall "${defs[@]}" -c app/FsnotifyBackend.m -o "$OUT/FsnotifyBackend.o"
+clang -fobjc-arc -O1 -g -Wall -c "$HERE/macos-coordinate.m" -o "$OUT/macos-coordinate.o"
 clang "$OUT/fsnotify.c.o" "$OUT/sync.c.o" "$OUT/harness-stubs.c.o" "$OUT/macos-backend.c.o" \
-    "$OUT/FsnotifyBackend.o" -framework Foundation -o "$OUT/macos-backend"
+    "$OUT/FsnotifyBackend.o" "$OUT/macos-coordinate.o" -framework Foundation -o "$OUT/macos-backend"
 "$OUT/macos-backend" "${1:-events}"
