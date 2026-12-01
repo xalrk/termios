@@ -29,7 +29,7 @@ What this fork adds to ios-linuxkit:
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
 - [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI does not launch the app, and nothing that needs iPhone hardware or iOS services has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its quick self-test there. Nothing has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
 
 ## How it works
 
@@ -49,6 +49,8 @@ The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH
 |---|---|
 | `Termios.ipa` | The app. |
 | `Termios-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
+
+The `Simulator tests` workflow in `.github/workflows/sim-tests.yml` builds the same scheme for the arm64 iOS simulator on one macOS runner, launches the app, checks that the shell starts and that the app is still running 15 seconds later, and then runs [`tests/sim/selftest.sh`](tests/sim/selftest.sh) in the guest through the app's [self-test mode](docs/SELFTEST.md#in-the-ios-simulator), including `termios selftest --quick`. It runs on pushes to `integration` that change the app, the Xcode project, the kernel and emulator sources or the workflow, or from the Actions tab with **Run workflow**, where the `ref` input builds another branch or commit with the workflow's test scripts.
 
 Workflow builds use the bundle identifier `dev.termios.app` and the app group `group.dev.termios.app`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
 
