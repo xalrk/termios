@@ -29,7 +29,6 @@
 //
 
 #import <UIKit/UIKit.h>
-#import <WebKit/WebKit.h>
 #import "SelfTest.h"
 #import "Roots.h"
 #import "UserPreferences.h"
@@ -226,53 +225,6 @@ static void captureRequestedScreens(void) {
     }
 }
 
-// Whether a web view that is in no window loads a page and answers
-// callAsyncJavaScript, with timings, in offscreen-webview.txt.
-@interface SelfTestOffscreenPage : NSObject <WKNavigationDelegate>
-@property WKWebView *webView;
-@property CFTimeInterval started;
-@property BOOL finished;
-@end
-
-@implementation SelfTestOffscreenPage
-
-- (void)start {
-    self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)
-                                      configuration:[WKWebViewConfiguration new]];
-    self.webView.navigationDelegate = self;
-    self.started = CACurrentMediaTime();
-    [self.webView loadHTMLString:@"<!doctype html><title>offscreen</title><p>offscreen page</p>" baseURL:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        [self report:[NSString stringWithFormat:@"no result within 30 s (loading %d)", self.webView.isLoading]];
-    });
-}
-
-- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    CFTimeInterval loaded = CACurrentMediaTime() - self.started;
-    [webView callAsyncJavaScript:@"return await new Promise(r => setTimeout(() => r(6 * 7), 100));"
-                       arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-               completionHandler:^(id result, NSError *error) {
-        [self report:[NSString stringWithFormat:@"loaded after %.3f s; callAsyncJavaScript result %@ error %@ after %.3f s",
-                loaded, result, error.localizedDescription, CACurrentMediaTime() - self.started]];
-    }];
-}
-
-- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [self report:[NSString stringWithFormat:@"load failed: %@", error.localizedDescription]];
-}
-
-- (void)report:(NSString *)text {
-    if (self.finished)
-        return;
-    self.finished = YES;
-    NSLog(@"SELFTEST: offscreen web view: %@", text);
-    writeResult(@"offscreen-webview.txt", [text stringByAppendingString:@"\n"]);
-}
-
-@end
-
-static SelfTestOffscreenPage *offscreenPage;
-
 static void checkForStatus(void) {
     captureRequestedScreens();
     NSURL *status = [guestDirectory URLByAppendingPathComponent:@"status"];
@@ -299,7 +251,7 @@ void SelfTestStartIfRequested(int bootError) {
         return;
     }
     resultsDirectory = directory;
-    for (NSString *name in @[@"started", @"output.txt", @"status", @"done", @"screens", @"offscreen-webview.txt"])
+    for (NSString *name in @[@"started", @"output.txt", @"status", @"done", @"screens"])
         [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathComponent:name] error:nil];
 
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
@@ -319,9 +271,6 @@ void SelfTestStartIfRequested(int bootError) {
         finish(@"error the launch command could not be replaced");
         return;
     }
-
-    offscreenPage = [SelfTestOffscreenPage new];
-    [offscreenPage start];
 
     pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(pollTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
