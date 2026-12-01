@@ -35,6 +35,40 @@ NSString *guest_string(const char *argument) {
     return string != nil ? string : [NSString stringWithCString:argument encoding:NSISOLatin1StringEncoding];
 }
 
+int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional) {
+    int count = 0;
+    bool options = true;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (options && strcmp(arg, "--") == 0) {
+            options = false;
+            continue;
+        }
+        if (!options || arg[0] != '-' || arg[1] == '\0') {
+            positional[count++] = argv[i];
+            continue;
+        }
+        if (arg[2] != '\0')
+            return -1;
+        const char *letter = strchr(spec, arg[1]);
+        if (letter == NULL || arg[1] == ':')
+            return -1;
+        const char *value = NULL;
+        if (letter[1] == ':') {
+            if (i + 1 >= argc)
+                return -1;
+            value = argv[++i];
+        }
+        if (!handler(arg[1], value))
+            return -1;
+    }
+    return count;
+}
+
+bool guest_parse_timeout(const char *text, double *seconds) {
+    return guest_parse_seconds(text, seconds) && *seconds > 0;
+}
+
 bool guest_parse_seconds(const char *text, double *seconds) {
     char *end = NULL;
     double value = strtod(text, &end);
@@ -134,12 +168,33 @@ NSData *guest_read_fd(int fd, size_t limit) {
 
 // --- UI ---
 
-UIViewController *guest_presenter(void) {
+#define GUEST_UI_SETTLE 3.0
+#define GUEST_UI_POLL 0.1
+#define GUEST_UI_VERIFY 1.0
+#define GUEST_UI_DISMISS_LIMIT 10.0
+
+bool guest_on_main(double seconds, void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+        return true;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        block();
+        dispatch_semaphore_signal(done);
+    });
+    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC))) == 0;
+}
+
+static UIWindow *foreground_window(bool *inactive) {
     UIApplication *application = UIApplication.sharedApplication;
+    *inactive = application.applicationState == UIApplicationStateInactive;
     if (application.applicationState != UIApplicationStateActive)
         return nil;
     UIWindow *window = nil;
     for (UIScene *scene in application.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundInactive)
+            *inactive = true;
         if (scene.activationState != UISceneActivationStateForegroundActive ||
                 ![scene isKindOfClass:UIWindowScene.class])
             continue;
@@ -148,17 +203,68 @@ UIViewController *guest_presenter(void) {
                 window = candidate;
         }
     }
+    return window;
+}
+
+static UIViewController *top_controller(UIWindow *window) {
     UIViewController *controller = window.rootViewController;
-    while (controller.presentedViewController != nil && !controller.presentedViewController.isBeingDismissed)
+    while (controller.presentedViewController != nil)
         controller = controller.presentedViewController;
     return controller;
 }
 
-int guest_run_ui(double seconds, guest_ui_start start) {
+UIViewController *guest_presenter(void) {
+    bool inactive;
+    return top_controller(foreground_window(&inactive));
+}
+
+// Main thread. Calls ready with a controller that can present now, waiting up
+// to settle seconds while the app is briefly inactive (a system prompt, Control
+// Center) or while another presentation or dismissal is still animating.
+// ready gets nil when the app is not in the foreground or never settles.
+static void when_presentable(double settle, void (^ready)(UIViewController *presenter)) {
+    bool inactive = false;
+    UIViewController *top = top_controller(foreground_window(&inactive));
+    bool moving = top != nil && (top.isBeingPresented || top.isBeingDismissed || top.transitionCoordinator != nil);
+    if (top != nil && !moving) {
+        ready(top);
+        return;
+    }
+    if (settle <= 0 || (top == nil && !inactive && UIApplication.sharedApplication.applicationState ==
+            UIApplicationStateBackground)) {
+        ready(nil);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        when_presentable(settle - GUEST_UI_POLL, ready);
+    });
+}
+
+bool guest_foreground(double settle) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL active = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        when_presentable(settle, ^(UIViewController *presenter) {
+            active = presenter != nil;
+            dispatch_semaphore_signal(done);
+        });
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t) ((settle + GUEST_UI_SETTLE) * NSEC_PER_SEC))) != 0)
+        return false;
+    return active;
+}
+
+// Main thread: true while a guest command shows UI. Guest UI is shown one at
+// a time, so a timeout or Close never tears down another command's sheet.
+static BOOL ui_in_use;
+
+int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start start, void (^tick)(void)) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // Main-thread state: the first of finish and the timeout wins.
     __block int status = 0;
-    __block BOOL finished = NO;
+    __block BOOL finished = NO, owner = NO;
     __block UIViewController *shown = nil;
     void (^finish)(int) = ^(int result) {
         if (finished)
@@ -166,28 +272,88 @@ int guest_run_ui(double seconds, guest_ui_start start) {
         finished = YES;
         status = result;
         shown = nil;
+        if (owner)
+            ui_in_use = NO;
         dispatch_semaphore_signal(done);
     };
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *presenter = guest_presenter();
-        if (presenter == nil) {
-            finish(GUEST_EXIT_BACKGROUND);
+        if (ui_in_use) {
+            finish(GUEST_EXIT_BUSY);
             return;
         }
-        UIViewController *presented = start(presenter, finish);
-        if (!finished)
+        ui_in_use = owner = YES;
+        when_presentable(GUEST_UI_SETTLE, ^(UIViewController *presenter) {
+            if (finished)
+                return;
+            if (presenter == nil) {
+                finish(GUEST_EXIT_BACKGROUND);
+                return;
+            }
+            UIViewController *presented = start(presenter, finish);
+            if (finished || presented == nil)
+                return;
             shown = presented;
+            // UIKit refuses a presentation silently (no completion, no
+            // callbacks) when the presenter is busy; do not wait forever.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_VERIFY * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                if (!finished && shown == presented && presented.presentingViewController == nil) {
+                    finish(GUEST_EXIT_UI_FAILED);
+                }
+            });
+        });
     });
-    if (!guest_wait(done, seconds)) {
+    double waited = 0;
+    bool timed_out = false;
+    for (;;) {
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC))) == 0)
+            break;
+        waited += GUEST_UI_POLL;
+        if (tick != NULL)
+            tick();
+        if (guest_cancelled() || (seconds > 0 && waited >= seconds)) {
+            timed_out = true;
+            break;
+        }
+    }
+    if (timed_out) {
+        // Dismiss the command's own UI and report once it is gone, so the next
+        // command does not meet a presentation still animating away.
         dispatch_async(dispatch_get_main_queue(), ^{
             if (finished)
                 return;
             UIViewController *visible = shown;
-            finish(GUEST_EXIT_TIMEOUT);
-            [visible.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+            UIViewController *presenting = visible.presentingViewController;
+            if (presenting == nil) {
+                finish(GUEST_EXIT_TIMEOUT);
+                return;
+            }
+            [presenting dismissViewControllerAnimated:YES completion:^{
+                finish(GUEST_EXIT_TIMEOUT);
+            }];
         });
-        // Not cancellable: the dismissal above always finishes promptly.
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t) (GUEST_UI_DISMISS_LIMIT * NSEC_PER_SEC))) != 0)
+            return GUEST_EXIT_TIMEOUT;
+    }
+    if (tick != NULL)
+        tick();
+    if (guest_cancelled())
+        return status;
+    switch (status) {
+        case GUEST_EXIT_BACKGROUND:
+            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            break;
+        case GUEST_EXIT_BUSY:
+            dprintf(stderr_fd, "%s: another command is showing a sheet or alert; try again when it is closed\n", name);
+            break;
+        case GUEST_EXIT_TIMEOUT:
+            dprintf(stderr_fd, "%s: no answer within %g s\n", name, seconds);
+            break;
+        case GUEST_EXIT_UI_FAILED:
+            dprintf(stderr_fd, "%s: the system did not show the sheet\n", name);
+            status = 1;
+            break;
     }
     return status;
 }

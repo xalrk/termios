@@ -71,9 +71,9 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
 
         // UIDevice belongs to the main thread. Battery monitoring is enabled
         // only for this reading and then restored.
-        __block NSString *systemName, *systemVersion, *batteryState;
-        __block float batteryLevel;
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        __block NSString *systemName = nil, *systemVersion = nil, *batteryState = nil;
+        __block float batteryLevel = -1;
+        guest_on_main(5, ^{
             UIDevice *device = UIDevice.currentDevice;
             systemName = device.systemName;
             systemVersion = device.systemVersion;
@@ -83,10 +83,10 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
             batteryState = battery_state_name(device.batteryState);
             device.batteryMonitoringEnabled = monitoring;
         });
-        info[@"system_name"] = systemName;
-        info[@"system_version"] = systemVersion;
+        info[@"system_name"] = systemName ?: [NSNull null];
+        info[@"system_version"] = systemVersion ?: [NSNull null];
         info[@"battery_level"] = batteryLevel >= 0 ? @(batteryLevel) : [NSNull null];
-        info[@"battery_state"] = batteryState;
+        info[@"battery_state"] = batteryState ?: @"unknown";
 
         NSDictionary *volume = [NSFileManager.defaultManager attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
         info[@"disk_free"] = volume[NSFileSystemFreeSize] ?: [NSNull null];
@@ -125,12 +125,9 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [light|medium|heavy|success|warning|error]\n", name);
         return GUEST_EXIT_USAGE;
     }
-    __block BOOL active = NO;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        // Haptics play only while the app is in the foreground.
-        active = guest_presenter() != nil;
-        if (!active)
-            return;
+    // Haptics play only while the app is in the foreground.
+    bool active = guest_foreground(3);
+    if (active) guest_on_main(2, ^{
         if (index < 3) {
             UIImpactFeedbackStyle styles[] = {UIImpactFeedbackStyleLight, UIImpactFeedbackStyleMedium,
                     UIImpactFeedbackStyleHeavy};

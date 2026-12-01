@@ -109,8 +109,9 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 
         TermiosShortcutWait *wait = [TermiosShortcutWait new];
         wait.done = dispatch_semaphore_create(0);
+        bool active = guest_foreground(3);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (guest_presenter() == nil || url == nil) {
+            if (!active || url == nil) {
                 wait.outcome = url == nil ? @"launch" : @"background";
                 dispatch_semaphore_signal(wait.done);
                 return;
@@ -127,7 +128,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             }];
         });
         if (!guest_wait(wait.done, seconds)) {
-            dispatch_sync(dispatch_get_main_queue(), ^{
+            guest_on_main(5, ^{
                 [shortcut_waits removeObjectForKey:identifier];
             });
             // The callback may have arrived while the entry was being removed.
