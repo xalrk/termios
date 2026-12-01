@@ -32,6 +32,10 @@ struct tty;
 // Whether the program handles scrolling itself, because it turned on mouse
 // reporting or is on the alternate screen. Use KVO on this
 @property (readonly) BOOL applicationScroll;
+// Keyboard protocols the program asked for: kitty keyboard flags of the
+// active screen and xterm's modifyOtherKeys level
+@property (readonly) unsigned kittyKeyboardFlags;
+@property (readonly) int modifyOtherKeys;
 
 // Make this terminal no longer be the singleton terminal with its type and number. Will happen eventually if all references go away, but sometimes you want it to happen now.
 - (void)destroy;

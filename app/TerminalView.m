@@ -432,15 +432,8 @@ static BOOL consumeStickyKey(UIButton *key) {
         return;
 
     unsigned modifiers = [self consumeStickyModifiers];
-    if ((modifiers & TerminalModControl) && text.length == 1) {
-        int byte = terminal_control_byte([text characterAtIndex:0]);
-        if (byte < 0)
-            return;
-        char bytes[2] = {'\x1b', (char) byte};
-        BOOL alt = (modifiers & TerminalModAlt) != 0;
-        [self.terminal sendInput:[NSData dataWithBytes:bytes + (alt ? 0 : 1) length:alt ? 2 : 1]];
+    if ((modifiers & (TerminalModControl | TerminalModAlt)) && [self sendCharacter:text modifiers:modifiers])
         return;
-    }
 
     text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
     if (modifiers & TerminalModAlt)
@@ -449,12 +442,43 @@ static BOOL consumeStickyKey(UIButton *key) {
     [self.terminal sendInput:data];
 }
 
-- (void)insertControlChar:(char)ch {
-    int byte = terminal_control_byte((unsigned char) ch);
-    if (byte < 0)
-        return;
-    char control = (char) byte;
-    [self.terminal sendInput:[NSData dataWithBytes:&control length:1]];
+// Sends one character typed with modifiers, encoded for the keyboard
+// protocol the program asked for. Returns NO if text is not one character.
+- (BOOL)sendCharacter:(NSString *)text modifiers:(unsigned)modifiers {
+    NSData *utf32 = [text dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+    if (utf32.length != 4)
+        return NO;
+    uint32_t character;
+    memcpy(&character, utf32.bytes, sizeof(character));
+    switch (character) {
+        case '\r': case '\n': [self sendKey:TerminalKeyEnter modifiers:modifiers]; return YES;
+        case '\t': [self sendKey:TerminalKeyTab modifiers:modifiers]; return YES;
+        case 0x7f: [self sendKey:TerminalKeyBackspace modifiers:modifiers]; return YES;
+        case 0x1b: [self sendKey:TerminalKeyEscape modifiers:modifiers]; return YES;
+    }
+    uint32_t base = character, shifted = 0;
+    if (character >= 'A' && character <= 'Z') {
+        base = character - 'A' + 'a';
+        shifted = character;
+        modifiers |= TerminalModShift;
+    } else if (character >= 'a' && character <= 'z') {
+        shifted = character - 'a' + 'A';
+    }
+    TerminalKeyMode mode = [self keyMode];
+    char bytes[TERMINAL_KEY_BUFFER];
+    size_t length = terminal_encode_text_key(base, shifted, modifiers, &mode, bytes, sizeof(bytes));
+    if (length > 0)
+        [self.terminal sendInput:[NSData dataWithBytes:bytes length:length]];
+    return YES;
+}
+
+- (TerminalKeyMode)keyMode {
+    TerminalKeyMode mode = {
+        .applicationCursor = self.terminal.applicationCursor,
+        .kittyFlags = self.terminal.kittyKeyboardFlags,
+        .modifyOtherKeys = self.terminal.modifyOtherKeys,
+    };
+    return mode;
 }
 
 - (void)deleteBackward {
@@ -711,6 +735,8 @@ static TerminalKey terminalKeyForInput(NSString *input) {
             UIKeyInputF12: @(TerminalKeyF12),
             @"\t": @(TerminalKeyTab),
             @"\r": @(TerminalKeyEnter),
+            @"\b": @(TerminalKeyBackspace),
+            UIKeyInputEscape: @(TerminalKeyEscape),
         };
     });
     if (input == nil)
@@ -730,8 +756,9 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 }
 
 - (NSString *)sequenceForKey:(TerminalKey)key modifiers:(unsigned)modifiers {
-    char sequence[32];
-    size_t length = terminal_key_sequence(key, modifiers, self.terminal.applicationCursor, sequence, sizeof(sequence));
+    TerminalKeyMode mode = [self keyMode];
+    char sequence[TERMINAL_KEY_BUFFER];
+    size_t length = terminal_encode_key(key, modifiers, &mode, sequence, sizeof(sequence));
     if (length == 0)
         return nil;
     return [[NSString alloc] initWithBytes:sequence length:length encoding:NSASCIIStringEncoding];
@@ -750,37 +777,21 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
     NSString *key = command.input;
     unsigned modifiers = terminalModifiers(command.modifierFlags);
     TerminalKey special = terminalKeyForInput(key);
-    // Plain Tab keeps going through insertText: so the bar's Control key
-    // still applies to it.
-    if (special != TerminalKeyNone && !(special == TerminalKeyTab && modifiers == 0)) {
-        NSString *sequence = [self sequenceForKey:special modifiers:modifiers];
-        if (sequence != nil)
-            [self sendString:sequence];
+    if (modifiers == 0 && [key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
+        special = TerminalKeyEscape;
+    if (special != TerminalKeyNone) {
+        // The bar's sticky keys still apply to a plain hardware Tab or Esc.
+        if (modifiers == 0 && (special == TerminalKeyTab || special == TerminalKeyEscape))
+            modifiers = [self consumeStickyModifiers];
+        [self sendKey:special modifiers:modifiers];
         return;
     }
-    if (command.modifierFlags == 0) {
-        if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
-            key = UIKeyInputEscape;
-        if ([key isEqualToString:UIKeyInputEscape])
-            key = @"\x1b";
+    if (key.length == 0)
+        return;
+    if (modifiers & (TerminalModControl | TerminalModAlt))
+        [self sendCharacter:key modifiers:modifiers];
+    else
         [self insertText:key];
-    } else if (command.modifierFlags & UIKeyModifierShift) {
-        [self insertText:[key uppercaseString]];
-    } else if (command.modifierFlags & UIKeyModifierAlternate) {
-        [self insertText:[@"\x1b" stringByAppendingString:key]];
-    } else if (command.modifierFlags & UIKeyModifierAlphaShift) {
-        [self handleCapsLockWithCommand:command];
-    } else if (command.modifierFlags & UIKeyModifierControl || command.modifierFlags & UIKeyModifierAlphaShift) {
-        if (key.length == 0)
-            return;
-        if ([key isEqualToString:@"2"])
-            key = @"@";
-        else if ([key isEqualToString:@"6"])
-            key = @"^";
-        else if ([key isEqualToString:@"-"])
-            key = @"_";
-        [self insertControlChar:[key characterAtIndex:0]];
-    }
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
@@ -792,12 +803,24 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
     [self addKeys:controlKeys withModifiers:UIKeyModifierControl];
+    [self addKeys:alphabet withModifiers:UIKeyModifierControl | UIKeyModifierShift];
     for (NSString *specialKey in @[UIKeyInputEscape, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
     }
-    [self addKey:@"\t" withModifiers:UIKeyModifierShift];
-    [self addKey:@"\r" withModifiers:UIKeyModifierShift];
-    [self addKey:@"\r" withModifiers:UIKeyModifierAlternate];
+    // Escape, Tab, Return and Backspace with modifiers. Plain Return and
+    // Backspace keep going through insertText: and deleteBackward.
+    for (NSString *specialKey in @[UIKeyInputEscape, @"\t", @"\r", @"\b"]) {
+        for (unsigned combination = 1; combination < 8; combination++) {
+            UIKeyModifierFlags flags = 0;
+            if (combination & 1)
+                flags |= UIKeyModifierShift;
+            if (combination & 2)
+                flags |= UIKeyModifierAlternate;
+            if (combination & 4)
+                flags |= UIKeyModifierControl;
+            [self addKey:specialKey withModifiers:flags];
+        }
+    }
     // Navigation and function keys with every Shift/Alt/Control combination,
     // so that e.g. Control+Right reaches the program as CSI 1;5C instead of
     // being taken by the system. UIKeyInputDelete is left out on purpose: it
@@ -818,14 +841,6 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
             if (combination & 4)
                 flags |= UIKeyModifierControl;
             [self addKey:navigationKey withModifiers:flags];
-        }
-    }
-    if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
-        if (@available(iOS 13, *)); else {
-            [self addKeys:controlKeys withModifiers:UIKeyModifierAlphaShift];
-            [self addKeys:alphabet withModifiers:0];
-            [self addKeys:alphabet withModifiers:UIKeyModifierShift];
-            [self addKey:@"" withModifiers:UIKeyModifierAlphaShift]; // otherwise tap of caps lock can switch layouts
         }
     }
     if (UserPreferences.shared.optionMapping == OptionMapEsc) {
@@ -854,41 +869,14 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     [_keyCommands addObject:command];
 }
 
-- (void)keyCommandTriggered:(UIKeyCommand *)sender {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self handleKeyCommand:sender];
-    });
-}
-
-- (void)handleCapsLockWithCommand:(UIKeyCommand *)command {
-    CapsLockMapping target = UserPreferences.shared.capsLockMapping;
-    NSString *newInput = command.input ? command.input : @"";
-    UIKeyModifierFlags flags = command.modifierFlags;
-    flags ^= UIKeyModifierAlphaShift;
-    if(target == CapsLockMapEscape) {
-        newInput = UIKeyInputEscape;
-    } else if(target == CapsLockMapControl) {
-        if([newInput length] == 0) {
-            return;
-        }
-        flags |= UIKeyModifierControl;
-    } else {
-        return;
-    }
-
-    UIKeyCommand *newCommand = [UIKeyCommand keyCommandWithInput:newInput
-                                                   modifierFlags:flags
-                                                          action:@selector(keyCommandTriggered:)];
-    [self handleKeyCommand:newCommand];
-}
-
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     if (@available(iOS 13.4, *)) {
         UIKey *key = presses.anyObject.key;
         if (UserPreferences.shared.overrideControlSpace &&
             key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar &&
             key.modifierFlags & UIKeyModifierControl) {
-            return [self insertControlChar:' '];
+            [self sendCharacter:@" " modifiers:terminalModifiers(key.modifierFlags)];
+            return;
         }
     }
     return [super pressesBegan:presses withEvent:event];

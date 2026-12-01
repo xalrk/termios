@@ -453,13 +453,10 @@
 }
 
 - (IBAction)pressEscape:(id)sender {
-    [self pressKey:@"\x1b"];
+    [self.termView sendKey:TerminalKeyEscape modifiers:[self.termView consumeStickyModifiers]];
 }
 - (IBAction)pressTab:(id)sender {
-    [self pressKey:@"\t"];
-}
-- (void)pressKey:(NSString *)key {
-    [self.termView insertText:key];
+    [self.termView sendKey:TerminalKeyTab modifiers:[self.termView consumeStickyModifiers]];
 }
 
 - (IBAction)pressControl:(id)sender {

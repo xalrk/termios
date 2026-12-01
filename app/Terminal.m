@@ -37,6 +37,8 @@ typedef struct linux_tty *tty_t;
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
 @property BOOL applicationScroll;
+@property unsigned kittyKeyboardFlags;
+@property int modifyOtherKeys;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
 @property (nonatomic) NSMutableData *pendingInput;
@@ -298,6 +300,10 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         NSString *property = body[0];
         if ([property isEqualToString:@"applicationCursor"] && [body[1] isKindOfClass:NSNumber.class])
             self.applicationCursor = [body[1] boolValue];
+        else if ([property isEqualToString:@"kittyKeyboardFlags"] && [body[1] isKindOfClass:NSNumber.class])
+            self.kittyKeyboardFlags = [body[1] unsignedIntValue];
+        else if ([property isEqualToString:@"modifyOtherKeys"] && [body[1] isKindOfClass:NSNumber.class])
+            self.modifyOtherKeys = [body[1] intValue];
         else if ([property isEqualToString:@"applicationScroll"] && [body[1] isKindOfClass:NSNumber.class] &&
                  self.applicationScroll != [body[1] boolValue])
             self.applicationScroll = [body[1] boolValue];
