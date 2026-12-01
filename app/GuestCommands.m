@@ -238,7 +238,9 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
         @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2,
+        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
+        @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
+        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
     };
 }
 
@@ -278,6 +280,24 @@ static const struct {
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+    {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
+    {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
+    {"camera", guest_camera_main, "take a photo; -c also reads barcodes and QR codes"},
+    {"contacts", guest_contacts_main, "print the contacts the user picks"},
+    {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
+    {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
+    {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
+    {"record", guest_record_main, "record from the microphone to a file"},
+    {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
+    {"voices", guest_voices_main, "list the speech voices"},
+    {"torch", guest_torch_main, "switch the torch on or off"},
+    {"brightness", guest_brightness_main, "print or set the screen brightness"},
+    {"audio", guest_audio_main, "print the output volume and audio route"},
+    {"sensor", guest_sensor_main, "print a motion, attitude, pressure and proximity reading"},
+    {"network", guest_network_main, "print network interfaces and the current path"},
+    {"auth", guest_auth_main, "ask the device owner to authenticate"},
+    {"secret", guest_secret_main, "store and read secrets in the Keychain"},
+    {"download", guest_download_main, "download a URL in the background, even while suspended"},
 };
 
 static void termios_usage(int fd) {

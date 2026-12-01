@@ -9,6 +9,7 @@ termios version               # print the TermiOS version and build (also termio
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
+termios web open --headless http://127.0.0.1:8000/ && termios web text h1
 termios SUBCOMMAND -h         # options of a subcommand
 ```
 
@@ -359,6 +360,256 @@ out, and 6 when another sheet is open.
 python3 -m http.server 8000 &
 termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
 ```
+
+## termios web
+
+```sh
+termios web SUBCOMMAND [--session NAME] [OPTIONS] [ARGUMENTS]
+```
+
+A scriptable web view for testing a web app built in the guest. A named
+session (default `default`) keeps one page open between commands, so a
+program can load a page, act on it and check the result step by step. Every
+subcommand prints one JSON object; failures have `"ok": false`, an `error`
+code and a `message`.
+
+| Subcommand | Effect |
+|---|---|
+| `open [--headless] [--persistent] [--viewport WxH] [--user-agent UA] URL` | Start a session (or reuse it) and load `URL`. `UA` is `phone`, `desktop` or a string. |
+| `goto URL`, `back`, `forward`, `reload` | Navigate and wait for the load. |
+| `wait --selector CSS`, `wait --text STRING` | Wait until a visible element matches. |
+| `wait --idle` | Wait until the page has loaded and no fetch or XMLHttpRequest has been active for 0.5 s. |
+| `wait --ms N` | Sleep (up to 60,000 ms). |
+| `click TARGET`, `click --text STRING`, `click --at X,Y` | Scroll the element into view and click it. |
+| `type TARGET TEXT [--submit]` | Type into a field one character at a time; `--submit` submits its form. |
+| `fill TARGET VALUE` | Set a field's value at once and send `input` and `change` events. |
+| `select TARGET VALUE...` | Choose options of a `<select>` by value or label. |
+| `scroll [TARGET] [--by DX,DY]` | Scroll an element into view, or the page by an offset (one screen down by default). |
+| `press KEY` | Send a key to the focused element: `Enter`, `Tab`, `Escape`, `Backspace`, an arrow key or one character. |
+| `eval SCRIPT` | Evaluate an expression in the page and print its value; a Promise is awaited. |
+| `text [TARGET]`, `html [TARGET]` | The visible text or the HTML of an element or the page (up to 4 MiB). |
+| `query TARGET [--limit N]` | Matching elements with tag, text, attributes, box, visibility and a reference. |
+| `snapshot FILE.png [--full-page] [--selector CSS]` | Save a PNG of the view, the whole page (up to 16,384 points high) or one element. |
+| `console [--since N]`, `network [--since N]` | Logged console messages or requests after sequence number `N`. |
+| `viewport WxH [--scale S] [--user-agent UA]` | Resize the view and zoom the page. |
+| `cookies [--clear]`, `storage [--clear]` | Show or clear the session's cookies, or the page's local and session storage. |
+| `show`, `hide` | Move the session into a sheet, or behind the terminal. |
+| `close [--all]`, `sessions` | End sessions, or list them. |
+
+`TARGET` is a CSS selector, or `@N` for an element reference printed by
+`query`, `click` and the other element commands. References stay valid until
+the page navigates. Element commands fail with `no-such-element`,
+`not-visible`, `bad-selector` or `timeout`; navigation fails with
+`navigation-failed` or, for a status of 400 or more, `http-error`. Waits
+default to 10 seconds and loads to 30, changed with `-T SECONDS`.
+
+Behaviour and limits:
+
+- A session is shown in a sheet with Close and Hide buttons, or, with
+  `--headless`, kept in a window behind the terminal, where it still renders.
+  Either way the page runs only while TermiOS is in the foreground: iOS
+  suspends web content in the background. At most four sessions exist at once.
+- Each session has its own empty, non-persistent data store unless opened with
+  `--persistent`, and the navigation rules of `termios preview` apply: a
+  session whose first URL is public cannot navigate to loopback or private
+  addresses.
+- Clicks, typing and key presses are synthetic events. Pages see them as
+  untrusted, so features that need a real user gesture (pop-ups, full screen,
+  clipboard access, autoplay with sound) may not react.
+- `alert`, `confirm` and `prompt` are answered automatically (dismissed, true,
+  default text) and logged as console entries.
+- The driver's helpers run in an isolated script world that page scripts
+  cannot see. Console and network logs come from wrappers in the page's own
+  world around `console`, `fetch` and `XMLHttpRequest`, plus resource timing
+  and the main document's response; they are best-effort, and a page can add
+  entries of its own. Each log keeps the newest 1,000 entries and counts what
+  it dropped.
+
+Exit statuses: 0 success, 1 a page-level failure (as reported in `error`), 2
+usage, 3 TermiOS not in the foreground, 4 timeout.
+
+A worked example, testing a small form served from the guest:
+
+```sh
+mkdir -p /tmp/site
+printf '%s\n' '<form id="f"><input name="name"> <button>Greet</button></form><p id="out"></p>' \
+  '<script>f.onsubmit = e => { e.preventDefault(); out.textContent = "Hello, " + f.name.value; };</script>' \
+  > /tmp/site/index.html
+(cd /tmp/site && python3 -m http.server 8000) &
+termios web open --headless http://127.0.0.1:8000/
+termios web fill 'input[name=name]' Ada
+termios web click --text Greet
+termios web wait --text 'Hello, Ada'
+termios web text '#out' | jq -e '.text == "Hello, Ada"'
+termios web snapshot greeting.png
+termios web console
+termios web close
+```
+
+## termios pick
+
+```sh
+termios pick [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY
+```
+
+Shows the system photo picker and copies the photos (videos with `-v`, either
+with `-a`) the user picks, up to `COUNT` (default 1, at most 50), into
+`DIRECTORY` in the guest, without overwriting existing files. The picker runs
+outside TermiOS and gives the app only what the user picks, so no photo
+library permission is involved. Prints `{"files": [...]}` with the guest
+paths; exits 1 when the picker is cancelled.
+
+## termios camera
+
+```sh
+termios camera [-c] [-T SECONDS] [FILE.jpg | FILE.png]
+```
+
+Takes a photo with the camera and saves it to `FILE` as JPEG, or PNG when the
+name ends in `.png`. With `-c` it also reads barcodes and QR codes in the
+photo and reports them; a file is then optional. The first use asks for camera
+access. Prints the file, its size, the image dimensions and, with `-c`, the
+`codes` found.
+
+## termios contacts
+
+```sh
+termios contacts [-m] [-T SECONDS]
+```
+
+Shows the system contact picker and prints the contact the user picks (several
+with `-m`) as JSON: names, organisation, phone numbers and email addresses. The
+picker runs outside TermiOS, so no contacts permission is involved and only
+the chosen contacts are returned.
+
+## termios scan
+
+```sh
+termios scan [-T SECONDS] FILE.pdf
+```
+
+Opens the system document scanner, which finds page edges and corrects
+perspective, and saves the scanned pages as a PDF.
+
+## termios ocr, termios barcode
+
+```sh
+termios ocr [-f] [-l LANGUAGE] IMAGE
+termios barcode IMAGE
+```
+
+Recognise text, or barcodes and QR codes, in an image file from the guest,
+on the device. `ocr` prints the whole text and each line with its confidence
+and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
+language such as `en-US`. `barcode` prints each code's symbology and content.
+Boxes are fractions of the image, measured from the top left. This lets a
+program read a screenshot, for example one saved by `termios web snapshot`.
+
+## termios record, termios listen, termios voices
+
+```sh
+termios record [-d SECONDS] FILE.m4a | FILE.wav
+termios listen [-d SECONDS] [-l LANGUAGE] [-o] [AUDIO-FILE]
+termios voices [-l LANGUAGE]
+```
+
+`record` records from the microphone for `SECONDS` (default 10, at most 600)
+into an AAC (`.m4a`) or PCM (`.wav`) file. `listen` transcribes speech from the
+microphone for up to `SECONDS` (default 10, at most 60), or from an audio file
+in the guest, and prints the text and its timed segments; `-o` requires
+recognition on the device, so no audio is sent to Apple, and fails where the
+language does not support that. `voices` lists the voices `termios say -l`
+can use. The first use of the microphone and of speech recognition each ask
+for permission. Recording and listening need TermiOS in the foreground (exit
+3 otherwise), since the app does not declare background audio.
+
+## termios torch, termios brightness, termios audio
+
+```sh
+termios torch on | off | LEVEL | status
+termios brightness [LEVEL]
+termios audio
+```
+
+`torch` switches the camera light (a `LEVEL` from 0.01 to 1) and reports its
+state. `brightness` prints the screen brightness or sets it from 0 to 1; iOS
+applies the setting only while TermiOS is in front. `audio` prints the output
+volume, the audio session category and the current input and output route.
+None of these needs a permission.
+
+## termios sensor, termios network
+
+```sh
+termios sensor [-p]
+termios network
+```
+
+`sensor` prints one reading of the device's attitude, gravity, acceleration,
+rotation rate, calibrated magnetic field and heading where available, and the
+proximity sensor; `-p` adds the barometric pressure in kilopascals, which asks
+for motion access the first time. `network` prints each network interface with
+its addresses and the current path: whether it is satisfied and uses Wi-Fi,
+cellular or a wired link, and whether it is expensive or constrained. The
+Wi-Fi network name needs an entitlement a free developer account does not
+have, so it is not reported.
+
+## termios auth
+
+```sh
+termios auth [-b] REASON...
+```
+
+Asks the device owner to authenticate with Face ID, Touch ID or the device
+passcode (`-b`: biometrics only), showing "A Linux program asks:" followed by
+the reason. Exits 0 only when the owner authenticated, 1 when they cancelled
+or failed, and 3 when TermiOS is not in the foreground. A script can use it to
+confirm a step with the person holding the phone:
+
+```sh
+termios auth "Deploy to production?" && ./deploy.sh
+```
+
+## termios secret
+
+```sh
+termios secret set NAME        # value from stdin, or a secure prompt
+termios secret get NAME
+termios secret delete NAME
+termios secret list
+```
+
+Stores small secrets (up to 64 KiB) in the iOS Keychain of this device, for
+example tokens a guest program should not keep in a file. `get` prints the
+value only after the device owner authenticates, every time; `list` prints
+names, never values. Names are letters, digits, `.`, `_` and `-`.
+
+What it protects against: other apps, device backups and transfers to another
+phone (items are kept on this device only), and someone who has the unlocked
+phone but not the owner's face, finger or passcode, since every `get` asks.
+What it does not protect against: any guest program can run `termios secret
+get`, so a malicious program can ask for a secret and receive it if the owner
+approves the prompt without thinking; once printed, the value is in the
+guest's memory, pipes and possibly its files; and any guest program can
+replace or delete a secret, or read the list of names.
+
+## termios download
+
+```sh
+termios download [-o FILE] [-T SECONDS] URL
+termios download --list
+termios download --collect ID FILE
+termios download --forget ID
+```
+
+Downloads an `http` or `https` URL with a background transfer, which iOS
+continues while TermiOS is suspended or even after it has been closed. The
+command waits for the transfer and copies the result to `FILE` (by default the
+last part of the URL, in the current directory), then prints its id, path and
+size. With `-T SECONDS` it stops waiting after that long and prints the id;
+the transfer continues. A transfer that finishes with no command waiting stays
+in the app's storage for up to seven days and posts a notification; copy it
+into the guest with `--collect ID FILE`, list transfers with `--list`, and
+delete one with `--forget ID`. A status of 400 or more counts as a failure.
 
 ## termios install-ipa
 

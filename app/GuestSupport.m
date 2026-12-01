@@ -13,6 +13,7 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/stat.h"
+#include "fs/path.h"
 #include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
@@ -399,6 +400,54 @@ bool guest_write_file(const char *path, NSData *data, NSString **error) {
         return false;
     }
     return true;
+}
+
+bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error) {
+    FILE *in = fopen(source.fileSystemRepresentation, "rb");
+    if (in == NULL) {
+        *error = [NSString stringWithFormat:@"cannot read %@", source.lastPathComponent];
+        return false;
+    }
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
+    if (IS_ERR(fd)) {
+        fclose(in);
+        *error = guest_error(path, PTR_ERR(fd));
+        return false;
+    }
+    char *buffer = malloc(GUEST_IO_CHUNK);
+    long err = buffer == NULL ? _ENOMEM : 0;
+    size_t got;
+    while (err == 0 && (got = fread(buffer, 1, GUEST_IO_CHUNK, in)) > 0) {
+        size_t done = 0;
+        while (done < got) {
+            ssize_t n = fd->ops->write != NULL ? fd->ops->write(fd, buffer + done, got - done) : _EIO;
+            if (n <= 0) {
+                err = n < 0 ? n : _EIO;
+                break;
+            }
+            done += (size_t) n;
+        }
+    }
+    if (err == 0 && ferror(in))
+        err = _EIO;
+    free(buffer);
+    fclose(in);
+    fd_close(fd);
+    if (err != 0) {
+        *error = guest_error(path, err);
+        return false;
+    }
+    return true;
+}
+
+bool guest_exists(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, false) == 0;
+}
+
+bool guest_is_directory(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, true) == 0 && (stat.mode & S_IFMT) == S_IFDIR;
 }
 
 NSURL *guest_copy_to_temporary(const char *path, NSString **error) {

@@ -28,6 +28,24 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_web_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_contacts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
@@ -80,6 +98,12 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
 // names the guest path.
 NSData *guest_read_file(const char *path, size_t limit, NSString **error);
 bool guest_write_file(const char *path, NSData *data, NSString **error);
+// Copies a host file into the guest at path, through the guest VFS.
+bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error);
+// True when something exists at path in the guest (symlinks not followed).
+bool guest_exists(const char *path);
+// True when path is a directory in the guest.
+bool guest_is_directory(const char *path);
 // Copies the file to a new directory under the app's temporary directory and
 // returns its URL; remove it with guest_remove_temporary when done.
 NSURL *guest_copy_to_temporary(const char *path, NSString **error);
