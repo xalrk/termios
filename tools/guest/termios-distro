@@ -101,7 +101,9 @@ is_mounted() {
 
 do_mount() {
     r=$(root_of "$1")
-    mkdir -p "$r/proc" "$r/dev/pts" "$r/dev/shm" "$r/sys"
+    # mkdir on an existing devpts mount point fails with EPERM under the
+    # emulator, so create only what is missing.
+    for d in proc dev/pts dev/shm sys; do [ -d "$r/$d" ] || mkdir -p "$r/$d"; done
     is_mounted "$r/proc" || mount -t proc proc "$r/proc" || die "cannot mount /proc in $r"
     is_mounted "$r/dev/pts" || mount -t devpts devpts "$r/dev/pts" || say "warning: cannot mount /dev/pts (terminals will not work)"
     is_mounted "$r/dev/shm" || mount -t tmpfs tmpfs "$r/dev/shm" || say "warning: cannot mount /dev/shm"
