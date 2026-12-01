@@ -74,6 +74,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
 | [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
 | [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
+| [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
 | [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |

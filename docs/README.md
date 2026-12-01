@@ -18,6 +18,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [guest-commands/web.md](guest-commands/web.md) | `termios preview`, the `termios web` driver and `termios serve`. |
 | [guest-commands/media.md](guest-commands/media.md) | `termios pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen` and `voices`. |
 | [guest-commands/device.md](guest-commands/device.md) | `termios info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts` and `selftest`. |
+| [REMOTE_EXECUTION.md](REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [GUEST_SETUP.md](GUEST_SETUP.md) | First-run setup with termios-setup: profiles, sizes, phone tips. |
 | [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md) | Generated table of developer tools under the emulator versus native. |
 | [FILES.md](FILES.md) | Mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
