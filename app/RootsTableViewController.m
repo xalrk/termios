@@ -149,8 +149,36 @@
     return [super tableView:tableView titleForFooterInSection:section];
 }
 
+// Browse Files opens the filesystem through the File Provider extension,
+// which only some app targets embed (TermiOS's does not). Without it the row
+// would open nothing, so it is hidden.
+static BOOL file_provider_embedded(void) {
+    NSURL *plugins = NSBundle.mainBundle.builtInPlugInsURL;
+    if (plugins == nil)
+        return NO;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:plugins.path error:nil]) {
+        if ([name.pathExtension isEqualToString:@"appex"])
+            return YES;
+    }
+    return NO;
+}
+
+static BOOL is_browse_files_row(NSIndexPath *indexPath) {
+    return indexPath.section == 0 && indexPath.row == 1;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (is_browse_files_row(indexPath) && !file_provider_embedded())
+        return 0;
+    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    cell.hidden = is_browse_files_row(indexPath) && !file_provider_embedded();
+}
+
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0 && indexPath.row == 1)
+    if (is_browse_files_row(indexPath) && file_provider_embedded())
         [self browseFiles];
     if (indexPath.section == 0 && indexPath.row == 2)
         [self exportFilesystem];

@@ -7,7 +7,6 @@
 
 #import "AboutViewController.h"
 #import "AppDelegate.h"
-#import "CurrentRoot.h"
 #import "AppGroup.h"
 #import "Roots.h"
 #import "UserPreferences.h"
@@ -56,7 +55,7 @@
                                                                                  action:@selector(exitRecovery:)];
         self.navigationItem.leftBarButtonItem = nil;
     }
-    _versionLabel.text = [NSString stringWithFormat:@"ios-linuxkit %@ (Build %@)",
+    _versionLabel.text = [NSString stringWithFormat:@"TermiOS %@ (Build %@)",
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"]];
 
@@ -66,7 +65,6 @@
             [self _updateUI];
         });
     }];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(_updateUI:) name:FsUpdatedNotification object:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -88,10 +86,6 @@
     exit(0);
 }
 
-- (void)_updateUI:(NSNotification *)notification {
-    [self _updateUI];
-}
-
 - (void)_updateUI {
     NSAssert(NSThread.isMainThread, @"This method needs to be called on the main thread");
     self.disableDimmingSwitch.on = UserPreferences.shared.shouldDisableDimming;
@@ -104,7 +98,7 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
     if (cell == self.sendFeedback) {
-        [UIApplication openURL:@"https://github.com/rcarmo/ios-linuxkit/issues"];
+        [UIApplication openURL:@"https://github.com/xalrk/termios/issues"];
     } else if (cell == self.mountsCell) {
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.keyBarCell) {
@@ -114,30 +108,13 @@
         [self.navigationController pushViewController:[GuestPolicyViewController new] animated:YES];
 #endif
     } else if (cell == self.exportContainerCell) {
-        // copy the files to the app container so they can be extracted from iTunes file sharing
-        NSURL *container = ContainerURL();
-        NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
-        [NSFileManager.defaultManager removeItemAtURL:[documents URLByAppendingPathComponent:@"roots copy"] error:nil];
-        [NSFileManager.defaultManager copyItemAtURL:[container URLByAppendingPathComponent:@"roots"]
-                                              toURL:[documents URLByAppendingPathComponent:@"roots copy"]
-                                              error:nil];
+        [self exportContainer];
     } else if (cell == self.resetMountsCell) {
-#if !ISH_LINUX
-        iosfs_clear_all_bookmarks();
-#endif
+        [self confirmResetMounts];
     } else if (cell == self.resetRootfsCell) {
         [self confirmResetRootfs];
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) { // filesystems
-        if (!FsIsManaged()) {
-            return @"The current filesystem is not managed by ios-linuxkit.";
-        }
-    }
-    return [super tableView:tableView titleForFooterInSection:section];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -161,6 +138,61 @@
 
 - (IBAction)bootCommandChanged:(id)sender {
     UserPreferences.shared.bootCommand = [self.bootCommandField.text componentsSeparatedByString:@" "];
+}
+
+- (void)showAlertWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+// Copies the root filesystems to the Documents folder, from where they can be
+// copied to a computer through file sharing. The copy can be large, so it runs
+// off the main thread and reports its result.
+- (void)exportContainer {
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"Exporting Filesystems"
+                                                                      message:@"Copying the filesystems to the Documents folder…"
+                                                               preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:progress animated:YES completion:^{
+        NSURL *container = ContainerURL();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSFileManager *manager = NSFileManager.defaultManager;
+            NSURL *documents = [manager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask][0];
+            NSURL *copy = [documents URLByAppendingPathComponent:@"roots copy"];
+            NSError *error = nil;
+            [manager removeItemAtURL:copy error:nil];
+            BOOL copied = [manager copyItemAtURL:[container URLByAppendingPathComponent:@"roots"] toURL:copy error:&error];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    if (copied)
+                        [self showAlertWithTitle:@"Filesystems Exported"
+                                         message:@"They are in the folder \"roots copy\" in TermiOS's Documents folder. "
+                                                 @"Copy them to a computer through file sharing in Finder or the Apple Devices app."];
+                    else
+                        [self showAlertWithTitle:@"Export Failed" message:error.localizedDescription ?: @"The copy failed."];
+                }];
+            });
+        });
+    }];
+}
+
+- (void)confirmResetMounts {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset Mounts"
+                                                                   message:@"This removes every folder mounted from the Files app, and forgets the mount -t ios mounts. The files in those folders are not changed."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Remove All"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+#if !ISH_LINUX
+        iosfs_clear_all_bookmarks();
+        [self showAlertWithTitle:@"Mounts Removed"
+                         message:@"The folders mounted from the Files app were removed, and mount -t ios mounts are not restored at the next launch."];
+#endif
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)confirmResetRootfs {
