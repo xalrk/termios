@@ -87,6 +87,13 @@ static int app_policy(void *ctx, const struct hostbus_policy_request *req) {
         if (describer != nil)
             extra = describer(req, &preapproved);
         if (preapproved) {
+            // A window skips the prompt, never safe mode or the level "off".
+            struct guest_policy policy;
+            guest_policy_copy(&policy);
+            if (guest_policy_effective_level(&policy, (enum guest_capability) capability) == GUEST_LEVEL_OFF) {
+                host_bus_record(what_text(req), extra ?: @"", @"denied: off or safe mode", req->caller, NO);
+                return HOSTBUS_DENY;
+            }
             host_bus_record(what_text(req), extra ?: @"", @"allowed: within the approval window", req->caller, YES);
             return HOSTBUS_ALLOW;
         }
