@@ -115,9 +115,15 @@ window of 65,536 bytes in protocol version 1.
   use a separate reserve of 64 unread errors. The host-to-guest queue of one
   connection is bounded by about 8 MiB (4 MiB of data and events, 64 replies
   of at most 64 KiB, small control and error frames).
-- **Writes.** When every reply slot is taken, a call or request frame is left
-  unconsumed: `write` blocks, or returns `EAGAIN` with `O_NONBLOCK`, or returns
-  the bytes of the frames before it. Frames that need no slot (`DATA`,
+- **Work items.** `OPEN`, `REQUEST` and `DATA` frames each queue one work item
+  for the bus thread; a connection holds at most 256, including items waiting
+  behind a consent decision. `DATA` with no payload and no `EOF` flag is a
+  protocol error.
+- **Writes.** When every reply slot or work item is taken, a call, request or
+  data frame is left unconsumed: `write` blocks, or returns `EAGAIN` with
+  `O_NONBLOCK`, or returns the bytes of the frames before it. A frame that
+  cannot be admitted in the write that began it is handed back the same way,
+  so a byte count `write` reported is never left waiting. Frames that need no slot (`DATA`,
   `CREDIT`, `CANCEL`, `CLOSE`) are still accepted, so a guest can always
   cancel. `POLLOUT` is reported only when a frame of any type fits. A `write`
   that reaches a malformed frame returns the bytes before that frame, or
@@ -196,7 +202,8 @@ int hostbus_policy_complete(uint64_t token, int decision);
 
 The callback returns `HOSTBUS_ALLOW`, `HOSTBUS_DENY` or `HOSTBUS_DEFER`. Defer
 lets the application show a prompt without blocking any thread: it later calls
-`hostbus_policy_complete(token, decision)` from any thread. Frames for that
+`hostbus_policy_complete(token, decision)` from any thread, even before the
+callback has returned (the work item is parked before the callback runs). Frames for that
 channel wait behind the decision, and cancel and timeout still apply. The
 caller fields are taken when the guest writes the frame: thread-group id,
 effective uid and gid, and the executable path of the writing process.
@@ -219,6 +226,12 @@ bytes each way). It runs on the bus thread and must not block.
   The policy sees the pid of the process that wrote each frame.
 - **exec**: `O_CLOEXEC` closes the connection on exec; the client tool and
   library always set it. Without it, the connection survives exec.
+- **frames and processes**: the process that writes the first byte of a frame
+  must write the rest of it; a frame completed by another process breaks the
+  connection. The policy therefore names the process that began the frame.
+- **close while blocked**: closing the descriptor wakes every thread blocked
+  in `read` or `write` on it, which return `EBADF`; the close waits until they
+  have left before the connection is freed.
 - **close and process death**: when the last descriptor for a connection is
   closed, including by exit or `SIGKILL`, every open channel ends and each
   provider receives `close` with reason `HOSTBUS_CLOSE_PEER_GONE`. Provider
