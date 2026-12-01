@@ -245,7 +245,15 @@ jobs:
                 ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" REPORT_DIR="$OUT/make" >"$OUT/regress-$t.log" 2>&1; then
               r=PASS
             else
-              r=FAIL; status=1
+              # Same target with the base build, to separate new failures
+              # from ones the base already has.
+              if timeout 900 make "$t" RELEASE_BUILD_DIR="$RUNNER_TEMP/base/build" \
+                  DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                  REPORT_DIR="$OUT/make" >"$OUT/regress-base-$t.log" 2>&1; then
+                r="FAIL (base passes)"; status=1
+              else
+                r="FAIL (base fails too)"
+              fi
             fi
             echo "$t: $r in $(( $(date +%s) - start ))s" | tee -a "$OUT/regress.txt"
           done
