@@ -7,7 +7,6 @@
 
 #import "AboutViewController.h"
 #import "AppDelegate.h"
-#import "CurrentRoot.h"
 #import "AppGroup.h"
 #import "Roots.h"
 #import "UserPreferences.h"
@@ -66,7 +65,6 @@
             [self _updateUI];
         });
     }];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(_updateUI:) name:FsUpdatedNotification object:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -86,10 +84,6 @@
 - (void)exitRecovery:(id)sender {
     [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"recovery"];
     exit(0);
-}
-
-- (void)_updateUI:(NSNotification *)notification {
-    [self _updateUI];
 }
 
 - (void)_updateUI {
@@ -121,15 +115,6 @@
         [self confirmResetRootfs];
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) { // filesystems
-        if (!FsIsManaged()) {
-            return @"The current filesystem is not managed by ios-linuxkit.";
-        }
-    }
-    return [super tableView:tableView titleForFooterInSection:section];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
