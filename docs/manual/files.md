@@ -60,10 +60,12 @@ Things to know:
   files in with `termios files` instead.
 - **Permissions and links.** `chmod`, `chown` and symbolic links made in the
   guest work for Linux programs but are not seen by other apps; files created
-  by other apps appear with mode `644`.
+  by other apps appear with mode `755` when executable and `644` otherwise.
 - **Git.** Git works in a mounted folder. If another Git app uses the same
-  repository, set `git config core.fileMode false` and avoid symbolic links,
-  or that app reports every file as changed.
+  repository, mount the folder with `termios files -d --git`, which offers
+  to set `core.fileMode`, `core.symlinks` and the other settings that stop
+  either side reporting every file as changed (see
+  [Git repositories on mounted folders](../FILES.md#git-repositories-on-mounted-folders)).
 
 ### Working in a mounted folder
 
@@ -94,7 +96,8 @@ terminal (on iPad, or with drag and drop between apps on iPhone). Each file
 is copied into `~/Inbox` of the user the terminal logs in as, keeping its name
 or adding `-2`, `-3` and so on. A notice at the top of the screen shows where
 it went; tapping the notice copies the path. Nothing is typed into the
-running program. Dropped text is not inserted: paste it instead.
+running program. Dropped text is pasted, with the same question as other
+pastes when it holds several lines.
 
 ## Copying files out
 
