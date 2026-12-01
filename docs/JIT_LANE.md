@@ -452,7 +452,8 @@ what the tool reads. This needs `SharedArrayBuffer`, which needs
 cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` on the page's responses, which the
 scheme handler can send; `lane_host.py serve --isolate` sends them for
-trying it). A WASI-shaped interface (`path_open`, `fd_read`, `fd_readdir`,
+trying it; with them, headless Chrome reports `crossOriginIsolated` and the
+lane runs unchanged). A WASI-shaped interface (`path_open`, `fd_read`, `fd_readdir`,
 `path_filestat_get`) between the worker and the native side keeps it
 tool-neutral. To be proven on a device: that `crossOriginIsolated` becomes true
 for a page served from a custom scheme in WKWebView on iOS 26 and 27; the

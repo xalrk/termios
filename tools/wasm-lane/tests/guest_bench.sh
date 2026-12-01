@@ -90,22 +90,30 @@ results+=("$(time_guest guest_frontend_collect "python3 -c 'import sys; sys.path
 
 for r in "${results[@]}"; do echo "$r"; done
 
-# Diagnostics must match the host's run of the same package.
+# Output must match the host's run of the same programs. The runtime adds a
+# GUEST_SHUTDOWN line on stderr, which is dropped before comparing.
+clean() { grep -v -e '^$' -e '^GUEST_SHUTDOWN:' "$1" || true; }
 host_out=$WORK/host_tsc.out
 (cd "$stage/midsize" && node "$LANE/vendor/typescript/lib/tsc.js" --noEmit -p . >"$host_out" || true)
-if diff -q <(grep -v '^$' "$host_out") <(grep -v '^$' "$WORK/guest_tsc6_node.out") >/dev/null; then same=true; else same=false; fi
+if diff <(clean "$host_out") <(clean "$WORK/guest_tsc6_node.out") >"$WORK/tsc6.diff"; then same=true; else same=false; cat "$WORK/tsc6.diff" | head -20; fi
+# The TypeScript 7 binary on the host, for its output and exit status.
+cp -r "$stage/tsgo" "$WORK/tsgo-host"
+tsgo_host_status=0
+(cd "$stage/midsize" && "$WORK/tsgo-host/tsc" --noEmit -p . >"$WORK/host_tsgo.out") || tsgo_host_status=$?
+if diff <(clean "$WORK/host_tsgo.out") <(clean "$WORK/guest_tsgo.out") >/dev/null; then tsgo_same=true; else tsgo_same=false; fi
+echo "tsc 6 output equal: $same; tsgo output equal: $tsgo_same; tsgo exit on host: $tsgo_host_status"
 
-python3 - "$OUT_JSON" "$OUT_MD" "$node_flags" "$versions" "$same" "$WORK" "${results[@]}" <<'EOF'
+python3 - "$OUT_JSON" "$OUT_MD" "$node_flags" "$versions" "$same" "$WORK" "$tsgo_same" "$tsgo_host_status" "${results[@]}" <<'EOF'
 import json, sys
-out_json, out_md, flags, versions, same, work = sys.argv[1:7]
+out_json, out_md, flags, versions, same, work, tsgo_same, tsgo_host_status = sys.argv[1:9]
 rows = {}
-for line in sys.argv[7:]:
+for line in sys.argv[9:]:
     name, ms, status = line.split()
     with open("%s/%s.out" % (work, name), errors="replace") as f:
         tail = f.read()[-1500:]
     rows[name] = {"ms": int(ms), "status": int(status), "output_tail": tail}
 data = {"guest_node_flags": flags, "versions": versions.split("\n"), "tsc6_diagnostics_match_host": same == "true",
-        "runs": rows}
+        "tsgo_output_matches_host": tsgo_same == "true", "tsgo_host_exit": int(tsgo_host_status), "runs": rows}
 with open(out_json, "w") as f:
     json.dump(data, f, indent=1)
 labels = {
@@ -119,6 +127,7 @@ labels = {
 lines = ["## TermiOS guest timing (interpreter, this runner)", "",
          "Guest Node runs with: `%s`. Guest versions: %s. tsc 6 diagnostics equal the host run: %s." % (
              flags, ", ".join(v for v in versions.split("\n") if v), same), "",
+         "TypeScript 7 output equals the host run: %s; its exit status on the host: %s." % (tsgo_same, tsgo_host_status), "",
          "| Run | Wall ms | Exit |", "|---|---:|---:|"]
 for name, row in rows.items():
     lines.append("| %s | %d | %d |" % (labels.get(name, name), row["ms"], row["status"]))
