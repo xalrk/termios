@@ -59,7 +59,7 @@ jobs:
 
       - name: Run regression targets
         run: |
-          set -u
+          set +e -u
           mkdir -p "$LOG_DIR"
           rootfs="$PWD/debian-arm64-fakefs"
           failed=0
