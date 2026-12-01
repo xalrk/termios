@@ -72,6 +72,7 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *pendingInput;
 @property (nonatomic) NSUInteger pendingInputOffset;
 @property (nonatomic) BOOL inputRetryScheduled;
+@property (nonatomic) CFAbsoluteTime lastInputProgress;
 // Recent output, replayed if the web content process has to be restarted;
 // main thread only
 @property (nonatomic) NSMutableData *replayData;
@@ -238,6 +239,7 @@ static const int BUF_SIZE = 1<<16;
 static const size_t HIDDEN_OUTPUT_LIMIT = 4 * 1024 * 1024;
 static const size_t HIDDEN_OUTPUT_HEAD = 256 * 1024;
 static const NSUInteger REPLAY_SIZE = 256 * 1024;
+static const NSUInteger PENDING_INPUT_LIMIT = 16 * 1024 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
 static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
@@ -832,8 +834,16 @@ static CFAbsoluteTime spareCreated;
         if (ch == '\x03' || ch == '\x1a' || ch == '\x1c')
             [self discardPendingInput];
     }
-    if (self.pendingInput == nil)
+    if (self.pendingInput == nil) {
         self.pendingInput = [NSMutableData new];
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
+    }
+    // Input waiting for the program is capped; beyond that it is refused
+    // with a bell rather than held without limit.
+    if (self.pendingInput.length - self.pendingInputOffset + input.length > PENDING_INPUT_LIMIT) {
+        [self ringBell];
+        return;
+    }
     [self.pendingInput appendData:input];
     [self drainPendingInput];
 #else
@@ -874,9 +884,20 @@ static CFAbsoluteTime spareCreated;
         if (written <= 0)
             break;
         self.pendingInputOffset += (NSUInteger) written;
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
     }
     if (self.pendingInputOffset >= pending.length) {
         [self discardPendingInput];
+        return;
+    }
+    // Nothing taken for two seconds: the program is not reading, or a pasted
+    // line longer than the terminal's 4 KiB line buffer can never complete in
+    // canonical mode. Give up on the rest, with a bell, so typing works again.
+    if (CFAbsoluteTimeGetCurrent() - self.lastInputProgress > 2) {
+        NSLog(@"terminal: dropped %lu bytes of input the program did not read",
+              (unsigned long) (pending.length - self.pendingInputOffset));
+        [self discardPendingInput];
+        [self ringBell];
         return;
     }
     if (self.pendingInputOffset > 64 * 1024) {
@@ -896,6 +917,12 @@ static CFAbsoluteTime spareCreated;
 - (void)discardPendingInput {
     self.pendingInput = nil;
     self.pendingInputOffset = 0;
+}
+
+// Rings the terminal's bell, as the app's own signal that input was refused.
+- (void)ringBell {
+    if (self.loaded)
+        [self.webView evaluateJavaScript:@"exports.write?.('\\x07')" completionHandler:nil];
 }
 
 - (NSString *)arrow:(char)direction {
