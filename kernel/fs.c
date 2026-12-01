@@ -6,6 +6,7 @@
 #include "kernel/errno.h"
 #include "kernel/task.h"
 #include "kernel/fs.h"
+#include "kernel/fsnotify.h"
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "fs/dev.h"
@@ -83,6 +84,14 @@ fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
     struct fd *fd = generic_openat(at, path, flags, mode);
     if (IS_ERR(fd)) {
         return PTR_ERR(fd);
+    }
+    if (!(flags & O_PATH_)) {
+        fd->fsnotify_flags |= FSNOTIFY_FD_OPENED;
+        if (fsnotify_active()) {
+            fsnotify_fd_event(fd, IN_OPEN_);
+            if (fd->fsnotify_flags & FSNOTIFY_FD_TRUNCATED)
+                fsnotify_fd_event(fd, IN_MODIFY_);
+        }
     }
     return f_install(fd, flags);
 }
@@ -285,6 +294,8 @@ static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
         if (print_size > 100) print_size = 100;
         STRACE(" \"%.*s\"", print_size, buf);
     }
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_ACCESS_);
     return res;
 }
 
@@ -318,6 +329,8 @@ static ssize_t sys_write_buf(fd_t fd_no, void *buf, size_t size) {
     } else {
         return _EBADF;
     }
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_MODIFY_);
     return res;
 }
 
@@ -558,6 +571,8 @@ dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
 out:
     unlock(&fd->lock);
     free(buf);
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_ACCESS_);
     return res;
 }
 
@@ -591,6 +606,8 @@ dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     }
     unlock(&fd->lock);
     free(buf);
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_MODIFY_);
     return res;
 }
 
@@ -640,6 +657,8 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
     lock(&fd->lock);
     ssize_t res = fd_pwrite_buf(fd, buf, io_size, off);
     unlock(&fd->lock);
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_MODIFY_);
 
     free(buf);
     free(iovec);
@@ -674,6 +693,8 @@ dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ of
     unlock(&fd->lock);
     if (res < 0)
         goto out;
+    if (res > 0 && fsnotify_active())
+        fsnotify_fd_event(fd, IN_ACCESS_);
 
     size_t offset = 0;
     for (unsigned i = 0; i < iovec_count && offset < (size_t)res; i++) {
@@ -1145,7 +1166,10 @@ dword_t sys_utime(addr_t path_addr, addr_t times_addr) {
 static int generic_fsetattr(struct fd *fd, struct attr attr) {
     if (fd->mount->fs->fsetattr == NULL)
         return _EPERM;
-    return fd->mount->fs->fsetattr(fd, attr);
+    int err = fd->mount->fs->fsetattr(fd, attr);
+    if (err >= 0 && fsnotify_active())
+        fsnotify_fd_event(fd, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
+    return err;
 }
 
 dword_t sys_fchmod(fd_t f, dword_t mode) {
@@ -1360,6 +1384,8 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
             break;
 
         ssize_t nwritten = out->ops->write(out, buf, nread);
+        if (nwritten > 0 && fsnotify_active())
+            fsnotify_fd_event(out, IN_MODIFY_);
         if (nwritten < 0)
             return total > 0 ? (dword_t) total : (dword_t) nwritten;
 
@@ -1452,6 +1478,8 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
             if (nwritten < 0 && total == 0) return nwritten;
             break;
         }
+        if (fsnotify_active())
+            fsnotify_fd_event(out, IN_MODIFY_);
         total += nwritten;
         remaining -= nwritten;
         if (nwritten < nread)

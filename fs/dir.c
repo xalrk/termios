@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "kernel/calls.h"
+#include "kernel/fsnotify.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
@@ -122,6 +123,8 @@ int_t sys_getdents_common(fd_t f, addr_t dirents, dword_t count,
 #if DENTS_DEBUG
     fprintf(stderr, "getdents: returning %d bytes\n", orig_count - count);
 #endif
+    if (fsnotify_active())
+        fsnotify_fd_event(fd, IN_ACCESS_);
     return orig_count - count;
 }
 

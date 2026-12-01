@@ -2,6 +2,7 @@
 #include "util/list.h"
 #include "kernel/fs.h"
 #include "fs/inode.h"
+#include "kernel/fsnotify.h"
 #include "debug.h"
 
 lock_t inodes_lock = LOCK_INITIALIZER;
@@ -62,6 +63,13 @@ void inode_check_orphaned(struct mount *mount, ino_t ino) {
     unlock(&inodes_lock);
 }
 
+bool inode_in_use(struct mount *mount, ino_t ino) {
+    lock(&inodes_lock);
+    bool in_use = inode_get_data(mount, ino) != NULL;
+    unlock(&inodes_lock);
+    return in_use;
+}
+
 void inode_retain(struct inode_data *inode) {
     lock(&inode->lock);
     inode->refcount++;
@@ -77,6 +85,8 @@ void inode_release(struct inode_data *inode) {
         if (inode->orphan_pending && inode->mount->fs->inode_orphaned)
             inode->mount->fs->inode_orphaned(inode->mount, inode->number);
         unlock(&inodes_lock);
+        if (fsnotify_active())
+            fsnotify_inode_released(inode->mount, inode->number);
         mount_release(inode->mount);
         free(inode);
     } else {
