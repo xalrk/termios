@@ -538,11 +538,13 @@ if (typeof module === 'object' && module.exports)
         return true;
     });
     term.parser.registerOscHandler(52, (data) => {
-        // Clipboard writes only. Read requests are ignored so that output
-        // cannot pull the clipboard contents into the terminal.
+        // Writes go to the clipboard. Reads are passed to the app, which
+        // answers them only if the user turned that on in settings.
         const request = TerminalBridgeHelpers.parseOsc52(data);
         if (request && typeof request.text === 'string' && request.text.length > 0 && !replaying)
             native.clipboardWrite(request.text);
+        else if (request?.query && !replaying)
+            native.clipboardRead(true);
         return true;
     });
 

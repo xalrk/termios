@@ -186,6 +186,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
         [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
         [config.userContentController addScriptMessageHandler:self name:@"notify"];
+        [config.userContentController addScriptMessageHandler:self name:@"clipboardRead"];
         // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
         CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
         _webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
@@ -352,6 +353,18 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         // OSC 52 from a program, such as a copy in tmux or an editor
         if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
             UIPasteboard.generalPasteboard.string = message.body;
+    } else if ([message.name isEqualToString:@"clipboardRead"]) {
+        // OSC 52 read: off unless the user allowed it, and only while the
+        // app is in front, so a program cannot read the clipboard unseen.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return;
+        NSString *text = UIPasteboard.generalPasteboard.string ?: @"";
+        NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (utf8.length > 1024 * 1024)
+            return;
+        NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
+        [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
     } else if ([message.name isEqualToString:@"notify"]) {
         NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
         if (body.count != 2 || ![body[0] isKindOfClass:NSString.class] || ![body[1] isKindOfClass:NSString.class])

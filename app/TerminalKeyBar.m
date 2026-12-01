@@ -7,6 +7,7 @@
 
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
 NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
+NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -106,6 +107,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
           @"footer": @"Saves each session's screen and recent scrollback in the app's storage and shows it again after the app is closed. Programs do not keep running.",
           @"default": @YES},
+        @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
+          @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
+          @"default": @NO},
     ];
 }
 

@@ -219,14 +219,14 @@ async function main() {
             await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
         });
 
-        await check('OSC 52 writes reach the clipboard and reads are ignored', async () => {
+        await check('OSC 52 writes reach the clipboard and reads go to the app', async () => {
             await write(`${ESC}]52;c;aGVsbG8gd29ybGQ=\x07`);
             await waitFor('clipboard write', async () => (await named('clipboardWrite')).length > 0);
             expectEqual(await named('clipboardWrite'), ['hello world'], 'clipboard');
             await clear();
             await write(`${ESC}]52;c;?\x07`);
-            await settle();
-            expectEqual(await inputs(), '', 'no clipboard read');
+            await waitFor('read request', async () => (await named('clipboardRead')).length === 1);
+            expectEqual(await inputs(), '', 'the page itself never answers a read');
         });
 
         await check('focus reports follow the app when asked for', async () => {
