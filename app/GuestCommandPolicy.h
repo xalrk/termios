@@ -19,6 +19,9 @@ enum guest_command_check {
     // that only it knows; the dispatcher logs a handler that succeeds
     // without asking.
     GUEST_CHECK_HANDLER,
+    // The handler asks for the actions that need a capability; others, such
+    // as status, need none.
+    GUEST_CHECK_ACTIONS,
 };
 
 struct guest_command_rule {

@@ -7,6 +7,7 @@
 #define NONE(name) {name, GUEST_CHECK_NONE, GUEST_CAP_COUNT}
 #define DISPATCH(name, capability) {name, GUEST_CHECK_DISPATCH, capability}
 #define HANDLER(name) {name, GUEST_CHECK_HANDLER, GUEST_CAP_COUNT}
+#define ACTIONS(name) {name, GUEST_CHECK_ACTIONS, GUEST_CAP_COUNT}
 
 static const struct guest_command_rule rules[] = {
     NONE("termios"),
@@ -16,7 +17,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("info", GUEST_CAP_INFO),
     HANDLER("open"),
     DISPATCH("notify", GUEST_CAP_NOTIFY),
-    DISPATCH("keepalive", GUEST_CAP_KEEPALIVE),
+    ACTIONS("keepalive"),
     DISPATCH("busy", GUEST_CAP_BUSY),
     DISPATCH("share", GUEST_CAP_SHARE),
     DISPATCH("open-in", GUEST_CAP_OPEN_IN),
@@ -95,9 +96,6 @@ enum guest_capability guest_command_capability(const struct guest_command_rule *
     switch (rule->capability) {
         case GUEST_CAP_NOTIFY:
             return has_argument(argc, argv, "--ask") ? GUEST_CAP_NOTIFY_ASK : GUEST_CAP_NOTIFY;
-        case GUEST_CAP_KEEPALIVE:
-            // Only turning it on needs the capability; off and status do not.
-            return argc >= 2 && strcmp(argv[1], "on") == 0 ? GUEST_CAP_KEEPALIVE : GUEST_CAP_COUNT;
         case GUEST_CAP_FILES_PICK:
             return has_argument(argc, argv, "--in-place") ? GUEST_CAP_FILES_MOUNT : GUEST_CAP_FILES_PICK;
         default:
