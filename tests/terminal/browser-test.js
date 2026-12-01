@@ -394,6 +394,25 @@ async function main() {
             expectEqual((await named('log')).filter((line) => /ligatures/.test(line)), [], 'no ligature errors');
         });
 
+        await check('inline images decode only when turned on', async () => {
+            // A 12x12 red sixel image and a 1x1 PNG through the iTerm2 protocol.
+            const sixel = `${ESC}Pq#0;2;100;0;0#0!12~-#0!12~${ESC}\\`;
+            const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+            const iip = `${ESC}]1337;File=inline=1;size=70:${png}\x07`;
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off by default');
+            await write(`${ESC}c${sixel}after sixel\r\n`);
+            await settle();
+            await devtools.evaluate('exports.updateStyle({inlineImages: true})');
+            await waitFor('image addon', async () => (await devtools.evaluate('exports.inlineImageStorage()')) >= 0);
+            await write(`${sixel}\r\n${iip}\r\n`);
+            await waitFor('decoded images', async () => (await devtools.evaluate('exports.inlineImageStorage()')) > 0, 5000);
+            expectEqual((await named('log')).filter((line) => /images failed/.test(line)), [], 'no image errors');
+            await devtools.evaluate('exports.updateStyle({inlineImages: false})');
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off again');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

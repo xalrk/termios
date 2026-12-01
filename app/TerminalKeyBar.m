@@ -9,6 +9,7 @@ NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
 NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
+NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -113,6 +114,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
           @"default": @NO},
         @{@"key": TerminalWebGLRendererKey, @"title": @"WebGL Renderer",
           @"footer": @"Draws the terminal with WebGL instead of Canvas. It can be faster with a lot of output; it falls back to Canvas where WebGL fails.",
+          @"default": @NO},
+        @{@"key": TerminalInlineImagesKey, @"title": @"Inline Images",
+          @"footer": @"Shows images that programs print with sixel or the iTerm2 image protocol, up to 4 megapixels each and 32 MB in all per session.",
           @"default": @NO},
     ];
 }

@@ -593,6 +593,8 @@ if (typeof module === 'object' && module.exports)
     scheduleScrollSync();
     if (styleState.renderer === 'webgl')
         useRenderer('webgl');
+    if (styleState.inlineImages)
+        useInlineImages(true);
 
     // ── Resize handling ──────────────────────────────────────────────────────
     function fitTerminal() {
@@ -729,6 +731,7 @@ if (typeof module === 'object' && module.exports)
             term.options.theme = themeForXterm(styleState);
             if ((styleState.renderer === 'webgl' ? 'webgl' : 'canvas') !== rendererName)
                 await useRenderer(styleState.renderer);
+            await useInlineImages(!!styleState.inlineImages);
 
             fitTerminal();
             term.refresh(0, term.rows - 1);
@@ -736,6 +739,10 @@ if (typeof module === 'object' && module.exports)
         },
         rendererName() {
             return rendererName;
+        },
+        // Bytes of decoded images held, or -1 when inline images are off.
+        inlineImageStorage() {
+            return imageAddon ? imageAddon.storageUsage : -1;
         },
         getCharacterSize() {
             const size = getCellSize();
@@ -1009,6 +1016,35 @@ if (typeof module === 'object' && module.exports)
         }
         fitTerminal();
         term.refresh(0, term.rows - 1);
+    }
+
+    // Inline images (sixel and the iTerm2 image protocol), off unless the
+    // setting is on, with limits suited to a phone.
+    let imageAddon = null;
+    async function useInlineImages(enabled) {
+        if (enabled === !!imageAddon)
+            return;
+        if (!enabled) {
+            imageAddon.dispose();
+            imageAddon = null;
+            return;
+        }
+        try {
+            await loadScript('xterm-vendor/addon-image-classic.js');
+            if (imageAddon)
+                return;
+            imageAddon = new window.xtermModules.ImageAddon({
+                pixelLimit: 4 * 1024 * 1024,   // 4 megapixels per image
+                sixelSizeLimit: 8 * 1000 * 1000,
+                iipSizeLimit: 8 * 1000 * 1000,
+                storageLimit: 32,              // MB of decoded images kept
+                enableSizeReports: true,
+            });
+            term.loadAddon(imageAddon);
+        } catch (error) {
+            imageAddon = null;
+            native.log(`terminal inline images failed: ${error?.stack || error}`);
+        }
     }
 
     async function installLigatures() {
