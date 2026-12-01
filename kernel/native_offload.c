@@ -19,6 +19,8 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <poll.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
@@ -64,6 +66,10 @@ int native_offload_add_cooperative_handler(const char *name,
         native_cooperative_handler_func handler) {
     (void)name; (void)handler; return -1;
 }
+int native_offload_add_context_handler(const char *name,
+        native_context_handler_func handler, void *context, unsigned flags) {
+    (void)name; (void)handler; (void)context; (void)flags; return -1;
+}
 int native_offload_add(const char *spec) { (void)spec; return -1; }
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp, bool *generic_out) {
     (void)guest_path; (void)envp;
@@ -90,6 +96,9 @@ struct offload_entry {
     char *native_path;           // NULL if using handler
     native_handler_func handler; // legacy in-process execution
     native_cooperative_handler_func cooperative;
+    native_context_handler_func context_handler; // legacy, with context
+    void *context;
+    unsigned flags;              // NATIVE_HANDLER_* for context handlers
 };
 
 static struct offload_entry offload_entries[NATIVE_OFFLOAD_MAX];
@@ -209,6 +218,43 @@ int native_offload_add_cooperative_handler(const char *name,
     return 0;
 }
 
+static struct offload_entry *offload_find(const char *guest_path);
+
+int native_offload_add_context_handler(const char *guest_name,
+        native_context_handler_func handler, void *context, unsigned flags) {
+    if (atomic_load_explicit(&registry_frozen, memory_order_acquire) ||
+            !guest_name || !*guest_name || strchr(guest_name, '/') || !handler ||
+            offload_count >= NATIVE_OFFLOAD_MAX)
+        return -1;
+    if (offload_find(guest_name)) {
+        fprintf(stderr, "native_offload: %s is already registered\n", guest_name);
+        return -1;
+    }
+    char *name = strdup(guest_name);
+    if (!name) return -1;
+    offload_entries[offload_count++] = (struct offload_entry) {
+        .guest_name = name, .context_handler = handler, .context = context, .flags = flags,
+    };
+    fprintf(stderr, "native_offload: %s → [builtin]\n", guest_name);
+    return 0;
+}
+
+static bool env_has(const char *envp, const char *entry) {
+    for (const char *p = envp; p && *p; p += strlen(p) + 1)
+        if (!strcmp(p, entry)) return true;
+    return false;
+}
+
+// NATIVE_HANDLER_LOCAL_BIN: the exact placeholder path, never a guest binary
+// elsewhere that happens to share the name.
+static bool local_bin_allowed(const struct offload_entry *e, const char *guest_path,
+        const char *envp) {
+    static const char dir[] = "/usr/local/bin/";
+    size_t n = sizeof(dir) - 1;
+    return !strncmp(guest_path, dir, n) && !strcmp(guest_path + n, e->guest_name) &&
+        !env_has(envp, "NO_OFFLOAD=1");
+}
+
 // Internal: find entry by guest binary basename
 static struct offload_entry *offload_find(const char *guest_path) {
     if (offload_count == 0)
@@ -228,6 +274,8 @@ const char *native_offload_lookup_exec(const char *guest_path, const char *envp,
     struct offload_entry *e = offload_find(guest_path);
     if (!e || !native_offload_path_allowed(e->guest_name, guest_path) ||
             native_offload_env_disabled(e->guest_name, envp))
+        return NULL;
+    if ((e->flags & NATIVE_HANDLER_LOCAL_BIN) && !local_bin_allowed(e, guest_path, envp))
         return NULL;
     if (generic_out) *generic_out = native_offload_name_is_generic(e->guest_name);
     // Return non-NULL to signal "offload this". For handler-only entries
@@ -528,10 +576,74 @@ struct pipe_fwd {
     int pipe_rd;
     int dest_fd;        // host fd (macOS posix_spawn path)
     struct fd *guest_fd; // guest fd (iOS handler path), NULL if using dest_fd
+    bool exact;          // NATIVE_HANDLER_EXACT_OUTPUT
+    atomic_bool *stop;   // exact mode: set once the handler has returned
 };
+
+#define EXACT_DRAIN_MS 2000
+#define EXACT_POLL_MS 100
+
+static long long monotonic_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// Writes every byte unless the destination fails for good. Interrupted and
+// would-block writes are retried until the drain deadline, if one is set.
+static bool forward_write_exact(struct pipe_fwd *fwd, const char *buf, size_t len,
+        const long long *deadline) {
+    while (len > 0) {
+        ssize_t w;
+        bool retry;
+        if (fwd->guest_fd) {
+            w = fwd->guest_fd->ops->write(fwd->guest_fd, buf, len);
+            retry = w == _EINTR || w == _EAGAIN;
+        } else {
+            w = write(fwd->dest_fd, buf, len);
+            retry = w < 0 && (errno == EINTR || errno == EAGAIN);
+        }
+        if (retry) {
+            if (*deadline && monotonic_ms() > *deadline) return false;
+            usleep(1000);
+            continue;
+        }
+        if (w <= 0) return false;
+        buf += w;
+        len -= (size_t) w;
+    }
+    return true;
+}
+
+static void forward_exact(struct pipe_fwd *fwd) {
+    char buf[4096];
+    bool broken = false; // keep draining so the writer never blocks
+    long long deadline = 0;
+    for (;;) {
+        if (!deadline && atomic_load(fwd->stop))
+            deadline = monotonic_ms() + EXACT_DRAIN_MS;
+        if (deadline && monotonic_ms() > deadline) break;
+        struct pollfd ready = {.fd = fwd->pipe_rd, .events = POLLIN};
+        int r = poll(&ready, 1, EXACT_POLL_MS);
+        if (r < 0 && errno != EINTR) break;
+        if (r <= 0) continue;
+        ssize_t n = read(fwd->pipe_rd, buf, sizeof(buf));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) break;
+        if (!broken && !forward_write_exact(fwd, buf, (size_t) n, &deadline)) broken = true;
+    }
+}
 
 static void *pipe_forward_thread(void *arg) {
     struct pipe_fwd *fwd = arg;
+    if (fwd->exact) {
+        forward_exact(fwd);
+        close(fwd->pipe_rd);
+        if (fwd->guest_fd)
+            fd_close(fwd->guest_fd);
+        free(fwd);
+        return NULL;
+    }
     char buf[4096];
     ssize_t n;
     while ((n = read(fwd->pipe_rd, buf, sizeof(buf))) > 0) {
@@ -575,12 +687,13 @@ static void *pipe_forward_thread(void *arg) {
 // Transfer pipe_rd ownership only on successful thread creation. The caller
 // still owns it on every failure, including a failed pthread_create.
 static int start_pipe_forward(int pipe_rd, int dest_fd, struct fd *guest_fd,
-        pthread_t *tid) {
+        pthread_t *tid, atomic_bool *stop) {
     struct pipe_fwd *fwd = malloc(sizeof(*fwd));
     if (!fwd) return _ENOMEM;
     *fwd = (struct pipe_fwd) {
         .pipe_rd = pipe_rd, .dest_fd = dest_fd,
         .guest_fd = guest_fd ? fd_retain(guest_fd) : NULL,
+        .exact = stop != NULL, .stop = stop,
     };
     int err = pthread_create(tid, NULL, pipe_forward_thread, fwd);
     if (err) {
@@ -607,10 +720,13 @@ struct offload_pipe {
     int ends[2];
     pthread_t thread;
     bool started;
+    bool exact;
+    atomic_bool stop;
 };
 
 static void finish_offload_pipe(struct offload_pipe *pipe) {
     if (pipe->ends[1] >= 0) close(pipe->ends[1]);
+    atomic_store(&pipe->stop, true);
     if (pipe->started) {
         // No output was produced on a setup failure, so EOF releases the reader.
         // Successful handlers still require a separate bounded-sink contract.
@@ -640,7 +756,8 @@ static int prepare_offload_pipe(struct offload_pipe *out, struct fd *guest,
         }
     }
     int err = start_pipe_forward(out->ends[0],
-        use_guest_ops ? -1 : guest->real_fd, use_guest_ops ? guest : NULL, &out->thread);
+        use_guest_ops ? -1 : guest->real_fd, use_guest_ops ? guest : NULL, &out->thread,
+        out->exact ? &out->stop : NULL);
     if (err < 0) return err;
     out->started = true;
     return 0;
@@ -675,17 +792,19 @@ static void apply_exec_semantics(const char *guest_file) {
 
 // --- In-process handler execution (works on both macOS and iOS) ---
 
-static int exec_handler(native_handler_func handler, const char *guest_file,
+static int exec_handler(const struct offload_entry *entry, const char *guest_file,
                         size_t argc, const char *argv, const char *envp) {
     (void)envp;
-    if (!handler || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
+    native_handler_func handler = entry ? entry->handler : NULL;
+    bool exact = entry && (entry->flags & NATIVE_HANDLER_EXACT_OUTPUT);
+    if (!entry || !(handler || entry->context_handler) || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
             argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
     const char *root_source = get_root_source();
     char **handler_argv = calloc(argc + 1, sizeof(char *));
     if (!handler_argv) return _ENOMEM;
     struct fd *stdio[3] = {0};
     struct offload_pipe output[2] = {
-        {.ends = {-1, -1}}, {.ends = {-1, -1}},
+        {.ends = {-1, -1}, .exact = exact}, {.ends = {-1, -1}, .exact = exact},
     };
     char *host_cwd = NULL;
     int saved_cwd = -1;
@@ -727,9 +846,11 @@ static int exec_handler(native_handler_func handler, const char *guest_file,
     }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
-    int ret = handler((int)argc, handler_argv,
-        stdio[0] && stdio[0]->real_fd >= 0 ? stdio[0]->real_fd : -1,
-        output[0].ends[1], output[1].ends[1]);
+    int stdin_fd = stdio[0] && stdio[0]->real_fd >= 0 ? stdio[0]->real_fd : -1;
+    int ret = entry->context_handler ?
+        entry->context_handler(entry->context, guest_file, (int)argc, handler_argv,
+            stdin_fd, output[0].ends[1], output[1].ends[1]) :
+        handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
     if (cwd_changed && fchdir(saved_cwd) < 0)
@@ -929,8 +1050,8 @@ int native_offload_exec(const char *native_path,
     struct offload_entry *entry = offload_find(guest_file);
     if (entry && entry->cooperative)
         return exec_cooperative(entry->cooperative, guest_file, argc, argv);
-    if (entry && entry->handler)
-        return exec_handler(entry->handler, guest_file, argc, argv, envp);
+    if (entry && (entry->handler || entry->context_handler))
+        return exec_handler(entry, guest_file, argc, argv, envp);
 
 #ifdef HAS_POSIX_SPAWN
     // posix_spawn path (macOS only, native_path must be valid)

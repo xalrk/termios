@@ -64,6 +64,23 @@ typedef int (*native_handler_func)(int argc, char **argv,
 // Returns 0 on success, -1 if registry is full.
 int native_offload_add_handler(const char *guest_name, native_handler_func handler);
 
+// Legacy in-process handler with a registration context. guest_file is the
+// path the guest executed, so the handler does not depend on argv[0].
+typedef int (*native_context_handler_func)(void *context, const char *guest_file,
+        int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+// Forward stdout/stderr byte for byte, retrying interrupted and short writes,
+// instead of the legacy carriage-return translation. Once the handler has
+// returned, output still arriving is forwarded for at most two seconds, so a
+// leaked duplicate of the pipe cannot keep the guest task waiting.
+#define NATIVE_HANDLER_EXACT_OUTPUT (1u << 0)
+// Offload only an exec of exactly /usr/local/bin/NAME, and never when the
+// guest environment contains NO_OFFLOAD=1.
+#define NATIVE_HANDLER_LOCAL_BIN (1u << 1)
+// Returns 0 on success, -1 if the name is already registered, the registry is
+// full or registration has closed.
+int native_offload_add_context_handler(const char *guest_name,
+        native_context_handler_func handler, void *context, unsigned flags);
+
 // Explicit guest filesystem context for cooperative handlers. Owned by
 // the calling guest thread; never use it from an unregistered host worker or
 // after returning. Opens preserve guest VFS metadata/mount/path semantics and

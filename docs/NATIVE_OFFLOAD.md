@@ -19,6 +19,16 @@ uses the legacy fake handler; it is not real FFmpeg or a cooperative handler.
 | macOS host executable | `native_offload_add` / CLI `-n NAME=PATH` | Existing host-path/redirect-library integration. | Checked spawn setup, owned forwarders and child reap. |
 | Cooperative in-process | `native_offload_add_cooperative_handler` | Raw guest argv and retained guest VFS root/CWD/umask; no host chdir, rewriting or directory scans. | Guest-thread-owned borrowed context; explicit checkpoints; restricted stream restrictions. |
 
+`native_offload_add_context_handler` registers a legacy in-process handler
+with a context pointer, receiving the executed guest path as well as argv. Its
+flags select byte-exact output forwarding (`NATIVE_HANDLER_EXACT_OUTPUT`:
+no carriage-return translation, interrupted and short writes retried, and at
+most two seconds of further draining once the handler returns) and the
+`/usr/local/bin/NAME`-only policy (`NATIVE_HANDLER_LOCAL_BIN`, also disabled by
+`NO_OFFLOAD=1`). A name that is already registered is refused. The app's
+[guest commands](GUEST_COMMANDS.md) and [native programs](NATIVE_PROGRAMS.md)
+use these handlers.
+
 Generic `ffmpeg`/`ffprobe` offloads match exact `/bin`, `/usr/bin` or
 `/usr/local/bin` executable paths. Relative/private paths and readable shebang
 wrappers use guest execution. `NO_OFFLOAD=1` or `MINIS_NO_FFMPEG_OFFLOAD=1` in
