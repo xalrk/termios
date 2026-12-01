@@ -503,10 +503,11 @@ void guest_consent_authenticate(NSString *reason, void (^done)(BOOL success, NSS
 static NSString *detail_text(const struct guest_prompt *prompt) {
     if (prompt->detail == NULL)
         return @"";
-    if (!prompt->rows)
+    NSString *rows = prompt->rows ? @(prompt->detail) : nil;
+    if (rows == nil) // plain text, or rows that are not valid UTF-8
         return escaped(prompt->detail, CONSENT_DETAIL_CHARS);
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    for (NSString *row in [@(prompt->detail) componentsSeparatedByString:@GUEST_POLICY_ROW])
+    for (NSString *row in [rows componentsSeparatedByString:@GUEST_POLICY_ROW])
         [lines addObject:escaped(row.UTF8String, CONSENT_DETAIL_CHARS)];
     return [lines componentsJoinedByString:@"\n"];
 }
