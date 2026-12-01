@@ -16,6 +16,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,28 @@ static NSString *const desktop_user_agent =
 API_AVAILABLE(ios(14.0))
 static WKContentWorld *driver_world(void) {
     return [WKContentWorld worldWithName:@"termios"];
+}
+
+// Runs a guest script once in the page's world: as an expression whose
+// Promise is awaited when it parses as one, otherwise as plain statements.
+// Deciding by parsing first (in a separate world) means a script is never
+// run twice, even when it fails with an error that mentions a SyntaxError.
+// Main thread.
+void guest_web_evaluate(WKWebView *view, NSString *script, void (^done)(id value, NSError *error)) {
+    if (@available(iOS 14.0, *)) {
+        [view callAsyncJavaScript:@"try { new (async function () {}).constructor('return (' + source + '\\n)'); "
+                "return true; } catch (e) { return false; }" arguments:@{@"source": script} inFrame:nil
+                inContentWorld:[WKContentWorld worldWithName:@"termios-parse"] completionHandler:^(id parses, NSError *error) {
+            if ([parses isKindOfClass:NSNumber.class] && [parses boolValue]) {
+                [view callAsyncJavaScript:[NSString stringWithFormat:@"return await (\n%@\n);", script] arguments:@{}
+                        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:done];
+            } else {
+                [view evaluateJavaScript:script completionHandler:done];
+            }
+        }];
+        return;
+    }
+    [view evaluateJavaScript:script completionHandler:done];
 }
 
 static NSString *resource_script(NSString *name) {
@@ -694,7 +718,8 @@ static TermiosWebArguments *parse_web_arguments(int argc, char **argv, int first
         NSString *arg = guest_string(argv[i]);
         if (options && [arg isEqualToString:@"--"]) {
             options = false;
-        } else if (options && [arg hasPrefix:@"-"] && arg.length > 1 && ![arg isEqualToString:@"-"]) {
+        } else if (options && [arg hasPrefix:@"-"] && arg.length > 1 &&
+                !isdigit((unsigned char) [arg characterAtIndex:1]) && [arg characterAtIndex:1] != '.') {
             if ([valued containsObject:arg]) {
                 if (i + 1 >= argc)
                     return nil;
@@ -709,6 +734,35 @@ static TermiosWebArguments *parse_web_arguments(int argc, char **argv, int first
         }
     }
     return out;
+}
+
+// Whole numbers and decimals with nothing after them.
+static bool web_integer(NSString *text, long low, long high, long *value) {
+    const char *bytes = text.UTF8String;
+    char *end = NULL;
+    long parsed = strtol(bytes, &end, 10);
+    if (end == bytes || *end != '\0' || parsed < low || parsed > high)
+        return false;
+    *value = parsed;
+    return true;
+}
+
+static bool web_decimal(NSString *text, double low, double high, double *value) {
+    const char *bytes = text.UTF8String;
+    char *end = NULL;
+    double parsed = strtod(bytes, &end);
+    if (end == bytes || *end != '\0' || !(parsed >= low && parsed <= high))
+        return false;
+    *value = parsed;
+    return true;
+}
+
+// Session names appear in the sheet title and in permission targets.
+static bool web_session_name(NSString *name) {
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    return name.length >= 1 && name.length <= 32 &&
+            [name rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
 static int web_fail(int fd, NSString *code, NSString *message, int status) {
@@ -786,6 +840,7 @@ static NSDictionary *navigation_summary(TermiosWebSession *session, NSString *er
     summary[@"status"] = session.httpStatus > 0 ? @(session.httpStatus) : [NSNull null];
     summary[@"load_ms"] = @((long long) (seconds * 1000));
     summary[@"mode"] = session.mode;
+    summary[@"persistent"] = @(session.persistent);
     if (session.blocked.count > 0)
         summary[@"blocked_navigations"] = [session.blocked copy];
     if (error != nil)
@@ -978,12 +1033,17 @@ static int web_wait_idle(TermiosWebSession *session, double timeout, int fd) {
 API_AVAILABLE(ios(14.0))
 static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, int stderr_fd, const char *name) {
     NSString *session_name = args.values[@"--session"] ?: @"default";
+    if (!web_session_name(session_name))
+        return web_fail(stdout_fd, @"usage", @"--session takes 1 to 32 letters, digits, '.', '_' or '-'",
+                GUEST_EXIT_USAGE);
     double timeout = 0;
     if (args.values[@"-T"] != nil && !guest_parse_timeout(args.values[@"-T"].UTF8String, &timeout))
         return web_fail(stdout_fd, @"usage", @"-T needs a positive number of seconds", GUEST_EXIT_USAGE);
     NSArray<NSString *> *positional = args.positional;
 
     if ([sub isEqualToString:@"sessions"]) {
+        // Permission check point: capability "web", target "sessions" (it
+        // lists the URL and title of every session), before reading them.
         __block NSMutableArray *list = [NSMutableArray array];
         guest_on_main(5, ^{
             for (TermiosWebSession *session in web_sessions.allValues)
@@ -1023,8 +1083,19 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             if (web_sessions == nil)
                 web_sessions = [NSMutableDictionary dictionary];
             session = web_sessions[session_name];
-            if (session != nil)
+            if (session != nil) {
+                // Reusing a session with other options would, for example,
+                // drive a persistent store the caller expected to be empty.
+                if (session.persistent != persistent ||
+                        (fixed && !CGSizeEqualToSize(session.viewport, CGSizeMake(width, height))) ||
+                        (headless && session.shown) || (agent != nil)) {
+                    problem = [NSString stringWithFormat:@"session %@ is already open with other options%@; close it "
+                            "first or use another --session", session_name,
+                            session.persistent ? @" (persistent)" : @""];
+                    session = nil;
+                }
                 return;
+            }
             if (web_sessions.count >= WEB_SESSION_LIMIT) {
                 problem = @"too many sessions; close one first";
                 return;
@@ -1044,6 +1115,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             created = YES;
             web_sessions[session_name] = session;
         });
+        if (session == nil && [problem containsString:@"other options"])
+            return web_fail(stdout_fd, @"session-options-differ", problem, 1);
         if (session == nil)
             return web_fail(stdout_fd, problem != nil && [problem hasPrefix:@"too many"] ? @"too-many-sessions" :
                     @"not-foreground", problem ?: @"no answer from the main thread",
@@ -1107,8 +1180,14 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if (session == nil)
         return web_fail(stdout_fd, @"no-such-session",
                 [NSString stringWithFormat:@"no web session named %@; start one with open", session_name], 1);
-    // Permission check point: capability "web", target the session name
-    // (session_name) and subcommand, for every command on an open session.
+    // Permission check point: capability "web", target the subcommand and the
+    // session's current main-frame host (session.webView.URL.host, read on
+    // the main thread now: pages change origin by themselves), noting
+    // session.persistent, for every command on an open session. eval,
+    // cookies, storage, html and text read everything the page's origin can
+    // see. goto is checked separately with the URL's host. WebKit parses URLs
+    // itself, so a broker that must hold a host to the approved one re-checks
+    // it in decidePolicyForNavigationAction, which also sees redirects.
 
     if ([sub isEqualToString:@"show"] || [sub isEqualToString:@"hide"]) {
         bool show = [sub isEqualToString:@"show"];
@@ -1145,6 +1224,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             if (url == nil || url.host.length == 0 ||
                     !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
                 return web_fail(stdout_fd, @"usage", @"goto takes one http or https URL", GUEST_EXIT_USAGE);
+            // Permission check point: capability "web", target the URL's host
+            // (url.host), as for open, before navigating.
         }
         __block BOOL possible = YES;
         guest_on_main(5, ^{
@@ -1173,8 +1254,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if ([sub isEqualToString:@"wait"]) {
         double limit = timeout > 0 ? timeout : WEB_WAIT_TIMEOUT;
         if (args.values[@"--ms"] != nil) {
-            long ms = [args.values[@"--ms"] integerValue];
-            if (ms <= 0 || ms > WEB_SLEEP_LIMIT_MS)
+            long ms = 0;
+            if (!web_integer(args.values[@"--ms"], 1, WEB_SLEEP_LIMIT_MS, &ms))
                 return web_fail(stdout_fd, @"usage", @"--ms takes 1 to 60000", GUEST_EXIT_USAGE);
             dispatch_semaphore_t never = dispatch_semaphore_create(0);
             guest_wait(never, ms / 1000.0);
@@ -1262,8 +1343,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if ([sub isEqualToString:@"query"]) {
         if (positional.count != 1)
             return web_fail(stdout_fd, @"usage", @"query takes one TARGET", GUEST_EXIT_USAGE);
-        NSInteger limit = args.values[@"--limit"] != nil ? [args.values[@"--limit"] integerValue] : 50;
-        if (limit <= 0 || limit > 1000)
+        long limit = 50;
+        if (args.values[@"--limit"] != nil && !web_integer(args.values[@"--limit"], 1, 1000, &limit))
             return web_fail(stdout_fd, @"usage", @"--limit takes 1 to 1000", GUEST_EXIT_USAGE);
         return web_print(stdout_fd, web_driver_call(session, @"return __termios.query(target, limit);",
                 @{@"target": web_target(positional[0]), @"limit": @(limit)}, WEB_WAIT_TIMEOUT), nil);
@@ -1273,8 +1354,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             return web_fail(stdout_fd, @"usage", @"eval takes one SCRIPT", GUEST_EXIT_USAGE);
         NSString *script = positional[0];
         double limit = timeout > 0 ? timeout : WEB_WAIT_TIMEOUT;
-        // The page's own world, awaiting a returned Promise; a script that is
-        // not an expression falls back to plain evaluation.
+        // The page's own world, awaiting a returned Promise when the script is
+        // an expression; run exactly once either way.
         id result = on_main_async(limit, ^(void (^done)(id)) {
             void (^finish)(id, NSError *) = ^(id value, NSError *error) {
                 if (error != nil)
@@ -1285,16 +1366,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
                 else
                     done(@{@"result": [value description]});
             };
-            [session.webView callAsyncJavaScript:[NSString stringWithFormat:@"return await (\n%@\n);", script]
-                    arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-                    completionHandler:^(id value, NSError *error) {
-                NSString *message = error.userInfo[@"WKJavaScriptExceptionMessage"];
-                if (error != nil && [message containsString:@"SyntaxError"]) {
-                    [session.webView evaluateJavaScript:script completionHandler:finish];
-                    return;
-                }
-                finish(value, error);
-            }];
+            guest_web_evaluate(session.webView, script, finish);
         });
         if (result == nil)
             return web_fail(stdout_fd, @"timeout", [NSString stringWithFormat:@"no result within %g s", limit],
@@ -1312,15 +1384,17 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
                 stdout_fd);
     }
     if ([sub isEqualToString:@"console"] || [sub isEqualToString:@"network"]) {
-        long since = args.values[@"--since"] != nil ? [args.values[@"--since"] integerValue] : 0;
+        long since = 0;
+        if (args.values[@"--since"] != nil && !web_integer(args.values[@"--since"], 0, LONG_MAX, &since))
+            return web_fail(stdout_fd, @"usage", @"--since takes a sequence number", GUEST_EXIT_USAGE);
         return web_log(session, [sub isEqualToString:@"console"], since > 0 ? (NSUInteger) since : 0, stdout_fd);
     }
     if ([sub isEqualToString:@"viewport"]) {
         int width = 0, height = 0;
         if (positional.count != 1 || !guest_parse_viewport(positional[0].UTF8String, &width, &height))
             return web_fail(stdout_fd, @"usage", @"viewport takes WIDTHxHEIGHT", GUEST_EXIT_USAGE);
-        double scale = args.values[@"--scale"] != nil ? [args.values[@"--scale"] doubleValue] : 1;
-        if (scale < 0.25 || scale > 5)
+        double scale = 1;
+        if (args.values[@"--scale"] != nil && !web_decimal(args.values[@"--scale"], 0.25, 5, &scale))
             return web_fail(stdout_fd, @"usage", @"--scale takes 0.25 to 5", GUEST_EXIT_USAGE);
         NSString *agent = args.values[@"--user-agent"];
         guest_on_main(5, ^{
@@ -1337,30 +1411,59 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     }
     if ([sub isEqualToString:@"cookies"]) {
         bool clear = args.values[@"--clear"] != nil;
+        bool persistent_scope = session.persistent;
         id cookies = on_main_async(10, ^(void (^done)(id)) {
             WKWebsiteDataStore *store = session.webView.configuration.websiteDataStore;
+            // A persistent session shares the app's store with every site
+            // ever signed in to; only the current host's cookies are listed
+            // or cleared there.
+            NSString *host = session.webView.URL.host.lowercaseString ?: @"";
+            BOOL scoped = session.persistent;
+            BOOL (^matches)(NSHTTPCookie *) = ^BOOL(NSHTTPCookie *cookie) {
+                NSString *domain = cookie.domain.lowercaseString;
+                if ([domain hasPrefix:@"."])
+                    domain = [domain substringFromIndex:1];
+                return !scoped || [host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]];
+            };
             void (^list)(void) = ^{
                 [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
                     NSMutableArray *out = [NSMutableArray array];
-                    for (NSHTTPCookie *cookie in all)
+                    for (NSHTTPCookie *cookie in all) {
+                        if (!matches(cookie))
+                            continue;
                         [out addObject:@{@"name": cookie.name, @"value": string_value(cookie.value, 4096),
                                 @"domain": cookie.domain, @"path": cookie.path, @"secure": @(cookie.secure),
                                 @"http_only": @(cookie.HTTPOnly),
                                 @"expires": cookie.expiresDate != nil ?
                                         @((long long) cookie.expiresDate.timeIntervalSince1970) : [NSNull null]}];
+                    }
                     done(out);
                 }];
             };
-            if (clear)
+            if (clear && !scoped) {
                 [store removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies]
                            modifiedSince:NSDate.distantPast completionHandler:list];
-            else
+            } else if (clear) {
+                [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
+                    dispatch_group_t group = dispatch_group_create();
+                    for (NSHTTPCookie *cookie in all) {
+                        if (!matches(cookie))
+                            continue;
+                        dispatch_group_enter(group);
+                        [store.httpCookieStore deleteCookie:cookie completionHandler:^{
+                            dispatch_group_leave(group);
+                        }];
+                    }
+                    dispatch_group_notify(group, dispatch_get_main_queue(), list);
+                }];
+            } else {
                 list();
+            }
         });
         if (cookies == nil)
             return web_fail(stdout_fd, @"timeout", @"no answer from the cookie store", GUEST_EXIT_TIMEOUT);
         guest_print_json(stdout_fd, @{@"ok": @YES, @"session": session_name, @"cookies": cookies,
-                @"cleared": @(clear)});
+                @"cleared": @(clear), @"scope": persistent_scope ? @"host" : @"session"});
         return 0;
     }
     if ([sub isEqualToString:@"storage"]) {

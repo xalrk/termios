@@ -52,6 +52,9 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 // Compiles the web sessions' content rules; call once at startup.
 void guest_web_prepare(void);
+@class WKWebView;
+// Main thread: runs a guest script once in the page's world (see GuestWeb.m).
+void guest_web_evaluate(WKWebView *view, NSString *script, void (^done)(id value, NSError *error));
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
