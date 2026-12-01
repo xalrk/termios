@@ -226,6 +226,16 @@ static bool bind_mount_translate_path(const char *path, char *out_path, size_t o
     return i >= 0;
 }
 
+/* The table slot of the mount a path is under, or -1. */
+static int bind_mount_slot(const char *path) {
+    char normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, false);
+    pthread_rwlock_unlock(&g_bind_lock);
+    return i;
+}
+
 /* Check if a path is at or under a bind mount prefix. */
 static bool is_under_bind_mount(const char *path) {
     char normalized[MAX_PATH];
@@ -740,6 +750,10 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     /* A link to a file on a read-only mount would let it be written. */
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
+    /* A hard link across a mount's edge would keep the file reachable after
+     * the folder is unmounted; Linux answers EXDEV across mounts too. */
+    if (bind_mount_slot(src) != bind_mount_slot(dst))
+        return _EXDEV;
     /* A file in a mounted folder has no row until it is first looked up. */
     if (is_under_bind_mount(src))
         bind_mount_ensure_inode(fs, mount, src);

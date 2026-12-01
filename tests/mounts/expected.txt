@@ -39,6 +39,7 @@ host_symlink_escape ok Host links pointing out of the folder, absolute or with .
 see_swap ok Read a host file that the host later replaces with a link
 link_unseen ok A hard link to a host file the guest never looked up works and does not abort
 long_host_path ok A path that fits the guest but not the host fails with ENAMETOOLONG
+link_out_refused ok A hard link from a mounted file into the guest filesystem fails with EXDEV
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
 mtime_ns ok Nanoseconds of the modification time survive
