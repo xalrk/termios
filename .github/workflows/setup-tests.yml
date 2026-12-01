@@ -7,6 +7,14 @@ name: Setup tests
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: all, or diagnose for the system-call traces only
+        type: choice
+        options:
+          - all
+          - diagnose
+        default: all
   push:
     branches:
       - feature/setup-profiles
@@ -43,7 +51,7 @@ jobs:
             sh -n "$f"
             echo "sh -n ok: $f"
           done
-          bash -n tools/setup/ci/make-assets.sh
+          bash -n tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
           python3 -m py_compile tools/setup/ci/compat.py tools/setup/ci/render.py
 
       - name: ShellCheck
@@ -58,7 +66,7 @@ jobs:
           shellcheck -s sh -S warning -e SC2034,SC2088,SC2154,SC3043 \
             tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
             tools/setup/profiles/*.sh tools/setup/ci/checks.sh
-          shellcheck -S warning tools/setup/ci/make-assets.sh
+          shellcheck -S warning tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
 
       - name: Bun pin matches the root filesystem packaging script
         run: |
@@ -94,6 +102,7 @@ jobs:
 
   guest:
     name: ${{ matrix.group }}
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -232,10 +241,56 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  diagnose:
+    name: Trace failing commands
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      WORK: ${{ github.workspace }}/../compat-work
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3
+
+      - name: Build the runtime and a system-call tracing build
+        run: |
+          make build-arm64-linux
+          meson setup build-arm64-strace -Dguest_arch=arm64 --buildtype=release -Dlog=strace
+          ninja -C build-arm64-strace ish
+
+      - name: Prepare the guest
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish build-arm64-linux/ish --work "$WORK"
+
+      - name: Trace
+        run: |
+          sudo bash tools/setup/ci/diagnose.sh build-arm64-linux/ish build-arm64-strace/ish \
+            "$WORK/fakefs" "$GITHUB_WORKSPACE/diagnose"
+          sudo chown -R "$(id -u)" diagnose
+
+      - name: Upload traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnose
+          path: diagnose/
+          if-no-files-found: warn
+          retention-days: 14
+
   report:
     name: Compatibility table
     needs: guest
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
