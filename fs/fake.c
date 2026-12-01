@@ -596,6 +596,9 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         fake_stat->atime = platform_stat_atime_sec(&real_stat);
         fake_stat->mtime = platform_stat_mtime_sec(&real_stat);
         fake_stat->ctime = platform_stat_ctime_sec(&real_stat);
+        fake_stat->atime_nsec = platform_stat_atime_nsec(&real_stat);
+        fake_stat->mtime_nsec = platform_stat_mtime_nsec(&real_stat);
+        fake_stat->ctime_nsec = platform_stat_ctime_nsec(&real_stat);
         err = 0;
     } else {
         err = realfs.stat(mount, path, fake_stat);

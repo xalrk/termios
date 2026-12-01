@@ -34,7 +34,7 @@ host_symlink_escape ok Host links pointing out of the folder, absolute or with .
 see_swap ok Read a host file that the host later replaces with a link
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
-mtime_ns no Nanoseconds of the modification time survive
+mtime_ns ok Nanoseconds of the modification time survive
 mtime_advances ok A later write moves the modification time forward
 mtime_matches_guest_fs ok Modification times on the mount and in the guest filesystem agree
 flock_guest ok flock between two guest processes
