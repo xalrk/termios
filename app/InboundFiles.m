@@ -462,7 +462,8 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     NSString *text = [lines componentsJoinedByString:@"\n"];
     NSLog(@"inbound files: %@", text);
     if (landed.count > 0)
-        guest_activity_record(@"Files received", pathToCopy, @"allowed: sent by the user from another app", @"iOS", YES);
+        guest_activity_record(@"Files received", guest_activity_escape(pathToCopy),
+                @"allowed: sent by the user from another app", @"iOS", YES);
     UIWindow *window = foreground_window();
     if (window == nil || text.length == 0)
         return;

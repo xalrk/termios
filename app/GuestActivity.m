@@ -4,6 +4,8 @@
 
 #import <Foundation/Foundation.h>
 #import "GuestActivity.h"
+#include <stdlib.h>
+#include "GuestPolicyCore.h"
 #ifndef GUEST_POLICY_STANDALONE
 #import <UIKit/UIKit.h>
 #import "GuestPolicyViewController.h"
@@ -25,13 +27,17 @@ NSNotificationName const GuestActivityChangedNotification = @"GuestActivityChang
 @implementation GuestActivityEntry
 @end
 
+// Denials and answers to prompts are kept apart from routine allowed
+// requests, so a burst of the latter cannot push them out.
 static NSMutableArray<GuestActivityEntry *> *entries;
+static NSMutableArray<GuestActivityEntry *> *important;
 static NSObject *entries_lock;
 static dispatch_once_t entries_once;
 
 static void entries_init(void) {
     dispatch_once(&entries_once, ^{
         entries = [NSMutableArray array];
+        important = [NSMutableArray array];
         entries_lock = [NSObject new];
     });
 }
@@ -52,18 +58,31 @@ void guest_activity_record(NSString *capability, NSString *target, NSString *dec
     entry.decision = decision ?: @"";
     entry.process = process ?: @"";
     entry.allowed = allowed;
+    bool kept = !allowed || [entry.decision containsString:@"by the user"];
     @synchronized (entries_lock) {
-        [entries insertObject:entry atIndex:0];
-        if (entries.count > GUEST_ACTIVITY_LIMIT)
-            [entries removeObjectsInRange:NSMakeRange(GUEST_ACTIVITY_LIMIT, entries.count - GUEST_ACTIVITY_LIMIT)];
+        NSMutableArray *list = kept ? important : entries;
+        [list insertObject:entry atIndex:0];
+        if (list.count > GUEST_ACTIVITY_LIMIT)
+            [list removeObjectsInRange:NSMakeRange(GUEST_ACTIVITY_LIMIT, list.count - GUEST_ACTIVITY_LIMIT)];
     }
     post_changed();
+}
+
+NSString *guest_activity_escape(NSString *text) {
+    char *escaped = guest_display_escape(text.UTF8String ?: "", 200);
+    NSString *result = escaped != NULL ? [NSString stringWithUTF8String:escaped] : nil;
+    free(escaped);
+    return result ?: @"";
 }
 
 NSArray<GuestActivityEntry *> *guest_activity_entries(void) {
     entries_init();
     @synchronized (entries_lock) {
-        return [entries copy];
+        NSArray *all = [important arrayByAddingObjectsFromArray:entries];
+        return [all sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(GuestActivityEntry *a,
+                GuestActivityEntry *b) {
+            return [b.date compare:a.date];
+        }];
     }
 }
 
@@ -71,6 +90,7 @@ void guest_activity_clear(void) {
     entries_init();
     @synchronized (entries_lock) {
         [entries removeAllObjects];
+        [important removeAllObjects];
     }
     post_changed();
 }

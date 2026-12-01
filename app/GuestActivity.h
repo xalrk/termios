@@ -6,6 +6,7 @@
 
 #import <Foundation/Foundation.h>
 
+// Per kind: denials and prompt answers, and routine allowed requests.
 #define GUEST_ACTIVITY_LIMIT 200
 
 @interface GuestActivityEntry : NSObject
@@ -21,6 +22,9 @@
 // Any thread. Text is shown as given; callers escape guest text first.
 void guest_activity_record(NSString *capability, NSString *target, NSString *decision, NSString *process,
         BOOL allowed);
+// Guest-chosen text (file names, paths) made safe for the log: controls and
+// bidirectional characters escaped, at most 200 characters.
+NSString *guest_activity_escape(NSString *text);
 // Newest first.
 NSArray<GuestActivityEntry *> *guest_activity_entries(void);
 void guest_activity_clear(void);

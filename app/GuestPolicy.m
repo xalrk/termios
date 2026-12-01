@@ -345,8 +345,15 @@ static void record_activity(const struct guest_capability_info *info, const char
         NSString *decision, NSString *process, bool allowed, bool test) {
     NSString *target = display(key != NULL && key[0] != '\0' ? key : (detail != NULL ? detail : ""),
             DISPLAY_TARGET_CHARS);
+    // Labelled rows read as one line in the log.
+    target = [target stringByReplacingOccurrencesOfString:@"\\u{001E}" withString:@"; "];
     if (test)
         decision = [@"test, " stringByAppendingString:decision];
+    // Allowed device facts and haptics are routine and cheap to repeat; left
+    // out so they cannot flush what matters from the log.
+    if (allowed && !test && (info == guest_capability_get(GUEST_CAP_INFO) ||
+            info == guest_capability_get(GUEST_CAP_HAPTIC)))
+        return;
     guest_activity_record(@(info->title), target, decision, process, allowed);
     if (allowed && info->flash && !test)
         guest_activity_flash(target.length > 0 ? [NSString stringWithFormat:@"%@: %@", @(info->title), target] :
