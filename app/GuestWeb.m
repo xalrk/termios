@@ -141,7 +141,7 @@ API_AVAILABLE(ios(14.0))
 - (void)applyUserAgent:(NSString *)agent;
 - (void)layout;
 - (BOOL)hostHeadless;
-- (BOOL)hostShown;
+- (UINavigationController *)makeSheet;
 - (void)close;
 - (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame;
 - (void)navigateWith:(void (^)(void))start done:(void (^)(NSString *error))done;
@@ -311,10 +311,9 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
     return YES;
 }
 
-- (BOOL)hostShown {
-    UIViewController *presenter = guest_presenter();
-    if (presenter == nil)
-        return NO;
+// The sheet for a shown session; the caller presents it through
+// guest_run_ui, so it takes its turn with other commands' sheets and alerts.
+- (UINavigationController *)makeSheet {
     UIViewController *controller = [UIViewController new];
     controller.view.backgroundColor = UIColor.systemBackgroundColor;
     UILabel *title = [UILabel new];
@@ -338,10 +337,9 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
     navigation.modalInPresentation = YES;
     self.window.hidden = YES;
     self.sheet = navigation;
-    [presenter presentViewController:navigation animated:YES completion:nil];
     [self layout];
     [self updateLabel];
-    return YES;
+    return navigation;
 }
 
 - (void)closeTapped {
@@ -641,6 +639,40 @@ static id on_main_async(double seconds, void (^start)(void (^done)(id result))) 
     if (!guest_wait(finished, seconds))
         return nil;
     return result;
+}
+
+// Presents a session's sheet with the same serialisation as other commands:
+// exit 6 while another sheet or alert is up, 3 in the background. On failure
+// the session goes back behind the terminal.
+API_AVAILABLE(ios(14.0))
+static int web_present(TermiosWebSession *session, int stderr_fd, const char *name) {
+    int status = guest_run_ui(15, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
+            void (^finish)(int)) {
+        UINavigationController *sheet = [session makeSheet];
+        [presenter presentViewController:sheet animated:YES completion:^{
+            finish(0);
+        }];
+        return sheet;
+    }, NULL);
+    if (status != 0) {
+        guest_on_main(5, ^{
+            if (!session.shown)
+                [session hostHeadless];
+        });
+    }
+    return status;
+}
+
+static int web_ui_failure(int fd, int status) {
+    switch (status) {
+        case GUEST_EXIT_BUSY:
+            return web_fail(fd, @"busy", @"another command is showing a sheet or alert", GUEST_EXIT_BUSY);
+        case GUEST_EXIT_BACKGROUND:
+            return web_fail(fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
+        case GUEST_EXIT_TIMEOUT:
+            return web_fail(fd, @"timeout", @"the sheet could not be shown in time", GUEST_EXIT_TIMEOUT);
+    }
+    return web_fail(fd, @"not-shown", @"the system did not show the sheet", status == 0 ? 1 : status);
 }
 
 @interface TermiosWebArguments : NSObject
@@ -986,6 +1018,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         bool fixed = args.values[@"--viewport"] != nil;
         __block TermiosWebSession *session = nil;
         __block NSString *problem = nil;
+        __block BOOL created = NO;
         guest_on_main(10, ^{
             if (web_sessions == nil)
                 web_sessions = [NSMutableDictionary dictionary];
@@ -1000,22 +1033,71 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
                     viewport:CGSizeMake(width, height) userAgent:agent];
             session.fixedViewport = fixed;
             session.localTarget = guest_local_host(url.host);
-            if (!(headless ? [session hostHeadless] : [session hostShown])) {
+            // A shown session is first hosted behind the terminal, then its
+            // sheet is presented in turn below.
+            if (![session hostHeadless]) {
                 [session close];
                 session = nil;
                 problem = @"TermiOS is not in the foreground";
                 return;
             }
+            created = YES;
             web_sessions[session_name] = session;
         });
         if (session == nil)
             return web_fail(stdout_fd, problem != nil && [problem hasPrefix:@"too many"] ? @"too-many-sessions" :
                     @"not-foreground", problem ?: @"no answer from the main thread",
                     problem != nil && [problem hasPrefix:@"too many"] ? 1 : GUEST_EXIT_BACKGROUND);
+        if (created && !headless) {
+            int status = web_present(session, stderr_fd, name);
+            if (status != 0) {
+                guest_on_main(5, ^{
+                    [session close];
+                    if (web_sessions[session_name] == session)
+                        [web_sessions removeObjectForKey:session_name];
+                });
+                return web_ui_failure(stdout_fd, status);
+            }
+        }
         return web_navigate(session, timeout > 0 ? timeout : WEB_LOAD_TIMEOUT, stdout_fd, ^(TermiosWebSession *s) {
             s.localTarget = guest_local_host(url.host);
             [s.webView loadRequest:[NSURLRequest requestWithURL:url]];
         });
+    }
+
+    if ([sub isEqualToString:@"close"]) {
+        // Permission check point: capability "web", target the session name,
+        // or every session with --all, before anything is closed.
+        bool all = args.values[@"--all"] != nil;
+        __block NSUInteger closed = 0;
+        __block BOOL busy = NO, found = NO;
+        guest_on_main(5, ^{
+            NSArray *names = all ? web_sessions.allKeys : @[session_name];
+            // Dismissing a sheet with an alert on top would tear the alert
+            // down without its answer.
+            for (NSString *key in names) {
+                if (web_sessions[key].sheet.presentedViewController != nil)
+                    busy = YES;
+                if (web_sessions[key] != nil)
+                    found = YES;
+            }
+            if (busy)
+                return;
+            for (NSString *key in names) {
+                if (web_sessions[key] == nil)
+                    continue;
+                [web_sessions[key] close];
+                [web_sessions removeObjectForKey:key];
+                closed++;
+            }
+        });
+        if (busy)
+            return web_fail(stdout_fd, @"busy", @"a sheet or alert is shown over the session", GUEST_EXIT_BUSY);
+        if (!found && !all)
+            return web_fail(stdout_fd, @"no-such-session",
+                    [NSString stringWithFormat:@"no web session named %@", session_name], 1);
+        guest_print_json(stdout_fd, @{@"ok": @YES, @"closed": all ? @"all" : session_name, @"count": @(closed)});
+        return 0;
     }
 
     __block TermiosWebSession *session = nil;
@@ -1028,26 +1110,27 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     // Permission check point: capability "web", target the session name
     // (session_name) and subcommand, for every command on an open session.
 
-    if ([sub isEqualToString:@"close"]) {
-        bool all = args.values[@"--all"] != nil;
-        guest_on_main(5, ^{
-            NSArray *names = all ? web_sessions.allKeys : @[session_name];
-            for (NSString *key in names) {
-                [web_sessions[key] close];
-                [web_sessions removeObjectForKey:key];
-            }
-        });
-        guest_print_json(stdout_fd, @{@"ok": @YES, @"closed": all ? @"all" : session_name});
-        return 0;
-    }
     if ([sub isEqualToString:@"show"] || [sub isEqualToString:@"hide"]) {
         bool show = [sub isEqualToString:@"show"];
         if (!guest_foreground(3))
             return web_fail(stdout_fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
-        __block BOOL ok = NO;
+        __block BOOL ok = NO, shown = NO, busy = NO;
         guest_on_main(5, ^{
-            ok = show ? (session.shown || [session hostShown]) : [session hostHeadless];
+            shown = session.shown;
+            busy = session.sheet.presentedViewController != nil;
+            if (!show && !busy)
+                ok = [session hostHeadless];
         });
+        if (busy)
+            return web_fail(stdout_fd, @"busy", @"a sheet or alert is shown over the session", GUEST_EXIT_BUSY);
+        if (show && !shown) {
+            int status = web_present(session, stderr_fd, name);
+            if (status != 0)
+                return web_ui_failure(stdout_fd, status);
+            ok = YES;
+        } else if (show) {
+            ok = YES;
+        }
         if (!ok)
             return web_fail(stdout_fd, @"not-foreground", @"the session could not be moved", 1);
         guest_print_json(stdout_fd, @{@"ok": @YES, @"session": session_name, @"mode": show ? @"shown" : @"headless"});
