@@ -221,6 +221,53 @@ with an action that outputs text, such as Stop and Output. While Shortcuts is
 in front, TermiOS keeps running only if `termios-keepalive` is on; otherwise
 the waiting command resumes when TermiOS returns.
 
+## termios-preview
+
+```sh
+termios-preview URL [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k]
+```
+
+Shows an `http` or `https` page in a sheet with a web view, a Close button and
+the page title and address. It lets a program running in the guest see what a
+page it serves looks like, for example `termios-preview http://127.0.0.1:8000/`.
+The app allows plain HTTP to local addresses (`NSAllowsLocalNetworking`) and to
+nothing else.
+
+| Option | Effect |
+|---|---|
+| `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
+| `-e JAVASCRIPT` | Evaluate a script after the load and report its result. The result has to be JSON-compatible; a Promise is not awaited. |
+| `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
+| `-T SECONDS` | Give up on the load after this long (default 30). |
+| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"..."}`. |
+| `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
+
+With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
+work is done, so the command can run in scripts. Otherwise the command prints
+its summary when the page has loaded and returns when Close is tapped.
+
+The summary is one JSON object:
+
+| Key | Value |
+|---|---|
+| `url`, `final_url` | Requested address and the address after redirects. |
+| `title` | Page title. |
+| `status` | HTTP status of the main document, or `null`. |
+| `load_ms` | Time until the load finished or failed. |
+| `error` | Why the load failed, or `null`. |
+| `result`, `result_error` | With `-e`: the script's result and any exception message. |
+| `snapshot`, `snapshot_error` | With `-s`: the file written, or why there is none. |
+
+The command exits 0 when the page loaded with a status below 400 and every
+requested step succeeded, 1 when the load failed, the status was 400 or higher,
+a step failed or the sheet was closed before the load finished, 3 when TermiOS
+was not in the foreground and 4 when the load timed out.
+
+```sh
+python3 -m http.server 8000 &
+termios-preview http://127.0.0.1:8000/ -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png
+```
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,

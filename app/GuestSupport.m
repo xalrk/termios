@@ -55,8 +55,11 @@ void guest_print_json(int fd, NSDictionary *object) {
             [NSJSONSerialization dataWithJSONObject:object options:options error:nil] : nil;
     if (data == nil)
         data = [@"{\"error\":\"output is not valid JSON\"}" dataUsingEncoding:NSUTF8StringEncoding];
-    const char *bytes = data.bytes;
-    size_t remaining = data.length;
+    // One write per line, so lines from different threads do not interleave.
+    NSMutableData *line = [data mutableCopy];
+    [line appendBytes:"\n" length:1];
+    const char *bytes = line.bytes;
+    size_t remaining = line.length;
     while (remaining > 0) {
         ssize_t written = write(fd, bytes, remaining);
         if (written < 0 && errno == EINTR)
@@ -66,8 +69,6 @@ void guest_print_json(int fd, NSDictionary *object) {
         bytes += written;
         remaining -= (size_t) written;
     }
-    while (write(fd, "\n", 1) < 0 && errno == EINTR)
-        ;
 }
 
 NSData *guest_read_fd(int fd, size_t limit) {

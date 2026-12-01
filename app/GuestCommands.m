@@ -230,6 +230,7 @@ static const struct {
     {"termios-say", guest_say_main},
     {"termios-haptic", guest_haptic_main},
     {"termios-shortcut", guest_shortcut_main},
+    {"termios-preview", guest_preview_main},
 };
 
 void guest_commands_init(void) {
