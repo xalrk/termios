@@ -27,6 +27,17 @@ dword_t syscall_silent_stub(void) {
 dword_t syscall_success_stub(void) {
     return 0;
 }
+// Quiet refusals with the errno a real kernel gives an unprivileged caller
+// (or a kernel built without the feature), for calls runtimes probe.
+dword_t syscall_eperm_stub(void) {
+    return _EPERM;
+}
+dword_t syscall_eacces_stub(void) {
+    return _EACCES;
+}
+dword_t syscall_eopnotsupp_stub(void) {
+    return _EOPNOTSUPP;
+}
 
 // Syscall table is defined in arch-specific files (kernel/arch/*/calls.c)
 extern syscall_t syscall_table[];

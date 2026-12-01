@@ -325,6 +325,9 @@ typedef int64_t (*syscall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 dword_t syscall_stub(void);
 dword_t syscall_silent_stub(void);
 dword_t syscall_success_stub(void);
+dword_t syscall_eperm_stub(void);
+dword_t syscall_eacces_stub(void);
+dword_t syscall_eopnotsupp_stub(void);
 
 
 #endif
