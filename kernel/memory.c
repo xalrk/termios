@@ -781,7 +781,11 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
             if (entry->data->fd != NULL || !P_WRITABLE(flags))
                 continue;
         } else if (!anon_page_is_charged(flags)) {
-            // Never written (or a shared page mapped inaccessible): zero.
+            // Never written: zero.
+            continue;
+        } else if (flags & P_SHARED) {
+            // Linux drops only this mapping's page-table entry; the shared
+            // contents stay for every mapper, this one included.
             continue;
         } else if (flags & P_COW) {
             // The backing is shared with another address space: give this
@@ -795,7 +799,7 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
         // protection (pt_set_flags never removes host access).
         asbestos_invalidate_page(mem->mmu.asbestos, page);
         memset((char *)entry->data->data + entry->offset, 0, PAGE_SIZE);
-        if ((flags & P_ANONYMOUS) && !(flags & P_SHARED)) {
+        if (flags & P_ANONYMOUS) {
             entry->flags = flags & ~P_CHARGED;
 #if ANON_MMAP_LIMIT_PAGES > 0
             anon_pages_unreserve(1);
