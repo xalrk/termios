@@ -234,7 +234,9 @@ static int clipboard_close(clip_fd *fd) {
 
 static int clipboard_open(int major, int minor, clip_fd *fd) {
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-    if ((!(fd->flags & O_TRUNC_) && guest_policy_device_open(GUEST_CAP_CLIPBOARD_READ) != 0) ||
+    // By access mode, not O_TRUNC: any descriptor that can read gets the
+    // clipboard on its first read.
+    if (((fd->flags & O_ACCMODE_) != O_WRONLY_ && guest_policy_device_open(GUEST_CAP_CLIPBOARD_READ) != 0) ||
             ((fd->flags & (O_WRONLY_ | O_RDWR_)) && guest_policy_device_open(GUEST_CAP_CLIPBOARD_WRITE) != 0))
         return _EACCES;
 #endif
