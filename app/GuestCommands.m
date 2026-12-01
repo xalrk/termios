@@ -6,21 +6,17 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <CoreLocation/CoreLocation.h>
-#import <UserNotifications/UserNotifications.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "GuestCommands.h"
 #import "GuestCommandsSupport.h"
+#import "KeepAlive.h"
 #import "GuestFiles.h"
-#include "LocationKeepAlive.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
-#define AUTHORIZATION_TIMEOUT_SECONDS 120
-#define NOTIFY_TIMEOUT_SECONDS 10
 
 // --- termios-open, xdg-open ---
 
@@ -72,164 +68,6 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     return 0;
 }
 
-// --- termios-notify ---
-
-@interface TermiosNotificationPresenter : NSObject <UNUserNotificationCenterDelegate>
-@end
-
-@implementation TermiosNotificationPresenter
-
-- (void)userNotificationCenter:(UNUserNotificationCenter *)center
-       willPresentNotification:(UNNotification *)notification
-         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
-    if (@available(iOS 14.0, *))
-        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
-                UNNotificationPresentationOptionSound);
-    else
-        completionHandler(UNNotificationPresentationOptionSound);
-}
-
-@end
-
-// The notification center keeps a weak reference to its delegate.
-static TermiosNotificationPresenter *notification_presenter;
-
-static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
-    const char *name = guest_command_name(argv);
-    if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-t TITLE] MESSAGE...\nPosts a local notification.\n", name);
-        return 0;
-    }
-    const char *title = "TermiOS";
-    int first = 1;
-    if (first < argc && strcmp(argv[first], "-t") == 0) {
-        if (first + 1 >= argc) {
-            dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-            return GUEST_EXIT_USAGE;
-        }
-        title = argv[first + 1];
-        first += 2;
-    }
-    if (first < argc && strcmp(argv[first], "--") == 0)
-        first++;
-    if (first >= argc) {
-        dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-        return GUEST_EXIT_USAGE;
-    }
-    @autoreleasepool {
-        NSMutableArray<NSString *> *words = [NSMutableArray array];
-        for (int i = first; i < argc; i++)
-            [words addObject:guest_string(argv[i])];
-
-        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (notification_presenter == nil)
-                notification_presenter = [TermiosNotificationPresenter new];
-            if (center.delegate == nil)
-                center.delegate = notification_presenter;
-        });
-
-        // Asks the user on first use; later calls return the stored decision.
-        dispatch_semaphore_t authorized = dispatch_semaphore_create(0);
-        __block BOOL granted = NO;
-        __block NSString *authorizationError = nil;
-        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
-                              completionHandler:^(BOOL allowed, NSError *error) {
-            granted = allowed;
-            authorizationError = error.localizedDescription;
-            dispatch_semaphore_signal(authorized);
-        }];
-        if (!guest_wait(authorized, AUTHORIZATION_TIMEOUT_SECONDS)) {
-            if (guest_cancelled())
-                return 1;
-            dprintf(stderr_fd, "%s: no answer to the notification permission request\n", name);
-            return 1;
-        }
-        if (!granted) {
-            dprintf(stderr_fd, "%s: notifications are not allowed for this app%s%s; enable them in Settings\n",
-                    name, authorizationError != nil ? ": " : "",
-                    authorizationError != nil ? authorizationError.UTF8String : "");
-            return 1;
-        }
-
-        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-        content.title = guest_string(title);
-        // A fixed subtitle marks the notification as coming from the guest.
-        content.subtitle = @"From a Linux program";
-        content.body = [words componentsJoinedByString:@" "];
-        content.sound = UNNotificationSound.defaultSound;
-        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
-                                                                              content:content
-                                                                              trigger:nil];
-        dispatch_semaphore_t posted = dispatch_semaphore_create(0);
-        __block NSString *postError = nil;
-        [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
-            postError = error.localizedDescription;
-            dispatch_semaphore_signal(posted);
-        }];
-        if (!guest_wait(posted, NOTIFY_TIMEOUT_SECONDS)) {
-            if (guest_cancelled())
-                return 1;
-            dprintf(stderr_fd, "%s: no answer from the notification system\n", name);
-            return 1;
-        }
-        if (postError != nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, postError.UTF8String);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-// --- termios-keepalive ---
-
-static const char *authorization_name(int status) {
-    switch (status) {
-        case kCLAuthorizationStatusNotDetermined: return "not determined";
-        case kCLAuthorizationStatusRestricted: return "restricted";
-        case kCLAuthorizationStatusDenied: return "denied";
-        case kCLAuthorizationStatusAuthorizedAlways: return "always";
-        case kCLAuthorizationStatusAuthorizedWhenInUse: return "when in use";
-        default: return "unknown";
-    }
-}
-
-static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
-    const char *name = guest_command_name(argv);
-    if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s on|off|status\nKeeps the app running in the background.\n", name);
-        return 0;
-    }
-    const char *action = argc == 2 ? argv[1] : "";
-    if (strcmp(action, "on") == 0) {
-        location_keepalive_set(true);
-    } else if (strcmp(action, "off") == 0) {
-        location_keepalive_set(false);
-    } else if (strcmp(action, "status") != 0) {
-        dprintf(stderr_fd, "usage: %s on|off|status\n", name);
-        return GUEST_EXIT_USAGE;
-    }
-    struct location_keepalive_state state;
-    location_keepalive_get(&state);
-    dprintf(stdout_fd, "keep-alive: %s\n", state.enabled ? "on" : "off");
-    dprintf(stdout_fd, "location permission: %s\n", authorization_name(state.authorization));
-    const char *session = "not held";
-    if (@available(iOS 17.0, *)) {
-        if (state.session)
-            session = "held";
-    } else {
-        session = "not available before iOS 17";
-    }
-    dprintf(stdout_fd, "background activity session: %s\n", session);
-    if (state.latest_age >= 0)
-        dprintf(stdout_fd, "latest location update: %.0f s ago\n", state.latest_age);
-    else
-        dprintf(stdout_fd, "latest location update: none\n");
-    return 0;
-}
-
 // --- termios: one command with subcommands ---
 
 // Interface versions of the commands, reported by termios info. A version
@@ -237,7 +75,7 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 // a feature a caller may need to detect.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
-        @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
+        @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @2, @"keepalive": @2,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
@@ -272,8 +110,8 @@ static const struct {
     {"version", version_main, "print the TermiOS version and build"},
     {"info", guest_info_main, "print device and app facts as JSON"},
     {"open", open_main, "open a URL in the browser or, with -a, in another app"},
-    {"notify", notify_main, "post a notification"},
-    {"keepalive", keepalive_main, "keep TermiOS running in the background (on|off|status)"},
+    {"notify", notify_command_main, "post a notification or ask a question"},
+    {"keepalive", keepalive_command_main, "keep TermiOS running in the background"},
     {"share", guest_share_main, "share files or stdin with the share sheet"},
     {"open-in", guest_open_in_main, "offer a file to another app"},
     {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
@@ -350,8 +188,6 @@ static const struct guest_command guest_commands[] = {
     {"termios-version", version_main},
     {"termios-open", open_main},
     {"xdg-open", open_main},
-    {"termios-notify", notify_main},
-    {"termios-keepalive", keepalive_main},
     {"termios-info", guest_info_main},
     {"termios-share", guest_share_main},
     {"termios-open-in", guest_open_in_main},

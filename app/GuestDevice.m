@@ -11,7 +11,7 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #import "GuestCommandsSupport.h"
-#include "LocationKeepAlive.h"
+#import "KeepAlive.h"
 
 // --- termios-info ---
 
@@ -96,9 +96,7 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
                 [NSURLVolumeAvailableCapacityForImportantUsageKey];
         info[@"disk_available_for_important_usage"] = important ?: [NSNull null];
 
-        struct location_keepalive_state keepalive;
-        location_keepalive_get(&keepalive);
-        info[@"keepalive"] = @(keepalive.enabled);
+        info[@"keepalive"] = @(keepalive_held());
         info[@"commands"] = guest_command_versions();
         guest_print_json(stdout_fd, info);
     }
