@@ -33,6 +33,23 @@ for lane in fakefs realfs; do
         echo "symlink-types: $lane guest matches native"
     fi
 done
+# A shared folder: its mount point is a host link that the guest sees as a
+# directory. Walkers that trust d_type must descend into it.
+mkdir -p "$TMP/share/sub"
+echo inner > "$TMP/share/sub/inner.txt"
+echo top > "$TMP/share/top.txt"
+walk=$(ISH_BIND_MOUNTS="/root/core-fixes-share=$TMP/share" timeout -k 3 30 "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    'find /root -name inner.txt; find /root -maxdepth 1 -name core-fixes-share -type d; ls -l /root | grep core-fixes-share | cut -c1' 2>&1) || true
+expected='/root/core-fixes-share/sub/inner.txt
+/root/core-fixes-share
+d'
+if [ "$walk" != "$expected" ]; then
+    echo "symlink-types: walking a shared folder differs"
+    printf 'expected:\n%s\ngot:\n%s\n' "$expected" "$walk"
+    failed=1
+else
+    echo "symlink-types: shared folder walked as a directory"
+fi
 [ "$failed" = 0 ] || exit 1
 cat "$TMP/guest.log"
 echo symlink-types-ok

@@ -1172,11 +1172,12 @@ retry:
     // Links, devices, FIFOs and sockets made in the guest are regular files
     // on the host, so the host's type is wrong for them: take the type
     // recorded in the database. Programs such as ripgrep trust d_type and
-    // would otherwise open a link to a directory as a file.
+    // would otherwise open a link to a directory as a file. The mount point
+    // of a shared folder is a host link recorded as a directory (or file).
     struct ish_stat ishstat;
     inode_t inode = 0;
     db_begin_read(fs);
-    if ((entry->type == DT_REG || entry->type == DT_UNKNOWN) &&
+    if ((entry->type == DT_REG || entry->type == DT_UNKNOWN || entry->type == DT_LNK) &&
             path_read_stat(fs, entry_path, &ishstat, &inode))
         entry->type = dirent_type_from_mode(ishstat.mode);
     else
