@@ -456,13 +456,17 @@ static void test_close_wakes_sleepers(void) {
             s[i] = (struct sleeper) {fd, i >= 3, 0};
             pthread_create(&t[i], NULL, sleeper_main, &s[i]);
         }
-        h_sleep_ms((unsigned) (round % 4) * 10);
-        h_close(fd);
+        // Let them block, then close. As in the kernel, the descriptor's
+        // memory outlives calls in progress; the bus must not touch it after
+        // close returns, and must not leave anyone asleep.
+        h_sleep_ms(30 + (unsigned) (round % 4) * 10);
+        fd->ops->close(fd);
         for (int i = 0; i < 5; i++) {
             pthread_join(t[i], NULL);
             CHECK(s[i].result == _EBADF, "round %d sleeper %d (%s) got %zd", round, i,
                     s[i].write ? "write" : "read", s[i].result);
         }
+        free(fd);
     }
 }
 
