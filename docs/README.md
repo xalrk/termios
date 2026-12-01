@@ -18,6 +18,8 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [guest-commands/web.md](guest-commands/web.md) | `termios preview`, the `termios web` driver and `termios serve`. |
 | [guest-commands/media.md](guest-commands/media.md) | `termios pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen` and `voices`. |
 | [guest-commands/device.md](guest-commands/device.md) | `termios info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts` and `selftest`. |
+| [GUEST_SETUP.md](GUEST_SETUP.md) | First-run setup with termios-setup: profiles, sizes, phone tips. |
+| [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md) | Generated table of developer tools under the emulator versus native. |
 | [FILES.md](FILES.md) | Mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, the event log, notifications that ask, memory and scheduled launches. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | The permission policy for Linux programs: capabilities, prompts, Keychain storage, safe mode and `termios-permissions`. |

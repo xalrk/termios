@@ -57,7 +57,7 @@ CC=clang make build-arm64-linux
 
 TermiOS is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
-[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published.
+[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios-setup`.
 
 ## Documentation
 
