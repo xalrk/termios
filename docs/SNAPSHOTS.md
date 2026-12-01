@@ -193,11 +193,37 @@ Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Nu
 
 ## Guest filesystem capabilities
 
-`tools/snapshot/tests/fscaps.py DIR...` probes a filesystem. Results inside the TermiOS guest, on the fakefs root and on `/tmp`:
+`tools/snapshot/tests/fscaps.py DIR...` probes a filesystem. Results inside the TermiOS guest (command-line runtime on the GitHub `ubuntu-24.04-arm` runner, Alpine 3.24.2 fakefs, running as root). `/root` and `/tmp` gave the same answers; both are stored in the fakefs.
 
-| Capability | fakefs (`/root`) | `/tmp` |
+| Capability | Result | Detail |
 |---|---|---|
-| _filled in from the CI run_ | | |
+| Hard links in one directory and across directories | yes | same inode, shared data, `st_nlink` counts correctly |
+| Hard link to a symlink | yes | |
+| Mode shared between hard links | yes | as on Linux |
+| Reflink (`FICLONE` ioctl), `cp --reflink=always` | no | `ENOTTY` |
+| `copy_file_range` | yes | copies data; no sharing |
+| Sparse files | yes | a 64 MiB file with one written block allocates 4 KiB on the host |
+| `SEEK_DATA` / `SEEK_HOLE` | no | `EINVAL` |
+| `rename` over an existing file | yes | a concurrent reader saw only the old or the new file in about 430 reads |
+| `rename` of a directory over an empty one; refusal over a non-empty one | yes | `ENOTEMPTY` |
+| `fsync`, `fdatasync`, `fsync` of a directory | yes | |
+| Modification time with nanoseconds | yes | no loss |
+| Symlink times (`lutimes`) | yes | |
+| `chown` to any IDs, `lchown` | yes | stored in the fakefs database |
+| Set-user-ID, set-group-ID, sticky bits | yes | |
+| `mkfifo`, `mknod` of a character device, Unix socket files | yes | |
+| Names with spaces, newlines, non-UTF-8 bytes, 255 bytes | yes | |
+| Extended attributes (`user.*`) | no | `ENOTSUP` |
+| `flock` between processes | yes, with the wrong error | see [emulator findings](#emulator-findings) |
+| `O_TMPFILE` | no | `EISDIR` |
+| Inode number kept across `rename` | yes | the stat cache relies on it |
+| Sequential write, 16 MiB with `fsync` | | 120 to 270 MiB/s on the runner |
+
+### Emulator findings
+
+- `flock` with `LOCK_NB` on a file another process holds returns `EPERM` instead of `EWOULDBLOCK`: `realfs_flock` in `fs/real.c` returns the host's `-1` instead of `errno_map()`. Any guest program that checks for `EWOULDBLOCK` treats a busy lock as an error. `termios-snapshot` accepts `EPERM` as "busy". Reproduce in the guest: `python3 -c 'import fcntl,os; a=os.open("/root/l",os.O_RDWR|os.O_CREAT); fcntl.flock(a,fcntl.LOCK_EX); b=os.open("/root/l",os.O_RDWR); fcntl.flock(b,fcntl.LOCK_EX|fcntl.LOCK_NB)'` raises `PermissionError` instead of `BlockingIOError`.
+- `ISH_BIND_MOUNTS` with a host directory that contains the fakefs (for example the repository checkout that holds `alpine-arm64-fakefs`) mounts the directory one level above: `compute_relative_path` in `fs/fake.c` counts one `..` too many when the target is an ancestor of the link's directory. Reproduce: `ISH_BIND_MOUNTS="/mnt/src=$PWD:ro" ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/ls /mnt/src` lists the parent of `$PWD`. The test runner copies the tools to a separate directory instead.
+- `SEEK_DATA`/`SEEK_HOLE`, `O_TMPFILE` and extended attributes are not implemented; nothing in these tools needs them.
 
 ## Host-level snapshots of the whole root
 
