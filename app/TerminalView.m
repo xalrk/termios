@@ -695,7 +695,12 @@ static BOOL consumeStickyKey(UIButton *key) {
 #pragma mark Keyboard Actions
 
 - (void)paste:(id)sender {
-    NSString *string = UIPasteboard.generalPasteboard.string;
+    [self pasteText:UIPasteboard.generalPasteboard.string];
+}
+
+// Pastes text that did not come from the clipboard (a drop, for example)
+// with the same safeguards as a paste; the clipboard is not touched.
+- (void)pasteText:(NSString *)string {
     if (string.length == 0)
         return;
     // The web view knows whether the program asked for bracketed paste.
