@@ -51,16 +51,16 @@ project() {
     } > "$tmp/$1/src/main.m"
 }
 
-project Newer 'void f(void) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5]; }'
+project Newer 'void f(void) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5 withConfiguration:nil]; }'
 $iab "$tmp/Newer" > "$tmp/newer.log" 2>&1
 st=$?
 [ $st -ne 0 ] && expect "API newer than MIN_IOS is refused" ok "only available on iOS 16.0" "$tmp/newer.log" || fail "API newer than MIN_IOS is refused"
 expect "hint for a newer API" ok "raise MIN_IOS" "$tmp/newer.log"
 
-project Guarded 'void f(void) { if (@available(iOS 16.0, *)) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5]; } }'
+project Guarded 'void f(void) { if (@available(iOS 16.0, *)) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5 withConfiguration:nil]; } }'
 if $iab "$tmp/Guarded" > "$tmp/guarded.log" 2>&1; then pass "API guarded by @available builds"; else fail "guarded API"; cat "$tmp/guarded.log"; fi
 
-project Newer16 'void f(void) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5]; }' 16.0
+project Newer16 'void f(void) { (void)[UIImage systemImageNamed:@"x" variableValue:0.5 withConfiguration:nil]; }' 16.0
 if $iab "$tmp/Newer16" > "$tmp/newer16.log" 2>&1; then pass "API builds when MIN_IOS allows it"; else fail "MIN_IOS 16"; cat "$tmp/newer16.log"; fi
 
 project Selector 'void f(UILabel *label) { [label setFrobnicate:1]; }'

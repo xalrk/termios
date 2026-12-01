@@ -72,7 +72,7 @@ enum { UIGestureRecognizerStateBegan = 1, UIGestureRecognizerStateChanged = 2, U
 
 typedef NSUInteger UIViewAnimationOptions;
 
-@class UIView, UIViewController, UINavigationController, UITabBarItem, UIImage, UIWindow, UITextField, UIPickerView,
+@class UIImageConfiguration, UIView, UIViewController, UINavigationController, UITabBarItem, UIImage, UIWindow, UITextField, UIPickerView,
     UITableView, UITableViewCell, UICollectionView, UICollectionViewCell;
 
 MINISDK_CLASS(UIKit, 2.0)
@@ -108,7 +108,9 @@ MINISDK_CLASS(UIKit, 2.0)
 MINISDK_CLASS(UIKit, 2.0)
 @interface UIImage : NSObject
 + (UIImage *)systemImageNamed:(NSString *)name MINISDK_IOS(13.0);
-+ (UIImage *)systemImageNamed:(NSString *)name variableValue:(double)value MINISDK_IOS(16.0);
++ (UIImage *)systemImageNamed:(NSString *)name
+                variableValue:(double)value
+            withConfiguration:(UIImageConfiguration *)configuration MINISDK_IOS(16.0);
 - (CGSize)size;
 @end
 

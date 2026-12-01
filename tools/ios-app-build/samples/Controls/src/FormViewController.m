@@ -144,7 +144,7 @@ static UILabel *caption(NSString *text) {
 
     marker_add("dynamic-type=%s", [UIFont preferredFontForTextStyle:UIFontTextStyleBody] ? "ok" : "missing");
     if (@available(iOS 16.0, *)) {
-        UIImage *symbol = [UIImage systemImageNamed:@"speaker.wave.3" variableValue:0.5];
+        UIImage *symbol = [UIImage systemImageNamed:@"speaker.wave.3" variableValue:0.5 withConfiguration:nil];
         marker_add("available16=yes symbol=%s", symbol ? "ok" : "missing");
     } else {
         marker_add("available16=no");
