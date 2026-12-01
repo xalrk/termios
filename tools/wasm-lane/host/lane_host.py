@@ -224,7 +224,7 @@ class LaneClient:
 
 
 def serve(args):
-    server = LaneServer(csp_header=not args.no_csp_header)
+    server = LaneServer(csp_header=not args.no_csp_header, isolate=args.isolate)
     browser = open_browser(args.browser)
     client = LaneClient(browser, server)
     lock = threading.Lock()
@@ -294,6 +294,8 @@ def main():
     s.add_argument("--bridge-port", type=int, default=0)
     s.add_argument("--transfer", choices=("inline", "pack"), default="inline")
     s.add_argument("--no-csp-header", action="store_true")
+    s.add_argument("--isolate", action="store_true",
+                   help="send cross-origin isolation headers (for trying SharedArrayBuffer)")
     c = sub.add_parser("client")
     c.add_argument("url")
     c.add_argument("request")

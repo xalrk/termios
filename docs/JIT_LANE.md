@@ -451,7 +451,7 @@ collection policy, no extra rounds, and large `node_modules` trees cost only
 what the tool reads. This needs `SharedArrayBuffer`, which needs
 cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` on the page's responses, which the
-scheme handler can send; `host/lane_host.py` has an `isolate` switch for
+scheme handler can send; `lane_host.py serve --isolate` sends them for
 trying it). A WASI-shaped interface (`path_open`, `fd_read`, `fd_readdir`,
 `path_filestat_get`) between the worker and the native side keeps it
 tool-neutral. To be proven on a device: that `crossOriginIsolated` becomes true
