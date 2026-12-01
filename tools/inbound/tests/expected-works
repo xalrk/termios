@@ -69,3 +69,13 @@ files.webdav-rclone
 kit.session.new-and-list
 mosh.session-no-ssh-pty
 kernel.go-outbound-connect
+kernel.prctl-dumpable
+ssh.dropbear.scp
+ssh.dropbear.sftp
+ssh.dropbear.sftp-server-exec
+ssh.dropbear.sshfs
+ssh.openssh.scp
+ssh.openssh.sftp
+ssh.openssh.sftp-server-exec
+ssh.openssh.sshfs
+files.webdav-rclone-htpasswd
