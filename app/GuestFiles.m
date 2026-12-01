@@ -403,6 +403,10 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             // MountPointPolicy.h keep the picked folder away from system
             // directories, and anything outside /mnt, /media and the home
             // directories needs the user's word, given for the exact path.
+            if (!mount_point_normalized(destination)) {
+                dprintf(stderr_fd, "%s: mount points are ASCII paths: %s\n", name, destination);
+                return GUEST_EXIT_USAGE;
+            }
             NSString *home = caller_home();
             switch (mount_point_classify(destination, home.fileSystemRepresentation)) {
                 case MOUNT_POINT_FORBIDDEN:

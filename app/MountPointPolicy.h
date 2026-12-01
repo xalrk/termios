@@ -35,8 +35,9 @@ static inline bool mount_point_within(const char *path, const char *dir) {
     return strncmp(path, dir, length) == 0 && (path[length] == '\0' || path[length] == '/');
 }
 
-// True when path is absolute without empty, "." or ".." components and
-// without a trailing slash.
+// True when path is absolute without empty, "." or ".." components, without
+// a trailing slash, and in ASCII: mount points are compared byte for byte,
+// and the host may treat other spellings of a Unicode name as the same name.
 static inline bool mount_point_normalized(const char *path) {
     if (path[0] != '/' || path[1] == '\0')
         return false;
@@ -48,6 +49,10 @@ static inline bool mount_point_normalized(const char *path) {
         size_t length = (size_t) (end - p);
         if (length == 0 || (length == 1 && p[0] == '.') || (length == 2 && p[0] == '.' && p[1] == '.'))
             return false;
+        for (const char *c = p; c < end; c++) {
+            if ((unsigned char) *c >= 0x80)
+                return false;
+        }
         p = end;
     }
     return true;

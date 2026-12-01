@@ -237,6 +237,8 @@ static BOOL host_directory_is_empty(int dir_fd, const char *path) {
 // /mnt, /media and the home directories only when the user confirmed the
 // exact path. Returns 0, _EPERM or _EACCES.
 static int external_mount_point_policy(NSString *point, BOOL confirmed) {
+    if (!mount_point_normalized(point.fileSystemRepresentation))
+        return _EINVAL;
     switch (mount_point_classify(point.fileSystemRepresentation, NULL)) {
         case MOUNT_POINT_ALLOWED: return 0;
         case MOUNT_POINT_NEEDS_WARNING: return confirmed ? 0 : _EACCES;
@@ -281,7 +283,7 @@ static NSString *external_mount_point_failure(int err, NSString *point) {
         case _EBUSY:
             return [NSString stringWithFormat:@"%@ is inside another mount or contains one.", point];
         case _EINVAL:
-            return [NSString stringWithFormat:@"%@ is not an absolute path without \".\" or \"..\".", point];
+            return [NSString stringWithFormat:@"%@ is not an absolute ASCII path without \".\" or \"..\".", point];
         case _EPERM:
             return [NSString stringWithFormat:@"%@ is a system location; folders are never mounted there.", point];
         case _EACCES:

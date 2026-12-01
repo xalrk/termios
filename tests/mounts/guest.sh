@@ -313,6 +313,7 @@ t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test 
 # (see run-mounts.sh). Each folder holds .mounts-where naming its mount, so a
 # link that resolves one level off shows another name.
 t_target() { w=$(cat /mnt/$1/.mounts-where 2>&1); echo "/mnt/$1 shows '$w'"; test "$w" = "$1"; }
+t_unicode_refused() { if [ -e "/mnt/café" ]; then echo "/mnt/café mounted"; return 1; fi; echo "not mounted"; }
 t_dotdot_refused() { if [ -e /etc/escape ]; then echo "/etc/escape exists"; return 1; fi; echo "not mounted"; }
 
 if [ "$PHASE" = paths ]; then
@@ -320,6 +321,7 @@ if [ "$PHASE" = paths ]; then
         check "target_$t" t_target "$t"
     done
     check target_dotdot_refused t_dotdot_refused
+    check target_unicode_refused t_unicode_refused
 elif [ "$PHASE" = 1 ]; then
     rm -rf $G && mkdir -p $G
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \

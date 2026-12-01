@@ -74,7 +74,8 @@ static int compute_relative_path(const char *from_dir, const char *target, char 
 }
 
 /* Writes the canonical form of an absolute guest path: repeated slashes,
- * "." components and a trailing slash go; ".." is refused, as is "/" itself.
+ * "." components and a trailing slash go; "..", bytes outside ASCII and "/"
+ * itself are refused.
  * Returns 0 or _EINVAL. */
 static int normalize_bind_path(const char *path, char *out, size_t out_size) {
     if (path[0] != '/')
@@ -89,6 +90,13 @@ static int normalize_bind_path(const char *path, char *out, size_t out_size) {
         size_t length = (size_t) (end - p);
         if (length == 2 && p[0] == '.' && p[1] == '.')
             return _EINVAL;
+        /* Mount points are matched byte for byte, while the host may treat
+         * differently normalised Unicode spellings as one name; ASCII has
+         * one spelling. */
+        for (const char *c = p; c < end; c++) {
+            if ((unsigned char) *c >= 0x80)
+                return _EINVAL;
+        }
         if (length > 0 && !(length == 1 && p[0] == '.')) {
             if (used + 1 + length >= out_size)
                 return _EINVAL;

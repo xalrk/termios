@@ -52,6 +52,9 @@ static const struct {
     {"/mnt/../etc", NULL, MOUNT_POINT_FORBIDDEN},
     {"/root/..", NULL, MOUNT_POINT_FORBIDDEN},
     {"", NULL, MOUNT_POINT_FORBIDDEN},
+    // Non-ASCII names have several byte spellings the host treats as one.
+    {"/mnt/Caf\xc3\xa9", NULL, MOUNT_POINT_FORBIDDEN},
+    {"/mnt/Cafe\xcc\x81", NULL, MOUNT_POINT_FORBIDDEN},
 };
 
 int main(void) {

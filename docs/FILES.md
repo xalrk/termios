@@ -38,6 +38,11 @@ must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. A mount is never placed over
 guest files: a mount point that holds files is refused.
 
+A mount point is an ASCII path: the device's storage treats differently
+encoded spellings of the same accented name as one name, which would let a
+program reach a mounted folder under a spelling the mount table does not
+know. Default mount points keep to ASCII by replacing other characters.
+
 A program chooses the mount point, so where it may be is limited:
 
 - below `/mnt`, `/media`, `/root` or the home directory of the user running
