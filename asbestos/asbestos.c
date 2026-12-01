@@ -745,11 +745,15 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             if (list_null(blocks))
                 continue;
             list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                // A bucket holds every page congruent modulo
+                // FIBER_PAGE_HASH_SIZE. Keep blocks of other pages: dropping
+                // them only forces recompilation and flushes every thread's
+                // block and return caches through invalidate_gen.
+                if (PAGE(i == 0 ? block->addr : block->end_addr) != page) {
+                    PROF_ADD(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
+                    continue;
+                }
                 PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
-#ifdef ISH_PROFILE_COUNTERS
-                if (PAGE(i == 0 ? block->addr : block->end_addr) != page)
-                    prof_add(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
-#endif
                 fiber_block_disconnect(absestos, block);
                 block->is_jetsam = true;
                 list_add(&absestos->jetsam, &block->jetsam);
