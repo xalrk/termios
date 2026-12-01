@@ -257,11 +257,22 @@
     ldr _pc, [x14, #16]          // x14[2] = return_cont (block->code or fake_ip)
     // Check if return_cont is chained (bit 63 clear = valid block->code)
     tbnz _pc, #63, ret_unchained
-    // Chained cache hit — continue immediately (no poke check)
-    // Poke will be caught at the next branch via inline_chain
+    // Chained cache hit: count the transition and check for a poke as
+    // inline_chain does, so a loop of returns still ends its quantum.
     sub x8, _pc, #FIBER_BLOCK_code
     str x8, [_cpu, #LOCAL_last_block]
+    ldr w8, [_cpu, #CPU_cycle]
+    add w8, w8, #1
+    str w8, [_cpu, #CPU_cycle]
+    tst w8, #0x3ff
+    b.eq ret_leave
+    ldr x8, [_cpu, #CPU_poked_ptr]
+    ldrb w8, [x8]
+    cbnz w8, ret_leave
     gret
+ret_leave:
+    // Timer or poke: CPU_pc already holds the return address.
+    b fiber_ret
 ret_unchained:
     // Return continuation not yet chained — set last_block to BL's block
     // so main loop can patch the return_cont on next dispatch
