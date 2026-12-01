@@ -20,6 +20,9 @@ extern int (*realfs_guest_mount_policy)(const char *host_path);
 extern __thread bool realfs_mounting_for_guest;
 
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode);
+// Clears O_NONBLOCK on a host descriptor opened with it only so that the
+// open of a FIFO would not wait for the other end.
+void realfs_clear_nonblock(int real_fd);
 
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize);
 int realfs_link(struct mount *mount, const char *src, const char *dst);

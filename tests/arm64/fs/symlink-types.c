@@ -5,13 +5,17 @@
 // EISDIR. The output is compared with the same program run natively.
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char *errname(int e) {
@@ -99,8 +103,61 @@ static void list(int dirfd, const char *label) {
     }
 }
 
+static double now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+// openat that must not wait: an O_DIRECTORY or O_PATH open of a FIFO
+// returns at once on Linux. Should it wait for a writer instead, a child opens
+// the FIFO for writing after two seconds so that the run goes on, and the
+// result is "blocked".
+static int open_no_wait(int dirfd, const char *name, int flags, bool fifo, bool *blocked) {
+    pid_t helper = -1;
+    if (fifo) {
+        helper = fork();
+        if (helper == 0) {
+            sleep(2);
+            int w = openat(dirfd, name, O_WRONLY | O_NONBLOCK);
+            if (w >= 0)
+                close(w);
+            _exit(0);
+        }
+    }
+    double start = now();
+    int fd = openat(dirfd, name, flags);
+    int saved = errno;
+    *blocked = now() - start > 1.0;
+    if (helper > 0) {
+        kill(helper, SIGKILL);
+        waitpid(helper, NULL, 0);
+    }
+    errno = saved;
+    return fd;
+}
+
+// O_PATH: the type fstat reports for the descriptor, or the error.
+static void probe_path(int dirfd, const char *label, const char *name, int flags, bool fifo) {
+    bool blocked;
+    struct stat st;
+    int fd = open_no_wait(dirfd, name, O_PATH | flags, fifo, &blocked);
+    if (blocked)
+        printf(" %s=blocked", label);
+    else if (fd < 0)
+        printf(" %s=%s", label, errname(errno));
+    else if (fstat(fd, &st) < 0)
+        printf(" %s=fstat-%s", label, errname(errno));
+    else
+        printf(" %s=%c", label, mode_letter(st.st_mode));
+    if (fd >= 0)
+        close(fd);
+}
+
 static void probe(int dirfd, const char *name) {
     struct stat st;
+    bool fifo = fstatat(dirfd, name, &st, 0) == 0 && S_ISFIFO(st.st_mode);
+    bool blocked;
     printf("%s:", name);
     printf(" lstat=%c", fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? mode_letter(st.st_mode) : '-');
     if (fstatat(dirfd, name, &st, 0) == 0)
@@ -132,10 +189,12 @@ static void probe(int dirfd, const char *name) {
     printf(" nofollow=%s", fd >= 0 ? "ok" : errname(errno));
     if (fd >= 0)
         close(fd);
-    fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY);
-    printf(" directory=%s", fd >= 0 ? "ok" : errname(errno));
+    fd = open_no_wait(dirfd, name, O_RDONLY | O_DIRECTORY, fifo, &blocked);
+    printf(" directory=%s", blocked ? "blocked" : fd >= 0 ? "ok" : errname(errno));
     if (fd >= 0)
         close(fd);
+    probe_path(dirfd, "path", name, 0, fifo);
+    probe_path(dirfd, "path-nofollow", name, O_NOFOLLOW, fifo);
     char target[256];
     ssize_t len = readlinkat(dirfd, name, target, sizeof target - 1);
     if (len >= 0) {
@@ -150,6 +209,8 @@ static void probe(int dirfd, const char *name) {
 }
 
 int main(int argc, char **argv) {
+    // Line by line, so that a run cut short by the timeout shows how far it got.
+    setvbuf(stdout, NULL, _IOLBF, 0);
     const char *base = argc > 1 ? argv[1] : "/tmp";
     char dir[512];
     snprintf(dir, sizeof dir, "%s/symlink-types.XXXXXX", base);

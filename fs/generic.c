@@ -86,17 +86,23 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (flags & O_RDWR_) accmode = AC_R | AC_W;
     else if (flags & O_WRONLY_) accmode = AC_W;
     else accmode = AC_R;
-    err = access_check(&stat, accmode);
-    if (err < 0)
-        goto error;
+    // O_PATH names a file without opening it: no permission is needed, and
+    // a link (left unresolved by O_NOFOLLOW), a device or a socket is the
+    // object itself.
+    bool path_only = flags & O_PATH_;
+    if (!path_only) {
+        err = access_check(&stat, accmode);
+        if (err < 0)
+            goto error;
+    }
 
-    if (S_ISLNK(fd->type)) {
+    if (S_ISLNK(fd->type) && !path_only) {
         // path_normalize should have resolved symlinks, but if it didn't,
         // return an error instead of crashing the whole app.
         err = _ELOOP;
         goto error;
     }
-    if (S_ISBLK(fd->type) || S_ISCHR(fd->type)) {
+    if ((S_ISBLK(fd->type) || S_ISCHR(fd->type)) && !path_only) {
         int type;
         if (S_ISBLK(fd->type))
             type = DEV_BLOCK;
@@ -107,7 +113,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
             goto error;
     }
     err = _ENXIO;
-    if (S_ISSOCK(fd->type))
+    if (S_ISSOCK(fd->type) && !path_only)
         goto error;
     err = _EISDIR;
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))

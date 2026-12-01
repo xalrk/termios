@@ -155,8 +155,26 @@ static void realfs_at_done(struct realfs_at *at) {
     at->owned = -1;
 }
 
+void realfs_clear_nonblock(int real_fd) {
+    int real_flags = fcntl(real_fd, F_GETFL);
+    if (real_flags >= 0 && (real_flags & O_NONBLOCK))
+        fcntl(real_fd, F_SETFL, real_flags & ~O_NONBLOCK);
+}
+
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode) {
     int real_flags = open_flags_real_from_fake(flags);
+    // Opening a FIFO for reading waits for a writer. Linux fails an
+    // O_DIRECTORY open of a FIFO with ENOTDIR, and an O_PATH open does not
+    // open the FIFO at all, so neither may wait in the host's open().
+    bool no_wait = (flags & (O_DIRECTORY_ | O_PATH_)) && !(flags & O_NONBLOCK_);
+    if (no_wait)
+        real_flags |= O_NONBLOCK;
+#if defined(__linux__)
+    // The host's O_PATH opens a link itself under O_NOFOLLOW. Fakefs keeps
+    // links as regular files, so only realfs mounts need it.
+    if ((flags & O_PATH_) && mount->fs == &realfs)
+        real_flags |= O_PATH;
+#endif
     // Allocate before O_CREAT/O_TRUNC can change the backing filesystem.
     struct fd *fd = fd_create(&realfs_fdops);
     if (fd == NULL)
@@ -175,6 +193,9 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
         free(fd);
         return ERR_PTR(err);
     }
+    // F_GETFL reads the host's flags: drop the O_NONBLOCK added above.
+    if (no_wait)
+        realfs_clear_nonblock(fd_no);
     fd->real_fd = fd_no;
     fd->dir = NULL;
     return fd;

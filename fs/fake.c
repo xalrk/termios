@@ -654,6 +654,10 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         if (flags & O_TRUNC_) real_flags |= O_TRUNC;
         if (flags & O_APPEND_) real_flags |= O_APPEND;
         if (flags & O_NONBLOCK_) real_flags |= O_NONBLOCK;
+        // As in realfs_open: these opens must not wait for a FIFO's writer.
+        bool no_wait = (flags & (O_DIRECTORY_ | O_PATH_)) && !(flags & O_NONBLOCK_);
+        if (no_wait)
+            real_flags |= O_NONBLOCK;
         /* The guest has resolved its links already; a host link here is
          * one meta.db does not know about, and must not be followed. */
         real_flags |= O_NOFOLLOW;
@@ -667,6 +671,8 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
             free(fd);
             return ERR_PTR(err);
         }
+        if (no_wait)
+            realfs_clear_nonblock(fd_no);
         fd->real_fd = fd_no;
         fd->dir = NULL;
     } else {

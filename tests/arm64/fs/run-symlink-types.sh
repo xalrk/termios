@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Symbolic links and special files as getdents64, stat and open report them,
-# in the guest's fakefs against the runner's own kernel.
+# in the guest's fakefs and on a realfs root, against the runner's own kernel.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PROJECT=$(cd "$HERE/../../.." && pwd)
@@ -14,12 +14,25 @@ mkdir -p "$TMP/native-base"
 timeout -k 3 20 "$TMP/symlink-types" "$TMP/native-base" > "$TMP/native.log" 2>&1
 grep -qx symlink-types-done "$TMP/native.log"
 tar -C "$TMP" -cf - symlink-types | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
-status=0
-timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /tmp/symlink-types /tmp > "$TMP/guest.log" 2>&1 || status=$?
-if [ "$status" != 0 ] || ! cmp -s "$TMP/native.log" "$TMP/guest.log"; then
-    echo "symlink-types: guest differs from native (exit $status)"
-    diff -u "$TMP/native.log" "$TMP/guest.log" || true
-    exit 1
-fi
+# The same on a realfs root: the runner's own directories, links and FIFOs.
+mkdir -p "$TMP/realfs-root/tmp" "$TMP/realfs-root/proc"
+cp "$TMP/symlink-types" "$TMP/realfs-root/symlink-types"
+failed=0
+for lane in fakefs realfs; do
+    status=0
+    if [ "$lane" = fakefs ]; then
+        timeout -k 3 30 "$ISH_BIN" -f "$ROOTFS" /tmp/symlink-types /tmp > "$TMP/guest.log" 2>&1 || status=$?
+    else
+        timeout -k 3 30 "$ISH_BIN" -r "$TMP/realfs-root" /symlink-types /tmp > "$TMP/guest.log" 2>&1 || status=$?
+    fi
+    if [ "$status" != 0 ] || ! cmp -s "$TMP/native.log" "$TMP/guest.log"; then
+        echo "symlink-types: $lane guest differs from native (exit $status)"
+        diff -u "$TMP/native.log" "$TMP/guest.log" || true
+        failed=1
+    else
+        echo "symlink-types: $lane guest matches native"
+    fi
+done
+[ "$failed" = 0 ] || exit 1
 cat "$TMP/guest.log"
 echo symlink-types-ok
