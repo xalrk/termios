@@ -117,6 +117,9 @@ jobs:
             grep -v ': identical ' "$RUNNER_TEMP/guest/compare.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/guest/native-same-runner"
+          cp "$RUNNER_TEMP/native/times.tsv" "$RUNNER_TEMP/native/apk.txt" "$RUNNER_TEMP/guest/native-same-runner/" || true
+          { nproc; lscpu; grep MemTotal /proc/meminfo; } > "$RUNNER_TEMP/guest/host.txt"
           tar -C "$RUNNER_TEMP/guest" -cf "$RUNNER_TEMP/guest-builds.tar" .
 
       - name: Upload builds
