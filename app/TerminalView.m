@@ -1236,6 +1236,21 @@ static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {
+    // While another view in this one has the keyboard (the find field),
+    // terminal keys must not take its arrows, Tab or Control keys; only the
+    // Command shortcuts stay.
+    if (!self.isFirstResponder) {
+        NSMutableArray<UIKeyCommand *> *commands = [NSMutableArray new];
+        for (UIKeyCommand *command in [self allKeyCommands]) {
+            if (command.modifierFlags & UIKeyModifierCommand)
+                [commands addObject:command];
+        }
+        return commands;
+    }
+    return [self allKeyCommands];
+}
+
+- (NSArray<UIKeyCommand *> *)allKeyCommands {
     if (_keyCommands != nil)
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
