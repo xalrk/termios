@@ -786,6 +786,14 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
         // when unset, so a user's own value wins.
         { "BUN_JSC_numberOfGCMarkers=1", 26, 0 },
         { "BUN_JSC_useConcurrentGC=0", 23, 0 },
+        // JavaScriptCore's top tier (FTL) compiles in the guest, where its
+        // optimiser runs interpreted, and costs more than it returns for the
+        // run lengths seen here: with it off a CPU-bound script took 3.2 s
+        // instead of 3.7-5.0 s and four worker threads 8.5 s instead of
+        // 12.9 s (Linux profile workflow, Bun 1.4.4); the lower JIT tiers stay
+        // on. Injected only when unset.
+        { "JSC_useFTLJIT=0", 14, 0 },
+        { "BUN_JSC_useFTLJIT=0", 18, 0 },
     };
     for (size_t vi = 0; vi < sizeof(inject_envs)/sizeof(inject_envs[0]); vi++) {
         char *e = envp;
