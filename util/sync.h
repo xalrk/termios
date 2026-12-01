@@ -123,6 +123,10 @@ typedef struct {
     // -1: write-locked
     // >0: read-locked with this many readers
     atomic_int val;
+    // Threads spinning in write_wrlock. Readers that can wait without holding
+    // anything (the guest quantum boundary) defer to them; see
+    // read_wrlock_polite.
+    atomic_int writers_waiting;
     const char *file;
     int line;
     int pid;
@@ -137,6 +141,7 @@ static inline void wrlock_init(wrlock_t *lock) {
 #endif
     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
     lock->val = lock->line = lock->pid = 0;
+    lock->writers_waiting = 0;
     lock->file = NULL;
 }
 
@@ -157,6 +162,20 @@ static inline void read_wrlock(wrlock_t *lock) {
 #endif
     assert(lock->val >= 0);
     lock->val++;
+}
+// Read lock for a caller that holds no other lock and can wait: while a
+// writer is spinning, yield instead of joining the readers. Readers already
+// inside release at their next interrupt, so the writer gets a window
+// without depending on every reader thread pausing at the same moment.
+static inline void read_wrlock_polite(wrlock_t *lock) {
+    long pause_ns = 1000;
+    while (atomic_load_explicit(&lock->writers_waiting, memory_order_relaxed) > 0) {
+        const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
+        nanosleep(&pause, NULL);
+        if (pause_ns < 50000)
+            pause_ns *= 2;
+    }
+    read_wrlock(lock);
 }
 static inline bool read_wrtrylock(wrlock_t *lock) {
     int err = pthread_rwlock_tryrdlock(&lock->l);
@@ -191,7 +210,12 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
 #ifdef ISH_PROFILE_COUNTERS
     uint64_t spins = 0, start = 0;
 #endif
+    bool announced = false;
     while (pthread_rwlock_trywrlock(&lock->l) != 0) {
+        if (!announced) {
+            atomic_fetch_add_explicit(&lock->writers_waiting, 1, memory_order_relaxed);
+            announced = true;
+        }
 #ifdef ISH_PROFILE_COUNTERS
         if (spins++ == 0)
             start = prof_now_ns();
@@ -210,6 +234,8 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
         prof_lock_wait(file, line, 2, waited);
     }
 #endif
+    if (announced)
+        atomic_fetch_sub_explicit(&lock->writers_waiting, 1, memory_order_relaxed);
     assert(lock->val == 0);
     lock->val = -1;
     lock->file = file;

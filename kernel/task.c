@@ -227,7 +227,8 @@ void task_run_current() {
             pthread_exit(NULL);
         }
         struct mem *mem = self->mem;
-        read_wrlock(&mem->lock);
+        // Nothing else is held here, so give way to a waiting mapper.
+        read_wrlock_polite(&mem->lock);
 #ifdef GUEST_ARM64
         tlb_attach(tlb, &mem->mmu);
 #endif
