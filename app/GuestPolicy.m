@@ -950,7 +950,9 @@ NSDictionary *guest_policy_status(void) {
 // the user chooses them.
 static int realfs_mount_policy(const char *host_path) {
     @autoreleasepool {
-        // Called under mounts_lock: no process name, which needs pids_lock.
+        // Runs with mounts_lock held: see the lock order in fs/real.h. So no
+        // process name and no prompt; the activity log takes only its own
+        // lock and posts to the main queue without waiting.
         guest_activity_record(@"Mount a host folder", display(host_path, DISPLAY_TARGET_CHARS),
                 @"denied: use the Files picker (termios files --in-place)", @"", NO);
     }

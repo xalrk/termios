@@ -12,6 +12,9 @@ extern const struct fs_ops realfs;
 // NULL, the default, allows every directory; the app sets a policy at startup.
 // Mounts the app makes itself, including the root filesystem and folders
 // picked in the Files picker, are never checked.
+// Lock order: the policy runs with mounts_lock held, and exit paths take
+// pids_lock before mounts_lock, so it must not take pids_lock or call
+// anything that does (process names, signals, the permission broker's prompts).
 extern int (*realfs_guest_mount_policy)(const char *host_path);
 // True on the thread that runs mount(2) for a realfs mount, while it runs.
 extern __thread bool realfs_mounting_for_guest;

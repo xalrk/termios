@@ -340,6 +340,30 @@ int main(int argc, char **argv) {
         fprintf(stderr, "command names map to the wrong subcommands\n");
         failures++;
     }
+    // The realfs mount policy runs with mounts_lock held: it must not reach
+    // pids_lock (fs/real.h), so it names no process and asks nothing.
+    snprintf(path, sizeof(path), "%s/app/GuestPolicy.m", project);
+    char *broker = read_file(path);
+    const char *hook = broker != NULL ? strstr(broker, "static int realfs_mount_policy(") : NULL;
+    const char *hook_end = hook != NULL ? strstr(hook, "\n}\n") : NULL;
+    static const char *const forbidden[] = {
+        "claimed_process", "pids_lock", "guest_policy_request", "guest_policy_check", "request(", "dispatch_sync",
+        "current->", NULL,
+    };
+    checks++;
+    if (hook == NULL || hook_end == NULL) {
+        fprintf(stderr, "%s: realfs_mount_policy not found\n", path);
+        failures++;
+    }
+    for (int i = 0; hook != NULL && hook_end != NULL && forbidden[i] != NULL; i++) {
+        const char *found = strstr(hook, forbidden[i]);
+        checks++;
+        if (found != NULL && found < hook_end) {
+            fprintf(stderr, "%s: realfs_mount_policy uses %s while mounts_lock is held\n", path, forbidden[i]);
+            failures++;
+        }
+    }
+    free(broker);
     free(policy);
     free(session);
     free(plan);
