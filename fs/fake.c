@@ -879,6 +879,21 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
 
 static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
     struct fakefs_db *fs = &mount->fakefs;
+    /* For bind-mounted paths, stat the host path directly: the mount point
+     * itself is a link in data/. The last component is not followed, so host
+     * links show as links. The host call comes before the database lock: a
+     * slow file provider must not hold up every other guest file access. */
+    bool bound = false;
+    int host_err = 0;
+    struct stat real_stat;
+    char host_stat_path[PATH_MAX];
+    if (bind_mount_translate_path(path, host_stat_path, sizeof(host_stat_path))) {
+        bound = true;
+        if (host_stat_path[0] == '\0')
+            host_err = _ENAMETOOLONG;
+        else if (lstat(host_stat_path, &real_stat) < 0)
+            host_err = errno_map();
+    }
     db_begin_read(fs);
     struct ish_stat ishstat;
     ino_t inode;
@@ -905,21 +920,11 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         return _ENOENT;
     }
     int err;
-    bool stale_link = false, bound = false;
-    struct stat real_stat;
-    char host_stat_path[PATH_MAX];
-    if (bind_mount_translate_path(path, host_stat_path, sizeof(host_stat_path))) {
-        /* For bind-mounted paths, stat the host path directly: the mount
-         * point itself is a link in data/. The last component is not
-         * followed, so host links show as links. */
-        bound = true;
-        if (host_stat_path[0] == '\0') {
+    bool stale_link = false;
+    if (bound) {
+        if (host_err < 0) {
             db_commit(fs);
-            return _ENAMETOOLONG;
-        }
-        if (lstat(host_stat_path, &real_stat) < 0) {
-            db_commit(fs);
-            return errno_map();
+            return host_err;
         }
         stale_link = S_ISLNK(real_stat.st_mode) && !S_ISLNK(ishstat.mode);
         /* Match fstat's host identity and block metadata (OpenMinis 359a268d).
