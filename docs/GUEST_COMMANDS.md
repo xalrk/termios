@@ -17,7 +17,9 @@ Arguments that begin with `/` arrive as host paths. Ctrl-C, `SIGTERM`,
 seconds: it closes any sheet or alert it showed and exits with 128 plus the
 signal number. Commands that take file names read and write
 those files through the guest filesystem, so symbolic links and ownership
-behave as they do for Linux programs.
+behave as they do for Linux programs, and a file a command creates, such as
+the `termios-preview -s` snapshot, is visible to the guest at once in any
+directory.
 
 Every command prints its usage on stdout and exits 0 when given `-h`. Commands
 that report data print one JSON object on stdout. Exit statuses shared by the

@@ -108,6 +108,14 @@ a function pointer stored in initialised data, is not rewritten.
 
 - The program runs in the app's process with the app's privileges, address
   space, heap, signal handlers and sandbox. A crash or `abort()` ends the app.
+- Files the program creates exist on the host but the guest sees only those
+  recorded in the fakefs database. After a run, the app records new regular
+  files directly in the guest working directory and in the directories of
+  absolute (or `./`) path arguments. Files in new subdirectories, the new
+  directories themselves and files at other paths stay invisible to the guest,
+  which reports them as missing; for example a program that creates `build/x.o`
+  or `out/` in an empty tree. Write output to the working directory or name it
+  by an absolute path argument.
 - Guest file ownership and permissions do not apply: the program opens host
   files directly with the app's access, including paths outside the guest
   root.
