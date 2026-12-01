@@ -17,6 +17,7 @@
 #include "GapDetector.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "fs/path.h"
 #include "fs/real.h"
 
 #define JOURNAL_VERSION 1

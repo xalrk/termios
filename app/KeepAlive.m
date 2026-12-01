@@ -25,6 +25,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
+#include "fs/path.h"
 #include "kernel/native_offload.h"
 
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
