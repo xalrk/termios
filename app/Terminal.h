@@ -89,6 +89,10 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 - (void)destroy;
 
 @property (readonly) WKWebView *webView;
+// Whether a view shows this terminal. While not, the web view may be
+// throttled or frozen by the system, so output never makes the program wait:
+// it is kept up to a limit and then dropped from the middle with a note.
+@property BOOL onScreen;
 @property (nonatomic, copy) NSString *bootstrapStyleJSON;
 @property (nonatomic) BOOL enableVoiceOverAnnounce;
 // Use KVO on this

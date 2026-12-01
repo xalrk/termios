@@ -219,6 +219,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     self.scrollbarView.contentView = webView;
     [self.scrollbarView addSubview:webView];
+    _terminal.onScreen = YES;
 }
 
 - (void)uninstallTerminalView {
@@ -230,6 +231,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     }
 
     [_terminal.webView removeFromSuperview];
+    _terminal.onScreen = NO;
     self.scrollbarView.contentView = nil;
     for (int i = 0; i < sizeof(HANDLERS)/sizeof(HANDLERS[0]); i++) {
         [_terminal.webView.configuration.userContentController removeScriptMessageHandlerForName:HANDLERS[i]];

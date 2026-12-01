@@ -6,6 +6,7 @@
 //
 
 #import "Terminal.h"
+#import "TerminalOutputBuffer.h"
 #import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
@@ -28,12 +29,14 @@ typedef struct linux_tty *tty_t;
     lock_t _dataLock;
     cond_t _dataConsumed;
 #endif
+    // Output waiting for the page; lock with dataLock for !linux and
+    // @synchronized(self) for linux
+    TerminalOutputBuffer _output;
+    BOOL _onScreen;
 }
 
 @property BOOL loaded;
 @property (nonatomic) tty_t tty;
-// lock with dataLock for !linux and @synchronized(self) for linux
-@property (nonatomic) NSMutableData *pendingData;
 // sending output is an asynchronous thing due to javascript, this is used to ensure it doesn't happen twice at once
 @property (nonatomic) BOOL outputInProgress;
 
@@ -161,6 +164,10 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
 @synthesize webView = _webView;
 
 static const int BUF_SIZE = 1<<16;
+// While no view shows the terminal, output is kept up to this size, then
+// dropped from the middle (TerminalOutputBuffer.h).
+static const size_t HIDDEN_OUTPUT_LIMIT = 4 * 1024 * 1024;
+static const size_t HIDDEN_OUTPUT_HEAD = 256 * 1024;
 static const NSUInteger REPLAY_SIZE = 256 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
@@ -174,7 +181,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
             return terminal;
 
         if (self = [super init]) {
-            self.pendingData = [[NSMutableData alloc] initWithCapacity:BUF_SIZE];
+            terminal_output_init(&_output, HIDDEN_OUTPUT_LIMIT, HIDDEN_OUTPUT_HEAD);
             self.refreshTask = [[DelayedUITask alloc] initWithTarget:self action:@selector(refresh)];
 #if !ISH_LINUX
             lock_init(&_dataLock);
@@ -594,16 +601,60 @@ static TerminalMessageRelay *spareRelay;
                    completionHandler:nil];
 }
 
+- (void)dealloc {
+    terminal_output_free(&_output);
+}
+
+- (BOOL)onScreen {
+#if !ISH_LINUX
+    lock(&_dataLock);
+    BOOL onScreen = _onScreen;
+    unlock(&_dataLock);
+    return onScreen;
+#else
+    @synchronized (self) {
+        return _onScreen;
+    }
+#endif
+}
+
+- (void)setOnScreen:(BOOL)onScreen {
+#if !ISH_LINUX
+    lock(&_dataLock);
+    _onScreen = onScreen;
+    // A hidden terminal never holds up its program; let waiting writers go.
+    notify(&_dataConsumed);
+    unlock(&_dataLock);
+#else
+    @synchronized (self) {
+        _onScreen = onScreen;
+    }
+    if (!onScreen) {
+        tty_t tty = self.tty;
+        if (tty != NULL)
+            async_do_in_irq(^{
+                @synchronized (self) {
+                    if (self->_tty == tty)
+                        tty->ops->can_output(tty);
+                }
+            });
+    }
+#endif
+    [self.refreshTask schedule];
+}
+
 - (int)sendOutput:(const void *)buf length:(int)len {
 #if !ISH_LINUX
     lock(&_dataLock);
     if (!NSThread.isMainThread) {
         // The main thread is the only one that can unblock this, so sleeping here would be a deadlock.
         // The only reason for this to be called on the main thread is if input is echoed.
-        while (_pendingData.length > BUF_SIZE)
+        // Only an on-screen terminal makes its program wait: a hidden web
+        // view may be throttled or frozen by the system.
+        while (terminal_output_writer_must_wait(&_output, _onScreen, BUF_SIZE))
             wait_for_ignore_signals(&_dataConsumed, &_dataLock, NULL);
     }
-    [_pendingData appendData:[NSData dataWithBytes:buf length:len]];
+    terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
     [self.refreshTask schedule];
     unlock(&_dataLock);
 #else
@@ -612,7 +663,7 @@ static TerminalMessageRelay *spareRelay;
         if (len > room)
             len = room;
         if (len > 0) {
-            [_pendingData appendData:[NSData dataWithBytes:buf length:len]];
+            terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
             [_refreshTask schedule];
         }
     }
@@ -623,9 +674,11 @@ static TerminalMessageRelay *spareRelay;
 #if ISH_LINUX
 - (int)roomForOutput {
     @synchronized (self) {
-        if (_pendingData.length > BUF_SIZE)
+        if (!_onScreen)
+            return 1 << 20;
+        if (_output.length > BUF_SIZE)
             return 0;
-        return BUF_SIZE - (int) _pendingData.length;
+        return BUF_SIZE - (int) _output.length;
     }
 }
 #endif
@@ -723,28 +776,22 @@ static TerminalMessageRelay *spareRelay;
 
 #if !ISH_LINUX
     lock(&_dataLock);
-    if (_outputInProgress) {
+    if (_outputInProgress || _output.length == 0) {
         unlock(&_dataLock);
         return;
     }
-    NSData *data = _pendingData;
-    if (data.length == 0) {
-        unlock(&_dataLock);
-        return;
-    }
-    _pendingData = [[NSMutableData alloc] initWithCapacity:BUF_SIZE];
+    NSData *data = [NSData dataWithBytes:_output.data length:_output.length];
+    terminal_output_reset(&_output);
     _outputInProgress = YES;
     notify(&self->_dataConsumed);
     unlock(&_dataLock);
 #else
     NSData *data;
     @synchronized (self) {
-        if (_outputInProgress)
+        if (_outputInProgress || _output.length == 0)
             return;
-        data = _pendingData;
-        if (data.length == 0)
-            return;
-        _pendingData = [[NSMutableData alloc] initWithCapacity:BUF_SIZE];
+        data = [NSData dataWithBytes:_output.data length:_output.length];
+        terminal_output_reset(&_output);
         _outputInProgress = YES;
         tty_t tty = self->_tty;
         if (tty != NULL)
@@ -776,12 +823,12 @@ static TerminalMessageRelay *spareRelay;
 #if !ISH_LINUX
         lock(&self->_dataLock);
         self->_outputInProgress = NO;
-        needsRefresh = self->_pendingData.length > 0;
+        needsRefresh = self->_output.length > 0;
         unlock(&self->_dataLock);
 #else
         @synchronized (self) {
             self->_outputInProgress = NO;
-            needsRefresh = self->_pendingData.length > 0;
+            needsRefresh = self->_output.length > 0;
         }
 #endif
         if (needsRefresh)

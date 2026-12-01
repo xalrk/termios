@@ -11,6 +11,7 @@ on:
       - 'app/TerminalGeometry.h'
       - 'app/TerminalKeySpec.h'
       - 'app/TerminalPaste.h'
+      - 'app/TerminalOutputBuffer.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
       - 'tools/xterm-classic/**'
