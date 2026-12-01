@@ -18,6 +18,9 @@ keep_files=${TERMIOS_JOURNAL_FILES:-5}
 gaps_file=${TERMIOS_GAPS_FILE:-/run/termios/gaps.log}
 last_exit_file=${TERMIOS_LAST_EXIT_FILE:-/run/termios/last-exit.json}
 tab=$(printf '\t')
+cr=$(printf '\r')
+nl='
+'
 
 usage() {
     cat <<'EOF'
@@ -138,6 +141,10 @@ append() {
 
 # Escape a value for a record: backslash, tab, newline and CR.
 esc() {
+    case $1 in
+        *[\\"$tab$nl$cr"]*) ;;
+        *) printf '%s' "$1"; return ;;
+    esac
     printf '%s' "$1" | awk 'BEGIN { RS = "\001" } { gsub(/\\/, "\\\\"); gsub(/\t/, "\\t"); gsub(/\n/, "\\n"); gsub(/\r/, "\\r"); printf "%s", $0 }'
 }
 

@@ -20,7 +20,11 @@ LOOP = 'i=0; while [ $i -lt %d ]; do %s; i=$((i+1)); done'
 
 def timed(argv, env=None):
     t0 = time.monotonic()
-    subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False)
+    try:
+        subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False,
+                       timeout=900)
+    except subprocess.TimeoutExpired:
+        return float("nan")
     return time.monotonic() - t0
 
 
