@@ -367,7 +367,9 @@ static void case_lock_order(void) {
     struct ksigevent sev = { .notify = SIGEV_SIGNAL_, .signo = SIGCONT };
     int id = -1;
     check(k_timer_create(CLOCK_MONOTONIC, &sev, &id) == 0, "timer_create");
-    const struct itimerspec fast = { .it_value = { 0, 100 * 1000 }, .it_interval = { 0, 100 * 1000 } };
+    // Fire at once and then every 50 us, so the timer thread is sending a
+    // signal whenever this thread is inside timer_settime.
+    const struct itimerspec fast = { .it_value = { 0, 1 }, .it_interval = { 0, 50 * 1000 } };
     struct timespec start, now;
     clock_gettime(CLOCK_MONOTONIC, &start);
     long rounds = 0;
