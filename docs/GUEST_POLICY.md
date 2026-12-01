@@ -295,7 +295,8 @@ phone features to offer:
 
 **Mounts.** The app sets `realfs_guest_mount_policy` at startup. A
 `mount -t real` from a guest program succeeds only for the app's Documents
-folder (the folder the Files app shows for TermiOS) and folders inside it,
+folder (shared with a computer through file sharing; the Files app does not
+show it) and folders inside it,
 checked on the directory actually opened, after symbolic links and `..` are
 resolved. Everything else, including the data container's `Library` and
 `tmp`, the app bundle and the root filesystems under the app group's
