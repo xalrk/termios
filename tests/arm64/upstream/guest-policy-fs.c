@@ -4,6 +4,7 @@
 // never follows a host symbolic link (one swapped in after the guest path walk).
 #include <assert.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,6 +169,57 @@ static void test_mounts(const char *base) {
     realfs_guest_mount_policy = NULL;
 }
 
+// --- Lock order between refused mounts and exiting processes ---
+//
+// A refused guest mount calls the policy with mounts_lock held; the exit of a
+// thread group (do_exit_group's stuck-thread path, do_exit) takes pids_lock
+// and then releases descriptors, which takes mounts_lock. A policy, or the
+// mount path before it, that took pids_lock would deadlock with that.
+
+static bool race_done;
+static unsigned exit_rounds;
+
+static void *exiting_group(void *arg) {
+    (void) arg;
+    char point[] = "/mnt/b";
+    while (!__atomic_load_n(&race_done, __ATOMIC_ACQUIRE)) {
+        lock(&pids_lock);
+        struct mount *mount = mount_find(point);
+        mount_release(mount);
+        unlock(&pids_lock);
+        __atomic_add_fetch(&exit_rounds, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+static int refusing_policy(const char *host_path) {
+    (void) host_path;
+    policy_calls++;
+    return _EPERM;
+}
+
+static void test_refused_mount_lock_order(const char *base) {
+    char denied[PATH_MAX];
+    host_path(denied, base, "denied");
+    // The strings once: the guest page holds a limited number.
+    addr_t source = guest_string(denied), point = guest_string("/mnt/a"), type = guest_string("real");
+    realfs_guest_mount_policy = refusing_policy;
+    unsigned calls = policy_calls;
+    pthread_t threads[4];
+    for (int i = 0; i < 4; i++)
+        assert(pthread_create(&threads[i], NULL, exiting_group, NULL) == 0);
+    alarm(120); // a deadlock ends the test instead of hanging the job
+    for (int i = 0; i < 3000; i++)
+        assert((int) sys_mount(source, point, type, 0, 0) == _EPERM);
+    __atomic_store_n(&race_done, true, __ATOMIC_RELEASE);
+    for (int i = 0; i < 4; i++)
+        assert(pthread_join(threads[i], NULL) == 0);
+    alarm(0);
+    assert(policy_calls - calls == 3000 && exit_rounds > 0);
+    assert(!realfs_mounting_for_guest);
+    realfs_guest_mount_policy = NULL;
+}
+
 static bool host_exists(const char *base, const char *name) {
     char path[PATH_MAX];
     host_path(path, base, name);
@@ -263,10 +315,12 @@ int main(int argc, char **argv) {
     assert(pt_map_nothing(current->mem, GUEST_STRINGS_PAGE, GUEST_STRINGS_PAGES, P_READ | P_WRITE) == 0);
     puts("guest-policy-fs: mounts");
     test_mounts(argv[1]);
+    puts("guest-policy-fs: refused mounts while groups exit");
+    test_refused_mount_lock_order(argv[1]);
     puts("guest-policy-fs: host links");
     test_host_links(argv[1]);
     puts("guest-policy-fs: defaults");
     test_defaults();
-    puts("guest-policy-fs-ok mount-policy/host-links/defaults-allow-list");
+    puts("guest-policy-fs-ok mount-policy/lock-order/host-links/defaults-allow-list");
     return 0;
 }
