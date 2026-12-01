@@ -106,6 +106,9 @@ bool set_user_default_impl(const char *name, char *buffer, size_t size) {
             return false;
         }
     } else {
+        // JSON null is not a property list; NSUserDefaults would raise.
+        if (![NSPropertyListSerialization propertyList:value isValidForFormat:NSPropertyListBinaryFormat_v1_0])
+            return false;
         [NSUserDefaults.standardUserDefaults setValue:value forKey:key];
     }
     return true;
