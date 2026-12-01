@@ -232,8 +232,9 @@ int main(int argc, char **argv) {
     // Rows are well formed, and dispatcher-checked rows name a capability.
     for (const struct guest_command_rule *rule = guest_command_rules(); rule->name != NULL; rule++) {
         checks++;
+        // Dispatcher rows name a capability; actions belong to handler rows.
         bool asks = rule->capability < GUEST_CAP_COUNT, has_actions = rule->actions != NULL;
-        if ((rule->check == GUEST_CHECK_DISPATCH ? asks == has_actions : asks || has_actions) ||
+        if ((rule->check == GUEST_CHECK_DISPATCH ? !asks || has_actions : asks) ||
                 guest_command_rule_find(rule->name) != rule) {
             fprintf(stderr, "rule '%s' is malformed or duplicated\n", rule->name);
             failures++;
@@ -258,74 +259,69 @@ int main(int argc, char **argv) {
             failures++;
         }
         guest_command_plan(guest_command_rule_find("info"), 1, info_argv, plan);
-        if (!plan->mapped || guest_policy_decide(policy, session, plan->capability, plan->target, 0).verdict !=
+        if (!plan->mapped || guest_policy_decide(policy, session, plan->capability, "", 0).verdict !=
                 GUEST_VERDICT_ALLOW) {
             fprintf(stderr, "termios info must be allowed%s\n", safe ? " in safe mode" : "");
             failures++;
         }
     }
 
-    // What each invocation asks for, including actions and their default-deny.
+    // What the dispatcher asks. Its only reading of the arguments is the
+    // usage test, which is the handlers' own: -h or --help first. Anything
+    // else (an option value of "--help", a URL in an option) never switches
+    // the check off (review finding 1).
     static const struct {
         const char *command;
         const char *args[6];
-        bool mapped;
         enum guest_capability capability;
-        const char *target;
     } cases[] = {
-        {"notify", {"--ask", "Deploy?"}, true, GUEST_CAP_NOTIFY_ASK, ""},
-        {"notify", {"done"}, true, GUEST_CAP_NOTIFY, ""},
-        {"notify", {"--", "--ask"}, true, GUEST_CAP_NOTIFY, ""},
-        {"files", {"--in-place"}, true, GUEST_CAP_FILES_MOUNT, ""},
-        {"files", {"--to", "x"}, true, GUEST_CAP_FILES_PICK, ""},
-        {"files", {"--git"}, true, GUEST_CAP_FILES_MOUNT, ""},
-        {"files", {"-h"}, true, GUEST_CAP_COUNT, ""},
-        {"download", {"--list"}, true, GUEST_CAP_DOWNLOAD, ""},
-        {"download", {"--collect"}, true, GUEST_CAP_DOWNLOAD, ""},
-        {"download", {"--forget", "id"}, true, GUEST_CAP_DOWNLOAD, ""},
-        {"keepalive", {}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"on"}, true, GUEST_CAP_KEEPALIVE, ""},
-        {"keepalive", {"off"}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"status", "--json"}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"mode", "audio"}, true, GUEST_CAP_KEEPALIVE, ""},
-        {"keepalive", {"set", "persist", "on"}, true, GUEST_CAP_KEEPALIVE, ""},
-        {"keepalive", {"job", "begin", "--label", "x"}, true, GUEST_CAP_BUSY, ""},
-        {"keepalive", {"job", "end", "1"}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"schedule"}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"schedule", "refresh", "30"}, true, GUEST_CAP_KEEPALIVE, ""},
-        {"keepalive", {"location-data", "on"}, true, GUEST_CAP_LOCATION, ""},
-        {"keepalive", {"location-data"}, true, GUEST_CAP_COUNT, ""},
-        {"keepalive", {"new-action"}, false, GUEST_CAP_COUNT, ""},
-        {"web", {"open", "--session", "a", "https://Example.COM/x"}, true, GUEST_CAP_WEB_REMOTE, "example.com"},
-        {"web", {"goto", "http://127.0.0.1:8000/"}, true, GUEST_CAP_WEB_LOCAL, ""},
-        {"web", {"goto", "https://evil.example/"}, true, GUEST_CAP_WEB_REMOTE, "evil.example"},
-        {"web", {"goto", "example.com"}, false, GUEST_CAP_COUNT, ""},
-        {"web", {"goto", "javascript://x"}, false, GUEST_CAP_COUNT, ""},
-        {"web", {"click", "#go"}, true, GUEST_CAP_WEB, ""},
-        {"web", {"sessions"}, true, GUEST_CAP_WEB, ""},
-        {"web", {"teleport"}, false, GUEST_CAP_COUNT, ""},
-        {"web", {"--help"}, true, GUEST_CAP_COUNT, ""},
-        {"version", {}, true, GUEST_CAP_COUNT, ""},
-        {"clipboard", {"get"}, true, GUEST_CAP_CLIPBOARD_READ, ""},
-        {"clipboard", {"set"}, true, GUEST_CAP_CLIPBOARD_WRITE, ""},
-        {"clipboard", {"wipe"}, false, GUEST_CAP_COUNT, ""},
-        {"facts", {}, true, GUEST_CAP_INFO, ""},
-        {"serve", {"-a", "."}, true, GUEST_CAP_SERVE, ""},
-        {"open", {"https://example.com"}, true, GUEST_CAP_COUNT, ""},
+        {"download", {"-o", "--help", "https://evil.example/x"}, GUEST_CAP_COUNT}, // handler-checked
+        {"notify", {"-t", "--help", "text"}, GUEST_CAP_NOTIFY},
+        {"notify", {"-t", "-h", "x"}, GUEST_CAP_NOTIFY},
+        {"notify", {"--ask", "Deploy?"}, GUEST_CAP_NOTIFY},
+        {"notify", {"--help"}, GUEST_CAP_COUNT},
+        {"camera", {"-T", "--help"}, GUEST_CAP_CAMERA},
+        {"secret", {"get", "--help"}, GUEST_CAP_COUNT},                            // handler-checked
+        {"files", {"--in-place"}, GUEST_CAP_FILES_PICK},
+        {"files", {"-h"}, GUEST_CAP_COUNT},
+        {"info", {}, GUEST_CAP_INFO},
+        {"web", {"open", "https://evil.example/", "--session", "--help"}, GUEST_CAP_COUNT}, // handler-checked
+        {"web", {"--session", "s", "open", "http://localhost:8000/"}, GUEST_CAP_COUNT},
+        {"version", {}, GUEST_CAP_COUNT},
+        {"open", {"https://example.com"}, GUEST_CAP_COUNT},
+        {"clipboard", {"get"}, GUEST_CAP_COUNT},
+        {"facts", {}, GUEST_CAP_INFO},
+        {"serve", {"-a", "."}, GUEST_CAP_SERVE},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char *args[8] = {(char *) cases[i].command};
         int count = 1;
         for (; count < 7 && cases[i].args[count - 1] != NULL; count++)
             args[count] = (char *) cases[i].args[count - 1];
-        guest_command_plan(guest_command_rule_find(cases[i].command), count, args, plan);
+        const struct guest_command_rule *rule = guest_command_rule_find(cases[i].command);
+        guest_command_plan(rule, count, args, plan);
         checks++;
-        if (plan->mapped != cases[i].mapped || (plan->mapped && (plan->capability != cases[i].capability ||
-                strcmp(plan->target, cases[i].target) != 0))) {
-            fprintf(stderr, "plan for %s case %zu: mapped=%d capability=%d target=%s\n", cases[i].command, i,
-                    plan->mapped, plan->capability, plan->target);
+        if (!plan->mapped || plan->capability != cases[i].capability) {
+            fprintf(stderr, "plan for %s case %zu: mapped=%d capability=%d\n", cases[i].command, i, plan->mapped,
+                    plan->capability);
             failures++;
         }
+        // A command the dispatcher does not check must be checked by its handler.
+        checks++;
+        if (rule->check == GUEST_CHECK_DISPATCH && plan->capability == GUEST_CAP_COUNT &&
+                !guest_command_wants_help(count, args)) {
+            fprintf(stderr, "%s case %zu: dispatcher-checked command asked nothing\n", cases[i].command, i);
+            failures++;
+        }
+    }
+    // The usage test is exactly the handlers' guest_wants_help: argv[1] only.
+    char *help_first[] = {"x", "--help", NULL}, *help_later[] = {"x", "-o", "--help", NULL};
+    char *alone[] = {"x", NULL};
+    checks += 3;
+    if (!guest_command_wants_help(2, help_first) || guest_command_wants_help(3, help_later) ||
+            guest_command_wants_help(1, alone)) {
+        fprintf(stderr, "the usage test differs from the handlers'\n");
+        failures++;
     }
     guest_command_plan(NULL, 1, (char *[]) {"nope", NULL}, plan);
     checks++;

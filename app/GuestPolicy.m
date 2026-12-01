@@ -533,17 +533,10 @@ int guest_policy_command_gate(const char *command, int argc, char **argv, int fd
     } else if (plan->capability < GUEST_CAP_COUNT) {
         char detail[COMMAND_DETAIL_LIMIT + 1] = "";
         size_t used = 0;
-        struct guest_url *url = plan->url[0] != '\0' ? malloc(sizeof(*url)) : NULL;
-        if (url != NULL && guest_url_parse(plan->url, url, NULL)) {
-            snprintf(detail, sizeof(detail), "%s", url->canonical);
-            url_context.idn = url->idn;
-            url_context.insecure = strcmp(url->scheme, "http") == 0 && url->host_class != GUEST_HOST_LOOPBACK;
-        }
-        free(url);
-        for (int i = 0; plan->url[0] == '\0' && i < argc && argv[i] != NULL && used < COMMAND_DETAIL_LIMIT; i++)
+        for (int i = 0; i < argc && argv[i] != NULL && used < COMMAND_DETAIL_LIMIT; i++)
             used += (size_t) snprintf(detail + used, sizeof(detail) - used, "%s%s", i > 0 ? " " : "",
                     i == 0 ? name : argv[i]);
-        status = guest_policy_check(fd, name, plan->capability, plan->target, detail);
+        status = guest_policy_check(fd, name, plan->capability, "", detail);
     }
     free(plan);
     thread_requests = 0;
@@ -554,7 +547,8 @@ int guest_policy_command_done(const char *command, int status) {
     char buffer[64];
     const struct guest_command_rule *rule = guest_command_rule_find(guest_command_subcommand(command, buffer,
             sizeof(buffer)));
-    if (rule != NULL && rule->check == GUEST_CHECK_HANDLER && status == 0 && thread_requests == 0) {
+    if (rule != NULL && rule->check == GUEST_CHECK_HANDLER && rule->every_run && status == 0 &&
+            thread_requests == 0) {
         NSLog(@"guest policy: %s finished without a policy check", command);
         @autoreleasepool {
             guest_activity_record(@"Unchecked command", display(command, DISPLAY_TARGET_CHARS),
