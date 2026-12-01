@@ -107,7 +107,7 @@ prepare() {
         git-status) ensure_clone && echo "// edited" >> "$W/repo/README.md" && echo edited >> "$W/repo/Makefile" ;;
         git-log) ensure_clone ;;
         git-commit) ensure_clone && echo "// edited again" >> "$W/repo/README.md" ;;
-        git-status-default) ensure_clone && git -C "$W/repo" config --unset feature.manyFiles; git -C "$W/repo" config --unset core.untrackedCache;
+        git-status-default) ensure_clone && git -C "$W/repo" config feature.manyFiles false && git -C "$W/repo" config core.untrackedCache false &&
             git -C "$W/repo" update-index --index-version 2 && git -C "$W/repo" status --porcelain > /dev/null ;;
         git-status-tuned) ensure_clone && git -C "$W/repo" config feature.manyFiles true && git -C "$W/repo" config core.untrackedCache true &&
             git -C "$W/repo" update-index --index-version 4 && git -C "$W/repo" status --porcelain > /dev/null && git -C "$W/repo" status --porcelain > /dev/null ;;

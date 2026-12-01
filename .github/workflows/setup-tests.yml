@@ -141,7 +141,7 @@ jobs:
             minutes: 120
             data_mib: 0
             profiles: node bun
-            checks: npm-ci-default npm-ci-test npm-ci-warm pnpm-yarn bun-install-run
+            checks: npm-ci-default npm-ci-tuned npm-ci-test npm-ci-warm pnpm-yarn bun-install-run
             answers: ''
           - group: scripting
             minutes: 150
