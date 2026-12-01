@@ -403,7 +403,8 @@ static void posix_timer_callback(struct posix_timer *timer) {
     }
     struct task *thread = pid_get_task(timer->thread_pid);
     // TODO: solve pid reuse. currently we have two ways of referring to a task: pid_t_ and struct task *. pids get reused. task struct pointers get freed on exit or reap. need a third option for cases like this, like a refcount layer.
-    if (thread != NULL)
+    // The thread id may have been reused by another process since.
+    if (thread != NULL && thread->group == timer->tgroup)
         send_signal(thread, timer->signal, info);
     unlock(&pids_lock);
 }
