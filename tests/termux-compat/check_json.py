@@ -29,10 +29,10 @@ def keys(name, value, wanted):
         problems.append("%s: missing %s" % (name, missing))
 
 
+# Termux leaves out battery fields it has no value for; so does TermiOS.
 battery = load("battery-status")
-keys("battery-status", battery, ["health", "percentage", "plugged", "status", "temperature", "current"])
-if battery and (battery["percentage"] != 85 or battery["status"] != "CHARGING" or battery["health"] is not None):
-    problems.append("battery-status values: %r" % battery)
+if battery != {"status": "CHARGING", "percentage": 85}:
+    problems.append("battery-status: %r" % battery)
 
 for name, wanted in [("dialog-confirm", {"code": -1, "text": "yes"}), ("dialog-text", {"code": -1, "text": "typed text"}),
                      ("dialog-radio", {"code": -1, "text": "b", "index": 1})]:
@@ -40,8 +40,9 @@ for name, wanted in [("dialog-confirm", {"code": -1, "text": "yes"}), ("dialog-t
     if value != wanted:
         problems.append("%s: %r, expected %r" % (name, value, wanted))
 
-dialogs = load("dialog-list")
-keys("dialog-list", dialogs, ["widgets"])
+with open(out + "dialog-list.out", encoding="utf-8") as f:
+    if not f.read().startswith("confirm - "):
+        problems.append("dialog -l lists the widgets as Termux does")
 
 engines = load("tts-engines")
 if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "label", "default"}):

@@ -24,7 +24,15 @@ help|-h|--help)
     printf '  %-12s %s\n' selftest 'check what works on this device and write a report (also doctor)'
     printf '  %-12s %s\n\n' help 'print this list'
     echo 'termios SUBCOMMAND -h shows the options of a subcommand.' ;;
-info) echo '{"app_version":"1.0","battery_level":0.85,"battery_state":"charging","commands":{"clipboard":1},"features":{"clipboard":["get","set","--","stdin"]},"features_version":1}' ;;
+info)
+    notify='"notify":["-t","--"]'
+    [ -n "${STUB_NOTIFY_V2:-}" ] && notify='"notify":["-t","--title","--id","--group","--sound","--level","--ask","--option","--wait","--remove","--"]'
+    echo '{"app_version":"1.0","battery_level":0.85,"battery_state":"charging","commands":{"clipboard":1,"notify":2},"features":{"clipboard":["get","set","--","stdin"],'"$notify"'},"features_version":1}' ;;
+notify)
+    case " $* " in
+    *' --ask '*) while [ $# -gt 0 ]; do [ "$1" = --option ] && { echo "$2"; exit 0; }; shift; done; exit 1 ;;
+    esac
+    exit 0 ;;
 network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
 audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
