@@ -141,7 +141,10 @@ jobs:
           for i in $(seq 1 60); do
             sleep 3
             if [ -n "$container" ] && find "$container/roots" -path "*/data/root/$MARKER" 2>/dev/null | grep -q .; then
-              outcome=shell
+              # The shell starts before the first layout, so a crash there
+              # comes after the marker: require the app to stay up.
+              sleep 15
+              if running; then outcome=shell; else outcome=crashed-after-shell-start; fi
               break
             fi
             if ! running; then
