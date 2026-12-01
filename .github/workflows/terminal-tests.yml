@@ -15,6 +15,7 @@ on:
       - 'app/terminal/**'
       - 'tests/terminal/**'
       - 'tools/xterm-classic/**'
+      - 'app/RootfsPatch.bundle/files/usr/local/bin/**'
       - '.github/workflows/terminal-tests.yml'
 
 permissions:

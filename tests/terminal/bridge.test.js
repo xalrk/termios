@@ -200,3 +200,100 @@ test('points map to clamped viewport cells', () => {
     assert.equal(helpers.cellAtPoint(1, 1, rect, 0, 16, 80, 24), null);
     assert.equal(helpers.cellAtPoint(NaN, 1, rect, 7, 16, 80, 24), null);
 });
+
+test('text for the app UI is cleaned and capped', () => {
+    assert.equal(helpers.cleanText('  a\tb\nc\u001b[31m  '), 'a b c [31m');
+    assert.equal(helpers.cleanText('x‮y⁦z'), 'x y z');
+    assert.equal(helpers.cleanText('🙂'.repeat(10), 3), '🙂🙂🙂');
+    assert.equal(helpers.cleanText(undefined), '');
+});
+
+test('OSC 7 gives the decoded directory', () => {
+    assert.equal(helpers.parseOsc7('file://host/root/my%20dir'), '/root/my dir');
+    assert.equal(helpers.parseOsc7('file:///tmp'), '/tmp');
+    assert.equal(helpers.parseOsc7('http://host/tmp'), null);
+    assert.equal(helpers.parseOsc7('file://host/a%0Ab'), null);
+    assert.equal(helpers.parseOsc7('file://host/%E0%A4%A'), null);
+    assert.equal(helpers.parseOsc7('relative'), null);
+});
+
+test('OSC 9;4 progress reports', () => {
+    assert.deepEqual(helpers.parseProgress('4;1;42'), {state: 1, value: 42});
+    assert.deepEqual(helpers.parseProgress('4;2;100'), {state: 2, value: 100});
+    assert.deepEqual(helpers.parseProgress('4;3'), {state: 3, value: 0});
+    assert.deepEqual(helpers.parseProgress('4;0'), {state: 0, value: 0});
+    assert.deepEqual(helpers.parseProgress('4'), {state: 0, value: 0});
+    assert.deepEqual(helpers.parseProgress('4;1;250'), {state: 1, value: 100});
+    assert.equal(helpers.parseProgress('4;9;1'), null);
+    assert.equal(helpers.parseProgress('hello'), null);
+});
+
+test('notifications from OSC 9 and OSC 777', () => {
+    assert.deepEqual(helpers.parseNotification(9, 'Build done'), {title: '', body: 'Build done'});
+    assert.equal(helpers.parseNotification(9, '4;1;50'), null);
+    assert.equal(helpers.parseNotification(9, '1;something'), null);
+    assert.equal(helpers.parseNotification(9, ''), null);
+    assert.deepEqual(helpers.parseNotification(777, 'notify;Claude;Waiting for input'), {title: 'Claude', body: 'Waiting for input'});
+    assert.deepEqual(helpers.parseNotification(777, 'notify;T;a;b'), {title: 'T', body: 'a;b'});
+    assert.equal(helpers.parseNotification(777, 'preexec;x'), null);
+    assert.equal(helpers.parseNotification(777, 'notify;;'), null);
+    assert.equal(helpers.parseNotification(52, 'x'), null);
+});
+
+test('the rate limiter allows a burst, then one per interval', () => {
+    const allow = helpers.createRateLimiter(3, 1000);
+    assert.deepEqual([0, 1, 2, 3].map((t) => allow(t)), [true, true, true, false]);
+    assert.equal(allow(500), false);
+    assert.equal(allow(1100), true);
+    assert.equal(allow(1200), false);
+    assert.equal(allow(10000), true);
+});
+
+test('prompt marks give the previous and next prompt', () => {
+    const marks = [
+        {type: 'A', line: 0}, {type: 'C', line: 1}, {type: 'D', line: 5, column: 0},
+        {type: 'A', line: 5}, {type: 'C', line: 6}, {type: 'A', line: -1}, {type: 'A', line: 20},
+    ];
+    assert.equal(helpers.adjacentPrompt(marks, 10, -1), 5);
+    assert.equal(helpers.adjacentPrompt(marks, 5, -1), 0);
+    assert.equal(helpers.adjacentPrompt(marks, 0, -1), null);
+    assert.equal(helpers.adjacentPrompt(marks, 5, 1), 20);
+    assert.equal(helpers.adjacentPrompt(marks, 20, 1), null);
+});
+
+test('the last command output range', () => {
+    // Finished command: output on lines 6-9, D at the next prompt.
+    assert.deepEqual(helpers.lastOutputRange([
+        {type: 'A', line: 5}, {type: 'B', line: 5}, {type: 'C', line: 6}, {type: 'D', line: 10, column: 0}, {type: 'A', line: 10},
+    ], 10), {start: 6, end: 9});
+    // Output without a final newline: D mid-line keeps that line.
+    assert.deepEqual(helpers.lastOutputRange([{type: 'C', line: 2}, {type: 'D', line: 4, column: 7}], 4), {start: 2, end: 4});
+    // Still running: up to the cursor line.
+    assert.deepEqual(helpers.lastOutputRange([{type: 'A', line: 0}, {type: 'C', line: 1}], 30), {start: 1, end: 30});
+    // A command with no output.
+    assert.equal(helpers.lastOutputRange([{type: 'C', line: 3}, {type: 'D', line: 3, column: 0}], 3), null);
+    assert.equal(helpers.lastOutputRange([{type: 'A', line: 0}], 3), null);
+    assert.equal(helpers.lastOutputRange([{type: 'C', line: -1}], 3), null);
+});
+
+test('flow control holds writers above the high-water mark until the low one', async () => {
+    const flow = helpers.createFlowControl(100, 40);
+    let released = 0;
+    await flow.add(60);
+    await flow.add(40);
+    assert.equal(flow.pending, 100);
+    const held = flow.add(30).then(() => released++);
+    const held2 = flow.add(10).then(() => released++);
+    await Promise.resolve();
+    assert.equal(released, 0);
+    flow.done(60);
+    await Promise.resolve();
+    assert.equal(released, 0, 'still above the low-water mark');
+    flow.done(40);
+    await held;
+    await held2;
+    assert.equal(released, 2);
+    assert.equal(flow.pending, 40);
+    flow.done(1000);
+    assert.equal(flow.pending, 0);
+});

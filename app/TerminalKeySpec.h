@@ -9,6 +9,7 @@
 //    <character>           a single character, sent as text
 //    modifier:ctrl|alt     a sticky modifier for the next key
 //    paste, compose        the paste button, the compose box
+//    sessions              the list of sessions
 //
 //  mods are shift, alt (or option, meta) and ctrl (or control), joined by +.
 //  Plain C so it can be tested off device (tests/terminal).
@@ -32,6 +33,7 @@ typedef enum {
     TerminalKeySpecModifier,   // modifiers (one sticky modifier)
     TerminalKeySpecPaste,
     TerminalKeySpecCompose,
+    TerminalKeySpecSessions,
 } TerminalKeySpecKind;
 
 typedef struct {
@@ -226,6 +228,10 @@ static inline bool terminal_key_spec_parse(const char *s, TerminalKeySpec *spec)
     }
     if (terminal_key_spec_equal(s, length, "compose")) {
         spec->kind = TerminalKeySpecCompose;
+        return true;
+    }
+    if (terminal_key_spec_equal(s, length, "sessions")) {
+        spec->kind = TerminalKeySpecSessions;
         return true;
     }
 

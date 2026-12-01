@@ -182,6 +182,7 @@
 		C0DEF0030000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
 		7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
 		7E4B00070000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
+		7E4B000B0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
 		BB0F552E239F8A790032A2A1 /* Icons.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB0F552D239F8A790032A2A1 /* Icons.plist */; };
 		BB10E5C9248DBAAC009C7A74 /* libarchive.a in Frameworks */ = {isa = PBXBuildFile; fileRef = BB10E5C8248DBAA1009C7A74 /* libarchive.a */; };
 		BB10E5D0248DC21D009C7A74 /* Roots.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = BB10E5CF248DC21D009C7A74 /* Roots.storyboard */; };
@@ -223,6 +224,7 @@
 		C0DEF0040000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
 		7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
 		7E4B00080000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
+		7E4B000C0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
 		BB2B4DAC231D94C300CB578B /* hterm_all.js in Resources */ = {isa = PBXBuildFile; fileRef = BB2B4DAB231D94C300CB578B /* hterm_all.js */; };
 		BB2B4DAD231D998300CB578B /* term.js in Resources */ = {isa = PBXBuildFile; fileRef = BB4A539C1FAA490C00A72ACE /* term.js */; };
 		BB2B4DAE231D998300CB578B /* term.css in Resources */ = {isa = PBXBuildFile; fileRef = BB4A53AF1FAA787900A72ACE /* term.css */; };
@@ -585,6 +587,8 @@
 		7E4B00020000000000000001 /* TerminalKeyBar.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalKeyBar.m; sourceTree = "<group>"; };
 		7E4B00050000000000000001 /* TerminalCompose.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalCompose.h; sourceTree = "<group>"; };
 		7E4B00060000000000000001 /* TerminalCompose.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalCompose.m; sourceTree = "<group>"; };
+		7E4B00090000000000000001 /* TerminalSessions.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalSessions.h; sourceTree = "<group>"; };
+		7E4B000A0000000000000001 /* TerminalSessions.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalSessions.m; sourceTree = "<group>"; };
 		40AEF95FC5D957E4D8F5E6A1 /* AppARM64-ffmpeg.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "AppARM64-ffmpeg.xcconfig"; sourceTree = "<group>"; };
 		49087C13295DF0490058075B /* hook.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = hook.h; sourceTree = "<group>"; };
 		49087C14295DF0490058075B /* hook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = hook.c; sourceTree = "<group>"; };
@@ -1625,6 +1629,8 @@
 				7E4B00020000000000000001 /* TerminalKeyBar.m */,
 				7E4B00050000000000000001 /* TerminalCompose.h */,
 				7E4B00060000000000000001 /* TerminalCompose.m */,
+				7E4B00090000000000000001 /* TerminalSessions.h */,
+				7E4B000A0000000000000001 /* TerminalSessions.m */,
 				491C4C1D27C8FB65008B1DFA /* Theme.h */,
 				491C4C1E27C8FB65008B1DFA /* Theme.m */,
 				491C4C1527C8F84A008B1DFA /* ThemesViewController.h */,
@@ -2694,6 +2700,7 @@
 				C0DEF0030000000000000001 /* MountsViewController.m in Sources */,
 				7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */,
 				7E4B00070000000000000001 /* TerminalCompose.m in Sources */,
+				7E4B000B0000000000000001 /* TerminalSessions.m in Sources */,
 				AA00011EAF96D90D00FFB7A4 /* UIViewController+Extras.m in Sources */,
 				AA00011FAF96D90D00FFB7A4 /* NSObject+SaneKVO.m in Sources */,
 				AA000120AF96D90D00FFB7A4 /* ThemesViewController.m in Sources */,
@@ -2834,6 +2841,7 @@
 				C0DEF0040000000000000001 /* MountsViewController.m in Sources */,
 				7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */,
 				7E4B00080000000000000001 /* TerminalCompose.m in Sources */,
+				7E4B000C0000000000000001 /* TerminalSessions.m in Sources */,
 				BB28C7A726896B1F00BDC834 /* UIViewController+Extras.m in Sources */,
 				BB28C7A826896B1F00BDC834 /* NSObject+SaneKVO.m in Sources */,
 				496C7AB327CC734D005D7613 /* ThemesViewController.m in Sources */,

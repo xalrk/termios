@@ -197,7 +197,138 @@ const TerminalBridgeHelpers = (() => {
         };
     }
 
+    // Text from a program for the app's own UI: control and bidirectional
+    // override characters removed, trimmed, capped.
+    function cleanText(text, limit = 200) {
+        const clean = String(text ?? '')
+            .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return Array.from(clean).slice(0, limit).join('');
+    }
+
+    // OSC 7 "file://host/path": the decoded path, or null.
+    function parseOsc7(data) {
+        const match = /^file:\/\/[^/]*(\/.*)$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        try {
+            const path = decodeURIComponent(match[1]);
+            return /[\u0000-\u001f]/.test(path) || path.length > 4096 ? null : path;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // OSC 9;4;state;value (ConEmu progress): state 0 clears, 1 normal, 2
+    // error, 3 indeterminate, 4 paused. Returns {state, value} or null when
+    // data is not a progress report.
+    function parseProgress(data) {
+        const match = /^4(?:;(\d*)(?:;(\d*))?)?$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        const state = match[1] ? Number(match[1]) : 0;
+        if (state > 4)
+            return null;
+        const value = match[2] ? Math.min(100, Number(match[2])) : 0;
+        return {state, value: state === 0 || state === 3 ? 0 : value};
+    }
+
+    // A desktop notification: OSC 9 ; body (iTerm2) or OSC 777 ; notify ;
+    // title ; body (urxvt, foot). Returns {title, body} or null.
+    function parseNotification(code, data) {
+        const text = String(data ?? '');
+        if (code === 9) {
+            if (parseProgress(text) || /^\d+;/.test(text))
+                return null;
+            const body = cleanText(text);
+            return body ? {title: '', body} : null;
+        }
+        if (code === 777) {
+            const parts = text.split(';');
+            if (parts[0] !== 'notify' || parts.length < 2)
+                return null;
+            const title = cleanText(parts[1], 80);
+            const body = cleanText(parts.slice(2).join(';'));
+            return title || body ? {title, body} : null;
+        }
+        return null;
+    }
+
+    // Allows `burst` events at once and then one per `interval` ms.
+    function createRateLimiter(burst, interval) {
+        let tokens = burst;
+        let last = null;
+        return (now) => {
+            if (last !== null)
+                tokens = Math.min(burst, tokens + (now - last) / interval);
+            last = now;
+            if (tokens < 1)
+                return false;
+            tokens -= 1;
+            return true;
+        };
+    }
+
+    // Watermark flow control: add() resolves at once while the bytes waiting
+    // are at or below highWater, otherwise once done() brings them down to
+    // lowWater.
+    function createFlowControl(highWater, lowWater) {
+        let pending = 0;
+        const waiters = [];
+        return {
+            get pending() {
+                return pending;
+            },
+            add(bytes) {
+                pending += bytes;
+                if (pending <= highWater)
+                    return Promise.resolve();
+                return new Promise((resolve) => waiters.push(resolve));
+            },
+            done(bytes) {
+                pending = Math.max(0, pending - bytes);
+                if (pending <= lowWater)
+                    waiters.splice(0).forEach((resolve) => resolve());
+            },
+        };
+    }
+
+    // Shell integration (OSC 133): A prompt start, B command start, C
+    // output start, D command end. Marks are {type, line} in buffer lines.
+    // The prompt line above or below `from`, or null.
+    function adjacentPrompt(marks, from, direction) {
+        const prompts = marks.filter((mark) => mark.type === 'A' && mark.line >= 0).map((mark) => mark.line);
+        if (direction < 0)
+            return prompts.filter((line) => line < from).pop() ?? null;
+        return prompts.find((line) => line > from) ?? null;
+    }
+
+    // The lines [start, end] of the last command's output: from its C mark
+    // to the line before its D mark or the next prompt, or null.
+    function lastOutputRange(marks, lastLine) {
+        let index = -1;
+        for (let i = marks.length - 1; i >= 0; i--) {
+            if (marks[i].type === 'C' && marks[i].line >= 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return null;
+        const start = marks[index].line;
+        let end = lastLine;
+        for (let i = index + 1; i < marks.length; i++) {
+            if ((marks[i].type === 'D' || marks[i].type === 'A') && marks[i].line >= start) {
+                end = marks[i].type === 'D' && marks[i].column === 0 ? marks[i].line - 1 : marks[i].line - (marks[i].type === 'A' ? 1 : 0);
+                break;
+            }
+        }
+        return end >= start ? {start, end} : null;
+    }
+
     return {
+        createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -211,6 +342,9 @@ if (typeof module === 'object' && module.exports)
     'use strict';
     if (typeof window === 'undefined')
         return;
+    // Start-up marks, visible in the Web Inspector's timeline.
+    const mark = (name) => performance.mark?.(`terminal-${name}`);
+    mark('bridge-start');
 
     window.exports = {
         write() {},
@@ -227,9 +361,9 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, UnicodeGraphemesAddon, SerializeAddon, SearchAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
-    if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
+    if (!Terminal || !FitAddon || !WebLinksAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
         return;
     }
@@ -287,6 +421,7 @@ if (typeof module === 'object' && module.exports)
     styleState = {...styleState, ...normalizeStyleUpdate(window.__terminalInitialStyle)};
     applyDocumentStyle(styleState);
     await loadConfiguredFont(styleState);
+    mark('font-loaded');
 
     let resizeFrame = null;
     let pendingScrollSync = false;
@@ -300,6 +435,12 @@ if (typeof module === 'object' && module.exports)
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    let shellMarks = [];
+    const loadedScripts = new Map();
+    // Up to 512 KiB may wait in xterm.js's parser before the app is told to
+    // hold further output; it goes on below 128 KiB.
+    const outputFlow = TerminalBridgeHelpers.createFlowControl(512 * 1024, 128 * 1024);
+    const notificationLimiter = TerminalBridgeHelpers.createRateLimiter(3, 20000);
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -330,10 +471,18 @@ if (typeof module === 'object' && module.exports)
 
     const fitAddon = new FitAddon();
     const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
-    term.loadAddon(new CanvasAddon());
+    const searchAddon = SearchAddon ? new SearchAddon() : null;
+    let rendererAddon = new CanvasAddon();
+    let rendererName = 'canvas';
+    term.loadAddon(rendererAddon);
     term.loadAddon(fitAddon);
     if (serializeAddon)
         term.loadAddon(serializeAddon);
+    if (searchAddon) {
+        term.loadAddon(searchAddon);
+        searchAddon.onDidChangeResults?.((results) =>
+            native.searchResults([results?.resultIndex ?? -1, results?.resultCount ?? 0]));
+    }
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
@@ -384,24 +533,68 @@ if (typeof module === 'object' && module.exports)
         syncModes();
         return false;
     });
+    // Window title (OSC 0 and 2), for the session's tab.
+    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    // Current directory (OSC 7), kept per session.
+    term.parser.registerOscHandler(7, (data) => {
+        const path = TerminalBridgeHelpers.parseOsc7(data);
+        if (path !== null)
+            syncProp('workingDirectory', path);
+        return true;
+    });
+    // Shell integration marks (OSC 133): prompts and command output.
+    term.parser.registerOscHandler(133, (data) => {
+        const type = String(data).charAt(0);
+        if (!'ABCD'.includes(type) || !type)
+            return true;
+        const marker = term.registerMarker(0);
+        if (marker) {
+            shellMarks.push({type, marker, column: term.buffer.active.cursorX});
+            shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
+            syncProp('hasPromptMarks', true);
+        }
+        return true;
+    });
+    // Progress (OSC 9;4) for the tab, and notifications (OSC 9, OSC 777)
+    // for the app to show when the session is not on screen.
+    term.parser.registerOscHandler(9, (data) => {
+        const progress = TerminalBridgeHelpers.parseProgress(data);
+        if (progress) {
+            syncProp('progressState', progress.state);
+            syncProp('progressValue', progress.value);
+            return true;
+        }
+        postNotification(TerminalBridgeHelpers.parseNotification(9, data));
+        return true;
+    });
+    term.parser.registerOscHandler(777, (data) => {
+        postNotification(TerminalBridgeHelpers.parseNotification(777, data));
+        return true;
+    });
     term.parser.registerOscHandler(52, (data) => {
-        // Clipboard writes only. Read requests are ignored so that output
-        // cannot pull the clipboard contents into the terminal.
+        // Writes go to the clipboard. Reads are passed to the app, which
+        // answers them only if the user turned that on in settings.
         const request = TerminalBridgeHelpers.parseOsc52(data);
         if (request && typeof request.text === 'string' && request.text.length > 0 && !replaying)
             native.clipboardWrite(request.text);
+        else if (request?.query && !replaying)
+            native.clipboardRead(true);
         return true;
     });
 
     term.open(terminalElement);
+    mark('opened');
     installNativeFocusAdapter();
-    installLigatures();
     installUnicodeWidths();
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
     syncModes();
     scheduleScrollSync();
+    if (styleState.renderer === 'webgl')
+        useRenderer('webgl');
+    if (styleState.inlineImages)
+        useInlineImages(true);
 
     // ── Resize handling ──────────────────────────────────────────────────────
     function fitTerminal() {
@@ -428,20 +621,34 @@ if (typeof module === 'object' && module.exports)
     }
 
     window.exports = {
-        // Resolves once xterm.js has parsed the data, which is when the app
-        // sends the next chunk, so a flood of output waits for the terminal
-        // instead of queueing in the web view.
+        // The app sends the next chunk when this settles: at once while
+        // little output is waiting to be parsed, otherwise when xterm.js has
+        // caught up, so a flood waits for the terminal instead of queueing
+        // without bound in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            return new Promise((resolve) => {
-                term.write(bytes, () => {
-                    afterWrite();
-                    resolve();
-                });
+            const ready = outputFlow.add(bytes.length);
+            term.write(bytes, () => {
+                afterWrite();
+                outputFlow.done(bytes.length);
             });
+            return ready;
+        },
+        pendingOutput() {
+            return outputFlow.pending;
         },
         getSize() {
             return [term.cols, term.rows];
+        },
+        // The last line with text at or above the cursor, for previews.
+        lastLine() {
+            const buffer = term.buffer.active;
+            for (let y = buffer.baseY + buffer.cursorY; y >= 0; y--) {
+                const text = buffer.getLine(y)?.translateToString(true).trim();
+                if (text)
+                    return text.slice(0, 200);
+            }
+            return '';
         },
         cursorPosition() {
             return [term.buffer.active.cursorX, term.buffer.active.cursorY];
@@ -522,10 +729,20 @@ if (typeof module === 'object' && module.exports)
             term.options.cursorBlink = !!styleState.blinkCursor;
             term.options.cursorStyle = cursorStyleForXterm(styleState.cursorShape);
             term.options.theme = themeForXterm(styleState);
+            if ((styleState.renderer === 'webgl' ? 'webgl' : 'canvas') !== rendererName)
+                await useRenderer(styleState.renderer);
+            await useInlineImages(!!styleState.inlineImages);
 
             fitTerminal();
             term.refresh(0, term.rows - 1);
             scheduleScrollSync();
+        },
+        rendererName() {
+            return rendererName;
+        },
+        // Bytes of decoded images held, or -1 when inline images are off.
+        inlineImageStorage() {
+            return imageAddon ? imageAddon.storageUsage : -1;
         },
         getCharacterSize() {
             const size = getCellSize();
@@ -578,6 +795,50 @@ if (typeof module === 'object' && module.exports)
                 afterWrite();
             });
         },
+        // Finds text in the scrollback, forward (1) or backward (-1) from
+        // the current match. Match counts arrive as searchResults messages.
+        search(query, caseSensitive, direction) {
+            if (!searchAddon || !query)
+                return false;
+            const options = {
+                caseSensitive: !!caseSensitive,
+                decorations: {
+                    matchBackground: '#665c00',
+                    matchOverviewRuler: '#d0b000',
+                    activeMatchBackground: '#d07000',
+                    activeMatchColorOverviewRuler: '#ff8c00',
+                },
+            };
+            const found = direction < 0 ? searchAddon.findPrevious(query, options) : searchAddon.findNext(query, options);
+            scheduleScrollSync();
+            return found;
+        },
+        clearSearch() {
+            searchAddon?.clearDecorations();
+            term.clearSelection();
+        },
+        // Scrolls to the previous (-1) or next (1) shell prompt; false if
+        // there is none.
+        jumpToPrompt(direction) {
+            const line = TerminalBridgeHelpers.adjacentPrompt(currentMarks(), term.buffer.active.viewportY, direction);
+            if (line === null)
+                return false;
+            term.scrollToLine(line);
+            scheduleScrollSync();
+            return true;
+        },
+        // The text of the last command's output, or null without marks.
+        lastCommandOutput() {
+            const range = lastOutputRange();
+            return range ? linesText(range.start, range.end) : null;
+        },
+        selectLastCommandOutput() {
+            const range = lastOutputRange();
+            if (!range)
+                return null;
+            term.selectLines(range.start, range.end);
+            return linesText(range.start, range.end);
+        },
         // Output shown before the web content process was restarted.
         replay(data) {
             replaying++;
@@ -601,7 +862,10 @@ if (typeof module === 'object' && module.exports)
     // ── Signal ready ─────────────────────────────────────────────────────────
     setXtermAppActive(true);
     fitTerminal();
+    mark('ready');
     native.load();
+    // Ligatures need a font parser that is not needed to show the terminal.
+    setTimeout(installLigatures, 0);
     native.syncFocus();
 
     function disableWebTextInput() {
@@ -697,9 +961,96 @@ if (typeof module === 'object' && module.exports)
         }
     }
 
-    function installLigatures() {
+    // Loads a classic script from next to this page once.
+    function loadScript(src) {
+        if (!loadedScripts.has(src)) {
+            loadedScripts.set(src, new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = src;
+                script.onload = resolve;
+                script.onerror = () => reject(new Error(`could not load ${src}`));
+                document.head.appendChild(script);
+            }));
+        }
+        return loadedScripts.get(src);
+    }
+
+    // Canvas is the default. WebGL is optional and falls back to Canvas if
+    // it cannot start or loses its context.
+    async function useRenderer(name) {
+        const wanted = name === 'webgl' ? 'webgl' : 'canvas';
+        if (wanted === rendererName)
+            return;
+        if (wanted === 'webgl') {
+            let previousDisposed = false;
+            try {
+                await loadScript('xterm-vendor/addon-webgl-classic.js');
+                const { WebglAddon } = window.xtermModules || {};
+                const webgl = new WebglAddon();
+                rendererAddon.dispose();
+                previousDisposed = true;
+                rendererAddon = webgl;
+                rendererName = 'webgl';
+                term.loadAddon(webgl);
+                webgl.onContextLoss?.(() => {
+                    native.log('terminal WebGL context lost, using Canvas');
+                    useRenderer('canvas');
+                });
+            } catch (error) {
+                native.log(`terminal WebGL renderer failed, using Canvas: ${error?.stack || error}`);
+                if (previousDisposed) {
+                    try {
+                        rendererAddon.dispose();
+                    } catch (disposeError) {
+                    }
+                    rendererAddon = new CanvasAddon();
+                    rendererName = 'canvas';
+                    term.loadAddon(rendererAddon);
+                }
+            }
+        } else {
+            rendererAddon.dispose();
+            rendererAddon = new CanvasAddon();
+            rendererName = 'canvas';
+            term.loadAddon(rendererAddon);
+        }
+        fitTerminal();
+        term.refresh(0, term.rows - 1);
+    }
+
+    // Inline images (sixel and the iTerm2 image protocol), off unless the
+    // setting is on, with limits suited to a phone.
+    let imageAddon = null;
+    async function useInlineImages(enabled) {
+        if (enabled === !!imageAddon)
+            return;
+        if (!enabled) {
+            imageAddon.dispose();
+            imageAddon = null;
+            return;
+        }
         try {
-            term.loadAddon(new LigaturesAddon());
+            await loadScript('xterm-vendor/addon-image-classic.js');
+            if (imageAddon)
+                return;
+            imageAddon = new window.xtermModules.ImageAddon({
+                pixelLimit: 4 * 1024 * 1024,   // 4 megapixels per image
+                sixelSizeLimit: 8 * 1000 * 1000,
+                iipSizeLimit: 8 * 1000 * 1000,
+                storageLimit: 32,              // MB of decoded images kept
+                enableSizeReports: true,
+            });
+            term.loadAddon(imageAddon);
+        } catch (error) {
+            imageAddon = null;
+            native.log(`terminal inline images failed: ${error?.stack || error}`);
+        }
+    }
+
+    async function installLigatures() {
+        try {
+            await loadScript('xterm-vendor/addon-ligatures-classic.js');
+            term.loadAddon(new window.xtermModules.LigaturesAddon());
         } catch (error) {
             native.log(`terminal ligatures addon failed: ${error?.stack || error}`);
         }
@@ -792,6 +1143,40 @@ if (typeof module === 'object' && module.exports)
         reportedFocus = focused;
         if (term.modes.sendFocusMode)
             native.sendInput(focused ? '\x1b[I' : '\x1b[O');
+    }
+
+    function currentMarks() {
+        return shellMarks.map((mark) => ({type: mark.type, line: mark.marker.isDisposed ? -1 : mark.marker.line, column: mark.column}));
+    }
+
+    function lastOutputRange() {
+        const buffer = term.buffer.active;
+        if (buffer.type !== 'normal')
+            return null;
+        return TerminalBridgeHelpers.lastOutputRange(currentMarks(), buffer.baseY + buffer.cursorY);
+    }
+
+    function linesText(start, end) {
+        const lines = [];
+        const buffer = term.buffer.active;
+        for (let y = start; y <= end; y++) {
+            const line = buffer.getLine(y);
+            if (!line)
+                break;
+            const text = line.translateToString(true);
+            if (line.isWrapped && lines.length > 0)
+                lines[lines.length - 1] += text;
+            else
+                lines.push(text);
+        }
+        while (lines.length > 0 && lines[lines.length - 1] === '')
+            lines.pop();
+        return lines.join('\n');
+    }
+
+    function postNotification(notification) {
+        if (notification && !replaying && notificationLimiter(Date.now()))
+            native.notify([notification.title, notification.body]);
     }
 
     function afterWrite() {

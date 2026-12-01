@@ -6,6 +6,7 @@
 //
 
 #import "Terminal.h"
+#import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
 #include "LinuxInterop.h"
@@ -40,6 +41,12 @@ typedef struct linux_tty *tty_t;
 @property unsigned kittyKeyboardFlags;
 @property int modifyOtherKeys;
 @property BOOL bracketedPaste;
+@property (copy) NSString *title;
+@property (copy) NSString *workingDirectory;
+@property int progressState;
+@property int progressValue;
+@property BOOL hasPromptMarks;
+@property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
 @property (nonatomic) NSMutableData *pendingInput;
@@ -82,11 +89,46 @@ typedef struct linux_tty *tty_t;
 @end
 
 NSString *(^TerminalPreviousRunEndDescription)(void) = nil;
+NSString *const TerminalDidChangeNotification = @"TerminalDidChangeNotification";
+NSString *const TerminalNotificationRequestNotification = @"TerminalNotificationRequestNotification";
+
+@interface TerminalNotificationPresenter : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation TerminalNotificationPresenter
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+                      UNNotificationPresentationOptionSound);
+}
+@end
+
+void TerminalPostGuestNotification(NSString *title, NSString *body) {
+    // Same labelling as termios-notify. Terminal output never triggers the
+    // permission prompt; termios-notify asks for it.
+    static TerminalNotificationPresenter *presenter;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    if (center.delegate == nil) {
+        presenter = [TerminalNotificationPresenter new];
+        center.delegate = presenter;
+    }
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        if (settings.authorizationStatus != UNAuthorizationStatusAuthorized)
+            return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = title.length > 0 ? title : @"TermiOS";
+        content.subtitle = @"From a Linux program";
+        content.body = body ?: @"";
+        content.sound = UNNotificationSound.defaultSound;
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil]
+                 withCompletionHandler:nil];
+    }];
+}
 
 @implementation Terminal
 @synthesize webView = _webView;
 
-static const int BUF_SIZE = 1<<14;
+static const int BUF_SIZE = 1<<16;
 static const NSUInteger REPLAY_SIZE = 256 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
@@ -143,6 +185,8 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"resize"];
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
         [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
+        [config.userContentController addScriptMessageHandler:self name:@"notify"];
+        [config.userContentController addScriptMessageHandler:self name:@"clipboardRead"];
         // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
         CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
         _webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
@@ -240,6 +284,8 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         @"cursorColor": palette.cursorColor ?: palette.foregroundColor,
         @"blinkCursor": @(prefs.blinkCursor),
         @"cursorShape": prefs.htermCursorShape,
+        @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
+        @"inlineImages": @([NSUserDefaults.standardUserDefaults boolForKey:@"Show Inline Images"]),
     } mutableCopy];
     if (palette.colorPaletteOverrides)
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
@@ -312,6 +358,24 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         // OSC 52 from a program, such as a copy in tmux or an editor
         if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
             UIPasteboard.generalPasteboard.string = message.body;
+    } else if ([message.name isEqualToString:@"clipboardRead"]) {
+        // OSC 52 read: off unless the user allowed it, and only while the
+        // app is in front, so a program cannot read the clipboard unseen.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return;
+        NSString *text = UIPasteboard.generalPasteboard.string ?: @"";
+        NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (utf8.length > 1024 * 1024)
+            return;
+        NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
+        [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if ([message.name isEqualToString:@"notify"]) {
+        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
+        if (body.count != 2 || ![body[0] isKindOfClass:NSString.class] || ![body[1] isKindOfClass:NSString.class])
+            return;
+        [NSNotificationCenter.defaultCenter postNotificationName:TerminalNotificationRequestNotification object:self
+                                                        userInfo:@{@"title": body[0], @"body": body[1]}];
     } else if ([message.name isEqualToString:@"propUpdate"]) {
         if (![message.body isKindOfClass:NSArray.class])
             return;
@@ -323,6 +387,16 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
             self.applicationCursor = [body[1] boolValue];
         else if ([property isEqualToString:@"kittyKeyboardFlags"] && [body[1] isKindOfClass:NSNumber.class])
             self.kittyKeyboardFlags = [body[1] unsignedIntValue];
+        else if ([property isEqualToString:@"title"] && [body[1] isKindOfClass:NSString.class])
+            [self changeProperty:^{ self.title = body[1]; }];
+        else if ([property isEqualToString:@"workingDirectory"] && [body[1] isKindOfClass:NSString.class])
+            [self changeProperty:^{ self.workingDirectory = body[1]; }];
+        else if ([property isEqualToString:@"progressState"] && [body[1] isKindOfClass:NSNumber.class])
+            [self changeProperty:^{ self.progressState = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"progressValue"] && [body[1] isKindOfClass:NSNumber.class])
+            [self changeProperty:^{ self.progressValue = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"hasPromptMarks"] && [body[1] isKindOfClass:NSNumber.class])
+            self.hasPromptMarks = [body[1] boolValue];
         else if ([property isEqualToString:@"bracketedPaste"] && [body[1] isKindOfClass:NSNumber.class])
             self.bracketedPaste = [body[1] boolValue];
         else if ([property isEqualToString:@"modifyOtherKeys"] && [body[1] isKindOfClass:NSNumber.class])
@@ -396,6 +470,38 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.serialize?.(%d) ?? null", maxLines]
                    completionHandler:^(id result, NSError *error) {
         completion(error == nil && [result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)changeProperty:(void (^)(void))change {
+    change();
+    [NSNotificationCenter.defaultCenter postNotificationName:TerminalDidChangeNotification object:self];
+}
+
+- (void)jumpToPrompt:(int)direction {
+    if (self.loaded)
+        [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.jumpToPrompt?.(%d)", direction < 0 ? -1 : 1]
+                       completionHandler:nil];
+}
+
+- (void)lastCommandOutputSelecting:(BOOL)select completion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    NSString *script = select ? @"exports.selectLastCommandOutput?.() ?? null" : @"exports.lastCommandOutput?.() ?? null";
+    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        completion([result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)lastLineWithCompletion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:@"exports.lastLine?.() ?? null" completionHandler:^(id result, NSError *error) {
+        completion([result isKindOfClass:NSString.class] ? result : nil);
     }];
 }
 
@@ -591,6 +697,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
 
     [self rememberOutput:data];
+    self.outputCount++;
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
     NSUInteger generation = self.outputGeneration;
     // The xterm.js bridge returns a promise that settles when the data has

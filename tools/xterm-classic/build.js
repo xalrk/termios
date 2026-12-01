@@ -14,15 +14,22 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const vendor = path.join(__dirname, '../../app/terminal/xterm-vendor');
-const output = path.join(vendor, 'xterm-classic.js');
-const sources = [
-    'xterm.mjs',
-    'addon-fit.mjs',
-    'addon-web-links.mjs',
-    'addon-ligatures.mjs',
-    'addon-unicode-graphemes.mjs',
-    'addon-serialize.mjs',
-];
+// The main bundle loads with the page; the others are loaded only when a
+// setting turns them on.
+const bundles = {
+    'xterm-classic.js': [
+        'xterm.mjs',
+        'addon-fit.mjs',
+        'addon-web-links.mjs',
+        'addon-unicode-graphemes.mjs',
+        'addon-serialize.mjs',
+        'addon-search.mjs',
+    ],
+    // Loaded right after the terminal is ready, to keep it off first paint.
+    'addon-ligatures-classic.js': ['addon-ligatures.mjs'],
+    'addon-image-classic.js': ['addon-image.mjs'],
+    'addon-webgl-classic.js': ['addon-webgl.mjs'],
+};
 
 function classic(name, source) {
     const exportPattern = /export\{([^}]*)\};/g;
@@ -46,23 +53,30 @@ function classic(name, source) {
     return `// ---- ${name} ----\n(() => {\n${body.replace(/\n$/, '')}\n})();\n`;
 }
 
-function build() {
+function build(sources) {
     const parts = ['// Generated classic xterm bundle for WKWebView. Source files are listed in VENDORED.txt.\n'];
     for (const name of sources)
         parts.push(classic(name, fs.readFileSync(path.join(vendor, name), 'utf8')));
     return parts.join('\n');
 }
 
-const bundle = build();
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
-if (process.argv.includes('--check')) {
-    const current = fs.readFileSync(output, 'utf8');
-    if (current !== bundle) {
-        console.error(`xterm-classic.js is out of date (on disk ${sha(current)}, built ${sha(bundle)})`);
-        process.exit(1);
+let stale = false;
+for (const [name, sources] of Object.entries(bundles)) {
+    const output = path.join(vendor, name);
+    const bundle = build(sources);
+    if (process.argv.includes('--check')) {
+        const current = fs.existsSync(output) ? fs.readFileSync(output, 'utf8') : '';
+        if (current !== bundle) {
+            console.error(`${name} is out of date (on disk ${sha(current)}, built ${sha(bundle)})`);
+            stale = true;
+        } else {
+            console.log(`${name} matches its sources (${sha(bundle)})`);
+        }
+    } else {
+        fs.writeFileSync(output, bundle);
+        console.log(`wrote ${path.relative(process.cwd(), output)} (${sha(bundle)})`);
     }
-    console.log(`xterm-classic.js matches its sources (${sha(bundle)})`);
-} else {
-    fs.writeFileSync(output, bundle);
-    console.log(`wrote ${path.relative(process.cwd(), output)} (${sha(bundle)})`);
 }
+if (stale)
+    process.exit(1);

@@ -6,6 +6,10 @@
 #import "TerminalKeySpec.h"
 
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
+NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
+NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
+NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
+NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -39,7 +43,7 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     }
     // Agents: full-screen chat and coding programs.
     return [@[
-        key(@"✎", @"compose"), key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"),
+        key(@"✎", @"compose"), key(@"⧉", @"sessions"), key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"),
         key(@"^C", @"ctrl+c"),
         key(@"~", @"~"), key(@"|", @"|"), key(@"/", @"/"), key(@"\\", @"\\"), key(@"`", @"`"), key(@"-", @"-"),
     ] arrayByAddingObjectsFromArray:navigation];
@@ -85,6 +89,91 @@ static NSDictionary *key(NSString *label, NSString *sends) {
 
 @end
 
+#pragma mark Terminal settings
+
+@interface TerminalSettingsViewController ()
+@property NSArray<NSDictionary *> *switches;
+@end
+
+@implementation TerminalSettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Terminal";
+    // key, title, footer, default
+    self.switches = @[
+        @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
+          @"footer": @"Saves each session's screen and recent scrollback in the app's storage and shows it again after the app is closed. Programs do not keep running.",
+          @"default": @YES},
+        @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
+          @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
+          @"default": @NO},
+        @{@"key": TerminalWebGLRendererKey, @"title": @"WebGL Renderer",
+          @"footer": @"Draws the terminal with WebGL instead of Canvas. It can be faster with a lot of output; it falls back to Canvas where WebGL fails.",
+          @"default": @NO},
+        @{@"key": TerminalInlineImagesKey, @"title": @"Inline Images",
+          @"footer": @"Shows images that programs print with sixel or the iTerm2 image protocol, up to 4 megapixels each and 32 MB in all per session.",
+          @"default": @NO},
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1 + (NSInteger) self.switches.count;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return @"The scrolling keys in the bar above the keyboard.";
+    return self.switches[(NSUInteger) section - 1][@"footer"];
+}
+
+- (BOOL)switchValue:(NSDictionary *)item {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:item[@"key"]];
+    return value == nil ? [item[@"default"] boolValue] : [value boolValue];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    if (indexPath.section == 0) {
+        cell.textLabel.text = @"Key Bar";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    NSDictionary *item = self.switches[(NSUInteger) indexPath.section - 1];
+    cell.textLabel.text = item[@"title"];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UISwitch *toggle = [UISwitch new];
+    toggle.on = [self switchValue:item];
+    toggle.tag = indexPath.section - 1;
+    [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = toggle;
+    return cell;
+}
+
+- (void)toggle:(UISwitch *)toggle {
+    if (toggle.tag < 0 || (NSUInteger) toggle.tag >= self.switches.count)
+        return;
+    [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:self.switches[(NSUInteger) toggle.tag][@"key"]];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0)
+        [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
+}
+
+@end
+
+#pragma mark Key bar editor
+
 @interface TerminalKeyBarViewController ()
 @property NSMutableArray<NSDictionary<NSString *, NSString *> *> *keys;
 @end
@@ -125,7 +214,7 @@ enum { SectionKeys, SectionPresets, SectionCount };
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == SectionKeys)
         return @"A key sends text (text:ls\\n, with \\e \\n \\t \\xHH escapes), a key with modifiers (shift+tab, ctrl+c, alt+enter, f5, pgup), "
-               @"a single character (~), a sticky modifier (modifier:alt), paste or compose. "
+               @"a single character (~), a sticky modifier (modifier:alt), paste, compose or sessions. "
                @"From the terminal the list is JSON in /proc/ish/defaults/key_bar: copy it out to save it, write it back to load it.";
     return @"A preset replaces the keys above.";
 }

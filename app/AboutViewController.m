@@ -108,7 +108,7 @@
     } else if (cell == self.mountsCell) {
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.keyBarCell) {
-        [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
+        [self.navigationController pushViewController:[TerminalSettingsViewController new] animated:YES];
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
     } else if (cell == self.permissionsCell) {
         [self.navigationController pushViewController:[GuestPolicyViewController new] animated:YES];

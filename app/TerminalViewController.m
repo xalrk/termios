@@ -18,6 +18,7 @@
 #import "TerminalKeySpec.h"
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
+#import "TerminalSessions.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -32,7 +33,7 @@
 }
 @end
 
-@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate>
+@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate, TerminalSessionsDelegate>
 @property NSLayoutConstraint *terminalAboveKeyboard;
 @property TerminalComposeView *composeView;
 
@@ -59,8 +60,17 @@
 @property (weak, nonatomic) IBOutlet UIButton *pasteButton;
 @property (weak, nonatomic) IBOutlet UIButton *hideKeyboardButton;
 
-@property int sessionPid;
-@property (nonatomic) Terminal *sessionTerminal;
+// The window's sessions; shared with TerminalSessionRegistry so a window
+// reconnected in the same process gets them back.
+@property (nonatomic) NSMutableArray<TerminalSession *> *sessions;
+@property (nonatomic) TerminalSession *activeSession;
+@property (readonly) Terminal *sessionTerminal;
+@property NSUInteger sessionCounter;
+@property int lastStartedPid;
+@property TerminalSessionStrip *sessionStrip;
+@property NSLayoutConstraint *sessionStripHeight;
+@property BOOL sessionStripReloadPending;
+@property NSTimer *saveTimer;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -109,6 +119,12 @@
                    name:UIKeyboardDidChangeFrameNotification
                  object:nil];
     [self installExtraKeys];
+    [self installSessionStrip];
+    [self startPeriodicSaves];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
+                                               name:TerminalDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
+                                               name:TerminalNotificationRequestNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(sceneDidEnterBackground:)
                                                name:UISceneDidEnterBackgroundNotification
@@ -171,26 +187,121 @@
     [super viewDidAppear:animated];
 }
 
+#pragma mark Sessions
+
+static const NSUInteger kMaximumSessions = 9;
+
+- (NSMutableArray<TerminalSession *> *)sessions {
+    if (_sessions == nil) {
+        _sessions = [NSMutableArray new];
+        [TerminalSessionRegistry registerGroup:_sessions];
+    }
+    return _sessions;
+}
+
+- (Terminal *)sessionTerminal {
+    return self.activeSession.terminal;
+}
+
+// Called when the window connects and when its last session ends.
 - (void)startNewSession {
-    int err = [self startSession];
+    if ([self restoreSavedSessions])
+        return;
+    [self openSessionPreparing:nil];
+}
+
+- (TerminalSession *)openSessionPreparing:(void (^)(TerminalSession *session))prepare {
+    TerminalSession *session = nil;
+    int err = [self startSession:&session preparing:prepare];
     if (err < 0) {
         NSLog(@"could not start session: %d", err);
         [self showMessage:@"could not start session"
                  subtitle:[NSString stringWithFormat:@"error code %d", err]];
+        return nil;
     }
+    return session;
 }
 
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid {
-    self.sessionTerminal = [Terminal terminalWithUUID:uuid];
-    if (self.sessionTerminal == nil)
+    NSMutableArray<TerminalSession *> *group = uuid ? [TerminalSessionRegistry groupContainingTerminalUUID:uuid] : nil;
+    if (group.count == 0) {
         [self startNewSession];
+        return;
+    }
+    if (_sessions != nil && _sessions != group)
+        [TerminalSessionRegistry unregisterGroup:_sessions];
+    _sessions = group;
+    TerminalSession *active = group.firstObject;
+    for (TerminalSession *session in group) {
+        if ([session.terminal.uuid isEqual:uuid])
+            active = session;
+    }
+    [self activateSession:active];
 }
 
 - (NSUUID *)sessionTerminalUUID {
     return self.terminal.uuid;
 }
 
-- (int)startSession {
+- (void)activateSession:(TerminalSession *)session {
+    // A console terminal picked with Command+Option+Shift stays on screen.
+    BOOL showingSession = self.terminal == nil || self.terminal == _activeSession.terminal;
+    _activeSession = session;
+    if (showingSession)
+        self.terminal = session.terminal;
+    [self reloadSessionStrip];
+}
+
+- (TerminalSession *)sessionWithPid:(int)pid {
+    for (TerminalSession *session in self.sessions) {
+        if (session.pid == pid)
+            return session;
+    }
+    return nil;
+}
+
+// Takes a session out of the window; the window always keeps one.
+- (void)removeSession:(TerminalSession *)session {
+    NSUInteger index = [self.sessions indexOfObjectIdenticalTo:session];
+    if (index == NSNotFound)
+        return;
+    [self.sessions removeObjectAtIndex:index];
+    [NSFileManager.defaultManager removeItemAtURL:[self snapshotURLForSession:session] error:nil];
+    if (self.sessions.count == 0) {
+        _activeSession = nil;
+        [self openSessionPreparing:nil];
+        return;
+    }
+    if (session == self.activeSession)
+        [self activateSession:self.sessions[index > 0 ? index - 1 : 0]];
+    else
+        [self reloadSessionStrip];
+}
+
+// The environment of a session's first process. login keeps only TERM, so
+// /etc/profile.d/termios-terminal.sh sets the others again for login shells.
+- (NSArray<NSString *> *)sessionEnvironment {
+    NSMutableArray<NSString *> *environment = [@[
+        @"TERM=xterm-256color",
+        @"COLORTERM=truecolor",
+        @"TERM_PROGRAM=TermiOS",
+        @"LANG=C.UTF-8",
+    ] mutableCopy];
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if ([version isKindOfClass:NSString.class] && version.length > 0)
+        [environment addObject:[@"TERM_PROGRAM_VERSION=" stringByAppendingString:version]];
+    // The zone name needs the guest's tzdata package; without it the C
+    // library falls back to UTC, as it would with no TZ.
+    NSString *zone = NSTimeZone.localTimeZone.name;
+    if (zone.length > 0 && [zone rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@" =\n"]].location == NSNotFound)
+        [environment addObject:[@"TZ=" stringByAppendingString:zone]];
+#if defined(GUEST_ARM64) && !ISH_LINUX
+    [environment addObject:@"PYTHONMALLOC=malloc"];
+#endif
+    return environment;
+}
+
+- (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
     if (command.count == 0) {
         NSLog(@"terminal session launch command is empty");
@@ -203,15 +314,12 @@
     if (err < 0)
         return err;
     struct tty *tty;
-    self.sessionTerminal = nil;
     Terminal *terminal = [Terminal createPseudoTerminal:&tty];
     if (terminal == nil) {
         NSAssert(IS_ERR(tty), @"tty should be error");
         return (int) PTR_ERR(tty);
     }
-    self.sessionTerminal = terminal;
     [self setInitialWindowSizeForTerminal:terminal];
-    [self restorePreviousScreenIntoTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
     if (err < 0)
@@ -220,38 +328,44 @@
 
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
-    const char *envp = "TERM=xterm-256color\0"
-        "COLORTERM=truecolor\0"
-        "TERM_PROGRAM=TermiOS\0"
-        "LANG=C.UTF-8\0"
-#if defined(GUEST_ARM64)
-        "PYTHONMALLOC=malloc\0"
-#endif
-        ;
-    err = do_execve(command[0].UTF8String, command.count, argv, envp);
+    // NUL-separated, ending with an empty string.
+    NSMutableData *envp = [NSMutableData new];
+    for (NSString *variable in self.sessionEnvironment) {
+        const char *bytes = variable.UTF8String;
+        [envp appendBytes:bytes length:strlen(bytes) + 1];
+    }
+    [envp appendBytes:"" length:1];
+    err = do_execve(command[0].UTF8String, command.count, argv, envp.bytes);
     if (err < 0)
         return err;
-    self.sessionPid = current->pid;
-    NSLog(@"started terminal session pid %d on %@", self.sessionPid, stdioFile);
+    int pid = current->pid;
+    TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
+    if (prepare)
+        prepare(session);
+    [self.sessions addObject:session];
+    [self activateSession:session];
+    NSLog(@"started terminal session pid %d on %@", pid, stdioFile);
     err = task_start(current);
     if (err < 0) {
         task_discard_unstarted(current);
         current = NULL;
-        self.sessionPid = 0;
+        [self.sessions removeObjectIdenticalTo:session];
+        if (self.activeSession == session)
+            _activeSession = self.sessions.lastObject;
+        [self reloadSessionStrip];
         return err;
     }
+    self.lastStartedPid = pid;
 #else
     const char *argv_arr[command.count + 1];
     for (NSUInteger i = 0; i < command.count; i++)
         argv_arr[i] = command[i].UTF8String;
     argv_arr[command.count] = NULL;
-    const char *envp_arr[] = {
-        "TERM=xterm-256color",
-        "COLORTERM=truecolor",
-        "TERM_PROGRAM=TermiOS",
-        "LANG=C.UTF-8",
-        NULL,
-    };
+    NSArray<NSString *> *environment = self.sessionEnvironment;
+    const char *envp_arr[environment.count + 1];
+    for (NSUInteger i = 0; i < environment.count; i++)
+        envp_arr[i] = environment[i].UTF8String;
+    envp_arr[environment.count] = NULL;
     const char *const *argv = argv_arr;
     const char *const *envp = envp_arr;
     __block Terminal *terminal = nil;
@@ -269,78 +383,376 @@
     NSAssert(err <= 0, @"session start did not finish??");
     if (err < 0)
         return err;
-    self.sessionTerminal = terminal;
-    [self restorePreviousScreenIntoTerminal:terminal];
-    self.sessionPid = sessionPid;
-    NSLog(@"started terminal session pid %d", self.sessionPid);
+    TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:sessionPid number:++self.sessionCounter];
+    if (prepare)
+        prepare(session);
+    [self.sessions addObject:session];
+    [self activateSession:session];
+    NSLog(@"started terminal session pid %d", sessionPid);
 #endif
+    if (sessionOut)
+        *sessionOut = session;
     return 0;
+}
+
+#pragma mark Session switching
+
+- (void)installSessionStrip {
+    TerminalSessionStrip *strip = self.sessionStrip = [TerminalSessionStrip new];
+    strip.delegate = self;
+    strip.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:strip];
+    // The terminal's top moves from the safe area to below the strip, which
+    // has no height while there is one session.
+    for (NSLayoutConstraint *constraint in self.view.constraints) {
+        if ((constraint.firstItem == self.termView && constraint.firstAttribute == NSLayoutAttributeTop) ||
+            (constraint.secondItem == self.termView && constraint.secondAttribute == NSLayoutAttributeTop))
+            constraint.active = NO;
+    }
+    self.sessionStripHeight = [strip.heightAnchor constraintEqualToConstant:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [strip.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [strip.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [strip.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.termView.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+        self.sessionStripHeight,
+    ]];
+    [self reloadSessionStrip];
+}
+
+- (void)reloadSessionStrip {
+    if (!self.isViewLoaded)
+        return;
+    BOOL several = self.sessions.count > 1;
+    self.sessionStripHeight.constant = several ? 32 : 0;
+    self.sessionStrip.hidden = !several;
+    [self.sessionStrip showSessions:self.sessions active:self.activeSession];
+    self.view.window.windowScene.title = self.sessions.count > 0 ? self.activeSession.displayTitle : nil;
+}
+
+- (void)selectSession:(TerminalSession *)session {
+    if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
+        return;
+    _activeSession = nil; // show it even if a console terminal was on screen
+    self.terminal = session.terminal;
+    [self activateSession:session];
+    [self.termView becomeFirstResponder];
+}
+
+- (void)addSession {
+    if (self.sessions.count >= kMaximumSessions) {
+        [self showMessage:@"Too many sessions" subtitle:[NSString stringWithFormat:@"Close one first; a window holds up to %lu.", (unsigned long) kMaximumSessions]];
+        return;
+    }
+    [self openSessionPreparing:nil];
+    [self.termView becomeFirstResponder];
+}
+
+- (void)closeSession:(TerminalSession *)session {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Close %@?", session.displayTitle]
+                                                                   message:@"Programs running in this session will be stopped."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        // Hanging up the tty ends the shell; the exit is then ignored here.
+        [session.terminal destroy];
+        [self removeSession:session];
+        [self.termView becomeFirstResponder];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)renameSession:(TerminalSession *)session {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Rename Session"
+                                                                   message:@"Leave empty to use the program's title."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = session.customTitle;
+        field.placeholder = session.displayTitle;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Rename" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *title = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        session.customTitle = title.length > 0 ? [title substringToIndex:MIN(title.length, (NSUInteger) 60)] : nil;
+        [self reloadSessionStrip];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showSessionList {
+    TerminalSessionListViewController *list = [[TerminalSessionListViewController alloc] initWithSessions:self.sessions
+                                                                                                  active:self.activeSession
+                                                                                                delegate:self];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:list];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *))
+        navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent,
+                                                            UISheetPresentationControllerDetent.largeDetent];
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (TerminalSession *)sessionForTerminal:(Terminal *)terminal {
+    for (TerminalSession *session in self.sessions) {
+        if (session.terminal == terminal)
+            return session;
+    }
+    return nil;
+}
+
+// Titles and progress change often; redraw the tabs once per turn.
+- (void)terminalDidChange:(NSNotification *)notification {
+    if ([self sessionForTerminal:notification.object] == nil || self.sessionStripReloadPending)
+        return;
+    self.sessionStripReloadPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.sessionStripReloadPending = NO;
+        [self reloadSessionStrip];
+    });
+}
+
+// Notifications from programs show only when their session is not on
+// screen: another session is, or the app is in the background.
+- (void)terminalRequestedNotification:(NSNotification *)notification {
+    TerminalSession *session = [self sessionForTerminal:notification.object];
+    if (session == nil)
+        return;
+    BOOL onScreen = self.terminal == session.terminal && self.view.window.windowScene != nil &&
+        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+    if (onScreen)
+        return;
+    NSString *title = notification.userInfo[@"title"];
+    TerminalPostGuestNotification(title.length > 0 ? title : session.displayTitle, notification.userInfo[@"body"]);
+}
+
+- (void)findCommand:(UIKeyCommand *)command {
+    [self.termView showFindBar];
+}
+
+- (void)findNextCommand:(UIKeyCommand *)command {
+    [self.termView findNext:YES];
+}
+
+- (void)findPreviousCommand:(UIKeyCommand *)command {
+    [self.termView findNext:NO];
+}
+
+- (void)previousPromptCommand:(UIKeyCommand *)command {
+    [self.terminal jumpToPrompt:-1];
+}
+
+- (void)nextPromptCommand:(UIKeyCommand *)command {
+    [self.terminal jumpToPrompt:1];
+}
+
+- (void)copyLastOutputCommand:(UIKeyCommand *)command {
+    [self.terminal lastCommandOutputSelecting:NO completion:^(NSString *output) {
+        if (output.length > 0)
+            UIPasteboard.generalPasteboard.string = output;
+    }];
+}
+
+- (void)newSessionCommand:(UIKeyCommand *)command {
+    [self addSession];
+}
+
+- (void)closeSessionCommand:(UIKeyCommand *)command {
+    if (self.activeSession != nil)
+        [self closeSession:self.activeSession];
+}
+
+- (void)selectSessionCommand:(UIKeyCommand *)command {
+    NSInteger number = command.input.integerValue;
+    if (number >= 1 && (NSUInteger) number <= self.sessions.count)
+        [self selectSession:self.sessions[(NSUInteger) number - 1]];
+}
+
+- (void)nextSessionCommand:(UIKeyCommand *)command {
+    [self selectSessionAtOffset:1];
+}
+
+- (void)previousSessionCommand:(UIKeyCommand *)command {
+    [self selectSessionAtOffset:-1];
+}
+
+- (void)selectSessionAtOffset:(NSInteger)offset {
+    NSInteger count = (NSInteger) self.sessions.count;
+    NSInteger index = (NSInteger) [self.sessions indexOfObjectIdenticalTo:self.activeSession];
+    if (count < 2 || index == NSNotFound)
+        return;
+    [self selectSession:self.sessions[(NSUInteger) (((index + offset) % count + count) % count)]];
 }
 
 #pragma mark Screen restore
 
-// Guest programs cannot outlive the app, but what was on screen can: the
-// screen and recent scrollback are saved when the window goes to the
-// background and shown again, under a note, in the first session of the
-// next launch.
+// Guest programs cannot outlive the app, but what was on screen can: each
+// session's screen and recent scrollback, and the list of sessions with
+// their titles, are saved when the window goes to the background, and the
+// sessions are opened again with their screens, under a note, at the next
+// launch.
 static const int kSnapshotScrollback = 2000;
 static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
 
-- (NSURL *)snapshotURL {
+- (NSURL *)snapshotDirectory {
     NSString *identifier = self.sceneSession.persistentIdentifier ?: @"default";
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
                                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"];
     identifier = [[identifier componentsSeparatedByCharactersInSet:allowed.invertedSet] componentsJoinedByString:@""];
     NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                                  appropriateForURL:nil create:YES error:nil];
-    NSURL *directory = [support URLByAppendingPathComponent:@"terminal-snapshots" isDirectory:YES];
-    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
-    return [directory URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"txt"]];
+    return [[support URLByAppendingPathComponent:@"terminal-snapshots" isDirectory:YES]
+            URLByAppendingPathComponent:identifier isDirectory:YES];
+}
+
+- (NSURL *)snapshotURLForSession:(TerminalSession *)session {
+    return [self.snapshotDirectory URLByAppendingPathComponent:[session.identifier stringByAppendingPathExtension:@"txt"]];
+}
+
+static BOOL restoreScreensEnabled(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:TerminalRestoreScreensKey];
+    return value == nil ? YES : [value boolValue];
 }
 
 - (void)sceneDidEnterBackground:(NSNotification *)notification {
-    if (notification.object != self.view.window.windowScene || self.sessionTerminal == nil)
+    if (notification.object != self.view.window.windowScene)
         return;
-    NSURL *url = self.snapshotURL;
+    [self saveSessionsChangedOnly:NO];
+}
+
+// While the app is in use, screens that changed are saved every 30 seconds,
+// so a crash or a kill without a background step loses little.
+- (void)startPeriodicSaves {
+    __weak TerminalViewController *weakSelf = self;
+    self.saveTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *timer) {
+        TerminalViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            [timer invalidate];
+            return;
+        }
+        if (strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
+            [strongSelf saveSessionsChangedOnly:YES];
+    }];
+    self.saveTimer.tolerance = 10;
+}
+
+- (void)saveSessionsChangedOnly:(BOOL)changedOnly {
+    if (self.sessions.count == 0)
+        return;
+    NSURL *directory = self.snapshotDirectory;
+    if (!restoreScreensEnabled()) {
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        return;
+    }
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray *entries = [NSMutableArray new];
+    for (TerminalSession *session in self.sessions) {
+        NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
+        if (session.customTitle != nil)
+            entry[@"custom"] = @YES;
+        if (session.terminal.workingDirectory.length > 0)
+            entry[@"cwd"] = session.terminal.workingDirectory;
+        [entries addObject:entry];
+    }
+    NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
+    NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
+    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
+    [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
+
     UIApplication *application = UIApplication.sharedApplication;
-    __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithName:@"Save terminal screen" expirationHandler:^{
+    __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithName:@"Save terminal screens" expirationHandler:^{
         [application endBackgroundTask:task];
         task = UIBackgroundTaskInvalid;
     }];
-    [self.sessionTerminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
-        NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
-        if (data.length > 0 && data.length <= kSnapshotLimit)
-            [data writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil];
-        if (task != UIBackgroundTaskInvalid) {
-            [application endBackgroundTask:task];
-            task = UIBackgroundTaskInvalid;
-        }
-    }];
+    NSMutableArray<TerminalSession *> *changed = [NSMutableArray new];
+    for (TerminalSession *session in self.sessions) {
+        if (!changedOnly || session.terminal.outputCount != session.savedOutputCount)
+            [changed addObject:session];
+    }
+    if (changed.count == 0) {
+        [application endBackgroundTask:task];
+        return;
+    }
+    __block NSUInteger remaining = changed.count;
+    for (TerminalSession *session in changed) {
+        NSURL *url = [self snapshotURLForSession:session];
+        NSUInteger outputCount = session.terminal.outputCount;
+        [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
+            session.savedOutputCount = outputCount;
+            NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
+            if (data.length > 0 && data.length <= kSnapshotLimit)
+                [data writeToURL:url options:options error:nil];
+            if (--remaining == 0 && task != UIBackgroundTaskInvalid) {
+                [application endBackgroundTask:task];
+                task = UIBackgroundTaskInvalid;
+            }
+        }];
+    }
 }
 
-- (void)restorePreviousScreenIntoTerminal:(Terminal *)terminal {
-    // Only the first session of a launch: a shell that exits starts clean.
+// Opens the sessions saved by the previous run of this window, once per
+// launch. Returns NO if there were none.
+- (BOOL)restoreSavedSessions {
     static NSMutableSet<NSString *> *restored;
     if (restored == nil)
         restored = [NSMutableSet new];
-    NSURL *url = self.snapshotURL;
-    if (url == nil || [restored containsObject:url.path])
-        return;
-    [restored addObject:url.path];
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
-    NSData *data = attributes.fileSize <= kSnapshotLimit ? [NSData dataWithContentsOfURL:url] : nil;
-    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-    NSString *snapshot = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-    if (snapshot.length == 0)
-        return;
-    NSString *saved = [NSDateFormatter localizedStringFromDate:attributes.fileModificationDate ?: NSDate.date
-                                                     dateStyle:NSDateFormatterShortStyle
-                                                     timeStyle:NSDateFormatterShortStyle];
+    NSURL *directory = self.snapshotDirectory;
+    if (directory == nil || [restored containsObject:directory.path])
+        return NO;
+    [restored addObject:directory.path];
+    if (!restoreScreensEnabled()) {
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathExtension:@"txt"] error:nil];
+        return NO;
+    }
+
+    NSData *indexData = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"index.json"]];
+    NSDictionary *index = indexData ? [NSJSONSerialization JSONObjectWithData:indexData options:0 error:nil] : nil;
+    NSArray *entries = [index isKindOfClass:NSDictionary.class] && [index[@"sessions"] isKindOfClass:NSArray.class] ? index[@"sessions"] : nil;
+    // Round 2 kept one screen per window in <window>.txt.
+    NSURL *legacy = [directory URLByAppendingPathExtension:@"txt"];
+    if (entries.count == 0 && [NSFileManager.defaultManager fileExistsAtPath:legacy.path]) {
+        [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+        [NSFileManager.defaultManager moveItemAtURL:legacy toURL:[directory URLByAppendingPathComponent:@"legacy.txt"] error:nil];
+        entries = @[@{@"id": @"legacy"}];
+    }
+    if (entries.count == 0)
+        return NO;
+
     NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
-    NSString *note = ending.length > 0 ?
-        [NSString stringWithFormat:@"Previous session ended: %@. Screen saved %@; its programs are no longer running", ending, saved] :
-        [NSString stringWithFormat:@"Previous session ended. Screen saved %@; its programs are no longer running", saved];
-    [terminal restoreSnapshot:snapshot note:note];
+    TerminalSession *active = nil;
+    for (id entry in [entries subarrayWithRange:NSMakeRange(0, MIN(entries.count, kMaximumSessions))]) {
+        if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"id"] isKindOfClass:NSString.class])
+            continue;
+        NSString *identifier = [[entry[@"id"] componentsSeparatedByCharactersInSet:
+                                 [NSCharacterSet characterSetWithCharactersInString:@"/."]] componentsJoinedByString:@""];
+        NSURL *url = [directory URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"txt"]];
+        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
+        NSData *data = attributes != nil && attributes.fileSize <= kSnapshotLimit ? [NSData dataWithContentsOfURL:url] : nil;
+        NSString *snapshot = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        NSString *title = [entry[@"title"] isKindOfClass:NSString.class] ? entry[@"title"] : nil;
+        BOOL custom = [entry[@"custom"] boolValue];
+        NSString *saved = [NSDateFormatter localizedStringFromDate:attributes.fileModificationDate ?: NSDate.date
+                                                         dateStyle:NSDateFormatterShortStyle
+                                                         timeStyle:NSDateFormatterShortStyle];
+        NSString *note = ending.length > 0 ?
+            [NSString stringWithFormat:@"Previous session ended: %@. Screen saved %@; its programs are no longer running", ending, saved] :
+            [NSString stringWithFormat:@"Previous session ended. Screen saved %@; its programs are no longer running", saved];
+        TerminalSession *session = [self openSessionPreparing:^(TerminalSession *opened) {
+            if (custom)
+                opened.customTitle = title;
+            else
+                opened.restoredTitle = title;
+            if (snapshot.length > 0)
+                [opened.terminal restoreSnapshot:snapshot note:note];
+        }];
+        if ([entry[@"id"] isEqual:index[@"active"]])
+            active = session;
+    }
+    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+    if (active != nil)
+        [self activateSession:active];
+    return self.sessions.count > 0;
 }
 
 // The web view reports the real size once it has loaded; until then the
@@ -366,15 +778,18 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
 #if !ISH_LINUX
 - (void)processExited:(NSNotification *)notif {
     int pid = [notif.userInfo[@"pid"] intValue];
-    if (pid != self.sessionPid)
+    if (pid == self.lastStartedPid) {
+        current = NULL; // it's been freed
+        self.lastStartedPid = 0;
+    }
+    TerminalSession *session = [self sessionWithPid:pid];
+    if (session == nil)
         return;
 
     int code = [notif.userInfo[@"code"] intValue];
     NSLog(@"terminal session pid %d exited with code %d", pid, code);
-    [self.sessionTerminal destroy];
-    self.sessionTerminal = nil;
-    current = NULL; // it's been freed
-    [self startNewSession];
+    [session.terminal destroy];
+    [self removeSession:session];
 }
 #endif
 
@@ -418,6 +833,7 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
         for (UIControl *control in self.barControls) {
             control.tintColor = tintColor;
         }
+        self.sessionStrip.tintColor = tintColor;
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
     if (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard) {
@@ -737,6 +1153,9 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
         case TerminalKeySpecCompose:
             [self toggleCompose:nil];
             break;
+        case TerminalKeySpecSessions:
+            [self showSessionList];
+            break;
         default:
             break;
     }
@@ -853,13 +1272,44 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
          [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Compose" image:nil action:@selector(toggleCompose:) input:@"e" modifierFlags:UIKeyModifierCommand propertyList:nil]];
-        // Each window has its own session, so new and close window stand in
-        // for tabs where the system supports several windows (iPad).
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find" image:nil action:@selector(findCommand:) input:@"f" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find Next" image:nil action:@selector(findNextCommand:) input:@"g" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find Previous" image:nil action:@selector(findPreviousCommand:) input:@"g" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Previous Prompt" image:nil action:@selector(previousPromptCommand:) input:UIKeyInputUpArrow modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Next Prompt" image:nil action:@selector(nextPromptCommand:) input:UIKeyInputDownArrow modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Copy Last Output" image:nil action:@selector(copyLastOutputCommand:) input:@"c" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"New Session" image:nil action:@selector(newSessionCommand:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Close Session" image:nil action:@selector(closeSessionCommand:) input:@"w" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        for (unsigned i = 1; i <= 9; i++) {
+            [commands addObject:
+             [UIKeyCommand commandWithTitle:[NSString stringWithFormat:@"Session %u", i] image:nil action:@selector(selectSessionCommand:)
+                                      input:[NSString stringWithFormat:@"%u", i] modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        }
+        // Shift+[ types {, so both spellings are registered.
+        for (NSString *input in @[@"]", @"}"]) {
+            [commands addObject:
+             [UIKeyCommand commandWithTitle:@"Next Session" image:nil action:@selector(nextSessionCommand:) input:input
+                              modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
+        }
+        for (NSString *input in @[@"[", @"{"]) {
+            [commands addObject:
+             [UIKeyCommand commandWithTitle:@"Previous Session" image:nil action:@selector(previousSessionCommand:) input:input
+                              modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
+        }
+        // Windows where the system supports several (iPad).
         if (UIApplication.sharedApplication.supportsMultipleScenes) {
             [commands addObject:
-             [UIKeyCommand commandWithTitle:@"New Window" image:nil action:@selector(newWindow:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+             [UIKeyCommand commandWithTitle:@"New Window" image:nil action:@selector(newWindow:) input:@"n" modifierFlags:UIKeyModifierCommand propertyList:nil]];
             [commands addObject:
-             [UIKeyCommand commandWithTitle:@"Close Window" image:nil action:@selector(closeWindow:) input:@"w" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+             [UIKeyCommand commandWithTitle:@"Close Window" image:nil action:@selector(closeWindow:) input:@"w" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         }
     }
     return commands;
@@ -885,11 +1335,6 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
     self.termView.terminal = self.terminal;
 }
 
-- (void)setSessionTerminal:(Terminal *)sessionTerminal {
-    if (_terminal == _sessionTerminal)
-        self.terminal = sessionTerminal;
-    _sessionTerminal = sessionTerminal;
-}
 
 @end
 

@@ -9,109 +9,23 @@
 
 'use strict';
 
-const {spawn, execFileSync} = require('node:child_process');
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
+const {findBrowser, sleep, waitFor, nativeStub, launch} = require('./cdp');
 
 const ESC = '\x1b';
 const page = path.join(__dirname, '../../app/terminal/xterm-term.html');
 
-function findBrowser() {
-    if (process.argv[2])
-        return process.argv[2];
-    for (const name of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']) {
-        try {
-            return execFileSync('which', [name], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
-        } catch (error) {
-        }
-    }
-    return null;
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function waitFor(what, check, timeoutMs = 5000) {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-        const value = await check();
-        if (value)
-            return value;
-        if (Date.now() > deadline)
-            throw new Error(`timed out waiting for ${what}`);
-        await sleep(25);
-    }
-}
-
-class Devtools {
-    constructor(url) {
-        this.nextId = 1;
-        this.pending = new Map();
-        this.socket = new WebSocket(url);
-        this.socket.onmessage = (event) => {
-            const message = JSON.parse(event.data);
-            const waiter = this.pending.get(message.id);
-            if (!waiter)
-                return;
-            this.pending.delete(message.id);
-            if (message.error)
-                waiter.reject(new Error(message.error.message));
-            else
-                waiter.resolve(message.result);
-        };
-        this.opened = new Promise((resolve, reject) => {
-            this.socket.onopen = resolve;
-            this.socket.onerror = reject;
-        });
-    }
-
-    send(method, params = {}) {
-        const id = this.nextId++;
-        this.socket.send(JSON.stringify({id, method, params}));
-        return new Promise((resolve, reject) => this.pending.set(id, {resolve, reject}));
-    }
-
-    async evaluate(expression) {
-        const result = await this.send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
-        if (result.exceptionDetails)
-            throw new Error(`page error: ${result.exceptionDetails.exception?.description || result.exceptionDetails.text}`);
-        return result.result.value;
-    }
-}
-
-// Records every message the page posts to a native handler.
-const nativeStub = `
-    window.__messages = [];
-    window.webkit = {messageHandlers: new Proxy({}, {
-        get: (_, name) => ({postMessage: (body) => window.__messages.push([name, body])}),
-    })};
-`;
-
 async function main() {
-    const browser = findBrowser();
+    const browser = findBrowser(process.argv[2]);
     if (!browser) {
         console.log('browser-test: no Chromium or Chrome found, skipped');
         return;
     }
-    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-browser-test-'));
-    const child = spawn(browser, [
-        '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-        '--allow-file-access-from-files', '--window-size=800,600',
-        '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
-    ], {stdio: 'ignore'});
+    const {devtools, close} = await launch(browser, ['--disable-gpu']);
 
     let failures = 0;
     try {
-        const portFile = path.join(profile, 'DevToolsActivePort');
-        const port = await waitFor('DevTools port', () =>
-            fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').split('\n')[0], 15000);
-        const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-        const target = targets.find((t) => t.type === 'page');
-        const devtools = new Devtools(target.webSocketDebuggerUrl);
-        await devtools.opened;
-        await devtools.send('Page.enable');
-        await devtools.send('Runtime.enable');
         await devtools.send('Page.addScriptToEvaluateOnNewDocument', {source: nativeStub});
         await devtools.send('Page.navigate', {url: pathToFileURL(page).href});
 
@@ -219,14 +133,14 @@ async function main() {
             await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
         });
 
-        await check('OSC 52 writes reach the clipboard and reads are ignored', async () => {
+        await check('OSC 52 writes reach the clipboard and reads go to the app', async () => {
             await write(`${ESC}]52;c;aGVsbG8gd29ybGQ=\x07`);
             await waitFor('clipboard write', async () => (await named('clipboardWrite')).length > 0);
             expectEqual(await named('clipboardWrite'), ['hello world'], 'clipboard');
             await clear();
             await write(`${ESC}]52;c;?\x07`);
-            await settle();
-            expectEqual(await inputs(), '', 'no clipboard read');
+            await waitFor('read request', async () => (await named('clipboardRead')).length === 1);
+            expectEqual(await inputs(), '', 'the page itself never answers a read');
         });
 
         await check('focus reports follow the app when asked for', async () => {
@@ -316,17 +230,26 @@ async function main() {
             expectEqual(await inputs(), '', 'no reply');
         });
 
-        await check('write settles only after the data is parsed', async () => {
-            await write(`${ESC}[2J${ESC}[H`);
+        await check('output flow control keeps the parser backlog bounded', async () => {
+            await write(`${ESC}c`);
             await settle();
-            const position = await devtools.evaluate(`(async () => {
-                const chunk = 'y'.repeat(16384);
-                for (let i = 0; i < 64; i++)
+            const result = await devtools.evaluate(`(async () => {
+                const chunk = 'y'.repeat(65536);
+                let most = 0;
+                const started = performance.now();
+                for (let i = 0; i < 128; i++) {
                     await exports.write(chunk);
-                await exports.write('${ESC}[2J${ESC}[3;7H');
-                return exports.cursorPosition();
+                    most = Math.max(most, exports.pendingOutput());
+                }
+                await new Promise((resolve) => { const wait = () => exports.pendingOutput() === 0 ? resolve() : setTimeout(wait, 5); wait(); });
+                return {most, megabytesPerSecond: 8 / ((performance.now() - started) / 1000)};
             })()`);
-            expectEqual(position, [6, 2], 'cursor after the last chunk');
+            if (result.most > 512 * 1024 + 65536)
+                throw new Error(`backlog reached ${result.most} bytes`);
+            if (result.megabytesPerSecond < 5)
+                throw new Error(`only ${result.megabytesPerSecond.toFixed(1)} MB/s`);
+            await write(`${ESC}c`);
+            await settle();
         });
 
         await check('a tap clicks when mouse reporting is on, and only then', async () => {
@@ -379,6 +302,117 @@ async function main() {
             await settle();
         });
 
+        await check('the preview is the last line with text', async () => {
+            await write(`${ESC}[2J${ESC}[Hfirst\r\n  building 42%  \r\n\r\n`);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.lastLine()'), 'building 42%', 'preview');
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+        });
+
+        await check('OSC title, directory, progress and notifications reach the app', async () => {
+            await write(`${ESC}]2;vim  README ${ESC}\\${ESC}]7;file://phone/root/my%20dir\x07`);
+            await waitFor('title', async () => (await props('title')).includes('vim README'));
+            await waitFor('directory', async () => (await props('workingDirectory')).includes('/root/my dir'));
+            await write(`${ESC}]9;4;1;40\x07`);
+            await waitFor('progress', async () => (await props('progressValue')).includes(40) && (await props('progressState')).includes(1));
+            await write(`${ESC}]9;4;0\x07`);
+            await waitFor('progress cleared', async () => (await props('progressState')).includes(0));
+            await write(`${ESC}]777;notify;Agent;Waiting for input\x07${ESC}]9;Build done\x07`);
+            await waitFor('notifications', async () => (await named('notify')).length === 2);
+            expectEqual(await named('notify'), [['Agent', 'Waiting for input'], ['', 'Build done']], 'notifications');
+            // Rate limited: a flood gives one more at most.
+            await clear();
+            for (let i = 0; i < 10; i++)
+                await write(`${ESC}]9;spam ${i}\x07`);
+            await settle();
+            if ((await named('notify')).length > 1)
+                throw new Error('notifications were not rate limited');
+        });
+
+        await check('shell marks jump between prompts and copy the last output', async () => {
+            const prompt = (n) => `${ESC}]133;A\x07$ ${ESC}]133;B\x07cmd${n}\r\n${ESC}]133;C\x07`;
+            let text = `${ESC}c`;
+            for (let n = 1; n <= 3; n++) {
+                text += prompt(n);
+                for (let i = 0; i < 30; i++)
+                    text += `out${n}-${i}\r\n`;
+                text += `${ESC}]133;D;0\x07`;
+            }
+            text += `${ESC}]133;A\x07$ `;
+            await write(text);
+            await waitFor('marks', async () => (await props('hasPromptMarks')).includes(true));
+            const output = await devtools.evaluate('exports.lastCommandOutput()');
+            expectEqual(output.split('\n'), Array.from({length: 30}, (_, i) => `out3-${i}`), 'last output');
+            await clear();
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(-1)'), true, 'previous prompt');
+            await settle();
+            const scrolled = (await named('newScrollTop')).pop();
+            if (!(scrolled >= 0))
+                throw new Error('jumping did not scroll');
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(1)'), true, 'next prompt');
+            await settle();
+            if (!((await named('newScrollTop')).pop() > scrolled))
+                throw new Error('next prompt is not further down');
+            const selected = await devtools.evaluate('exports.selectLastCommandOutput()');
+            expectEqual(selected, output, 'selection text');
+            expectEqual((await named('selectionChanged')).pop(), output, 'selection reported');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('search finds matches in the scrollback with a count', async () => {
+            let text = `${ESC}c`;
+            for (let i = 0; i < 200; i++)
+                text += i % 50 === 7 ? `line ${i} Needle here\r\n` : `line ${i}\r\n`;
+            await write(text);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.search("needle", false, 1)'), true, 'found');
+            await waitFor('count', async () => (await named('searchResults')).some(([, count]) => count === 4));
+            expectEqual(await devtools.evaluate('exports.search("needle", true, 1)'), false, 'case sensitive');
+            expectEqual(await devtools.evaluate('exports.search("Needle", true, -1)'), true, 'backwards');
+            await devtools.evaluate('exports.clearSearch()');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('the WebGL renderer starts or falls back to Canvas', async () => {
+            expectEqual(await devtools.evaluate('exports.rendererName()'), 'canvas', 'default');
+            await devtools.evaluate('exports.updateStyle({renderer: "webgl"})');
+            const name = await devtools.evaluate('exports.rendererName()');
+            if (name !== 'webgl' && name !== 'canvas')
+                throw new Error(`renderer is ${name}`);
+            await write(`${ESC}[2J${ESC}[Hstill drawing`);
+            await settle();
+            await devtools.evaluate('exports.updateStyle({renderer: "canvas"})');
+            expectEqual(await devtools.evaluate('exports.rendererName()'), 'canvas', 'back to Canvas');
+            expectEqual((await named('log')).filter((line) => /failed/.test(line) && !/WebGL/.test(line)), [], 'no other failures');
+        });
+
+        await check('ligatures load after the terminal is ready', async () => {
+            await waitFor('ligatures', () => devtools.evaluate('!!window.xtermModules?.LigaturesAddon'));
+            expectEqual((await named('log')).filter((line) => /ligatures/.test(line)), [], 'no ligature errors');
+        });
+
+        await check('inline images decode only when turned on', async () => {
+            // A 12x12 red sixel image and a 1x1 PNG through the iTerm2 protocol.
+            const sixel = `${ESC}Pq#0;2;100;0;0#0!12~-#0!12~${ESC}\\`;
+            const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+            const iip = `${ESC}]1337;File=inline=1;size=70:${png}\x07`;
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off by default');
+            await write(`${ESC}c${sixel}after sixel\r\n`);
+            await settle();
+            await devtools.evaluate('exports.updateStyle({inlineImages: true})');
+            await waitFor('image addon', async () => (await devtools.evaluate('exports.inlineImageStorage()')) >= 0);
+            await write(`${sixel}\r\n${iip}\r\n`);
+            await waitFor('decoded images', async () => (await devtools.evaluate('exports.inlineImageStorage()')) > 0, 5000);
+            expectEqual((await named('log')).filter((line) => /images failed/.test(line)), [], 'no image errors');
+            await devtools.evaluate('exports.updateStyle({inlineImages: false})');
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off again');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
@@ -388,9 +422,7 @@ async function main() {
 
         devtools.socket.close();
     } finally {
-        child.kill();
-        await sleep(200);
-        fs.rmSync(profile, {recursive: true, force: true});
+        await close();
     }
     if (failures) {
         console.log(`browser-test: ${failures} failure(s)`);

@@ -1,0 +1,66 @@
+//
+//  TerminalSessions.h
+//
+//  Several terminal sessions in one window: each is a login shell on its own
+//  pty with its own Terminal (and web view), and keeps running while another
+//  is shown. TerminalViewController owns the list; this file has the session
+//  model and the two ways to switch: a tab strip and a sheet with previews.
+//
+
+#import <UIKit/UIKit.h>
+#import "Terminal.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface TerminalSession : NSObject
+
+- (instancetype)initWithTerminal:(Terminal *)terminal pid:(int)pid number:(NSUInteger)number;
+
+// Stable for the life of the session; names its saved screen.
+@property (readonly) NSString *identifier;
+@property (readonly) Terminal *terminal;
+@property (readonly) int pid;
+// 1, 2, 3... in creation order, for the default title.
+@property (readonly) NSUInteger number;
+// Set by the user; wins over the program's title.
+@property (nullable, copy) NSString *customTitle;
+// A program's title from the previous run, shown until it sets a new one.
+@property (nullable, copy) NSString *restoredTitle;
+@property (readonly) NSString *displayTitle;
+// The terminal's outputCount when its screen was last saved.
+@property NSUInteger savedOutputCount;
+
+@end
+
+// The groups of sessions of all windows, so a window that is reconnected in
+// the same process (iPad) gets its sessions back.
+@interface TerminalSessionRegistry : NSObject
++ (void)registerGroup:(NSMutableArray<TerminalSession *> *)group;
++ (void)unregisterGroup:(NSMutableArray<TerminalSession *> *)group;
++ (nullable NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid;
+@end
+
+@class TerminalSessionStrip;
+
+@protocol TerminalSessionsDelegate <NSObject>
+- (void)selectSession:(TerminalSession *)session;
+- (void)closeSession:(TerminalSession *)session;
+- (void)renameSession:(TerminalSession *)session;
+- (void)addSession;
+- (void)showSessionList;
+@end
+
+// Compact tabs above the terminal, shown when there is more than one session.
+@interface TerminalSessionStrip : UIView
+@property (weak, nullable) id<TerminalSessionsDelegate> delegate;
+- (void)showSessions:(NSArray<TerminalSession *> *)sessions active:(nullable TerminalSession *)active;
+@end
+
+// A sheet listing the sessions with their title and last line of output.
+@interface TerminalSessionListViewController : UITableViewController
+- (instancetype)initWithSessions:(NSArray<TerminalSession *> *)sessions
+                          active:(nullable TerminalSession *)active
+                        delegate:(id<TerminalSessionsDelegate>)delegate;
+@end
+
+NS_ASSUME_NONNULL_END

@@ -31,4 +31,14 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 @interface TerminalKeyBarViewController : UITableViewController
 @end
 
+// Preference keys of the terminal settings screen.
+extern NSString *const TerminalRestoreScreensKey;      // BOOL, default YES
+extern NSString *const TerminalAllowClipboardReadsKey; // BOOL, default NO
+extern NSString *const TerminalWebGLRendererKey;       // BOOL, default NO
+extern NSString *const TerminalInlineImagesKey;        // BOOL, default NO
+
+// Settings > Terminal: the key bar and the terminal's own switches.
+@interface TerminalSettingsViewController : UITableViewController
+@end
+
 NS_ASSUME_NONNULL_END
