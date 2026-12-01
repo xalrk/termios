@@ -24,8 +24,11 @@ NSArray<NSDictionary<NSString *, id> *> *iosfs_external_folder_mounts(void);
 BOOL iosfs_add_external_folder_mount_url(NSURL *url, NSError **error);
 // mountPoint nil mounts at /mnt/NAME, with NAME made unique. A given mount
 // point must be a normalized absolute guest path that does not exist or is an
-// empty directory, outside every other mount. Returns the new description.
-NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mountPoint, BOOL readOnly, NSError **error);
+// empty directory, outside every other mount, and allowed by
+// MountPointPolicy.h; pointConfirmed says the user confirmed a mount point
+// that needs it. Returns the new description.
+NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mountPoint, BOOL readOnly,
+        BOOL pointConfirmed, NSError **error);
 // Why nothing can be mounted at that guest path, or nil when it can.
 NSString *iosfs_external_mount_point_problem(NSString *mountPoint);
 // Returns NO when no mount has that name.

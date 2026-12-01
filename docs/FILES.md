@@ -33,10 +33,24 @@ $ termios files -d
 The folder appears at `/mnt/NAME`, where `NAME` is the folder's name with
 characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
 `/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios files -d --at
-PATH` mounts the folder at another path instead, such as `~/src`; that path
+PATH` mounts the folder at another path instead, such as `~/src`. That path
 must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. A mount is never placed over
-guest files: a mount point that holds files is refused. `--ro` mounts the folder
+guest files: a mount point that holds files is refused.
+
+A program chooses the mount point, so where it may be is limited:
+
+- below `/mnt`, `/media`, `/root` or the home directory of the user running
+  the command: allowed;
+- at `/` or at or below `/etc`, `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`,
+  `/proc`, `/dev`, `/run`, `/tmp`, `/sys`, `/var` or `/boot`: never;
+- anywhere else, such as `/srv/data` or `/home` itself: only after the user
+  confirms a warning that names the exact path, because programs that use
+  that path then see the picked folder instead.
+
+The same rules apply when mounts are restored at launch; a mount made before
+these rules at a path that now needs confirmation is reported as unavailable
+until it is mounted again. `--ro` mounts the folder
 read-only: creating, writing, deleting, renaming and `chmod` through the mount
 fail with `EROFS`, for root as well (see the table below for the exceptions).
 
