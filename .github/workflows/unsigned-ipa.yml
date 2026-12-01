@@ -129,6 +129,7 @@ jobs:
               "MinimumOSVersion": "15.0",
               "LKNativeCommands": ["native-probe"],
               "LKNativeEnvironment": {"LK_PROBE": "1"},
+              "LKNativeRepeatable": True,
           }
           with open(sys.argv[1], "wb") as f:
               plistlib.dump(info, f)

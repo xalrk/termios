@@ -20,6 +20,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `CFBundleExecutable` | string | The program's Mach-O file inside the framework. |
 | `LKNativeCommands` | array of strings | Guest command names that run the program. |
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` before the program starts. |
+| `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
 characters, and must not start with `.`. A name already claimed by another
@@ -59,8 +60,10 @@ environment is the app's environment plus `LKNativeEnvironment`.
 For each run the handler:
 
 1. refuses with status 125 if another native program is running, or if this
-   program already ran since the app launched, because many runtimes cannot be
-   initialised twice;
+   program already ran since the app launched and is not marked
+   `LKNativeRepeatable`, because many runtimes cannot be initialised twice. A
+   repeated run reuses the loaded image, so the program's static state carries
+   over from the previous run;
 2. loads the executable with `dlopen(RTLD_NOW | RTLD_LOCAL)`, returning 126
    with the `dlerror()` text on failure;
 3. rebinds selected imports in the program's image only;

@@ -2,7 +2,8 @@
 // and run in-process when the guest executes one of their command names.
 //
 // A framework opts in with the Info.plist key LKNativeCommands (array of
-// command names) and may set LKNativeEnvironment (dictionary of strings).
+// command names) and may set LKNativeEnvironment (dictionary of strings) and
+// LKNativeRepeatable (Boolean).
 // Each name is registered as a legacy native offload handler, so the handler
 // receives host-translated argv, the host CWD and pipe-backed stdout/stderr.
 //
@@ -51,7 +52,8 @@ struct native_program {
     char *name;           // framework name without extension
     char *path;           // framework executable
     char **environment;   // LKNativeEnvironment as KEY=VALUE, NULL-terminated
-    bool started;         // loaded in this app session; never loaded twice
+    bool started;         // has run in this app session
+    bool repeatable;      // LKNativeRepeatable: may run again after a run ends
     struct native_run *run;
 };
 
@@ -378,8 +380,10 @@ static int run_program(struct native_program *program, const char *command,
         dprintf(stderr_fd, "%s: %s\n", command, error != NULL ? error : "cannot load native program");
         return NATIVE_EXIT_CANNOT_RUN;
     }
-    // Initialisers have run; most runtimes cannot be started a second time.
-    // The image is never closed, since leaked threads may still execute it.
+    // Initialisers have run; most runtimes cannot be started a second time, so
+    // only programs marked repeatable run again. Later runs reuse the loaded
+    // image and its static state. The image is never closed, since leaked
+    // threads may still execute it.
     pthread_mutex_lock(&run_lock);
     program->started = true;
     pthread_mutex_unlock(&run_lock);
@@ -530,7 +534,7 @@ static int native_program_main(int argc, char **argv,
     const char *refusal = NULL;
     if (program_running)
         refusal = "another native program is running";
-    else if (program->started)
+    else if (program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";
     else
         program_running = true;
@@ -652,6 +656,8 @@ void native_programs_init(void) {
             program->name = strdup(framework.UTF8String);
             program->path = strdup([bundle stringByAppendingPathComponent:executable].fileSystemRepresentation);
             program->environment = environment_from_plist(info[@"LKNativeEnvironment"], framework);
+            id repeatable = info[@"LKNativeRepeatable"];
+            program->repeatable = [repeatable isKindOfClass:NSNumber.class] && [repeatable boolValue];
             if (program->name == NULL || program->path == NULL)
                 break;
 
