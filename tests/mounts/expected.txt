@@ -20,7 +20,7 @@ rename_between_mounts no rename(2) between mounts on different host filesystems 
 mv_between_mounts ok mv between mounts on different host filesystems copies
 mv_other_fs_to_guest ok mv from a mount on another host filesystem into the guest copies
 chmod_exec ok chmod 755 and run a script on the mount
-host_exec_bit no A file made executable on the host is executable in the guest
+host_exec_bit ok A file made executable on the host is executable in the guest
 new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount
