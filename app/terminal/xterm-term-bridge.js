@@ -535,6 +535,11 @@ if (typeof module === 'object' && module.exports)
     });
     // Window title (OSC 0 and 2), for the session's tab.
     term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    // The bell, for the session overview and an optional notification.
+    term.onBell(() => {
+        if (!replaying)
+            native.bell(true);
+    });
     // Current directory (OSC 7), kept per session.
     term.parser.registerOscHandler(7, (data) => {
         const path = TerminalBridgeHelpers.parseOsc7(data);
@@ -552,6 +557,8 @@ if (typeof module === 'object' && module.exports)
             shellMarks.push({type, marker, column: term.buffer.active.cursorX});
             shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
             syncProp('hasPromptMarks', true);
+            // A or B: the shell waits for a command; C: one is running.
+            syncProp('shellState', type);
         }
         return true;
     });

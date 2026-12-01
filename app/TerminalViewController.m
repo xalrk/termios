@@ -129,6 +129,8 @@
                                                name:TerminalDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
                                                name:TerminalNotificationRequestNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRangBell:)
+                                               name:TerminalBellNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(sceneDidEnterBackground:)
                                                name:UISceneDidEnterBackgroundNotification
@@ -469,6 +471,7 @@ static const NSUInteger kMaximumSessions = 9;
     if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
         return;
     _activeSession = nil; // show it even if a console terminal was on screen
+    session.attentionReason = nil;
     self.terminal = session.terminal;
     [self activateSession:session];
     [self.termView becomeFirstResponder];
@@ -560,16 +563,39 @@ static const NSUInteger kMaximumSessions = 9;
 
 // Notifications from programs show only when their session is not on
 // screen: another session is, or the app is in the background.
+- (BOOL)sessionIsOnScreen:(TerminalSession *)session {
+    return self.terminal == session.terminal && self.view.window.windowScene != nil &&
+        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+}
+
 - (void)terminalRequestedNotification:(NSNotification *)notification {
     TerminalSession *session = [self sessionForTerminal:notification.object];
-    if (session == nil)
+    if (session == nil || [self sessionIsOnScreen:session])
         return;
-    BOOL onScreen = self.terminal == session.terminal && self.view.window.windowScene != nil &&
-        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
-    if (onScreen)
-        return;
+    [self markSession:session needsAttention:@"posted a notification"];
     NSString *title = notification.userInfo[@"title"];
     TerminalPostGuestNotification(title.length > 0 ? title : session.displayTitle, notification.userInfo[@"body"]);
+}
+
+// A bell from a session that is not on screen marks it, and with the
+// setting on posts a notification, at most one per session every 30 s.
+- (void)terminalRangBell:(NSNotification *)notification {
+    TerminalSession *session = [self sessionForTerminal:notification.object];
+    if (session == nil || [self sessionIsOnScreen:session])
+        return;
+    [self markSession:session needsAttention:@"rang the bell"];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:TerminalBellNotificationsKey])
+        return;
+    NSDate *now = NSDate.date;
+    if (session.lastBellNotification != nil && [now timeIntervalSinceDate:session.lastBellNotification] < 30)
+        return;
+    session.lastBellNotification = now;
+    TerminalPostGuestNotification(session.displayTitle, @"Rang the bell");
+}
+
+- (void)markSession:(TerminalSession *)session needsAttention:(NSString *)reason {
+    session.attentionReason = reason;
+    [self reloadSessionStrip];
 }
 
 - (void)findCommand:(UIKeyCommand *)command {

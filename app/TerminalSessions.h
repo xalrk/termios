@@ -29,6 +29,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (readonly) NSString *displayTitle;
 // The terminal's outputCount when its screen was last saved.
 @property NSUInteger savedOutputCount;
+// Why the session wants a look ("rang the bell"), while it was not on
+// screen; cleared when it is shown.
+@property (nullable, copy) NSString *attentionReason;
+@property (nullable) NSDate *lastBellNotification;
+// One line for the session list: progress, prompt state, attention and
+// time since the last output.
+@property (readonly) NSString *statusLine;
 
 @end
 

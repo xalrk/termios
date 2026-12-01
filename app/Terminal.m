@@ -33,6 +33,7 @@ typedef struct linux_tty *tty_t;
     // @synchronized(self) for linux
     TerminalOutputBuffer _output;
     BOOL _onScreen;
+    CFAbsoluteTime _lastOutputTime;
 }
 
 @property BOOL loaded;
@@ -51,6 +52,7 @@ typedef struct linux_tty *tty_t;
 @property int progressState;
 @property int progressValue;
 @property BOOL hasPromptMarks;
+@property (copy) NSString *shellState;
 @property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
@@ -97,6 +99,7 @@ typedef struct linux_tty *tty_t;
 NSString *(^TerminalPreviousRunEndDescription)(void) = nil;
 NSString *const TerminalDidChangeNotification = @"TerminalDidChangeNotification";
 NSString *const TerminalNotificationRequestNotification = @"TerminalNotificationRequestNotification";
+NSString *const TerminalBellNotification = @"TerminalBellNotification";
 
 @interface TerminalNotificationPresenter : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -198,7 +201,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 
 static NSString *const kTerminalMessageNames[] = {
     @"load", @"log", @"sendInput", @"sendBinary", @"resize", @"propUpdate",
-    @"clipboardWrite", @"notify", @"clipboardRead",
+    @"clipboardWrite", @"notify", @"clipboardRead", @"bell",
 };
 
 static WKWebView *spareWebView;
@@ -439,6 +442,8 @@ static TerminalMessageRelay *spareRelay;
             return;
         NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
         [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if ([message.name isEqualToString:@"bell"]) {
+        [NSNotificationCenter.defaultCenter postNotificationName:TerminalBellNotification object:self];
     } else if ([message.name isEqualToString:@"notify"]) {
         NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
         if (body.count != 2 || ![body[0] isKindOfClass:NSString.class] || ![body[1] isKindOfClass:NSString.class])
@@ -464,6 +469,8 @@ static TerminalMessageRelay *spareRelay;
             [self changeProperty:^{ self.progressState = [body[1] intValue]; }];
         else if ([property isEqualToString:@"progressValue"] && [body[1] isKindOfClass:NSNumber.class])
             [self changeProperty:^{ self.progressValue = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"shellState"] && [body[1] isKindOfClass:NSString.class])
+            [self changeProperty:^{ self.shellState = body[1]; }];
         else if ([property isEqualToString:@"hasPromptMarks"] && [body[1] isKindOfClass:NSNumber.class])
             self.hasPromptMarks = [body[1] boolValue];
         else if ([property isEqualToString:@"bracketedPaste"] && [body[1] isKindOfClass:NSNumber.class])
@@ -605,6 +612,20 @@ static TerminalMessageRelay *spareRelay;
     terminal_output_free(&_output);
 }
 
+- (NSDate *)lastOutputDate {
+    CFAbsoluteTime time;
+#if !ISH_LINUX
+    lock(&_dataLock);
+    time = _lastOutputTime;
+    unlock(&_dataLock);
+#else
+    @synchronized (self) {
+        time = _lastOutputTime;
+    }
+#endif
+    return time > 0 ? [NSDate dateWithTimeIntervalSinceReferenceDate:time] : nil;
+}
+
 - (BOOL)onScreen {
 #if !ISH_LINUX
     lock(&_dataLock);
@@ -655,6 +676,7 @@ static TerminalMessageRelay *spareRelay;
             wait_for_ignore_signals(&_dataConsumed, &_dataLock, NULL);
     }
     terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
+    _lastOutputTime = CFAbsoluteTimeGetCurrent();
     [self.refreshTask schedule];
     unlock(&_dataLock);
 #else
@@ -664,6 +686,7 @@ static TerminalMessageRelay *spareRelay;
             len = room;
         if (len > 0) {
             terminal_output_append(&_output, buf, (size_t) len, !_onScreen);
+            _lastOutputTime = CFAbsoluteTimeGetCurrent();
             [_refreshTask schedule];
         }
     }
