@@ -9,7 +9,7 @@
 // Not host RSS, a physical-memory guarantee, or iOS jetsam protection.
 // 0 = no logical limit; pressure admission is independently opt-in.
 // A private anonymous page is charged on its first write, a shared anonymous
-// one when it is mapped (docs/MEMORY_ADMISSION.md). Default: 1048576 * 4KiB = 4GiB.
+// one when it is mapped, whatever its protection (docs/MEMORY_ADMISSION.md). Default: 1048576 * 4KiB = 4GiB.
 #ifndef ANON_MMAP_LIMIT_PAGES
 #define ANON_MMAP_LIMIT_PAGES 1048576
 #endif
@@ -24,7 +24,7 @@ static inline bool anon_page_is_charged(unsigned flags) {
     return (flags & P_CHARGED) != 0;
 }
 // An anonymous page that has not been charged yet: a private one that has not
-// been written, or a shared one mapped without access.
+// been written (shared ones are charged when they get backing).
 static inline bool anon_page_needs_charge(unsigned flags) {
     return (flags & (P_ANONYMOUS | P_CHARGED)) == P_ANONYMOUS;
 }

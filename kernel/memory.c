@@ -641,9 +641,10 @@ static int map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned fl
     flags = (flags | P_ANONYMOUS) & ~P_CHARGED;
     // Private pages are charged on their first write (mem_ptr), so untouched
     // address space costs nothing against the cap. Shared anonymous pages are
-    // charged here: Linux accounts shmem when it is mapped, and any alias may
-    // write them without this mapping's page ever faulting.
-    bool charge_now = (flags & P_SHARED) && (flags & P_RWX);
+    // charged here, whatever their protection: Linux accounts shmem when it is
+    // created, and any alias (a forked child, after an mprotect) may write
+    // them without this mapping's page ever faulting.
+    bool charge_now = (flags & P_SHARED) != 0;
     if (charge_now)
         flags |= P_CHARGED;
     // Host backing for accessible pages still goes through pressure admission.
