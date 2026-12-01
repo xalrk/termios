@@ -10,6 +10,7 @@
 #import <UIKit/UIKit.h>
 #include "kernel/fs.h"
 #include "fs/dev.h"
+#include "fs/poll.h"
 #include "util/sync.h"
 #include "kernel/errno.h"
 #include <stdatomic.h>
@@ -234,6 +235,9 @@ static __weak LocationTracker *shared_tracker;
 
 @property LocationTracker *tracker;
 @property unsigned generation;
+// Set while part of a line is left from an earlier read. Read by poll
+// without taking the file's lock, which a blocked read holds.
+@property (atomic) BOOL pending;
 
 - (ssize_t)readIntoBuffer:(void *)buf size:(size_t)size;
 
@@ -297,6 +301,7 @@ static __weak LocationTracker *shared_tracker;
         bufferOffset += size;
         if (bufferOffset == buffer.length)
             buffer = nil;
+        self.pending = buffer != nil;
         return size;
     }
 }
@@ -343,10 +348,23 @@ static ssize_t location_read(struct fd *fd, void *buf, size_t size) {
     return [file readIntoBuffer:buf size:size];
 }
 
+// A read waits for a location reported after it starts, so a new update
+// does not make the file readable by itself. It is ready while part of a line
+// is left from an earlier read, or once access was withdrawn (read fails at
+// once). Otherwise never ready: without a poll operation, fs/poll.c would
+// report the file always ready and a program waiting in poll() would spin.
+static int location_poll(struct fd *fd) {
+    LocationFile *file = (__bridge LocationFile *) fd->data;
+    if (file.pending || atomic_load(&data_generation) != file.generation)
+        return POLL_READ;
+    return 0;
+}
+
 const struct dev_ops location_dev = {
     .open = location_open,
     .fd.close = location_close,
     .fd.read = location_read,
+    .fd.poll = location_poll,
 };
 
 // --- Keep-alive without an open /dev/location ---
