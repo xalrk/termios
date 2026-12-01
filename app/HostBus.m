@@ -12,6 +12,7 @@
 #include "kernel/fs.h"
 #include "fs/dev.h"
 #include "fs/devices.h"
+#include "fs/path.h"
 
 // --- Display helpers ---
 
