@@ -347,6 +347,7 @@
 		A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */; };
 		A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */; };
 		A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000005B7C3D2E1F0A9B801 /* GuestShare.m */; };
+		A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -891,6 +892,7 @@
 		A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSupport.m; sourceTree = "<group>"; };
 		A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDevice.m; sourceTree = "<group>"; };
 		A1000005B7C3D2E1F0A9B801 /* GuestShare.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShare.m; sourceTree = "<group>"; };
+		A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDialog.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1464,6 +1466,7 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
 				A1000005B7C3D2E1F0A9B801 /* GuestShare.m */,
 				A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */,
 				A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */,
@@ -2578,6 +2581,7 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,
 				A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */,
 				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,

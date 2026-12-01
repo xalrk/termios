@@ -146,6 +146,31 @@ sent, 1 when the menu was dismissed or no installed app can open the file, 2
 for a missing file and 3 when TermiOS was not in the foreground. The temporary
 copy is kept for up to a minute so the receiving app can read it.
 
+## termios-dialog
+
+```sh
+termios-dialog confirm [-T SECONDS] MESSAGE...
+termios-dialog input [-T SECONDS] [-d DEFAULT] MESSAGE...
+termios-dialog choose [-T SECONDS] MESSAGE OPTION...
+```
+
+Shows a native alert and waits for the answer.
+
+| Form | Result |
+|---|---|
+| `confirm` | Exit 0 for Yes, 1 for No. |
+| `input` | Prints the entered text and exits 0; exits 1 on Cancel. `-d` fills in a default. |
+| `choose` | Prints the chosen option and exits 0; exits 1 on Cancel. |
+
+The command exits 3 at once when TermiOS is not in the foreground. With
+`-T SECONDS` it dismisses the alert and exits 4 when no answer arrives in time;
+without it, it waits until the user answers.
+
+```sh
+if termios-dialog confirm "Delete build output?"; then rm -rf build; fi
+name=$(termios-dialog input -d world "Name to greet") && echo "hello $name"
+```
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,
