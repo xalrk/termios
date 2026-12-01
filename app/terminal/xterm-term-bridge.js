@@ -146,6 +146,7 @@ if (typeof module === 'object' && module.exports)
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
 
     // ── Terminal setup ────────────────────────────────────────────────────────
@@ -256,6 +257,7 @@ if (typeof module === 'object' && module.exports)
         setFocused(focused) {
             terminalElement.classList.toggle('terminal-focused', !!focused);
             setXtermAppActive(!!focused);
+            reportFocus(!!focused);
         },
         scrollToBottom() {
             term.scrollToBottom();
@@ -466,6 +468,17 @@ if (typeof module === 'object' && module.exports)
             native.newScrollTop(scrollTop);
         }
         lastNativeScrollTop = scrollTop;
+    }
+
+    // Focus in/out reports (DECSET 1004). The hidden textarea never takes
+    // focus, so xterm.js does not send these itself; the app being active
+    // stands in for window focus.
+    function reportFocus(focused) {
+        if (reportedFocus === focused)
+            return;
+        reportedFocus = focused;
+        if (term.modes.sendFocusMode)
+            native.sendInput(focused ? '\x1b[I' : '\x1b[O');
     }
 
     function afterWrite() {
