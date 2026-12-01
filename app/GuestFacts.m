@@ -206,7 +206,10 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         struct location_keepalive_state keepalive;
         location_keepalive_get(&keepalive);
         facts[@"location"] = location_state(keepalive.authorization);
-        facts[@"keepalive"] = @{@"enabled": @(keepalive_held()), @"session": @(keepalive.session)};
+        // "enabled": a keep-alive mechanism holds the app; "disabled": TermiOS
+        // turned the keep-alive off (safe mode).
+        facts[@"keepalive"] = @{@"enabled": @(keepalive_held()), @"disabled": @(keepalive_disabled()),
+                @"session": @(keepalive.session)};
         facts[@"background_sessions"] = @[[NSBundle.mainBundle.bundleIdentifier ?: @"termios"
                 stringByAppendingString:@".guest-downloads"]];
         // Detection only: neither call shows the paste prompt.
