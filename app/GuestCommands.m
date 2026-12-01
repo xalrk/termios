@@ -240,7 +240,9 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
-        @"scan": @1, @"ocr": @1, @"barcode": @1, @"files": @1, @"mounts": @1, @"export": @1, @"quicklook": @1,
+        @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
+        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
+        @"files": @1, @"mounts": @1, @"export": @1, @"quicklook": @1,
     };
 }
 
@@ -287,6 +289,17 @@ static const struct {
     {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
     {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
     {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
+    {"record", guest_record_main, "record from the microphone to a file"},
+    {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
+    {"voices", guest_voices_main, "list the speech voices"},
+    {"torch", guest_torch_main, "switch the torch on or off"},
+    {"brightness", guest_brightness_main, "print or set the screen brightness"},
+    {"audio", guest_audio_main, "print the output volume and audio route"},
+    {"sensor", guest_sensor_main, "print a motion, attitude, pressure and proximity reading"},
+    {"network", guest_network_main, "print network interfaces and the current path"},
+    {"auth", guest_auth_main, "ask the device owner to authenticate"},
+    {"secret", guest_secret_main, "store and read secrets in the Keychain"},
+    {"download", guest_download_main, "download a URL in the background, even while suspended"},
     {"files", guest_files_main, "copy in files the user picks in Files, or mount a folder"},
     {"mounts", guest_mounts_main, "list, refresh or remove folders mounted from Files"},
     {"export", guest_export_main, "save copies of files to a place the user picks in Files"},

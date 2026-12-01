@@ -68,6 +68,14 @@
 	<string>A web page shown in TermiOS can take a photo or video when you choose to upload one.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>TermiOS saves images and videos to your photo library when you choose Save in a share sheet.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Programs running in TermiOS can ask you to confirm with Face ID, for example before reading a stored secret.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Programs running in TermiOS can record audio or transcribe speech when you run a command that uses the microphone.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Programs running in TermiOS can read the barometric pressure when you run a command that asks for it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Programs running in TermiOS can transcribe speech when you run a command that asks for it.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>This is required for connecting to localhost and using the ping command.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

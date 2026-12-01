@@ -35,6 +35,17 @@ int guest_contacts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
