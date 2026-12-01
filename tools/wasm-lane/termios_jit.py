@@ -230,7 +230,8 @@ def build_job(tool, args, cwd):
         project = tsc_project_dir(args, cwd)
         installed = find_up(project, "node_modules/typescript/package.json")
         if installed:
-            options["lib_dir"] = os.path.join(os.path.dirname(installed), "lib")
+            # Node runs tsc.js from its real path; tsc prints library paths from there.
+            options["lib_dir"] = os.path.realpath(os.path.join(os.path.dirname(installed), "lib"))
             if os.environ.get("TERMIOS_JIT_TSC_VERSION") != "any":
                 with open(installed) as f:
                     version = json.load(f).get("version", "")
@@ -423,6 +424,9 @@ def main(argv):
     if os.environ.get("TERMIOS_JIT_RESULT"):
         with open(os.environ["TERMIOS_JIT_RESULT"], "w") as f:
             json.dump(dict(response, front_end=timing), f, indent=1)
+    if response.get("status") == "cancelled":
+        print("termios-jit: cancelled", file=sys.stderr)
+        return 130
     if response.get("status") != "ok":
         error = response.get("error") or {}
         return fallback(tool, args, cwd, "%s %s" % (response.get("status"), error.get("code", "")))
