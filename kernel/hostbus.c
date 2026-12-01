@@ -53,7 +53,7 @@ struct hb_work {
     struct hostbus_caller caller;
     char name[TB_MAX_NAME + 1]; // method of a REQUEST
     size_t len;
-    uint8_t data[];
+    uint8_t *data; // follows the struct in the same allocation; NULL if embedded
 };
 
 // A queued host-to-guest frame.
@@ -251,6 +251,7 @@ static struct hb_work *work_new(enum hb_work_type type, struct hostbus_chan *cha
     w->type = type;
     w->chan = chan;
     w->len = len;
+    w->data = (uint8_t *) (w + 1);
     w->decision = -1;
     if (chan)
         hostbus_chan_retain(chan);
@@ -646,6 +647,7 @@ static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller)
     }
 
     w->type = W_OPEN;
+    w->data = (uint8_t *) (w + 1);
     w->chan = chan;
     hostbus_chan_retain(chan);
     w->decision = -1;
