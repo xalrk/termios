@@ -1,0 +1,175 @@
+name: Remote run tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - 'feature/**'
+    paths:
+      - 'tools/remote-run/**'
+      - 'docs/REMOTE_EXECUTION.md'
+      - '.github/workflows/remote-run-tests.yml'
+  pull_request:
+    paths:
+      - 'tools/remote-run/**'
+      - 'docs/REMOTE_EXECUTION.md'
+      - '.github/workflows/remote-run-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-run-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ALPINE_VERSION: 3.24.2
+  ALPINE_X86_64_SHA256: c5ca053cfe1d85c5b96dff8b9bc57045f7f184a30ffb6b65776409ca90388677
+  ALPINE_AARCH64_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+
+jobs:
+  integration:
+    name: Integration (${{ matrix.runner }}, ${{ matrix.login_shell }} login shell)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            login_shell: bash
+          - runner: ubuntu-latest
+            login_shell: fish
+          - runner: ubuntu-24.04-arm
+            login_shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server openssh-client rsync tmux shellcheck
+          if [ "${{ matrix.login_shell }}" = fish ]; then
+            sudo apt-get install -y --no-install-recommends fish
+          fi
+          python3 --version
+          rsync --version | head -1
+          ssh -V
+
+      - name: Lint shell scripts
+        run: shellcheck -s sh tools/remote-run/remote-helper.sh tools/remote-run/tests/*.sh
+
+      - name: Start the build host (second user over sshd)
+        run: |
+          sh tools/remote-run/tests/start-sshd.sh "$RUNNER_TEMP/trr/sshd" trremote
+          if [ "${{ matrix.login_shell }}" = fish ]; then
+            sudo chsh -s /usr/bin/fish trremote
+            ssh -F "$RUNNER_TEMP/trr/sshd/ssh_config" trr-test 'echo $FISH_VERSION'
+          fi
+
+      - name: Prepare a container image on the build host
+        run: |
+          if ! command -v docker >/dev/null; then
+            echo "docker not available; the container test will be skipped"
+            exit 0
+          fi
+          case $(uname -m) in
+            x86_64) arch=x86_64; sha=$ALPINE_X86_64_SHA256 ;;
+            aarch64) arch=aarch64; sha=$ALPINE_AARCH64_SHA256 ;;
+          esac
+          tarball=alpine-minirootfs-$ALPINE_VERSION-$arch.tar.gz
+          curl -fsSLo "$RUNNER_TEMP/$tarball" \
+            "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION%.*}/releases/$arch/$tarball"
+          echo "$sha  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          docker import "$RUNNER_TEMP/$tarball" trr-alpine:test
+          sudo usermod -aG docker trremote
+          echo "TRR_TEST_IMAGE=trr-alpine:test" >>"$GITHUB_ENV"
+
+      - name: Run the integration tests
+        env:
+          TRR_SSH_CONFIG: ${{ runner.temp }}/trr/sshd/ssh_config
+          TRR_REPORT: ${{ runner.temp }}/trr/measurements.txt
+        run: |
+          python3 -m unittest -v tools/remote-run/tests/test_remote_run.py
+          {
+            echo "### Measurements (${{ matrix.runner }}, ${{ matrix.login_shell }})"
+            echo '```'
+            cat "$TRR_REPORT"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Show sshd log on failure
+        if: failure()
+        run: sudo cat "$RUNNER_TEMP/trr/sshd/sshd.log" || true
+
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-run-${{ matrix.runner }}-${{ matrix.login_shell }}
+          path: ${{ runner.temp }}/trr/measurements.txt
+          if-no-files-found: ignore
+
+  guest:
+    name: Client inside the TermiOS guest (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config \
+            libsqlite3-dev libarchive-dev openssh-server openssh-client rsync curl
+
+      - name: Build the emulator
+        run: CC=clang make build-arm64-linux
+
+      - name: Create the Alpine fakefs
+        run: |
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          sha=$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)
+          tarball=$(basename "$url")
+          curl -fsSLo "$RUNNER_TEMP/$tarball" "https://$url"
+          echo "$sha  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          ./build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/$tarball" alpine-arm64-fakefs
+          ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/sh -c 'cat /etc/alpine-release; uname -m'
+
+      - name: Start the build host (second user over sshd)
+        run: sh tools/remote-run/tests/start-sshd.sh "$RUNNER_TEMP/trr/sshd" trremote
+
+      - name: Prepare an Alpine aarch64 build image on the build host
+        run: |
+          if ! command -v docker >/dev/null; then
+            echo "docker not available; the container compile will be skipped"
+            exit 0
+          fi
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          docker import "$RUNNER_TEMP/$(basename "$url")" trr-alpine:base
+          printf 'FROM trr-alpine:base\nRUN apk add --no-cache build-base\n' | docker build -t trr-alpine-build:test -
+          sudo usermod -aG docker trremote
+          echo "TRR_GUEST_IMAGE=trr-alpine-build:test" >>"$GITHUB_ENV"
+
+      - name: Run termios-remote inside the guest
+        run: sh tools/remote-run/tests/guest-e2e.sh "$RUNNER_TEMP/trr"
+
+      - name: Upload guest report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-run-guest
+          path: |
+            ${{ runner.temp }}/trr/*.log
+            ${{ runner.temp }}/trr/guest-report.md
+          if-no-files-found: ignore
