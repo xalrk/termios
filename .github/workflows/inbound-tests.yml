@@ -104,13 +104,13 @@ jobs:
           cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
 
-      - name: Trace terminal multiplexers
+      - name: Trace failing programs
         if: always()
         continue-on-error: true
         timeout-minutes: 20
         run: |
           ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
-            bash tools/inbound/tests/trace-multiplexers.sh
+            bash tools/inbound/tests/trace-probes.sh
 
       - name: Upload logs
         if: always()

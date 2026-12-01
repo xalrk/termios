@@ -288,7 +288,22 @@ except OSError as e:
     check kernel.pty-master-after-slave-close "$LOGS/kernel-pty.log" \
         has "$LOGS/kernel-pty.log" 'ioctl-after-slave-close-ok'
     check kernel.pty-master-read-after-slave-reopen "$LOGS/kernel-pty.log" \
-        has "$LOGS/kernel-pty.log" "master-read-after-reopen b"
+        has "$LOGS/kernel-pty.log" "master-read-after-reopen b'x"
+    # Output a program wrote just before its terminal closed must still reach
+    # the master (Linux delivers it, then EIO). ssh -t with a short command
+    # and mosh's start-up line depend on this.
+    gx -t 60 'python3 -I -c "
+import os, pty
+m, s = pty.openpty()
+os.write(s, b\"last-words\\n\")
+os.close(s)
+try:
+    print(\"master-read-after-slave-close\", os.read(m, 64))
+except OSError as e:
+    print(\"master-read-after-slave-close-failed\", e)
+"' > "$LOGS/kernel-pty-drain.log" 2>&1
+    check kernel.pty-output-kept-after-slave-close "$LOGS/kernel-pty-drain.log" \
+        has "$LOGS/kernel-pty-drain.log" "master-read-after-slave-close b'last-words"
     # Interface enumeration (getifaddrs) without the route-netlink switch.
     gx -t 60 'python3 -I -c "
 import socket
@@ -392,6 +407,12 @@ ssh_battery() {
     local rc=$?
     [ $rc = 0 ] || cat "$l/sftp-paths.log" >> "$l/sftp.log"
     record "ssh.$s.sftp" "$([ $rc = 0 ] && echo works || echo fails)" "$l/sftp.log"
+
+    # The SFTP server run directly in the guest with an INIT request
+    # (version 3): a working server answers with a VERSION packet (type 2).
+    gx -t 60 'printf "\000\000\000\005\001\000\000\000\003" | /usr/lib/ssh/sftp-server -e -l DEBUG3 > /tmp/sftp-reply 2> /tmp/sftp-err; echo rc=$?; od -An -tx1 /tmp/sftp-reply | head -n 2; tail -n 5 /tmp/sftp-err' \
+        > "$l/sftp-direct.log" 2>&1
+    check "ssh.$s.sftp-server-direct" "$l/sftp-direct.log" has "$l/sftp-direct.log" '^ *00 00 00 [0-9a-f]{2} 02 00 00 00 03'
 
     # The same SFTP server started as a program over an exec channel.
     rm -f "$data/blob-sftpx.back"
@@ -567,6 +588,16 @@ phase_mosh() {
     check mosh.session "$LOGS/mosh.log" has "$LOGS/mosh.log" 'mosh-33'
     end_term "$p"
     gx -t 30 'pkill mosh-server' > /dev/null 2>&1
+    # Without a terminal for the start-up exchange, mosh-server's first line
+    # does not depend on pty output surviving its exit.
+    : > "$LOGS/mosh-nopty.log"
+    python3 -I "$HERE/ptyrun.py" "$in" "$LOGS/mosh-nopty.log" -- \
+        mosh --no-ssh-pty --ssh="ssh -F $SSHCFG" --server='LANG=C.UTF-8 mosh-server' guest -- sh -c 'echo mosh-$((40+4)); sleep 20' &
+    p=$!
+    wait_for "$LOGS/mosh-nopty.log" 'mosh-44' 120
+    check mosh.session-no-ssh-pty "$LOGS/mosh-nopty.log" has "$LOGS/mosh-nopty.log" 'mosh-44'
+    end_term "$p"
+    gx -t 30 'pkill mosh-server' > /dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -631,6 +662,12 @@ sleep 4' > "$LOGS/web-start.log" 2>&1
 rclone serve webdav /root/share --addr 127.0.0.1:18090 --user dav --pass davpass > /tmp/rclone.log 2>&1 &
 sleep 20; cat /tmp/rclone.log' > "$LOGS/webdav-rclone.log" 2>&1
     dav_check files.webdav-rclone 18090 "$LOGS/webdav-rclone.log"
+    # An outbound TCP connection from a Go program (rclone's HTTP client), to
+    # the guest's own web server and to the host's LAN address.
+    gx -t 120 "timeout 60 rclone lsf :http: --http-url http://127.0.0.1:18081/ 2>&1 | head -n 3; echo loopback-rc=\$?
+timeout 60 rclone lsf :http: --http-url http://${LAN:-127.0.0.1}:18081/ 2>&1 | head -n 3" > "$LOGS/go-outbound.log" 2>&1
+    check kernel.go-outbound-connect "$LOGS/go-outbound.log" has "$LOGS/go-outbound.log" '^lan.txt'
+
     gx -t 30 'pkill rclone' >/dev/null 2>&1
 
     # dufs needs interface addresses; see the netlink phase.
@@ -660,7 +697,7 @@ dav_check() {
     {
         curl -sS --max-time 60 -o /dev/null -w 'anonymous:%{http_code}\n' "http://127.0.0.1:$port/hello.txt"
         curl -fsS --max-time 60 -u dav:davpass "http://127.0.0.1:$port/hello.txt"
-        echo put-ok | curl -fsS --max-time 60 -u dav:davpass -T - "http://127.0.0.1:$port/put-$port.txt" && echo put-done
+        echo put-ok | curl -fsS --max-time 60 -u dav:davpass -T - "http://127.0.0.1:$port/put-$port.txt" && echo && echo put-done
         curl -fsS --max-time 60 -u dav:davpass -X PROPFIND -H 'Depth: 1' "http://127.0.0.1:$port/" | head -c 300; echo
     } >> "$logf" 2>&1
     check "$name" "$logf" eval "has '$logf' 'anonymous:401' && has '$logf' '^dav-file' && has '$logf' '^put-done'"
@@ -683,6 +720,7 @@ cat > /tmp/smb/smb.conf <<CFG
   cache directory = /tmp/smb/cache
   pid directory = /tmp/smb
   log file = /tmp/smb/log/%m.log
+  log level = 2
   server min protocol = SMB2_10
   disable netbios = yes
   load printers = no
@@ -693,7 +731,7 @@ cat > /tmp/smb/smb.conf <<CFG
 CFG
 printf "smbpass\nsmbpass\n" | smbpasswd -c /tmp/smb/smb.conf -s -a root; echo smbpasswd-rc=$?
 smbd -s /tmp/smb/smb.conf --foreground --no-process-group --debug-stdout > /tmp/smb/smbd.out 2>&1 &
-sleep 30; tail -20 /tmp/smb/smbd.out
+sleep 30; tail -20 /tmp/smb/smbd.out; tail -n 30 /tmp/smb/log/*.log 2>/dev/null
 EOF
 }
 

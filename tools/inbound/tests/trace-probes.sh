@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run tmux, screen, dtach and abduco attached to a terminal with every guest
+# Run the programs whose failures the inbound checks report (screen, the
+# SFTP server) and the multiplexers that work, on a terminal with every guest
 # system call traced (ISH_SYSTRACE=1), and summarise the calls that failed.
 #
 # Environment: ISH (ish binary), FAKEFS (Alpine fakefs with the multiplexers
@@ -49,4 +50,6 @@ run screen-attached 120 'echo typed-into-screen\r' 'screen -S trace'
 run screen-attached-tty1 120 'echo typed-into-screen\r' '[ -e /dev/tty1 ] || mknod /dev/tty1 c 4 1; ls -l /dev/tty1; screen -S trace'
 run dtach-attached 90 'echo typed-into-dtach\r' 'dtach -c /tmp/trace.dtach -z sh'
 run abduco-attached 90 'echo typed-into-abduco\r' 'abduco -c trace sh'
+# An SFTP INIT request (version 3); a working server answers VERSION (type 2).
+run sftp-server 40 '' 'printf "\000\000\000\005\001\000\000\000\003" | /usr/lib/ssh/sftp-server -e -l DEBUG3 | od -An -tx1'
 cat "$OUT/summary.txt"
