@@ -108,6 +108,21 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs read motion, attitude, pressure and proximity.", GUEST_LEVEL_SESSION, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_NETWORK, "network", "network", "Network information",
         "Programs read network interfaces and the current path.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    // The system picker or sheet is the consent for these.
+    PROVISIONAL(GUEST_CAP_FILES_PICK, "files.pick", "files", "Copy in from Files",
+        "Programs copy in files the user picks in the Files picker.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_FILES_MOUNT, "files.mount", "files", "Mount Files folders",
+        "Programs mount a folder the user picks in the Files picker, and list or remove such mounts.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_FILES_EXPORT, "files.export", "export", "Save to Files",
+        "Programs save copies of files to a place the user picks.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_QUICKLOOK, "quicklook", "quicklook", "Quick Look",
+        "Programs show files in Quick Look.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_BUSY, "busy", "busy", "Busy jobs",
+        "Programs mark work in progress so the keep-alive holds while it runs.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_NOTIFY_ASK, "notify.ask", "notify", "Notification questions",
+        "Programs ask a question in a notification marked as coming from Linux; the answer goes back to them.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
 #undef PROVISIONAL
 };
 

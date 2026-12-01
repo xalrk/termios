@@ -53,6 +53,9 @@ static void test_table(void) {
         {"vision", "vision", GUEST_LEVEL_ALWAYS}, {"torch", "torch", GUEST_LEVEL_ALWAYS},
         {"brightness", "brightness", GUEST_LEVEL_ALWAYS}, {"audio", "audio", GUEST_LEVEL_ALWAYS},
         {"sensor", "sensor", GUEST_LEVEL_SESSION}, {"network", "network", GUEST_LEVEL_ALWAYS},
+        {"files.pick", "files", GUEST_LEVEL_ALWAYS}, {"files.mount", "files", GUEST_LEVEL_ALWAYS},
+        {"files.export", "export", GUEST_LEVEL_ALWAYS}, {"quicklook", "quicklook", GUEST_LEVEL_ALWAYS},
+        {"busy", "busy", GUEST_LEVEL_ALWAYS}, {"notify.ask", "notify", GUEST_LEVEL_ALWAYS},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
