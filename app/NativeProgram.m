@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -249,6 +250,28 @@ static void native_errx(int status, const char *format, ...) {
     native_err_print(__builtin_return_address(0), format, args, false, 0);
     va_end(args);
     native_exit_common(status, __builtin_return_address(0), true);
+}
+
+// SIGPIPE stays ignored (the app relies on EPIPE) and SIGUSR1 is used by the
+// emulator, so the program may not take either; other signals pass through.
+static bool reserved_signal(int signo) {
+    return signo == SIGPIPE || signo == SIGUSR1;
+}
+
+static void (*native_signal(int signo, void (*handler)(int)))(int) {
+    if (reserved_signal(signo)) {
+        errno = EINVAL;
+        return SIG_ERR;
+    }
+    return signal(signo, handler);
+}
+
+static int native_sigaction(int signo, const struct sigaction *action, struct sigaction *previous) {
+    if (action != NULL && reserved_signal(signo)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return sigaction(signo, action, previous);
 }
 
 // The standard streams are the app's; closing them must not close the app's
@@ -562,6 +585,8 @@ static int run_program(struct native_program *program, const char *command,
         {"_exit", (void *) native__exit, NULL, 0},
         {"_Exit", (void *) native__Exit, NULL, 0},
         {"fclose", (void *) native_fclose, NULL, 0},
+        {"signal", (void *) native_signal, NULL, 0},
+        {"sigaction", (void *) native_sigaction, NULL, 0},
         {"err", (void *) native_err, NULL, 0},
         {"verr", (void *) native_verr, NULL, 0},
         {"errc", (void *) native_errc, NULL, 0},

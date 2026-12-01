@@ -90,6 +90,7 @@ libraries the program loads, keep their bindings.
 |---|---|
 | `exit`, `_exit`, `_Exit` | Record the status and finish the run. `exit` flushes `stdout` and `stderr`; `_exit` and `_Exit` discard their buffered output. The entry thread ends with `pthread_exit`; another calling thread is parked. |
 | `err`, `verr`, `errc`, `verrc`, `errx`, `verrx` | Print the message as the system functions do, with the program's name, then end the run like `exit`. |
+| `signal`, `sigaction` | Installing a handler for `SIGPIPE` or `SIGUSR1` fails with `EINVAL`, because the app ignores `SIGPIPE` and the emulator uses `SIGUSR1`. Other signals pass through to the system. |
 | `fclose` | Closing `stdin`, `stdout` or `stderr` only flushes the stream, since the streams and their descriptors belong to the app. Other streams close normally. |
 | `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
@@ -107,6 +108,9 @@ a function pointer stored in initialised data, is not rewritten.
 
 - The program runs in the app's process with the app's privileges, address
   space, heap, signal handlers and sandbox. A crash or `abort()` ends the app.
+- Guest file ownership and permissions do not apply: the program opens host
+  files directly with the app's access, including paths outside the guest
+  root.
 - Static initialisers run during `dlopen`, before the imports are rebound.
 - Only the program image's own imports are rebound. A library the program
   loads that calls `exit` itself ends the whole app. Swift's `CommandLine`

@@ -492,6 +492,14 @@ static const char *get_guest_cwd(void) {
     return guest_cwd;
 }
 
+// A ".." component would register a lexically wrong guest path.
+static bool has_dot_dot(const char *path) {
+    for (const char *p = path; (p = strstr(p, "..")) != NULL; p += 2)
+        if ((p == path || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
+            return true;
+    return false;
+}
+
 // Extract directories from argv that might contain new output files,
 // plus always scan CWD (native processes often write to CWD with relative paths).
 static void register_new_files(size_t argc, const char *packed_argv) {
@@ -508,7 +516,7 @@ static void register_new_files(size_t argc, const char *packed_argv) {
     p += strlen(p) + 1; // skip argv[0]
 
     for (size_t i = 1; i < argc; i++) {
-        if ((p[0] == '/' || (p[0] == '.' && p[1] == '/')) && !strstr(p, "://")) {
+        if ((p[0] == '/' || (p[0] == '.' && p[1] == '/')) && !strstr(p, "://") && !has_dot_dot(p)) {
             // It's a path — check both as file and scan its parent dir.
             // Use bind-mount-aware translation so we register the file at
             // the real host location the handler actually wrote to.
