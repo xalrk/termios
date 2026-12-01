@@ -1,83 +1,44 @@
 #!/bin/sh
-# Build an iOS app from Objective-C, C and C++ sources with clang and ld64.lld,
-# against the hand-written mini-SDK in this directory, and package it as an .ipa.
-# No Apple SDK, Xcode or Mac is used. See docs/BUILDING_IOS_APPS.md.
+# Build iOS apps from Objective-C, C and C++ sources, or wrap a static web
+# app, with clang and ld64.lld against the hand-written mini-SDK in this
+# directory. No Apple SDK, Xcode or Mac is used. See docs/BUILDING_IOS_APPS.md.
 #
-# Usage: ios-app-build [-s] PROJECT_DIR
-#   -s   build for the arm64 iOS simulator instead of a device
+#   ios-app-build [build] [-s] [-j N] [--clean] [--json] PROJECT_DIR
+#   ios-app-build run [-s] [--via share|livecontainer|sidestore] [--launch] PROJECT_DIR
+#   ios-app-build webapp WEB_DIR [--name NAME] [--bundle-id ID] [--icon PNG]
+#                 [--orientation portrait|landscape|all] [--allow-host HOST]...
+#                 [--edge-to-edge] [--out PROJECT_DIR] [-s] [-j N] [--json]
+#   ios-app-build new NAME [--template app|list|webapp|game] [--dir PARENT] [--bundle-id ID]
+#   ios-app-build doctor
 #
-# PROJECT_DIR/app.conf holds KEY=value lines (NAME and BUNDLE_ID are required):
-#   NAME, BUNDLE_ID, VERSION (1.0), BUILD (1), MIN_IOS (15.0), SDK_VERSION (18.0),
-#   FRAMEWORKS (CoreFoundation Foundation UIKit), LIBS (for example c++), CFLAGS.
-# Sources are PROJECT_DIR/src/**/*.{m,mm,c,cpp}; files in PROJECT_DIR/resources
-# are copied into the app bundle.
+# -s builds for the arm64 iOS simulator instead of a device. --json prints one
+# JSON object with the output paths on stdout and sends the log to stderr.
 #
-# Output: PROJECT_DIR/build/NAME.ipa (device) or NAME-simulator.ipa, with the
-# unpacked bundle under PROJECT_DIR/build/device or build/simulator.
-# Needs: clang, lld (ld64.lld) and python3; on Alpine: apk add clang lld python3
-# (with coreutils installed, the step times have sub-second resolution).
+# PROJECT_DIR/app.conf holds KEY=value lines: NAME and BUNDLE_ID (required),
+# VERSION (1.0), BUILD (1), MIN_IOS (15.0), SDK_VERSION (18.0), FRAMEWORKS
+# (CoreFoundation Foundation UIKit), LIBS (for example c++), CFLAGS, ICON (a
+# PNG file), ORIENTATION (portrait, landscape or all), and for web apps
+# TYPE=webapp, WEB_ROOT, ALLOW_HOSTS and EDGE_TO_EDGE. Sources are
+# PROJECT_DIR/src/**/*.{m,mm,c,cpp} and need distinct file names; files in
+# PROJECT_DIR/resources are copied into the app; PROJECT_DIR/info.plist, when
+# present, is merged into the generated Info.plist.
+#
+# Output: PROJECT_DIR/build/NAME.ipa (device) or NAME-simulator.ipa. Object
+# files are cached under build/VARIANT/obj by a hash of their flags and of
+# every file they include, so only changed sources recompile.
+# Needs clang, lld (ld64.lld) and python3; `ios-app-build doctor` checks them.
 set -eu
-
-die() { echo "ios-app-build: $*" >&2; exit 2; }
-
-variant=device
-while getopts s opt; do
-    case $opt in
-        s) variant=simulator ;;
-        *) die "usage: ios-app-build [-s] PROJECT_DIR" ;;
-    esac
-done
-shift $((OPTIND - 1))
-[ $# -eq 1 ] || die "usage: ios-app-build [-s] PROJECT_DIR"
 
 self=$(readlink -f "$0")
 here=$(dirname "$self")
 sdk=$here/sdk
 lib=$here/lib
-project=$(cd "$1" && pwd) || die "no such project directory: $1"
-conf_file=$project/app.conf
-[ -f "$conf_file" ] || die "missing $conf_file"
+templates=$here/templates
 
-conf() {
-    value=$(sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$conf_file" | tail -n 1)
-    printf '%s' "${value:-$2}"
+die() {
+    echo "ios-app-build: $*" >&2
+    exit 2
 }
-name=$(conf NAME '')
-bundle_id=$(conf BUNDLE_ID '')
-version=$(conf VERSION 1.0)
-build_number=$(conf BUILD 1)
-min_ios=$(conf MIN_IOS 15.0)
-sdk_version=$(conf SDK_VERSION 18.0)
-frameworks=$(conf FRAMEWORKS 'CoreFoundation Foundation UIKit')
-libs=$(conf LIBS '')
-extra_cflags=$(conf CFLAGS '')
-[ -n "$name" ] && [ -n "$bundle_id" ] || die "app.conf needs NAME and BUNDLE_ID"
-case "$name$frameworks$libs" in
-    *[!A-Za-z0-9_+.\ -]*) die "NAME, FRAMEWORKS and LIBS may only contain letters, digits, _ + . - and spaces" ;;
-esac
-
-# Alpine keeps versioned LLVM tools in /usr/lib/llvmNN/bin.
-for dir in $(ls -d /usr/lib/llvm*/bin 2>/dev/null | sort -t m -k 2 -n -r); do
-    PATH=$PATH:$dir
-done
-clang=${CLANG:-$(command -v clang || true)}
-ld64=${LD64:-$(command -v ld64.lld || true)}
-python=${PYTHON:-$(command -v python3 || true)}
-[ -n "$clang" ] || die "clang not found"
-[ -n "$ld64" ] || die "ld64.lld not found (install lld)"
-[ -n "$python" ] || die "python3 not found"
-
-if [ "$variant" = simulator ]; then
-    triple=arm64-apple-ios$min_ios-simulator
-    platform=ios-simulator
-    ipa=$project/build/$name-simulator.ipa
-else
-    triple=arm64-apple-ios$min_ios
-    platform=ios
-    ipa=$project/build/$name.ipa
-fi
-out=$project/build/$variant
-app=$out/Payload/$name.app
 
 now() {
     t=$(date +%s.%N 2>/dev/null || true)
@@ -88,69 +49,488 @@ now() {
 }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
 
-rm -rf "$out" "$ipa"
-mkdir -p "$out/obj" "$app"
-echo "ios-app-build: $name for $triple"
-"$clang" --version | head -n 1
-"$ld64" --version | head -n 1
+json_string() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
 
-# 1. Compile. -nostdlibinc keeps clang's own headers (stddef.h, stdint.h,
-#    stdarg.h) and drops every system include directory; the mini-SDK headers
-#    are the only platform headers in the search path.
-common="-target $triple -isysroot $sdk -nostdlibinc -isystem $sdk/include -I $project/src -O2 -Wall -fno-modules"
-sources=$(cd "$project" && find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.cpp' \) | LC_ALL=C sort)
-[ -n "$sources" ] || die "no sources in $project/src"
-objects=
-count=0
-start=$(now)
-for src in $sources; do
-    obj=$out/obj/$(printf '%s' "${src#src/}" | tr '/' '_').o
-    case $src in
-        *.m) lang="-fobjc-arc" ;;
-        *.mm) lang="-fobjc-arc -std=c++17 -nostdinc++" ;;
-        *.cpp) lang="-std=c++17 -nostdinc++" ;;
-        *) lang="-std=c11" ;;
+find_tools() {
+    # Alpine keeps versioned LLVM tools in /usr/lib/llvmNN/bin.
+    for dir in /usr/lib/llvm*/bin; do
+        [ -d "$dir" ] && PATH=$PATH:$dir
+    done
+    clang=${CLANG:-$(command -v clang || true)}
+    ld64=${LD64:-$(command -v ld64.lld || true)}
+    python=${PYTHON:-$(command -v python3 || true)}
+}
+
+need_tools() {
+    find_tools
+    missing=
+    [ -n "$clang" ] || missing="$missing clang"
+    [ -n "$ld64" ] || missing="$missing lld"
+    [ -n "$python" ] || missing="$missing python3"
+    if [ -n "$missing" ]; then
+        echo "ios-app-build: missing tools:$missing" >&2
+        echo "ios-app-build: install them with: apk add$missing" >&2
+        exit 2
+    fi
+}
+
+default_jobs() {
+    n=$(nproc 2>/dev/null || echo 1)
+    case $n in '' | *[!0-9]*) n=1 ;; esac
+    [ "$n" -gt 4 ] && n=4
+    [ "$n" -lt 1 ] && n=1
+    echo "$n"
+}
+
+# ---------------------------------------------------------------- doctor ---
+
+cmd_doctor() {
+    find_tools
+    status=0
+    missing=
+    for pair in "clang:$clang" "ld64.lld:$ld64" "python3:$python"; do
+        tool=${pair%%:*}
+        path=${pair#*:}
+        if [ -n "$path" ]; then
+            echo "ok       $tool: $path"
+        else
+            echo "missing  $tool"
+            case $tool in
+                ld64.lld) missing="$missing lld" ;;
+                *) missing="$missing $tool" ;;
+            esac
+            status=1
+        fi
+    done
+    if [ -n "$clang" ]; then
+        echo "         $("$clang" --version | head -n 1)"
+        probe=$(mktemp)
+        if printf 'int probe;\n' | "$clang" -target arm64-apple-ios15.0 -x c -c - -o "$probe" 2>/dev/null; then
+            echo "ok       clang can compile for arm64-apple-ios15.0"
+        else
+            echo "problem  clang cannot compile for arm64-apple-ios15.0 (built without the AArch64 target?)"
+            status=1
+        fi
+        rm -f "$probe"
+    fi
+    [ -n "$ld64" ] && echo "         $("$ld64" --version | head -n 1)"
+    case $(date +%N 2>/dev/null || true) in
+        '' | *[!0-9]*) echo "note     date has no sub-second resolution; apk add coreutils for finer step times" ;;
+        *) echo "ok       date has sub-second resolution" ;;
     esac
-    # shellcheck disable=SC2086 # word splitting of flag lists is intended
-    (cd "$project" && "$clang" $common $lang $extra_cflags -c "$src" -o "$obj")
-    objects="$objects $obj"
-    count=$((count + 1))
-done
-compiled=$(now)
+    if [ -n "$python" ] && "$python" -I "$lib/minisdk.py" check "$sdk" > /dev/null; then
+        echo "ok       mini-SDK stubs match the headers"
+    elif [ -n "$python" ]; then
+        echo "problem  mini-SDK stubs do not match the headers: python3 $lib/minisdk.py check"
+        status=1
+    fi
+    if [ -x /usr/local/bin/termios ]; then
+        echo "ok       installer hand-off: termios install-ipa (Termios guest)"
+    else
+        echo "note     no installer hand-off here (termios install-ipa is a Termios guest command)"
+    fi
+    if [ -n "$missing" ]; then
+        if command -v apk > /dev/null; then
+            echo "fix      apk add$missing"
+        else
+            echo "fix      install:$missing"
+        fi
+    fi
+    return "$status"
+}
 
-# 2. Link with LLVM's Mach-O linker against the .tbd stubs. LC_BUILD_VERSION
-#    comes from -platform_version. The header padding leaves room for load
-#    commands that installers and signers add. -adhoc_codesign gives the
-#    executable a linker ad-hoc signature, which installers replace.
-#    -fixup_chains selects chained fixups (iOS 13.4 and later) for simulator
-#    builds too, as Xcode's linker does; lld uses them for devices by default.
-link_libs="-lSystem -lobjc"
-for l in $libs; do link_libs="$link_libs -l$l"; done
-for f in $frameworks; do link_libs="$link_libs -framework $f"; done
-# shellcheck disable=SC2086
-"$ld64" -arch arm64 -platform_version "$platform" "$min_ios" "$sdk_version" \
-    -syslibroot "$sdk" -execute -pie -dead_strip -headerpad_max_install_names \
-    -adhoc_codesign -fixup_chains -o "$app/$name" $objects $link_libs
-linked=$(now)
+# ------------------------------------------------------------------ new ---
 
-# 3. Bundle: Info.plist, PkgInfo and resources, then structural checks and .ipa.
-"$python" -I "$lib/make_plist.py" --name "$name" --bundle-id "$bundle_id" \
-    --version "$version" --build "$build_number" --min-ios "$min_ios" \
-    --platform "$variant" "$app/Info.plist"
-printf 'APPL????' > "$app/PkgInfo"
-if [ -d "$project/resources" ]; then
-    cp -R "$project/resources/." "$app/"
-fi
-"$python" -I "$lib/macho_check.py" --expect-platform "$platform" "$app/$name"
-"$python" -I "$lib/make_ipa.py" "$out/Payload" "$ipa"
-packaged=$(now)
+slug() { printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9'; }
 
-{
-    echo "sources=$count"
-    echo "compile_seconds=$(elapsed "$start" "$compiled")"
-    echo "link_seconds=$(elapsed "$compiled" "$linked")"
-    echo "package_seconds=$(elapsed "$linked" "$packaged")"
-} > "$out/times.txt"
-echo "ios-app-build: compiled $count files in $(elapsed "$start" "$compiled") s," \
-    "linked in $(elapsed "$compiled" "$linked") s, packaged in $(elapsed "$linked" "$packaged") s"
-echo "ios-app-build: wrote $ipa"
+valid_name() {
+    case $1 in
+        '' | [!A-Za-z]* | *[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    [ ${#1} -le 64 ]
+}
+
+cmd_new() {
+    name= template=app parent=. bundle=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --template) template=${2:?}; shift 2 ;;
+            --dir) parent=${2:?}; shift 2 ;;
+            --bundle-id) bundle=${2:?}; shift 2 ;;
+            -*) die "new: unknown option $1" ;;
+            *) [ -z "$name" ] || die "new: one NAME only"; name=$1; shift ;;
+        esac
+    done
+    valid_name "$name" || die "new: NAME must start with a letter and use letters, digits, _ and - (got '$name')"
+    case $template in
+        app) source_dir=$here/samples/Hello ;;
+        list) source_dir=$here/samples/Lists ;;
+        game) source_dir=$here/samples/Game ;;
+        webapp) source_dir=$templates/webapp-starter ;;
+        *) die "new: unknown template '$template' (app, list, webapp, game)" ;;
+    esac
+    dest=$parent/$name
+    [ -e "$dest" ] && die "new: $dest already exists"
+    [ -n "$bundle" ] || bundle=dev.termios.local.$(slug "$name")
+    mkdir -p "$dest"
+    (cd "$source_dir" && tar -cf - --exclude=./build .) | (cd "$dest" && tar -xf -)
+    if [ "$template" = webapp ]; then
+        printf 'NAME=%s\nBUNDLE_ID=%s\nTYPE=webapp\nWEB_ROOT=www\nORIENTATION=all\n' "$name" "$bundle" > "$dest/app.conf"
+    else
+        sed -e "s/^NAME=.*/NAME=$name/" -e "s/^BUNDLE_ID=.*/BUNDLE_ID=$bundle/" "$source_dir/app.conf" > "$dest/app.conf"
+    fi
+    echo "ios-app-build: created $dest from the $template template"
+    echo "ios-app-build: build it with: $self $dest"
+}
+
+# --------------------------------------------------------------- webapp ---
+
+cmd_webapp() {
+    web= name= bundle= icon= orientation= hosts= edge=0 outdir=
+    build_args=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --name) name=${2:?}; shift 2 ;;
+            --bundle-id) bundle=${2:?}; shift 2 ;;
+            --icon) icon=${2:?}; shift 2 ;;
+            --orientation) orientation=${2:?}; shift 2 ;;
+            --allow-host) hosts="$hosts ${2:?}"; shift 2 ;;
+            --edge-to-edge) edge=1; shift ;;
+            --out) outdir=${2:?}; shift 2 ;;
+            -s | --json | --clean) build_args="$build_args $1"; shift ;;
+            -j) build_args="$build_args -j ${2:?}"; shift 2 ;;
+            -*) die "webapp: unknown option $1" ;;
+            *) [ -z "$web" ] || die "webapp: one WEB_DIR only"; web=$1; shift ;;
+        esac
+    done
+    [ -n "$web" ] || die "usage: ios-app-build webapp WEB_DIR [options]"
+    web=$(cd "$web" 2>/dev/null && pwd) || die "webapp: no such directory: $web"
+    [ -f "$web/index.html" ] || die "webapp: $web/index.html is missing"
+    if [ -z "$name" ]; then
+        base=$(basename "$web")
+        case $base in dist | build | www | public | out) base=$(basename "$(dirname "$web")") ;; esac
+        name=$(printf '%s' "$base" | tr -cd 'A-Za-z0-9_-')
+        case $name in [!A-Za-z]*) name=App$name ;; esac
+    fi
+    valid_name "$name" || die "webapp: invalid app name '$name'; pass --name"
+    [ -n "$bundle" ] || bundle=dev.termios.local.$(slug "$name")
+    case $orientation in '' | portrait | landscape | all) ;; *) die "webapp: --orientation is portrait, landscape or all" ;; esac
+    for h in $hosts; do
+        case $h in *[!A-Za-z0-9.:-]* | '') die "webapp: invalid host '$h' (give a host name such as api.example.com)" ;; esac
+    done
+    if [ -n "$icon" ]; then
+        icon=$(cd "$(dirname "$icon")" && pwd)/$(basename "$icon")
+        [ -f "$icon" ] || die "webapp: no such icon: $icon"
+    fi
+    [ -n "$outdir" ] || outdir=$(dirname "$web")/$name-ios
+    mkdir -p "$outdir"
+    if [ -f "$outdir/app.conf" ] && ! grep -q '^TYPE=webapp$' "$outdir/app.conf"; then
+        die "webapp: $outdir/app.conf exists and is not a web app project; pass --out"
+    fi
+    {
+        echo "# Written by ios-app-build webapp; run it again to change these values."
+        echo "NAME=$name"
+        echo "BUNDLE_ID=$bundle"
+        echo "TYPE=webapp"
+        echo "WEB_ROOT=$web"
+        echo "ALLOW_HOSTS=$(echo $hosts)"
+        echo "EDGE_TO_EDGE=$edge"
+        [ -n "$orientation" ] && echo "ORIENTATION=$orientation"
+        [ -n "$icon" ] && echo "ICON=$icon"
+    } > "$outdir/app.conf"
+    # shellcheck disable=SC2086
+    cmd_build $build_args "$outdir"
+}
+
+# ---------------------------------------------------------------- build ---
+
+conf() {
+    value=$(sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$conf_file" | tail -n 1)
+    printf '%s' "${value:-$2}"
+}
+
+# compile_group FLAGS_ID LOG SOURCES...: compile sources in one clang process.
+compile_chunk() {
+    log=$1
+    shift
+    # shellcheck disable=SC2086 # flag lists are split on purpose
+    (cd "$objdir" && "$clang" $group_flags $extra_cflags -c "$@") > "$log" 2>&1
+}
+
+source_key() {
+    obj=$1 flags_id=$2
+    dep=${obj%.o}.d
+    [ -f "$obj" ] && [ -f "$dep" ] || return 1
+    deps=$(sed -e 's/^[^:]*://' -e 's/\\$//' "$dep" | tr -s ' \t' '\n\n' | sed '/^$/d')
+    for f in $deps; do [ -f "$f" ] || return 1; done
+    # shellcheck disable=SC2086
+    { printf '%s\n' "$flags_id"; cat $deps; } | sha256sum | cut -d ' ' -f 1
+}
+
+cmd_build() {
+    variant=device jobs= clean=0 json=0 project=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -s) variant=simulator; shift ;;
+            -j) jobs=${2:?}; shift 2 ;;
+            -j[0-9]*) jobs=${1#-j}; shift ;;
+            --clean) clean=1; shift ;;
+            --json) json=1; shift ;;
+            -*) die "build: unknown option $1" ;;
+            *) [ -z "$project" ] || die "build: one PROJECT_DIR only"; project=$1; shift ;;
+        esac
+    done
+    [ -n "$project" ] || die "usage: ios-app-build [build] [-s] [-j N] [--clean] [--json] PROJECT_DIR"
+    case $jobs in '') jobs=$(default_jobs) ;; *[!0-9]* | 0) die "-j needs a positive number" ;; esac
+    if [ "$json" = 1 ]; then
+        exec 3>&1 1>&2
+    else
+        exec 3>&1
+    fi
+    need_tools
+    project=$(cd "$project" 2>/dev/null && pwd) || die "no such project directory: $1"
+    conf_file=$project/app.conf
+    [ -f "$conf_file" ] || die "missing $conf_file (create a project with: ios-app-build new NAME)"
+
+    name=$(conf NAME '')
+    bundle_id=$(conf BUNDLE_ID '')
+    version=$(conf VERSION 1.0)
+    build_number=$(conf BUILD 1)
+    min_ios=$(conf MIN_IOS 15.0)
+    sdk_version=$(conf SDK_VERSION 18.0)
+    frameworks=$(conf FRAMEWORKS 'CoreFoundation Foundation UIKit')
+    libs=$(conf LIBS '')
+    extra_cflags=$(conf CFLAGS '')
+    app_type=$(conf TYPE app)
+    icon=$(conf ICON '')
+    orientation=$(conf ORIENTATION '')
+    [ -n "$name" ] && [ -n "$bundle_id" ] || die "app.conf needs NAME and BUNDLE_ID"
+    valid_name "$name" || die "NAME must start with a letter and use letters, digits, _ and -"
+    case "$frameworks$libs" in
+        *[!A-Za-z0-9_+.\ -]*) die "FRAMEWORKS and LIBS may only contain letters, digits, _ + . - and spaces" ;;
+    esac
+    case $min_ios in 1[4-9]* | [2-9][0-9]*) ;; *) die "MIN_IOS must be 14.0 or later" ;; esac
+
+    src_dirs=
+    [ -d "$project/src" ] && src_dirs=$project/src
+    web_root= allow_hosts= edge=0
+    if [ "$app_type" = webapp ]; then
+        web_root=$(conf WEB_ROOT '')
+        case $web_root in /*) ;; ?*) web_root=$project/$web_root ;; esac
+        [ -f "$web_root/index.html" ] || die "WEB_ROOT has no index.html: $web_root"
+        allow_hosts=$(conf ALLOW_HOSTS '')
+        edge=$(conf EDGE_TO_EDGE 0)
+        src_dirs="$src_dirs $templates/webapp/src"
+        case " $frameworks " in *" WebKit "*) ;; *) frameworks="$frameworks WebKit" ;; esac
+    fi
+    [ -n "$icon" ] && case $icon in /*) ;; *) icon=$project/$icon ;; esac
+
+    if [ "$variant" = simulator ]; then
+        triple=arm64-apple-ios$min_ios-simulator
+        platform=ios-simulator
+        ipa=$project/build/$name-simulator.ipa
+    else
+        triple=arm64-apple-ios$min_ios
+        platform=ios
+        ipa=$project/build/$name.ipa
+    fi
+    out=$project/build/$variant
+    objdir=$out/obj
+    [ "$clean" = 1 ] && rm -rf "$out"
+    mkdir -p "$objdir" "$out/bin"
+    start=$(now)
+
+    # Sources: the project's, the web-app template's, and the SDK runtime file.
+    sources=$(for d in $src_dirs; do find "$d" -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.cpp' \); done | LC_ALL=C sort)
+    [ -n "$sources" ] || die "no sources in $project/src"
+    sources="$sources
+$sdk/runtime/minisdk_availability.c"
+    dupes=$(for s in $sources; do b=${s##*/}; echo "${b%.*}"; done | sort | uniq -d)
+    [ -z "$dupes" ] || die "source files need distinct names; repeated:" $dupes
+
+    # 1. Compile. -nostdlibinc keeps clang's own headers (stddef.h, stdint.h,
+    #    stdarg.h) and drops every system include directory. Objective-C uses
+    #    ARC. A declaration newer than MIN_IOS is an error unless guarded by
+    #    @available. C and Objective-C files share one clang process per
+    #    chunk; C++ and Objective-C++ use another.
+    include_flags="-I $project/src"
+    [ "$app_type" = webapp ] && include_flags="$include_flags -I $templates/webapp/src"
+    common="-target $triple -isysroot $sdk -nostdlibinc -isystem $sdk/include $include_flags -O2 -Wall -fno-modules -MD -fobjc-arc -Werror=unguarded-availability -Werror=objc-method-access -Wno-unused-command-line-argument"
+    clang_real=$(readlink -f "$clang")
+    clang_id="$clang_real $(stat -c '%s %Y' "$clang_real" 2>/dev/null || echo 0)"
+    stale_c= stale_cxx= cached=0 compiled=0
+    for s in $sources; do
+        b=${s##*/}
+        obj=$objdir/${b%.*}.o
+        case $s in
+            *.cpp | *.mm) gid="cxx $common -std=c++17 -nostdinc++ $extra_cflags $clang_id" ;;
+            *) gid="c $common $extra_cflags $clang_id" ;;
+        esac
+        key=$(source_key "$obj" "$gid" 2>/dev/null || true)
+        if [ -n "$key" ] && [ -f "${obj%.o}.key" ] && [ "$key" = "$(cat "${obj%.o}.key")" ]; then
+            cached=$((cached + 1))
+            continue
+        fi
+        rm -f "$obj" "${obj%.o}.key"
+        case $s in
+            *.cpp | *.mm) stale_cxx="$stale_cxx $s" ;;
+            *) stale_c="$stale_c $s" ;;
+        esac
+    done
+    status=0
+    : > "$out/compile.log"
+    for group in c cxx; do
+        if [ "$group" = c ]; then list=$stale_c; group_flags=$common; else list=$stale_cxx; group_flags="$common -std=c++17 -nostdinc++"; fi
+        [ -n "$list" ] || continue
+        # Split the list into up to $jobs chunks and compile them in parallel.
+        i=0
+        for s in $list; do
+            eval "chunk_$((i % jobs))=\"\${chunk_$((i % jobs)):-} $s\""
+            i=$((i + 1))
+        done
+        pids=
+        c=0
+        while [ $c -lt "$jobs" ]; do
+            eval "files=\${chunk_$c:-}"
+            unset "chunk_$c"
+            if [ -n "$files" ]; then
+                # shellcheck disable=SC2086
+                compile_chunk "$out/compile-$group-$c.log" $files &
+                pids="$pids $!:$c"
+            fi
+            c=$((c + 1))
+        done
+        for entry in $pids; do
+            wait "${entry%%:*}" || status=1
+            cat "$out/compile-$group-${entry#*:}.log" >> "$out/compile.log"
+        done
+        for s in $list; do
+            compiled=$((compiled + 1))
+            b=${s##*/}
+            obj=$objdir/${b%.*}.o
+            [ -f "$obj" ] || continue
+            if [ "$group" = cxx ]; then gid="cxx $common -std=c++17 -nostdinc++ $extra_cflags $clang_id"; else gid="c $common $extra_cflags $clang_id"; fi
+            source_key "$obj" "$gid" > "${obj%.o}.key" 2>/dev/null || rm -f "${obj%.o}.key"
+        done
+    done
+    cat "$out/compile.log"
+    if [ "$status" != 0 ]; then
+        "$python" -I "$lib/minisdk.py" hints "$out/compile.log" "$sdk" >&2 || true
+        echo "ios-app-build: compile failed" >&2
+        exit 1
+    fi
+    compiled_at=$(now)
+
+    # 2. Link with LLVM's Mach-O linker against the .tbd stubs. The header
+    #    padding leaves room for load commands that installers add.
+    #    -adhoc_codesign gives a linker signature, which installers replace;
+    #    -fixup_chains selects chained fixups for simulator builds too, as
+    #    Xcode's linker does.
+    objects=
+    for s in $sources; do b=${s##*/}; objects="$objects $objdir/${b%.*}.o"; done
+    link_flags="-arch arm64 -platform_version $platform $min_ios $sdk_version -syslibroot $sdk -execute -pie -dead_strip -headerpad_max_install_names -adhoc_codesign -fixup_chains -lSystem -lobjc"
+    for l in $libs; do link_flags="$link_flags -l$l"; done
+    for f in $frameworks; do link_flags="$link_flags -framework $f"; done
+    exe=$out/bin/$name
+    # shellcheck disable=SC2086
+    link_key=$({ printf '%s\n' "$link_flags" "$(readlink -f "$ld64")"; cat $objects "$sdk"/usr/lib/*.tbd "$sdk"/System/Library/Frameworks/*/*.tbd; } 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    linked=0
+    if [ "$compiled" != 0 ] || [ ! -f "$exe" ] || [ "$link_key" != "$(cat "$out/link.key" 2>/dev/null)" ]; then
+        rm -f "$out/link.key"
+        # shellcheck disable=SC2086
+        if ! "$ld64" $link_flags -o "$exe" $objects > "$out/link.log" 2>&1; then
+            cat "$out/link.log"
+            "$python" -I "$lib/minisdk.py" hints "$out/link.log" "$sdk" >&2 || true
+            echo "ios-app-build: link failed" >&2
+            exit 1
+        fi
+        cat "$out/link.log"
+        echo "$link_key" > "$out/link.key"
+        linked=1
+    fi
+    linked_at=$(now)
+
+    # 3. Bundle, check and package in one Python process.
+    set -- --name "$name" --bundle-id "$bundle_id" --version "$version" --build "$build_number" \
+        --min-ios "$min_ios" --platform "$variant" --executable "$exe" \
+        --payload "$out/Payload" --ipa "$ipa"
+    [ -d "$project/resources" ] && set -- "$@" --resources "$project/resources"
+    [ -f "$project/info.plist" ] && set -- "$@" --info-extra "$project/info.plist"
+    [ -n "$icon" ] && set -- "$@" --icon "$icon"
+    [ -n "$orientation" ] && set -- "$@" --orientation "$orientation"
+    if [ "$app_type" = webapp ]; then
+        set -- "$@" --web-root "$web_root" --edge-to-edge "$edge"
+        for h in $allow_hosts; do set -- "$@" --allow-host "$h"; done
+    fi
+    "$python" -I "$lib/package.py" "$@"
+    packaged_at=$(now)
+
+    compile_s=$(elapsed "$start" "$compiled_at")
+    link_s=$(elapsed "$compiled_at" "$linked_at")
+    package_s=$(elapsed "$linked_at" "$packaged_at")
+    total_s=$(elapsed "$start" "$packaged_at")
+    {
+        echo "sources=$(echo "$sources" | wc -l)"
+        echo "compiled=$compiled"
+        echo "cached=$cached"
+        echo "linked=$linked"
+        echo "jobs=$jobs"
+        echo "compile_seconds=$compile_s"
+        echo "link_seconds=$link_s"
+        echo "package_seconds=$package_s"
+        echo "total_seconds=$total_s"
+    } > "$out/times.txt"
+    echo "ios-app-build: $name ($variant): compiled $compiled, cached $cached, -j $jobs;" \
+        "compile $compile_s s, link $link_s s, package $package_s s, total $total_s s"
+    echo "ios-app-build: wrote $ipa"
+    if [ "$json" = 1 ]; then
+        printf '{"name":%s,"bundle_id":%s,"variant":"%s","ipa":%s,"app":%s,"executable":%s,"compiled":%s,"cached":%s,"linked":%s,"seconds":{"compile":%s,"link":%s,"package":%s,"total":%s}}\n' \
+            "$(json_string "$name")" "$(json_string "$bundle_id")" "$variant" "$(json_string "$ipa")" \
+            "$(json_string "$out/Payload/$name.app")" "$(json_string "$out/Payload/$name.app/$name")" \
+            "$compiled" "$cached" "$linked" "$compile_s" "$link_s" "$package_s" "$total_s" >&3
+    fi
+    built_ipa=$ipa
+}
+
+# ------------------------------------------------------------------ run ---
+
+cmd_run() {
+    via= launch= args=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --via) via=${2:?}; shift 2 ;;
+            --launch) launch=--launch; shift ;;
+            *) args="$args $1"; shift ;;
+        esac
+    done
+    # shellcheck disable=SC2086
+    cmd_build $args
+    case " $args " in
+        *" -s "*)
+            echo "ios-app-build: simulator build; on a Mac install it with: xcrun simctl install booted $out/Payload/$name.app"
+            return 0
+            ;;
+    esac
+    if [ -x /usr/local/bin/termios ]; then
+        st=0
+        # shellcheck disable=SC2086
+        /usr/local/bin/termios install-ipa ${via:+--via "$via"} $launch "$built_ipa" || st=$?
+        [ "$st" -ne 127 ] && return "$st"
+    fi
+    echo "ios-app-build: no installer hand-off is available here (termios install-ipa runs in the Termios guest)."
+    echo "ios-app-build: copy $built_ipa to the device and open it with an installer app that signs it,"
+    echo "ios-app-build: such as LiveContainer or SideStore."
+    return 3
+}
+
+case ${1:-} in
+    doctor) shift; cmd_doctor "$@" ;;
+    new) shift; cmd_new "$@" ;;
+    webapp) shift; cmd_webapp "$@" ;;
+    run) shift; cmd_run "$@" ;;
+    build) shift; cmd_build "$@" ;;
+    '' | -h | --help) sed -n '2,32p' "$self" | sed 's/^# \{0,1\}//'; [ $# -gt 0 ] ;;
+    *) cmd_build "$@" ;;
+esac

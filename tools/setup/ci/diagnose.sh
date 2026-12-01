@@ -16,7 +16,7 @@ guest() {
 }
 
 echo ">>> installing the programs to trace"
-guest 1200 'apk add -q ripgrep fd uv helix openssh-server openssh-client-default openssh-keygen &&
+guest 1200 'apk add -q ripgrep fd uv helix openssh-server openssh-client-default openssh-keygen inotify-tools &&
     ssh-keygen -A >/dev/null && mkdir -p /root/.ssh && chmod 700 /root/.ssh &&
     { [ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519; } &&
     cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys && echo installed'
@@ -27,6 +27,7 @@ rg-search|rg -c root /etc
 fd-version|fd --version
 uv-version|uv --version
 hx-version|hx --version
+inotify|mkdir -p /tmp/watch && { inotifywait -t 5 -e create /tmp/watch & } && sleep 1 && touch /tmp/watch/probe && wait
 ssh-localhost|/usr/sbin/sshd -o ListenAddress=127.0.0.1:2222 && sleep 2 && ssh -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 root@127.0.0.1 echo ssh-ok'
 
 while IFS='|' read -r name cmd; do

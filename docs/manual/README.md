@@ -47,6 +47,7 @@ which derives from [iSH](https://ish.app/).
 | [Web apps and iOS apps](web-and-apps.md) | Serving and testing web pages, the web driver, building small iOS apps in the guest. |
 | [Permissions and safe mode](permissions.md) | What Linux programs may do, the consent prompt, the activity list, safe mode. |
 | [Self-test and troubleshooting](troubleshooting.md) | The self-test, what to do when something fails, limits and known problems. |
+| [What changed since the fork](since-the-fork.md) | What Termios adds to ios-linuxkit, by area, with the status of each feature. |
 
 The reference documents behind these chapters are listed in the
 [documentation index](../README.md).

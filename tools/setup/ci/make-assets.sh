@@ -14,8 +14,11 @@ LUA_URL=https://www.lua.org/ftp/lua-5.4.8.tar.gz
 LUA_SHA256=4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
 
 mkdir -p "$out"
-rm -rf "$out/fixtures"
+rm -rf "$out/fixtures" "$out/setup"
 cp -r "$here/fixtures" "$here/checks.sh" "$out/"
+# A source copy of termios-setup for the archive-install check.
+mkdir -p "$out/setup"
+cp -r "$here/../termios-setup" "$here/../doctor.sh" "$here/../install.sh" "$here/../profiles" "$out/setup/"
 
 # A real repository with its whole history: this one.
 rm -rf "$out/repo.git"

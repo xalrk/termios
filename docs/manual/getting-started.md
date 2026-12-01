@@ -26,8 +26,7 @@ the update source as they will work once the first release is out.
 On the first launch Termios unpacks the Linux system that is built into the
 app, Alpine Linux 3.24.2 for 64-bit ARM, starts it, and logs in as `root`. No
 network connection is needed for this. The shell is BusyBox `sh`, and the
-home directory is `/root`. The welcome text comes from `/etc/motd`, which
-still names ios-linuxkit, the project Termios is forked from.
+home directory is `/root`. The welcome text comes from `/etc/motd`.
 
 Try a few commands:
 
@@ -83,7 +82,7 @@ What a key can send:
 | A key name, with modifiers | `ctrl+c`, `shift+tab`, `alt+left`, `f5`, `pgup` | That key. Names: `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `insert`, `delete`, `tab`, `enter`, `esc`, `backspace`, `f1` to `f12`. |
 | `text:` | `text:ls -la\n` | The text, with `\e`, `\n`, `\r`, `\t`, `\xHH` and `\uHHHH` escapes, up to 256 bytes. |
 | `modifier:` | `modifier:alt` | A sticky Control or Alt key. |
-| An action | `paste`, `compose`, `sessions` | Pastes, opens the compose box, or lists the sessions. |
+| An action | `paste`, `compose`, `sessions`, `find`, `prompt-prev`, `prompt-next` | Pastes, opens the compose box, lists the sessions, opens the find bar, or moves to the previous or next shell prompt. |
 
 The bar holds at most 48 keys. The layout is stored as JSON, which Linux
 programs can read and write as `/proc/ish/defaults/key_bar`; the app checks
@@ -97,6 +96,7 @@ function keys and modified arrow keys. Shortcuts handled by Termios:
 | Shortcut | Effect |
 |---|---|
 | ⌘T, ⌘W | New session, close session. |
+| ⌘⇧T | New session in the current session's directory. |
 | ⌘1 to ⌘9 | Go to that session. |
 | ⌘⇧] and ⌘⇧[ | Next and previous session. |
 | ⌘F, ⌘G, ⌘⇧G | Find, next match, previous match. |
@@ -126,21 +126,28 @@ compose box needs iOS 15.
 ### Sessions and tabs
 
 Each session is a separate shell. Start one with ⌘T, the **+** in the tab
-strip, or the sessions key ⧉. The tab strip appears once there are two
-sessions; tap a tab to switch, and touch and hold it to rename or close it.
-The ⧉ key opens a list of all sessions with the last line of each; swipe a
-row to close or rename it. A window holds up to nine sessions.
+strip, or the sessions key ⧉; touch and hold **+**, or press ⌘⇧T, for **New
+Session Here**, which starts in the directory the current shell last
+reported. The tab strip appears once there are two sessions; tap a tab to
+switch, and touch and hold it to rename or close it. The ⧉ key opens a list
+of all sessions with the last line of each and its state, such as "waiting
+at the prompt", "running a command" or "output 2 min ago"; swipe a row to
+close or rename it. A bell badge marks a session that rang the bell or posted
+a notification while it was not on screen. A window holds up to nine
+sessions.
 
 Closing a session stops the programs running in it, after asking. When the
 shell in a session exits, the session closes. A session's title is the one
 its program sets, or `Shell N`.
 
-With **Restore Screens** on (Settings > Terminal, on by default), Termios
+With **Restore Screens** on (Settings > Terminal, off by default), Termios
 saves what each session shows, with up to 2,000 lines of scrollback, when it
 leaves the screen and every 30 seconds. If iOS ends the app, the next launch
 shows the saved screens with a line such as "Previous session ended: iOS
 closed the app in the background to free memory", and starts new shells
-below them. The programs that were running are not restored.
+below them. The programs that were running are not restored. With the
+setting off, the first launch after the app was closed shows a hint with a
+**Settings** button.
 
 ### Search
 
@@ -159,9 +166,12 @@ sequences, the menu also offers **Copy Last Output**,
 **Previous Prompt** and **Next Prompt**.
 
 Paste with the Paste key, a `paste` key in the key bar, or ⌘V. Programs that
-ask for bracketed paste receive the text marked as a paste. There is no
-warning before pasting several lines, so check the clipboard before pasting
-into a shell. A long paste is fed in gradually; Ctrl-C stops the rest.
+ask for bracketed paste receive the text marked as a paste. When the program
+has not asked for that, pasting text with line breaks or control characters
+first asks **Paste N Lines?**, with **Paste**, **Paste as One Line** and
+**Cancel**, because each line break would act as Enter. **Confirm Multi-line
+Paste** in Settings > Terminal turns the question off. A long paste is fed in
+gradually; Ctrl-C stops the rest.
 
 Programs can also use the clipboard: see
 [The clipboard](files.md#the-clipboard). A program writing the OSC 52
@@ -189,7 +199,9 @@ A program that writes the OSC 9 or OSC 777 notification sequence, as some
 build tools and agent programs do, shows a notification when its session is
 not on screen. These appear only if notifications were already allowed, for
 example by running `termios notify` once. A program can also show progress
-with OSC 9;4, which draws a thin bar on its tab.
+with OSC 9;4, which draws a thin bar on its tab. With **Notify on Bell** on
+(Settings > Terminal, off by default), a session that is not on screen and
+rings the bell posts a notification, at most one every 30 seconds.
 
 ## Settings
 
@@ -199,15 +211,13 @@ The Settings button on the key bar, or ⌘, opens Settings:
 |---|---|
 | Appearance | Theme, font, size, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
-| Terminal | Key Bar, Restore Screens, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images). |
+| Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell. |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts. |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
 | Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |
 | Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |
 | Send Feedback | Opens the issue tracker. |
-
-Some screens and the version line still say ios-linuxkit.
 
 Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default

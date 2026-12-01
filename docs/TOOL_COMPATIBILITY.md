@@ -7,9 +7,9 @@ Results of [`termios setup`](GUEST_SETUP.md) profiles and everyday commands in t
 | Item | Value |
 |---|---|
 | Alpine release | 3.24.2 (minirootfs SHA-256 `9bf70a7f18ea4409...`) |
-| Commit tested | `11b81eff53c5` |
-| Workflow run | https://github.com/xalrk/termios/actions/runs/46581035411 |
-| Date | 2026-12-01 05:11 UTC |
+| Commit tested | `f162097eb853` |
+| Workflow run | https://github.com/xalrk/termios/actions/runs/46745916504 |
+| Date | 2026-12-01 21:11 UTC |
 | Runner | Neoverse-N2, 4 CPUs, 15 GiB, Linux-7.0.0-1020-azure-aarch64-with-glibc2.39 |
 | Root filesystem after `termios setup base` | 52 MiB |
 
@@ -21,184 +21,113 @@ Each profile is applied with `--yes` on top of `termios setup base`, then checke
 
 | Profile | Install | Guest s | Native s | Ratio | Size MiB | Guest peak MiB | Test | Test guest s | Test native s |
 |---|---|---:|---:|---:|---:|---:|---|---:|---:|
-| `base` | works | 17.9 | 2.3 | 7.8x | 37 | 86 | fails | 1.9 | 0.2 |
-| `node` | works | 35.1 | 2.7 | 13x | 111 | 84 | works | 55.0 | 1.4 |
-| `bun` | works | 26.8 | 1.9 | 14x | 95 | 81 | works | 0.5 | 0.1 |
-| `git-ssh` | works | 1.5 | 0.5 | 3.4x | <0.1 | 27 | works | 0.6 | 0.1 |
-| `github-cli` | works | 9.9 | 0.6 | 16x | 40 | 83 | works | 2.2 | 0.1 |
-| `sqlite` | works | 5.5 | 0.5 | 12x | 1.9 | 82 | works | 0.2 | 0.1 |
-| `editors` | works | 13.6 | 0.9 | 16x | 56 | 87 | fails | 0.8 | 0.1 |
-| `net-tools` | works | 17.7 | 1.4 | 13x | 17 | 83 | fails | 0.6 | 0.1 |
-| `glibc-compat` | works | 5.3 | 0.5 | 12x | 0.4 | 73 | works | 0.4 | 0.1 |
-| `containers` | works | 23.3 | 1.6 | 15x | 81 | 85 | works | 1.0 | 0.1 |
-| `python` | works | 150 | 4.6 | 33x | 94 | 136 | fails | 8.4 | 0.3 |
-| `ruby` | works | 8.5 | 0.8 | 10x | 27 | 82 | works | 8.6 | 0.3 |
-| `php` | works | 17.2 | 1.7 | 10x | 19 | 82 | works | 1.4 | 0.1 |
-| `lua` | works | 5.4 | 0.6 | 9.0x | 2.1 | 81 | works | 1.3 | 0.1 |
-| `c-cpp` | works | 101 | 4.5 | 22x | 660 | 87 | works | 16.8 | 0.6 |
-| `rust` | works | 81.1 | 3.3 | 24x | 614 | 83 | fails | 0.6 | 0.3 |
-| `go` | works | 49.5 | 1.8 | 28x | 359 | 86 | works | 247 | 3.9 |
-| `zig` | works | 68.7 | 2.4 | 29x | 500 | 97 | works | 248 | 7.3 |
-| `java` | works | 51.1 | 1.8 | 29x | 298 | 86 | works | 46.4 | 0.6 |
+| `base` | works | 16.3 | 1.7 | 9.8x | 36 | 89 | works | 2.0 | 0.2 |
+| `node` | works | 33.6 | 2.3 | 15x | 111 | 88 | works | 51.3 | 1.4 |
+| `bun` | works | 26.6 | 1.5 | 18x | 95 | 85 | works | 0.5 | 0.1 |
+| `git-ssh` | works | 2.0 | 0.8 | 2.4x | <0.1 | 27 | works | 0.7 | 0.1 |
+| `github-cli` | works | 9.6 | 0.6 | 16x | 40 | 86 | works | 1.8 | 0.1 |
+| `sqlite` | works | 5.1 | 0.4 | 13x | 1.9 | 88 | works | 0.2 | 0.1 |
+| `editors` | works | 13.8 | 0.8 | 16x | 56 | 92 | works | 0.9 | 0.1 |
+| `net-tools` | works | 17.0 | 1.3 | 13x | 17 | 87 | works | 0.6 | 0.1 |
+| `glibc-compat` | works | 5.0 | 0.4 | 13x | 0.4 | 78 | works | 0.4 | 0.1 |
+| `containers` | works | 22.6 | 1.6 | 14x | 81 | 89 | works | 0.9 | 0.1 |
+| `agent-cli` | works | 14.1 | 1.0 | 14x | 16 | 87 | works | 1.9 | 0.1 |
+| `python` | works | 123 | 3.9 | 31x | 94 | 159 | works | 7.0 | 0.2 |
+| `ruby` | works | 8.1 | 0.5 | 16x | 27 | 85 | works | 7.1 | 0.2 |
+| `php` | works | 15.8 | 1.2 | 13x | 19 | 84 | works | 1.4 | 0.1 |
+| `lua` | works | 4.9 | 0.4 | 12x | 1.8 | 85 | works | 1.2 | 0.1 |
+| `c-cpp` | works | 99.5 | 3.9 | 25x | 660 | 91 | works | 15.4 | 0.6 |
+| `rust` | works | 81.4 | 2.8 | 29x | 613 | 86 | works | 5.4 | 0.4 |
+| `go` | works | 49.9 | 1.8 | 28x | 359 | 92 | works | 129 | 3.8 |
+| `zig` | works | 69.7 | 2.4 | 29x | 500 | 102 | works | 203 | 7.1 |
+| `java` | works | 51.9 | 2.0 | 26x | 297 | 90 | works | 20.3 | 0.6 |
 
 ## Everyday commands
 
 | Command | Profile | Result | Guest s | Native s | Ratio | Guest peak MiB | Native peak MiB |
 |---|---|---|---:|---:|---:|---:|---:|
-| npm ci of a small pure-JavaScript project, then npm test (`npm-ci-test`) | `node` | works | 40.5 | 1.2 | 35x | 265 | 89 |
-| pnpm --version and yarn --version (`pnpm-yarn`) | `node` | works | 23.9 | 0.9 | 26x | 230 | 142 |
-| bun install of the same project, then run it (`bun-install-run`) | `bun` | works | 1.2 | 0.1 | 7.7x | 63 | 38 |
-| git clone (file://) of this repository: full history (`git-clone`) | `base` | works | 43.1 | 1.3 | 33x | 68 | 32 |
-| git status in that clone after editing two files (`git-status`) | `base` | works | 1.0 | 0.1 | 10x | 18 | 15 |
-| git log over the whole history, then log -p of the last 50 commits (`git-log`) | `base` | works | 1.9 | 0.1 | 19x | 28 | 15 |
-| git commit -a of the edited files (`git-commit`) | `base` | works | 0.2 | 0.1 | 2.0x | 25 | 15 |
-| git clone --depth 1 over HTTPS from GitHub (`git-clone-https`) | `base` | works | 6.8 | 0.9 | 8.0x | 43 | 18 |
-| curl over HTTPS: Alpine package index (about 1 MB) (`curl-https`) | `base` | works | 0.6 | 0.1 | 11x | 26 | 15 |
-| find all files, then rg for a word across the clone (`find-rg`) | `base` | fails | 0.1 | 0.1 |  | 15 | 15 |
-| Rust programs (rg, fd) with stdout redirected to a file in the guest (`stdout-guest-file`) | `base` | fails | 0.1 | 0.1 |  | 15 | 15 |
-| the same with the ish process's own stdout redirected to a host file (Linux CLI) (`cli-stdout-file`) | `base` | fails | 0.1 | 0.1 |  | 15 | 16 |
-| tmux: start a server, run a command in a pane, read the pane (`tmux`) | `base` | works | 0.3 | 0.1 | 7.0x | 23 | 15 |
-| termios setup base --yes again (nothing to change) (`setup-rerun`) | `base` | works | 3.5 | 0.3 | 10x | 29 | 15 |
-| termios setup doctor (`doctor`) | `base` | works | 1.5 | 0.1 | 10x | 32 | 15 |
-| sshd on 127.0.0.1 and ssh to it with the new key (`ssh-localhost`) | `git-ssh` | fails | 86.4 | 0.1 |  | 50 | 16 |
-| gh api (authenticated HTTPS request from a Go program) (`gh-api`) | `github-cli` | works | 1.8 | 0.6 | 3.3x | 89 | 46 |
-| sqlite3: 200k-row insert, index, group-by and join (`sqlite-queries`) | `sqlite` | works | 6.7 | 0.2 | 27x | 20 | 16 |
-| run a small C program built against glibc (`glibc-hello`) | `glibc-compat` | works | 0.1 | 0.1 | 1.0x | 16 | 16 |
+| tuning: npm ci of the project with npm's default settings (cold cache) (`npm-ci-default`) | `node` | works | 17.7 | 0.7 | 25x | 163 | 89 |
+| tuning: npm ci of the project with the profile's ~/.npmrc (cold cache) (`npm-ci-tuned`) | `node` | works | 12.7 | 0.6 | 23x | 163 | 90 |
+| npm ci of a small pure-JavaScript project with the profile's ~/.npmrc (cold cache), then npm test (`npm-ci-test`) | `node` | works | 28.0 | 1.0 | 29x | 362 | 90 |
+| tuning: npm ci again with the profile's ~/.npmrc and a warm cache (prefer-offline) (`npm-ci-warm`) | `node` | works | 11.5 | 0.5 | 26x | 155 | 87 |
+| pnpm --version and yarn --version (`pnpm-yarn`) | `node` | works | 20.7 | 0.9 | 23x | 253 | 141 |
+| bun install of the same project, then run it (`bun-install-run`) | `bun` | works | 0.9 | 0.1 | 9.1x | 84 | 38 |
+| git clone (file://) of this repository: full history (`git-clone`) | `base` | works | 35.2 | 1.6 | 22x | 80 | 41 |
+| git status in that clone after editing two files (`git-status`) | `base` | works | 0.2 | 0.1 | 2.5x | 20 | 16 |
+| git log over the whole history, then log -p of the last 50 commits (`git-log`) | `base` | works | 2.0 | 0.1 | 20x | 29 | 16 |
+| git commit -a of the edited files (`git-commit`) | `base` | works | 0.2 | 0.1 | 1.7x | 28 | 16 |
+| tuning: 3 x git status, default settings (`git-status-default`) | `base` | works | 0.6 | 0.1 | 11x | 21 | 16 |
+| tuning: 3 x git status with feature.manyFiles (index v4, untracked cache) (`git-status-tuned`) | `base` | works | 0.4 | 0.1 | 8.0x | 20 | 16 |
+| git gc of the clone (what gc.auto eventually triggers) (`git-gc`) | `base` | works | 8.4 | 0.4 | 21x | 71 | 41 |
+| git clone --depth 1 over HTTPS from GitHub (`git-clone-https`) | `base` | works | 8.1 | 1.3 | 6.5x | 49 | 20 |
+| curl over HTTPS: Alpine package index (about 1 MB) (`curl-https`) | `base` | works | 0.6 | 0.1 | 5.5x | 29 | 16 |
+| find all files, then rg for a word across the clone (`find-rg`) | `base` | fails | 0.7 | 0.1 |  | 32 | 16 |
+| Rust programs (rg, fd) with stdout redirected to a file in the guest (`stdout-guest-file`) | `base` | works | 0.1 | 0.1 | 2.0x | 19 | 16 |
+| the same with the ish process's own stdout redirected to a host file (Linux CLI) (`cli-stdout-file`) | `base` | works | 0.1 | 0.1 | 2.0x | 20 | 16 |
+| tmux: start a server, run a command in a pane, read the pane (`tmux`) | `base` | works | 0.4 | 0.1 | 8.0x | 26 | 16 |
+| termios setup base --yes again (nothing to change) (`setup-rerun`) | `base` | works | 3.5 | 0.3 | 9.9x | 31 | 16 |
+| termios setup doctor (`doctor`) | `base` | works | 1.5 | 0.1 | 10x | 38 | 16 |
+| the first-run hint at login: shown before termios setup base, gone after (`login-hint`) | `base` | works | 0.1 | 0.1 | 2.0x | 17 | 16 |
+| install.sh from a source copy into ~/.local, then that copy lists profiles (`archive-install`) | `base` | works | 0.3 | 0.1 | 3.0x | 25 | 16 |
+| sshd on 127.0.0.1 and ssh to it with the new key (`ssh-localhost`) | `git-ssh` | works | 0.7 | 0.1 | 4.3x | 49 | 16 |
+| gh api (authenticated HTTPS request from a Go program) (`gh-api`) | `github-cli` | works | 1.7 | 0.5 | 3.3x | 102 | 46 |
+| sqlite3: 200k-row insert, index, group-by and join (`sqlite-queries`) | `sqlite` | works | 6.2 | 0.2 | 25x | 22 | 16 |
+| run a small C program built against glibc (`glibc-hello`) | `glibc-compat` | works | 0.1 | 0.1 | 2.0x | 16 | 16 |
 | run Ubuntu's jq (glibc build with its libraries) (`glibc-jq`) | `glibc-compat` | fails (native: fails) | 0.1 | 0.1 |  | 16 | 16 |
-| tar -cf of 256 MiB of mixed files (`tar-create`) | `base` | works | 0.2 | 0.1 | 2.5x | 15 | 16 |
-| gzip -6 of the 256 MiB tar (`gzip`) | `base` | works | 107 | 6.7 | 16x | 15 | 16 |
-| tar -xzf of the gzip archive (`gunzip-extract`) | `base` | works | 31.6 | 1.6 | 20x | 15 | 16 |
-| xz -1 -T1 of the 256 MiB tar (`xz`) | `base` | works | 277 | 35.3 | 7.8x | 20 | 16 |
-| zstd -3 of the 256 MiB tar, then zstd -d (`zstd`) | `base` | works | 40.3 | 2.1 | 19x | 63 | 48 |
-| pip install of a pure-Python wheel (hash-pinned) in a venv (`pip-pure`) | `python` | works | 18.9 | 0.6 | 32x | 71 | 48 |
-| pip install of a musllinux AArch64 wheel (markupsafe) (`pip-wheel`) | `python` | works | 20.6 | 0.7 | 32x | 71 | 48 |
-| uv venv and uv pip install of the same wheels (`uv-venv`) | `python` | fails | 0.1 | 0.4 |  | 16 | 29 |
-| python -m http.server and a request to it (`http-server`) | `python` | works | 6.8 | 1.2 | 5.7x | 67 | 21 |
-| ruby: run a script and list gems (`ruby-gem`) | `ruby` | works | 6.6 | 0.2 | 26x | 49 | 24 |
-| php: run a script (`php-cli`) | `php` | works | 0.2 | 0.1 | 4.0x | 30 | 16 |
+| termios setup doctor agent (`agent-doctor`) | `agent-cli` | works | 2.6 | 0.8 | 3.4x | 37 | 16 |
+| tar -cf of 256 MiB of mixed files (`tar-create`) | `base` | works | 0.3 | 0.1 | 3.0x | 15 | 16 |
+| gzip -6 of the 256 MiB tar (`gzip`) | `base` | works | 114 | 6.9 | 16x | 15 | 16 |
+| tuning: gzip -1 of the 256 MiB tar (`gzip-fast`) | `base` | works | 89.4 | 4.6 | 19x | 15 | 16 |
+| tar -xzf of the gzip archive (`gunzip-extract`) | `base` | works | 34.2 | 1.7 | 21x | 15 | 16 |
+| xz -1 -T1 of the 256 MiB tar (`xz`) | `base` | works | 270 | 22.6 | 12x | 20 | 16 |
+| tuning: xz -1 -T0 (one thread per CPU) of the 256 MiB tar (`xz-threads`) | `base` | works | 75.6 | 5.7 | 13x | 84 | 69 |
+| zstd -3 of the 256 MiB tar, then zstd -d (`zstd`) | `base` | works | 40.2 | 2.1 | 19x | 64 | 48 |
+| tuning: zstd -3 -T0 of the 256 MiB tar (`zstd-threads`) | `base` | works | 4.3 | 0.3 | 12x | 113 | 94 |
+| pip install of a pure-Python wheel (hash-pinned) in a venv (`pip-pure`) | `python` | works | 13.3 | 0.5 | 30x | 85 | 48 |
+| pip install of a musllinux AArch64 wheel (markupsafe) (`pip-wheel`) | `python` | works | 14.8 | 0.5 | 30x | 85 | 48 |
+| tuning: pip install of pygments (compiles bytecode, the default), then two imports (`pip-compile`) | `python` | works | 44.4 | 1.5 | 30x | 114 | 57 |
+| tuning: pip install --no-compile of pygments, then two imports (`pip-nocompile`) | `python` | works | 22.2 | 0.7 | 34x | 100 | 46 |
+| uv venv and uv pip install of the same wheels (`uv-venv`) | `python` | works | 6.1 | 0.2 | 24x | 78 | 30 |
+| python -m http.server and a request to it (`http-server`) | `python` | works | 5.7 | 1.2 | 4.7x | 80 | 21 |
+| ruby: run a script and list gems (`ruby-gem`) | `ruby` | works | 5.6 | 0.2 | 28x | 58 | 24 |
+| php: run a script (`php-cli`) | `php` | works | 0.2 | 0.1 | 4.0x | 34 | 16 |
 | lua5.4: run a script (`lua-run`) | `lua` | works | 0.1 | 0.1 | 2.0x | 15 | 16 |
-| compile and run hello world with gcc and with clang (`c-hello`) | `c-cpp` | works | 2.4 | 0.1 | 16x | 252 | 120 |
-| make of the Lua 5.4.8 sources (about 30 C files), then run lua (`c-lua-build`) | `c-cpp` | works | 196 | 5.1 | 38x | 179 | 80 |
-| cargo build of a tiny crate, then run it (`cargo-build`) | `rust` | fails | 0.1 | 0.4 |  | 30 | 187 |
-| go build of a tiny module with an empty build cache, then run it (`go-build`) | `go` | works | 235 | 3.8 | 63x | 451 | 297 |
-| zig build-exe of hello world with an empty cache, then run it (`zig-build`) | `zig` | works | 265 | 7.2 | 37x | 422 | 347 |
-| javac and java of hello world (`java-hello`) | `java` | works | 46.4 | 0.6 | 76x | 184 | 80 |
+| compile and run hello world with gcc and with clang (`c-hello`) | `c-cpp` | works | 2.2 | 0.1 | 14x | 325 | 120 |
+| tuning: the same with make -j1 (`c-lua-build-j1`) | `c-cpp` | works | 335 | 10.4 | 32x | 178 | 80 |
+| make -j2 of the Lua 5.4.8 sources (about 30 C files), then run lua (`c-lua-build`) | `c-cpp` | works | 174 | 5.5 | 32x | 267 | 80 |
+| tuning: the same with make -j4 (`c-lua-build-j4`) | `c-cpp` | works | 92.2 | 3.0 | 31x | 484 | 80 |
+| cargo build of a tiny crate, then run it (`cargo-build`) | `rust` | works | 9.8 | 0.4 | 24x | 416 | 188 |
+| go build of a tiny module with an empty build cache, then run it (`go-build`) | `go` | works | 130 | 3.9 | 34x | 525 | 299 |
+| zig build-exe of hello world with an empty cache, then run it (`zig-build`) | `zig` | works | 202 | 7.1 | 28x | 572 | 347 |
+| javac and java of hello world (`java-hello`) | `java` | works | 20.7 | 0.6 | 37x | 172 | 80 |
+
+## Phone defaults
+
+Settings the profiles adopt, measured before and after in the same run (`tuning:` rows above). Change is the guest time after divided by the time before.
+
+| Setting | Guest before s | Guest after s | Change | Native before s | Native after s | Default |
+|---|---:|---:|---:|---:|---:|---|
+| zstd on all CPUs (`-T0`) | 40.2 | 4.3 | 0.11x | 2.1 | 0.3 | `base` exports `ZSTD_NBTHREADS=0` |
+| xz on all CPUs (`-T0`) | 270 | 75.6 | 0.28x | 22.6 | 5.7 | xz uses all CPUs by default; nothing to set |
+| gzip `-1` instead of `-6` | 114 | 89.4 | 0.79x | 6.9 | 4.6 | not set: prefer zstd for new archives |
+| xz `-1 -T1` replaced by zstd `-3 -T0` | 270 | 4.3 | 0.02x | 22.6 | 0.3 | not set: a choice per archive |
+| git `feature.manyFiles` (index v4, untracked cache) | 0.6 | 0.4 | 0.73x | 0.1 | 0.1 | `base` sets it when unset |
+| npm: no audit, funding, progress or update check | 17.7 | 12.7 | 0.72x | 0.7 | 0.6 | `node` writes them to `~/.npmrc` |
+| npm: second install from the cache (`prefer-offline`) | 12.7 | 11.5 | 0.91x | 0.6 | 0.5 | `node` writes it to `~/.npmrc` |
+| pip `--no-compile` (install plus two imports) | 44.4 | 22.2 | 0.50x | 1.5 | 0.7 | not set: compiling costs about 31 s once and saves about 2 s at every later start, since the runtime sets `PYTHONDONTWRITEBYTECODE=1` |
+| make `-j2` instead of `-j1` | 335 | 174 | 0.52x | 10.4 | 5.5 |  |
+| make `-j4` instead of `-j1` | 335 | 92.2 | 0.28x | 10.4 | 3.0 | `c-cpp` sets `MAKEFLAGS=-jN`, N = CPUs |
 
 ## Failures and hangs
 
-### `test:base`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls. Here: `rg` and `fd`.
-
-Guest: fails, exit status 1.
-
-```text
-Aborted
-warning: failed: fd
-warning: failed: rg
-```
-
-Emulator messages:
-
-```text
-NETDIAG connect(pid=N comm=* fd=N) errno=101 (x5)
-N(xz) missing syscall 444 (landlock_create_ruleset) (x2)
-GUEST_FATAL: sig=6 pid=N leader=58 parent=13 pc=0xefc00cd8 sp=0xffffd830 fp=0xffffd830 lr=0xefc00e6c
-GUEST_FATAL: sig=6 pid=N leader=59 parent=13 pc=0xefdc9cd8 sp=0xffffd830 fp=0xffffd830 lr=0xefdc9e6c
-```
-
 ### `find-rg`
 
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls.
+In run 46745916504 rg stopped at a symbolic link to a directory in a test fixture of the clone ("Is a directory"), which rg skips natively. The `poll()` abort that this row showed before is fixed. The cause has not been traced.
 
-Guest: fails, exit status 134.
-
-```text
-Aborted
-```
-
-Emulator messages:
+Guest: fails, exit status 2.
 
 ```text
-GUEST_FATAL: sig=6 pid=N leader=4 parent=2 pc=0xefc00cd8 sp=0xffffd7c0 fp=0xffffd7c0 lr=0xefc00e6c
-```
-
-### `stdout-guest-file`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls.
-
-Guest: fails, exit status 134.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=4 parent=2 pc=0xefc00cd8 sp=0xffffd7f0 fp=0xffffd7f0 lr=0xefc00e6c
-```
-
-### `cli-stdout-file`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls.
-
-Guest: fails, exit status 134.
-
-```text
-Aborted
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=3 parent=2 pc=0xefc00cd8 sp=0xffffd7f0 fp=0xffffd7f0 lr=0xefc00e6c
-GUEST_FATAL: sig=6 pid=N leader=5 parent=2 pc=0xefc00cd8 sp=0xffffd7f0 fp=0xffffd7f0 lr=0xefc00e6c
-```
-
-### `ssh-localhost`
-
-The OpenSSH server process polls `{3, POLLIN}, {3, 0}, {5, POLLOUT}`; the entry with no events makes the whole call fail with EPERM ("poll: Operation not permitted") and the client sees the connection reset. Same cause as the Rust aborts.
-
-Guest: fails, exit status 1.
-
-```text
-poll: Operation not permitted
-poll: Operation not permitted
-poll: Operation not permitted
-```
-
-### `test:editors`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls. Here: Helix (`hx`).
-
-Guest: fails, exit status 1.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=36 parent=13 pc=0xef61acd8 sp=0xffffd7e0 fp=0xffffd7e0 lr=0xef61ae6c
-```
-
-### `test:net-tools`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls. Here: `websocat`.
-
-Guest: fails, exit status 1.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=43 parent=13 pc=0xefd9bcd8 sp=0xffffd7e0 fp=0xffffd7e0 lr=0xefd9be6c
+rg: /root/w/repo/tools/wasm-lane/tests/fixtures/paths-types/node_modules/linked: Is a directory (os error 21)
 ```
 
 ### `glibc-jq`
@@ -221,70 +150,6 @@ Error relocating /mnt/assets/glibc/jq: __isoc23_strtol: symbol not found
 Error relocating /mnt/assets/glibc/lib/libjq.so.1: __isoc23_strtol: symbol not found
 ```
 
-### `test:python`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls. Here: `uv`.
-
-Guest: fails, exit status 1.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=36 parent=13 pc=0xee7a0cd8 sp=0xffffd850 fp=0xffffd850 lr=0xee7a0e6c
-```
-
-### `uv-venv`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls.
-
-Guest: fails, exit status 134.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=3 parent=2 pc=0xee7a0cd8 sp=0xffffd7f0 fp=0xffffd7f0 lr=0xee7a0e6c
-```
-
-### `test:rust`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls. Here: `rustc`.
-
-Guest: fails, exit status 1.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=35 parent=13 pc=0xeff5bccc sp=0xffffd800 fp=0xffffd800 lr=0xeff5be60
-```
-
-### `cargo-build`
-
-Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` (`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in `fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. The `Trace failing commands` job records the system calls.
-
-Guest: fails, exit status 134.
-
-```text
-Aborted
-```
-
-Emulator messages:
-
-```text
-GUEST_FATAL: sig=6 pid=N leader=3 parent=2 pc=0xee017ccc sp=0xffffd7d0 fp=0xffffd7d0 lr=0xee017e60
-```
-
 ## Emulator messages in passing rows
 
 Diagnostics the runtime printed while commands still succeeded:
@@ -292,22 +157,30 @@ Diagnostics the runtime printed while commands still succeeded:
 | Row | Message |
 |---|---|
 | `install:base` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
+| `test:base` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x5)` |
 | `install:node` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x12)` |
+| `npm-ci-default` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x12)` |
+| `npm-ci-tuned` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x24)` |
 | `npm-ci-test` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x24)` |
 | `install:bun` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `bun-install-run` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x18)` |
-| `curl-https` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
-| `doctor` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x23)` |
+| `curl-https` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x5)` |
+| `doctor` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x29)` |
 | `install:github-cli` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:sqlite` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:editors` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:net-tools` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `install:glibc-compat` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:containers` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
-| `xz` | `N(xz) missing syscall 444 (landlock_create_ruleset)` |
+| `install:agent-cli` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
+| `agent-doctor` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x32)` |
+| `agent-doctor` | `N(tput) stub syscall 151 (setfsuid) (x2)` |
+| `agent-doctor` | `N(tput) stub syscall 152 (setfsgid) (x2)` |
 | `install:python` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `pip-pure` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `pip-wheel` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
+| `pip-compile` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
+| `uv-venv` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x12)` |
 | `install:ruby` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:php` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `install:lua` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
@@ -335,6 +208,7 @@ Packages each profile added in the guest, as `name-version`:
 | `net-tools` | drill-1.8.4-r1, jansson-2.15.0-r0, ldns-1.8.4-r1, libcap2-2.78-r0, libpcap-1.10.7-r0, libssh2-1.11.1-r4, lua5.4-libs-5.4.8-r0, mtr-0.96-r2, nmap-7.99-r0, socat-1.8.1.3-r0, websocat-1.14.1-r0 |
 | `glibc-compat` | gcompat-1.1.0-r4, libucontext-1.5.1-r0, musl-obstack-1.2.3-r2 |
 | `containers` | aardvark-dns-1.17.1-r0, catatonit-0.2.1-r0, conmon-2.2.1-r0, containers-common-0.64.2-r0, crun-1.31-r0, docker-cli-29.9.3-r1, glib-2.88.4-r0, json-c-0.18-r1, libblkid-2.42.3-r1, libbsd-0.12.2-r0, libcap2-2.78-r0, libeconf-0.8.3-r0, libffi-3.8.2-r0, libmd-1.2.0-r0, libmount-2.42.3-r1, libseccomp-2.6.1-r0, linux-pam-1.7.1-r2, netavark-1.17.2-r0, passt-2026.05.26-r0, podman-remote-5.8.11-r0, shadow-libs-4.20.4-r0, shadow-subids-4.20.4-r0, skalibs-libs-2.15.0.0-r0, utmps-libs-0.1.3.3-r0 |
+| `agent-cli` | acl-libs-2.3.2-r1, coreutils-9.11-r0, coreutils-env-9.11-r0, coreutils-fmt-9.11-r0, coreutils-sha512sum-9.11-r0, diffutils-3.12-r0, file-5.47-r2, findutils-4.10.0-r1, grep-3.12-r0, inotify-tools-4.23.9.0-r0, inotify-tools-libs-4.23.9.0-r0, libattr-2.5.2-r2, libmagic-5.47-r2, libproc2-4.0.6-r0, ncurses-6.6_p20260516-r0, patch-2.8.1-r0, procps-ng-4.0.6-r0, sed-4.9-r2, skalibs-libs-2.15.0.0-r0, utmps-libs-0.1.3.3-r0 |
 | `python` | gdbm-1.26-r0, libbz2-1.0.8-r6, libffi-3.8.2-r0, libpanelw-6.6_p20260516-r0, mpdecimal-4.0.1-r0, py3-pip-26.1.2-r1, py3-pip-pyc-26.1.2-r1, pyc-3.14.10-r2, python3-3.14.10-r2, python3-ndbm-3.14.10-r3, python3-pyc-3.14.10-r2, python3-pycache-pyc0-3.14.10-r2, readline-8.3.3-r1, sqlite-libs-3.53.4-r0, uv-0.11.19-r2 |
 | `ruby` | gmp-6.3.0-r4, libffi-3.8.2-r0, libucontext-1.5.1-r0, ruby-3.4.13-r0, ruby-bundler-2.6.9-r0, ruby-libs-3.4.13-r0, yaml-0.2.5-r2 |
 | `php` | 7zip-26.01-r0, argon2-libs-20190702-r5, composer-2.10.3-r0, libbz2-1.0.8-r6, libxml2-2.13.9-r5, libzip-1.11.4-r2, php85-8.5.13-r0, php85-common-8.5.13-r0, php85-ctype-8.5.13-r0, php85-curl-8.5.13-r0, php85-iconv-8.5.13-r0, php85-mbstring-8.5.13-r0, php85-openssl-8.5.13-r0, php85-phar-8.5.13-r0, php85-tokenizer-8.5.13-r0, php85-zip-8.5.13-r0 |
