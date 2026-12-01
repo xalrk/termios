@@ -351,22 +351,40 @@ phone features to offer:
 
 ## Host folders and preferences
 
-**Mounts.** The app sets `realfs_guest_mount_policy` at startup. A
-`mount -t real` from a guest program succeeds only for the app's Documents
-folder (shared with a computer through file sharing; the Files app does not
-show it) and folders inside it,
-checked on the directory actually opened, after symbolic links and `..` are
-resolved. Everything else, including the data container's `Library` and
-`tmp`, the app bundle and the root filesystems under the app group's
-`roots/`, fails with `EPERM` and is logged. `mount -t ios` keeps using the
-document picker. Mounts the app makes itself are not checked, and the
-command-line build sets no policy, so it mounts any directory as before.
+**The rule.** The app never reads back, follows links in, or trusts anything
+inside a directory the guest can write. What the guest can write it can also
+replace with a symbolic link, a FIFO, a device node or malformed data, and the
+filesystem does not enforce read-only mounts. Data the app needs again goes
+where the guest cannot reach it: the Keychain for the permission policy,
+memory for session grants and the activity log, and app directories that are
+never mounted.
+
+**Guest mounts.** The app sets `realfs_guest_mount_policy` at startup to
+refuse every `mount -t real` from a guest program with `EPERM`, logged in the
+activity list, including the app's Documents folder (shared with a computer
+through file sharing; the Files app does not show it), since the app reads
+`Documents/themes` at launch. The check runs on the directory actually
+opened, after symbolic links and `..` are resolved. Folders reach the guest
+only through the Files picker (`mount -t ios`, `termios files --in-place`),
+where the user chooses them. The command-line build sets no policy and mounts
+any directory as before.
+
+**App mounts.** Mounts the app makes itself do not pass the guest policy.
+Each one is listed here and in `tests/policy/command-coverage.c`, which fails
+when code in `app/` mounts anything else:
+
+| Mount | Guest path | What the app reads back |
+|---|---|---|
+| The root filesystem (`roots/NAME/data`) | `/` | Files the app installs and later reads: command placeholders and scripts in `/usr/local/bin`, `/etc/resolv.conf`; these readers must refuse links, FIFOs and devices. The metadata database sits outside the mounted directory. |
+| `/proc`, `/dev/pts` | | Nothing; virtual filesystems. |
+| Folders picked in Files | where the user chose | Nothing. |
+| `Library/Application Support/TermiOS/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
 but a guest program can write or remove only the appearance keys
-`font_family`, `font_size`, `theme`, `color_scheme`, `cursor_style` and
-`blink_cursor`, and `key_bar`, the key bar layout, which the app validates
-when it loads it. The boot and launch commands, the hostname, the status bar
+`font_family` (up to 512 characters), `font_size` (1 to 72), `theme`,
+`color_scheme`, `cursor_style` and `blink_cursor`, and `key_bar`, the key bar
+layout, which the app validates when it loads it. The boot and launch commands, the hostname, the status bar
 setting, mount bookmarks, the default root and every other key are read-only
 for the guest (`EACCES`).
 
@@ -374,7 +392,7 @@ Other ways a guest program names host paths:
 
 | Route | State |
 |---|---|
-| `/proc/ish/documents` | Prints the Documents path, the one folder guest programs may mount. |
+| `/proc/ish/documents` | Prints the Documents path; information only, since guest programs cannot mount it. |
 | `/proc/mounts`, `/proc/self/fd` links | Can show host paths of mounts; information only. |
 | Mount options | No filesystem reads a host path from them. |
 | Bind mounts (`MS_BIND`) | Refused by `mount(2)`; the app's own bind mounts come from the document picker. |
@@ -409,7 +427,7 @@ Other ways a guest program names host paths:
   that names the right host can still serve a phishing flow, such as a
   device-code sign-in started by someone else.
 - Process names in prompts and the log are chosen by the programs.
-- Inside a mounted Documents folder or Files folder, a program that swaps a
+- Inside a mounted Files folder, a program that swaps a
   directory for a symbolic link while TermiOS opens a path below it can reach
   a file outside the folder, such as the copy `termios install-ipa` serves from
   the app's `tmp`: the host follows symbolic links in path
