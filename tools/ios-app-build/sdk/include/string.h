@@ -8,11 +8,11 @@
 #include <minisdk/types.h>
 
 MINISDK_BEGIN_C
-size_t strlen(const char *text);
-int strcmp(const char *a, const char *b);
-void *memcpy(void *destination, const void *source, size_t size);
-void *memmove(void *destination, const void *source, size_t size);
-void *memset(void *destination, int value, size_t size);
+MINISDK_FUNC(libSystem, 2.0) size_t strlen(const char *text);
+MINISDK_FUNC(libSystem, 2.0) int strcmp(const char *a, const char *b);
+MINISDK_FUNC(libSystem, 2.0) void *memcpy(void *destination, const void *source, size_t size);
+MINISDK_FUNC(libSystem, 2.0) void *memmove(void *destination, const void *source, size_t size);
+MINISDK_FUNC(libSystem, 2.0) void *memset(void *destination, int value, size_t size);
 MINISDK_END_C
 
 #endif

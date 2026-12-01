@@ -123,8 +123,8 @@ class ParseTests(unittest.TestCase):
         self.assertTrue(blob["linker_signed"])
 
     def test_header_padding(self):
-        self.assertGreaterEqual(macho_check.parse(build(padding=0x1000))["header_free_bytes"], 256)
-        self.assertLess(macho_check.parse(build(padding=0x500))["header_free_bytes"], 256)
+        self.assertGreaterEqual(macho_check.parse(build(padding=0x1000))["header_free_bytes"], 1024)
+        self.assertLess(macho_check.parse(build(padding=0x500))["header_free_bytes"], 1024)
 
     def test_rejects_other_files(self):
         with self.assertRaises(macho_check.MachOError):
@@ -167,6 +167,12 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(macho_check.checks(info, "ios")["every import bound to a linked library or weak lookup"])
         info["imports"].append(("_missing", "flat-lookup"))
         self.assertFalse(macho_check.checks(info, "ios")["every import bound to a linked library or weak lookup"])
+
+    def test_in_process_loader_checks(self):
+        self.assertEqual(self.run_main(build(padding=0x500)), 1)
+        info = macho_check.parse(build())
+        info["segments"]["__TEXT"]["vmaddr"] = hex(0x200000000)
+        self.assertFalse(macho_check.checks(info, "ios")["in-process loaders: standard __PAGEZERO and __TEXT layout"])
 
     def test_json_output(self):
         self.assertEqual(self.run_main(build(), "--json"), 0)
