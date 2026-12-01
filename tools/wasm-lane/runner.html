@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- No network: scripts, workers and fetches only from this page's own
+     origin (the app's URL scheme, or the test server), WebAssembly
+     compilation allowed, nothing else. Tool workers are created from blob:
+     URLs so they inherit this policy. The host should also send it as a
+     Content-Security-Policy header on every response. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; style-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>TermiOS JIT lane</title>
+</head>
+<body>
+<script src="lane/sha256.js"></script>
+<script src="lane/pack.js"></script>
+<script src="lane/runner.js"></script>
+</body>
+</html>

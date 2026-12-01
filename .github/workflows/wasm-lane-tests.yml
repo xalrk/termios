@@ -1,0 +1,180 @@
+name: JIT lane tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/wasm-lane
+    paths:
+      - 'tools/wasm-lane/**'
+      - '.github/workflows/wasm-lane-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-lane-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chromium:
+    name: Chromium (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Ubuntu 24.04 restricts the unprivileged user namespaces Chrome's
+      # sandbox uses; the page under test is this repository's own code.
+      LANE_CHROMIUM_NO_SANDBOX: '1'
+      LANE_CHROMIUM: google-chrome
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned packages (sha512 checked, nothing executed)
+        run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures,bench
+
+      - name: Show tools
+        run: |
+          node --version
+          python3 --version
+          google-chrome --version
+          chromedriver --version || "$CHROMEWEBDRIVER/chromedriver" --version
+
+      - name: Adapter check under Node (no browser)
+        run: |
+          set -e
+          cd tools/wasm-lane/tests/fixtures/errors
+          node ../../node_lane.js tsc "$PWD" -- --noEmit -p . > /tmp/lane.out || true
+          node ../../../vendor/typescript/lib/tsc.js --noEmit -p . > /tmp/tsc.out || true
+          diff /tmp/tsc.out /tmp/lane.out
+
+      - name: Equivalence and protocol tests (Chrome over DevTools)
+        run: python3 tools/wasm-lane/tests/run_tests.py --browser chromium --report reports/tests-chromium.json
+
+      - name: Equivalence tests (Chrome over WebDriver, no CSP header from the server)
+        run: |
+          export PATH="$CHROMEWEBDRIVER:$PATH"
+          python3 tools/wasm-lane/tests/run_tests.py --browser chrome-webdriver --no-csp-header \
+            --only "tsc clean,tsc errors,esbuild bundle,security" --report reports/tests-chrome-webdriver.json
+
+      - name: Front end through the command transport (the jit-exec interface)
+        run: bash tools/wasm-lane/tests/bridge_test.sh
+
+      - name: Timing
+        run: |
+          python3 tools/wasm-lane/tests/bench.py --browser chromium --runs 3 --label "ubuntu-latest x86-64" \
+            --json reports/bench-ubuntu-x64.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lane-chromium
+          path: reports/
+          if-no-files-found: ignore
+
+  webkit:
+    name: Safari / WebKit (macOS)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned packages (sha512 checked, nothing executed)
+        run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures
+
+      - name: Enable Safari automation
+        run: |
+          sudo safaridriver --enable
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+          node --version
+
+      - name: Equivalence and protocol tests (Safari over WebDriver)
+        run: python3 tools/wasm-lane/tests/run_tests.py --browser safari --report reports/tests-safari.json
+
+      - name: Timing
+        run: |
+          python3 tools/wasm-lane/tests/bench.py --browser safari --runs 2 --transfer-max-mb 20 --label "macos-26 arm64" \
+            --json reports/bench-macos-safari.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lane-webkit
+          path: reports/
+          if-no-files-found: ignore
+
+  guest:
+    name: TermiOS guest timing (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+          command -v node || sudo apt-get install -y --no-install-recommends nodejs
+          node --version
+
+      - name: Build the command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Fetch pinned packages (sha512 checked, nothing executed)
+        run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures,bench
+
+      - name: Native timing on this runner
+        run: |
+          browser=none
+          if command -v google-chrome >/dev/null || command -v chromium >/dev/null || command -v chromium-browser >/dev/null; then browser=chromium; fi
+          echo "browser: $browser"
+          LANE_CHROMIUM_NO_SANDBOX=1 python3 tools/wasm-lane/tests/bench.py --browser "$browser" --runs 3 \
+            --label "ubuntu-24.04-arm aarch64" --json reports/bench-ubuntu-arm64.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Guest timing (interpreter)
+        run: |
+          mkdir -p reports
+          bash tools/wasm-lane/tests/guest_bench.sh reports/guest-arm64.json "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lane-guest
+          path: reports/
+          if-no-files-found: ignore
+
+  summary:
+    name: Summary
+    if: always()
+    needs: [chromium, webkit, guest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: reports
+
+      - name: Summarise
+        run: python3 tools/wasm-lane/tests/summarize.py reports | tee -a "$GITHUB_STEP_SUMMARY"
