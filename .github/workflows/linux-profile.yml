@@ -43,8 +43,8 @@ env:
   OUT: ${{ github.workspace }}/profile-out
   # Paired A/B timing: base commit (A) against this commit (B), both plain
   # release builds. Empty AB_BASE skips the job unless the dispatch input sets one.
-  AB_BASE: d301c10796cd1021f8cfd9ae609afae60b50d030
-  AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,startup-node,fork-exec
+  AB_BASE: e963712336b751c014b1f26170a707459a7f312e
+  AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,git-log,pigz,startup-node,fork-exec
   AB_REPS: '4'
   # Engine JIT on versus off, timed round-robin with the candidate build.
   JIT_ONLY: >-
