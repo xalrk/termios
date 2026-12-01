@@ -211,8 +211,9 @@ static void tty_signal_session_leader(pid_t_ sid) {
     lock(&pids_lock);
     struct task *leader = pid_get_task(sid);
     if (leader != NULL && leader->group != NULL && leader->group->sid == sid) {
-        send_signal(leader, SIGHUP_, SIGINFO_NIL);
-        send_signal(leader, SIGCONT_, SIGINFO_NIL);
+        // To the process: the leader thread may have exited before it.
+        send_process_signal_locked(leader, SIGHUP_, SIGINFO_NIL);
+        send_process_signal_locked(leader, SIGCONT_, SIGINFO_NIL);
     }
     unlock(&pids_lock);
 }

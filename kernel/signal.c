@@ -255,6 +255,10 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info) {
     return 0;
 }
 
+void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info) {
+    send_signal(process_signal_target(task, sig), sig, info);
+}
+
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info) {
     lock(&pids_lock);
     int err = send_group_signal_locked(pgid, sig, info);

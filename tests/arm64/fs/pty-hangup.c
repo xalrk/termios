@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -149,6 +150,60 @@ static void master_closes(void) {
     close(ready[1]);
 }
 
+static int hup_result = -1;
+
+static void *wait_for_hup(void *arg) {
+    (void) arg;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGHUP);
+    alarm(10);
+    int sig = sigwaitinfo(&set, NULL);
+    _exit(sig == SIGHUP && write(hup_result, "H", 1) == 1 ? 0 : 1);
+}
+
+// The master's last close when the session leader's first thread has ended
+// and another thread carries on: the process still gets SIGHUP.
+static void master_closes_leader_thread_gone(void) {
+    char name[64];
+    int m = open_master(name, sizeof name);
+    int result[2], ready[2];
+    if (pipe(result) < 0 || pipe(ready) < 0)
+        exit(2);
+    pid_t child = fork();
+    if (child == 0) {
+        close(m);
+        setsid();
+        if (open(name, O_RDWR) < 0)
+            _exit(2);
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGHUP);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+        hup_result = result[1];
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, wait_for_hup, NULL) != 0 || write(ready[1], "r", 1) != 1)
+            _exit(2);
+        pthread_exit(NULL);
+    }
+    close(result[1]);
+    char c = 0;
+    CHECK(read(ready[0], &c, 1) == 1, "child not ready");
+    // Give the first thread time to end; the check holds either way.
+    struct timespec pause = {0, 200 * 1000000L};
+    nanosleep(&pause, NULL);
+    close(m);
+    short ev = poll_one(result[0], POLLIN, 5000);
+    ssize_t r = (ev & POLLIN) ? read(result[0], &c, 1) : -1;
+    printf("master closed, leader thread gone: %s\n", r == 1 && c == 'H' ? "SIGHUP" : "no SIGHUP");
+    CHECK(r == 1 && c == 'H', "no SIGHUP for a session leader whose first thread has ended");
+    int status;
+    waitpid(child, &status, 0);
+    close(result[0]);
+    close(ready[0]);
+    close(ready[1]);
+}
+
 // The session leader exits while another process group is in the foreground.
 static void leader_exits(void) {
     char name[64];
@@ -214,6 +269,7 @@ int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     slave_closes();
     master_closes();
+    master_closes_leader_thread_gone();
     leader_exits();
     master_not_controlling();
     if (failures) {

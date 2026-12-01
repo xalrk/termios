@@ -10,7 +10,7 @@ TIMEOUT_S=${TIMEOUT_S:-90}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
-"${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/pty-hangup.c" -o "$TMP/pty-hangup"
+"${CC:-clang}" -O2 -static -pthread -Wall -Wextra -Werror "$HERE/pty-hangup.c" -o "$TMP/pty-hangup"
 # setsid: the program's own session leader must not be the runner's.
 if ! timeout -k 3 60 setsid "$TMP/pty-hangup" < /dev/null > "$TMP/native.log" 2>&1; then
     cat "$TMP/native.log"
