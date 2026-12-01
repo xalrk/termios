@@ -9,6 +9,7 @@ on:
     paths:
       - 'app/TerminalKeys.h'
       - 'app/TerminalGeometry.h'
+      - 'app/TerminalKeySpec.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
       - 'tools/xterm-classic/**'

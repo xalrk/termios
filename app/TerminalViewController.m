@@ -14,6 +14,8 @@
 #import "AboutViewController.h"
 #import "NSObject+SaneKVO.h"
 #import "LinuxInterop.h"
+#import "TerminalKeyBar.h"
+#import "TerminalKeySpec.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -56,7 +58,9 @@
 @property int sessionPid;
 @property (nonatomic) Terminal *sessionTerminal;
 
-@property NSArray<NSDictionary *> *extraKeys;
+@property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
+@property (weak) UIStackView *extraKeyStack;
+@property NSArray *fixedBarButtons;
 @property unsigned arrowModifiers;
 @property BOOL arrowModifiersHeld;
 
@@ -507,26 +511,8 @@
 
 #pragma mark Extra keys
 
-// Keys the on-screen keyboard lacks or hides on its symbol pages, in a strip
-// that scrolls sideways where the bar has room.
-- (NSArray<NSDictionary *> *)extraKeyDefinitions {
-    return @[
-        @{@"title": @"⇤", @"label": @"Shift Tab", @"key": @(TerminalKeyTab), @"mods": @(TerminalModShift)},
-        @{@"title": @"⌥", @"label": @"Alt", @"toggle": @YES},
-        @{@"title": @"⇧↵", @"label": @"Newline", @"key": @(TerminalKeyEnter), @"mods": @(TerminalModShift)},
-        @{@"title": @"~", @"label": @"Tilde", @"text": @"~"},
-        @{@"title": @"|", @"label": @"Vertical Bar", @"text": @"|"},
-        @{@"title": @"/", @"label": @"Slash", @"text": @"/"},
-        @{@"title": @"\\", @"label": @"Backslash", @"text": @"\\"},
-        @{@"title": @"`", @"label": @"Backtick", @"text": @"`"},
-        @{@"title": @"-", @"label": @"Hyphen", @"text": @"-"},
-        @{@"title": @"Home", @"label": @"Home", @"key": @(TerminalKeyHome)},
-        @{@"title": @"End", @"label": @"End", @"key": @(TerminalKeyEnd)},
-        @{@"title": @"PgUp", @"label": @"Page Up", @"key": @(TerminalKeyPageUp)},
-        @{@"title": @"PgDn", @"label": @"Page Down", @"key": @(TerminalKeyPageDown)},
-    ];
-}
-
+// The user's keys (TerminalKeyBar) in a strip that scrolls sideways in the
+// bar's flexible space; long-press the strip to edit them.
 - (void)installExtraKeys {
     ArrowBarButton *arrows = nil;
     for (id button in self.barButtons) {
@@ -537,6 +523,7 @@
         return;
     [arrows addTarget:self action:@selector(arrowTrackingEnded:)
      forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    self.fixedBarButtons = self.barButtons;
 
     // The flexible spacer after the arrows hosts the strip.
     NSArray<UIView *> *arranged = self.bar.arrangedSubviews;
@@ -547,30 +534,7 @@
     if (spacer.class != UIView.class || spacer.subviews.count != 0)
         return;
 
-    self.extraKeys = [self extraKeyDefinitions];
-    NSMutableArray<BarButton *> *buttons = [NSMutableArray new];
-    for (NSUInteger i = 0; i < self.extraKeys.count; i++) {
-        NSDictionary *definition = self.extraKeys[i];
-        NSString *title = definition[@"title"];
-        BarButton *button = [BarButton buttonWithType:UIButtonTypeCustom];
-        button.translatesAutoresizingMaskIntoConstraints = NO;
-        button.toggleable = [definition[@"toggle"] boolValue];
-        button.tag = (NSInteger) i;
-        UIFont *font = [UIFont systemFontOfSize:title.length > 2 ? 14 : 18];
-        button.titleLabel.font = font;
-        [button setTitle:title forState:UIControlStateNormal];
-        button.accessibilityLabel = definition[@"label"];
-        [button setUpKeyAppearance];
-        [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
-        CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
-        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
-        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
-        if (button.toggleable)
-            self.termView.altKey = button;
-        [buttons addObject:button];
-    }
-
-    UIStackView *keys = [[UIStackView alloc] initWithArrangedSubviews:buttons];
+    UIStackView *keys = [UIStackView new];
     keys.axis = UILayoutConstraintAxisHorizontal;
     keys.spacing = self.bar.spacing;
     keys.translatesAutoresizingMaskIntoConstraints = NO;
@@ -594,25 +558,122 @@
         // One point short so the keys' shadow is not clipped.
         [keys.heightAnchor constraintEqualToAnchor:strip.frameLayoutGuide.heightAnchor constant:-1],
     ]];
-    self.barButtons = [self.barButtons arrayByAddingObjectsFromArray:buttons];
+    UILongPressGestureRecognizer *edit = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(editExtraKeys:)];
+    edit.minimumPressDuration = 0.8;
+    [strip addGestureRecognizer:edit];
+    self.extraKeyStack = keys;
+    [self reloadExtraKeys];
+
+    // The guest can change the keys through /proc/ish/defaults/key_bar.
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(defaultsDidChange:)
+                                               name:NSUserDefaultsDidChangeNotification
+                                             object:nil];
+}
+
+- (void)defaultsDidChange:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![TerminalKeyBar.keys isEqualToArray:self.extraKeys])
+            [self reloadExtraKeys];
+    });
+}
+
+- (void)reloadExtraKeys {
+    UIStackView *stack = self.extraKeyStack;
+    if (stack == nil)
+        return;
+    for (UIView *view in stack.arrangedSubviews) {
+        [stack removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    self.termView.altKey = nil;
+    self.extraKeys = TerminalKeyBar.keys;
+    NSMutableArray<BarButton *> *buttons = [NSMutableArray new];
+    for (NSUInteger i = 0; i < self.extraKeys.count; i++) {
+        NSString *title = self.extraKeys[i][@"label"];
+        TerminalKeySpec spec;
+        terminal_key_spec_parse(self.extraKeys[i][@"sends"].UTF8String, &spec);
+        BarButton *button = [BarButton buttonWithType:UIButtonTypeCustom];
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        button.toggleable = spec.kind == TerminalKeySpecModifier && spec.modifiers == TerminalModAlt;
+        button.tag = (NSInteger) i;
+        UIFont *font = [UIFont systemFontOfSize:title.length > 2 ? 14 : 18];
+        button.titleLabel.font = font;
+        [button setTitle:title forState:UIControlStateNormal];
+        button.accessibilityLabel = title;
+        [button setUpKeyAppearance];
+        button.keyAppearance = UserPreferences.shared.keyboardAppearance;
+        [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
+        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
+        if (button.toggleable && self.termView.altKey == nil)
+            self.termView.altKey = button;
+        [stack addArrangedSubview:button];
+        [buttons addObject:button];
+    }
+    self.barButtons = [self.fixedBarButtons arrayByAddingObjectsFromArray:buttons];
 }
 
 - (void)pressExtraKey:(UIButton *)sender {
     if (sender.tag < 0 || (NSUInteger) sender.tag >= self.extraKeys.count)
         return;
-    NSDictionary *definition = self.extraKeys[(NSUInteger) sender.tag];
-    if ([definition[@"toggle"] boolValue]) {
-        sender.selected = !sender.selected;
+    TerminalKeySpec spec;
+    if (!terminal_key_spec_parse(self.extraKeys[(NSUInteger) sender.tag][@"sends"].UTF8String, &spec))
         return;
+    switch (spec.kind) {
+        case TerminalKeySpecText: {
+            NSString *text = [[NSString alloc] initWithBytes:spec.text length:spec.textLength encoding:NSUTF8StringEncoding];
+            if (text != nil)
+                [self.termView insertText:text];
+            break;
+        }
+        case TerminalKeySpecKey:
+            [self.termView sendKey:spec.key modifiers:spec.modifiers | [self.termView consumeStickyModifiers]];
+            break;
+        case TerminalKeySpecCharacter: {
+            char utf8[4];
+            size_t length = terminal_utf8(spec.character, utf8);
+            NSString *character = [[NSString alloc] initWithBytes:utf8 length:length encoding:NSUTF8StringEncoding];
+            if (character != nil)
+                [self.termView sendCharacter:character modifiers:spec.modifiers | [self.termView consumeStickyModifiers]];
+            break;
+        }
+        case TerminalKeySpecModifier:
+            if (spec.modifiers == TerminalModControl) {
+                self.controlKey.selected = !self.controlKey.selected;
+            } else {
+                // Several Alt keys share one sticky state.
+                BOOL selected = !sender.selected;
+                self.termView.altKey.selected = NO;
+                self.termView.altKey = sender;
+                sender.selected = selected;
+            }
+            break;
+        case TerminalKeySpecPaste:
+            [self.termView paste:nil];
+            break;
+        default:
+            break;
     }
-    NSString *text = definition[@"text"];
-    if (text != nil) {
-        [self.termView insertText:text];
+}
+
+- (void)editExtraKeys:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan)
         return;
-    }
-    TerminalKey key = (TerminalKey) [definition[@"key"] intValue];
-    unsigned modifiers = [definition[@"mods"] unsignedIntValue] | [self.termView consumeStickyModifiers];
-    [self.termView sendKey:key modifiers:modifiers];
+    TerminalKeyBarViewController *editor = [TerminalKeyBarViewController new];
+    editor.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                                                            target:self
+                                                                                            action:@selector(dismissKeyEditor:)];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:editor];
+    [self presentViewController:navigation animated:YES completion:nil];
+    [self.termView resignFirstResponder];
+}
+
+- (void)dismissKeyEditor:(id)sender {
+    [self dismissViewControllerAnimated:YES completion:^{
+        [self.termView becomeFirstResponder];
+    }];
 }
 
 - (void)switchTerminal:(UIKeyCommand *)sender {
