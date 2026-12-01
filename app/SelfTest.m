@@ -10,7 +10,9 @@
 //  only, the terminal session runs a wrapper instead of the launch command.
 //  The wrapper runs the script on the session's terminal, records its combined
 //  output and exit status in the guest, and then starts the usual login shell.
-//  The results are copied to Documents/SelfTest:
+//  Files in Documents/SelfTest/files are copied to the guest directory
+//  /var/tmp/termios-selftest/files for the script to use. The results are
+//  copied to Documents/SelfTest:
 //
 //    started     the boot status and the host path of the guest directory
 //    output.txt  the script's combined stdout and stderr
@@ -115,6 +117,25 @@ static int writeGuestFile(const char *path, const void *bytes, size_t length) {
     return err;
 }
 
+// Copies the regular files in Documents/SelfTest/files to GUEST_DIR/files.
+static int installExtraFiles(void) {
+    NSURL *source = [resultsDirectory URLByAppendingPathComponent:@"files" isDirectory:YES];
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:source.path error:nil];
+    if (names.count == 0)
+        return 0;
+    generic_mkdirat(AT_PWD, GUEST_DIR "/files", 0755);
+    for (NSString *name in names) {
+        NSData *data = [NSData dataWithContentsOfURL:[source URLByAppendingPathComponent:name]];
+        if (data == nil || [name hasPrefix:@"."] || [name containsString:@"/"])
+            continue;
+        NSString *path = [@GUEST_DIR "/files/" stringByAppendingString:name];
+        int err = writeGuestFile(path.fileSystemRepresentation, data.bytes, data.length);
+        if (err != 0)
+            return err;
+    }
+    return 0;
+}
+
 static int installGuestFiles(NSData *script) {
     struct task *saved = current;
     lock(&pids_lock);
@@ -133,6 +154,8 @@ static int installGuestFiles(NSData *script) {
     int err = writeGuestFile(GUEST_DIR "/script.sh", script.bytes, script.length);
     if (err == 0)
         err = writeGuestFile(GUEST_DIR "/run.sh", wrapper, sizeof(wrapper) - 1);
+    if (err == 0)
+        err = installExtraFiles();
     current = saved;
     return err;
 }
