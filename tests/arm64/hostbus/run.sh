@@ -205,6 +205,7 @@ EOF
 
 stop_sshd() {
     if [[ -f $WORK/sshd/sshd.pid ]]; then sudo kill "$(cat "$WORK/sshd/sshd.pid")" || true; fi
+    sudo chown -R "$(id -u):$(id -g)" "$EV" || true
 }
 
 guest() {
@@ -231,16 +232,16 @@ guest() {
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-cli.log" || { echo "guest CLI checks failed"; return 1; }
 
     # SSH agent acceptance.
-    local keys=$WORK/agent-pubkeys env=()
+    local keys=$WORK/agent-pubkeys login=()
     if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
         keys=$(start_sshd)
         trap stop_sshd EXIT
-        env=(HOSTBUS_SSH_PORT=2222 HOSTBUS_SSH_USER="$(id -un)")
+        login=(2222 "$(id -un)")
     fi
     local before
     before=$(grep -c ' ssh-agent sign ' "$HOSTBUS_TEST_POLICY_LOG" || true)
-    env "${env[@]}" HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
-        /bin/sh /usr/local/libexec/hostbus/guest.sh agent >"$EV/guest-agent.log" 2>&1 || true
+    HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
+        /bin/sh /usr/local/libexec/hostbus/guest.sh agent "${login[@]}" >"$EV/guest-agent.log" 2>&1 || true
     cat "$EV/guest-agent.log"
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-agent.log" || { echo "agent acceptance failed"; return 1; }
     local signs
@@ -248,6 +249,9 @@ guest() {
         "$HOSTBUS_TEST_POLICY_LOG" || true)
     local want=2
     [[ ${HOSTBUS_SSHD:-0} == 1 ]] && want=3
+    if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
+        grep -q '^PASS ssh login' "$EV/guest-agent.log" || { echo "ssh login did not run"; return 1; }
+    fi
     (( signs - before >= want )) || { echo "policy saw $((signs - before)) signatures, expected $want"; return 1; }
     echo "policy-checked-signatures $((signs - before))"
 

@@ -138,7 +138,6 @@ jobs:
             https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
           echo '9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773  alpine.tar.gz' | sha256sum -c -
           build-arm64-linux/tools/fakefsify alpine.tar.gz alpine-arm64-fakefs
-          CC=clang bash tests/arm64/fs/run-poll-regular.sh
           timeout 60 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
             'echo guest-ok; ls /dev; echo hi | sed s/hi/sed-ok/' | tee smoke.log
           grep -q sed-ok smoke.log

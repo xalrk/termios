@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs inside the emulator (test build with fake providers). Prints PASS or
 # FAIL per check and a final HOSTBUS_SH_PASS or HOSTBUS_SH_FAIL line.
-#   guest.sh cli | agent | agent-denied
-# agent uses HOSTBUS_SSH_PORT and HOSTBUS_SSH_USER, when set, for a login to
-# an sshd on the host that trusts the provider's public keys.
+#   guest.sh cli | agent [SSH-PORT SSH-USER] | agent-denied
+# With a port and user, agent also logs in to an sshd on the host that trusts
+# the provider's public keys. (The CLI gives the guest a fixed environment,
+# so these come as arguments.)
 export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 W=/tmp/hostbus-guest
 rm -rf "$W"
@@ -91,10 +92,10 @@ agent() {
     else
         pass "no private key in the guest"
     fi
-    if [ -n "${HOSTBUS_SSH_PORT:-}" ]; then
-        expect_status "ssh login" 0 ssh -p "$HOSTBUS_SSH_PORT" -o BatchMode=yes \
+    if [ -n "$ssh_port" ]; then
+        expect_status "ssh login" 0 ssh -p "$ssh_port" -o BatchMode=yes \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-            "$HOSTBUS_SSH_USER@127.0.0.1" echo hostbus-login-ok
+            "$ssh_user@127.0.0.1" echo hostbus-login-ok
         grep -q hostbus-login-ok "$W/out" && pass "login ran the command" || fail "login output" "$(cat "$W/err")"
     fi
     kill "$SSH_AGENT_PID"
@@ -112,7 +113,7 @@ agent_denied() {
 
 case "${1:-cli}" in
     cli) cli ;;
-    agent) agent ;;
+    agent) ssh_port=${2:-} ssh_user=${3:-}; agent ;;
     agent-denied) agent_denied ;;
     *) echo "usage: guest.sh cli|agent|agent-denied" >&2; exit 2 ;;
 esac
