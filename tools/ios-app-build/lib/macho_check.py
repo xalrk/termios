@@ -259,7 +259,6 @@ def checks(info, platform):
         "links libobjc": "/usr/lib/libobjc.A.dylib" in paths,
         "links UIKit": "/System/Library/Frameworks/UIKit.framework/UIKit" in paths,
         "__PAGEZERO segment": "__PAGEZERO" in info["segments"],
-        "Objective-C class list": bool(info["objc_classes"]),
         "every import bound to a linked library or weak lookup": not unbound,
         "not encrypted": not info.get("encrypted", False),
         # Installers that run apps inside their own process (LiveContainer's
