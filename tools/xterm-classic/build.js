@@ -21,11 +21,12 @@ const bundles = {
         'xterm.mjs',
         'addon-fit.mjs',
         'addon-web-links.mjs',
-        'addon-ligatures.mjs',
         'addon-unicode-graphemes.mjs',
         'addon-serialize.mjs',
         'addon-search.mjs',
     ],
+    // Loaded right after the terminal is ready, to keep it off first paint.
+    'addon-ligatures-classic.js': ['addon-ligatures.mjs'],
     'addon-image-classic.js': ['addon-image.mjs'],
     'addon-webgl-classic.js': ['addon-webgl.mjs'],
 };

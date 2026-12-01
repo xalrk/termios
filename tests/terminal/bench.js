@@ -49,22 +49,18 @@ async function startup() {
         const {devtools, close} = await launch(browser, gpuFlags);
         try {
             times.push(await openPage(devtools, {}));
-            marks.push(await devtools.evaluate(`(() => {
-                const nav = performance.getEntriesByType('navigation')[0];
-                const scripts = performance.getEntriesByType('resource')
-                    .filter((entry) => entry.name.endsWith('.js'))
-                    .map((entry) => [entry.name.split('/').pop(), Math.round(entry.duration)]);
-                return {domContentLoaded: Math.round(nav?.domContentLoadedEventEnd ?? 0),
-                        ready: Math.round(window.__terminalReadyAt ?? performance.now()), scripts};
-            })()`));
+            marks.push(await devtools.evaluate(`Object.fromEntries(performance.getEntriesByType('mark')
+                .filter((m) => m.name.startsWith('terminal-'))
+                .map((m) => [m.name.slice(9), Math.round(m.startTime)]))`));
         } finally {
             await close();
         }
     }
     console.log(`startup (navigation to ready message), ${runs} runs: median ${percentile(times, 0.5)} ms, ` +
         `min ${Math.min(...times)} ms, max ${Math.max(...times)} ms`);
-    console.log(`  DOMContentLoaded median ${percentile(marks.map((m) => m.domContentLoaded), 0.5)} ms; ` +
-        `scripts: ${marks[0].scripts.map(([name, ms]) => `${name} ${ms} ms`).join(', ')}`);
+    const names = Object.keys(marks[0] || {});
+    console.log(`  page marks (median ms from navigation): ${names.map((name) =>
+        `${name} ${percentile(marks.map((m) => m[name]), 0.5)}`).join(', ')}`);
 }
 
 async function renderer(name) {

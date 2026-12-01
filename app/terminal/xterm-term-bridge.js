@@ -342,6 +342,9 @@ if (typeof module === 'object' && module.exports)
     'use strict';
     if (typeof window === 'undefined')
         return;
+    // Start-up marks, visible in the Web Inspector's timeline.
+    const mark = (name) => performance.mark?.(`terminal-${name}`);
+    mark('bridge-start');
 
     window.exports = {
         write() {},
@@ -358,9 +361,9 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon, SearchAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, UnicodeGraphemesAddon, SerializeAddon, SearchAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
-    if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
+    if (!Terminal || !FitAddon || !WebLinksAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
         return;
     }
@@ -418,6 +421,7 @@ if (typeof module === 'object' && module.exports)
     styleState = {...styleState, ...normalizeStyleUpdate(window.__terminalInitialStyle)};
     applyDocumentStyle(styleState);
     await loadConfiguredFont(styleState);
+    mark('font-loaded');
 
     let resizeFrame = null;
     let pendingScrollSync = false;
@@ -579,8 +583,8 @@ if (typeof module === 'object' && module.exports)
     });
 
     term.open(terminalElement);
+    mark('opened');
     installNativeFocusAdapter();
-    installLigatures();
     installUnicodeWidths();
     disableWebTextInput();
     installFocusBridge();
@@ -851,7 +855,10 @@ if (typeof module === 'object' && module.exports)
     // ── Signal ready ─────────────────────────────────────────────────────────
     setXtermAppActive(true);
     fitTerminal();
+    mark('ready');
     native.load();
+    // Ligatures need a font parser that is not needed to show the terminal.
+    setTimeout(installLigatures, 0);
     native.syncFocus();
 
     function disableWebTextInput() {
@@ -1004,9 +1011,10 @@ if (typeof module === 'object' && module.exports)
         term.refresh(0, term.rows - 1);
     }
 
-    function installLigatures() {
+    async function installLigatures() {
         try {
-            term.loadAddon(new LigaturesAddon());
+            await loadScript('xterm-vendor/addon-ligatures-classic.js');
+            term.loadAddon(new window.xtermModules.LigaturesAddon());
         } catch (error) {
             native.log(`terminal ligatures addon failed: ${error?.stack || error}`);
         }

@@ -389,6 +389,11 @@ async function main() {
             expectEqual((await named('log')).filter((line) => /failed/.test(line) && !/WebGL/.test(line)), [], 'no other failures');
         });
 
+        await check('ligatures load after the terminal is ready', async () => {
+            await waitFor('ligatures', () => devtools.evaluate('!!window.xtermModules?.LigaturesAddon'));
+            expectEqual((await named('log')).filter((line) => /ligatures/.test(line)), [], 'no ligature errors');
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
