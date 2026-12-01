@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -402,9 +403,29 @@ static void check_limits(void) {
     }
 }
 
+static const char *const kernel_entitlements[] = {
+    "com.apple.developer.kernel.increased-memory-limit",
+    "com.apple.developer.kernel.extended-virtual-addressing",
+};
+
+// "true", "false" or "absent" for a Boolean entitlement in an XML plist.
+static const char *boolean_entitlement(const char *plist, const char *name) {
+    char key[160];
+    snprintf(key, sizeof(key), "<key>%s</key>", name);
+    const char *at = strstr(plist, key);
+    if (at == NULL)
+        return "absent";
+    at += strlen(key);
+    while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r')
+        at++;
+    return strncmp(at, "<true/>", 7) == 0 ? "true" : "false";
+}
+
 // The app's entitlements, read from the code signature of the app executable
-// as the app itself does, and the app-group container they lead to.
+// as the app itself does, and the app-group container they lead to. Also
+// reports the two kernel entitlements, which a re-signing tool may drop.
 static void check_app_group(void) {
+    bool kernel_reported = false;
     const char *(*image_name)(uint32_t) = (const char *(*)(uint32_t)) lookup("_dyld_get_image_name");
     const char *path = image_name != NULL ? image_name(0) : NULL;
     if (path == NULL) {
@@ -455,6 +476,10 @@ static void check_app_group(void) {
                     memcpy(group, start + 8, (size_t) (end - start - 8));
                     group[end - start - 8] = '\0';
                 }
+                for (size_t k = 0; plist != NULL && k < 2; k++)
+                    report(kernel_entitlements[k] + strlen("com.apple.developer.kernel."), "%s",
+                            boolean_entitlement(plist, kernel_entitlements[k]));
+                kernel_reported = plist != NULL;
                 free(plist);
             }
             break;
@@ -462,6 +487,8 @@ static void check_app_group(void) {
         command = (const struct load_command *) ((const char *) command + command->cmdsize);
     }
     munmap((void *) file, size);
+    for (size_t k = 0; !kernel_reported && k < 2; k++)
+        report(kernel_entitlements[k] + strlen("com.apple.developer.kernel."), "unknown (%s)", problem);
     if (group[0] == '\0') {
         report("app group", "%s", problem);
         return;
