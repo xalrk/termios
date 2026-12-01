@@ -236,6 +236,7 @@ static const struct {
     native_handler_func handler;
     const char *summary;
 } subcommands[] = {
+    {"version", version_main, "print the TermiOS version and build"},
     {"info", guest_info_main, "print device and app facts as JSON"},
     {"open", open_main, "open a URL in the browser or, with -a, in another app"},
     {"notify", notify_main, "post a notification"},
@@ -250,12 +251,39 @@ static const struct {
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
 };
 
+// Interface versions of the commands, reported by termios info. A version
+// changes when options, output or exit statuses change incompatibly or gain
+// a feature a caller may need to detect.
+NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
+    return @{
+        @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
+        @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
+        @"preview": @2, @"install-ipa": @2,
+    };
+}
+
+static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, "usage: %s\nPrints the TermiOS version and build.\n", name);
+        return 0;
+    }
+    if (argc != 1) {
+        dprintf(stderr_fd, "usage: %s\n", name);
+        return GUEST_EXIT_USAGE;
+    }
+    NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
+    dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
+            [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
+    return 0;
+}
+
 static void termios_usage(int fd) {
     dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
         dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
-    dprintf(fd, "  %-12s %s\n  %-12s %s\n\n", "version", "print the TermiOS version and build",
-            "help", "print this list");
+    dprintf(fd, "  %-12s %s\n\n", "help", "print this list");
     dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
 }
 
@@ -263,12 +291,6 @@ static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *subcommand = argc >= 2 ? argv[1] : "";
     if (strcmp(subcommand, "help") == 0 || strcmp(subcommand, "-h") == 0 || strcmp(subcommand, "--help") == 0) {
         termios_usage(stdout_fd);
-        return 0;
-    }
-    if (strcmp(subcommand, "version") == 0) {
-        NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
-        dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
-                [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
         return 0;
     }
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
@@ -298,6 +320,7 @@ struct guest_command {
 
 static const struct guest_command guest_commands[] = {
     {"termios", termios_main},
+    {"termios-version", version_main},
     {"termios-open", open_main},
     {"xdg-open", open_main},
     {"termios-notify", notify_main},

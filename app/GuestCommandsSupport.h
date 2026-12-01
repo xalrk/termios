@@ -28,6 +28,8 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
+// Interface versions of the guest commands, by subcommand name.
+NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
 // The command's name, from argv[0].
 const char *guest_command_name(char **argv);
 // True when argv[1] is -h; the caller prints its usage to stdout and exits 0.

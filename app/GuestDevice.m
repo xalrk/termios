@@ -99,6 +99,7 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         struct location_keepalive_state keepalive;
         location_keepalive_get(&keepalive);
         info[@"keepalive"] = @(keepalive.enabled);
+        info[@"commands"] = guest_command_versions();
         guest_print_json(stdout_fd, info);
     }
     return 0;

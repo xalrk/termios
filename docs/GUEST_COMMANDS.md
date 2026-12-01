@@ -5,7 +5,7 @@ services. They are subcommands of one command, `termios`:
 
 ```sh
 termios help                  # list the subcommands
-termios version               # print the TermiOS version and build
+termios version               # print the TermiOS version and build (also termios-version)
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
@@ -88,6 +88,7 @@ Prints device and app facts as one JSON object:
 | `disk_free`, `disk_total` | Bytes free and total on the app's volume. |
 | `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
 | `keepalive` | Whether `termios keepalive` is on. |
+| `commands` | The interface version of each subcommand, such as `{"open": 2, "preview": 2, ...}`. A version rises when options, output or exit statuses change in a way a caller may need to detect. |
 
 ## termios open, xdg-open
 
