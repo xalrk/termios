@@ -4,6 +4,7 @@
 
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
+#include <math.h>
 #import "GuestJitPure.h"
 
 NSString *jit_sha256_hex(NSData *data) {

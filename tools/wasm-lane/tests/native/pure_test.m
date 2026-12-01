@@ -27,7 +27,7 @@ int main(void) {
         NSData *b = [NSData data];
         NSDictionary *blobs = @{jit_sha256_hex(a): a, jit_sha256_hex(b): b};
         NSData *pack = jit_pack_encode(@{@"kind": @"response", @"n": @1}, blobs);
-        NSDictionary *back = nil;
+        NSDictionary<NSString *, NSData *> *back = nil;
         NSString *error = nil;
         NSDictionary *header = jit_pack_decode(pack, YES, &back, &error);
         CHECK(header != nil && [header[@"n"] isEqual:@1] && [back isEqualToDictionary:blobs]);
