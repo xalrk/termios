@@ -525,6 +525,57 @@ static void test_work_bound(void) {
     unsetenv("HOSTBUS_TEST_DEFER_MS");
 }
 
+// H4: the process that writes a frame's first byte must write the rest; the
+// policy names it.
+static void test_frame_identity(void) {
+    struct task *a = calloc(1, sizeof(*a)), *b = calloc(1, sizeof(*b));
+    a->tgid = a->pid = 4100;
+    b->tgid = b->pid = 4200;
+    uint8_t frame[64];
+    size_t n = 0;
+    struct tb_hdr h = {TB_VERSION, TB_OPEN, TB_F_CALL, 1, 0, 0};
+    const char payload[] = "test.echo\0ping\0{}";
+    h.len = sizeof(payload) - 1;
+    tb_hdr_encode(frame, &h);
+    memcpy(frame + TB_HDR_SIZE, payload, h.len);
+    n = TB_HDR_SIZE + h.len;
+
+    struct fd *fd = h_open(true);
+    current = a;
+    CHECK(h_write(fd, frame, 10) == 10, "first part by A");
+    current = b;
+    CHECK(h_write(fd, frame + 10, n - 10) == _EPROTO, "B cannot finish A's frame");
+    current = NULL;
+    h_close(fd);
+
+    char path[] = "/tmp/hostbus-policy-XXXXXX";
+    int tmp = mkstemp(path);
+    CHECK(tmp >= 0, "temp file");
+    close(tmp);
+    setenv("HOSTBUS_TEST_POLICY_LOG", path, 1);
+    fd = h_open(true);
+    current = a;
+    CHECK(h_write(fd, frame, 10) == 10, "first part");
+    CHECK(h_write(fd, frame + 10, n - 10) == (ssize_t) (n - 10), "rest by the same process");
+    current = NULL;
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_expect(fd, f, 1, TB_REPLY, 3000) == 0, "answered");
+    unsetenv("HOSTBUS_TEST_POLICY_LOG");
+    FILE *log = fopen(path, "r");
+    char line[512];
+    bool named = false;
+    while (log && fgets(line, sizeof(line), log))
+        named |= strstr(line, "test.echo ping call") && strstr(line, "pid=4100 ");
+    if (log)
+        fclose(log);
+    unlink(path);
+    CHECK(named, "the policy saw pid 4100");
+    free(f);
+    h_close(fd);
+    free(a);
+    free(b);
+}
+
 static void test_open_close_balance(void) {
     for (int i = 0; i < 400; i++) {
         if (atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed))
@@ -555,6 +606,7 @@ int main(void) {
     test_close_wakes_sleepers();
     test_defer_timing();
     test_work_bound();
+    test_frame_identity();
     test_open_close_balance();
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));

@@ -125,6 +125,7 @@ struct hb_conn {
     struct fd *fd;  // NULL once the last descriptor closed
     int wakers;
     int sleepers;   // threads waiting in read or write; close waits for them
+    int32_t frame_pid; // process that wrote the first byte of the frame being assembled
     unsigned n_work;   // queued and parked work items from guest frames
     bool dead, broken;
     struct list chans;
@@ -1017,16 +1018,29 @@ static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
     return err;
 }
 
+static int32_t writer_pid(void) {
+    return current != NULL ? current->tgid : -1;
+}
+
+static void drop_assembly(struct hb_conn *conn) {
+    free(conn->apay);
+    conn->apay = NULL;
+    conn->held = conn->held_blocked = false;
+    conn->ahave = conn->apay_have = 0;
+}
+
 static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
     struct hb_conn *conn = fd->data;
     if (conn == NULL)
         return _EBADF;
     bool nonblock = fd->flags & O_NONBLOCK_;
-    bool gone = false;
     const uint8_t *in = buf;
     size_t consumed = 0;
     size_t frame_begin = 0; // bytes of this write before the current frame
+    bool frame_here = false; // the current frame began in this write
     ssize_t ret = 0;
+    bool gone = false;
+    int32_t me = writer_pid();
     struct hostbus_caller caller = {.pid = -1};
     bool have_caller = false;
     conn_retain(conn);
@@ -1038,6 +1052,13 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
             break;
         }
         if (conn->broken) {
+            ret = consumed ? (ssize_t) consumed : _EPROTO;
+            break;
+        }
+        // The process that wrote a frame's first byte must write the rest:
+        // the policy names it, so nobody else may complete its frame.
+        if ((conn->ahave > 0 || conn->held) && !frame_here && conn->frame_pid != me) {
+            conn_break(conn, HOSTBUS_CLOSE_PROTOCOL);
             ret = consumed ? (ssize_t) consumed : _EPROTO;
             break;
         }
@@ -1072,10 +1093,7 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 }
                 continue;
             }
-            free(conn->apay);
-            conn->apay = NULL;
-            conn->held = conn->held_blocked = false;
-            conn->ahave = conn->apay_have = 0;
+            drop_assembly(conn);
             if (r < 0) {
                 // Report the frames before the bad one; the next write fails.
                 conn_break(conn, HOSTBUS_CLOSE_PROTOCOL);
@@ -1083,16 +1101,18 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 break;
             }
             frame_begin = consumed;
+            frame_here = false;
         }
         if (consumed == size) {
             ret = (ssize_t) consumed;
             break;
         }
         if (conn->ahave < TB_HDR_SIZE) {
-            bool fresh = conn->ahave == 0;
-            size_t start = consumed;
-            if (fresh)
+            if (conn->ahave == 0) {
                 frame_begin = consumed;
+                frame_here = true;
+                conn->frame_pid = me;
+            }
             size_t n = TB_HDR_SIZE - conn->ahave;
             if (n > size - consumed)
                 n = size - consumed;
@@ -1108,11 +1128,12 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 ret = frame_begin ? (ssize_t) frame_begin : _EPROTO;
                 break;
             }
-            if (fresh && frame_would_block(conn)) {
+            if (frame_here && frame_would_block(conn)) {
                 // No reply slot or work-item room: leave the frame
                 // unconsumed so that CANCEL, CLOSE and CREDIT still pass.
                 conn->ahave = 0;
-                consumed = start;
+                consumed = frame_begin;
+                frame_here = false;
                 if (consumed) {
                     ret = (ssize_t) consumed;
                     break;
