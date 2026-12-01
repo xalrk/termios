@@ -732,9 +732,10 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             bool mounted = argument_guest_path(arg, guest) &&
                     fakefs_bind_mount_translate_path(guest, host, sizeof(host));
             NSURL *direct = mounted ? [NSURL fileURLWithPath:guest_string(host)] : nil;
-            BOOL isDirectory = NO;
-            if (mounted && direct.pathExtension.length > 0 &&
-                    [NSFileManager.defaultManager fileExistsAtPath:direct.path isDirectory:&isDirectory] && !isDirectory) {
+            // Only a regular file is shown in place: a host link would be
+            // followed by Quick Look to wherever it points on the device.
+            struct stat st;
+            if (mounted && direct.pathExtension.length > 0 && lstat(host, &st) == 0 && S_ISREG(st.st_mode)) {
                 [items addObject:direct];
                 continue;
             }
