@@ -523,6 +523,8 @@ int guest_policy_check_open_url(int fd, const char *name, const char *text, bool
     if (parsed == NULL)
         return 1;
     int status;
+    // Kept outside the pool below, so the URL outlives it.
+    NSURL *chosen = nil;
     @autoreleasepool {
         NSURL *result = parse_url(fd, name, text, parsed);
         bool web = result != nil && guest_scheme_is_web(parsed->scheme);
@@ -536,11 +538,13 @@ int guest_policy_check_open_url(int fd, const char *name, const char *text, bool
             url_context.insecure = strcmp(parsed->scheme, "http") == 0 && parsed->host_class != GUEST_HOST_LOOPBACK;
             status = guest_policy_check(fd, name, web ? GUEST_CAP_OPEN_WEB : GUEST_CAP_OPEN_SCHEME,
                     web ? parsed->host : parsed->scheme, parsed->canonical);
-            if (status == 0 && url != NULL)
-                *url = result;
+            if (status == 0)
+                chosen = result;
         }
     }
     free(parsed);
+    if (status == 0 && url != NULL)
+        *url = chosen;
     return status;
 }
 
@@ -549,6 +553,8 @@ int guest_policy_check_preview_url(int fd, const char *name, const char *text, N
     if (parsed == NULL)
         return 1;
     int status;
+    // Kept outside the pool below, so the URL outlives it.
+    NSURL *chosen = nil;
     @autoreleasepool {
         NSURL *result = parse_url(fd, name, text, parsed);
         if (result == nil) {
@@ -562,11 +568,13 @@ int guest_policy_check_preview_url(int fd, const char *name, const char *text, N
             url_context.insecure = strcmp(parsed->scheme, "http") == 0 && !local;
             status = guest_policy_check(fd, name, local ? GUEST_CAP_PREVIEW_LOOPBACK : GUEST_CAP_PREVIEW_REMOTE,
                     local ? "" : parsed->host, parsed->canonical);
-            if (status == 0 && url != NULL)
-                *url = result;
+            if (status == 0)
+                chosen = result;
         }
     }
     free(parsed);
+    if (status == 0 && url != NULL)
+        *url = chosen;
     return status;
 }
 
