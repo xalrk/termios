@@ -64,6 +64,7 @@ file_mount_replace ok rename(2) over a single bind-mounted file fails with EBUSY
 mount_point_unlink ok Removing a bind-mounted file fails
 mount_point_rmdir ok Removing a bind-mounted folder fails
 mount_point_rename ok rename(2) of a mount point fails with EBUSY
+mount_point_link ok link(2) of a folder or file mount point fails with EBUSY
 mount_parent_rename ok rename(2) of a directory that contains a mount point fails with EBUSY
 git_init ok git init on the mount; detail shows the probed core settings
 git_commit ok Commit 302 files, a script and a symbolic link

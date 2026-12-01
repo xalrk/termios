@@ -238,6 +238,7 @@ t_file_mount_replace() { echo replaced > $G/rep && busy $P rename $G/rep $F; }
 t_mount_point_unlink() { if rm $F 2> /tmp/busy.err; then echo "removed"; return 1; fi; cat /tmp/busy.err; }
 t_mount_point_rmdir() { if rmdir /mnt/empty 2> /tmp/busy.err; then mkdir /mnt/empty; echo "removed"; return 1; fi; cat /tmp/busy.err; }
 t_mount_point_rename() { busy $P rename /mnt/empty /mnt/empty2 || { $P rename /mnt/empty2 /mnt/empty > /dev/null; return 1; }; }
+t_mount_point_link() { busy $P link /mnt/empty /root/empty-link && busy $P link $F /root/one-link; }
 t_mount_parent_rename() { busy $P rename /mnt /mnt-moved || { $P rename /mnt-moved /mnt > /dev/null; return 1; }; }
 
 # --- Git ---
@@ -351,7 +352,7 @@ elif [ "$PHASE" = 1 ]; then
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
             git_status_guest git_clone_to_mount git_clone_links git_profile stat_cost file_mount_replace mount_point_unlink \
-            mount_point_rmdir mount_point_rename mount_parent_rename; do
+            mount_point_rmdir mount_point_rename mount_parent_rename mount_point_link; do
         check "$t" "t_$t"
     done
 else

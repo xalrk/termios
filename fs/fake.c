@@ -748,6 +748,10 @@ step:
 
 static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     struct fakefs_db *fs = &mount->fakefs;
+    /* A mount point is a relative host link in data/: linked elsewhere it
+     * would resolve to another host directory. */
+    if (is_bind_mount_point(src, true) || is_bind_mount_point(dst, false))
+        return _EBUSY;
     /* A link to a file on a read-only mount would let it be written. */
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
