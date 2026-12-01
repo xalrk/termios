@@ -206,6 +206,16 @@ static void case_fork(void) {
     expect(b, 12, "12 writes before fork");
     int go[2], done[2];
     CHECK(pipe(go) == 0 && pipe(done) == 0);
+    // Fork duplicates every written page of the process (stack, .bss and
+    // the 12 above): measure that with a child that writes nothing.
+    long before = anon();
+    pid_t probe = fork();
+    if (probe == 0) { wait_byte(go[0]); _exit(0); }
+    long dup = anon() - before;
+    send_byte(go[1]);
+    int status;
+    CHECK(waitpid(probe, &status, 0) == probe);
+    expect(b, 12, "probe child exit");
     pid_t pid = fork();
     if (pid == 0) {
         wait_byte(go[0]);
@@ -219,13 +229,13 @@ static void case_fork(void) {
         _exit(ok ? 0 : 1);
     }
     CHECK(pid > 0);
-    expect(b, 24, "fork duplicates the written pages only");
+    expect(b, 12 + dup, "fork duplicates the written pages only");
+    if (!native && dup < 12) FAIL("fork duplicated %ld pages, fewer than the 12 written", dup);
     send_byte(go[1]);
     wait_byte(done[0]);
-    expect(b, 29, "child's copy-on-write and 5 first writes");
+    expect(b, 12 + dup + 5, "child's copy-on-write and 5 first writes");
     CHECK(p[0] == 1 && ((volatile char *)p)[8 * PG] == 0);
     send_byte(go[1]);
-    int status;
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     expect(b, 12, "child exit");
     close(go[0]); close(go[1]); close(done[0]); close(done[1]);
@@ -635,9 +645,13 @@ static int stress(int seconds) {
         written += any;
     }
     if (bad) FAIL("%zu words differ from what the writers wrote", bad);
-    expect(b, (long)written, "exactly the written pages are charged");
+    // The C library may keep a page or two it allocated while the threads
+    // ran, so compare around the munmap of the two areas.
+    long with = anon();
     CHECK(munmap(res_area, RES_PAGES * PG) == 0 && munmap(ord_area, ORD_PAGES * PG) == 0);
-    expect(b, 0, "munmap");
+    if (!native && with - anon() != (long)written)
+        FAIL("munmap released %ld charged pages, want the %zu written", with - anon(), written);
+    (void)b;
     printf("anon-commit-stress %s written=%zu progress=%lu/%lu/%lu/%lu/%lu/%lu races=%lu faults=%lu disturb=%lu forks=%lu failures=%d\n",
         failures ? "FAIL" : "ok", written,
         atomic_load(&progress[0]), atomic_load(&progress[1]), atomic_load(&progress[2]),
@@ -656,7 +670,19 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "accounting")) return accounting(argv[0]);
     if (!strcmp(mode, "reserve")) return reserve();
     if (!strcmp(mode, "beyond-cap")) return beyond_cap();
-    if (!strcmp(mode, "stress")) return stress(argc > 2 ? atoi(argv[2]) : 8);
+    if (!strcmp(mode, "stress")) {
+        // In a child, so that the parent can check that no race left the
+        // counter off: exit releases exactly what is charged.
+        long b = anon();
+        pid_t pid = fork();
+        if (pid == 0) _exit(stress(argc > 2 ? atoi(argv[2]) : 8));
+        int status;
+        CHECK(waitpid(pid, &status, 0) == pid);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        expect(b, 0, "counter after the stress process exited");
+        if (failures) printf("anon-commit-stress FAIL failures=%d\n", failures);
+        return failures ? 1 : 0;
+    }
     fprintf(stderr, "unknown mode %s\n", mode);
     return 2;
 }
