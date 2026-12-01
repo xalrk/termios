@@ -52,7 +52,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         if (denied)
             return denied;
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         int status = guest_open_url(url, OPEN_TIMEOUT_SECONDS);
@@ -145,7 +145,7 @@ static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s\nPrints the TermiOS version and build.\n", name);
+        dprintf(stdout_fd, "usage: %s\nPrints the Termios version and build.\n", name);
         return 0;
     }
     if (argc != 1) {
@@ -153,7 +153,7 @@ static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         return GUEST_EXIT_USAGE;
     }
     NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
-    dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
+    dprintf(stdout_fd, "Termios %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
             [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
     return 0;
 }
@@ -164,11 +164,11 @@ static const struct {
     native_handler_func handler;
     const char *summary;
 } subcommands[] = {
-    {"version", version_main, "print the TermiOS version and build"},
+    {"version", version_main, "print the Termios version and build"},
     {"info", guest_info_main, "print device and app facts as JSON"},
     {"open", open_main, "open a URL in the browser or, with -a, in another app"},
     {"notify", notify_command_main, "post a notification or ask a question"},
-    {"keepalive", keepalive_command_main, "keep TermiOS running in the background"},
+    {"keepalive", keepalive_command_main, "keep Termios running in the background"},
     {"share", guest_share_main, "share files or stdin with the share sheet"},
     {"open-in", guest_open_in_main, "offer a file to another app"},
     {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
@@ -293,8 +293,8 @@ static bool termios_accept(void *context, const char *first) {
 
 static const char termios_script[] =
     "#!/bin/sh\n"
-    "# TermiOS-managed: the termios command. The app runs every subcommand itself\n"
-    "# except the self-test; TermiOS rewrites this file at startup.\n"
+    "# Termios-managed: the termios command. The app runs every subcommand itself\n"
+    "# except the self-test; Termios rewrites this file at startup.\n"
     "case \"$1\" in\n"
     "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
     "esac\n"
@@ -317,7 +317,7 @@ static const char *const termux_commands[] = {
 static void install_launcher(const char *path, const char *command) {
     char script[512];
     int length = snprintf(script, sizeof(script), "#!/bin/sh\n"
-            "# TermiOS-managed: %s, from the Termux:API compatibility commands.\n"
+            "# Termios-managed: %s, from the Termux:API compatibility commands.\n"
             "exec /bin/sh /usr/local/share/termios/termux-compat.sh %s \"$@\"\n", path, command);
     if (length > 0 && (size_t) length < sizeof(script))
         native_command_install_managed(path, script, (size_t) length, true);

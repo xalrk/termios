@@ -1,5 +1,5 @@
 #!/bin/sh
-# TermiOS-managed: the Termux:API compatibility commands. TermiOS installs this
+# Termios-managed: the Termux:API compatibility commands. Termios installs this
 # file at /usr/local/share/termios/termux-compat.sh, and a small termux-NAME
 # script in /usr/local/bin for each command that runs it as
 # "termux-compat.sh NAME ARGUMENTS...". Each command translates the Termux
@@ -115,8 +115,8 @@ notification)
         fi
         termios notify "$@" -- "$content" > /dev/null
     else
-        [ "$buttons" = 1 ] && ignored "notification buttons (this TermiOS version has no notification actions)"
-        [ -n "$id" ] && ignored "-i (this TermiOS version cannot replace or remove notifications by id)"
+        [ "$buttons" = 1 ] && ignored "notification buttons (this Termios version has no notification actions)"
+        [ -n "$id" ] && ignored "-i (this Termios version cannot replace or remove notifications by id)"
         if [ -n "$title" ]; then
             termios notify -t "$title" -- "$content" > /dev/null
         else
@@ -126,7 +126,7 @@ notification)
 
 notification-remove)
     [ $# -eq 1 ] || usage "notification-id"
-    notify_v2 || impossible "this TermiOS version cannot remove a notification by id"
+    notify_v2 || impossible "this Termios version cannot remove a notification by id"
     exec termios notify --remove "$(notify_id "$1")" ;;
 
 toast)
@@ -203,7 +203,7 @@ radio - Pick a single value from radio buttons
 sheet - Pick a value from sliding bottom sheet
 spinner - Pick a single value from a dropdown spinner
 text - Input text (default)
-Not available in TermiOS: checkbox, counter, date, speech, time
+Not available in Termios: checkbox, counter, date, speech, time
 EOF
         exit 0 ;;
     confirm|checkbox|counter|date|radio|sheet|spinner|speech|text|time) widget=$1; shift ;;
@@ -261,7 +261,7 @@ EOF
             [ "$status" -eq 1 ] || exit "$status"
         fi ;;
     *)
-        echo "$me: the $widget widget is not available in TermiOS (confirm, radio, sheet, spinner and text are)" >&2
+        echo "$me: the $widget widget is not available in Termios (confirm, radio, sheet, spinner and text are)" >&2
         exit 1 ;;
     esac ;;
 
@@ -497,7 +497,7 @@ download)
 
 wake-lock|wake-unlock)
     # Keep-alive under Termux's names: termios-wake-lock and -unlock where
-    # TermiOS ships them, termios keepalive otherwise.
+    # Termios ships them, termios keepalive otherwise.
     if command -v "termios-$name" > /dev/null 2>&1; then exec "termios-$name" "$@"; fi
     if [ "$name" = wake-lock ]; then exec termios keepalive on; fi
     exec termios keepalive off ;;
@@ -546,7 +546,7 @@ EOF
         mkdir -p "$HOME/storage"
         exec termios files -d --at "$HOME/storage/shared"
     fi
-    die "this TermiOS version has no termios files command; use Settings > Mounts" ;;
+    die "this Termios version has no termios files command; use Settings > Mounts" ;;
 
 info)
     termios version || exit $?
@@ -558,11 +558,11 @@ info)
     if [ -r /etc/alpine-release ]; then echo "Alpine release: $(cat /etc/alpine-release)"; fi ;;
 
 reload-settings)
-    echo "termux-reload-settings: nothing to reload; TermiOS applies its settings at once" >&2 ;;
+    echo "termux-reload-settings: nothing to reload; Termios applies its settings at once" >&2 ;;
 
 change-repo)
     cat <<'EOF'
-TermiOS uses Alpine Linux packages. The mirrors are listed in
+Termios uses Alpine Linux packages. The mirrors are listed in
 /etc/apk/repositories; edit that file (one URL per line) and run
 "apk update" to change them.
 EOF

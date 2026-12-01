@@ -2,7 +2,7 @@ name: iOS app build
 
 # Builds the sample iOS apps in tools/ios-app-build with Alpine's clang and
 # ld64.lld against the hand-written mini-SDK: natively in an Alpine container,
-# and inside the TermiOS guest under the interpreter. A macOS job runs the
+# and inside the Termios guest under the interpreter. A macOS job runs the
 # simulator builds and compares the executables with a link against the Xcode
 # SDK on the runner. See docs/BUILDING_IOS_APPS.md.
 
@@ -64,7 +64,7 @@ jobs:
           if-no-files-found: error
 
   guest:
-    name: Build inside the TermiOS guest
+    name: Build inside the Termios guest
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
@@ -82,7 +82,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             clang make meson ninja-build pkg-config libsqlite3-dev libarchive-dev time
 
-      - name: Build TermiOS command-line runtime
+      - name: Build Termios command-line runtime
         run: CC=clang make build-arm64-linux
 
       - name: Create Alpine guest

@@ -2,7 +2,7 @@
 
 `tools/ios-app-build` builds small iOS apps from Objective-C, C and C++ sources
 with Alpine's `clang` and LLVM's Mach-O linker (`ld64.lld`). It runs inside the
-TermiOS Alpine guest or on any AArch64 or x86-64 Linux system. No Mac, Xcode or
+Termios Alpine guest or on any AArch64 or x86-64 Linux system. No Mac, Xcode or
 Apple SDK takes part in the build. The platform headers and linker stubs come
 from a small mini-SDK written for this project.
 
@@ -154,7 +154,7 @@ set of about a dozen runtime symbols.
 
 The `iOS app build` workflow (`.github/workflows/ios-app-build.yml`) runs the
 samples on GitHub's `ubuntu-24.04-arm` runners and a `macos-26` runner. Its
-guest job builds the TermiOS command-line runtime, creates the Alpine 3.24.2
+guest job builds the Termios command-line runtime, creates the Alpine 3.24.2
 guest pinned in `app/GuestARM64.xcconfig`, installs `clang`, `lld`, `llvm`,
 `python3` and `coreutils` with `apk` inside the guest, and runs
 `ios-app-build` there for each sample and variant. The same runner also

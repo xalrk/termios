@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release helpers for TermiOS builds.
+"""Release helpers for Termios builds.
 
 Plans the version and build number of a release, reads the facts of a built
 .ipa, writes the AltStore/SideStore source catalogue and the release notes,
@@ -36,7 +36,7 @@ IGNORED_ENTITLEMENTS = {
     "application-identifier",
     "com.apple.developer.team-identifier",
 }
-DEFAULT_PRIVACY_TEXT = "Used by TermiOS."
+DEFAULT_PRIVACY_TEXT = "Used by Termios."
 MAX_VERSIONS = 10
 MAX_NOTE_LINES = 100
 MAX_SOURCE_NOTE_LINES = 20
@@ -223,7 +223,7 @@ def raw_url(repo, ref, path):
 
 
 def asset_name(version):
-    return f"TermiOS-{version}.ipa"
+    return f"Termios-{version}.ipa"
 
 
 # Source catalogue
@@ -438,7 +438,7 @@ def validate_source(source, facts=None):
 def release_notes(*, version, build, upstream_version, base_label, subjects,
                   sha256, size, source_url, install_doc_url, asset):
     lines = [
-        f"TermiOS {version} (build {build}), based on ios-linuxkit {upstream_version}.",
+        f"Termios {version} (build {build}), based on ios-linuxkit {upstream_version}.",
         "",
         f"## Changes since {base_label}",
         "",

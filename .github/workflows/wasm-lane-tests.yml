@@ -112,7 +112,7 @@ jobs:
           if-no-files-found: ignore
 
   guest:
-    name: TermiOS guest timing (ubuntu-24.04-arm)
+    name: Termios guest timing (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:

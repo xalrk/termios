@@ -703,7 +703,7 @@ static int web_ui_failure(int fd, int status) {
         case GUEST_EXIT_BUSY:
             return web_fail(fd, @"busy", @"another command is showing a sheet or alert", GUEST_EXIT_BUSY);
         case GUEST_EXIT_BACKGROUND:
-            return web_fail(fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
+            return web_fail(fd, @"not-foreground", @"Termios is not in the foreground", GUEST_EXIT_BACKGROUND);
         case GUEST_EXIT_TIMEOUT:
             return web_fail(fd, @"timeout", @"the sheet could not be shown in time", GUEST_EXIT_TIMEOUT);
     }
@@ -1096,7 +1096,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         if (args.values[@"--viewport"] != nil && !guest_parse_viewport(args.values[@"--viewport"].UTF8String, &width, &height))
             return web_fail(stdout_fd, @"usage", @"--viewport takes WIDTHxHEIGHT", GUEST_EXIT_USAGE);
         if (!guest_foreground(3))
-            return web_fail(stdout_fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
+            return web_fail(stdout_fd, @"not-foreground", @"Termios is not in the foreground", GUEST_EXIT_BACKGROUND);
         bool headless = args.values[@"--headless"] != nil, persistent = args.values[@"--persistent"] != nil;
         bool fixed = args.values[@"--viewport"] != nil;
         __block TermiosWebSession *session = nil;
@@ -1132,7 +1132,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             if (![session hostHeadless]) {
                 [session close];
                 session = nil;
-                problem = @"TermiOS is not in the foreground";
+                problem = @"Termios is not in the foreground";
                 return;
             }
             created = YES;
@@ -1219,7 +1219,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if ([sub isEqualToString:@"show"] || [sub isEqualToString:@"hide"]) {
         bool show = [sub isEqualToString:@"show"];
         if (!guest_foreground(3))
-            return web_fail(stdout_fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
+            return web_fail(stdout_fd, @"not-foreground", @"Termios is not in the foreground", GUEST_EXIT_BACKGROUND);
         __block BOOL ok = NO, shown = NO, busy = NO;
         guest_on_main(5, ^{
             shown = session.shown;

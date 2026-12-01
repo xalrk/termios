@@ -621,7 +621,7 @@ static void test_escape(void) {
             "\\u{202E}\xe2\x80\xa6\\u{202E}");
     // Unusual spaces are escaped and runs of spaces shown as one.
     expect_escape("a\xc2\xa0" "b\xe3\x80\x80" "c\xe2\xa0\x80" "d", 100, "a\\u{00A0}b\\u{3000}c\\u{2800}d");
-    expect_escape("Verified          by TermiOS", 100, "Verified by TermiOS");
+    expect_escape("Verified          by Termios", 100, "Verified by Termios");
     expect_escape("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", 3, "\xc3\xa9\xe2\x80\xa6\xc3\xa9");
 }
 

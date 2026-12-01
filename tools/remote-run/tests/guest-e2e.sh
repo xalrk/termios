@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run termios-remote inside the TermiOS guest (the AArch64 interpreter built
+# Run termios-remote inside the Termios guest (the AArch64 interpreter built
 # for Linux) against the sshd started by start-sshd.sh, then compare a real
 # compile in the guest with the same compile sent to the build host.
 #
@@ -252,7 +252,7 @@ guest() {
     return "$rc"
 }
 
-printf '# termios-remote in the TermiOS guest\n\nhost: %s, %s cores\n' "$(uname -m)" "$(nproc)" >"$report"
+printf '# termios-remote in the Termios guest\n\nhost: %s, %s cores\n' "$(uname -m)" "$(nproc)" >"$report"
 guest packages "$nameserver" || exit 1
 guest install || exit 1
 guest ssh || exit 1

@@ -1,14 +1,14 @@
 # termios-mcp
 
 `termios-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/specification)
-(MCP) server that exposes the [TermiOS guest commands](../../docs/GUEST_COMMANDS.md)
+(MCP) server that exposes the [Termios guest commands](../../docs/GUEST_COMMANDS.md)
 as tools. An MCP client running in the Linux guest, such as an agent program,
 starts it as a subprocess and calls phone features (notifications, dialogs,
 the share sheet, Shortcuts, an in-app web view and others) through tools with
 JSON Schema inputs, instead of running the commands through a shell.
 
 The server is a single Python 3 file that uses only the standard library. It
-runs the TermiOS commands it finds on `PATH` and nothing else.
+runs the Termios commands it finds on `PATH` and nothing else.
 
 ## Protocol
 
@@ -45,7 +45,7 @@ termios-mcp --list-tools
 
 `--list-tools` prints each tool and whether it is available, disabled, turned
 off by the permission policy, or unavailable because the command it needs is
-missing, followed by how the commands are reached and the TermiOS version.
+missing, followed by how the commands are reached and the Termios version.
 
 Clients register stdio servers with a command and its arguments. Most use a
 JSON configuration of this shape; see the client's documentation for the file
@@ -73,7 +73,7 @@ To pass options, add them to `args`, for example
 | `phone_open_url` | `termios open` | Opens an http or https URL in the browser; with `allow_app_scheme`, another app's URL scheme. |
 | `phone_clipboard_read` | `/dev/clipboard` | Returns the clipboard text. |
 | `phone_clipboard_write` | `/dev/clipboard` | Replaces the clipboard text. |
-| `phone_device_info` | `termios info` | Device and app facts; outside TermiOS, says so and reports guest system facts. |
+| `phone_device_info` | `termios info` | Device and app facts; outside Termios, says so and reports guest system facts. |
 | `phone_ask_confirm` | `termios dialog confirm` | Yes/No alert. |
 | `phone_ask_input` | `termios dialog input` | Alert with a text field. |
 | `phone_ask_choice` | `termios dialog choose` | Alert with one button per option. |
@@ -93,9 +93,9 @@ Each tool carries the MCP annotations `readOnlyHint`, `destructiveHint`,
 `idempotentHint` and `openWorldHint`; for example `phone_run_shortcut` is
 marked destructive and open-world, and `phone_device_info` read-only.
 
-Dialogs, share sheets, haptics, Shortcuts and web previews need TermiOS in the
+Dialogs, share sheets, haptics, Shortcuts and web previews need Termios in the
 foreground. When it is not, the tool reports that the user has to switch back
-to TermiOS. TermiOS shows one sheet or alert at a time; a command started
+to Termios. Termios shows one sheet or alert at a time; a command started
 while another one is showing exits with status 6, which the tool reports as
 "wait until the user has closed it, then try again".
 
@@ -104,7 +104,7 @@ while another one is showing exits with status 6, which the tool reports as
 At startup the server runs `termios help` and uses `termios NAME` for every
 subcommand it lists, and `termios version` for the app version that
 `phone_device_info` and `--list-tools` report. For a subcommand that
-`termios help` does not list, or on TermiOS versions without the `termios`
+`termios help` does not list, or on Termios versions without the `termios`
 command, it uses the hyphenated command (`termios-NAME`) when one is on
 `PATH`. Only tools whose commands exist, and the clipboard tools when the
 clipboard device exists, are listed; `phone_device_info` is always listed.
@@ -115,7 +115,7 @@ for `termios share` and `termios open-in`.
 
 ## Permission policy
 
-TermiOS can refuse a request under the user's permission policy; the command
+Termios can refuse a request under the user's permission policy; the command
 then exits with status 5. Every tool reports that as a final error result: the
 policy denied the request, the model is not to retry it or reach the same
 result another way, and only the user can change the policy.
@@ -146,9 +146,9 @@ option (`-T` for `termios dialog`, `termios preview`, and `termios share` and
 server stops waiting a margin after that. The share sheet and the Open In
 menu wait for the user for up to 10 minutes.
 When a timeout expires the server sends the command `SIGTERM`, which makes a
-waiting TermiOS command close the alert or sheet it shows and exit, then
+waiting Termios command close the alert or sheet it shows and exit, then
 `SIGKILL` after 1 second, and reports the timeout. If the process still has
-not exited 2 seconds later (older TermiOS versions do not let signals
+not exited 2 seconds later (older Termios versions do not let signals
 interrupt guest commands), the server stops waiting for it.
 
 `notifications/cancelled` removes a queued call or kills the running command,
@@ -160,7 +160,7 @@ rest and exits.
 
 - The server runs only the `termios` command and the fixed `termios-*`
   commands resolved on `PATH` at startup, by absolute path, with an argument
-  vector built from validated inputs. It never uses a shell. TermiOS handles a
+  vector built from validated inputs. It never uses a shell. Termios handles a
   command only when it runs as exactly `/usr/local/bin/NAME`, so
   `/usr/local/bin` has to come before any other directory holding a program of
   the same name.
@@ -200,7 +200,7 @@ rest and exits.
 
 MCP clients are expected to ask the user before running tools. Tools that act
 outside the guest (`phone_open_url`, `phone_run_shortcut`, `phone_share`) can
-be turned off entirely, by the TermiOS permission policy or as described
+be turned off entirely, by the Termios permission policy or as described
 below.
 
 ## Configuration
@@ -238,7 +238,7 @@ tools enabled.
 
 ## Tests
 
-The tests run on any Linux system with Python 3; they replace the TermiOS
+The tests run on any Linux system with Python 3; they replace the Termios
 commands with scripts in `tests/fake-bin` that record their arguments and
 print canned output:
 

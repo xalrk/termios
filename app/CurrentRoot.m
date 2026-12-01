@@ -44,7 +44,7 @@ static ssize_t write_file(const char *path, const char *buf, size_t size) {
 #endif
 
 // Upstream iSH kept /ish/version and /ish/apk-version in its own root images
-// and rewrote /etc/apk/repositories from the app at every boot. TermiOS ships
+// and rewrote /etc/apk/repositories from the app at every boot. Termios ships
 // the stock Alpine minirootfs, which has no /ish directory and already lists
 // the matching repositories, so only the overlay is applied.
 void FsInitialize(void) {

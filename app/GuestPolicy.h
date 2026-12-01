@@ -10,7 +10,7 @@
 //
 // The policy lives in one Keychain item that guest programs cannot reach;
 // session grants, rate limits and the activity log live in memory. Prompts
-// are native and shown only while TermiOS is active in the foreground. See
+// are native and shown only while Termios is active in the foreground. See
 // docs/GUEST_POLICY.md.
 
 #include <stdbool.h>
@@ -133,7 +133,7 @@ void guest_policy_copy(struct guest_policy *policy);
 bool guest_policy_safe_mode(void);
 // Replaces the policy and saves it. The caller authenticates first when
 // guest_policy_change_needs_auth says so. Returns false when saving failed;
-// the change then applies until TermiOS quits.
+// the change then applies until Termios quits.
 bool guest_policy_apply(const struct guest_policy *policy);
 enum guest_policy_storage guest_policy_storage_state(void);
 // A sentence about where the policy is stored, for settings.

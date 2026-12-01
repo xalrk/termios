@@ -26,7 +26,7 @@ void keepalive_hold_briefly(NSString *reason);
 
 // --- Session journal (SessionJournal.m) ---
 
-// The app's private state directory (Library/Application Support/TermiOS/
+// The app's private state directory (Library/Application Support/Termios/
 // state); never reachable from the guest. Created on first use.
 NSString *journal_state_directory(void);
 // Device minors of the read-only /run/termios nodes (dynamic char devices).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# CI helper run inside Alpine Linux: in a native container or in the TermiOS
+# CI helper run inside Alpine Linux: in a native container or in the Termios
 # guest. Both use the same paths, so their outputs can be compared byte for byte.
 #
 # Usage:

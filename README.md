@@ -1,17 +1,17 @@
-# TermiOS
+# Termios
 
-TermiOS is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
+Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
-TermiOS is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
+Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
 
 ## Status
 
-TermiOS is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable and home-screen name are TermiOS; the default bundle identifier in `app/iSH.xcconfig` and the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable and home-screen name are Termios; the default bundle identifier in `app/iSH.xcconfig` and the Xcode scheme and target names still carry the upstream names.
 
 The changes in this fork so far:
 
 - a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
-- the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
+- the Termios display name, and the bundle identifier `dev.termios.app` for workflow builds;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
 - [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview and a scriptable web view for testing web apps served from the guest (`termios preview`, `termios web`), handing a built app package to an installer app (`termios install-ipa`), a self-test that checks what works on a device (`termios selftest`), and Termux:API-compatible `termux-*` commands and `pkg` so scripts written for Termux run unchanged where iOS allows.
 
@@ -31,8 +31,8 @@ The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH
 
 | Artifact | Contents |
 |---|---|
-| `TermiOS.ipa` | The app. |
-| `TermiOS-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
+| `Termios.ipa` | The app. |
+| `Termios-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
 
 Workflow builds use the bundle identifier `dev.termios.app` and the app group `group.dev.termios.app`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
 
@@ -55,7 +55,7 @@ CC=clang make build-arm64-linux
 
 ## Installing
 
-TermiOS is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
+Termios is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
 [Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios-setup`.
 
@@ -63,11 +63,11 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 
 New users start with the [manual](docs/manual/README.md); the [documentation index](docs/README.md) lists every guide and report.
 
-### Using TermiOS
+### Using Termios
 
 | Document | Use it for |
 |---|---|
-| [Manual](docs/manual/README.md) | Using TermiOS, from installing to troubleshooting. |
+| [Manual](docs/manual/README.md) | Using Termios, from installing to troubleshooting. |
 | [First session on a device](docs/DEVICE_DAY.md) | Checking a new device or build, with the self-test and a results table. |
 | [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
@@ -80,7 +80,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 
-### Building and changing TermiOS
+### Building and changing Termios
 
 | Document | Use it for |
 |---|---|
@@ -103,12 +103,12 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 
 Dated reports under [`docs/reports/`](docs/reports/README.md) record measurements for the revisions they name.
 
-The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to TermiOS unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to TermiOS.
+The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to Termios.
 
 ## Upstream
 
-TermiOS builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. TermiOS is an independent fork and is not affiliated with or endorsed by either project.
+Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by either project.
 
 ## Licence
 
-TermiOS contains work derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+Termios contains work derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).

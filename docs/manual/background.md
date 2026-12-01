@@ -1,6 +1,6 @@
 # Keeping work alive
 
-Part of the [TermiOS manual](README.md). [Background work](../BACKGROUND.md)
+Part of the [Termios manual](README.md). [Background work](../BACKGROUND.md)
 is the reference for this chapter, including the event log format and the
 battery reasoning. Every mechanism here depends on iOS behaviour that is not
 yet verified on a device; the self-test's keep-alive step and the checks in
@@ -9,15 +9,15 @@ yet verified on a device; the self-test's keep-alive step and the checks in
 ## What iOS does
 
 iOS suspends an app a few seconds after it leaves the screen or the phone
-locks. While TermiOS is suspended every Linux program stops: a build pauses,
-a download stalls, servers stop answering. When TermiOS is opened again the
+locks. While Termios is suspended every Linux program stops: a build pauses,
+a download stalls, servers stop answering. When Termios is opened again the
 programs continue, unless iOS ended the app in the meantime, for example to
-free memory; then they are gone. Closing TermiOS from the app switcher always
+free memory; then they are gone. Closing Termios from the app switcher always
 ends every program.
 
 ## Keep-alive
 
-TermiOS can keep itself running in the background with mechanisms that iOS
+Termios can keep itself running in the background with mechanisms that iOS
 offers for other purposes:
 
 | Mode | How | Visible sign | Costs and limits |
@@ -33,11 +33,11 @@ termios keepalive on --for 60     # the same, for an hour
 termios keepalive on location     # with a particular mode
 termios keepalive off
 termios keepalive status          # what holds the app now
-termios keepalive doctor          # is TermiOS protected, and what to change if not
+termios keepalive doctor          # is Termios protected, and what to change if not
 ```
 
 `doctor` answers in plain words, such as "Protected: no. iOS suspends
-TermiOS a few seconds after it leaves the screen", followed by what to
+Termios a few seconds after it leaves the screen", followed by what to
 change, and exits 0 when protected and 1 when not.
 
 The keep-alive lets go by itself at 20 percent battery or less while not
@@ -50,7 +50,7 @@ when the app ends unless `termios keepalive set persist on` was given.
 
 ## Busy jobs
 
-Instead of keeping TermiOS awake all the time, mark the work that needs it:
+Instead of keeping Termios awake all the time, mark the work that needs it:
 
 ```sh
 termios-busy run -- make -j2                 # held while make runs; a notification when it ends
@@ -60,7 +60,7 @@ termios-busy progress 40                     # progress on the lock screen
 termios-busy list
 ```
 
-With keep-alive off, which is the initial state, TermiOS still holds itself
+With keep-alive off, which is the initial state, Termios still holds itself
 awake while any busy job runs and lets go when the last one ends. A job ends
 with `end`, or when the shell that began it exits. `termios keepalive mode
 off` turns this off as well. The notification at the end of a job appears
@@ -74,7 +74,7 @@ pause.
 ## Knowing what happened
 
 ```sh
-termios keepalive gaps            # how often and how long TermiOS was suspended
+termios keepalive gaps            # how often and how long Termios was suspended
 termios keepalive last-exit       # how the previous run ended, as far as known
 termios keepalive memory          # memory used and left before iOS ends the app
 ```
@@ -119,8 +119,8 @@ Answering needs the phone unlocked unless `--no-auth` is given. With
 text; `--wait 0` waits without a limit. It exits 1 when the notification was
 cleared or opened without an answer, and 4 when the time ran out.
 
-If TermiOS was suspended, iOS starts it in the background to deliver the
-answer, and the waiting command continues. If TermiOS had been closed, the
+If Termios was suspended, iOS starts it in the background to deliver the
+answer, and the waiting command continues. If Termios had been closed, the
 waiting command is gone; ask without `--wait` to get an id, and read the
 answer later, for up to seven days:
 
@@ -139,16 +139,16 @@ termios download -o alpine.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.24/re
 ```
 
 `termios download` hands the transfer to iOS, which continues it while
-TermiOS is suspended or closed. If no command is waiting when it finishes, a
+Termios is suspended or closed. If no command is waiting when it finishes, a
 notification says so, and `termios download --list` and
 `termios download --collect ID FILE` fetch the result within seven days.
 
 ## Scheduled launches and Shortcuts
 
-`termios keepalive schedule refresh MINUTES` asks iOS to start TermiOS in the
+`termios keepalive schedule refresh MINUTES` asks iOS to start Termios in the
 background now and then, for about 30 seconds. iOS chooses the time, which
-can be hours later or never; Background App Refresh must be on for TermiOS.
-A Shortcuts personal automation can open TermiOS at a time or place; a
+can be hours later or never; Background App Refresh must be on for Termios.
+A Shortcuts personal automation can open Termios at a time or place; a
 program waiting in `termios keepalive wait-event` then sees a `foreground`
 event and can start work. No link or Shortcut can run a Linux command
 directly.

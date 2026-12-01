@@ -29,7 +29,7 @@ def keys(name, value, wanted):
         problems.append("%s: missing %s" % (name, missing))
 
 
-# Termux leaves out battery fields it has no value for; so does TermiOS.
+# Termux leaves out battery fields it has no value for; so does Termios.
 battery = load("battery-status")
 if battery != {"status": "CHARGING", "percentage": 85}:
     problems.append("battery-status: %r" % battery)

@@ -150,7 +150,7 @@
 }
 
 // Browse Files opens the filesystem through the File Provider extension,
-// which only some app targets embed (TermiOS's does not). Without it the row
+// which only some app targets embed (Termios's does not). Without it the row
 // would open nothing, so it is hidden.
 static BOOL file_provider_embedded(void) {
     NSURL *plugins = NSBundle.mainBundle.builtInPlugInsURL;

@@ -2,9 +2,9 @@
 #include "GuestARM64.xcconfig"
 #include "XtermRenderer.xcconfig"
 
-// TermiOS bundle and executable name. The ffmpeg and AOT bootstrap targets
+// Termios bundle and executable name. The ffmpeg and AOT bootstrap targets
 // include this file and set their own names.
-PRODUCT_NAME = TermiOS
+PRODUCT_NAME = Termios
 
 // ARM64 app release version, independent of inherited non-ARM64 targets.
 MARKETING_VERSION = 2.6.1

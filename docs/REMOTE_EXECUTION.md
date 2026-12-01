@@ -2,7 +2,7 @@
 
 `termios-remote` runs selected commands on a faster Linux or macOS machine over
 SSH while the project files, the editor or agent session and the terminal stay in
-the TermiOS guest. The guest interprets AArch64 code without a JIT, so compilers,
+the Termios guest. The guest interprets AArch64 code without a JIT, so compilers,
 bundlers and test runners are many times slower there than on a laptop, home
 server or cloud VM. When that machine answers, `termios-remote run -- make`
 mirrors the project to it, runs `make` there and copies the outputs back. When it
@@ -38,7 +38,7 @@ ln -sf /usr/local/lib/termios-remote/termios-remote /usr/local/bin/termios-remot
 
 The launcher loads `termios_remote.py` and `remote-helper.sh` from the directory
 of its resolved path. Keep that directory writable on the first run: the
-launcher stores the compiled module in `__pycache__` there (TermiOS sets
+launcher stores the compiled module in `__pycache__` there (Termios sets
 `PYTHONDONTWRITEBYTECODE=1` for guest programs, so Python does not write it on
 import), which saves about one second per start in the guest.
 
@@ -391,7 +391,7 @@ GitHub-hosted runners, December 2026, build host on the same runner over
 | Case | Result |
 |---|---|
 | `run -- true`, 200-file project, nothing changed, native client (x86-64 / AArch64) | 88–109 ms / 93 ms median wall time, of which 44–58 ms in the tool's phases (ssh exec 12–23 ms, copy-back check 30–35 ms) |
-| Same, client in the TermiOS guest | 1.6–1.7 s median wall time, of which 220 ms in the tool's phases; Python start-up (0.38 s) and module imports take the rest |
+| Same, client in the Termios guest | 1.6–1.7 s median wall time, of which 220 ms in the tool's phases; Python start-up (0.38 s) and module imports take the rest |
 | Ctrl-C until the remote command is gone | 64–114 ms native, 217 ms in the guest |
 | Unreachable host (connection refused), first and cached | 30–44 ms / 25–37 ms native, 1.46 s / 1.36 s in the guest |
 | Plain `ssh host true` from the guest (new connection) | 1.29 s |

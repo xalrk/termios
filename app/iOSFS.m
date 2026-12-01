@@ -517,7 +517,7 @@ NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mou
 
     if (![url startAccessingSecurityScopedResource]) {
         if (error != NULL)
-            *error = external_folder_mount_error(_EPERM, @"TermiOS does not have permission to access that item.");
+            *error = external_folder_mount_error(_EPERM, @"Termios does not have permission to access that item.");
         return nil;
     }
 

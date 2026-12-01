@@ -15,9 +15,9 @@ termios notify --list | --remove ID | --clear
 ```
 
 Posts a local notification with the words of `MESSAGE` as its body and
-`TITLE` as its title (default `TermiOS`). The fixed subtitle "From a Linux
+`TITLE` as its title (default `Termios`). The fixed subtitle "From a Linux
 program" marks its origin; `--subtitle` text follows it. The first use asks for permission to
-show notifications. Notifications appear while TermiOS is in the foreground as
+show notifications. Notifications appear while Termios is in the foreground as
 well. The command returns 0 once the notification is scheduled, 1 when
 notifications are not allowed or the system reports an error, and 2 for a
 usage error.
@@ -51,14 +51,14 @@ termios keepalive schedule ...
 termios keepalive location-data [on|off]
 ```
 
-`termios keepalive` keeps TermiOS running in the background with location, a
+`termios keepalive` keeps Termios running in the background with location, a
 silent audio session and, on iOS 26, a continued-processing task. MODE is auto
 (default: audio, and location once permitted), location, audio, continued,
 both, off or a list such as auto,continued. `doctor` explains
-why TermiOS is or is not protected. `termios-busy run -- COMMAND` holds the app
+why Termios is or is not protected. `termios-busy run -- COMMAND` holds the app
 while COMMAND runs and notifies when it ends; `termios-wake-lock` and
 `termios-wake-unlock` are aliases of on and off. Reading `/dev/location` needs
-`location-data on`, confirmed in TermiOS. Status files and the event log are
+`location-data on`, confirmed in Termios. Status files and the event log are
 under `/run/termios`. Reading `/run/termios` files gives read-only snapshots.
 See [Background work](../BACKGROUND.md).
 
@@ -72,7 +72,7 @@ termios download --forget ID
 ```
 
 Downloads an `http` or `https` URL with a background transfer, which iOS
-continues while TermiOS is suspended, and after iOS ends TermiOS to reclaim
+continues while Termios is suspended, and after iOS ends Termios to reclaim
 memory; a force quit from the app switcher cancels it (`--list` then shows it
 as failed). The command waits for the transfer and copies the result to
 `FILE` (by default the last part of the URL, in the current directory; that

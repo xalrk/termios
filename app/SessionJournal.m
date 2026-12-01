@@ -49,7 +49,7 @@ void keepalive_on_main(dispatch_block_t block) {
 
 // --- Private state ---
 //
-// The app's own records live in Library/Application Support/TermiOS/state,
+// The app's own records live in Library/Application Support/Termios/state,
 // which is never mounted into the guest. Guest programs see read-only copies
 // through device nodes under /run/termios (see Exports below); nothing the
 // guest writes is ever read back by the app.
@@ -60,7 +60,7 @@ NSString *journal_state_directory(void) {
     dispatch_once(&once, ^{
         NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
                 YES).firstObject;
-        NSString *app = [support stringByAppendingPathComponent:@"TermiOS"];
+        NSString *app = [support stringByAppendingPathComponent:@"Termios"];
         directory = [app stringByAppendingPathComponent:@"state"];
         // Writable while the phone is locked once it has been unlocked after
         // a restart; the system default, stated so nothing narrows it.
@@ -339,7 +339,7 @@ static NSObject *memory_lock;
 static void remove_old_shared_directory(void) {
     NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
             YES).firstObject;
-    NSString *old = [[support stringByAppendingPathComponent:@"TermiOS"] stringByAppendingPathComponent:@"run"];
+    NSString *old = [[support stringByAppendingPathComponent:@"Termios"] stringByAppendingPathComponent:@"run"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         struct stat st;
         if (lstat(old.fileSystemRepresentation, &st) != 0)

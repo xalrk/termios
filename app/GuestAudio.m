@@ -1,6 +1,6 @@
 // Guest commands for audio: recording from the microphone, speech recognition
 // of the microphone or an audio file, and the list of speech voices. They need
-// TermiOS in the foreground: the app does not declare the audio background mode.
+// Termios in the foreground: the app does not declare the audio background mode.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -181,7 +181,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return GUEST_EXIT_USAGE;
     }
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     if (!microphone_allowed()) {
@@ -294,7 +294,7 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return 1;
     }
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     dispatch_semaphore_t authorized = dispatch_semaphore_create(0);

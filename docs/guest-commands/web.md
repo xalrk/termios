@@ -65,7 +65,7 @@ The summary is the one JSON line without a `"console"` key:
 
 The command exits 0 when the page loaded with a status below 400 and every
 requested step succeeded, 1 when the load failed, the status was 400 or higher,
-a step failed or the sheet was closed before the load finished, 3 when TermiOS
+a step failed or the sheet was closed before the load finished, 3 when Termios
 was not in the foreground, 4 when the load or the whole automated run timed
 out, and 6 when another sheet is open.
 
@@ -126,7 +126,7 @@ Behaviour and limits:
 
 - A session is shown in a sheet with Close and Hide buttons, or, with
   `--headless`, kept in a window behind the terminal, where it still renders.
-  Either way the page runs only while TermiOS is in the foreground: iOS
+  Either way the page runs only while Termios is in the foreground: iOS
   suspends web content in the background. At most four sessions exist at once.
 - Each session has its own empty, non-persistent data store unless opened with
   `--persistent`, and the navigation rules of `termios preview` apply to what
@@ -160,8 +160,8 @@ Behaviour and limits:
   loses its logging for the rest of the session (a console entry says so).
 
 Exit statuses: 0 success, 1 a page-level failure (as reported in `error`), 2
-usage, 3 TermiOS not in the foreground, 4 timeout, 6 another sheet or alert
-is in the way. Once TermiOS is in the background the page is suspended, so
+usage, 3 Termios not in the foreground, 4 timeout, 6 another sheet or alert
+is in the way. Once Termios is in the background the page is suspended, so
 commands on a session then time out (4) rather than exiting 3.
 
 A worked example, testing a small form served from the guest:

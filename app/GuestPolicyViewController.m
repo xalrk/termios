@@ -362,7 +362,7 @@ static NSString *key_prompt(enum guest_capability capability) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return [NSString stringWithFormat:@"The latest %d requests since TermiOS started, newest first. Process "
+    return [NSString stringWithFormat:@"The latest %d requests since Termios started, newest first. Process "
             "names are given by the programs themselves.", GUEST_ACTIVITY_LIMIT];
 }
 
@@ -538,12 +538,12 @@ static const enum guest_capability listed_capabilities[] = {
             return @"In safe mode Linux programs can only read device information and play haptics. Turning it "
                     "off needs Face ID, Touch ID or the passcode. Settings are kept in the Keychain on this device.";
         case SECTION_CAPABILITIES:
-            return @"Always needs Face ID, Touch ID or the passcode for features that reach outside TermiOS. "
+            return @"Always needs Face ID, Touch ID or the passcode for features that reach outside Termios. "
                     "Shortcuts, installer, settings, file, script and data links are never opened by link, "
                     "whatever the settings.";
         case SECTION_SESSION:
-            return @"Session permissions last until TermiOS quits. Test requests let termios-permissions test "
-                    "show a real prompt that grants nothing; they turn off when TermiOS quits.";
+            return @"Session permissions last until Termios quits. Test requests let termios-permissions test "
+                    "show a real prompt that grants nothing; they turn off when Termios quits.";
     }
     return nil;
 }

@@ -61,7 +61,7 @@ static void test_missing_and_valid(void) {
     put(@"{\"state\":\"foreground\",\"heartbeat\":5000,\"version\":\"2.6.1 (1)\",\"memory_warnings\":2}");
     CHECK([launch_path(NULL)[@"summary"] isEqualToString:@"the app ran out of memory"]);
     put(@"{\"clean\":true,\"heartbeat\":5000,\"exit\":\"normal\"}");
-    CHECK([launch_path(NULL)[@"summary"] isEqualToString:@"TermiOS was quit"]);
+    CHECK([launch_path(NULL)[@"summary"] isEqualToString:@"Termios was quit"]);
     put(@"{\"state\":\"background\",\"heartbeat\":500,\"version\":\"2.6.1 (1)\"}");
     CHECK([launch_path(NULL)[@"summary"] isEqualToString:@"the phone restarted"]);
 }

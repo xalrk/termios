@@ -148,13 +148,13 @@ NSDictionary *journal_record_classify(NSDictionary *previous, double boot_time, 
     NSString *reason, *summary;
     if (clean) {
         reason = [NSString stringWithFormat:@"exited (%@)", previous[@"exit"] ?: @"normal"];
-        summary = @"TermiOS was quit";
+        summary = @"Termios was quit";
     } else if (boot_time > heartbeat + 1) {
         reason = @"the device restarted or shut down";
         summary = @"the phone restarted";
     } else if (version != nil && ![previous[@"version"] isEqual:version]) {
         reason = @"the app was updated or reinstalled";
-        summary = @"TermiOS was updated";
+        summary = @"Termios was updated";
     } else if ([state isEqualToString:@"background"]) {
         if (memory) {
             reason = @"terminated in the background, probably for memory";

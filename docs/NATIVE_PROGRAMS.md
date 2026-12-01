@@ -130,7 +130,7 @@ a function pointer stored in initialised data, is not rewritten.
   asynchronous Swift `main` are unsupported. If such a program calls `exit` on
   the main thread, the run ends with its status but the main thread never
   returns to the queue: the app stays responsive to touch while work queued
-  for the main thread stops, and TermiOS has to be restarted.
+  for the main thread stops, and Termios has to be restarted.
 - `atexit` handlers and static destructors do not run on `exit`.
 - Descriptors 0 to 2 are redirected for the whole process while the program
   runs. Output written after the run by leaked threads goes to the app's own
@@ -139,7 +139,7 @@ a function pointer stored in initialised data, is not rewritten.
   `SIGQUIT` or `SIGKILL` sent to the guest task abandons the run: the command
   returns 128 plus the signal number at once, descriptors 0 to 2 are restored,
   and the program's threads keep running, since they cannot be stopped safely.
-  The program is then refused until TermiOS restarts. Signals do not reach
+  The program is then refused until Termios restarts. Signals do not reach
   the program itself.
 - Once the program has finished, output it still writes, for example from a
   thread holding a duplicate of the output pipe, is forwarded for at most two

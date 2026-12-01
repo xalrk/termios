@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 // Exit statuses of a request (the shared convention of the guest commands):
-// 3 TermiOS was not in the foreground for a prompt, 4 nobody answered the
+// 3 Termios was not in the foreground for a prompt, 4 nobody answered the
 // prompt, 5 denied by policy (retrying does not help), 6 another permission
 // prompt stayed open, 7 rate limit: try again later (the wait is printed).
 #define GUEST_EXIT_BACKGROUND 3

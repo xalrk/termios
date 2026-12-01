@@ -211,7 +211,7 @@ static void describe_storage_locked(void) {
             break;
         case GUEST_POLICY_UNSAVED:
             snprintf(storage_text, sizeof(storage_text),
-                    "The latest change could not be saved (error %d); it applies until TermiOS quits.",
+                    "The latest change could not be saved (error %d); it applies until Termios quits.",
                     (int) storage_status);
             break;
     }
@@ -327,7 +327,7 @@ static NSString *claimed_process(void) {
 #ifndef GUEST_POLICY_STANDALONE
     struct task *task = current;
     if (task == NULL)
-        return @"TermiOS";
+        return @"Termios";
     char name[sizeof(task->comm) + 1] = {0}, parent_name[sizeof(task->comm) + 1] = {0};
     memcpy(name, task->comm, sizeof(task->comm));
     int pid = task->pid, parent_pid = 0;
@@ -532,7 +532,7 @@ static int request(enum guest_capability capability, const char *target, const c
         }
         int status = answer_status(capability, key, answer);
         if (status == GUEST_EXIT_BACKGROUND)
-            snprintf(last_status_text, sizeof(last_status_text), "TermiOS is not in the foreground to ask");
+            snprintf(last_status_text, sizeof(last_status_text), "Termios is not in the foreground to ask");
         else if (status == GUEST_EXIT_TIMEOUT)
             snprintf(last_status_text, sizeof(last_status_text), "no answer to the permission prompt");
         return status;

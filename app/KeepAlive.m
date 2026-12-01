@@ -47,7 +47,7 @@
 #define LAUNCH_FAILURE_LIMIT 3
 #define JOB_MAX_HOURS_DEFAULT 12
 
-static NSString *const DefaultsPrefix = @"TermiOSKeepAlive.";
+static NSString *const DefaultsPrefix = @"TermiosKeepAlive.";
 
 // --- State (main thread) ---
 
@@ -243,7 +243,7 @@ static void continued_update(void) {
         BGContinuedProcessingTask *task = continued_task;
         if (task == nil)
             return;
-        [task updateTitle:@"TermiOS" subtitle:jobs_subtitle()];
+        [task updateTitle:@"Termios" subtitle:jobs_subtitle()];
         int64_t progress = jobs_progress();
         // Apple: tasks reporting little or no progress are the first ended.
         task.progress.totalUnitCount = 100;
@@ -290,7 +290,7 @@ static void continued_start(void) {
         if (continued_blocked_for != nil && [continued_blocked_for isEqualToString:jobs_key()])
             return;
         if (!app_in_foreground()) {
-            continued_state = @"needs a job started with TermiOS in the foreground";
+            continued_state = @"needs a job started with Termios in the foreground";
             return;
         }
         // Each submission needs its own identifier: a repeated one is refused,
@@ -333,7 +333,7 @@ static void continued_start(void) {
             return;
         }
         BGContinuedProcessingTaskRequest *request = [[BGContinuedProcessingTaskRequest alloc]
-                initWithIdentifier:identifier title:@"TermiOS" subtitle:jobs_subtitle()];
+                initWithIdentifier:identifier title:@"Termios" subtitle:jobs_subtitle()];
         request.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyFail;
         NSError *error = nil;
         continued_identifier = identifier;
@@ -545,7 +545,7 @@ void keepalive_hold_briefly(NSString *reason) {
             task = UIBackgroundTaskInvalid;
         }
     };
-    task = [application beginBackgroundTaskWithName:[@"TermiOS " stringByAppendingString:reason]
+    task = [application beginBackgroundTaskWithName:[@"Termios " stringByAppendingString:reason]
             expirationHandler:end];
     if (task == UIBackgroundTaskInvalid)
         return;
@@ -650,7 +650,7 @@ static bool something_running(void) {
 static void did_enter_background(void) {
     UIApplication *application = UIApplication.sharedApplication;
     // A short task covers writing the journal and status files.
-    UIBackgroundTaskIdentifier flush = [application beginBackgroundTaskWithName:@"TermiOS flush"
+    UIBackgroundTaskIdentifier flush = [application beginBackgroundTaskWithName:@"Termios flush"
             expirationHandler:nil];
     journal_set(@"state", @"background");
     journal_event(@"background", gap_context());
@@ -659,14 +659,14 @@ static void did_enter_background(void) {
     // period iOS gives, and say before it ends that the jobs will pause.
     if (jobs.count > 0 && !something_running() && grace_task == UIBackgroundTaskInvalid) {
         background_task_state = @"grace";
-        grace_task = [application beginBackgroundTaskWithName:@"TermiOS busy jobs" expirationHandler:^{
+        grace_task = [application beginBackgroundTaskWithName:@"Termios busy jobs" expirationHandler:^{
             // Counted now: jobs may have ended since the app left the screen.
             unsigned long count = jobs.count;
             if (count > 0) {
-                NSString *advice = keepalive_disabled() ? @"Keep-alive is turned off in TermiOS." :
+                NSString *advice = keepalive_disabled() ? @"Keep-alive is turned off in Termios." :
                         @"termios-keepalive on keeps it running.";
-                guest_notify_post(@"termios-suspending", @"TermiOS is being suspended",
-                        [NSString stringWithFormat:@"%lu busy job%s will pause until TermiOS is opened again. %@",
+                guest_notify_post(@"termios-suspending", @"Termios is being suspended",
+                        [NSString stringWithFormat:@"%lu busy job%s will pause until Termios is opened again. %@",
                         count, count == 1 ? "" : "s", advice], false, false);
                 journal_event(@"suspending", [NSString stringWithFormat:@"%lu busy jobs", count]);
             }
@@ -898,7 +898,7 @@ static NSString *session_text(struct location_keepalive_state *location) {
         if (location->session)
             return @"held";
         if (location->session_waiting)
-            return @"waiting for TermiOS in the foreground";
+            return @"waiting for Termios in the foreground";
         return @"not held";
     }
     return @"not available before iOS 17";
@@ -1100,7 +1100,7 @@ static int keepalive_usage(int fd, const char *name) {
 
 static void keepalive_help(int fd, const char *name) {
     dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
-    dprintf(fd, "Keeps TermiOS running in the background. MODE is auto (default), location, audio,\n"
+    dprintf(fd, "Keeps Termios running in the background. MODE is auto (default), location, audio,\n"
             "continued, both, off, or a comma-separated list. \"off\" still holds the app while a\n"
             "job is busy (termios-busy); \"mode off\" holds nothing. See docs/BACKGROUND.md.\n");
 }
@@ -1473,7 +1473,7 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     if (denied)
         return denied;
     if (on != 0 && keepalive_disabled()) {
-        dprintf(stderr_fd, "%s: keep-alive is turned off by TermiOS (safe mode)\n", name);
+        dprintf(stderr_fd, "%s: keep-alive is turned off by Termios (safe mode)\n", name);
         return 1;
     }
     __block NSDictionary *status;
@@ -1512,9 +1512,9 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     int result = 0;
     if ([status[@"authorizations"][@"location"] isEqual:@"not determined"] &&
             [status[@"held"] containsObject:@"location"])
-        dprintf(stdout_fd, "location: waiting for permission; answer the prompt in TermiOS\n");
+        dprintf(stdout_fd, "location: waiting for permission; answer the prompt in Termios\n");
     if (location_failed) {
-        dprintf(stderr_fd, "%s: location permission is %s; allow location for TermiOS in Settings, or use "
+        dprintf(stderr_fd, "%s: location permission is %s; allow location for Termios in Settings, or use "
                 "mode audio\n", name, [status[@"authorizations"][@"location"] UTF8String]);
         result = 1;
     }
@@ -1554,17 +1554,17 @@ static int doctor_command(int stdout_fd) {
     if (continued_ok)
         [working addObject:@"the continued-processing task"];
     if (protected_now)
-        dprintf(stdout_fd, "Protected: yes. TermiOS keeps running in the background through %s.\n",
+        dprintf(stdout_fd, "Protected: yes. Termios keeps running in the background through %s.\n",
                 [working componentsJoinedByString:@" and "].UTF8String);
     else
-        dprintf(stdout_fd, "Protected: no. iOS suspends TermiOS a few seconds after it leaves the screen, and "
+        dprintf(stdout_fd, "Protected: no. iOS suspends Termios a few seconds after it leaves the screen, and "
                 "every program pauses until it is opened again.\n");
 
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     NSString *reason = status[@"reason"];
     NSUInteger jobs_count = [status[@"busy_jobs"] count];
     if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_DISABLED))])
-        [notes addObject:@"TermiOS has turned the keep-alive off (safe mode). Fix: turn safe mode off in TermiOS."];
+        [notes addObject:@"Termios has turned the keep-alive off (safe mode). Fix: turn safe mode off in Termios."];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
         [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios-keepalive on"];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))])
@@ -1585,12 +1585,12 @@ static int doctor_command(int stdout_fd) {
     if ([location[@"held"] boolValue]) {
         if ([location_permission isEqual:@"denied"] || [location_permission isEqual:@"restricted"])
             [notes addObject:[NSString stringWithFormat:@"Location is chosen but its permission is %@. Fix: allow "
-                    "location for TermiOS in Settings, Privacy & Security, Location Services, or use "
+                    "location for Termios in Settings, Privacy & Security, Location Services, or use "
                     "termios-keepalive mode audio.", location_permission]];
         else if ([location_permission isEqual:@"not determined"])
-            [notes addObject:@"Location permission has not been answered. Fix: open TermiOS and answer the prompt."];
+            [notes addObject:@"Location permission has not been answered. Fix: open Termios and answer the prompt."];
         if ([location[@"session"] hasPrefix:@"waiting"])
-            [notes addObject:@"The background location session starts the next time TermiOS is on screen."];
+            [notes addObject:@"The background location session starts the next time Termios is on screen."];
         id age = location[@"last_update_age"];
         if (age != NSNull.null && [age doubleValue] > 300)
             [notes addObject:[NSString stringWithFormat:@"No location update for %@. If the gap log shows "
@@ -1603,7 +1603,7 @@ static int doctor_command(int stdout_fd) {
     }
     if ([audio[@"held"] boolValue] && ![audio[@"running"] boolValue])
         [notes addObject:[NSString stringWithFormat:@"The audio session is not playing: %@. It restarts when the "
-                "interruption ends and when TermiOS returns to the screen.", audio[@"state"]]];
+                "interruption ends and when Termios returns to the screen.", audio[@"state"]]];
     if ([audio[@"interruptions"] unsignedIntegerValue] > 0)
         [notes addObject:[NSString stringWithFormat:@"Audio was interrupted %@ times since launch (calls, alarms, "
                 "Siri) and restarted %@ times.", audio[@"interruptions"], audio[@"restarts"]]];
@@ -1612,7 +1612,7 @@ static int doctor_command(int stdout_fd) {
         [notes addObject:@"Continued processing is unavailable: it needs iOS 26 and an installer that keeps the "
                 "task identifiers in step with the bundle identifier (SideStore does, AltStore does not)."];
     if ([location[@"readers"] intValue] > 0)
-        [notes addObject:[NSString stringWithFormat:@"%@ program(s) read /dev/location. That never keeps TermiOS "
+        [notes addObject:[NSString stringWithFormat:@"%@ program(s) read /dev/location. That never keeps Termios "
                 "running in the background by itself; termios-keepalive location-data off withdraws it.",
                 location[@"readers"]]];
     if ([status[@"low_power_mode"] boolValue])
@@ -1628,14 +1628,14 @@ static int doctor_command(int stdout_fd) {
     NSDictionary *schedule = status[@"schedule"];
     if (([schedule[@"refresh_minutes"] intValue] > 0 || [schedule[@"processing_minutes"] intValue] > 0) &&
             ![status[@"authorizations"][@"background_refresh"] isEqual:@"available"])
-        [notes addObject:@"Scheduled launches are set but Background App Refresh is off for TermiOS, so they never "
+        [notes addObject:@"Scheduled launches are set but Background App Refresh is off for Termios, so they never "
                 "happen. Fix: Settings, General, Background App Refresh."];
     NSDictionary *gaps = status[@"suspensions"];
     if (gaps[@"last"] != nil)
         [notes addObject:[NSString stringWithFormat:@"Last suspension: %@ (%@ since launch; "
                 "termios-keepalive gaps lists them).", gaps[@"last"], gaps[@"count"]]];
     else
-        [notes addObject:@"No suspension recorded since TermiOS started."];
+        [notes addObject:@"No suspension recorded since Termios started."];
     for (NSString *note in notes)
         dprintf(stdout_fd, "- %s\n", note.UTF8String);
     return protected_now ? 0 : 1;
@@ -1643,7 +1643,7 @@ static int doctor_command(int stdout_fd) {
 
 // Location data for guest programs (/dev/location) is a capability of its
 // own, off by default: keeping the app alive with location must not hand
-// coordinates to every program. Turning it on needs a tap in TermiOS.
+// coordinates to every program. Turning it on needs a tap in Termios.
 static int location_data_command(const char *action, int stdout_fd, int stderr_fd, const char *name) {
     if (strcmp(action, "status") == 0) {
         dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
@@ -1658,7 +1658,7 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     if (strcmp(action, "on") != 0)
         return keepalive_usage(stderr_fd, name);
     if (keepalive_disabled()) {
-        dprintf(stderr_fd, "%s: location data is turned off by TermiOS (safe mode)\n", name);
+        dprintf(stderr_fd, "%s: location data is turned off by Termios (safe mode)\n", name);
         return 1;
     }
     // The permission broker decides, with its own prompt.
@@ -1671,7 +1671,7 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
             void (^finish)(int)) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Share your location with programs?"
-                message:@"Until TermiOS quits, any program running in it can read your location from /dev/location."
+                message:@"Until Termios quits, any program running in it can read your location from /dev/location."
                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Don't Allow" style:UIAlertActionStyleCancel
                 handler:^(UIAlertAction *action) {
@@ -1810,8 +1810,8 @@ static int command_entry(void *context, const char *guest_file, int argc, char *
 
 static const char busy_script[] =
     "#!/bin/sh\n"
-    "# termios-busy: installed by TermiOS; replaced at each launch while this line is here.\n"
-    "# Marks work in progress, so TermiOS stays running in the background until it ends.\n"
+    "# termios-busy: installed by Termios; replaced at each launch while this line is here.\n"
+    "# Marks work in progress, so Termios stays running in the background until it ends.\n"
     "case \"$1\" in\n"
     "run)\n"
     "    shift\n"
@@ -1855,13 +1855,13 @@ static const char busy_script[] =
 
 static const char wake_lock_script[] =
     "#!/bin/sh\n"
-    "# termios-wake-lock: installed by TermiOS; replaced at each launch while this line is here.\n"
-    "# Like Termux's command: keeps TermiOS running until termios-wake-unlock.\n"
+    "# termios-wake-lock: installed by Termios; replaced at each launch while this line is here.\n"
+    "# Like Termux's command: keeps Termios running until termios-wake-unlock.\n"
     "exec termios-keepalive on \"$@\"\n";
 
 static const char wake_unlock_script[] =
     "#!/bin/sh\n"
-    "# termios-wake-unlock: installed by TermiOS; replaced at each launch while this line is here.\n"
+    "# termios-wake-unlock: installed by Termios; replaced at each launch while this line is here.\n"
     "exec termios-keepalive off \"$@\"\n";
 
 // Writes /usr/local/bin/NAME unless a file there was not written by the app

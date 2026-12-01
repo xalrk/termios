@@ -1,15 +1,15 @@
-# TermiOS manual
+# Termios manual
 
-This manual takes a new user from installing TermiOS to working in it every
+This manual takes a new user from installing Termios to working in it every
 day. It describes the app as the source code on this branch implements it.
-Nearly nothing in TermiOS has yet run on a physical iPhone or iPad: each
+Nearly nothing in Termios has yet run on a physical iPhone or iPad: each
 chapter says once what is not yet verified on a device, and
 [First session on a device](../DEVICE_DAY.md) is the checklist for finding
 out.
 
-## What TermiOS is
+## What Termios is
 
-TermiOS is a terminal app for iPhone and iPad with a Linux system inside it.
+Termios is a terminal app for iPhone and iPad with a Linux system inside it.
 The Linux system is Alpine Linux for 64-bit ARM, run by an interpreter inside
 the app, so ordinary Linux programs (the shell, `apk`, Python, Git, compilers)
 run unmodified on the phone, without a jailbreak, a virtual machine or a
@@ -17,10 +17,10 @@ server elsewhere. A command named `termios` lets those programs reach the
 phone: notifications, the share sheet, the Files app, the camera, Shortcuts
 and a web view for testing web pages.
 
-TermiOS is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit),
+Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit),
 which derives from [iSH](https://ish.app/).
 
-## What TermiOS is not
+## What Termios is not
 
 - Fast. Every instruction is interpreted, because iOS does not let an
   ordinary app generate machine code while it runs. Work that takes seconds on a laptop
@@ -30,7 +30,7 @@ which derives from [iSH](https://ish.app/).
   [Limits and known problems](troubleshooting.md#limits-and-known-problems).
 - A security boundary. Linux programs run inside the app's process; the iOS
   app sandbox is what protects the rest of the phone.
-- Always running. iOS suspends apps in the background; TermiOS has ways to
+- Always running. iOS suspends apps in the background; Termios has ways to
   stay awake, each with costs. See [Keeping work alive](background.md).
 - Available from the App Store. It is installed by sideloading, and no
   release has been published yet.
@@ -57,19 +57,19 @@ The manual uses one term for each concept.
 
 | Term | Meaning |
 |---|---|
-| guest | The Linux system inside TermiOS: its files, processes and users. "Guest program" means a Linux program. |
-| host | iOS and the TermiOS app around the guest. "Host path" means a path in the app's iOS storage. |
+| guest | The Linux system inside Termios: its files, processes and users. "Guest program" means a Linux program. |
+| host | iOS and the Termios app around the guest. "Host path" means a path in the app's iOS storage. |
 | session | One shell in the terminal, shown as a tab. A window holds up to nine. |
-| keep-alive | What TermiOS does to keep running while it is not on screen: location updates, a silent audio session or a continued-processing task. Controlled by `termios keepalive`. |
+| keep-alive | What Termios does to keep running while it is not on screen: location updates, a silent audio session or a continued-processing task. Controlled by `termios keepalive`. |
 | busy job | A piece of work that a guest program declares with `termios-busy`, so the keep-alive holds the app only while it runs. |
 | capability | One phone feature that the permission policy controls, such as `open.web` or `clipboard.read`. |
-| consent prompt | The native TermiOS window that asks whether a Linux program may use a capability. |
+| consent prompt | The native Termios window that asks whether a Linux program may use a capability. |
 | mount | A folder or file from the Files app made visible inside the guest, usually under `/mnt`. |
-| Inbox | The `~/Inbox` directory where files sent to TermiOS from other apps arrive. |
+| Inbox | The `~/Inbox` directory where files sent to Termios from other apps arrive. |
 
 Two commands share the word "doctor": `termios doctor` is another name for
 the whole self-test (`termios selftest`), and `termios keepalive doctor`
-explains only whether the keep-alive protects TermiOS right now.
+explains only whether the keep-alive protects Termios right now.
 
 Most phone commands exist in two spellings. `termios notify` and
 `termios-notify` are the same command; the hyphenated names exist for the

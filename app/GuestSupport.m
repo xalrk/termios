@@ -339,7 +339,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         return status;
     switch (status) {
         case GUEST_EXIT_BACKGROUND:
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             break;
         case GUEST_EXIT_BUSY:
             dprintf(stderr_fd, "%s: another command is showing a sheet or alert; try again when it is closed\n", name);

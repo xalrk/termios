@@ -172,7 +172,7 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
         if (settings.authorizationStatus != UNAuthorizationStatusAuthorized)
             return;
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-        content.title = title.length > 0 ? title : @"TermiOS";
+        content.title = title.length > 0 ? title : @"Termios";
         content.subtitle = @"From a Linux program";
         content.body = body ?: @"";
         content.sound = UNNotificationSound.defaultSound;

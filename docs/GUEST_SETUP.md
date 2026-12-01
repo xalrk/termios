@@ -1,6 +1,6 @@
 # Guest setup
 
-A new TermiOS installation starts in a bare Alpine Linux minirootfs: BusyBox,
+A new Termios installation starts in a bare Alpine Linux minirootfs: BusyBox,
 `apk` and little else. `termios-setup` turns it into a development machine:
 package repositories, a shell with a prompt that fits a phone screen, Git,
 SSH, and profiles for language toolchains and tools. It is a POSIX shell
@@ -274,7 +274,7 @@ reviewed script.
   device's free space through `termios-info`. Remove a toolchain with
   `apk del`, and clear `~/.cache`, `~/.npm` and `~/go/pkg/mod` when space runs
   low.
-- **Long installs.** iOS suspends TermiOS shortly after it leaves the
+- **Long installs.** iOS suspends Termios shortly after it leaves the
   foreground, which pauses every guest process, including `apk`. Run long
   installs with `--keepalive`, or run `termios-keepalive on` before starting
   and `termios-keepalive off` afterwards

@@ -1,6 +1,6 @@
 #!/bin/sh
-# TermiOS-managed: the self-test behind "termios selftest" (also "termios
-# doctor"). TermiOS installs this file at /usr/local/share/termios/selftest.sh
+# Termios-managed: the self-test behind "termios selftest" (also "termios
+# doctor"). Termios installs this file at /usr/local/share/termios/selftest.sh
 # and rewrites it at startup; the report format is described in
 # docs/SELFTEST.md.
 #
@@ -206,7 +206,7 @@ write_report() {
         printf '\n]}\n'
     } > "$REPORT_JSON.tmp" && mv "$REPORT_JSON.tmp" "$REPORT_JSON"
     {
-        echo "TermiOS self-test report ($FORMAT)"
+        echo "Termios self-test report ($FORMAT)"
         echo "run       $RUN"
         echo "device    $(facts | json_value model), $(facts | json_value os)"
         echo "app       $(facts | json_value bundle_id) $(facts | json_value app_version) ($(facts | json_value app_build))"
@@ -227,7 +227,7 @@ start_server() {
     cat > "$W/site/index.html" <<'HTML'
 <!doctype html>
 <meta name="viewport" content="width=device-width">
-<title>TermiOS self-test page</title>
+<title>Termios self-test page</title>
 <h1>Self-test page</h1>
 <form id="f"><input name="name" id="name"> <button id="go">Greet</button></form>
 <p id="out"></p>
@@ -391,7 +391,7 @@ c_devnull() {
 c_probe() {  # MODE EXPECTED [ARGUMENT...]
     mode=$1 want=$2
     shift 2
-    have_probe || { skip "native-probe is not installed (use TermiOS-probe.ipa)"; return; }
+    have_probe || { skip "native-probe is not installed (use Termios-probe.ipa)"; return; }
     file=$STATE/$RUN.probe-$mode.jsonl
     native-probe --json "$@" > "$file" 2> "$W/cmd.err" < /dev/null
     got=$?
@@ -596,12 +596,12 @@ c_alloc() {  # MODE
 }
 
 automatic() {
-    say "TermiOS self-test, run $RUN (Ctrl-C stops it; termios selftest --resume continues)"
+    say "Termios self-test, run $RUN (Ctrl-C stops it; termios selftest --resume continues)"
     say ""
     check app.facts 30 c_facts
     check app.device 5 c_fact model "model "
     check app.os 5 c_fact os ""
-    check app.version 15 expect_text 0 TermiOS termios version
+    check app.version 15 expect_text 0 Termios termios version
     check app.bundle-id 5 c_fact bundle_id ""
     check signature.signed 5 c_signed
     check signature.team 5 c_fact team_id ""
@@ -650,7 +650,7 @@ automatic() {
     check policy.no-offload 15 expect 127 env NO_OFFLOAD=1 termios help
 
     check compat.installed 15 c_compat_installed
-    check compat.info 30 expect_text 0 'TermiOS' termux-info
+    check compat.info 30 expect_text 0 'Termios' termux-info
     check compat.battery-status 30 expect_text 0 '"percentage"' termux-battery-status
     check compat.tts-engines 15 expect_text 0 '"name"' termux-tts-engines
     check compat.dialog-list 15 expect_text 0 'confirm - ' termux-dialog -l
@@ -744,13 +744,13 @@ i_dialog() {
 }
 i_notify() {
     step "The app may ask to send notifications. Allow it; a banner should follow."
-    termios notify -t "TermiOS self-test" "If you can read this banner, the notification test passed." > "$W/cmd.out" 2>&1
+    termios notify -t "Termios self-test" "If you can read this banner, the notification test passed." > "$W/cmd.out" 2>&1
     sleep 3
-    ask "Did a TermiOS banner appear at the top of the screen?" "" "$(head -c 120 "$W/cmd.out")"
+    ask "Did a Termios banner appear at the top of the screen?" "" "$(head -c 120 "$W/cmd.out")"
 }
 i_share() {
     step "A share sheet opens. Close it without choosing anything."
-    echo "TermiOS self-test share file" > "$W/share.txt"
+    echo "Termios self-test share file" > "$W/share.txt"
     termios share -T 120 "$W/share.txt" > "$W/cmd.out" 2>&1
     ask "Did the share sheet appear and close again?" "exit status $?"
 }
@@ -787,7 +787,7 @@ i_scan() {
 }
 i_speech() {
     step "Turn the volume up: the phone speaks a sentence."
-    termios say "This is the TermiOS self test." > "$W/cmd.out" 2>&1
+    termios say "This is the Termios self test." > "$W/cmd.out" 2>&1
     ask "Did you hear the sentence?"
 }
 i_haptic() {
@@ -804,24 +804,24 @@ i_torch() {
 }
 i_auth() {
     step "Face ID, Touch ID or the passcode is requested. Authenticate."
-    termios auth "TermiOS self-test" > "$W/cmd.out" 2>&1
+    termios auth "Termios self-test" > "$W/cmd.out" 2>&1
     code=$?
     if [ "$code" -eq 0 ]; then pass "authenticated"; else fail "exit $code: $(head -c 120 "$W/cmd.out")"; fi
 }
 i_shortcut() {
-    step "Shortcuts check. It needs a shortcut named 'TermiOS Self-Test': in the Shortcuts app tap +, add the action 'Text' containing ok, then the action 'Stop and Output' with that text, and name the shortcut TermiOS Self-Test."
-    answer=$(termios dialog choose -T 300 "Is there a shortcut named 'TermiOS Self-Test'?" Yes "Not now" 2> /dev/null)
+    step "Shortcuts check. It needs a shortcut named 'Termios Self-Test': in the Shortcuts app tap +, add the action 'Text' containing ok, then the action 'Stop and Output' with that text, and name the shortcut Termios Self-Test."
+    answer=$(termios dialog choose -T 300 "Is there a shortcut named 'Termios Self-Test'?" Yes "Not now" 2> /dev/null)
     [ "$answer" = Yes ] || { skip "no test shortcut"; return; }
-    out=$(termios shortcut -i ping -w 120 "TermiOS Self-Test" 2> "$W/cmd.err")
+    out=$(termios shortcut -i ping -w 120 "Termios Self-Test" 2> "$W/cmd.err")
     code=$?
     if [ "$code" -eq 0 ] && [ "$out" = ok ]; then pass "round trip returned ok"
     else fail "exit $code, output '$(one_line "$out")': $(head -c 120 "$W/cmd.err")"; fi
 }
 i_open_url() {
-    step "Safari opens example.com. Come back to TermiOS afterwards (swipe right on the bottom bar or use the app switcher)."
+    step "Safari opens example.com. Come back to Termios afterwards (swipe right on the bottom bar or use the app switcher)."
     termios open https://example.com/ > "$W/cmd.out" 2>&1 || { fail "exit $?: $(head -c 120 "$W/cmd.out")"; return; }
     sleep 3
-    ask "Did Safari open the page, and are you back in TermiOS?"
+    ask "Did Safari open the page, and are you back in Termios?"
 }
 i_preview() {
     start_server || { skip "no local server"; return; }
@@ -839,13 +839,13 @@ i_clipboard() {
     if [ "$(echo "$f" | json_value has_text)" != true ]; then
         skip "the clipboard holds no text; the automatic check covers it"; return
     fi
-    step "The clipboard is read and restored. If iOS asks whether TermiOS may paste, tap Allow Paste."
+    step "The clipboard is read and restored. If iOS asks whether Termios may paste, tap Allow Paste."
     cat "$CLIPBOARD" > "$W/clip.saved"
     if [ ! -s "$W/clip.saved" ]; then skip "pasting was not allowed; the clipboard was left alone"; return; fi
     clip_round_trip
 }
 i_keepalive() {
-    step "Background test: keep-alive is switched on (if iOS asks for location access, allow it), then a heartbeat is written every second for 90 seconds. Lock the phone now and unlock it after about a minute. Then come back to TermiOS."
+    step "Background test: keep-alive is switched on (if iOS asks for location access, allow it), then a heartbeat is written every second for 90 seconds. Lock the phone now and unlock it after about a minute. Then come back to Termios."
     termios keepalive on > "$W/cmd.out" 2>&1
     rm -f "$W/heartbeat" "$W/locked-io"
     if have_probe; then
@@ -879,7 +879,7 @@ i_keybar() {
 }
 
 guided() {
-    say "TermiOS guided self-test, run $RUN. Each step says what to do and asks"
+    say "Termios guided self-test, run $RUN. Each step says what to do and asks"
     say "Yes, No or Skip in a dialog. Ctrl-C stops; --interactive --resume continues."
     [ -s "$STATE/$RUN.facts.json" ] || check app.facts 30 c_facts
     check ask.dialog 330 i_dialog
@@ -912,6 +912,6 @@ finish
 trap - INT TERM
 if [ "$interactive" = 1 ]; then
     answer=$(termios dialog choose -T 300 "Share the self-test report now?" Share "Not now" 2> /dev/null)
-    [ "$answer" = Share ] && termios share -t "TermiOS self-test $RUN" "$REPORT_TEXT" "$REPORT_JSON"
+    [ "$answer" = Share ] && termios share -t "Termios self-test $RUN" "$REPORT_TEXT" "$REPORT_JSON"
 fi
 exit 0

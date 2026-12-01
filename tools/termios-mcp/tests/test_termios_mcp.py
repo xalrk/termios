@@ -31,7 +31,7 @@ ALL_TOOLS = [
     "phone_ask_confirm", "phone_ask_input", "phone_ask_choice", "phone_share", "phone_open_in", "phone_speak",
     "phone_haptic", "phone_run_shortcut", "phone_web_preview", "phone_keepalive", "phone_permissions",
 ]
-DENIED = "Denied by the user's TermiOS permission policy"
+DENIED = "Denied by the user's Termios permission policy"
 
 
 def server_env(tmp, bin_dir, extra=None):
@@ -420,7 +420,7 @@ class ToolTests(ServerTestCase):
         self.assertToolOk(result)
         self.assertEqual(result["structuredContent"]["model"], "iPhone15,2")
         self.assertTrue(result["structuredContent"]["inside_termios"])
-        self.assertEqual(result["structuredContent"]["termios_version"], "TermiOS 1.2 (120)")
+        self.assertEqual(result["structuredContent"]["termios_version"], "Termios 1.2 (120)")
         self.assertEqual(result["structuredContent"]["commands"], "termios")
         self.assertEqual(self.argv_of("termios-info"), [])
 
@@ -754,7 +754,7 @@ class PolicyOffTests(ServerTestCase):
         done = subprocess.run([sys.executable, SERVER, "--list-tools"], env=self.client.env, capture_output=True,
                               text=True, timeout=30)
         self.assertRegex(done.stdout, r"phone_run_shortcut\s+off by permission policy \(shortcut\)")
-        self.assertRegex(done.stdout, r"commands: termios \(TermiOS 1.2 \(120\)\)")
+        self.assertRegex(done.stdout, r"commands: termios \(Termios 1.2 \(120\)\)")
 
 
 class PolicyUnreadableTests(ServerTestCase):
@@ -855,7 +855,7 @@ class MissingCommandTests(unittest.TestCase):
                 result = client.call("phone_device_info")
                 self.assertFalse(result["isError"])
                 self.assertFalse(result["structuredContent"]["inside_termios"])
-                self.assertIn("Not running inside TermiOS", text_of(result))
+                self.assertIn("Not running inside Termios", text_of(result))
                 response = client.request("tools/call", {"name": "phone_haptic"})
                 self.assertEqual(response["error"]["code"], -32602)
             finally:

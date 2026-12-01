@@ -15,7 +15,7 @@ void native_programs_init(void);
 // unless a file already exists there. Call at startup with the root mounted.
 void native_command_install_stub(const char *name);
 
-// Writes a guest file the app manages (marked "TermiOS-managed" in its first
+// Writes a guest file the app manages (marked "Termios-managed" in its first
 // 512 bytes), replacing an older managed version or a placeholder but never a
 // file someone else put there. Creates parent directories.
 void native_command_install_managed(const char *path, const void *content, size_t length, bool executable);

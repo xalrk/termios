@@ -386,7 +386,7 @@ void inbound_files_open_url_contexts(NSSet<UIOpenURLContext *> *contexts) {
     for (UIOpenURLContext *context in contexts) {
         // termios:// URLs are callbacks for guest commands and never carry
         // content; only file URLs, which iOS hands over after the user chose
-        // TermiOS, are imported.
+        // Termios, are imported.
         if (!context.URL.isFileURL)
             continue;
         TermiosInboundItem *item = [TermiosInboundItem new];
@@ -622,7 +622,7 @@ static TermiosDropTarget *drop_target;
 
 // Drops go to the deepest view with a drop interaction that accepts them.
 // WebKit's own interaction inside the terminal's web view would take every
-// drop and do nothing with files, so it is removed and TermiOS's is added to
+// drop and do nothing with files, so it is removed and Termios's is added to
 // the web view.
 static void install_drop(UIView *view) {
     if ([view isKindOfClass:WKWebView.class]) {

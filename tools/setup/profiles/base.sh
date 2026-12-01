@@ -174,7 +174,7 @@ base_dotfiles() {
     _editor=nano
     [ "$TS_EDITOR" = vim ] && _editor='vi'
     ts_block "$_home/.profile" env <<EOF
-# Login environment. The TermiOS terminal understands xterm-256color.
+# Login environment. The Termios terminal understands xterm-256color.
 export TERM="\${TERM:-xterm-256color}"
 [ "\$TERM" = dumb ] || export COLORTERM="\${COLORTERM:-truecolor}"
 export LANG="\${LANG:-C.UTF-8}" CHARSET=UTF-8

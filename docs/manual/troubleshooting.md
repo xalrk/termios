@@ -1,6 +1,6 @@
 # Self-test and troubleshooting
 
-Part of the [TermiOS manual](README.md). [Self-test](../SELFTEST.md) is the
+Part of the [Termios manual](README.md). [Self-test](../SELFTEST.md) is the
 reference for the report format. The self-test runs on Linux in CI as far as
 it can without a phone; its results on a device are what it exists to find
 out.
@@ -19,7 +19,7 @@ its own process with a time limit, so a check that hangs or crashes costs
 only that check. The report is written to two files in the home directory,
 `~/termios-selftest-RUN.txt` for reading and `~/termios-selftest-RUN.json`
 for comparing, where `RUN` is the start time. Each check is `PASS`, `FAIL`,
-`WARN` (a problem that does not mean TermiOS is broken, such as no network),
+`WARN` (a problem that does not mean Termios is broken, such as no network),
 `SKIP` or `INFO` (a measurement).
 
 To report a problem, send both report files; `termios share
@@ -36,14 +36,14 @@ is the full checklist for a new phone or build.
 
 | Symptom | Cause and fix |
 |---|---|
-| Exit status 3, "TermiOS is not in the foreground" | The command shows something on screen. Run it with TermiOS open; in scripts, retry later. |
+| Exit status 3, "Termios is not in the foreground" | The command shows something on screen. Run it with Termios open; in scripts, retry later. |
 | Exit status 6 | Another command's sheet or alert is open. Close it, or wait for that command. |
 | Exit status 4 | Nobody answered within the time limit (600 seconds by default; `-T` changes it). |
 | "the command provided by the app is unavailable", or status 127 | The app did not handle the command. `NO_OFFLOAD=1` in the environment turns the commands off; otherwise run `termios selftest` and report the `commands.*` and `policy.*` results. |
 | A different program runs | Only `/usr/local/bin/termios` (and the other names in `/usr/local/bin`) reach the app. Check `command -v termios`. |
-| `cat /dev/location` says "Permission denied" | Run `termios keepalive location-data on` and confirm in TermiOS. It is off at every launch. |
+| `cat /dev/location` says "Permission denied" | Run `termios keepalive location-data on` and confirm in Termios. It is off at every launch. |
 | A Shortcut returns nothing | The shortcut has to end with an action that outputs text, such as **Stop and Output**. |
-| `termios web` steps time out | The page runs only while TermiOS is on screen. |
+| `termios web` steps time out | The page runs only while Termios is on screen. |
 
 ### Background work
 
@@ -51,10 +51,10 @@ is the full checklist for a new phone or build.
 |---|---|
 | Programs pause when the phone locks | Run `termios keepalive doctor`; it names what is missing. |
 | Keep-alive stops by itself | It lets go at 20 percent battery or when the phone is hot; `termios keepalive status` says so. |
-| No notification when a busy job ends | Notifications were not allowed. Run `termios notify test` once and allow them, or turn them on for TermiOS in the iOS Settings app. |
+| No notification when a busy job ends | Notifications were not allowed. Run `termios notify test` once and allow them, or turn them on for Termios in the iOS Settings app. |
 | `termios keepalive on location` exits 1 | Location permission was denied; allow it in the iOS Settings app, or use the `audio` mode. |
 | Continued processing is unavailable | It needs iOS 26, and does not work when AltStore installed the app. |
-| TermiOS restarted and the programs are gone | iOS ended the app. `termios keepalive last-exit` gives the likely reason; for memory, see `termios keepalive memory`. |
+| Termios restarted and the programs are gone | iOS ended the app. `termios keepalive last-exit` gives the likely reason; for memory, see `termios keepalive memory`. |
 
 ### Files
 
@@ -71,16 +71,16 @@ is the full checklist for a new phone or build.
 
 | Symptom | Cause and fix |
 |---|---|
-| TermiOS does not open after a week | The free signature expired. Refresh it in SideStore or AltStore; the files are kept. |
-| The terminal does not start after changing Launch cmd or Boot cmd | Turn on **Recovery Mode** for TermiOS in the iOS Settings app, open TermiOS, fix the command, then turn Recovery Mode off. |
-| The terminal went blank and reloaded | iOS ended the terminal's web view; TermiOS reloads it and replays the last output. Programs keep running. |
+| Termios does not open after a week | The free signature expired. Refresh it in SideStore or AltStore; the files are kept. |
+| The terminal does not start after changing Launch cmd or Boot cmd | Turn on **Recovery Mode** for Termios in the iOS Settings app, open Termios, fix the command, then turn Recovery Mode off. |
+| The terminal went blank and reloaded | iOS ended the terminal's web view; Termios reloads it and replays the last output. Programs keep running. |
 | `ip addr` prints nothing | Interface listing is not available in the app; use `termios network`. |
 | `/run/termios` is empty | OpenRC (or another program) mounted a new `/run` over it. |
 | Everything is broken | Settings > Reset Rootfs replaces the Linux system with a fresh one. Everything in the guest is lost, so export it first in Settings > Filesystems if it still starts. |
 
 ## Limits and known problems
 
-- Not yet verified on a device. TermiOS builds and its Linux side is tested
+- Not yet verified on a device. Termios builds and its Linux side is tested
   in CI, but nothing has been run on an iPhone or iPad yet.
 - No release has been published; the app is built from source or the
   workflow's artifacts.
@@ -103,6 +103,6 @@ is the full checklist for a new phone or build.
   directory.
 - The welcome message, some Settings screens and the version line still say
   ios-linuxkit.
-- The security boundary is the iOS app sandbox, not TermiOS: a Linux
+- The security boundary is the iOS app sandbox, not Termios: a Linux
   program that exploits a bug in the interpreter runs with the app's rights
   ([SECURITY.md](../../SECURITY.md)).

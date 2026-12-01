@@ -12,7 +12,7 @@ termios pick [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY
 Shows the system photo picker and copies the photos (videos with `-v`, either
 with `-a`) the user picks, up to `COUNT` (default 1, at most 50), into
 `DIRECTORY` in the guest, without overwriting existing files. The picker runs
-outside TermiOS and gives the app only what the user picks, so no photo
+outside Termios and gives the app only what the user picks, so no photo
 library permission is involved. Prints `{"files": [...], "failed": N}` with
 the guest paths and the number of picked items that could not be copied;
 exits 1 when the picker is cancelled or none of the picked items could be
@@ -42,7 +42,7 @@ termios contacts [-m] [-T SECONDS]
 
 Shows the system contact picker and prints the contact the user picks (several
 with `-m`) as JSON: names, organisation, phone numbers and email addresses. The
-picker runs outside TermiOS, so no contacts permission is involved and only
+picker runs outside Termios, so no contacts permission is involved and only
 the chosen contacts are returned.
 
 ## termios scan
@@ -103,7 +103,7 @@ microphone and `say` exit 6 while another of them holds the audio session
 
 `voices` lists the voices `termios say -l` can use. The first use of the
 microphone and of speech recognition each ask for permission. Recording and
-listening need TermiOS in the foreground (exit 3 otherwise), since the app
+listening need Termios in the foreground (exit 3 otherwise), since the app
 does not declare background audio. Once permission is granted, iOS shows its
 own recording indicator but asks nothing further; the alert above is
-TermiOS's own sign.
+Termios's own sign.

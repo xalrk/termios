@@ -294,7 +294,7 @@ static const NSUInteger kMaximumSessions = 9;
     NSMutableArray<NSString *> *environment = [@[
         @"TERM=xterm-256color",
         @"COLORTERM=truecolor",
-        @"TERM_PROGRAM=TermiOS",
+        @"TERM_PROGRAM=Termios",
         @"LANG=C.UTF-8",
     ] mutableCopy];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];

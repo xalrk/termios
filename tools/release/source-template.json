@@ -1,18 +1,18 @@
 {
-  "name": "TermiOS",
+  "name": "Termios",
   "identifier": "dev.termios.source",
   "subtitle": "Linux terminal for iPhone and iPad",
-  "description": "Release builds of TermiOS, published from {repo} on GitHub.",
+  "description": "Release builds of Termios, published from {repo} on GitHub.",
   "iconURL": "https://raw.githubusercontent.com/{repo}/{commit}/docs/icon-256.png",
   "website": "https://github.com/{repo}",
   "tintColor": "#3A3A3C",
   "apps": [
     {
-      "name": "TermiOS",
+      "name": "Termios",
       "bundleIdentifier": "dev.termios.app",
-      "developerName": "TermiOS contributors",
+      "developerName": "Termios contributors",
       "subtitle": "Linux terminal for iPhone and iPad",
-      "localizedDescription": "TermiOS runs an AArch64 Alpine Linux userland inside an iOS app, with no virtual machine, jailbreak or JIT. Linux programs run unmodified under an interpreter, with a Linux-compatible kernel implemented in user space. It is a fork of ios-linuxkit, which derives from iSH.",
+      "localizedDescription": "Termios runs an AArch64 Alpine Linux userland inside an iOS app, with no virtual machine, jailbreak or JIT. Linux programs run unmodified under an interpreter, with a Linux-compatible kernel implemented in user space. It is a fork of ios-linuxkit, which derives from iSH.",
       "iconURL": "https://raw.githubusercontent.com/{repo}/{commit}/docs/icon-256.png",
       "tintColor": "#3A3A3C",
       "category": "developer",

@@ -456,7 +456,7 @@ ts_keepalive_start() {
     if [ "$TS_KEEPALIVE" = 1 ] && [ -x /usr/local/bin/termios-keepalive ]; then
         /usr/local/bin/termios-keepalive on >/dev/null 2>&1 && TS_KEEPALIVE_ON=1
     elif [ -x /usr/local/bin/termios-keepalive ] && [ "$TS_KEEPALIVE" = 0 ]; then
-        ts_say "Tip: long installs stop when TermiOS is in the background; --keepalive keeps it running."
+        ts_say "Tip: long installs stop when Termios is in the background; --keepalive keeps it running."
     fi
 }
 
@@ -613,7 +613,7 @@ Commands:
 Options:
   -y, --yes        accept the plan and use defaults for unanswered questions
   -n, --dry-run    print what would change without changing anything
-      --keepalive  keep TermiOS running in the background during the run
+      --keepalive  keep Termios running in the background during the run
   -h, --help       print this help
 
 Answers can be given as environment variables, for example

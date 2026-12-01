@@ -20,7 +20,7 @@ termios selftest --resume           # continue the latest run where it stopped
 
 ## How it runs
 
-The self-test is a shell script that TermiOS installs at
+The self-test is a shell script that Termios installs at
 `/usr/local/share/termios/selftest.sh` and rewrites at startup; the app's
 `termios` command hands `selftest` and `doctor` to it through the small
 dispatcher script at `/usr/local/bin/termios`, so it runs as an ordinary guest
@@ -55,7 +55,7 @@ interrupted:
  "summary":{"PASS":70,"FAIL":2,"WARN":0,"SKIP":4,"INFO":22},
  "facts":{...},
  "checks":[
-{"id":"app.version","status":"PASS","seconds":0.3,"detail":"exit 0, output has TermiOS"},
+{"id":"app.version","status":"PASS","seconds":0.3,"detail":"exit 0, output has Termios"},
 {"id":"probe.default","status":"PASS","seconds":4.1,"detail":"exit 7, 61 lines, 3 calls failed","data":[{"check":"...","result":"..."}]}
 ]}
 ```
@@ -74,7 +74,7 @@ interrupted:
 |---|---|
 | `PASS` | The check did what it should. |
 | `FAIL` | It did not, timed out, or did not finish. |
-| `WARN` | A failure that does not mean TermiOS is broken, such as no network. |
+| `WARN` | A failure that does not mean Termios is broken, such as no network. |
 | `SKIP` | Not applicable or not possible here; the detail says why. |
 | `INFO` | A measurement or fact, not a verdict. |
 
@@ -93,7 +93,7 @@ checks and new fields can appear within `termios-selftest/1`.
 | `policy.*` | Usage errors and refusals that must happen before any UI: URLs `termios open` refuses, bad options and missing files, and `NO_OFFLOAD=1` reaching the placeholder. |
 | `compat.*` | The Termux compatibility commands are installed, and their harmless paths work: `termux-info`, `termux-battery-status`, `termux-tts-engines`, `termux-dialog -l`, `termux-sensor -l`, `termux-reload-settings`, `pkg help`, an impossible command (`termux-sms-send` exits 1) and a usage error. |
 | `io.*` | Output is byte-identical through a pipe and a file; a command writes to the terminal and runs with `/dev/null` as stdin; SIGTERM stops a running command at once. |
-| `probe.*` | With `TermiOS-probe.ipa` only: the probe's default run, `--return`, `--exit` and `--symbols` with their exit statuses and every line as data; stdin through a pipe and from `/dev/null`; SIGTERM ending a sleeping native program with status 143. |
+| `probe.*` | With `Termios-probe.ipa` only: the probe's default run, `--return`, `--exit` and `--symbols` with their exit statuses and every line as data; stdin through a pipe and from `/dev/null`; SIGTERM ending a sleeping native program with status 143. |
 | `web.*` | `termios serve` serves a test page; a headless `termios web` session opens it, reads, queries, fills, clicks, waits, collects console output, writes a snapshot that must be a PNG, navigates to a second loopback page, reports a missing element and closes; a public page cannot send its own tab to the loopback page; `termios preview` evaluates a script and saves a snapshot. |
 | `net.*` | DNS and HTTPS to `example.com` (warnings only). |
 | `bench.*` | An emulated CPU loop, the probe's native CPU loop with thermal and low-power samples, 32 MiB written with fsync and read back, and 500 small files. |
@@ -116,7 +116,7 @@ snapshot; the clipboard when it holds text (tap Allow Paste); keep-alive while
 the phone is locked; and, when attached, a hardware keyboard and the key bar.
 At the end it offers to share the report through the share sheet.
 
-The Shortcuts step needs a shortcut named `TermiOS Self-Test`: in the Shortcuts
+The Shortcuts step needs a shortcut named `Termios Self-Test`: in the Shortcuts
 app tap +, add the action Text containing `ok`, then the action Stop and Output
 with that text, and save it under that name. Without one, answer "Not now" and
 the step is skipped.

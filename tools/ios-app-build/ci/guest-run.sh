@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build every sample inside the TermiOS guest: install the toolchain with apk,
+# Build every sample inside the Termios guest: install the toolchain with apk,
 # stage the tool directory and run ios-app-build under the interpreter. Each
 # step is a separate ish process, timed on the host with its peak resident set
 # size (all guest processes run inside that one host process).

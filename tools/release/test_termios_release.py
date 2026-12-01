@@ -27,7 +27,7 @@ def load_template():
 
 def facts(version="2026.12.0", build="828.5", size=1234, sha=SHA, **extra):
     result = {
-        "app": "TermiOS.app",
+        "app": "Termios.app",
         "bundleIdentifier": "dev.termios.app",
         "version": version,
         "buildVersion": build,
@@ -112,7 +112,7 @@ class UrlTests(unittest.TestCase):
     def test_download_url(self):
         self.assertEqual(
             tr.download_url(REPO, "termios-v2026.12.0", tr.asset_name("2026.12.0")),
-            "https://github.com/example/termios/releases/download/termios-v2026.12.0/TermiOS-2026.12.0.ipa")
+            "https://github.com/example/termios/releases/download/termios-v2026.12.0/Termios-2026.12.0.ipa")
 
     def test_raw_url(self):
         self.assertEqual(tr.raw_url(REPO, "source", "apps.json"),
@@ -131,7 +131,7 @@ class FactsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def make_ipa(self):
-        path = os.path.join(self.tmp.name, "TermiOS.ipa")
+        path = os.path.join(self.tmp.name, "Termios.ipa")
         info = {
             "CFBundleIdentifier": "dev.termios.app",
             "CFBundleShortVersionString": "2026.12.0",
@@ -144,10 +144,10 @@ class FactsTests(unittest.TestCase):
         extension = {"CFBundleIdentifier": "dev.termios.app.ext",
                      "NSMicrophoneUsageDescription": "Microphone."}
         with zipfile.ZipFile(path, "w") as z:
-            z.writestr("Payload/TermiOS.app/Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
-            z.writestr("Payload/TermiOS.app/TermiOS", b"\0" * 16)
-            z.writestr("Payload/TermiOS.app/PlugIns/Ext.appex/Info.plist", plistlib.dumps(extension))
-            z.writestr("Payload/TermiOS.app/Frameworks/X.framework/Info.plist",
+            z.writestr("Payload/Termios.app/Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+            z.writestr("Payload/Termios.app/Termios", b"\0" * 16)
+            z.writestr("Payload/Termios.app/PlugIns/Ext.appex/Info.plist", plistlib.dumps(extension))
+            z.writestr("Payload/Termios.app/Frameworks/X.framework/Info.plist",
                        plistlib.dumps({"NSSiriUsageDescription": "not an extension"}))
         return path
 
@@ -206,7 +206,7 @@ class SourceTests(unittest.TestCase):
             "buildVersion": "828.5",
             "date": DATE,
             "localizedDescription": "Changes since v2.6.1:\n• Example",
-            "downloadURL": "https://github.com/example/termios/releases/download/termios-v2026.12.0/TermiOS-2026.12.0.ipa",
+            "downloadURL": "https://github.com/example/termios/releases/download/termios-v2026.12.0/Termios-2026.12.0.ipa",
             "size": 1234,
             "sha256": SHA,
             "minOSVersion": "15.0",
@@ -330,11 +330,11 @@ class NotesTests(unittest.TestCase):
             subjects=subjects, sha256=SHA, size=1234,
             source_url=tr.raw_url(REPO, "source", "apps.json"),
             install_doc_url="https://github.com/example/termios/blob/termios-v2026.12.0/docs/INSTALLING.md",
-            asset="TermiOS-2026.12.0.ipa")
+            asset="Termios-2026.12.0.ipa")
 
     def test_contents(self):
         text = self.notes(["Add a thing", "Fix a thing"])
-        self.assertIn("TermiOS 2026.12.0 (build 828.5), based on ios-linuxkit 2.6.1.", text)
+        self.assertIn("Termios 2026.12.0 (build 828.5), based on ios-linuxkit 2.6.1.", text)
         self.assertIn("## Changes since v2.6.1", text)
         self.assertIn("- Add a thing\n- Fix a thing", text)
         self.assertIn(SHA, text)
@@ -356,10 +356,10 @@ class NotesTests(unittest.TestCase):
 class PublishTests(unittest.TestCase):
     def test_first_publish_has_no_parent(self):
         tree, commit = tr.publish_commit_requests(
-            files={"apps.json": "b1"}, parent=None, parent_tree=None, message="Publish TermiOS 2026.12.0")
+            files={"apps.json": "b1"}, parent=None, parent_tree=None, message="Publish Termios 2026.12.0")
         self.assertNotIn("base_tree", tree)
         self.assertEqual(tree["tree"], [{"path": "apps.json", "mode": "100644", "type": "blob", "sha": "b1"}])
-        self.assertEqual(commit, {"message": "Publish TermiOS 2026.12.0", "parents": []})
+        self.assertEqual(commit, {"message": "Publish Termios 2026.12.0", "parents": []})
 
     def test_later_publish_builds_on_parent(self):
         tree, commit = tr.publish_commit_requests(

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Guest-side checks for the termios command, run inside TermiOS (for example
+# Guest-side checks for the termios command, run inside Termios (for example
 # by a simulator job). Covers the commands that need no user interaction and
 # the web driver against a local server. Prints PASS, FAIL or SKIP per check
 # and exits 1 when anything failed.
@@ -42,7 +42,7 @@ fi
 check "help exits 0" 0 termios help
 contains "help lists web" "web"
 check "version exits 0" 0 termios version
-contains "version names TermiOS" "TermiOS"
+contains "version names Termios" "Termios"
 check "hyphenated alias" 0 termios-version
 check "unknown subcommand exits 2" 2 termios no-such-subcommand
 check "info exits 0" 0 termios info
@@ -87,7 +87,7 @@ if [ $? -eq 127 ]; then pass "NO_OFFLOAD=1 reaches the placeholder"; else fail "
 # --- Web driver against a local server ---
 cat > "$WORK/index.html" <<'HTML'
 <!doctype html>
-<title>TermiOS test page</title>
+<title>Termios test page</title>
 <h1>Test page</h1>
 <form id="f"><input name="name" id="name"> <select id="color"><option>red</option><option>blue</option></select>
 <button id="go">Greet</button></form>
@@ -148,7 +148,7 @@ else
     wait_for_server || sleep 2
     URL="http://127.0.0.1:$PORT/index.html"
     check "web open" 0 termios web open --headless --session t "$URL"
-    contains "web open reports the title" "TermiOS test page"
+    contains "web open reports the title" "Termios test page"
     check "web text of h1" 0 termios web --session t text h1
     contains "web text matches" "Test page"
     check "web query finds the input" 0 termios web --session t query '#name'
@@ -213,7 +213,7 @@ else
     check "web close --all without a default session" 0 termios web --session t close --all
     contains "web close --all closed them" '"count":2' 
     check "preview with script and snapshot" 0 termios preview -e 'document.title' -s preview.png "$URL"
-    contains "preview result" 'TermiOS test page'
+    contains "preview result" 'Termios test page'
     termios ocr page.png > "$WORK/out" 2> "$WORK/err"
     status=$?
     if [ "$status" -ne 0 ] && grep -qi 'vision\|request\|not available' "$WORK/err"; then

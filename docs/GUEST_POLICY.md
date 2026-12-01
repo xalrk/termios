@@ -5,7 +5,7 @@ Programs in the Linux guest reach phone features through the
 `/dev/location` devices. Some of those programs read untrusted content: an
 agent program steered by text in a web page, an issue or a tool result uses
 the commands exactly as documented, and a malicious package calls them
-directly. TermiOS therefore decides natively, outside the guest, which
+directly. Termios therefore decides natively, outside the guest, which
 requests go ahead. The guest can neither read nor change that decision.
 
 The parts:
@@ -70,7 +70,7 @@ Exit statuses of a request that did not go through:
 | Status | Meaning | What a program does |
 |---|---|---|
 | 5 | Denied by policy or by the user (`NAME: denied by policy (CAPABILITY TARGET: REASON)`). | Stop; do not retry in a loop. |
-| 3 | TermiOS could not ask: not in the foreground, or no prompt was possible. | Retry when the user is back. |
+| 3 | Termios could not ask: not in the foreground, or no prompt was possible. | Retry when the user is back. |
 | 4 | Nobody answered the prompt within 60 seconds. | Retry later or tell the user. |
 | 6 | Busy: another prompt stayed open, or another dialog is open. | Retry shortly. |
 | 7 | Rate limit or prompt limit; stderr names the wait (`try again in N s`). | Retry after the wait. |
@@ -78,7 +78,7 @@ Exit statuses of a request that did not go through:
 
 Waits of up to 10 seconds for a rate or prompt token are waited out inside the
 request, so two quick `termios open` calls both succeed. A system alert (a
-permission request from iOS, Control Center, a call banner) leaves TermiOS
+permission request from iOS, Control Center, a call banner) leaves Termios
 inactive for a moment; a prompt waits up to 5 seconds for it to become active
 again before it answers 3.
 
@@ -94,7 +94,7 @@ for `clipboard.read`, whatever its other flags. `termios keepalive location-data
 ## Capabilities
 
 Levels, from the most restrictive: `off`, `ask` (every time), `session` (ask
-once, then allowed until TermiOS quits; per target where the capability has
+once, then allowed until Termios quits; per target where the capability has
 targets) and `always`.
 
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
@@ -244,7 +244,7 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   began. Every touch that begins anywhere but on a live Allow button, any
   change of the card's frame or size class, a keyboard frame change, the
   prompt losing key status and the app becoming active restart the 600 ms.
-- **Foreground only.** No prompt is shown while TermiOS is not active in the
+- **Foreground only.** No prompt is shown while Termios is not active in the
   foreground, and a prompt is withdrawn (status 3) when the app moves to the
   background. A prompt waits at most 60 seconds, not counting the time spent
   confirming and authenticating after Allow (up to 3 minutes in all); Ctrl-C
@@ -289,7 +289,7 @@ that present outside the one-at-a-time order, such as the `termios web`
 session sheet, still present from the main window, and closing them dismisses
 only what that window presented, so they cannot cover or close the prompt.
 
-TermiOS asks for permission only in this prompt, never in the terminal and
+Termios asks for permission only in this prompt, never in the terminal and
 never in an alert titled by a Linux program.
 
 ## Storage
@@ -303,19 +303,19 @@ stored in `NSUserDefaults` or in any file.
 - No item: the table defaults.
 - An item that exists but cannot be read or parsed: safe mode, retried every
   30 seconds, since the item may have held stricter settings.
-- A change that cannot be saved applies until TermiOS quits, and settings say
+- A change that cannot be saved applies until Termios quits, and settings say
   so.
-- Re-signing TermiOS under another team changes its access group, so the
+- Re-signing Termios under another team changes its access group, so the
   policy returns to the defaults, safe mode included; settings show the
   storage state.
 - When the signed app has no usable access group (error -34018), the item is
   kept in the app's default group and settings warn about it: some signers
   make that group shared by every app of the team.
-- TermiOS has to run as a standalone app. Inside LiveContainer it would share
+- Termios has to run as a standalone app. Inside LiveContainer it would share
   a keychain and a container with other apps.
 
 Session grants, cooldowns, rate limits and the activity log are kept in
-memory and end when TermiOS quits.
+memory and end when Termios quits.
 
 ## Safe mode
 
@@ -328,7 +328,7 @@ continued-processing hold is released and location data for programs is
 withdrawn; leaving safe mode restores the user's keep-alive settings. Turning
 safe mode on also forgets session grants, and turning it off needs device
 owner authentication after a confirmation. `termios-permissions open` does
-not open the settings while safe mode is on; they open from TermiOS itself.
+not open the settings while safe mode is on; they open from Termios itself.
 Safe mode is deliberately absent from the Settings app, whose values live in
 `NSUserDefaults`.
 
@@ -338,7 +338,7 @@ The broker records requests with time, capability, target, decision and the
 requesting process: the latest 200 denials and answers to prompts, and apart
 from them the latest 200 routine allowed requests, so a flood of allowed
 requests cannot push a denial out. Allowed `info` and `haptic` requests are
-not recorded. Settings, Permissions, Activity lists them. Allowed requests that reach outside TermiOS flash a short strip at the
+not recorded. Settings, Permissions, Activity lists them. Allowed requests that reach outside Termios flash a short strip at the
 top of the screen, outside the terminal; tapping it opens the activity list.
 Other code shows the same strip with `guest_activity_flash()`.
 
@@ -432,7 +432,7 @@ when code in `app/` mounts anything else:
 | The root filesystem (`roots/NAME/data`) | `/` | Files the app installs and later reads: command placeholders and scripts in `/usr/local/bin`, `/etc/resolv.conf`; these readers must refuse links, FIFOs and devices. The metadata database sits outside the mounted directory. |
 | `/proc`, `/dev/pts` | | Nothing; virtual filesystems. |
 | Folders picked in Files | where the user chose | Nothing. |
-| `Library/Application Support/TermiOS/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
+| `Library/Application Support/Termios/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
 but a guest program can write or remove only the appearance keys
@@ -463,13 +463,13 @@ Other ways a guest program names host paths:
 - Opening a hard-denied scheme by link.
 - A grant from anything but a tap on the native prompt or settings, or
   device owner authentication where required.
-- A prompt or grant while TermiOS is not active in the foreground.
+- A prompt or grant while Termios is not active in the foreground.
 - An install without native confirmation and authentication.
 - A `termios://` link starting an action or granting anything.
 
 ## Residual risks
 
-- The guest is interpreted by TermiOS in the same process. A bug in the
+- The guest is interpreted by Termios in the same process. A bug in the
   interpreter or the emulated kernel defeats every native check.
 - Any guest program can read credentials stored in the guest and send them
   over the network; the policy covers phone features, not the network.

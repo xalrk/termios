@@ -1,8 +1,8 @@
 #ifndef INBOUND_FILES_H
 #define INBOUND_FILES_H
 
-// Files that come into the guest from iOS: documents opened in TermiOS from
-// another app ("Open in", "Copy to TermiOS") and files dropped on the terminal
+// Files that come into the guest from iOS: documents opened in Termios from
+// another app ("Open in", "Copy to Termios") and files dropped on the terminal
 // are copied into the default user's ~/Inbox, and a notice shows where they
 // landed; dropped text is pasted. termios files uses the same copy routine.
 

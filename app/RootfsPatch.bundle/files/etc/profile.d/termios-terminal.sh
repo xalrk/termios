@@ -1,4 +1,4 @@
-# Set for the TermiOS terminal. login keeps only TERM from the app, so the
+# Set for the Termios terminal. login keeps only TERM from the app, so the
 # rest is announced here for login shells.
 # 24-bit colour
 if [ -z "$COLORTERM" ]; then
@@ -6,7 +6,7 @@ if [ -z "$COLORTERM" ]; then
 fi
 # The terminal program, for programs that adapt to it
 if [ -z "$TERM_PROGRAM" ]; then
-	export TERM_PROGRAM=TermiOS
+	export TERM_PROGRAM=Termios
 fi
 # UTF-8 text, which programs such as tmux check the locale for
 if [ -z "$LANG" ] && [ -z "$LC_ALL" ] && [ -z "$LC_CTYPE" ]; then

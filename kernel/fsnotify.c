@@ -1069,7 +1069,7 @@ static atomic_uint *limit_for(struct proc_entry *entry) {
     return &fsnotify_max_user_watches;
 }
 
-// TermiOS-specific: what watching costs.
+// Termios-specific: what watching costs.
 static int stats_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct fsnotify_stats *s = &fsnotify_stats;
     proc_printf(buf, "watches %u\n", atomic_load(&fsnotify_watch_count));
@@ -1118,7 +1118,7 @@ static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
     {"max_queued_events", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_instances", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
-    // TermiOS-specific, not in Linux.
+    // Termios-specific, not in Linux.
     {"max_host_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"host_poll_ms", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"stats", .show = stats_show},

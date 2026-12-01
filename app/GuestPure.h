@@ -25,7 +25,7 @@ bool guest_parse_timeout(const char *text, double *seconds);
 bool guest_parse_seconds(const char *text, double *seconds);
 // The URL policy shared by every path that opens a URL for the guest: http and
 // https always; other schemes only when other_apps is true, and never the
-// hard-denied ones (Shortcuts, installers, settings, TermiOS itself, file,
+// hard-denied ones (Shortcuts, installers, settings, Termios itself, file,
 // javascript, data, blob, about), which are reachable only through their own
 // commands. Returns nil when allowed, or the reason.
 NSString *guest_url_refusal(NSURL *url, bool other_apps);
@@ -50,7 +50,7 @@ bool guest_local_host(NSString *host);
 // (scripts in /usr/local/bin and the like), decided from lstat and the first
 // bytes: create it when absent; replace it only when it is a regular file of
 // at most GUEST_MANAGED_READ_LIMIT bytes whose head carries the
-// "TermiOS-managed" marker or the old placeholder text; otherwise leave it
+// "Termios-managed" marker or the old placeholder text; otherwise leave it
 // alone (a FIFO, device, directory, symlink, large file or a file of the
 // user's own).
 enum guest_managed_verdict { GUEST_MANAGED_CREATE, GUEST_MANAGED_REPLACE, GUEST_MANAGED_LEAVE };

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Time the mid-sized type-check inside the TermiOS guest under the
+# Time the mid-sized type-check inside the Termios guest under the
 # interpreter, on an AArch64 Linux host with the command-line runtime built
 # (CC=clang make build-arm64-linux). Creates an Alpine fakefs from the
 # minirootfs pinned in app/GuestARM64.xcconfig (SHA-256 checked), installs
@@ -124,7 +124,7 @@ labels = {
     "guest_esbuild": "Guest: Alpine esbuild bundling the project",
     "guest_frontend_collect": "Guest: termios-jit collecting and hashing the file set",
 }
-lines = ["## TermiOS guest timing (interpreter, this runner)", "",
+lines = ["## Termios guest timing (interpreter, this runner)", "",
          "Guest Node runs with: `%s`. Guest versions: %s. tsc 6 diagnostics equal the host run: %s." % (
              flags, ", ".join(v for v in versions.split("\n") if v), same), "",
          "TypeScript 7 output equals the host run: %s; its exit status on the host: %s." % (tsgo_same, tsgo_host_status), "",

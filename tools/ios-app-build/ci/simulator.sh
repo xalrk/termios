@@ -23,7 +23,7 @@ failed=0
 
 expect_for() {
     case "$1" in
-        Hello) echo 'label=Hello from TermiOS' ;;
+        Hello) echo 'label=Hello from Termios' ;;
         Lists) echo 'launches=1|rows=3' ;;
         Lists-detail) echo 'launches=2|detail=2 badge=160x160|taps=2' ;;
         Shapes) echo 'status=0|report=3 shapes, total area 19.57, largest circle, rejected hexagon, static init 42' ;;

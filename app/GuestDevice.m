@@ -145,7 +145,7 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         }
     });
     if (!active) {
-        dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     return 0;
@@ -199,7 +199,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         say_usage(stdout_fd, name);
         dprintf(stdout_fd, "Speaks the text, or stdin when no TEXT is given. RATE is 0.0 to 1.0\n"
                 "(default 0.5); LANGUAGE is a code such as en-US; -n returns without waiting.\n"
-                "Speech works while TermiOS is in the foreground.\n");
+                "Speech works while Termios is in the foreground.\n");
         return 0;
     }
     __block bool wait = true;
@@ -255,7 +255,7 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         }
         // Without the audio background mode, speech needs the foreground.
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         dispatch_semaphore_t spoken = dispatch_semaphore_create(0);

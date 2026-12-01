@@ -211,7 +211,7 @@ static NSString *target_kind(enum guest_capability capability) {
             [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
     [content addArrangedSubview:make_label([@"Program (name it gives itself): " stringByAppendingString:
             _request.process], [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
-    [content addArrangedSubview:make_label(@"TermiOS asks only on this screen, never in the terminal or in an "
+    [content addArrangedSubview:make_label(@"Termios asks only on this screen, never in the terminal or in an "
             "alert from a Linux program.", [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2],
             UIColor.secondaryLabelColor)];
 

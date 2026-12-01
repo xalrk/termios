@@ -1,19 +1,19 @@
 # Files in and out
 
-Part of the [TermiOS manual](README.md). [Files](../FILES.md) is the
+Part of the [Termios manual](README.md). [Files](../FILES.md) is the
 reference for the commands below. The mount behaviour is tested on Linux with
 the same filesystem code; the pickers, the Inbox and the Files app side are
 not yet verified on a device.
 
-The guest filesystem is private to TermiOS: other apps cannot see it, and it
+The guest filesystem is private to Termios: other apps cannot see it, and it
 is not shown in the Files app. Files cross that boundary in these ways:
 
 | To do this | Use |
 |---|---|
 | Work on a folder that other apps also use | Mount it from the Files app. |
-| Bring in a copy of a file | `termios files`, or send it to TermiOS from another app (it lands in `~/Inbox`). |
+| Bring in a copy of a file | `termios files`, or send it to Termios from another app (it lands in `~/Inbox`). |
 | Bring in photos or videos | `termios pick`. |
-| Save a copy of a file outside TermiOS | `termios export`, or write it into a mounted folder. |
+| Save a copy of a file outside Termios | `termios export`, or write it into a mounted folder. |
 | Give a file to another app | `termios share` or `termios open-in`. |
 | Look at a file | `termios quicklook`. |
 | Move text | The clipboard. |
@@ -35,7 +35,7 @@ with unusual characters replaced by `-`, and the command prints where it is.
 
 The folder itself is mounted, not a copy: what a program writes there is in
 the Files app at once, and changes made by other apps are visible in the
-guest. TermiOS mounts every folder again at each launch, also after an app
+guest. Termios mounts every folder again at each launch, also after an app
 update. A folder that cannot be reached, such as one on a drive that is not
 connected, stays in the list with the reason.
 
@@ -88,7 +88,7 @@ folder instead for programs that save by replacing the file.
 
 ## The Inbox
 
-TermiOS appears in the **Open in** menu and as **Copy to TermiOS** in the
+Termios appears in the **Open in** menu and as **Copy to Termios** in the
 share sheet of other apps, and accepts files and folders dragged onto the
 terminal (on iPad, or with drag and drop between apps on iPhone). Each file
 is copied into `~/Inbox` of the user the terminal logs in as, keeping its name
@@ -130,4 +130,4 @@ reports a refusal as an exit status, which the device cannot. The usual
 clipboard commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`,
 `wl-copy`, `wl-paste`, `termux-clipboard-get` and `termux-clipboard-set`, are
 installed in `/usr/local/bin` and use the same clipboard. iOS may ask whether
-TermiOS may paste text that another app copied.
+Termios may paste text that another app copied.

@@ -1,8 +1,8 @@
 # Installing
 
-No TermiOS release has been published yet. This guide describes release packages and the update source as they will work once the first release is out; until then the links below return "not found" and the only builds are the workflow artifacts described in the [README](../README.md).
+No Termios release has been published yet. This guide describes release packages and the update source as they will work once the first release is out; until then the links below return "not found" and the only builds are the workflow artifacts described in the [README](../README.md).
 
-TermiOS is installed by sideloading: SideStore or AltStore signs the package with the Apple ID of the person installing it and installs it on the device. Both run on the phone, so no computer is needed after the installer itself is set up.
+Termios is installed by sideloading: SideStore or AltStore signs the package with the Apple ID of the person installing it and installs it on the device. Both run on the phone, so no computer is needed after the installer itself is set up.
 
 ## Requirements
 
@@ -12,20 +12,20 @@ TermiOS is installed by sideloading: SideStore or AltStore signs the package wit
 
 ## Release packages
 
-Each release on the [releases page](https://github.com/xalrk/termios/releases) has one asset, `TermiOS-<version>.ipa`, and release notes listing the changes, the package size and its SHA-256 checksum.
+Each release on the [releases page](https://github.com/xalrk/termios/releases) has one asset, `Termios-<version>.ipa`, and release notes listing the changes, the package size and its SHA-256 checksum.
 
 Versions have the form `YEAR.MONTH.N`, for example `2026.12.0` for the first release of December 2026. Each release has a higher version than the one before, which is how SideStore and AltStore recognise an update. The build number has the form `<upstream build>.<run>` and identifies the workflow run that produced the package. Releases are tagged `termios-v<version>`; tags of the form `v2.6.1` belong to ios-linuxkit, the upstream project.
 
 ## Install from a release
 
-1. Open the release on the phone and download `TermiOS-<version>.ipa` to Files.
+1. Open the release on the phone and download `Termios-<version>.ipa` to Files.
 2. In SideStore or AltStore, open **My Apps**, tap **+** and choose the downloaded file.
 3. Sign in with the Apple ID if asked, and wait for the installation to finish.
 
 The installer can also download the package itself. With SideStore, open a link of this form in Safari:
 
 ```text
-sidestore://install?url=https://github.com/xalrk/termios/releases/download/termios-v<version>/TermiOS-<version>.ipa
+sidestore://install?url=https://github.com/xalrk/termios/releases/download/termios-v<version>/Termios-<version>.ipa
 ```
 
 AltStore accepts the same link with `altstore://` in place of `sidestore://`.
@@ -41,11 +41,11 @@ https://raw.githubusercontent.com/xalrk/termios/source/apps.json
 ```
 
 1. In SideStore or AltStore, open **Sources**, tap **+** and paste the address above.
-2. Open the TermiOS source and install TermiOS from it.
+2. Open the Termios source and install Termios from it.
 
 Opening `sidestore://source?url=https://raw.githubusercontent.com/xalrk/termios/source/apps.json` in Safari adds the source in one step; AltStore accepts the same link with `altstore://`.
 
-When a release with a higher version appears, TermiOS is listed under **Updates** in **My Apps**. Updating replaces the app and keeps its files, because the update has the same bundle identifier as the installed app. GitHub serves the catalogue with a cache lifetime of five minutes, so a new release can take that long to appear.
+When a release with a higher version appears, Termios is listed under **Updates** in **My Apps**. Updating replaces the app and keeps its files, because the update has the same bundle identifier as the installed app. GitHub serves the catalogue with a cache lifetime of five minutes, so a new release can take that long to appear.
 
 SideStore identifies a source by its address. Add the source with exactly the address above; another address for the same file counts as a different source.
 
@@ -55,15 +55,15 @@ Prereleases are published on the releases page only. The source lists full relea
 
 Apple limits apps signed with an Apple ID that has no paid developer membership:
 
-- The signature lasts seven days. SideStore and AltStore refresh it before it expires; if a refresh is missed, TermiOS stops opening until it is refreshed, and its files are kept.
+- The signature lasts seven days. SideStore and AltStore refresh it before it expires; if a refresh is missed, Termios stops opening until it is refreshed, and its files are kept.
 - Three sideloaded apps can be active at a time, including SideStore or AltStore.
-- Ten App IDs can be registered in seven days. TermiOS uses one App ID and one app group.
+- Ten App IDs can be registered in seven days. Termios uses one App ID and one app group.
 
 A paid membership extends the signature to one year and removes the three-app limit.
 
 ## Signing
 
-Release packages are signed ad hoc: the signature carries the app-group entitlement `group.dev.termios.app` and no Apple certificate, so iOS does not install the package as it is. SideStore and AltStore replace the signature with one made for the installing Apple ID. They usually add the team identifier to the bundle identifier and the app group, for example `dev.termios.app.ABCDE12345` and `group.dev.termios.app.ABCDE12345`. TermiOS reads its app group from its own entitlements at startup, so the renamed group works without changes.
+Release packages are signed ad hoc: the signature carries the app-group entitlement `group.dev.termios.app` and no Apple certificate, so iOS does not install the package as it is. SideStore and AltStore replace the signature with one made for the installing Apple ID. They usually add the team identifier to the bundle identifier and the app group, for example `dev.termios.app.ABCDE12345` and `group.dev.termios.app.ABCDE12345`. Termios reads its app group from its own entitlements at startup, so the renamed group works without changes.
 
 Each release declares the entitlements and privacy usage descriptions of its package in the source. AltStore refuses a package that uses a permission the source does not declare.
 
@@ -74,10 +74,10 @@ The release notes and the source list the SHA-256 checksum and size of the packa
 To check a downloaded package by hand, compute its checksum with any SHA-256 tool and compare it with the value in the release notes:
 
 ```sh
-shasum -a 256 TermiOS-<version>.ipa
+shasum -a 256 Termios-<version>.ipa
 ```
 
-On Linux, `sha256sum TermiOS-<version>.ipa` prints the same value.
+On Linux, `sha256sum Termios-<version>.ipa` prints the same value.
 
 ## Build from source
 

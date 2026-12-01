@@ -1,4 +1,4 @@
-"""Stand-in for the TermiOS guest commands, used by the tests.
+"""Stand-in for the Termios guest commands, used by the tests.
 
 Every script in fake-bin runs main(). `termios SUBCOMMAND ...` behaves as
 `termios-SUBCOMMAND ...`. A command appends its name (always the hyphenated
@@ -14,7 +14,7 @@ TERMIOS_FAKE_CONTROL, keyed by hyphenated command name:
   answer   termios-dialog: the text or option to print
   png      termios-preview: write a PNG for -s (default true)
   bad_png  termios-preview: write a file that is not a PNG for -s
-  on_term  log SIGTERM and exit 143, as TermiOS commands do
+  on_term  log SIGTERM and exit 143, as Termios commands do
   old_usage  termios-share, termios-open-in: print the usage of app versions
            without -T
 
@@ -130,7 +130,7 @@ def main():
             sys.stdout.write("  %-12s %s\n  %-12s %s\n\n" % ("version", "print the version", "help", "print this"))
             sys.exit(settings.get("exit", 0))
         if sub == "version":
-            sys.stdout.write(settings.get("version", "TermiOS 1.2 (120)") + "\n")
+            sys.stdout.write(settings.get("version", "Termios 1.2 (120)") + "\n")
             sys.exit(settings.get("exit", 0))
         if sub not in subcommands:
             sys.stderr.write("termios: unknown subcommand '%s'\n" % sub)

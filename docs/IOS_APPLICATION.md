@@ -24,11 +24,11 @@ Change the upstream default `ROOT_BUNDLE_IDENTIFIER` in `app/iSH.xcconfig` to an
 
 | Scheme | Product | Purpose |
 |---|---|---|
-| `iSH-ARM64` | `TermiOS.app` | Main reference application. |
+| `iSH-ARM64` | `Termios.app` | Main reference application. |
 | `iSH-ARM64-ffmpeg` | `iSH ARM64 ffmpeg.app` | Test target that defines `ISH_FFMPEG_TEST=1` and registers the built-in fake FFmpeg handler. |
 | `iSH-ARM64-AOT-Bootstrap` | `LinuxKit AOT Bootstrap.app` | Experimental acceleration using static translations, with runtime code generation disabled. |
 
-The main product name, `TermiOS`, comes from `app/AppARM64.xcconfig`; `app/App.xcconfig` keeps the upstream `LinuxKit` default for other targets. Packaging must use the evaluated
+The main product name, `Termios`, comes from `app/AppARM64.xcconfig`; `app/App.xcconfig` keeps the upstream `LinuxKit` default for other targets. Packaging must use the evaluated
 `PRODUCT_NAME`, `EXECUTABLE_NAME` and bundle identifiers from Xcode build settings.
 
 Build from Xcode, or use `xcodebuild` with a configured destination and signing identity:

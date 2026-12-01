@@ -1,6 +1,6 @@
 # Phone features from the command line
 
-Part of the [TermiOS manual](README.md). The `termios` command gives Linux
+Part of the [Termios manual](README.md). The `termios` command gives Linux
 programs and scripts access to the phone. This chapter groups its subcommands
 by task with one example each; [Guest commands](../GUEST_COMMANDS.md) and the
 pages it links to are the full reference. The commands build and their
@@ -17,7 +17,7 @@ termios SUBCOMMAND -h        # the options of one subcommand
 - Commands that report data print one JSON object. `apk add jq` installs a
   tool to read it, as in `termios info | jq .battery_level`.
 - Commands that show something on screen (a sheet, an alert, a picker) need
-  TermiOS in the foreground and show one thing at a time. They wait up to 600
+  Termios in the foreground and show one thing at a time. They wait up to 600
   seconds for an answer; `-T SECONDS` changes that.
 - Ctrl-C cancels a waiting command and closes what it showed.
 - File names are guest paths, relative to the current directory.
@@ -27,13 +27,13 @@ termios SUBCOMMAND -h        # the options of one subcommand
 | 0 | Done. |
 | 1 | Cancelled or declined by the user, or refused by iOS. |
 | 2 | Wrong usage, or a missing or unsuitable file. |
-| 3 | TermiOS was not in the foreground. |
+| 3 | Termios was not in the foreground. |
 | 4 | Timed out. |
 | 5 | Reserved for a request denied by the permission policy (not used yet; see [Permissions and safe mode](permissions.md)). |
 | 6 | Another command is already showing a sheet or alert. |
 
 A script can therefore tell "the user said no" (1) from "try again when
-TermiOS is in front" (3) or "wait for the other sheet" (6).
+Termios is in front" (3) or "wait for the other sheet" (6).
 
 ## Telling and asking the person holding the phone
 
@@ -49,7 +49,7 @@ TermiOS is in front" (3) or "wait for the other sheet" (6).
 | Confirm it is the owner | `termios auth "Deploy to production?" && ./deploy.sh` |
 
 Dialogs are always titled "A Linux program asks", so they cannot pass for a
-question from iOS or from TermiOS itself. Questions and notifications are
+question from iOS or from Termios itself. Questions and notifications are
 described in [Keeping work alive](background.md#notifications-and-questions).
 
 ## Opening links and handing work to other apps
@@ -65,7 +65,7 @@ described in [Keeping work alive](background.md#notifications-and-questions).
 
 `termios open` opens only `http` and `https` links unless `-a` is given, and
 never opens links that run Shortcuts, install apps, change settings or reach
-TermiOS itself. `xdg-open` is the same command, so programs that open a
+Termios itself. `xdg-open` is the same command, so programs that open a
 sign-in page in a browser work unchanged. `termios shortcut` switches to the
 Shortcuts app and back; only text comes back.
 
@@ -95,7 +95,7 @@ See [Files in and out](files.md).
 | Pick contacts | `termios contacts -m` |
 
 Text recognition runs on the phone. The photo, contact and document pickers
-run outside TermiOS and hand over only what the user picks.
+run outside Termios and hand over only what the user picks.
 
 ## Sound and speech
 

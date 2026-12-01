@@ -1,6 +1,6 @@
 name: Release
 
-# Builds a release package of TermiOS, the AltStore/SideStore source catalogue
+# Builds a release package of Termios, the AltStore/SideStore source catalogue
 # and the release notes. With publish set to false (the default) the results
 # are only uploaded as workflow artifacts. With publish set to true the run
 # also creates the GitHub release and updates apps.json on the source branch.
@@ -341,7 +341,7 @@ jobs:
           gh release create "$TAG" "release/$ASSET" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "TermiOS $VERSION" \
+            --title "Termios $VERSION" \
             --notes-file release/release-notes.md \
             --draft "${flags[@]}"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
@@ -363,5 +363,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --branch "$SOURCE_BRANCH" \
             --source release/apps.json \
-            --message "Publish TermiOS $VERSION" \
+            --message "Publish Termios $VERSION" \
             --expected-parent "$SOURCE_PARENT"

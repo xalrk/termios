@@ -70,7 +70,7 @@ unexpected = [c["id"] for c in checks if c["status"] == "FAIL" and c["id"] != "p
 need(not unexpected, "no other check fails: %s" % ", ".join(unexpected))
 
 text = open(out + "/report.txt", encoding="utf-8").read()
-need("TermiOS self-test report (termios-selftest/1)" in text, "the text report has its header")
+need("Termios self-test report (termios-selftest/1)" in text, "the text report has its header")
 need("native-probe default" in text, "the text report lists the probe's lines")
 
 if problems:

@@ -51,9 +51,9 @@ static int test_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
 }
 
 static int open_main(int stderr_fd, const char *name) {
-    // In safe mode the settings open only from TermiOS's own screens.
+    // In safe mode the settings open only from Termios's own screens.
     if (guest_policy_safe_mode()) {
-        dprintf(stderr_fd, "%s: safe mode is on; open the settings from TermiOS (Settings, Permissions)\n", name);
+        dprintf(stderr_fd, "%s: safe mode is on; open the settings from Termios (Settings, Permissions)\n", name);
         return GUEST_EXIT_DENIED;
     }
     return guest_run_ui(GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name,

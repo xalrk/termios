@@ -159,7 +159,7 @@ static void native_exit_common(int status, const void *caller, bool flush) {
         // timers still work, but the program's call never returns and main
         // queue work behind it never runs. Programs that use the main queue,
         // dispatch_main() or an async Swift main are unsupported.
-        fprintf(stderr, "%s: exit called on the main thread; restart TermiOS\n",
+        fprintf(stderr, "%s: exit called on the main thread; restart Termios\n",
                 run != NULL ? run->progname : getprogname());
         fflush(stderr);
         NSLog(@"native program: exit(%d) called on the main thread; the app's main queue is now blocked", status);
@@ -714,7 +714,7 @@ static int run_program(struct native_program *program, const char *command,
     if (abandoned) {
         if (null_fd >= 0)
             close(null_fd);
-        dprintf(stderr_fd, "%s: interrupted; the program's threads keep running until TermiOS restarts\n", command);
+        dprintf(stderr_fd, "%s: interrupted; the program's threads keep running until Termios restarts\n", command);
         return 128 + (signo != 0 ? signo : SIGINT_);
     }
     if (null_fd >= 0)
@@ -742,7 +742,7 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     if (program_running)
         refusal = "another native program is running";
     else if (program->abandoned)
-        refusal = "an interrupted run of this program is still running; restart TermiOS to run it again";
+        refusal = "an interrupted run of this program is still running; restart Termios to run it again";
     else if (program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";
     else
@@ -837,7 +837,7 @@ static enum guest_managed_verdict managed_verdict(const char *path) {
     enum guest_managed_verdict verdict = guest_managed_decision(true, n >= 0, (unsigned long long) stat.size,
             n >= 0 ? head : NULL, n >= 0 ? (size_t) n : 0);
     if (verdict == GUEST_MANAGED_LEAVE)
-        leave_once(path, "not written by TermiOS");
+        leave_once(path, "not written by Termios");
     return verdict;
 }
 

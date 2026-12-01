@@ -1,33 +1,33 @@
 # Getting started
 
-Part of the [TermiOS manual](README.md). The terminal features below are
+Part of the [Termios manual](README.md). The terminal features below are
 built and compile in CI, but none has been verified on a device yet.
 
 ## Installing
 
-TermiOS is not in the App Store or TestFlight, and no release has been
+Termios is not in the App Store or TestFlight, and no release has been
 published yet. Until one is, the way to get the app is to build it:
 
 1. Run the `IPA build` workflow from the repository's Actions tab, or build
    the `iSH-ARM64` scheme in Xcode (see the [README](../../README.md#building)).
-2. Download the `TermiOS.ipa` artifact. `TermiOS-probe.ipa` is the same app
+2. Download the `Termios.ipa` artifact. `Termios-probe.ipa` is the same app
    with a diagnostic program, `native-probe`, which the self-test uses; take
    that one for a first test on a new device.
 3. Install it with a sideloading app such as SideStore or AltStore, which
    signs it with your Apple ID.
 
 The app needs iOS or iPadOS 15.0 or later. With a free Apple ID the signature
-lasts seven days and has to be refreshed; the files inside TermiOS are kept
+lasts seven days and has to be refreshed; the files inside Termios are kept
 when it expires. [Installing](../INSTALLING.md) describes release packages and
 the update source as they will work once the first release is out.
 
 ## First launch
 
-On the first launch TermiOS unpacks the Linux system that is built into the
+On the first launch Termios unpacks the Linux system that is built into the
 app, Alpine Linux 3.24.2 for 64-bit ARM, starts it, and logs in as `root`. No
 network connection is needed for this. The shell is BusyBox `sh`, and the
 home directory is `/root`. The welcome text comes from `/etc/motd`, which
-still names ios-linuxkit, the project TermiOS is forked from.
+still names ios-linuxkit, the project Termios is forked from.
 
 Try a few commands:
 
@@ -92,7 +92,7 @@ it when it loads it.
 ### A hardware keyboard
 
 With a hardware keyboard, programs receive Control and Alt combinations,
-function keys and modified arrow keys. Shortcuts handled by TermiOS:
+function keys and modified arrow keys. Shortcuts handled by Termios:
 
 | Shortcut | Effect |
 |---|---|
@@ -135,7 +135,7 @@ Closing a session stops the programs running in it, after asking. When the
 shell in a session exits, the session closes. A session's title is the one
 its program sets, or `Shell N`.
 
-With **Restore Screens** on (Settings > Terminal, on by default), TermiOS
+With **Restore Screens** on (Settings > Terminal, on by default), Termios
 saves what each session shows, with up to 2,000 lines of scrollback, when it
 leaves the screen and every 30 seconds. If iOS ends the app, the next launch
 shows the saved screens with a line such as "Previous session ended: iOS
@@ -200,7 +200,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Appearance | Theme, font, size, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
 | Terminal | Key Bar, Restore Screens, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images). |
-| Keep Screen Turned On | Stops the screen dimming while TermiOS is in front. |
+| Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts. |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
 | Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |
@@ -213,6 +213,6 @@ Holding the Settings button for five seconds adds an advanced section:
 **Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
 `/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
 or boot command can stop the terminal from starting. The iOS Settings app
-has one switch for TermiOS, **Recovery Mode**: with it on, TermiOS opens
+has one switch for Termios, **Recovery Mode**: with it on, Termios opens
 straight into its Settings without starting Linux, so such a change can be
 undone.

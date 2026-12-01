@@ -227,7 +227,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         struct location_keepalive_state keepalive;
         location_keepalive_get(&keepalive);
         facts[@"location"] = location_state(keepalive.authorization);
-        // "enabled": a keep-alive mechanism holds the app; "disabled": TermiOS
+        // "enabled": a keep-alive mechanism holds the app; "disabled": Termios
         // turned the keep-alive off (safe mode).
         facts[@"keepalive"] = @{@"enabled": @(keepalive_held()), @"disabled": @(keepalive_disabled()),
                 @"session": @(keepalive.session)};

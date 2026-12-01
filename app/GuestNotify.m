@@ -32,7 +32,7 @@
     "       %s --collect ID [--wait SECONDS]\n" \
     "       %s --list | --remove ID | --clear\n"
 
-static NSString *const CategoriesKey = @"TermiOSNotifyCategories";
+static NSString *const CategoriesKey = @"TermiosNotifyCategories";
 static NSString *const UserInfoID = @"termios_id";
 static NSString *const UserInfoOptions = @"termios_options";
 static NSString *const UserInfoNonce = @"termios_nonce";
@@ -257,7 +257,7 @@ static int usage(int fd, const char *name) {
 static void print_help(int fd, const char *name) {
     dprintf(fd, USAGE, name, name, name, name);
     dprintf(fd, "Posts a local notification, or asks a question answered from the lock screen.\n"
-            "  -t, --title TITLE      title (default TermiOS)\n"
+            "  -t, --title TITLE      title (default Termios)\n"
             "  --subtitle TEXT        subtitle, after the fixed \"From a Linux program\"\n"
             "  --id ID                replace the notification with this id, or name a question\n"
             "  --group NAME           group notifications with the same name\n"
@@ -288,7 +288,7 @@ static bool needs_value(int i, int argc, int fd, const char *name, const char *o
 
 // Returns the index of the first message word, or -1 after printing an error.
 static int parse(int argc, char **argv, struct notify_options *o, int stderr_fd, const char *name) {
-    *o = (struct notify_options) {.title = "TermiOS", .badge = -1};
+    *o = (struct notify_options) {.title = "Termios", .badge = -1};
     int i = 1;
     for (; i < argc; i++) {
         const char *a = argv[i];

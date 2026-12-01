@@ -1,6 +1,6 @@
 # The Linux system
 
-Part of the [TermiOS manual](README.md). The facts below come from the build
+Part of the [Termios manual](README.md). The facts below come from the build
 configuration and the source; speeds were measured on a Linux ARM server, not
 on a phone, and are not yet verified on a device.
 
@@ -9,10 +9,10 @@ on a phone, and are not yet verified on a device.
 The guest is the Alpine Linux 3.24.2 minimal root filesystem for 64-bit ARM
 (`aarch64`), unpacked from the app on first launch. Alpine uses BusyBox for
 the basic commands and musl as its C library, and installs software with
-`apk`. The [Alpine wiki](https://wiki.alpinelinux.org/) applies to TermiOS
+`apk`. The [Alpine wiki](https://wiki.alpinelinux.org/) applies to Termios
 for everything that does not depend on the kernel or on hardware.
 
-`uname -r` reports `4.20.69-linuxkit`: the kernel is TermiOS's own
+`uname -r` reports `4.20.69-linuxkit`: the kernel is Termios's own
 implementation of the Linux system calls, not a Linux kernel. The host name is
 the device name on iOS 16 and later, and programs cannot change it.
 
@@ -40,7 +40,7 @@ settings (see [Settings](getting-started.md#settings)) to
 
 `/sbin/init` starts the guest, but the minimal root filesystem has no service
 manager. Installing OpenRC is possible, but it mounts a fresh `/run`, which
-hides the status files TermiOS keeps in `/run/termios`.
+hides the status files Termios keeps in `/run/termios`.
 
 ## What is slow
 
@@ -59,7 +59,7 @@ Programs that wait for the network or the user are not noticeably slower.
 Files in folders mounted from the Files app add a cost per file operation;
 see [Files in and out](files.md#working-in-a-mounted-folder).
 
-TermiOS sets these defaults for every program, because the interpreter
+Termios sets these defaults for every program, because the interpreter
 handles some runtimes badly otherwise:
 
 | Setting | Effect |
@@ -83,7 +83,7 @@ they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
 |---|---|
 | `/` | The guest filesystem, stored in the app's own storage on the device. |
 | `/root` | The home directory of `root`. |
-| `~/Inbox` | Files sent to TermiOS from other apps ([Files in and out](files.md#the-inbox)). |
+| `~/Inbox` | Files sent to Termios from other apps ([Files in and out](files.md#the-inbox)). |
 | `/mnt/NAME` | Folders mounted from the Files app ([Files in and out](files.md#folders-from-the-files-app)). |
 | `/run/termios` | Status files of the app: keep-alive, events, memory ([Keeping work alive](background.md#status-files)). |
 | `/usr/local/bin` | The `termios` commands. The app creates placeholder files here for them; a file of your own with the same name is never replaced. |
@@ -109,7 +109,7 @@ shows the device's volume, and `termios info` reports `disk_free`,
 `disk_total` and `disk_available_for_important_usage` in bytes. Package caches
 and build output grow quickly on a phone; `npm cache clean --force` and
 `pip cache purge` free space, and the iPhone Storage page of the iOS Settings
-app shows how much TermiOS uses.
+app shows how much Termios uses.
 
 ## Networking
 
@@ -120,9 +120,9 @@ changes. The first connection to a device on the local network makes iOS ask
 for local network access.
 
 A server started in the guest, such as `python3 -m http.server`, listens on
-the phone. Bound to `127.0.0.1` it is reachable from TermiOS and other apps on
+the phone. Bound to `127.0.0.1` it is reachable from Termios and other apps on
 the same phone; bound to `0.0.0.0`, also from other devices on the same
-network. Servers stop answering while iOS suspends TermiOS (see
+network. Servers stop answering while iOS suspends Termios (see
 [Keeping work alive](background.md)).
 
 Tools such as `ip addr` that list network interfaces through route netlink

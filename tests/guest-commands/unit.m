@@ -231,7 +231,7 @@ static void test_package(void) {
 }
 
 static void test_managed_decision(void) {
-    const char *ours = "#!/bin/sh\n# TermiOS-managed: termux-open\nexec x\n";
+    const char *ours = "#!/bin/sh\n# Termios-managed: termux-open\nexec x\n";
     const char *placeholder = "# Placeholder for the command 'x' provided by the app.\n";
     const char *theirs = "#!/bin/sh\necho my own script\n";
     check(guest_managed_decision(false, false, 0, NULL, 0) == GUEST_MANAGED_CREATE, "managed: absent is created");
@@ -248,7 +248,7 @@ static void test_managed_decision(void) {
     check(guest_managed_decision(true, true, 10, NULL, 0) == GUEST_MANAGED_LEAVE, "managed: an unreadable file is left");
     char late[1024];
     memset(late, 'x', sizeof(late));
-    memcpy(late + 600, "TermiOS-managed", 15);
+    memcpy(late + 600, "Termios-managed", 15);
     check(guest_managed_decision(true, true, sizeof(late), late, sizeof(late)) == GUEST_MANAGED_LEAVE,
             "managed: the marker counts only in the first 512 bytes");
 }

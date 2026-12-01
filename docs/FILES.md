@@ -1,6 +1,6 @@
 # Files
 
-TermiOS keeps the Linux guest in its own filesystem inside the app container.
+Termios keeps the Linux guest in its own filesystem inside the app container.
 These are the ways files move between iOS and the guest filesystem:
 
 | Direction | Way | Result |
@@ -8,7 +8,7 @@ These are the ways files move between iOS and the guest filesystem:
 | Into the guest | A folder mounted from the Files app | The folder itself, read and written in place |
 | Into the guest | `termios files` | Copies of picked files, or a mounted folder |
 | Into the guest | `termios pick` | Copies of photos and videos from the photo library (see [guest commands](GUEST_COMMANDS.md#termios-pick)) |
-| Into the guest | Open in, Copy to TermiOS, drag and drop | Copies in `~/Inbox` |
+| Into the guest | Open in, Copy to Termios, drag and drop | Copies in `~/Inbox` |
 | Into the guest | `/dev/clipboard` | Text |
 | Out of the guest | A mounted folder | Files written there are in the Files app at once |
 | Out of the guest | `termios export` | Copies saved where the user picks in the Files app |
@@ -59,11 +59,11 @@ until it is mounted again. `--ro` mounts the folder
 read-only: creating, writing, deleting, renaming and `chmod` through the mount
 fail with `EROFS`, for root as well (see the table below for the exceptions).
 
-TermiOS keeps a security-scoped bookmark for each mount in its preferences
+Termios keeps a security-scoped bookmark for each mount in its preferences
 and mounts every folder again at the next launch, also after an app update.
 The app keeps access to the folder for as long as it stays mounted. When iOS
 reports a bookmark as stale, for example after the folder was moved or
-renamed, TermiOS replaces it with a new one and keeps the mount. A folder that
+renamed, Termios replaces it with a new one and keeps the mount. A folder that
 cannot be reached at launch, such as one on a drive that is not connected,
 stays in the list with the reason, in the Mounts screen and in
 `termios mounts list`; `termios mounts refresh` tries again without a restart.
@@ -222,7 +222,7 @@ mount the containing folder for such programs.
 | 0 | Files copied or mounted. |
 | 1 | The picker was cancelled, or a file could not be copied or mounted. |
 | 2 | Usage error, a destination that is not a directory, or a mount point that cannot be used. |
-| 3 | TermiOS was not in the foreground. |
+| 3 | Termios was not in the foreground. |
 | 4 | Nothing was picked within `-T SECONDS`. |
 | 6 | Another command is showing a sheet or alert. |
 
@@ -246,7 +246,7 @@ these keys:
 | `kind` | `folder` or `file`. |
 | `read_only` | Whether the mount is read-only. |
 | `mounted` | Whether it is available now. |
-| `stale` | Whether iOS reported the bookmark as stale in this launch; TermiOS replaced it. |
+| `stale` | Whether iOS reported the bookmark as stale in this launch; Termios replaced it. |
 | `error` | Why the mount is not available, or `null`. |
 
 `remove` takes a name or a mount point and prints `{"removed":"NAME"}`; an
@@ -266,7 +266,7 @@ which is removed when the picker closes. `--to-files` names this destination,
 the only one, and may be left out. On success the command prints
 `{"files":[...],"saved":[...]}` with the guest paths and the saved names, and
 exits 0; it exits 1 when the picker is cancelled, 2 for a missing or unreadable
-file, 3 when TermiOS was not in the foreground, 4 after `-T SECONDS`
+file, 3 when Termios was not in the foreground, 4 after `-T SECONDS`
 (default 600) and 6 while another command shows a sheet.
 
 ```sh
@@ -286,12 +286,12 @@ guest filesystem are copied to a temporary file first and removed afterwards;
 a copy of a text file without an extension is named with `.txt` so Quick Look
 shows it as text. Files in a mounted folder are shown in place. The command
 exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
-files, 2 for a missing file, 3 when TermiOS was not in the foreground, 4
+files, 2 for a missing file, 3 when Termios was not in the foreground, 4
 after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
 ## The Inbox
 
-TermiOS is listed in the Open in menu and offers Copy to TermiOS in the share
+Termios is listed in the Open in menu and offers Copy to Termios in the share
 sheet for any file. It registers as an alternate handler, so apps that own a
 file type keep precedence. A file sent this way, or dragged from another app
 and dropped on the terminal, is copied into
@@ -310,7 +310,7 @@ it as typed input, so each line of a multi-line drop runs when it arrives.
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or
 app can open such a URL. Content comes into the guest only through ways in
-which the user chose TermiOS in iOS: Open in, Copy to TermiOS, drag and drop,
+which the user chose Termios in iOS: Open in, Copy to Termios, drag and drop,
 the document picker and the clipboard.
 
 The app's Documents folder is not shown in the Files app. It holds themes and,

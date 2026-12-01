@@ -55,7 +55,7 @@
                                                                                  action:@selector(exitRecovery:)];
         self.navigationItem.leftBarButtonItem = nil;
     }
-    _versionLabel.text = [NSString stringWithFormat:@"TermiOS %@ (Build %@)",
+    _versionLabel.text = [NSString stringWithFormat:@"Termios %@ (Build %@)",
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                           [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"]];
 
@@ -168,7 +168,7 @@
                 [progress dismissViewControllerAnimated:YES completion:^{
                     if (copied)
                         [self showAlertWithTitle:@"Filesystems Exported"
-                                         message:@"They are in the folder \"roots copy\" in TermiOS's Documents folder. "
+                                         message:@"They are in the folder \"roots copy\" in Termios's Documents folder. "
                                                  @"Copy them to a computer through file sharing in Finder or the Apple Devices app."];
                     else
                         [self showAlertWithTitle:@"Export Failed" message:error.localizedDescription ?: @"The copy failed."];

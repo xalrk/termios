@@ -1,5 +1,5 @@
 // termios download: fetches a URL with a background URL session, which iOS
-// keeps running while TermiOS is suspended and even after it is terminated.
+// keeps running while Termios is suspended and even after it is terminated.
 // A command that is still waiting copies the file into the guest when it
 // finishes; otherwise the file waits in the app's storage, a notification
 // says it is ready, and `termios download --collect ID FILE` copies it in.
@@ -31,7 +31,7 @@ static void (^background_completion)(void);
 static NSString *download_directory(void) {
     NSString *support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)
             firstObject];
-    NSString *directory = [support stringByAppendingPathComponent:@"TermiOSDownloads"];
+    NSString *directory = [support stringByAppendingPathComponent:@"TermiosDownloads"];
     [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil
                                                   error:nil];
     // Downloads waiting to be collected are not worth a place in backups.
@@ -211,7 +211,7 @@ static void start_downloads(void) {
             for (NSString *key in download_jobs.allKeys) {
                 if ([download_jobs[key][@"state"] isEqual:@"running"] && ![alive containsObject:key] &&
                         download_waiters[key] == nil)
-                    finish_job(key, @"failed", @"the transfer was lost (TermiOS was force-quit or ended)");
+                    finish_job(key, @"failed", @"the transfer was lost (Termios was force-quit or ended)");
             }
         });
     }];
@@ -247,7 +247,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         download_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Downloads URL in the background; it continues while TermiOS is suspended. Without\n"
+        dprintf(stdout_fd, "Downloads URL in the background; it continues while Termios is suspended. Without\n"
                 "-T the command waits until the download ends.\n");
         return 0;
     }

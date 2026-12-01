@@ -18,8 +18,8 @@ server or `node --watch` reloads, `entr` or `watchexec` reruns a command, and
 `inotifywait -m` prints events when a file in the mounted folder is saved in
 another app (an editor, the Files app, a git client pulling). Changes made in
 the terminal are reported at once; changes made by other apps arrive within
-about a quarter of a second while TermiOS is in the foreground or held alive
-by a keep-alive. Changes made while TermiOS is suspended are reported when it
+about a quarter of a second while Termios is in the foreground or held alive
+by a keep-alive. Changes made while Termios is suspended are reported when it
 returns to the foreground. `cat /proc/sys/fs/inotify/stats` shows how many
 folders are watched and what that costs.
 
@@ -126,9 +126,9 @@ output.
 | `/proc/sys/fs/inotify/max_queued_events` | 16384 | Queue length of instances created after a change. |
 | `/proc/sys/fs/inotify/max_user_instances` | 128 | Open inotify instances (`EMFILE` beyond it). |
 | `/proc/sys/fs/inotify/max_user_watches` | 65536 | Watches (`ENOSPC` beyond it). |
-| `/proc/sys/fs/inotify/max_host_watches` | 256; on iOS a quarter of the descriptor limit | Host objects watched by the backend; past it, objects report guest changes only (or are compared on a timer, see `host_poll_ms`). Values above a ceiling are refused: 1024, and on iOS the value set at start, so the guest cannot use up the app's descriptors. TermiOS only. |
-| `/proc/sys/fs/inotify/host_poll_ms` | 0 (off) | Opt-in timed comparison of host objects past the cap, every that many milliseconds (at least 1000). TermiOS only. |
-| `/proc/sys/fs/inotify/stats` | | Read-only counters, see below. TermiOS only. |
+| `/proc/sys/fs/inotify/max_host_watches` | 256; on iOS a quarter of the descriptor limit | Host objects watched by the backend; past it, objects report guest changes only (or are compared on a timer, see `host_poll_ms`). Values above a ceiling are refused: 1024, and on iOS the value set at start, so the guest cannot use up the app's descriptors. Termios only. |
+| `/proc/sys/fs/inotify/host_poll_ms` | 0 (off) | Opt-in timed comparison of host objects past the cap, every that many milliseconds (at least 1000). Termios only. |
+| `/proc/sys/fs/inotify/stats` | | Read-only counters, see below. Termios only. |
 
 The files accept decimal values from root. The limits count every guest user
 of one emulator instance together.
@@ -226,7 +226,7 @@ case too.
 
 Presenters implement only the notification methods. Methods that make other
 writers wait for this app (relinquishing, accommodating a deletion, saving)
-are not implemented, so a suspended TermiOS never delays another app's save.
+are not implemented, so a suspended Termios never delays another app's save.
 
 The mount code in `app/iOSFS.m` holds the security-scoped access of each
 mounted folder for as long as it is mounted; the backend neither starts nor

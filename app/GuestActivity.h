@@ -33,7 +33,7 @@ extern NSNotificationName const GuestActivityChangedNotification;
 
 // Shows text for a few seconds in a strip at the top of the screen, outside
 // the terminal; tapping it opens the activity list. Any thread. Does nothing
-// while TermiOS is not active.
+// while Termios is not active.
 void guest_activity_flash(NSString *text);
 
 #if __has_include(<UIKit/UIKit.h>) && !defined(GUEST_POLICY_STANDALONE)

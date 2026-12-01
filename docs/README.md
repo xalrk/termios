@@ -1,10 +1,10 @@
 # Documentation
 
-The maintained documentation describes the source on the same branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`. Nothing in TermiOS has yet been verified on a physical device; the documents say where behaviour depends on one.
+The maintained documentation describes the source on the same branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`. Nothing in Termios has yet been verified on a physical device; the documents say where behaviour depends on one.
 
 Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS changes](reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64. Apple/device qualification is blocked until the required environment is available.
 
-## Using TermiOS
+## Using Termios
 
 | File | Subject |
 |---|---|
@@ -29,7 +29,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [termios-mcp](../tools/termios-mcp/README.md) | MCP server that offers the guest commands as tools to MCP clients in the guest. |
 | [LIMITATIONS.md](LIMITATIONS.md) | Security model, compatibility settings, incomplete Linux facilities and unsupported workloads. |
 
-## Building and changing TermiOS
+## Building and changing Termios
 
 | File | Subject |
 |---|---|

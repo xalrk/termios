@@ -65,7 +65,7 @@ jobs:
             CODE_SIGN_IDENTITY= \
             build 2>&1 | tee build/xcodebuild.log
 
-      - name: Report warnings in TermiOS sources
+      - name: Report warnings in Termios sources
         run: |
           grep -E '/(app/(Native(Program|Rebind)|Guest[A-Za-z]*|LocationDevice|LocationKeepAlive|PasteboardDevice)|kernel/native_offload)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
 
@@ -173,8 +173,8 @@ jobs:
             ls -la "build/$ipa"
             shasum -a 256 "build/$ipa"
           }
-          package plain TermiOS.ipa
-          package probe TermiOS-probe.ipa
+          package plain Termios.ipa
+          package probe Termios-probe.ipa
 
       - name: Inspect app
         run: |
@@ -194,13 +194,13 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/TermiOS.ipa
+          path: build/Termios.ipa
           archive: false
           if-no-files-found: error
 
       - name: Upload probe IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/TermiOS-probe.ipa
+          path: build/Termios-probe.ipa
           archive: false
           if-no-files-found: error

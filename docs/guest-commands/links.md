@@ -14,7 +14,7 @@ Opens an `http` or `https` URL in the system browser. Programs that open a
 sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
 another app's scheme, such as `mailto:`, is opened as well, in the app
 registered for it. Some schemes are always refused, with or without `-a`,
-because they run actions or install software, or reach settings or TermiOS
+because they run actions or install software, or reach settings or Termios
 itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
 `livecontainer3`, `sidestore`, `altstore`, `altstore-classic`,
 `itms-services`, `itms-beta`, `apple-magnifier` (TrollStore), `esign`,
@@ -46,7 +46,7 @@ to come from a pipe or a redirection.
 
 The command returns 0 when the user completed a share action and 1 when the
 sheet was cancelled. A missing or unreadable file is a usage error (2), and 3
-means TermiOS was not in the foreground.
+means Termios was not in the foreground.
 
 ## termios open-in
 
@@ -58,7 +58,7 @@ Presents the system menu of apps that can open the file, and hands a copy of
 it to the app the user picks. The command returns 0 once the file is being
 sent to an app, 1 when the menu was dismissed, no installed app can open the
 file, or the user chose an action that is not an app (such as saving to
-Files), 2 for a missing file and 3 when TermiOS was not in the foreground. The
+Files), 2 for a missing file and 3 when Termios was not in the foreground. The
 temporary copy is kept for a minute after the menu closes so the receiving app
 can read it.
 
@@ -79,7 +79,7 @@ cat report.txt > /dev/clipboard && termios shortcut -p "Save Report"
 ```
 
  Shortcuts switches to the foreground
-while it runs and returns to TermiOS through the app's `termios://` URL scheme
+while it runs and returns to Termios through the app's `termios://` URL scheme
 when it finishes. The command then prints the shortcut's text output, which
 Shortcuts returns as the `result` parameter of its success callback.
 
@@ -88,7 +88,7 @@ Shortcuts returns as the `result` parameter of its success callback.
 | 0 | The shortcut finished; its text output, if any, is printed. |
 | 1 | The user cancelled the shortcut. |
 | 2 | The shortcut reported an error (printed on stderr), Shortcuts could not be opened, or a usage error. |
-| 3 | TermiOS was not in the foreground. |
+| 3 | Termios was not in the foreground. |
 | 4 | No callback within `SECONDS` (default 120). |
 
 Only text output comes back. It is limited to 1 MiB, and when the guest's
@@ -96,8 +96,8 @@ stdout is a terminal, control characters other than newline and tab are
 removed, since the output can come from anywhere the shortcut fetched it.
 Callbacks with an outcome other than success, cancel or error are ignored. A shortcut that should return a result has to end
 with an action that outputs text, such as Stop and Output. While Shortcuts is
-in front, TermiOS keeps running only if `termios keepalive` is on; otherwise
-the waiting command resumes when TermiOS returns.
+in front, Termios keeps running only if `termios keepalive` is on; otherwise
+the waiting command resumes when Termios returns.
 
 ## termios install-ipa
 
@@ -143,10 +143,10 @@ serves them:
   cannot hold the listener;
 - once: after one complete transfer, or 60 seconds, the listener closes, and
   Ctrl-C stops a transfer in progress;
-- holding a background task, so TermiOS is not suspended during the switch to
+- holding a background task, so Termios is not suspended during the switch to
   the installer or the transfer; if iOS ends that time, the transfer stops.
 
-With `--launch` and LiveContainer, once the download is complete and TermiOS is
+With `--launch` and LiveContainer, once the download is complete and Termios is
 back in the foreground, the command opens the launch link
 `livecontainer://livecontainer-launch?bundle-name=BUNDLE_ID.app`.
 
@@ -161,7 +161,7 @@ The command prints one JSON object with `bundle_id`, `app_folder`, `name`,
 | 0 | The installer downloaded the whole file (with `share`: the file was handed over). |
 | 1 | The confirmation or the open-in menu was cancelled, or the system did not open the install link. |
 | 2 | Usage error, a missing file, or a file that is not an app package. |
-| 3 | TermiOS was not in the foreground. |
+| 3 | Termios was not in the foreground. |
 | 4 | No answer to the confirmation, or no complete download within 60 seconds. |
 | 6 | Another command is showing a sheet or alert. |
 

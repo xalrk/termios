@@ -420,7 +420,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
         });
         dispatch_resume(self.memoryDiagnostics);
     }
-    NSString *ishVersion = [NSString stringWithFormat:@"TermiOS %@ (%@)",
+    NSString *ishVersion = [NSString stringWithFormat:@"Termios %@ (%@)",
                          [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
                          [NSBundle.mainBundle objectForInfoDictionaryKey:(NSString *) kCFBundleVersionKey]];
     extern const char *proc_ish_version;

@@ -27,7 +27,7 @@ static void write_marker(NSString *text) {
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     CGRect bounds = [[UIScreen mainScreen] bounds];
     UILabel *label = [[UILabel alloc] initWithFrame:bounds];
-    [label setText:@"Hello from TermiOS\nclang + ld64.lld, no Xcode"];
+    [label setText:@"Hello from Termios\nclang + ld64.lld, no Xcode"];
     [label setTextAlignment:NSTextAlignmentCenter];
     [label setNumberOfLines:0];
     [label setTextColor:[UIColor labelColor]];

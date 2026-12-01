@@ -1,6 +1,6 @@
 # Web apps and iOS apps
 
-Part of the [TermiOS manual](README.md). The reference pages are
+Part of the [Termios manual](README.md). The reference pages are
 [Web preview, web driver and file server](../guest-commands/web.md) and
 [Building iOS apps](../BUILDING_IOS_APPS.md). The web commands are covered by
 the self-test, and the iOS app build runs in CI inside the guest on Linux;
@@ -65,7 +65,7 @@ be open at once. `termios web query`, `eval`, `html`, `network`, `cookies`,
 
 Limits worth knowing:
 
-- Pages run only while TermiOS is in the foreground; iOS pauses web content in
+- Pages run only while Termios is in the foreground; iOS pauses web content in
   the background, and steps then time out.
 - Clicks and typing are synthetic, so features that need a real tap (pop-ups,
   full screen, sound) may not react.
@@ -77,7 +77,7 @@ text that only appears as an image.
 
 ## Building small iOS apps in the guest
 
-`tools/ios-app-build` in the TermiOS repository builds small iOS apps from
+`tools/ios-app-build` in the Termios repository builds small iOS apps from
 Objective-C, C and C++ with Alpine's `clang` and `ld64.lld`, without a Mac,
 Xcode or Apple's SDK. It is not installed in the guest; fetch it with the
 repository:

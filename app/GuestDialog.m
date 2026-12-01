@@ -21,7 +21,7 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (guest_wants_help(argc, argv)) {
         dialog_usage(stdout_fd, name);
         dprintf(stdout_fd, "Shows a native alert. Exit 0 for yes or a choice, 1 for no or cancel,\n"
-                "3 when TermiOS is not in the foreground, 4 on timeout (default %d s),\n"
+                "3 when Termios is not in the foreground, 4 on timeout (default %d s),\n"
                 "6 when another command is showing a sheet or alert.\n", GUEST_UI_DEFAULT_TIMEOUT);
         return 0;
     }

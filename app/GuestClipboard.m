@@ -36,7 +36,7 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         clipboard_usage(stdout_fd, name);
-        dprintf(stdout_fd, "get prints the text on the clipboard (iOS may ask whether TermiOS may paste);\n"
+        dprintf(stdout_fd, "get prints the text on the clipboard (iOS may ask whether Termios may paste);\n"
                 "set replaces it with TEXT, or with stdin when no TEXT is given.\n");
         return 0;
     }

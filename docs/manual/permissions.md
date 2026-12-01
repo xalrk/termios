@@ -1,6 +1,6 @@
 # Permissions and safe mode
 
-Part of the [TermiOS manual](README.md). [Guest permission policy](../GUEST_POLICY.md)
+Part of the [Termios manual](README.md). [Guest permission policy](../GUEST_POLICY.md)
 is the reference. The policy core and broker are tested on Linux and macOS in
 CI; the settings screen, prompts and Keychain storage are not yet verified on
 a device.
@@ -10,7 +10,7 @@ a device.
 Linux programs can reach the phone through the `termios` commands and the
 `/dev/clipboard` and `/dev/location` devices. Some programs read untrusted
 text, such as web pages, issues or a package's install script, and could be
-steered into using those commands. The permission policy is TermiOS's way of
+steered into using those commands. The permission policy is Termios's way of
 deciding, outside the guest, which of those requests go ahead. A Linux
 program, even one running as `root`, cannot read or change the decision.
 
@@ -31,13 +31,13 @@ settings say:
 - The system pickers (photos, files, contacts, documents) and the share sheet
   give a program only what the person picks.
 - `termios open` refuses links that run Shortcuts, install apps, open
-  settings or reach TermiOS, and opens other apps' links only with `-a`.
+  settings or reach Termios, and opens other apps' links only with `-a`.
 - `termios dialog` alerts are always titled "A Linux program asks", and
   `termios auth` shows "A Linux program asks:" before the reason.
 - `termios install-ipa --via livecontainer` and `--via sidestore` show a
   native confirmation with the app's name, identifier and checksum.
 - Reading `/dev/location` needs `termios keepalive location-data on`,
-  confirmed with a tap in TermiOS, and lasts until the app quits.
+  confirmed with a tap in Termios, and lasts until the app quits.
 - Every `termios secret get` asks for Face ID, Touch ID or the passcode.
 - While the microphone records, an alert with a Stop button stays on screen.
 - iOS asks before the first use of the camera, microphone, speech
@@ -46,7 +46,7 @@ settings say:
 ## Capabilities and levels
 
 Each capability has a level: `off`, `ask` (every time), `session` (ask once,
-then allowed until TermiOS quits) or `always`. Some capabilities also have an
+then allowed until Termios quits) or `always`. Some capabilities also have an
 allow-list, such as web hosts that may always be opened. Examples of the
 defaults:
 
@@ -71,13 +71,13 @@ cannot make those changes.
 ## The consent prompt
 
 Once the checks are connected, a request at level `ask`, or `session` without
-an earlier answer, opens the consent prompt: a TermiOS window above
+an earlier answer, opens the consent prompt: a Termios window above
 everything else in the app, naming the capability, the target (such as the
 web host) and the program that asked. Its buttons are **Deny**, **Allow
 Once** and, where offered, **Allow for This Session**. The Allow buttons
 ignore taps for the first 600 milliseconds, Return and Escape mean Deny, and
-the prompt is withdrawn if TermiOS leaves the screen or nobody answers within
-60 seconds. TermiOS asks for permission only in this window: never in the
+the prompt is withdrawn if Termios leaves the screen or nobody answers within
+60 seconds. Termios asks for permission only in this window: never in the
 terminal, and never in an alert titled by a Linux program.
 
 `termios-permissions test CAPABILITY [TARGET]` shows the real prompt for a
@@ -93,7 +93,7 @@ termios-permissions test open.web example.com
 ## Reviewing activity
 
 Settings > Permissions > Activity lists the latest 200 requests the policy
-decided since TermiOS started, with the time, capability, target, decision
+decided since Termios started, with the time, capability, target, decision
 and the program's name as the program gives it. On this version only test
 requests appear there. **Forget Session Permissions** withdraws every
 "Allow for This Session" answer.
@@ -109,7 +109,7 @@ off; the switch is not in the iOS Settings app either.
 
 ## What the policy cannot do
 
-- Linux programs run in TermiOS's own process. A bug in the interpreter or
+- Linux programs run in Termios's own process. A bug in the interpreter or
   its Linux system call layer defeats every check.
 - The policy covers phone features, not the network or the guest's own
   files: any Linux program can read what another stored in the guest and send

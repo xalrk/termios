@@ -66,7 +66,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     if (guest_wants_help(argc, argv)) {
         shortcut_usage(stdout_fd, name);
         dprintf(stdout_fd, "Runs a shortcut and prints its text result. Exit 0 on success, 1 when\n"
-                "cancelled, 2 on error, 3 when TermiOS is not in the foreground, 4 on timeout\n"
+                "cancelled, 2 on error, 3 when Termios is not in the foreground, 4 on timeout\n"
                 "(default %d s).\n", SHORTCUT_DEFAULT_WAIT);
         return 0;
     }
@@ -157,7 +157,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         }
         NSString *outcome = wait.outcome;
         if ([outcome isEqualToString:@"background"]) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         if ([outcome isEqualToString:@"success"]) {

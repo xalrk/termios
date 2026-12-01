@@ -1,11 +1,11 @@
 # Guest commands
 
-TermiOS provides commands that let programs in the Linux guest reach iOS
+Termios provides commands that let programs in the Linux guest reach iOS
 services. They are subcommands of one command, `termios`:
 
 ```sh
 termios help                  # list the subcommands
-termios version               # print the TermiOS version and build (also termios-version)
+termios version               # print the Termios version and build (also termios-version)
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
@@ -31,7 +31,7 @@ The commands are registered at startup as in-process
 For each command the app creates a placeholder file in `/usr/local/bin` when no
 file exists there, so the shell finds it through `PATH`; an existing file is
 never changed, except that `/usr/local/bin/termios` itself is a small script
-the app keeps up to date as long as it carries the `TermiOS-managed` marker
+the app keeps up to date as long as it carries the `Termios-managed` marker
 (it starts the self-test, which runs as a guest script). Only running exactly `/usr/local/bin/NAME` reaches the app's
 command, so a program of the same name elsewhere in the guest is unaffected,
 and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
@@ -60,14 +60,14 @@ commands:
 | 0 | Success. |
 | 1 | The user cancelled or declined, or the system refused the request. |
 | 2 | Usage error or invalid argument. |
-| 3 | The command needs TermiOS in the foreground and it is not. |
+| 3 | The command needs Termios in the foreground and it is not. |
 | 4 | Timed out. |
 | 5 | Denied by the permission policy ([GUEST_POLICY.md](GUEST_POLICY.md)); retrying does not help. |
 | 6 | Another command is showing a sheet or alert, or a permission prompt is open. |
 | 7 | A rate or prompt limit; stderr names the wait (`try again in N s`). |
 
 Commands that show a sheet or alert do so one at a time; a second one exits 6
-at once. If TermiOS is briefly inactive, for example under a system permission
+at once. If Termios is briefly inactive, for example under a system permission
 prompt or Control Center, or another sheet is still animating away, a command
 waits up to three seconds before giving up with status 3. Sheets and alerts
 have a default limit of 600 seconds, changed with `-T SECONDS`; when it
@@ -106,7 +106,7 @@ Post a notification or ask a question answered from the lock screen. See [the te
 
 ## termios keepalive
 
-Keep TermiOS running in the background, hold it while busy jobs run and report suspensions. See [the termios keepalive section](guest-commands/notifications.md#termios-keepalive).
+Keep Termios running in the background, hold it while busy jobs run and report suspensions. See [the termios keepalive section](guest-commands/notifications.md#termios-keepalive).
 
 ## termios share
 
@@ -219,7 +219,7 @@ without `TEXT`, with stdin exactly as read (a trailing newline included). The
 text must be UTF-8 and at most 8 MiB, the device's limit. `get` prints the
 text on the clipboard exactly, with no newline added, and nothing when it
 holds no text; when stdout is a terminal, control characters other than
-newline and tab are removed. iOS may ask whether TermiOS may paste text that
+newline and tab are removed. iOS may ask whether Termios may paste text that
 another app copied.
 
 | Status | Meaning |

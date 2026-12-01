@@ -84,7 +84,7 @@ static int realloc_to_fit(clip_fd* fd, size_t fit_len) {
 static int clipboard_write_sync(clip_fd *fd) {
     // Only data the guest wrote goes back: storing what was merely read would
     // replace the owner's item (dropping its expiry, local-only and rich
-    // content) with a plain-text copy owned by TermiOS.
+    // content) with a plain-text copy owned by Termios.
     if (fd_priv(fd).buffer == NULL || !fd_priv(fd).dirty) {
         return 0;
     }

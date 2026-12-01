@@ -2,7 +2,7 @@
 #define KEEPALIVE_H
 
 // Background keep-alive coordinator: chooses and combines the mechanisms that
-// keep TermiOS running in the background (location, audio, iOS 26 continued
+// keep Termios running in the background (location, audio, iOS 26 continued
 // processing, short background tasks), tracks busy jobs, records suspensions
 // and terminations, and reports memory pressure to the guest. Its files are
 // visible to the guest under /run/termios. See docs/BACKGROUND.md.

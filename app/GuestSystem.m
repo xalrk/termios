@@ -62,7 +62,7 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
     }
     if (level >= 0 && !guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
@@ -98,7 +98,7 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [LEVEL]\nPrints, or sets (0 to 1), the screen brightness while TermiOS is "
+        dprintf(stdout_fd, "usage: %s [LEVEL]\nPrints, or sets (0 to 1), the screen brightness while Termios is "
                 "in front.\n", name);
         return 0;
     }
@@ -118,7 +118,7 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
             return GUEST_EXIT_USAGE;
         }
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
     }
@@ -374,7 +374,7 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     NSString *line = guest_clean_line([parts componentsJoinedByString:@" "], 200);
     NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@", line];
     if (!guest_foreground(3)) {
-        dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+        dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
     }
     LAContext *context = [LAContext new];
@@ -601,7 +601,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
     if (strcmp(action, "get") == 0) {
         if (!guest_foreground(3)) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
         LAContext *context = [LAContext new];

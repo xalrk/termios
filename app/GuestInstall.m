@@ -213,7 +213,7 @@ static void respond(int fd, const char *status) {
             continue;
         atomic_store(&connection, client);
         // A transfer runs under a background task, so a short switch to the
-        // installer does not suspend TermiOS in the middle of it. If the time
+        // installer does not suspend Termios in the middle of it. If the time
         // runs out, the transfer stops instead of the app being ended.
         __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
         task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"termios-install-ipa"
@@ -507,7 +507,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         guest_print_json(stdout_fd, summary);
 
         if (status == GUEST_EXIT_BACKGROUND) {
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
             return status;
         }
         if (status == 1) {

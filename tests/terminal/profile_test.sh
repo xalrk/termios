@@ -22,7 +22,7 @@ got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" START="$dir/start dir" sh -
 	printf "%s|%s|%s|%s|%s|%s|" "$TZ" "$TERM_PROGRAM_VERSION" "$(pwd)" "$COLORTERM" "$TERM_PROGRAM" "$LANG"
 	[ -e "$TERMIOS_SESSION_DIR/session-$$" ] && echo kept || echo removed
 	case "$PATH" in /evil) echo bad ;; esac' sh "$profile")
-check "session file" "$got" "Europe/Berlin|9.9|$dir/start dir|truecolor|TermiOS|C.UTF-8|removed"
+check "session file" "$got" "Europe/Berlin|9.9|$dir/start dir|truecolor|Termios|C.UTF-8|removed"
 
 # Existing values win; a missing directory is ignored.
 got=$(env -i PATH="$PATH" TZ=UTC LANG=en_US.UTF-8 TERMIOS_SESSION_DIR="$dir" sh -c '
