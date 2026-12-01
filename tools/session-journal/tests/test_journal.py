@@ -72,7 +72,9 @@ class Shell:
             with open(os.path.join(zdot, ".zshrc"), "w") as f:
                 f.write("unsetopt prompt_sp\n. %s\n" % shlex.quote(rc))
             env["ZDOTDIR"] = zdot
-            argv += ["-i"]
+            # No /etc/zsh/zshrc: distributions run compinit there, which
+            # stops to ask about directory permissions.
+            argv += ["--no-globalrcs", "-i"]
         else:
             env["ENV"] = rc
             env["HISTFILE"] = os.path.join(home, ".ash_history")
@@ -223,6 +225,14 @@ class Recording(Base):
         self.assertEqual(sessions[0]["shell"], kind)
         self.assertEqual(sessions[0]["end_reason"], "exit")
         cmds = [r for r in recs if r["type"] == "command"]
+        if kind == "ash" and not os.path.exists(os.path.join(self.home, ".ash_history")):
+            # A BusyBox built without history saving (Ubuntu's) writes no
+            # history file, so ash records have no text: check statuses only.
+            self.assertIn(1, [c["status"] for c in cmds], cmds)
+            self.assertIn(3, [c["status"] for c in cmds], cmds)
+            self.assertTrue(all(c["cwd"] == work for c in cmds[1:]), cmds)
+            self.assertTrue(all(c["command"] == "(command text not recorded)" for c in cmds), cmds)
+            return
         by = {}
         for c in cmds:
             by.setdefault(c["command"].split(" >/dev/null")[0], c)
@@ -278,7 +288,8 @@ class CrashRecovery(Base):
         banner = sh2.banner.decode(errors="replace")
         sh2.exit()
         self.assertIn("ended without exiting", banner)
-        self.assertIn("sleep 300", banner)
+        if kind != "ash" or os.path.exists(os.path.join(self.home, ".ash_history")):
+            self.assertIn("sleep 300", banner)
         self.assertIn("suspended 1 time", banner)
         self.assertIn("memory limit", banner)
         self.assertIn("no sessions ended without exiting", self.journal("report").stdout.decode())

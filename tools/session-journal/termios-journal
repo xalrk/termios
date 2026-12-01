@@ -130,8 +130,13 @@ proc_start() {
 session_alive() {
     # $1 pid, $2 boot marker, $3 process start
     [ "$2" = "$(boot_marker)" ] || return 1
-    kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ] || return 1
-    [ "$3" = 0 ] || [ "$3" = "$(proc_start "$1")" ]
+    # With /proc, a process is the same one only if its start time matches:
+    # process IDs are reused. Without it, kill -0 is all there is.
+    if [ "$3" != 0 ]; then
+        [ "$3" = "$(proc_start "$1")" ]
+        return
+    fi
+    kill -0 "$1" 2>/dev/null
 }
 
 append() {
