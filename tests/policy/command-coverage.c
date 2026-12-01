@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "app/GuestCommandPolicy.h"
 
 static unsigned checks, failures;
@@ -184,9 +185,11 @@ static void scan_registrations(const char *directory) {
             expect_covered(command, path);
         }
         // Every "Permission check point" left in a handler is a place nobody
-        // has wired to the broker yet.
-        for (const char *p = strstr(text, "// Permission check point:"); p != NULL;
-                p = strstr(p + 1, "// Permission check point:")) {
+        // has wired to the broker yet (any spelling or case).
+        const char *mark = "permission check point";
+        for (const char *p = text; *p != '\0'; p++) {
+            if (strncasecmp(p, mark, strlen(mark)) != 0)
+                continue;
             int line = 1;
             for (const char *q = text; q < p; q++)
                 line += *q == '\n';
