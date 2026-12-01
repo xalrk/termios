@@ -51,21 +51,14 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 dprintf(stderr_fd, "%s: only http and https URLs can be opened without -a: %s\n", name, address);
             return GUEST_EXIT_USAGE;
         }
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        __block BOOL opened = NO;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
-                opened = success;
-                dispatch_semaphore_signal(done);
-            }];
-        });
-        if (!guest_wait(done, OPEN_TIMEOUT_SECONDS)) {
+        int status = guest_open_url(url, OPEN_TIMEOUT_SECONDS);
+        if (status == GUEST_EXIT_TIMEOUT) {
             if (guest_cancelled())
                 return 1;
             dprintf(stderr_fd, "%s: no answer from the system; the link may still open\n", name);
             return 0;
         }
-        if (!opened) {
+        if (status != 0) {
             dprintf(stderr_fd, "%s: the system did not open %s\n", name, address);
             return 1;
         }
@@ -249,6 +242,7 @@ static const struct guest_command guest_commands[] = {
     {"termios-haptic", guest_haptic_main},
     {"termios-shortcut", guest_shortcut_main},
     {"termios-preview", guest_preview_main},
+    {"termios-install-ipa", guest_install_ipa_main},
 };
 
 static int guest_command_main(void *context, const char *guest_file, int argc, char **argv,

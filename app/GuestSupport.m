@@ -73,6 +73,26 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
     }
 }
 
+int guest_open_url(NSURL *url, double seconds) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL opened = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+            opened = success;
+            dispatch_semaphore_signal(done);
+        }];
+    });
+    if (!guest_wait(done, seconds))
+        return GUEST_EXIT_TIMEOUT;
+    return opened ? 0 : 1;
+}
+
+NSString *guest_query_value(NSString *value) {
+    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
+}
+
 void guest_print_json(int fd, NSDictionary *object) {
     NSJSONWritingOptions options = NSJSONWritingSortedKeys;
     if (@available(iOS 13.0, *))

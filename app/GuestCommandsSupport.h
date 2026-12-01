@@ -22,6 +22,7 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // The command's name, from argv[0].
 const char *guest_command_name(char **argv);
@@ -40,6 +41,12 @@ bool guest_cancelled(void);
 // Runs a command handler with guest signals delivered as cancellation.
 int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
         int stdin_fd, int stdout_fd, int stderr_fd);
+// Opens a URL with the system; 0 when opened, 1 when declined, or
+// GUEST_EXIT_TIMEOUT without an answer within seconds.
+int guest_open_url(NSURL *url, double seconds);
+// Percent-encodes everything except unreserved characters, for query values
+// that may contain '&', '=', '?' or whole URLs.
+NSString *guest_query_value(NSString *value);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
