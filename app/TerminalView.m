@@ -720,16 +720,20 @@ static BOOL consumeStickyKey(UIButton *key) {
 }
 
 // Whether a link from terminal output may be opened; nil if so, otherwise
-// the reason. Same rule as the app's shared URL policy for guest URLs
-// (guest_url_refusal(url, false) in GuestPure.h): http and https with a host
-// only. Call that function here once both are on the same branch.
+// the reason. Uses the app's shared URL policy for guest URLs where it is
+// built (the guest-command targets); elsewhere the same rule: http and https
+// with a host only.
 static NSString *terminalLinkRefusal(NSURL *url) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    return guest_url_refusal(url, false);
+#else
     NSString *scheme = url.scheme.lowercaseString;
     if (url == nil || scheme.length == 0)
         return @"not a URL";
     if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
         return url.host.length > 0 ? nil : @"no host in the URL";
     return @"only http and https URLs can be opened";
+#endif
 }
 
 - (void)findLinkAtPoint:(CGPoint)point {
