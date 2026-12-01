@@ -66,6 +66,14 @@ printf '#!/bin/sh\necho host\n' > "$HOSTDIR/hostexec.sh"
 chmod 755 "$HOSTDIR/hostexec.sh"
 echo host > "$HOSTDIR/a-host.txt"
 ln -s a-host.txt "$HOSTDIR/hostlink"
+# Host links that point out of the mounted folder must not reach host files.
+mkdir -p "$WORK/outside"
+echo host-secret > "$WORK/outside/secret"
+ln -s "$WORK/outside/secret" "$HOSTDIR/esc-abs"
+ln -s ../outside/secret "$HOSTDIR/esc-rel"
+ln -s "$WORK/outside" "$HOSTDIR/escdir"
+ln -s ../outside "$HOSTDIR/escdir-rel"
+echo plain > "$HOSTDIR/swap"
 
 # --- First session ---
 
@@ -115,6 +123,9 @@ wait "$LOCKER"
 # --- Changes made outside the guest between sessions ---
 
 mv "$HOSTDIR/s.sh" "$HOSTDIR/s2.sh"
+# A file the guest has seen becomes a link out of the folder.
+rm "$HOSTDIR/swap"
+ln -s "$WORK/outside/secret" "$HOSTDIR/swap"
 rm "$HOSTDIR/meta.txt"
 echo new > "$HOSTDIR/meta.txt"
 echo host-edit > "$HOSTDIR/a.txt"

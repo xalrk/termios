@@ -29,7 +29,9 @@ prepare_occupied ok Put a file in /root/occupied for the second session
 symlink ok Create a symbolic link on the mount and follow it
 symlink_dir ok Symbolic link to a directory
 symlink_outside ok Symbolic link from the mount to a guest file
-host_symlink no A symbolic link made on the host is a link in the guest
+host_symlink ok A symbolic link made on the host is a link in the guest
+host_symlink_escape ok Host links pointing out of the folder, absolute or with .., do not reach host files
+see_swap ok Read a host file that the host later replaces with a link
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
 mtime_ns no Nanoseconds of the modification time survive
@@ -87,3 +89,4 @@ host_lock_seen ok The guest cannot take a flock the host holds
 git_status_new_session ok git status is clean in a new session
 file_mount_rebound ok A new session binds the file mount to the host file again
 busy_mount_point_kept ok A mount on a directory that holds guest files is refused and the files stay
+stale_link_contained ok A file replaced by a link on the host shows as a link and does not reach host files

@@ -240,7 +240,7 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     struct stat host_stat;
     char host_abs[PATH_MAX];
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
-        if (stat(host_abs, &host_stat) < 0)
+        if (lstat(host_abs, &host_stat) < 0)
             return 0;
     } else if (fstatat(mount->root_fd, fix_path(path), &host_stat, AT_SYMLINK_NOFOLLOW) < 0) {
         if (fstatat(mount->root_fd, fix_path(path), &host_stat, 0) < 0)
@@ -260,6 +260,33 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     ino = path_create(fs, path, &ishstat);
     db_commit(fs);
     return ino;
+}
+
+/* Host symbolic links inside a bind mount are guest symbolic links: the guest
+ * reads their target and resolves it in the guest's own namespace, so a link
+ * cannot lead outside the guest to an arbitrary host path, and host opens
+ * below never follow a link at the last component. When the host has a link
+ * where meta.db records something else (an entry made before links were
+ * recognised, or a file another app replaced with a link), the entry is
+ * corrected here. Returns true when path is a host link. */
+static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
+    char host_abs[PATH_MAX];
+    struct stat host_stat;
+    if (!bind_mount_translate_path(path, host_abs, sizeof(host_abs)) ||
+            lstat(host_abs, &host_stat) < 0 || !S_ISLNK(host_stat.st_mode))
+        return false;
+    struct ish_stat ishstat;
+    ino_t inode;
+    db_begin_write(fs);
+    if (!path_read_stat(fs, path, &ishstat, &inode)) {
+        struct ish_stat link = {.mode = S_IFLNK | 0777, .uid = 0, .gid = 0, .rdev = 0};
+        path_create(fs, path, &link);
+    } else if (!S_ISLNK(ishstat.mode)) {
+        ishstat.mode = S_IFLNK | 0777;
+        inode_write_stat(fs, inode, &ishstat);
+    }
+    db_commit(fs);
+    return true;
 }
 
 // this exists only to override readdir to fix the returned inode numbers
@@ -290,7 +317,9 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         if (flags & O_TRUNC_) real_flags |= O_TRUNC;
         if (flags & O_APPEND_) real_flags |= O_APPEND;
         if (flags & O_NONBLOCK_) real_flags |= O_NONBLOCK;
-        if (flags & O_NOFOLLOW_) real_flags |= O_NOFOLLOW;
+        /* The guest has resolved its links already; a host link here is
+         * one meta.db does not know about, and must not be followed. */
+        real_flags |= O_NOFOLLOW;
         // Reserve the descriptor before a create/truncate can have effects.
         fd = fd_create(&realfs_fdops);
         if (fd == NULL)
@@ -541,15 +570,18 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         return _ENOENT;
     }
     int err;
+    bool stale_link = false;
     char host_stat_path[PATH_MAX];
     if (bind_mount_translate_path(path, host_stat_path, sizeof(host_stat_path))) {
-        /* For bind-mounted paths, stat the host path directly to avoid
-         * AT_SYMLINK_NOFOLLOW returning symlink stats instead of dir stats. */
+        /* For bind-mounted paths, stat the host path directly: the mount
+         * point itself is a link in data/. The last component is not
+         * followed, so host links show as links. */
         struct stat real_stat;
-        if (stat(host_stat_path, &real_stat) < 0) {
+        if (lstat(host_stat_path, &real_stat) < 0) {
             db_commit(fs);
             return errno_map();
         }
+        stale_link = S_ISLNK(real_stat.st_mode) && !S_ISLNK(ishstat.mode);
         /* Match fstat's host identity and block metadata (OpenMinis 359a268d).
          * Guest ownership/mode/inode are overlaid from fakefs below. */
         memset(fake_stat, 0, sizeof(*fake_stat));
@@ -568,6 +600,8 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
     db_commit(fs);
     if (err < 0)
         return err;
+    if (stale_link && bind_mount_note_symlink(fs, path))
+        ishstat.mode = S_IFLNK | 0777;
     fake_stat->inode = inode;
     fake_stat->mode = ishstat.mode;
     fake_stat->uid = ishstat.uid;
@@ -696,6 +730,8 @@ static ssize_t file_readlink(struct mount *mount, const char *path, char *buf, s
 
 static ssize_t fakefs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_under_bind_mount(path))
+        bind_mount_note_symlink(fs, path);
     db_begin_read(fs);
     struct ish_stat ishstat;
     if (!path_read_stat(fs, path, &ishstat, NULL)) {

@@ -115,6 +115,16 @@ t_symlink() { ln -s a.txt $M/link && test "$(readlink $M/link)" = a.txt && test 
 t_symlink_dir() { ln -s many $M/manylink && n=$(ls $M/manylink/ | wc -l) && echo "$n entries" && test "$n" -eq 500; }
 t_symlink_outside() { ln -s /etc/alpine-release $M/outside && test "$(cat $M/outside)" = "$(cat /etc/alpine-release)" && echo "link works"; }
 t_host_symlink() { t=$(readlink $M/hostlink); echo "target '$t'"; test "$t" = a-host.txt && test "$(cat $M/hostlink)" = host; }
+# Reading through each link must not return the host file outside the mount.
+t_host_symlink_escape() {
+    leaked=""
+    for f in esc-abs esc-rel escdir/secret escdir-rel/secret; do
+        test "$(cat $M/$f 2> /dev/null)" = host-secret && leaked="$leaked $f"
+    done
+    echo "esc-abs -> $(readlink $M/esc-abs); leaked:${leaked:- none}"
+    test -z "$leaked" && test -L $M/esc-abs && test -L $M/escdir
+}
+t_see_swap() { test "$(cat $M/swap)" = plain && echo "read plain file"; }
 t_hardlink() { ln $M/a.txt $M/a-hard && n=$(stat -c %h $M/a.txt) && echo "links $n" && test "$n" = 2; }
 
 # --- Timestamps ---
@@ -227,6 +237,7 @@ t_host_edit_visible() { c=$(cat $M/a.txt) && echo "reads '$c'" && test "$c" = ho
 t_host_mtime_visible() { t=$(stat -c %Y $M/hostts) && e=$(cat $M/hostts.expected) && echo "mtime $t expected $e" && test "$t" = "$e"; }
 t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; return 1; fi; echo "lock refused"; }
 t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
+t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readlink $M/swap)"; test "$c" != host-secret && test -L $M/swap; }
 t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
 
@@ -236,7 +247,7 @@ if [ "$PHASE" = 1 ]; then
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
             chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied symlink symlink_dir \
-            symlink_outside host_symlink hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
+            symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
@@ -246,7 +257,7 @@ if [ "$PHASE" = 1 ]; then
     done
 else
     for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
-            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept; do
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained; do
         check "$t" "t_$t"
     done
 fi
