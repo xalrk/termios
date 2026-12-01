@@ -12,7 +12,8 @@ not available. What remains is a set of background modes, each meant for a
 purpose other than running a Linux system, plus a few system services. This
 page describes each one, what it costs, how TermiOS combines them, and what
 to expect. The commands are `termios-keepalive`, `termios-busy` and
-`termios-notify` (see [Guest commands](GUEST_COMMANDS.md)).
+`termios-notify`; `termios keepalive` and `termios notify` are the same
+commands in subcommand form (see [Guest commands](GUEST_COMMANDS.md)).
 
 ```sh
 termios-keepalive on                 # keep running in the background (mode auto)
