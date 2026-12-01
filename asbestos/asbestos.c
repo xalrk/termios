@@ -757,13 +757,33 @@ static void fiber_resize_page_hash(struct asbestos *asbestos, unsigned bits) {
 }
 
 // Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
-static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta) {
+static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta, memory_order order) {
     if (asbestos->page_filter == NULL)
         return;
-    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta,
-                              memory_order_relaxed);
-    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta,
-                              memory_order_relaxed);
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta, order);
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta, order);
+}
+
+// Finish an invalidation that dropped the `dropped` newest blocks on the
+// jetsam list (already disconnected). Under lock. The generation is bumped
+// before the filter counts go down, and the decrements are releases: a thread
+// that then reads a zero count in asbestos_invalidate_page (acquire) and skips
+// the lock also sees the new generation, is_jetsam and the reset chains, so it
+// cannot enter a dropped block through its block cache, the in-gadget lookup
+// or a chain after its own patch and flush.
+static void fiber_finish_invalidate(struct asbestos *asbestos, size_t dropped) {
+    if (dropped == 0)
+        return;
+    PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
+    atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
+    struct fiber_block *block;
+    list_for_each_entry(&asbestos->jetsam, block, jetsam) {
+        if (dropped-- == 0)
+            break;
+        page_filter_add(asbestos, PAGE(block->addr), -1, memory_order_release);
+        if (PAGE(block->addr) != PAGE(block->end_addr))
+            page_filter_add(asbestos, PAGE(block->end_addr), -1, memory_order_release);
+    }
 }
 
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
@@ -774,7 +794,7 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
     if (absestos == NULL) return;
     lock(&absestos->lock);
     PROF_ADD(PROF_INVALIDATE_RANGE_CALLS, 1);
-    bool did_invalidate = false;
+    size_t dropped = 0;
     struct fiber_block *block, *tmp;
     for (page_t page = start; page < end; page++) {
         for (int i = 0; i <= 1; i++) {
@@ -794,14 +814,11 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
                 fiber_block_disconnect(absestos, block);
                 block->is_jetsam = true;
                 list_add(&absestos->jetsam, &block->jetsam);
-                did_invalidate = true;
+                dropped++;
             }
         }
     }
-    if (did_invalidate) {
-        PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
-        atomic_fetch_add_explicit(&absestos->invalidate_gen, 1, memory_order_release);
-    }
+    fiber_finish_invalidate(absestos, dropped);
     unlock(&absestos->lock);
 }
 
@@ -844,7 +861,7 @@ void asbestos_invalidate_all(struct asbestos *asbestos) {
     // [T-ish-mm-double-destroy-crash] Safe no-op after cleanup race.
     if (asbestos == NULL) return;
     lock(&asbestos->lock);
-    bool did_invalidate = false;
+    size_t dropped = 0;
     struct fiber_block *block, *tmp;
     for (size_t bucket = 0; bucket < ((size_t) 1 << asbestos->page_hash_bits); bucket++) {
         for (int i = 0; i <= 1; i++) {
@@ -855,12 +872,11 @@ void asbestos_invalidate_all(struct asbestos *asbestos) {
                 fiber_block_disconnect(asbestos, block);
                 block->is_jetsam = true;
                 list_add(&asbestos->jetsam, &block->jetsam);
-                did_invalidate = true;
+                dropped++;
             }
         }
     }
-    if (did_invalidate)
-        atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
+    fiber_finish_invalidate(asbestos, dropped);
     unlock(&asbestos->lock);
 }
 
@@ -900,10 +916,10 @@ static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
 
     list_init_add(&asbestos->hash[fiber_block_hash(block->addr, asbestos->hash_size)], &block->chain);
     list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);
-    page_filter_add(asbestos, PAGE(block->addr), 1);
+    page_filter_add(asbestos, PAGE(block->addr), 1, memory_order_relaxed);
     if (PAGE(block->addr) != PAGE(block->end_addr)) {
         list_init_add(blocks_list(asbestos, PAGE(block->end_addr), 1), &block->page[1]);
-        page_filter_add(asbestos, PAGE(block->end_addr), 1);
+        page_filter_add(asbestos, PAGE(block->end_addr), 1, memory_order_relaxed);
     }
 #if defined(GUEST_ARM64) && !defined(DISABLE_BLOCK_CHAINING)
     // No-chain gadgets decode jump operands as guest PCs, never host pointers.
@@ -1126,11 +1142,8 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
     }
     list_remove(&block->chain);
     for (int i = 0; i <= 1; i++) {
-        // Inserted blocks are linked on their start page and, when it differs,
-        // their end page; mirror fiber_insert's filter counts.
-        if (asbestos != NULL && !list_null(&block->page[i]) &&
-                (i == 0 || PAGE(block->addr) != PAGE(block->end_addr)))
-            page_filter_add(asbestos, PAGE(i == 0 ? block->addr : block->end_addr), -1);
+        // The filter counts are lowered by fiber_finish_invalidate, after the
+        // generation bump; asbestos_free discards the filter as a whole.
         list_remove_safe(&block->page[i]);
         if (!list_null(&block->jumps_from_links[i])) {
             if (block->jump_ip[i] != NULL) {
