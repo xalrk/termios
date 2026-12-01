@@ -499,9 +499,16 @@ class RemoteRunTest(unittest.TestCase):
 
     def test_concurrent_invocations(self):
         proj = self.project({"seed.txt": "0\n"})
-        procs = [subprocess.Popen([TOOL, "run", "-q", "--", "sh", "-c", f"sleep 1; echo {i} > out-{i}.txt; cat seed.txt"],
-                                  cwd=proj, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                 for i in range(6)]
+        procs = []
+        for i in range(6):
+            # A local change makes every run sync while earlier commands are
+            # running or copying back; the sync must not delete their outputs.
+            with open(os.path.join(proj, f"trigger-{i}.txt"), "w") as f:
+                f.write(f"{i}\n")
+            procs.append(subprocess.Popen(
+                [TOOL, "run", "-q", "--", "sh", "-c", f"echo {i} > out-{i}.txt; sleep 1; cat seed.txt"],
+                cwd=proj, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            time.sleep(0.2 * TIME_SCALE)
         for i, p in enumerate(procs):
             out, err = p.communicate(timeout=120)
             self.assertEqual(p.returncode, 0, err)
