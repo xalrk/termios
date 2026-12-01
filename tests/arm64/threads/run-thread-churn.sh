@@ -40,6 +40,11 @@ for lane in "${lanes[@]}"; do
         fi
     done
 done
+# For comparison only: the same churn without spinners.
+for lane in "${lanes[@]}"; do
+    timeout -k 3 "$TIMEOUT_S" "$ISH_BIN" -r "$ROOT" "/thread-churn-$lane" 0 1000 > /dev/null 2> "$TMP/$lane-alone.err" || true
+    echo "info $lane without spinners: $(cat "$TMP/$lane-alone.err")"
+done
 if [ "$failed" != 0 ]; then
     echo 'thread-churn: FAILED'
     exit 1
