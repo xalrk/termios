@@ -28,6 +28,8 @@ static void on_alarm(int sig) {
     _exit(1);
 }
 
+static void on_quiet(int sig) { (void) sig; }
+
 static struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = SOCK_PATH };
 
 static int listener(void) {
@@ -109,6 +111,37 @@ int main(void) {
     check(s >= 0 && roundtrip(c, s), "round trip");
     close(c);
     close(s);
+    close(l);
+    unlink(SOCK_PATH);
+
+    puts("asking for the peer before accept() never hangs");
+    l = listener();
+    c = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(c, (struct sockaddr *) &addr, sizeof addr) == 0, "connect");
+    len = sizeof cred;
+    check(getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0, "SO_PEERCRED before accept answers");
+    // Passing a descriptor before accept(): Linux sends it; iSH needs the
+    // pairing and waits, but a signal must end that wait.
+    struct sigaction quiet = { .sa_handler = on_quiet };
+    sigemptyset(&quiet.sa_mask);
+    sigaction(SIGALRM, &quiet, NULL);
+    alarm(1);
+    int pass = 0;
+    char one = 'x';
+    struct iovec iov = { .iov_base = &one, .iov_len = 1 };
+    union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = sizeof u.buf };
+    struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cm), &pass, sizeof pass);
+    ssize_t sent = sendmsg(c, &msg, 0);
+    alarm(0);
+    signal(SIGALRM, on_alarm);
+    alarm(20);
+    check(sent == 1 || (sent == -1 && errno == EINTR), "sendmsg with a descriptor before accept: sent, or EINTR on a signal");
+    close(c);
     close(l);
     unlink(SOCK_PATH);
 

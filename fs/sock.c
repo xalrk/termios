@@ -230,10 +230,15 @@ static struct list unix_pending_connects = {&unix_pending_connects, &unix_pendin
 static uint64_t unix_next_token;
 
 // Wait (peer_lock held) until accept() has paired a socket whose connect()
-// is still pending, for the few users that need the peer itself.
-static void unix_wait_for_peer(struct fd *sock) {
-    while (sock->socket.unix_peer == NULL && sock->socket.unix_connect_token != 0)
-        wait_for_ignore_signals(&sock->socket.unix_got_peer, &peer_lock, NULL);
+// is still pending, for passing descriptors, which needs the peer itself.
+// The listener may never accept, so a signal ends the wait (_EINTR).
+static int unix_wait_for_peer(struct fd *sock) {
+    while (sock->socket.unix_peer == NULL && sock->socket.unix_connect_token != 0) {
+        int err = wait_for(&sock->socket.unix_got_peer, &peer_lock, NULL);
+        if (err == _EINTR)
+            return err;
+    }
+    return 0;
 }
 
 // Consumes the host fd on every path, including allocation failure. Keep
@@ -707,6 +712,12 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     if (client_fd->socket.domain == AF_LOCAL_) {
         fill_cred(&client_fd->socket.unix_cred);
         uint64_t connect_token;
+        // The client writes its token just after its host connect() returns,
+        // so it may not be here yet, and on Darwin the accepted socket
+        // inherits the listener's O_NONBLOCK: wait briefly for it rather than
+        // leave it for the guest to read as data.
+        struct pollfd token_poll = {.fd = client_fd->real_fd, .events = POLLIN};
+        poll(&token_poll, 1, 1000);
         ssize_t res = read(client_fd->real_fd, &connect_token, sizeof(connect_token));
         if (res == sizeof(connect_token)) {
             lock(&peer_lock);
@@ -1277,8 +1288,9 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             ret = _EINVAL;
             goto out;
         }
+        // Not paired yet (accept() has not run): no peer to report, as
+        // before pairing existed; never wait here.
         lock(&peer_lock);
-        unix_wait_for_peer(sock);
         if (sock->socket.domain != AF_LOCAL_ || sock->socket.unix_peer == NULL) {
             cred->pid = 0;
             cred->uid = cred->gid = -1;
@@ -1577,7 +1589,11 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
                 }
             }
             lock(&peer_lock);
-            unix_wait_for_peer(sock);
+            if (unix_wait_for_peer(sock) == _EINTR) {
+                unlock(&peer_lock);
+                err = _EINTR;
+                goto out_free_scm;
+            }
             struct fd *peer = sock->socket.unix_peer;
             if (peer == NULL) {
                 unlock(&peer_lock);
