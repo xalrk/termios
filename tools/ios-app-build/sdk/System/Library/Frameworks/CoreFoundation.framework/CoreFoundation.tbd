@@ -8,7 +8,8 @@ targets:         [ arm64-ios, arm64-ios-simulator ]
 install-name:    '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation'
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
-    symbols:         [ ___CFConstantStringClassReference ]
+    symbols:         [ ___CFConstantStringClassReference, ___NSArray0__,
+                       ___NSDictionary0__ ]
     objc-classes:    [ NSArray, NSData, NSDate, NSDictionary, NSError,
                        NSMutableArray, NSNotification, NSNotificationCenter,
                        NSNumber, NSURL, NSUserDefaults ]

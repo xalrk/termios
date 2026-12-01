@@ -16,6 +16,7 @@ libobjc _objc_autorelease                        # ARC
 libobjc _objc_autoreleaseReturnValue             # ARC
 libobjc _objc_retainAutoreleasedReturnValue      # ARC
 libobjc _objc_retainAutoreleaseReturnValue       # ARC
+libobjc _objc_unsafeClaimAutoreleasedReturnValue # ARC, results that are not used
 libobjc _objc_retainBlock                        # ARC block copies
 libobjc _objc_storeStrong                        # ARC
 libobjc _objc_initWeak                           # ARC __weak
@@ -49,3 +50,5 @@ libc++ __Znam weak                               # operator new[]
 libc++ __ZdlPvm weak                             # sized operator delete
 libc++ __ZdaPv weak                              # operator delete[]
 CoreFoundation ___CFConstantStringClassReference # @"..." literals
+CoreFoundation ___NSArray0__                     # @[] (the shared empty array)
+CoreFoundation ___NSDictionary0__                # @{} (the shared empty dictionary)
