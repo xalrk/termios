@@ -45,14 +45,16 @@ name. For each registered name the app creates `/usr/local/bin/NAME` in the
 booted root when no file exists there. The placeholder is a shell script
 without a `#!` line; it prints an error and exits with status 127 only if the
 native program could not be started and the guest ran the file instead. An
-existing file is left unchanged. Because the offload matches the command's
-basename, the program also runs when invoked under the same name from any
-other directory.
+existing file is left unchanged. Only an exec of exactly `/usr/local/bin/NAME`
+runs the native program, so a guest program of the same name elsewhere is not
+shadowed, and `NO_OFFLOAD=1` in the guest environment turns the native program
+off. A name that is already registered, for example by a built-in guest
+command, is ignored and logged.
 
 ## Running a program
 
-The handler identifies the program by the basename of `argv[0]`. It receives
-the legacy handler arguments: argv with guest absolute paths translated to host
+The handler is registered with the program as its context, so `argv[0]` may
+be anything. It receives the legacy handler arguments: argv with guest absolute paths translated to host
 paths, the host equivalent of the guest working directory, and pipe-backed
 stdout and stderr. The guest environment is not passed. The program's
 environment is the app's environment plus `LKNativeEnvironment`.
@@ -71,8 +73,11 @@ For each run the handler:
    no host descriptor), stdout and stderr pipes;
 5. calls the entry point on a new thread with a 32 MiB stack and waits until it
    returns or the program calls `exit`;
-6. flushes stdio, restores descriptors 0 to 2 and returns the status modulo 256
-   as the guest exit status.
+6. flushes `stdout` and `stderr`, restores descriptors 0 to 2 and returns the
+   status modulo 256 as the guest exit status.
+
+Output reaches the guest byte for byte: carriage returns are not translated, and
+interrupted or short writes are retried.
 
 ## Rebound imports
 

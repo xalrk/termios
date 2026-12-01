@@ -225,10 +225,12 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 
 // --- Registration ---
 
-static const struct {
+struct guest_command {
     const char *name;
     native_handler_func handler;
-} guest_commands[] = {
+};
+
+static const struct guest_command guest_commands[] = {
     {"termios-open", open_main},
     {"xdg-open", open_main},
     {"termios-notify", notify_main},
@@ -243,9 +245,20 @@ static const struct {
     {"termios-preview", guest_preview_main},
 };
 
+static int guest_command_main(void *context, const char *guest_file, int argc, char **argv,
+        int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) guest_file;
+    const struct guest_command *command = context;
+    return command->handler(argc, argv, stdin_fd, stdout_fd, stderr_fd);
+}
+
+// Output is forwarded byte for byte (JSON and files written to stdout stay
+// intact), and only /usr/local/bin/NAME runs the command, so a guest program
+// of the same name elsewhere is never shadowed.
 void guest_commands_init(void) {
     for (size_t i = 0; i < sizeof(guest_commands) / sizeof(guest_commands[0]); i++) {
-        if (native_offload_add_handler(guest_commands[i].name, guest_commands[i].handler) != 0) {
+        if (native_offload_add_context_handler(guest_commands[i].name, guest_command_main,
+                (void *) &guest_commands[i], NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN) != 0) {
             NSLog(@"guest command: cannot register %s", guest_commands[i].name);
             continue;
         }

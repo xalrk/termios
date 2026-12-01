@@ -5,8 +5,11 @@ services. They are registered at startup as in-process
 [native offload](NATIVE_OFFLOAD.md) handlers in the `iSH-ARM64` reference apps.
 For each command the app creates a placeholder file in `/usr/local/bin` when no
 file exists there, so the shell finds it through `PATH`; an existing file is
-never changed. The placeholder only runs if the app could not handle the
-command, and then exits with status 127.
+never changed. Only running exactly `/usr/local/bin/NAME` reaches the app's
+command, so a program of the same name elsewhere in the guest is unaffected,
+and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
+only runs if the app could not handle the command, and then exits with status
+127. Output is passed to the guest byte for byte.
 
 The commands run on the calling guest task with the legacy handler contract.
 Arguments that begin with `/` arrive as host paths, and guest signals such as

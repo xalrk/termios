@@ -646,15 +646,13 @@ static struct native_program *find_command(const char *name) {
     return NULL;
 }
 
-static int native_program_main(int argc, char **argv,
+// The registration context is the program, so argv[0] (exec -a, a login
+// shell's "-name") does not matter; the executed path names the command.
+static int native_program_main(void *context, const char *guest_file, int argc, char **argv,
                                int stdin_fd, int stdout_fd, int stderr_fd) {
-    const char *command = strrchr(argv[0], '/');
-    command = command != NULL ? command + 1 : argv[0];
-    struct native_program *program = find_command(command);
-    if (program == NULL) {
-        dprintf(stderr_fd, "%s: no native program has this name\n", command);
-        return NATIVE_EXIT_CANNOT_RUN;
-    }
+    struct native_program *program = context;
+    const char *command = strrchr(guest_file, '/');
+    command = command != NULL ? command + 1 : guest_file;
     pthread_mutex_lock(&run_lock);
     const char *refusal = NULL;
     if (program_running)
@@ -799,7 +797,8 @@ void native_programs_init(void) {
                 }
                 char *command = strdup(name.UTF8String);
                 if (command == NULL || command_count >= NATIVE_OFFLOAD_MAX ||
-                        native_offload_add_handler(command, native_program_main) != 0) {
+                        native_offload_add_context_handler(command, native_program_main, program,
+                                NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN) != 0) {
                     NSLog(@"native program %@: cannot register %@", framework, name);
                     free(command);
                     continue;
