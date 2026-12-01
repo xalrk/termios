@@ -29,6 +29,10 @@ on:
         description: Workload ids for the bisect job
         required: false
         default: cpu-bun-jit,startup-bun-eval,startup-node-eval,threads-node,git-status,fork-exec
+      bisect_reps:
+        description: Round-robin repetitions per build in the bisect job (after one warm-up)
+        required: false
+        default: '2'
       upstream_repeat:
         description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
         required: false
@@ -41,7 +45,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.upstream_repeat }}
+  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.bisect_only }}-${{ inputs.upstream_repeat }}
   cancel-in-progress: true
 
 env:
@@ -280,7 +284,7 @@ jobs:
           # Debian fakefs; the fixtures are static, so the Alpine guest serves.
           cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
           status=0
-          for t in test-arm64-upstream test-arm64-load64-fault-pc test-arm64-poke-stress test-arm64-fcvt-vector \
+          for t in test-arm64-code-patch test-arm64-upstream test-arm64-load64-fault-pc test-arm64-poke-stress test-arm64-fcvt-vector \
                    test-arm64-proc-mem-seek test-arm64-scalar-saturation test-arm64-block-hash \
                    test-arm64-proc-exit-race test-arm64-memory-policy; do
             start=$(date +%s)
@@ -399,7 +403,7 @@ jobs:
   bisect:
     if: ${{ inputs.bisect_refs != '' && inputs.bisect_refs != null }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,12 +425,20 @@ jobs:
           meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
           ninja -C build-arm64-linux tools/fakefsify
           mkdir -p "$OUT"
-          for ref in $REFS; do
+          # A ref may carry a patch from tests/profile/patches of this
+          # checkout: REF+NAME builds REF with NAME.patch applied.
+          for spec in $REFS; do
+            ref="${spec%%+*}"
+            patch=""; [ "$spec" != "$ref" ] && patch="${spec#*+}"
             sha=$(git rev-parse --short "$ref")
-            git worktree add --detach "$RUNNER_TEMP/wt-$sha" "$ref"
-            (cd "$RUNNER_TEMP/wt-$sha" && meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
-            echo "$sha $(git log -1 --format=%s "$ref")" | tee -a "$OUT/bisect-refs.txt"
-            echo "$sha=$RUNNER_TEMP/wt-$sha/build/ish" >> "$RUNNER_TEMP/bins.txt"
+            label="$sha${patch:++$patch}"
+            git worktree add --detach "$RUNNER_TEMP/wt-$label" "$ref"
+            if [ -n "$patch" ]; then
+              git -C "$RUNNER_TEMP/wt-$label" apply "$GITHUB_WORKSPACE/tests/profile/patches/$patch.patch"
+            fi
+            (cd "$RUNNER_TEMP/wt-$label" && meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
+            echo "$label $(git log -1 --format=%s "$ref")" | tee -a "$OUT/bisect-refs.txt"
+            echo "$label=$RUNNER_TEMP/wt-$label/build/ish" >> "$RUNNER_TEMP/bins.txt"
           done
 
       - name: Prepare guest
@@ -435,9 +447,10 @@ jobs:
       - name: Time the builds
         env:
           ONLY: ${{ inputs.bisect_only }}
+          REPS: ${{ inputs.bisect_reps || '2' }}
         run: |
           python3 -I tests/profile/profile.py multi --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" \
-            --reps 2 --only "$ONLY" $(cat "$RUNNER_TEMP/bins.txt")
+            --reps "$REPS" --only "$ONLY" $(cat "$RUNNER_TEMP/bins.txt")
 
       - name: Summary
         if: always()
