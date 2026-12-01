@@ -145,12 +145,9 @@
 
 /*
  * Branch to register with link (BLR)
- * Code stream: [gadget addr][rn (64-bit)][return addr (64-bit)]
- */
-#ifdef ISH_JIT
-/*
  * Code stream: [gadget addr][block_self_ptr][return_addr][return_cont][rn]
- * The first words match BL, so the ret_cache entry has the format RET expects.
+ * The first words match BL, so the ret_cache entry has the format RET expects
+ * and the return site is chained into return_cont like a BL's.
  */
 .gadget branch_link_reg
     ldr x8, [_pc, #24]      // rn
@@ -172,35 +169,17 @@
     and x10, x10, #0xffffffffffff
     str x10, [_cpu, #CPU_pc]
     b fiber_ret
-#else
-.gadget branch_link_reg
-    ldr x8, [_pc]           // rn
-    add _pc, _pc, #8
-    ldr x11, [_pc]          // return address
-
-    and x8, x8, #0x1f
-    add x9, _cpu, #CPU_x0
-    ldr x10, [x9, x8, lsl #3]
-
-    // Save return address to X30
-    str x11, [_cpu, #(CPU_x0 + 30*8)]
-
-    // Store guest PC (full 48-bit address)
-    str x10, [_cpu, #CPU_pc]
-    // Indirect branch: always return to main loop
-    b fiber_ret
 
 /*
  * Return (RET)
  * Code stream: [gadget addr][rn (64-bit, usually 30)]
  *
  * Uses return address cache to stay in JIT when possible.
- * BL stores _pc in ret_cache, where:
+ * BL and BLR store _pc in ret_cache, where:
  *   _pc[0] = block_self_ptr  (BL's block, for last_block when unchained)
  *   _pc[1] = return_addr     (for validation)
  *   _pc[2] = return_cont     (return-site block->code or fake_ip)
  */
-#endif
 .gadget ret
     ldr x8, [_pc]           // rn
     and x8, x8, #0x1f

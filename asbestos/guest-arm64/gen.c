@@ -2701,18 +2701,15 @@ static int gen_branch(struct gen_state *state, uint32_t insn) {
                 gen(state, rn);
                 break;
             case 1:  // BLR
+                // Same leading words as BL, so RET finds the return site
+                // through ret_cache: [block_self][return_addr][return_cont][rn]
                 gen(state, (unsigned long) gadget_branch_link_reg);
-#ifdef ISH_JIT
                 gen(state, 0); // block self, patched by gen_end
                 gen(state, state->ip);
                 gen(state, (unsigned long) state->ip | (1UL << 63));
                 gen(state, rn);
                 state->block_patch_ip = state->size - 4;
                 state->jump_ip[0] = state->size - 2;
-#else
-                gen(state, rn);
-                gen(state, state->ip);  // return address
-#endif
                 break;
             case 2:  // RET
                 gen(state, (unsigned long) gadget_ret);
