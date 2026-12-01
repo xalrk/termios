@@ -7,6 +7,7 @@
 #   /mnt/tmpfs   read-write, on another host filesystem
 #   /mnt/ro      read-only
 #   /mnt/one.txt a single bind-mounted file
+#   /mnt/empty   an empty folder
 
 PHASE=$1
 export TZ=UTC
@@ -105,6 +106,7 @@ t_host_exec_bit() { m=$(stat -c %a $M/hostexec.sh); echo "mode $m"; test "$m" = 
 t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
 t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
 t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
+t_prepare_occupied() { mkdir -p /root/occupied && echo keep > /root/occupied/keep && echo prepared; }
 t_prepare_later() { echo m > $M/meta.txt && chmod 600 $M/meta.txt && echo p > $M/persist && chmod 700 $M/persist && echo prepared; }
 
 # --- Links ---
@@ -113,6 +115,16 @@ t_symlink() { ln -s a.txt $M/link && test "$(readlink $M/link)" = a.txt && test 
 t_symlink_dir() { ln -s many $M/manylink && n=$(ls $M/manylink/ | wc -l) && echo "$n entries" && test "$n" -eq 500; }
 t_symlink_outside() { ln -s /etc/alpine-release $M/outside && test "$(cat $M/outside)" = "$(cat /etc/alpine-release)" && echo "link works"; }
 t_host_symlink() { t=$(readlink $M/hostlink); echo "target '$t'"; test "$t" = a-host.txt && test "$(cat $M/hostlink)" = host; }
+# Reading through each link must not return the host file outside the mount.
+t_host_symlink_escape() {
+    leaked=""
+    for f in esc-abs esc-rel escdir/secret escdir-rel/secret; do
+        test "$(cat $M/$f 2> /dev/null)" = host-secret && leaked="$leaked $f"
+    done
+    echo "esc-abs -> $(readlink $M/esc-abs); leaked:${leaked:- none}"
+    test -z "$leaked" && test -L $M/esc-abs && test -L $M/escdir
+}
+t_see_swap() { test "$(cat $M/swap)" = plain && echo "read plain file"; }
 t_hardlink() { ln $M/a.txt $M/a-hard && n=$(stat -c %h $M/a.txt) && echo "links $n" && test "$n" = 2; }
 
 # --- Timestamps ---
@@ -160,7 +172,14 @@ t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo 
 t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
 t_file_mount_read() { test "$(cat $F)" = one && echo read; }
 t_file_mount_append() { echo two >> $F && test "$(tail -n 1 $F)" = two && echo appended; }
-t_file_mount_replace() { echo replaced > $G/rep && $P rename $G/rep $F && c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(cat $F)" = replaced; }
+# Renaming or removing a mount point, or a directory above one, fails with
+# EBUSY as on Linux; anything that got through is put back.
+busy() { r=$("$@" 2>&1); echo "$r"; case $r in *"errno 16"*) return 0 ;; esac; return 1; }
+t_file_mount_replace() { echo replaced > $G/rep && busy $P rename $G/rep $F; }
+t_mount_point_unlink() { if rm $F 2> /tmp/busy.err; then echo "removed"; return 1; fi; cat /tmp/busy.err; }
+t_mount_point_rmdir() { if rmdir /mnt/empty 2> /tmp/busy.err; then mkdir /mnt/empty; echo "removed"; return 1; fi; cat /tmp/busy.err; }
+t_mount_point_rename() { busy $P rename /mnt/empty /mnt/empty2 || { $P rename /mnt/empty2 /mnt/empty > /dev/null; return 1; }; }
+t_mount_parent_rename() { busy $P rename /mnt /mnt-moved || { $P rename /mnt-moved /mnt > /dev/null; return 1; }; }
 
 # --- Git ---
 
@@ -209,6 +228,18 @@ t_git_clone_to_mount() {
 }
 t_git_clone_links() { m=$(stat -c %a $M/clone2/tool.sh) && l=$(readlink $M/clone2/link0) && echo "tool.sh $m link0 -> $l" && test "$m" = 755 && test "$l" = dir0; }
 
+# The settings "termios files -d --git" writes into a repository on a mount.
+t_git_profile() {
+    cd $M && git init -q repo2 && cd repo2 || return 1
+    git config user.email ci@example.invalid && git config user.name ci || return 1
+    for setting in fileMode=false symlinks=false trustctime=false ignoreCase=false; do
+        git config "core.${setting%%=*}" "${setting#*=}" || return 1
+    done
+    make_tree . 30 && printf '#!/bin/sh\n' > tool.sh && chmod +x tool.sh && ln -s dir0 link0 || return 1
+    git add -A && git commit -qm init && echo edit >> dir1/f1.txt && git commit -qam edit || return 1
+    test -z "$(git status --porcelain)" && echo "committed with the git settings"
+}
+
 # --- Second session ---
 
 t_mode_persists() { m=$(stat -c %a $M/persist) && echo "mode $m" && test "$m" = 700; }
@@ -218,6 +249,8 @@ t_host_edit_visible() { c=$(cat $M/a.txt) && echo "reads '$c'" && test "$c" = ho
 t_host_mtime_visible() { t=$(stat -c %Y $M/hostts) && e=$(cat $M/hostts.expected) && echo "mtime $t expected $e" && test "$t" = "$e"; }
 t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; return 1; fi; echo "lock refused"; }
 t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
+t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readlink $M/swap)"; test "$c" != host-secret && test -L $M/swap; }
+t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
 
 if [ "$PHASE" = 1 ]; then
@@ -225,17 +258,18 @@ if [ "$PHASE" = 1 ]; then
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
-            chmod_exec host_exec_bit new_file_mode umask chown prepare_later symlink symlink_dir \
-            symlink_outside host_symlink hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
+            chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied symlink symlink_dir \
+            symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
-            git_status_guest git_clone_to_mount git_clone_links file_mount_replace; do
+            git_status_guest git_clone_to_mount git_clone_links git_profile file_mount_replace mount_point_unlink \
+            mount_point_rmdir mount_point_rename mount_parent_rename; do
         check "$t" "t_$t"
     done
 else
     for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
-            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound; do
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained; do
         check "$t" "t_$t"
     done
 fi

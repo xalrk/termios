@@ -4,7 +4,7 @@
 // Files that come into the guest from iOS: documents opened in TermiOS from
 // another app ("Open in", "Copy to TermiOS") and files dropped on the terminal
 // are copied into the default user's ~/Inbox, and a notice shows where they
-// landed. termios-pick uses the same copy routine.
+// landed; dropped text is pasted. termios files uses the same copy routine.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>

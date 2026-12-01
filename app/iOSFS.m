@@ -534,6 +534,29 @@ BOOL iosfs_remove_external_folder_mount(NSString *name) {
     return YES;
 }
 
+BOOL iosfs_set_external_mount_read_only(NSString *name, BOOL readOnly, NSError **error) {
+    ensure_external_folder_mounts_loaded();
+
+    NSDictionary<NSString *, id> *entry = external_folder_mounts[name];
+    if (entry == nil)
+        return NO;
+    NSURL *url = external_folder_mount_urls[name];
+    if (url != nil && external_folder_mount_errors[name] == nil) {
+        NSString *point = mount_point_for_external_mount(name, entry);
+        int err = fakefs_bind_mount(point.fileSystemRepresentation, url.path.fileSystemRepresentation, readOnly);
+        if (err < 0) {
+            if (error != NULL)
+                *error = external_folder_mount_error(err, external_mount_bind_failure(err, point));
+            return NO;
+        }
+    }
+    NSMutableDictionary<NSString *, id> *updated = entry.mutableCopy;
+    updated[kExternalFolderMountReadOnlyKey] = @(readOnly);
+    external_folder_mounts[name] = updated;
+    sync_external_folder_mounts();
+    return YES;
+}
+
 NSArray<NSDictionary<NSString *, id> *> *iosfs_refresh_external_mounts(void) {
     apply_external_folder_mounts();
     return iosfs_external_folder_mounts();

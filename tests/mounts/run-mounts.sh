@@ -27,10 +27,11 @@ PHASE_TIMEOUT=${PHASE_TIMEOUT:-1800}
 HOSTDIR=$WORK/host
 RODIR=$WORK/ro
 FILE=$WORK/file.txt
+EMPTYDIR=$WORK/empty
 SHMDIR=$(mktemp -d /dev/shm/mounts-XXXXXX)
 trap 'rm -rf "$SHMDIR"' EXIT
 
-mkdir -p "$HOSTDIR" "$RODIR"
+mkdir -p "$HOSTDIR" "$RODIR" "$EMPTYDIR"
 : > "$RESULTS"
 
 record() { # NAME ok|no DETAIL
@@ -44,7 +45,8 @@ host_check() { # NAME COMMAND...: the command's status decides, its last line is
     if [ "$status" -eq 0 ]; then record "$name" ok "$(tail -n 1 <<< "$out")"; else record "$name" no "$(tail -n 1 <<< "$out")"; fi
 }
 mounts() {
-    printf '/mnt/host=%s,/mnt/tmpfs=%s,/mnt/ro=%s:ro,/mnt/one.txt=%s' "$HOSTDIR" "$SHMDIR" "$RODIR" "$FILE"
+    printf '/mnt/host=%s,/mnt/tmpfs=%s,/mnt/ro=%s:ro,/mnt/one.txt=%s,/mnt/empty=%s%s' \
+        "$HOSTDIR" "$SHMDIR" "$RODIR" "$FILE" "$EMPTYDIR" "${EXTRA_MOUNTS:-}"
 }
 guest() { # LOG ARGS...: runs a guest command with the mounts
     local log=$1
@@ -64,6 +66,14 @@ printf '#!/bin/sh\necho host\n' > "$HOSTDIR/hostexec.sh"
 chmod 755 "$HOSTDIR/hostexec.sh"
 echo host > "$HOSTDIR/a-host.txt"
 ln -s a-host.txt "$HOSTDIR/hostlink"
+# Host links that point out of the mounted folder must not reach host files.
+mkdir -p "$WORK/outside"
+echo host-secret > "$WORK/outside/secret"
+ln -s "$WORK/outside/secret" "$HOSTDIR/esc-abs"
+ln -s ../outside/secret "$HOSTDIR/esc-rel"
+ln -s "$WORK/outside" "$HOSTDIR/escdir"
+ln -s ../outside "$HOSTDIR/escdir-rel"
+echo plain > "$HOSTDIR/swap"
 
 # --- First session ---
 
@@ -89,9 +99,10 @@ host_check host_sees_mtime_ns bash -c "t=\$(stat -c %y '$HOSTDIR/tsn'); echo \"\
 host_check host_sees_unicode_name test -f "$HOSTDIR/é-ü.txt"
 host_check host_sees_mmap_write bash -c "test \"\$(cat '$HOSTDIR/mm')\" = mmap...."
 host_check host_ro_file_unchanged bash -c "c=\$(cat '$RODIR/existing'); t=\$(stat -c %Y '$RODIR/existing'); echo \"reads '\$c' mtime \$t\"; test \"\$c\" = ro && test \"\$t\" != 946684800"
-host_check host_file_mount_content bash -c "c=\$(tr '\n' ' ' < '$FILE'); echo \"host file reads '\$c'\"; test \"\$(cat '$FILE')\" = replaced"
+host_check host_file_mount_content bash -c "c=\$(tr '\n' ' ' < '$FILE'); echo \"host file reads '\$c'\"; test \"\$c\" = 'one two '"
 if command -v git > /dev/null && [ -d "$HOSTDIR/repo" ]; then
     host_check host_git_fsck git -C "$HOSTDIR/repo" fsck --strict
+    host_check host_git_profile_clean bash -c "s=\$(git -C '$HOSTDIR/repo2' status --porcelain); echo \"\$s\" | tr '\n' ' '; test -z \"\$s\""
     host_check host_git_status_clean bash -c "s=\$(git -C '$HOSTDIR/repo' status --porcelain); echo \"\$s\" | tr '\n' ' '; test -z \"\$s\""
 fi
 
@@ -113,6 +124,9 @@ wait "$LOCKER"
 # --- Changes made outside the guest between sessions ---
 
 mv "$HOSTDIR/s.sh" "$HOSTDIR/s2.sh"
+# A file the guest has seen becomes a link out of the folder.
+rm "$HOSTDIR/swap"
+ln -s "$WORK/outside/secret" "$HOSTDIR/swap"
 rm "$HOSTDIR/meta.txt"
 echo new > "$HOSTDIR/meta.txt"
 echo host-edit > "$HOSTDIR/a.txt"
@@ -125,7 +139,8 @@ flock 9
 
 # --- Second session ---
 
-guest "$WORK/guest-2" /bin/sh /mnt/ro/guest.sh 2
+# /root/occupied holds a guest file, so mounting there has to be refused.
+EXTRA_MOUNTS=",/root/occupied=$HOSTDIR" guest "$WORK/guest-2" /bin/sh /mnt/ro/guest.sh 2
 grep '^check ' "$WORK/guest-2.out" >> "$RESULTS"
 flock -u 9
 exec 9>&-
