@@ -13,7 +13,7 @@ r=/root/.termios-launch-results.txt
 } >"$r" 2>&1
 # OSC 52 (set the clipboard to "hi") and OSC 9 (notification) on the terminal.
 printf '\033]52;c;aGk=\007'
-printf '\033]9;TermiOS launch check OSC 9\007'
+printf '\033]9;Termios launch check OSC 9\007'
 sleep 2
 {
     echo "clipboard after OSC 52: $(cat /dev/clipboard 2>&1)"

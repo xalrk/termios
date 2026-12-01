@@ -1,4 +1,4 @@
-# Guest self-test, run inside TermiOS by the app's self-test mode (app/SelfTest.m)
+# Guest self-test, run inside Termios by the app's self-test mode (app/SelfTest.m)
 # from the workflow .github/workflows/sim-tests.yml. Runs under BusyBox ash.
 #
 # Every check prints one line:
@@ -163,7 +163,7 @@ is_png() {
     [ "$(head -c 8 "$1" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ]
 }
 
-echo "TermiOS guest self-test"
+echo "Termios guest self-test"
 echo "uptime $(now) s, tty $(tty), pid $$"
 
 # ---------------------------------------------------------------------------
@@ -287,6 +287,9 @@ fi
 # ---------------------------------------------------------------------------
 stage cmd "guest commands"
 
+# The hyphenated names are the compatibility names of the termios
+# subcommands (docs/GUEST_COMMANDS.md); the checks after this loop use the
+# spaced form.
 for c in termios termios-info termios-open xdg-open termios-notify termios-keepalive termios-share \
         termios-open-in termios-dialog termios-say termios-haptic termios-shortcut termios-preview \
         termios-install-ipa termios-version; do
@@ -298,7 +301,7 @@ for c in termios termios-info termios-open xdg-open termios-notify termios-keepa
     fi
 done
 
-check info 0 30 termios-info
+check info 0 30 termios info
 if json_ok "$LOGS/info.out"; then
     result PASS info-json "one JSON object"
 else
@@ -314,43 +317,43 @@ result INFO info-summary "model=$(json_get "$LOGS/info.out" model) system=$(json
 check info-subcommand 0 30 termios info
 check info-to-pipe 0 30 sh -c 'termios info | cat > info-pipe.json && test -s info-pipe.json'
 json_ok "$WORK/info-pipe.json" && result PASS info-pipe-json "valid" || result FAIL info-pipe-json "not valid JSON"
-check info-to-file 0 30 sh -c 'termios-info > info-file.json && test -s info-file.json'
+check info-to-file 0 30 sh -c 'termios info > info-file.json && test -s info-file.json'
 json_ok "$WORK/info-file.json" && result PASS info-file-json "valid" || result FAIL info-file-json "not valid JSON"
 check info-no-offload 127 0 sh -c "NO_OFFLOAD=1 /usr/local/bin/termios-info"
 
 check termios-version 0 20 termios version
-expect termios-version-output termios-version '^TermiOS [0-9]'
+expect termios-version-output termios-version '^Termios [0-9]'
 check termios-version-hyphen 0 20 termios-version
-expect termios-version-hyphen-output termios-version-hyphen '^TermiOS [0-9]'
+expect termios-version-hyphen-output termios-version-hyphen '^Termios [0-9]'
 check termios-help 0 20 termios help
 expect termios-help-lists termios-help 'preview'
 check termios-unknown 2 20 termios no-such-subcommand
 check termios-bare 2 20 termios
 
-check keepalive-status 0 30 termios-keepalive status
+check keepalive-status 0 30 termios keepalive status
 expect keepalive-status-output keepalive-status '^keep-alive: (on|off)'
-check keepalive-usage 2 30 termios-keepalive sideways
+check keepalive-usage 2 30 termios keepalive sideways
 
-check haptic 0 20 termios-haptic
+check haptic 0 20 termios haptic
 check haptic-success 0 20 termios haptic success
-check haptic-usage 2 20 termios-haptic thud
+check haptic-usage 2 20 termios haptic thud
 
 token="selftest-$$-$(date +%s)"
 check clipboard-write 0 20 sh -c "printf '%s' '$token' > /dev/clipboard"
 check clipboard-read 0 20 cat /dev/clipboard
 expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was written"
 
-check open-unsupported-scheme 2 20 termios-open foo:bar
-check open-javascript 2 20 termios-open -a 'javascript:alert(1)'
-check open-file-url 2 20 termios-open -a file:///etc/passwd
-check open-path 2 20 termios-open /etc/passwd
+check open-unsupported-scheme 2 20 termios open foo:bar
+check open-javascript 2 20 termios open -a 'javascript:alert(1)'
+check open-file-url 2 20 termios open -a file:///etc/passwd
+check open-path 2 20 termios open /etc/passwd
 check xdg-open-unsupported 2 20 xdg-open foo:bar
 check open-subcommand-unsupported 2 20 termios open foo:bar
 check open-shortcuts-refused 2 20 termios open -a shortcuts://run-shortcut?name=x
 check open-settings-refused 2 20 termios open -a prefs:root=General
 
-check dialog-usage 2 20 termios-dialog frobnicate
-timeout 30 termios-dialog confirm -T 6 "TermiOS self-test: this alert closes itself" </dev/null >"$LOGS/dialog-timeout.out" 2>&1 &
+check dialog-usage 2 20 termios dialog frobnicate
+timeout 30 termios dialog confirm -T 6 "Termios self-test: this alert closes itself" </dev/null >"$LOGS/dialog-timeout.out" 2>&1 &
 dialog=$!
 sleep 2
 shot dialog 2
@@ -362,36 +365,36 @@ else
     result FAIL dialog-timeout "confirm -T 6 exited $rc, expected 4"
     show dialog-timeout
 fi
-timeout 3 termios dialog confirm "TermiOS self-test: cancelled by SIGTERM" </dev/null >"$LOGS/dialog-cancel.out" 2>&1
+timeout 3 termios dialog confirm "Termios self-test: cancelled by SIGTERM" </dev/null >"$LOGS/dialog-cancel.out" 2>&1
 rc=$?
 status_in $rc "143 124" && result PASS dialog-cancel "SIGTERM after 3 s gave $rc" ||
     { result FAIL dialog-cancel "exit $rc, expected 143 (128 + SIGTERM)"; show dialog-cancel; }
 shot after-dialog 1
 
 # Starting audio can take tens of seconds on a simulator without sound output.
-soft say 0 60 termios-say -n "TermiOS self-test"
-check say-language 0 90 termios-say -n -l en-US "TermiOS"
-check say-usage 2 90 termios-say -l xx-NOTALANGUAGE "hello"
+soft say 0 60 termios say -n "Termios self-test"
+check say-language 0 90 termios say -n -l en-US "Termios"
+check say-usage 2 90 termios say -l xx-NOTALANGUAGE "hello"
 check say-empty 2 30 termios say -n ""
 
-check shortcut-usage 2 20 termios-shortcut
-check share-missing 2 20 termios-share "$WORK/does-not-exist"
-check open-in-missing 2 20 termios-open-in "$WORK/does-not-exist"
-check install-ipa-missing 2 20 termios-install-ipa "$WORK/does-not-exist.ipa"
+check shortcut-usage 2 20 termios shortcut
+check share-missing 2 20 termios share "$WORK/does-not-exist"
+check open-in-missing 2 20 termios open-in "$WORK/does-not-exist"
+check install-ipa-missing 2 20 termios install-ipa "$WORK/does-not-exist.ipa"
 check install-ipa-not-zip 2 20 termios install-ipa "$WORK/random.bin"
-check preview-bad-scheme 2 20 termios-preview ftp://127.0.0.1/
+check preview-bad-scheme 2 20 termios preview ftp://127.0.0.1/
 
 soft location 0 20 head -n 1 /dev/location
-if soft keepalive-on 0 30 termios-keepalive on; then
-    check keepalive-status-on 0 30 termios-keepalive status
+if soft keepalive-on 0 30 termios keepalive on; then
+    check keepalive-status-on 0 30 termios keepalive status
     expect keepalive-reports-on keepalive-status-on '^keep-alive: on'
-    check keepalive-off 0 30 termios-keepalive off
+    check keepalive-off 0 30 termios keepalive off
 fi
 
-# termios-preview against a server in the guest.
+# termios preview against a server in the guest.
 cat >"$WWW/index.html" <<'EOF'
 <!doctype html>
-<html><head><title>TermiOS self-test</title></head>
+<html><head><title>Termios self-test</title></head>
 <body style="font: 32px sans-serif; background: #d8f0d8">
 <h1>Served from the guest</h1>
 <p><a href="a">a</a> <a href="b">b</a></p>
@@ -427,13 +430,13 @@ else
         result PASS preview-server "$server serving on 127.0.0.1:8000 after ${i}s"
         # The first two runs separate the options, in case one of them
         # stops the load from finishing.
-        check preview-script 0 90 termios-preview http://127.0.0.1:8000/ -e 'document.title' -T 30
-        expect preview-script-result preview-script '"result" *: *"TermiOS self-test"' "-e result is document.title"
+        check preview-script 0 90 termios preview http://127.0.0.1:8000/ -e 'document.title' -T 30
+        expect preview-script-result preview-script '"result" *: *"Termios self-test"' "-e result is document.title"
         show preview-script 3
-        check preview-console-only 0 90 termios-preview http://127.0.0.1:8000/ -c -T 30
+        check preview-console-only 0 90 termios preview http://127.0.0.1:8000/ -c -T 30
         expect preview-console-only-log preview-console-only '"message" *: *"hello from the page"' "console.log captured"
         show preview-console-only 5
-        timeout 90 termios-preview http://127.0.0.1:8000/ -s "$WORK/page.png" -e 'document.title' -c -w 4 -T 30 \
+        timeout 90 termios preview http://127.0.0.1:8000/ -s "$WORK/page.png" -e 'document.title' -c -w 4 -T 30 \
             </dev/null >"$LOGS/preview.out" 2>&1 &
         preview=$!
         sleep 3
@@ -445,12 +448,12 @@ else
         else
             result FAIL preview "exit $rc, expected 0"
         fi
-        echo "--- termios-preview output"
+        echo "--- termios preview output"
         cat "$LOGS/preview.out"
         echo "---"
         expect preview-summary preview '"final_url"' "JSON summary printed"
-        expect preview-title preview '"title" *: *"TermiOS self-test"' "title reported"
-        expect preview-result preview '"result" *: *"TermiOS self-test"' "-e result is document.title"
+        expect preview-title preview '"title" *: *"Termios self-test"' "title reported"
+        expect preview-result preview '"result" *: *"Termios self-test"' "-e result is document.title"
         expect preview-console preview '"message" *: *"hello from the page"' "console.log captured"
         expect preview-console-error preview '"console" *: *"error"' "console.error captured"
         expect preview-snapshot-key preview '"snapshot" *: *"[^"]+"' "snapshot path reported"
@@ -467,7 +470,7 @@ else
         else
             result FAIL preview-relative-png "$WORK/rel.png missing or not a PNG"
         fi
-        check preview-404 1 90 termios-preview http://127.0.0.1:8000/missing -e '1' -T 30
+        check preview-404 1 90 termios preview http://127.0.0.1:8000/missing -e '1' -T 30
         expect preview-404-status preview-404 '"status" *: *404' "status 404 reported"
     else
         result FAIL preview-server "$server did not answer within 90 s"
@@ -610,7 +613,7 @@ RW=$WORK/review
 mkdir -p "$RW"
 cat >"$RW/index.html" <<'HTML'
 <!doctype html>
-<title>TermiOS test page</title>
+<title>Termios test page</title>
 <h1>Test page</h1>
 <form id="f"><input name="name" id="name"> <select id="color"><option>red</option><option>blue</option></select>
 <button id="go">Greet</button></form>
@@ -821,7 +824,7 @@ else
         run r20-large 60 termios download -T 2 -o "$RW/large.iso" "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/$iso"
         id=$(value id r20-large)
         run r20-forget 30 termios download --forget "$id"
-        result INFO r20-forget "large download id '$id' (exit $rc); the workflow lists Library/Application Support/TermiOSDownloads afterwards"
+        result INFO r20-forget "large download id '$id' (exit $rc); the workflow lists Library/Application Support/TermiosDownloads afterwards"
         run r20-list 30 termios download --list
         result INFO r20-list "$(head -c 300 "$LOGS/r20-list.out" | tr '\n' ' ')"
     else
@@ -841,7 +844,7 @@ else
     rc=$?
     result INFO r21-install-forged-name "exit $rc (cancelled by timeout if the confirmation waited); judge B2 from the screenshot: $(head -c 200 "$LOGS/r21-install.out" | tr '\n' ' ')"
 
-    # R18 (A3) while TermiOS is in the foreground; if the app ends here, the
+    # R18 (A3) while Termios is in the foreground; if the app ends here, the
     # output stops after the "starting" line.
     echo "starting r18-listen: termios listen -d 2"
     run r18-listen 30 termios listen -d 2
@@ -856,7 +859,7 @@ shot terminal-before-notify 3
 # ---------------------------------------------------------------------------
 stage notify "notifications (permission cannot be granted from the command line)"
 
-timeout 25 termios-notify -t "TermiOS self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
+timeout 25 termios notify -t "Termios self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
 notify=$!
 sleep 2
 shot notify 2

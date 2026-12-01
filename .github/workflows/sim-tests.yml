@@ -200,7 +200,7 @@ jobs:
           cp build/xcodebuild.log "$OUT/" 2>/dev/null || true
           if [ -n "${SIM_UDID:-}" ]; then
             xcrun simctl spawn "$SIM_UDID" log show --style compact --last 30m \
-              --predicate 'process == "TermiOS"' > "$OUT/app-log.txt" 2>&1 || true
+              --predicate 'process == "Termios"' > "$OUT/app-log.txt" 2>&1 || true
             find "$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data/Library/Logs" -type f -newer build/start-marker \
               \( -name '*.ips' -o -name '*.crash' \) -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
           fi
@@ -507,7 +507,7 @@ jobs:
             cp -R "$guest/reports" "$OUT/selftest-reports" 2>/dev/null || true
           fi
           echo "--- background download storage"
-          ls -laR "$APP_DATA/Library/Application Support/TermiOSDownloads" 2>&1 | tee "$OUT/downloads-listing.txt" || true
+          ls -laR "$APP_DATA/Library/Application Support/TermiosDownloads" 2>&1 | tee "$OUT/downloads-listing.txt" || true
           running && echo "app still running" || echo "app not running"
 
       - name: Collect logs and crash reports
@@ -516,9 +516,9 @@ jobs:
           mkdir -p "$OUT/crashes"
           if [ -n "${SIM_UDID:-}" ]; then
             xcrun simctl spawn "$SIM_UDID" log show --style compact --last 60m \
-              --predicate 'process == "TermiOS"' > "$OUT/app-log.txt" 2>&1 || true
+              --predicate 'process == "Termios"' > "$OUT/app-log.txt" 2>&1 || true
             xcrun simctl spawn "$SIM_UDID" log show --style compact --last 60m \
-              --predicate 'process == "TermiOS" AND eventMessage CONTAINS "SELFTEST"' > "$OUT/selftest-log.txt" 2>&1 || true
+              --predicate 'process == "Termios" AND eventMessage CONTAINS "SELFTEST"' > "$OUT/selftest-log.txt" 2>&1 || true
             echo "--- self-test log lines"
             cat "$OUT/selftest-log.txt"
             dev="$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data"

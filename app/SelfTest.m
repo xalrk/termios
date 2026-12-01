@@ -1,6 +1,6 @@
 //
 //  SelfTest.m
-//  TermiOS
+//  Termios
 //
 //  Unattended self-test mode. It is inert unless the app is launched with the
 //  argument --termios-self-test and Documents/SelfTest/script.sh exists in the
@@ -47,7 +47,7 @@ static NSString *const SelfTestExitArgument = @"--termios-self-test-exit-after";
 // Runs as the terminal session. The status file doubles as a guard: a session
 // started again in the same launch goes straight to the login shell.
 static const char wrapper[] =
-    "# Written by TermiOS in self-test mode.\n"
+    "# Written by Termios in self-test mode.\n"
     "d=" GUEST_DIR "\n"
     "export HOME=/root USER=root LOGNAME=root SHELL=/bin/sh SELFTEST_DIR=$d\n"
     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"

@@ -1,6 +1,6 @@
 //
 //  SelfTest.h
-//  TermiOS
+//  Termios
 //
 //  Unattended self-test mode for automated runs, such as in the iOS Simulator.
 //
