@@ -103,29 +103,43 @@ termios install-ipa [--via share|livecontainer|sidestore] [--launch] FILE
 Hands an app package (`.ipa`) built in the guest to an installer app. The
 command first copies `FILE` through the guest filesystem, checks that it is a
 zip archive containing `Payload/NAME.app/Info.plist`, and reads the bundle
-identifier, name and version from it natively.
+identifier, name and version from it natively. It refuses (status 2) an
+archive an installer might read differently from this check: a ZIP64
+archive, entries listed twice, more than one app folder under `Payload/`,
+entry names with `..`, a leading `/` or a backslash, data after the end of
+the archive, an Info.plist over 4 MiB (64 KiB compressed), and a bundle
+identifier that is not plain letters, digits, `.` and `-`.
 
-With `--via share`, the default, it presents the system open-in menu for the
-package, as `termios open-in` does; choosing an installer there is the user's
-own decision.
+With `--via share`, the default, it presents the system open-in menu for
+that same checked copy, as `termios open-in` does; choosing an installer
+there is the user's own decision.
 
 With `--via livecontainer` or `--via sidestore`, it uses the installer's
 install link, `SCHEME://install?url=URL`, which lets the installer download
 the package without asking (LiveContainer) or with its own question
 (SideStore). Because that installs native code, the command first shows a
 native confirmation every time, titled "Install with LiveContainer?" (or
-SideStore), listing the name, bundle identifier, version, size and the first
-16 hexadecimal digits of the SHA-256 of the copy. Cancel is the preferred
-button, and Install only becomes enabled after a moment. After confirmation
-it serves exactly that copy:
+SideStore), listing the bundle identifier first, then the name, version, size
+and the first 16 hexadecimal digits of the SHA-256 of the copy, each on one
+line (line breaks and control characters in the package's text are removed),
+and saying when `--launch` will start the app afterwards. Cancel is the
+preferred button, and Install only becomes enabled after a moment. The copy
+is opened once and its path removed before the confirmation, so the bytes
+served are exactly the bytes checked and hashed. After confirmation it
+serves them:
 
 - on `127.0.0.1` only, on a port chosen by the system;
-- under a path with 128 random bits, answering only `GET` for that path;
+- under a path with 128 random bits, answering only `GET` for that path; the
+  random path is what keeps web pages out;
 - only to requests whose `Host` header is exactly `127.0.0.1:PORT` and that
-  carry no `Origin` header, so web pages and renamed hosts are refused;
-- once: after one complete transfer, or 60 seconds, the listener closes;
+  carry none of the `Origin`, `Referer` and `Sec-Fetch-*` headers browsers add
+  to requests a page starts;
+- with each request header due within 5 seconds, so a client trickling bytes
+  cannot hold the listener;
+- once: after one complete transfer, or 60 seconds, the listener closes, and
+  Ctrl-C stops a transfer in progress;
 - holding a background task, so TermiOS is not suspended during the switch to
-  the installer or the transfer.
+  the installer or the transfer; if iOS ends that time, the transfer stops.
 
 With `--launch` and LiveContainer, once the download is complete and TermiOS is
 back in the foreground, the command opens the launch link
