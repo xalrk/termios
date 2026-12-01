@@ -83,10 +83,29 @@ Face ID, Touch ID or the device passcode when it is set. The prompt offers
 `keepalive`, `preview.remote` and `automation`; for the others it offers only
 "Allow once".
 
-The table also reserves `web`, `auth`, `secret`, `photos`, `camera`,
-`contacts`, `speech`, `record` and `download` for commands that do not exist
-yet. Their provisional default is `ask`, with `always` needing
-authentication, until those commands define their own rows.
+The newer subcommands have rows with provisional defaults, until each
+subcommand's review settles them:
+
+| Capability | Coarse name | Default | Other levels | Subcommands |
+|---|---|---|---|---|
+| `web` | `web` | ask | session, always, off | `termios web` |
+| `auth` | `auth` | ask | session, always, off | `termios auth` |
+| `secret` | `secret` | ask | session, always, off | `termios secret` |
+| `photos` | `pick` | ask | session, always, off | `termios pick` |
+| `camera` | `camera` | ask | session, always, off | `termios camera`, `termios scan` |
+| `contacts` | `contacts` | ask | session, always, off | `termios contacts` |
+| `speech` | `listen` | ask | session, always, off | `termios listen` |
+| `record` | `record` | ask | session, always, off | `termios record` |
+| `download` | `download` | ask | session, always, off | `termios download` |
+| `vision` | `vision` | always | off | `termios ocr`, `termios barcode` |
+| `torch` | `torch` | always | off | `termios torch` |
+| `brightness` | `brightness` | always | off | `termios brightness` |
+| `audio` | `audio` | always | off | `termios audio` |
+| `sensor` | `sensor` | session | ask, always, off | `termios sensor` |
+| `network` | `network` | always | off | `termios network` |
+
+For these, `always` on a capability whose default is not `always` needs
+authentication, and the prompt offers "Allow for this session".
 
 Files mounts are outside the broker. Folders from the Files app are mounted
 only after the user picks them in the system document picker, which is the
@@ -143,6 +162,16 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   foreground, and a prompt is withdrawn (denied) when the app moves to the
   background. A prompt waits at most 60 seconds; Ctrl-C on the requesting
   command withdraws it.
+- **Above the terminal's own UI.** The window level is above the main
+  window and everything presented in it, including the compose box, the find
+  bar, the key bar and its editor. The prompt's window becomes the key window
+  and its controller the first responder, which takes the software keyboard
+  and anything attached to it off the screen; the card is also laid out above
+  the keyboard layout guide in case a keyboard stays. Only the prompt's own
+  buttons, a timeout, cancellation of the command or the app leaving the
+  foreground close it; when it closes, the previous key window becomes key
+  again. Windows that other code adds above the main window must stay below
+  alert level plus 100.
 - **One at a time.** Prompts are shown one after another. At most three
   prompts can open in a burst, then one per 10 seconds; a request beyond that
   is denied without a prompt. After the user denies a target, or does not
@@ -248,8 +277,8 @@ phone features to offer:
   `level` is what a request meets before its target is known: `off` in safe
   mode; for `open.scheme`, the most permissive listed scheme. `setting` is the
   stored level. `allow` holds the allow-list where the capability has one.
-- Coarse names (`open`, `clipboard`, `preview`, `install-ipa`) appear as level
-  strings: the most restrictive level among their capabilities that are not
+- Coarse names (`open`, `clipboard`, `preview`, `install-ipa`, `pick`,
+  `listen`) appear as level strings: the most restrictive level among their capabilities that are not
   `off`, or `off` when all of them are. A client that sees `off` can leave the
   feature out entirely.
 - `storage` is `keychain`, `defaults`, `unreadable` or `unsaved`.
@@ -271,7 +300,8 @@ command-line build sets no policy, so it mounts any directory as before.
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
 but a guest program can write or remove only the appearance keys
 `font_family`, `font_size`, `theme`, `color_scheme`, `cursor_style` and
-`blink_cursor`. The boot and launch commands, the hostname, the status bar
+`blink_cursor`, and `key_bar`, the key bar layout, which the app validates
+when it loads it. The boot and launch commands, the hostname, the status bar
 setting, mount bookmarks, the default root and every other key are read-only
 for the guest (`EACCES`).
 
