@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - dev
+      - integration
       - 'feature/**'
 
 permissions:
