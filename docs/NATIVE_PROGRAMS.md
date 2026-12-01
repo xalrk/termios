@@ -103,8 +103,9 @@ The app logs the number of pointer slots matched for each symbol.
   descriptors.
 - Guest signals, including Ctrl-C, do not interrupt the program. The guest task
   waits until the program finishes.
-- Guest stdin backed by the terminal has no host descriptor, so the program
-  reads `/dev/null`.
+- The program reads the guest's stdin only when it is a pipe, a regular file
+  or a socket backed by a host descriptor. A terminal, device or in-memory file
+  as stdin gives the program `/dev/null`.
 - `LKNativeEnvironment` values stay set in the app's environment after the run.
 - Only arm64 images are supported; pointers are written without arm64e
   authentication.

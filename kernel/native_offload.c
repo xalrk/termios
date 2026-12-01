@@ -792,6 +792,23 @@ static void apply_exec_semantics(const char *guest_file) {
 
 // --- In-process handler execution (works on both macOS and iOS) ---
 
+// Host stdin is passed only for a guest fd really backed by a host pipe,
+// regular file or socket. Other guest fds have no meaningful real_fd: it is
+// zero-filled for in-memory fds, and a device node keeps the host fd of its
+// placeholder file.
+static int host_backed_stdin(struct fd *fd) {
+    if (!fd || fd->real_fd < 3 || !fd->mount || !fd->mount->fs || !fd->mount->fs->fstat)
+        return -1;
+    struct statbuf guest;
+    struct stat host;
+    if (fd->mount->fs->fstat(fd, &guest) < 0 || fstat(fd->real_fd, &host) < 0)
+        return -1;
+    unsigned type = guest.mode & S_IFMT;
+    if (type != (unsigned) (host.st_mode & S_IFMT))
+        return -1;
+    return type == S_IFREG || type == S_IFIFO || type == S_IFSOCK ? fd->real_fd : -1;
+}
+
 static int exec_handler(const struct offload_entry *entry, const char *guest_file,
                         size_t argc, const char *argv, const char *envp) {
     (void)envp;
@@ -846,7 +863,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
-    int stdin_fd = stdio[0] && stdio[0]->real_fd >= 0 ? stdio[0]->real_fd : -1;
+    int stdin_fd = host_backed_stdin(stdio[0]);
     int ret = entry->context_handler ?
         entry->context_handler(entry->context, guest_file, (int)argc, handler_argv,
             stdin_fd, output[0].ends[1], output[1].ends[1]) :
