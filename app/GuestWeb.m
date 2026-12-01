@@ -1193,12 +1193,19 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if (session == nil)
         return web_fail(stdout_fd, @"no-such-session",
                 [NSString stringWithFormat:@"no web session named %@; start one with open", session_name], 1);
-    __block NSString *page = nil;
+    __block NSString *page = nil, *approved = nil;
     guest_on_main(5, ^{
         page = session.webView.URL.absoluteString;
+        approved = session.approvedHost;
     });
-    if (guest_policy_request_web_page(page.UTF8String) != 0)
-        return web_fail(stdout_fd, @"denied", @(guest_policy_last_denial()), GUEST_EXIT_DENIED);
+    // A page still on the host its open or goto was approved for needs no
+    // new answer; anywhere else the broker decides again.
+    NSString *page_host = [NSURL URLWithString:page ?: @""].host.lowercaseString;
+    int page_status = page_host != nil && [page_host isEqualToString:approved] ? 0 :
+            guest_policy_request_web_page(page.UTF8String);
+    if (page_status != 0)
+        return web_fail(stdout_fd, page_status == GUEST_EXIT_DENIED ? @"denied" : @"not-now",
+                @(guest_policy_last_denial()), page_status);
 
     if ([sub isEqualToString:@"show"] || [sub isEqualToString:@"hide"]) {
         bool show = [sub isEqualToString:@"show"];

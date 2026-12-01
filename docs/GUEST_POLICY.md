@@ -167,11 +167,13 @@ and newer actions:
 `termios facts` uses `info`, and `termios clipboard get` and `set` use
 `clipboard.read` and `clipboard.write`. `termios web open` and `goto` check
 `web.local` or `web.remote` for the host of the URL they load, and load
-exactly the canonical URL the prompt showed. The other `termios web` actions
-ask nothing themselves: every main-frame navigation of a session, including
-the ones a page starts by itself, passes `decidePolicyForNavigationAction`,
-which lets it through only when the destination host is already allowed
-(`always`, a session grant, or a loopback host) and never shows a prompt.
+exactly the canonical URL the prompt showed. Every main-frame navigation of a
+session, including the ones a page starts by itself, passes
+`decidePolicyForNavigationAction`, which lets it through only to the host the
+last `open` or `goto` was approved for or to a host already allowed (`always`,
+a session grant, or a loopback host), and never shows a prompt. The other
+`termios web` actions run on a page that is still on that approved host
+without asking; on any other host they ask for it like a navigation.
 `termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do
