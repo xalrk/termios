@@ -18,6 +18,17 @@ void location_keepalive_set_reduced_accuracy(bool reduced);
 // app is in the foreground. Safe to call from any thread.
 void location_keepalive_request_permission(void);
 
+// Location data for guest programs is a capability separate from the
+// keep-alive: opening /dev/location fails with EACCES unless it is allowed,
+// and it is off at every launch. Holding location updates to keep the app
+// running never makes coordinates readable on its own.
+void location_data_allow(bool allowed);
+bool location_data_allowed(void);
+// A permission broker may decide instead: when set, it is called (on the
+// opening guest thread) at each open of /dev/location and its answer replaces
+// the setting above.
+extern bool (*location_data_permission)(void);
+
 struct location_keepalive_state {
     bool enabled;        // the keep-alive holds the tracker
     bool session;        // a CLBackgroundActivitySession is held (iOS 17 and later)

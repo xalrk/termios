@@ -11,6 +11,8 @@
 #include "kernel/fs.h"
 #include "fs/dev.h"
 #include "util/sync.h"
+#include "kernel/errno.h"
+#include <stdatomic.h>
 #import "LocationKeepAlive.h"
 
 // The location manager and the tracker belong to the main thread: they are
@@ -266,7 +268,24 @@ static __weak LocationTracker *shared_tracker;
 
 @end
 
+static atomic_bool data_allowed;
+bool (*location_data_permission)(void);
+
+void location_data_allow(bool allowed) {
+    atomic_store(&data_allowed, allowed);
+}
+
+bool location_data_allowed(void) {
+    bool (*broker)(void) = location_data_permission;
+    return broker != NULL ? broker() : atomic_load(&data_allowed);
+}
+
 static int location_open(int major, int minor, struct fd *fd) {
+    // Permission check point: capability "location", target "/dev/location"
+    // and the opening process. Off by default; `termios-keepalive
+    // location-data on` turns it on for this run of the app after a tap.
+    if (!location_data_allowed())
+        return _EACCES;
     fd->data = (void *) CFBridgingRetain([LocationFile new]);
     return 0;
 }
