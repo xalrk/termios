@@ -665,6 +665,8 @@ static id on_main_async(double seconds, void (^start)(void (^done)(id result))) 
     return result;
 }
 
+static int web_fail(int fd, NSString *code, NSString *message, int status);
+
 // Presents a session's sheet with the same serialisation as other commands:
 // exit 6 while another sheet or alert is up, 3 in the background. On failure
 // the session goes back behind the terminal.
