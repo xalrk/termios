@@ -37,7 +37,7 @@ text_or_stdin() {
 case $name in
 
 notification)
-    title= content= id= sound= buttons=
+    title='' content='' id='' sound='' buttons=''
     while [ $# -gt 0 ]; do
         case $1 in
         -t|--title) title=$2; shift ;;
@@ -111,7 +111,7 @@ open-url)
     exec termios open -- "$1" ;;
 
 share)
-    title= action=send
+    title='' action=send
     while [ $# -gt 0 ]; do
         case $1 in
         -a) action=$2; shift ;;
@@ -130,7 +130,7 @@ share)
     exec termios share -- "$@" ;;
 
 dialog)
-    widget=text title= hint= values= multiline=
+    widget=text title='' hint='' values='' multiline=''
     case $1 in
     -l)
         echo '{"widgets":["confirm","radio","sheet","spinner","text"],"unavailable":["checkbox","counter","date","speech","time"]}'
@@ -222,7 +222,7 @@ brightness)
     exec termios brightness "$(awk -v b="$1" 'BEGIN { printf "%.3f", b / 255 }')" ;;
 
 vibrate)
-    force=
+    force=''
     while [ $# -gt 0 ]; do
         case $1 in
         -d) shift ;;
@@ -245,7 +245,7 @@ tts-engines)
     echo '[{"name":"AVSpeechSynthesizer","label":"iOS speech synthesis","default":true}]' ;;
 
 tts-speak)
-    language= region= rate=1
+    language='' region='' rate=1
     while [ $# -gt 0 ]; do
         case $1 in
         -e|-v|-p|-s) shift ;;
@@ -295,7 +295,7 @@ location)
     fi ;;
 
 sensor)
-    list= sensors= count=1 delay=1000 all=
+    list='' sensors='' count=1 delay=1000 all=''
     while [ $# -gt 0 ]; do
         case $1 in
         -l) list=1 ;;
@@ -315,7 +315,7 @@ sensor)
     fi
     [ -n "$all" ] || [ -n "$sensors" ] || usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c"
     wanted=$(printf '%s' "${sensors:-$names}" | tr ',' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' | tr '_' ' ')
-    pressure=
+    pressure=''
     case $wanted in *pressure*) pressure=-p ;; esac
     triple() {  # KEY from the reading: [x,y,z] scaled by $2
         object=$(echo "$reading" | value "$1")
@@ -329,7 +329,7 @@ sensor)
     while [ "$taken" -lt "$count" ]; do
         # shellcheck disable=SC2086
         reading=$(termios sensor $pressure) || exit $?
-        out= separator=
+        out='' separator=''
         add() {  # NAME VALUES
             case $wanted in *"$(echo "$1" | tr '[:upper:]' '[:lower:]')"*) ;; *) return ;; esac
             [ "$2" = null ] && return
@@ -376,7 +376,7 @@ camera-photo)
     termios camera -- "$file" > /dev/null ;;
 
 microphone-record)
-    file= limit=
+    file='' limit=''
     while [ $# -gt 0 ]; do
         case $1 in
         -f) file=$2; shift ;;
@@ -398,7 +398,7 @@ microphone-record)
     echo "Recording finished: $file" ;;
 
 download)
-    title=
+    title=''
     while [ $# -gt 0 ]; do
         case $1 in
         -t) title=$2; shift ;;
