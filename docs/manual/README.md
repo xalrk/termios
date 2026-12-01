@@ -71,9 +71,7 @@ Two commands share the word "doctor": `termios doctor` is another name for
 the whole self-test (`termios selftest`), and `termios keepalive doctor`
 explains only whether the keep-alive protects Termios right now.
 
-Most phone commands exist in two spellings. `termios notify` and
-`termios notify` are the same command; the hyphenated names exist for the
-older commands only (see [Guest commands](../GUEST_COMMANDS.md)). The manual
-uses the subcommand form, except for `termios busy`, `termios wake-lock`,
-`termios wake-unlock` and `termios permissions`, which have no subcommand
-form.
+Every command is written `termios SUBCOMMAND`. Subcommands that the app
+does not provide itself, such as `termios busy` and `termios setup`, run the
+installed program of that name; [Guest commands](../GUEST_COMMANDS.md)
+explains how.

@@ -10,8 +10,10 @@ Subcommands:
   style [PATH...]     Selected prose anti-patterns, as scripts/check-docs-style.ts
                       (default: README.md, SECURITY.md, docs/*.md).
   commands            Every `termios SUBCOMMAND` written in the maintained docs
-                      exists in the dispatcher table in app/GuestCommands.m, and
-                      every subcommand in the table is documented somewhere.
+                      is in the dispatcher table in app/GuestCommands.m, is
+                      handled by the guest script in app/TermiosDispatch.h or
+                      is a termios-NAME program this repository ships, and
+                      every one of them is documented somewhere.
   all                 Run every check with its defaults.
 
 Only the Python standard library is used. Exit status 1 means findings.
@@ -203,20 +205,46 @@ def check_style(paths):
 # --- commands ---
 
 def dispatcher_subcommands():
-    """Subcommands of the termios command: the table, plus those the dispatcher
-    handles itself (help) or hands to the guest script (selftest, doctor)."""
+    """Subcommands of the termios command: the table in app/GuestCommands.m,
+    plus those the guest script in app/TermiosDispatch.h handles itself
+    (help, selftest, doctor)."""
     with open(os.path.join(ROOT, "app", "GuestCommands.m"), encoding="utf-8") as handle:
         source = handle.read()
     table = re.search(r"\}\s*subcommands\[\]\s*=\s*\{(.*?)\n\};", source, re.S)
     if table is None:
         raise SystemExit("docs_check: cannot find the subcommands table in app/GuestCommands.m")
     names = re.findall(r"\{\s*\"([a-z][a-z0-9-]*)\"\s*,", table.group(1))
-    # The guest script's case pattern, such as "selftest|doctor) shift; exec ...".
-    script = re.search(r'"((?:[a-z]+\|)*[a-z]+)\) shift; exec ', source)
-    extra = set(script.group(1).split("|")) if script else set()
-    if 'strcmp(subcommand, "help")' in source:
-        extra.add("help")
+    with open(os.path.join(ROOT, "app", "TermiosDispatch.h"), encoding="utf-8") as handle:
+        script = handle.read()
+    # The script's case patterns, such as "selftest|doctor) shift; exec ...".
+    extra = set()
+    for pattern in re.findall(r'"((?:[a-z-]+\|)*[a-z-]+)\) ', script):
+        extra.update(word for word in pattern.split("|") if not word.startswith("-"))
     return names, extra
+
+
+def program_subcommands():
+    """The programs termios-NAME this repository ships, which the guest script
+    runs as "termios NAME": the scripts the app installs (install_script in
+    app/*.m), the programs in the root file system patch and the guest tools
+    under tools/."""
+    found = set()
+    for name in sorted(os.listdir(os.path.join(ROOT, "app"))):
+        if name.endswith(".m"):
+            with open(os.path.join(ROOT, "app", name), encoding="utf-8") as handle:
+                found.update(re.findall(r'install_script\("termios-([a-z][a-z0-9-]*)"', handle.read()))
+    patch = os.path.join(ROOT, "app", "RootfsPatch.bundle", "files", "usr", "local", "bin")
+    if os.path.isdir(patch):
+        for name in os.listdir(patch):
+            match = re.fullmatch(r"termios-([a-z][a-z0-9-]*)", name)
+            if match:
+                found.add(match.group(1))
+    for directory, _, files in os.walk(os.path.join(ROOT, "tools")):
+        for name in files:
+            match = re.fullmatch(r"termios-([a-z][a-z0-9-]*?)(\.c)?", name)
+            if match and "tests" not in os.path.relpath(directory, ROOT).split(os.sep):
+                found.add(match.group(1))
+    return found
 
 
 def command_docs():
@@ -255,6 +283,7 @@ def code_text(path):
 
 def check_commands():
     names, extra = dispatcher_subcommands()
+    extra |= program_subcommands()
     known = set(names) | extra
     failures = []
     used = set()
@@ -265,10 +294,10 @@ def check_commands():
                 word = match.group(1)
                 used.add(word)
                 if word not in known:
-                    failures.append(f"{rel(path)}:{number}: termios {word}: not a subcommand in app/GuestCommands.m")
+                    failures.append(f"{rel(path)}:{number}: termios {word}: not a subcommand Termios provides")
     for name in names + sorted(extra):
         if name not in used:
-            failures.append(f"app/GuestCommands.m: termios {name}: not documented in any maintained document")
+            failures.append(f"termios {name}: not documented in any maintained document")
     return files, failures
 
 

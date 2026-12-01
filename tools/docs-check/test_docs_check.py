@@ -61,6 +61,12 @@ class CommandTests(unittest.TestCase):
         self.assertIn("info", names)
         self.assertEqual(extra, {"selftest", "doctor", "help"})
 
+    def test_programs_are_found(self):
+        programs = docs_check.program_subcommands()
+        for name in ("busy", "wake-lock", "wake-unlock", "setup", "remote", "mcp", "jit", "bus", "ssh-agent"):
+            self.assertIn(name, programs)
+        self.assertNotIn("args", programs)
+
 
 if __name__ == "__main__":
     unittest.main()
