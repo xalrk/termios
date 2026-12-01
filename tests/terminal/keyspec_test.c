@@ -88,6 +88,7 @@ int main(void) {
     expect_kind("modifier:Alt", TerminalKeySpecModifier, A);
     expect_kind("paste", TerminalKeySpecPaste, 0);
     expect_kind("Compose", TerminalKeySpecCompose, 0);
+    expect_kind("sessions", TerminalKeySpecSessions, 0);
 
     const char *invalid[] = {
         "", "text:", "text:\\q", "text:\\x4", "text:\\xZZ", "text:\\", "text:\\ud800",

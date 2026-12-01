@@ -39,7 +39,7 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     }
     // Agents: full-screen chat and coding programs.
     return [@[
-        key(@"✎", @"compose"), key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"),
+        key(@"✎", @"compose"), key(@"⧉", @"sessions"), key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"),
         key(@"^C", @"ctrl+c"),
         key(@"~", @"~"), key(@"|", @"|"), key(@"/", @"/"), key(@"\\", @"\\"), key(@"`", @"`"), key(@"-", @"-"),
     ] arrayByAddingObjectsFromArray:navigation];
@@ -125,7 +125,7 @@ enum { SectionKeys, SectionPresets, SectionCount };
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == SectionKeys)
         return @"A key sends text (text:ls\\n, with \\e \\n \\t \\xHH escapes), a key with modifiers (shift+tab, ctrl+c, alt+enter, f5, pgup), "
-               @"a single character (~), a sticky modifier (modifier:alt), paste or compose. "
+               @"a single character (~), a sticky modifier (modifier:alt), paste, compose or sessions. "
                @"From the terminal the list is JSON in /proc/ish/defaults/key_bar: copy it out to save it, write it back to load it.";
     return @"A preset replaces the keys above.";
 }

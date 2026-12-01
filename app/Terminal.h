@@ -36,6 +36,8 @@ extern NSString *(^TerminalPreviousRunEndDescription)(void);
 
 // The screen and up to maxLines of scrollback as escape sequences, or nil.
 - (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *snapshot))completion;
+// The last line of text on screen, for a preview; nil if not loaded.
+- (void)lastLineWithCompletion:(void (^)(NSString *line))completion;
 // Shows a snapshot from serializeWithScrollback: and a note line under it,
 // before any output from the guest.
 - (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note;

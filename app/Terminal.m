@@ -396,6 +396,16 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }];
 }
 
+- (void)lastLineWithCompletion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:@"exports.lastLine?.() ?? null" completionHandler:^(id result, NSError *error) {
+        completion([result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
 - (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
     self.pendingSnapshot = snapshot;
     self.pendingSnapshotNote = note;

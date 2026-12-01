@@ -379,6 +379,14 @@ async function main() {
             await settle();
         });
 
+        await check('the preview is the last line with text', async () => {
+            await write(`${ESC}[2J${ESC}[Hfirst\r\n  building 42%  \r\n\r\n`);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.lastLine()'), 'building 42%', 'preview');
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

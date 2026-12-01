@@ -443,6 +443,16 @@ if (typeof module === 'object' && module.exports)
         getSize() {
             return [term.cols, term.rows];
         },
+        // The last line with text at or above the cursor, for previews.
+        lastLine() {
+            const buffer = term.buffer.active;
+            for (let y = buffer.baseY + buffer.cursorY; y >= 0; y--) {
+                const text = buffer.getLine(y)?.translateToString(true).trim();
+                if (text)
+                    return text.slice(0, 200);
+            }
+            return '';
+        },
         cursorPosition() {
             return [term.buffer.active.cursorX, term.buffer.active.cursorY];
         },
