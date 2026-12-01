@@ -40,6 +40,17 @@ jobs:
       - name: Check the report
         run: python3 -I tests/selftest-script/check_report.py "$RUNNER_TEMP/out"
 
+      # The guest script /usr/local/bin/termios: help, and "termios SUB"
+      # running the program termios-SUB, under busybox ash.
+      - name: Run the termios dispatcher tests
+        run: |
+          cc -Wall -Wextra -Werror -Iapp tests/selftest-script/dispatch-script.c -o "$RUNNER_TEMP/dispatch-script"
+          "$RUNNER_TEMP/dispatch-script" > "$RUNNER_TEMP/termios"
+          docker run --rm \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/termios:/script/termios:ro" \
+            alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
+            sh /src/tests/selftest-script/dispatch.sh /script/termios /tmp/dispatch
+
       # The Termux:API compatibility commands: the exact termios calls they
       # make and their statuses, under busybox ash, plus shellcheck from
       # Alpine's own repository.

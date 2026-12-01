@@ -81,7 +81,7 @@ check "facts exits 0" 0 termios facts
 contains "facts has the signature" '"signature"'
 check "selftest help reaches the script" 0 termios selftest -h
 contains "selftest help names the report" 'termios-selftest-RUN.json' 
-NO_OFFLOAD=1 termios help >/dev/null 2>&1
+NO_OFFLOAD=1 termios version >/dev/null 2>&1
 if [ $? -eq 127 ]; then pass "NO_OFFLOAD=1 reaches the placeholder"; else fail "NO_OFFLOAD=1 reaches the placeholder"; fi
 
 # --- Web driver against a local server ---

@@ -372,8 +372,8 @@ c_compat_installed() {
 }
 
 c_pipe_exact() {
-    termios help > "$W/direct" 2>/dev/null
-    termios help 2>/dev/null | cat > "$W/piped"
+    termios version > "$W/direct" 2>/dev/null
+    termios version 2>/dev/null | cat > "$W/piped"
     if cmp -s "$W/direct" "$W/piped" && [ -s "$W/direct" ]; then
         pass "$(wc -c < "$W/direct" | tr -d ' ') bytes, identical through a pipe and a file"
     else
@@ -647,7 +647,7 @@ automatic() {
     check policy.web-no-session 15 expect 1 termios web --session no-such-session text
     check policy.serve-bad-port 15 expect 2 termios serve -p 0
     check policy.clipboard-usage 15 expect 2 termios clipboard paste
-    check policy.no-offload 15 expect 127 env NO_OFFLOAD=1 termios help
+    check policy.no-offload 15 expect 127 env NO_OFFLOAD=1 termios version
 
     check compat.installed 15 c_compat_installed
     check compat.info 30 expect_text 0 'Termios' termux-info

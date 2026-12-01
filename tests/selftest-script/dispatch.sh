@@ -1,0 +1,118 @@
+#!/bin/sh
+# Checks the guest script /usr/local/bin/termios (app/TermiosDispatch.h, as
+# printed by dispatch-script.c): "termios SUB" runs the program termios-SUB
+# from PATH with the arguments and exit status unchanged, and refuses names
+# it cannot run. Prints PASS or FAIL per check; exits 1 when anything failed.
+#
+#   sh tests/selftest-script/dispatch.sh SCRIPT WORK-DIRECTORY
+
+SCRIPT=${1:?usage: dispatch.sh SCRIPT WORK-DIRECTORY}
+WORK=${2:?usage: dispatch.sh SCRIPT WORK-DIRECTORY}
+failed=0
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1${2:+ ($2)}"; failed=$((failed + 1)); }
+
+rm -rf "$WORK"
+mkdir -p "$WORK/bin" "$WORK/other" || exit 1
+cat > "$WORK/bin/termios-args" <<'SH'
+#!/bin/sh
+printf '[%s]' "$@"
+echo
+SH
+cat > "$WORK/bin/termios-exit" <<'SH'
+#!/bin/sh
+exit "$1"
+SH
+cat > "$WORK/other/termios-later" <<'SH'
+#!/bin/sh
+echo later
+SH
+# Same name further down PATH: the first one wins and is listed once.
+cat > "$WORK/other/termios-args" <<'SH'
+#!/bin/sh
+echo shadowed
+SH
+# A stub for an app subcommand is not listed as a program.
+printf '#!/bin/sh\nexit 127\n' > "$WORK/bin/termios-version"
+printf 'not executable\n' > "$WORK/bin/termios-plain"
+chmod +x "$WORK/bin/termios-args" "$WORK/bin/termios-exit" "$WORK/other/termios-later" \
+    "$WORK/other/termios-args" "$WORK/bin/termios-version"
+PATH="$WORK/bin:$WORK/other:$PATH"
+export PATH
+
+# run EXPECTED-STATUS ARGUMENT...: runs the script, output in out and err.
+run() {
+    expected=$1
+    shift
+    sh "$SCRIPT" "$@" > "$WORK/out" 2> "$WORK/err"
+    status=$?
+    [ "$status" -eq "$expected" ]
+}
+check() {
+    name=$1
+    shift
+    if run "$@"; then pass "$name"; else fail "$name" "status $status, expected $1: $(head -c 200 "$WORK/err")"; fi
+}
+out_is() {
+    if [ "$(cat "$WORK/out")" = "$2" ]; then pass "$1"; else fail "$1" "printed '$(head -c 200 "$WORK/out")'"; fi
+}
+err_has() {
+    if grep -q -- "$2" "$WORK/err"; then pass "$1"; else fail "$1" "stderr '$(head -c 200 "$WORK/err")'"; fi
+}
+out_has() {
+    if grep -q -- "$2" "$WORK/out"; then pass "$1"; else fail "$1" "missing '$2'"; fi
+}
+out_lacks() {
+    if grep -q -- "$2" "$WORK/out"; then fail "$1" "has '$2'"; else pass "$1"; fi
+}
+
+check "external subcommand runs" 0 args one
+out_is "arguments arrive unchanged" "[one]"
+check "arguments with spaces" 0 args 'a b' '' ' c ' '*' '$HOME'
+out_is "spaces, empty and special arguments pass through" '[a b][][ c ][*][$HOME]'
+check "exit status 0 passes through" 0 exit 0
+check "exit status 1 passes through" 1 exit 1
+check "exit status 7 passes through" 7 exit 7
+check "exit status 130 passes through" 130 exit 130
+check "program found later on PATH" 0 later
+out_is "later program output" "later"
+check "unknown subcommand exits 2" 2 no-such-subcommand
+err_has "unknown subcommand is named" "termios: unknown subcommand 'no-such-subcommand'"
+check "non-executable file is not run" 2 plain
+check "slash in the name exits 2" 2 ../bin/termios-args
+err_has "slash is refused before any lookup" "is not a subcommand name"
+check "absolute path exits 2" 2 /bin/true
+check "leading dash exits 2" 2 --version
+err_has "leading dash is refused" "is not a subcommand name"
+check "single dash exits 2" 2 -x
+check "app subcommand without the app exits 127" 127 version
+err_has "app subcommand message" "the command provided by the app is unavailable"
+check "bare termios exits 2" 2
+if grep -q '^usage: termios SUBCOMMAND' "$WORK/err"; then pass "bare termios prints usage on stderr"
+else fail "bare termios prints usage on stderr"; fi
+check "empty subcommand exits 2" 2 ''
+for flag in help -h --help; do
+    check "$flag exits 0" 0 "$flag"
+done
+out_has "help lists app subcommands" '^  version      print the Termios version and build$'
+out_has "help keeps quotes in summaries" "the app's signature"
+out_has "help lists selftest" '^  selftest  '
+out_has "help lists installed programs" "^  args         $WORK/bin/termios-args\$"
+out_has "help lists programs further down PATH" "^  later        $WORK/other/termios-later\$"
+out_lacks "help lists a shadowed program once" "$WORK/other/termios-args"
+out_lacks "help leaves out app subcommand stubs" "$WORK/bin/termios-version"
+out_lacks "help leaves out non-executable files" "termios-plain"
+out_lacks "help uses no hyphenated names" '^usage: termios-'
+# The self-test script from this checkout in place of the installed one.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+sed "s#/usr/local/share/termios/selftest.sh#$ROOT/app/termios-selftest.sh#" "$SCRIPT" > "$WORK/termios"
+SCRIPT=$WORK/termios
+check "selftest -h reaches the self-test script" 0 selftest -h
+out_has "selftest help names the report" "termios-selftest-RUN.json"
+check "doctor -h reaches the self-test script" 0 doctor -h
+
+if [ "$failed" -ne 0 ]; then
+    echo "$failed failed"
+    exit 1
+fi
+echo "all passed"
