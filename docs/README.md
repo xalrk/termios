@@ -22,6 +22,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, events, notifications that ask, memory, scheduled launches. |
 | [FILES.md](FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
 | [termios-mcp](../tools/termios-mcp/README.md) | MCP server that exposes the guest commands as tools to MCP clients in the guest. |
+| [HOST_BUS.md](HOST_BUS.md) | The host bus: a guest-to-app message channel at `/dev/termios-bus`, its protocol, policy and client tool. |
 | [JIT_LANE.md](JIT_LANE.md) | Running TypeScript and esbuild in a hidden web view with a JIT: runner page, adapters, guest front end, app contract and status. |
 | [BUILDING_IOS_APPS.md](BUILDING_IOS_APPS.md) | Building iOS apps in the guest with `tools/ios-app-build`: toolchain, mini-SDK, packaging and limits. |
 | [NATIVE_PROGRAMS.md](NATIVE_PROGRAMS.md) | Native programs bundled as frameworks: bundle keys, loading, rebound imports and limits. |
