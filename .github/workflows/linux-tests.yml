@@ -37,7 +37,12 @@ jobs:
           # injection and the Debian lane (debootstrap, as in the Makefile).
           - suite: focused
             minutes: 45
-            known: test-arm64-scalar-saturation test-arm64-poll-regular test-arm64-node-bun-perf
+            known: test-arm64-upstream test-arm64-scalar-saturation test-arm64-poll-regular test-arm64-node-bun-perf
+            note: >-
+              `test-arm64-upstream` is listed as a baseline failure because its native
+              `open-unlink` oracle (run on the runner's own kernel, before any guest
+              step) intermittently reports 6/8 or 7/8 clean workers on hosted runners.
+              Read its log before trusting a pass or a fail.
             targets: |
               build-arm64-linux-debug 900
               debian-arm64-fakefs 1500 REPORT_DIR=@TMP@/debian-work
