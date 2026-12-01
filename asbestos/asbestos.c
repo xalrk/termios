@@ -696,7 +696,8 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     struct asbestos *asbestos = calloc(1, sizeof(struct asbestos));
     asbestos->mmu = mmu;
     fiber_resize_hash(asbestos, FIBER_INITIAL_HASH_SIZE);
-    asbestos->page_hash = calloc(FIBER_PAGE_HASH_SIZE, sizeof(*asbestos->page_hash));
+    asbestos->page_hash_bits = FIBER_PAGE_HASH_MIN_BITS;
+    asbestos->page_hash = calloc(1u << asbestos->page_hash_bits, sizeof(*asbestos->page_hash));
     asbestos->page_filter = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
     list_init(&asbestos->jetsam);
     lock_init(&asbestos->lock);
@@ -727,7 +728,32 @@ void asbestos_free(struct asbestos *asbestos) {
 }
 
 static inline struct list *blocks_list(struct asbestos *asbestos, page_t page, int i) {
-    return &asbestos->page_hash[FIBER_PAGE_FILTER(page)].blocks[i];
+    return &asbestos->page_hash[FIBER_PAGE_BUCKET(page, asbestos->page_hash_bits)].blocks[i];
+}
+
+// Rehash every block's page links into 1 << bits buckets. Under lock.
+static void fiber_resize_page_hash(struct asbestos *asbestos, unsigned bits) {
+    size_t old_size = (size_t) 1 << asbestos->page_hash_bits;
+    __typeof__(asbestos->page_hash) old = asbestos->page_hash;
+    __typeof__(asbestos->page_hash) new_hash = calloc((size_t) 1 << bits, sizeof(*new_hash));
+    if (new_hash == NULL)
+        return;
+    asbestos->page_hash = new_hash;
+    asbestos->page_hash_bits = bits;
+    for (size_t bucket = 0; bucket < old_size; bucket++) {
+        for (int i = 0; i <= 1; i++) {
+            struct list *blocks = &old[bucket].blocks[i];
+            if (list_null(blocks))
+                continue;
+            struct fiber_block *block, *tmp;
+            list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                list_remove(&block->page[i]);
+                list_init_add(blocks_list(asbestos, PAGE(i == 0 ? block->addr : block->end_addr), i),
+                              &block->page[i]);
+            }
+        }
+    }
+    free(old);
 }
 
 // Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
@@ -756,8 +782,8 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             if (list_null(blocks))
                 continue;
             list_for_each_entry_safe(blocks, block, tmp, page[i]) {
-                // A bucket holds every page congruent modulo
-                // FIBER_PAGE_HASH_SIZE. Keep blocks of other pages: dropping
+                // A bucket holds every page with the same hash bits. Keep
+                // blocks of other pages: dropping
                 // them only forces recompilation and flushes every thread's
                 // block and return caches through invalidate_gen.
                 if (FIBER_PAGE(PAGE(i == 0 ? block->addr : block->end_addr)) != FIBER_PAGE(page)) {
@@ -784,9 +810,9 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     // a racing exit_group cleanup can reach this after asbestos was freed.
     if (asbestos == NULL) return;
     // Fast path: skip the lock when no block starts or ends on a page with
-    // this filter index. The counts change only under asbestos->lock and are
-    // read here without it, with the same benign race as the bucket check
-    // below. Data pages written by the guest almost never have blocks.
+    // either filter index. The counts change only under asbestos->lock and
+    // are read here without it. Data pages written by the guest almost never
+    // have blocks.
     // A block being compiled has read its bytes but is not counted yet: then
     // take the lock, which waits for the insert. The fence orders the guest
     // store before these loads; the compiler raises `compiling` before reading
@@ -806,16 +832,8 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
             (atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0 ||
              atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], memory_order_seq_cst) == 0))
         return;
-    // page_hash is only modified under asbestos->lock, and list_null is a
-    // single pointer read, so a racy false-negative just means we take
-    // the slow path unnecessarily (safe). A false-positive is impossible
-    // because blocks are always added before being linked into page_hash.
-    for (int i = 0; i <= 1; i++) {
-        struct list *blocks = blocks_list(asbestos, page, i);
-        if (!list_null(blocks))
-            goto slow_path;
-    }
-    return;
+    // Without a filter, or with both counts non-zero, look under the lock
+    // (page_hash may be resized, so it is not read here).
 slow_path:
     PROF_ADD(PROF_DIRTY_PAGE_SLOW, 1);
     asbestos_invalidate_range(asbestos, page, page + 1);
@@ -826,7 +844,7 @@ void asbestos_invalidate_all(struct asbestos *asbestos) {
     lock(&asbestos->lock);
     bool did_invalidate = false;
     struct fiber_block *block, *tmp;
-    for (size_t bucket = 0; bucket < FIBER_PAGE_HASH_SIZE; bucket++) {
+    for (size_t bucket = 0; bucket < ((size_t) 1 << asbestos->page_hash_bits); bucket++) {
         for (int i = 0; i <= 1; i++) {
             struct list *blocks = &asbestos->page_hash[bucket].blocks[i];
             if (list_null(blocks))
@@ -872,6 +890,11 @@ static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
     // target an average hash chain length of 1-2
     if (asbestos->num_blocks >= asbestos->hash_size * 2)
         fiber_resize_hash(asbestos, asbestos->hash_size * 2);
+    // Grow the page hash too, to about eight blocks per bucket at most.
+    if (asbestos->page_hash_bits < FIBER_PAGE_FILTER_BITS &&
+            asbestos->num_blocks > ((size_t) 8 << asbestos->page_hash_bits))
+        fiber_resize_page_hash(asbestos, asbestos->page_hash_bits + 2 > FIBER_PAGE_FILTER_BITS ?
+                                   FIBER_PAGE_FILTER_BITS : asbestos->page_hash_bits + 2);
 
     list_init_add(&asbestos->hash[fiber_block_hash(block->addr, asbestos->hash_size)], &block->chain);
     list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);

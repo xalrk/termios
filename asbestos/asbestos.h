@@ -22,9 +22,12 @@
 #define FIBER_PAGE_FILTER2(page) \
     ((1u << FIBER_PAGE_FILTER_BITS) + \
      (uint32_t) ((FIBER_PAGE(page) * 0xc2b2ae3d27d4eb4full) >> (64 - FIBER_PAGE_FILTER_BITS)))
-// The page hash uses the first filter's slots as buckets, so invalidating a
-// page walks only the blocks counted in that slot.
-#define FIBER_PAGE_HASH_SIZE (1 << FIBER_PAGE_FILTER_BITS)
+// The page hash starts small and grows with the number of blocks, up to the
+// first filter's size; its bucket is the top bits of the same hash, so at full
+// size invalidating a page walks only the blocks counted in its filter slot.
+#define FIBER_PAGE_HASH_MIN_BITS 10
+#define FIBER_PAGE_BUCKET(page, bits) \
+    ((uint32_t) ((FIBER_PAGE(page) * 0x9e3779b97f4a7c15ull) >> (64 - (bits))))
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
 // are four-byte aligned; raw address modulo a power-of-two table leaves
@@ -55,6 +58,7 @@ struct asbestos {
     struct {
         struct list blocks[2];
     } *page_hash;
+    unsigned page_hash_bits; // 1 << page_hash_bits buckets; changed under lock
     // Updated under lock, read without it by asbestos_invalidate_page. Two
     // tables of 1 << FIBER_PAGE_FILTER_BITS counts (FIBER_PAGE_FILTER and
     // FIBER_PAGE_FILTER2 index the whole array).
