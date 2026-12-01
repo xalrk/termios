@@ -1,0 +1,452 @@
+// Loads the real app/terminal/xterm-term.html in headless Chromium, with a
+// stand-in for the native WKWebView message handlers, and checks what the
+// bridge sends back to the app. Uses only node built-ins (fetch, WebSocket)
+// and the Chrome DevTools protocol.
+//
+// Usage: node tests/terminal/browser-test.js [path-to-chrome]
+// Without a browser path it looks for chromium or google-chrome on PATH and
+// skips (exit 0) when none is found.
+
+'use strict';
+
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+const {findBrowser, sleep, waitFor, nativeStub, launch} = require('./cdp');
+
+const ESC = '\x1b';
+const page = path.join(__dirname, '../../app/terminal/xterm-term.html');
+
+async function main() {
+    const browser = findBrowser(process.argv[2]);
+    if (!browser) {
+        console.log('browser-test: no Chromium or Chrome found, skipped');
+        return;
+    }
+    const {devtools, close} = await launch(browser, ['--disable-gpu']);
+
+    let failures = 0;
+    try {
+        await devtools.send('Page.addScriptToEvaluateOnNewDocument', {source: nativeStub});
+        await devtools.send('Page.navigate', {url: pathToFileURL(page).href});
+
+        const messages = () => devtools.evaluate('window.__messages');
+        const named = async (name) => (await messages()).filter(([n]) => n === name).map(([, body]) => body);
+        await waitFor('the bridge to load', async () => (await named('load')).length > 0, 15000);
+        const errors = (await named('log')).filter((line) => /error|failed|rejection/i.test(line));
+        if (errors.length)
+            throw new Error(`bridge logged errors: ${errors.join('; ')}`);
+
+        const clear = () => devtools.evaluate('window.__messages.length = 0');
+        const write = (data) => devtools.evaluate(`exports.write(${JSON.stringify(data)})`);
+        const inputs = async () => (await messages()).filter(([n]) => n === 'sendInput' || n === 'sendBinary').map(([, body]) => body).join('');
+        const props = async (name) => (await named('propUpdate')).filter(([n]) => n === name).map(([, v]) => v);
+
+        async function check(name, body) {
+            await clear();
+            try {
+                await body();
+                console.log(`ok - ${name}`);
+            } catch (error) {
+                failures++;
+                console.log(`not ok - ${name}: ${error.message}`);
+            }
+        }
+        const expectEqual = (actual, expected, what) => {
+            if (JSON.stringify(actual) !== JSON.stringify(expected))
+                throw new Error(`${what}: got ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`);
+        };
+        const settle = () => sleep(150);
+
+        // Cell centre in page coordinates, for the touch-driven exports.
+        const cellPoint = (col, row) => devtools.evaluate(`(() => {
+            const [w, h] = exports.getCharacterSize();
+            const rect = document.querySelector('.xterm-screen').getBoundingClientRect();
+            return [rect.left + (${col} + 0.5) * w, rect.top + (${row} + 0.5) * h, h];
+        })()`);
+
+        await check('grid size matches the formula in app/TerminalGeometry.h', async () => {
+            const [expected, actual] = await devtools.evaluate(`(() => {
+                const canvas = document.createElement('canvas').getContext('2d');
+                canvas.font = '12px ' + ${JSON.stringify('"JetBrainsMono Nerd Font Mono", "FiraCode Nerd Font Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, monospace')};
+                const m = canvas.measureText('W');
+                const scale = window.devicePixelRatio || 1;
+                const cellWidth = Math.floor(m.width * scale) / scale;
+                const cellHeight = Math.ceil((m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) * scale) / scale;
+                const view = document.getElementById('terminal');
+                const cols = Math.max(2, Math.floor(Math.floor(view.clientWidth) / cellWidth));
+                const rows = Math.max(1, Math.floor(Math.floor(view.clientHeight) / cellHeight));
+                return [[cols, rows], exports.getSize()];
+            })()`);
+            expectEqual(actual, expected, 'cols and rows');
+        });
+
+        await check('hidden textarea cannot take typing', async () => {
+            expectEqual(await devtools.evaluate('document.querySelector(".xterm-helper-textarea").readOnly'), true, 'readOnly');
+        });
+
+        await check('answers cursor position and device attribute queries', async () => {
+            await write(`${ESC}[2J${ESC}[H${ESC}[3;5H${ESC}[6n`);
+            await waitFor('cursor position report', async () => (await inputs()).includes(`${ESC}[3;5R`));
+            await write(`${ESC}[c`);
+            await waitFor('device attributes', async () => /\x1b\[\?[0-9;]*c/.test(await inputs()));
+        });
+
+        await check('paste is plain until bracketed paste is on', async () => {
+            expectEqual(await devtools.evaluate('exports.paste("a\\nb")'), true, 'paste result');
+            expectEqual(await inputs(), 'a\rb', 'plain paste');
+            await clear();
+            await write(`${ESC}[?2004h`);
+            await settle();
+            await devtools.evaluate(`exports.paste("echo hi\\n${'\\x1b'}[201~x")`);
+            expectEqual(await inputs(), `${ESC}[200~echo hi\rx${ESC}[201~`, 'bracketed paste');
+            await write(`${ESC}[?2004l`);
+            await settle();
+        });
+
+        await check('alternate screen takes swipes as arrow keys', async () => {
+            await write(`${ESC}[?1049h`);
+            await waitFor('applicationScroll on', async () => (await props('applicationScroll')).includes(true));
+            const [x, y, h] = await cellPoint(10, 5);
+            await devtools.evaluate(`exports.applicationScroll(${h * 3}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[B${ESC}[B${ESC}[B`, 'scroll down');
+            await clear();
+            await devtools.evaluate(`exports.applicationScroll(${-h * 0.6}, ${x}, ${y})`);
+            await devtools.evaluate(`exports.applicationScroll(${-h * 0.6}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[A`, 'partial lines add up');
+            await write(`${ESC}[?1049l`);
+            await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
+        });
+
+        await check('mouse reporting gets SGR wheel reports at the touch', async () => {
+            await write(`${ESC}[?1000h${ESC}[?1006h`);
+            await waitFor('applicationScroll on', async () => (await props('applicationScroll')).includes(true));
+            const [x, y, h] = await cellPoint(9, 4);
+            await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
+            await devtools.evaluate(`exports.applicationScroll(${h}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[<64;10;5M${ESC}[<65;10;5M`, 'wheel reports');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[M${String.fromCharCode(32 + 64, 32 + 10, 32 + 5)}`, 'default encoding wheel report');
+            await write(`${ESC}[?1006l${ESC}[?1000l`);
+            await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
+        });
+
+        await check('OSC 52 writes reach the clipboard and reads go to the app', async () => {
+            await write(`${ESC}]52;c;aGVsbG8gd29ybGQ=\x07`);
+            await waitFor('clipboard write', async () => (await named('clipboardWrite')).length > 0);
+            expectEqual(await named('clipboardWrite'), ['hello world'], 'clipboard');
+            await clear();
+            await write(`${ESC}]52;c;?\x07`);
+            await waitFor('read request', async () => (await named('clipboardRead')).length === 1);
+            expectEqual(await inputs(), '', 'the page itself never answers a read');
+        });
+
+        await check('focus reports follow the app when asked for', async () => {
+            await devtools.evaluate('exports.setFocused(false)');
+            expectEqual(await inputs(), '', 'no report before DECSET 1004');
+            await devtools.evaluate('exports.setFocused(true)');
+            // xterm.js reports the current state when the mode is turned on.
+            await write(`${ESC}[?1004h`);
+            await waitFor('initial report', async () => (await inputs()) === `${ESC}[I`);
+            await clear();
+            await devtools.evaluate('exports.setFocused(false)');
+            await devtools.evaluate('exports.setFocused(false)');
+            await devtools.evaluate('exports.setFocused(true)');
+            expectEqual(await inputs(), `${ESC}[O${ESC}[I`, 'focus reports');
+            await write(`${ESC}[?1004l`);
+            await settle();
+        });
+
+        await check('replayed output does not answer queries again', async () => {
+            await devtools.evaluate(`exports.replay(${JSON.stringify(`${ESC}[6n${ESC}[c${ESC}]52;c;aGk=\x07`)})`);
+            await settle();
+            await write(`${ESC}[6n`);
+            await waitFor('live query answered', async () => /R$/.test(await inputs()));
+            expectEqual((await inputs()).match(/\x1b\[[0-9;]*R/g).length, 1, 'one report');
+            expectEqual(await named('clipboardWrite'), [], 'no clipboard write');
+        });
+
+        await check('links under a touch are found, plain and OSC 8', async () => {
+            await write(`${ESC}[2J${ESC}[Hsee https://example.com/a?b=1 here\r\n` +
+                `${ESC}]8;;https://osc.example/x\x07label${ESC}]8;;\x07 after\r\n`);
+            await settle();
+            const [x1, y1] = await cellPoint(10, 0);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x1}, ${y1})`), 'https://example.com/a?b=1', 'plain URL');
+            const [x2, y2] = await cellPoint(2, 0);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x2}, ${y2})`), null, 'no link');
+            const [x3, y3] = await cellPoint(2, 1);
+            expectEqual(await devtools.evaluate(`exports.linkAt(${x3}, ${y3})`), 'https://osc.example/x', 'OSC 8');
+        });
+
+        await check('Unicode widths follow grapheme clusters', async () => {
+            const widths = [
+                ['a', 1],
+                ['\u6f22\u5b57', 4],                     // CJK
+                ['\u2500\u2502\u250c', 3],               // box drawing
+                ['e\u0301', 1],                           // combining acute
+                ['\u{1F642}', 2],                         // emoji
+                ['\u{1F468}\u200d\u{1F469}\u200d\u{1F467}', 2], // ZWJ family
+                ['\u{1F1EF}\u{1F1F5}', 2],                // flag
+                ['\u2764\ufe0f', 2],                      // emoji presentation selector
+                ['\u2714', 1],                            // text presentation
+                ['\u{1F44D}\u{1F3FD}', 2],                // skin tone modifier
+            ];
+            for (const [text, width] of widths) {
+                const utf8 = Buffer.from(text, 'utf8').toString('latin1');
+                await write(`${ESC}[2J${ESC}[H${utf8}`);
+                await settle();
+                const [x] = await devtools.evaluate('exports.cursorPosition()');
+                expectEqual(x, width, `width of ${JSON.stringify(text)}`);
+            }
+        });
+
+        await check('keyboard protocols are negotiated on request', async () => {
+            await write(`${ESC}[?u`);
+            await waitFor('kitty query reply', async () => (await inputs()) === `${ESC}[?0u`);
+            await clear();
+            await write(`${ESC}[>1u${ESC}[?u`);
+            await waitFor('kitty flags', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await waitFor('kitty reply', async () => (await inputs()) === `${ESC}[?1u`);
+            await write(`${ESC}[?1049h`);
+            await waitFor('alternate screen flags', async () => (await props('kittyKeyboardFlags')).includes(0));
+            await write(`${ESC}[>5u`);
+            await waitFor('alternate flags', async () => (await props('kittyKeyboardFlags')).includes(5));
+            await clear();
+            await write(`${ESC}[?1049l`);
+            await waitFor('main flags back', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await write(`${ESC}[>4;2m`);
+            await waitFor('modifyOtherKeys', async () => (await props('modifyOtherKeys')).includes(2));
+            await write(`${ESC}[?4m`);
+            await waitFor('modifyOtherKeys reply', async () => (await inputs()).includes(`${ESC}[>4;2m`));
+            await clear();
+            await write(`${ESC}c`);
+            await waitFor('reset', async () => (await props('kittyKeyboardFlags')).includes(0) &&
+                (await props('modifyOtherKeys')).includes(0));
+            // SGR and cursor restore are untouched.
+            await write(`${ESC}[1mbold${ESC}[0m${ESC}[u`);
+            await settle();
+            expectEqual(await inputs(), '', 'no reply');
+        });
+
+        await check('output flow control keeps the parser backlog bounded', async () => {
+            await write(`${ESC}c`);
+            await settle();
+            const result = await devtools.evaluate(`(async () => {
+                const chunk = 'y'.repeat(65536);
+                let most = 0;
+                const started = performance.now();
+                for (let i = 0; i < 128; i++) {
+                    await exports.write(chunk);
+                    most = Math.max(most, exports.pendingOutput());
+                }
+                await new Promise((resolve) => { const wait = () => exports.pendingOutput() === 0 ? resolve() : setTimeout(wait, 5); wait(); });
+                return {most, megabytesPerSecond: 8 / ((performance.now() - started) / 1000)};
+            })()`);
+            if (result.most > 512 * 1024 + 65536)
+                throw new Error(`backlog reached ${result.most} bytes`);
+            if (result.megabytesPerSecond < 5)
+                throw new Error(`only ${result.megabytesPerSecond.toFixed(1)} MB/s`);
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('a tap clicks when mouse reporting is on, and only then', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const tap = async (x, y) => {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            };
+            const [x, y] = await cellPoint(4, 2);
+            await tap(x, y);
+            expectEqual(await inputs(), '', 'no click without mouse reporting');
+            expectEqual((await named('focus')).length, 1, 'tap still focuses');
+            await write(`${ESC}[?1000h${ESC}[?1006h`);
+            await settle();
+            await clear();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[<0;5;3M${ESC}[<0;5;3m`, 'SGR click');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[M ${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}${ESC}[M#${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}`, 'X10 encoding click');
+            await write(`${ESC}[?1000l`);
+            await settle();
+        });
+
+        await check('the screen serializes and restores with a marker line', async () => {
+            await write(`${ESC}[2J${ESC}[H${ESC}[31mred line${ESC}[0m\r\nplain line\r\n`);
+            await settle();
+            const snapshot = await devtools.evaluate('exports.serialize(100)');
+            if (!snapshot.includes('red line') || !snapshot.includes('plain line') || !snapshot.includes(`${ESC}[31m`))
+                throw new Error(`snapshot lacks the screen: ${JSON.stringify(snapshot)}`);
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await devtools.evaluate(`exports.restore(${JSON.stringify(snapshot + `${ESC}[6n`)}, 'Session ended\u0007 at 10:00')`);
+            await settle();
+            const text = await devtools.evaluate('exports.serialize(100)');
+            if (!text.includes('red line') || !text.includes('-- Session ended  at 10:00 --'))
+                throw new Error(`restored screen is wrong: ${JSON.stringify(text)}`);
+            expectEqual(await inputs(), '', 'no answers to restored queries');
+            // The alternate screen and modes are not part of a snapshot.
+            await write(`${ESC}[?2004h${ESC}[?1049hALT`);
+            await settle();
+            const withAlt = await devtools.evaluate('exports.serialize(100)');
+            if (withAlt.includes('ALT') || withAlt.includes('2004'))
+                throw new Error('snapshot includes the alternate screen or modes');
+            await write(`${ESC}[?1049l${ESC}[?2004l`);
+            await settle();
+        });
+
+        await check('the preview is the last line with text', async () => {
+            await write(`${ESC}[2J${ESC}[Hfirst\r\n  building 42%  \r\n\r\n`);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.lastLine()'), 'building 42%', 'preview');
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+        });
+
+        await check('OSC title, directory, progress and notifications reach the app', async () => {
+            await write(`${ESC}]2;vim  README ${ESC}\\${ESC}]7;file://phone/root/my%20dir\x07`);
+            await waitFor('title', async () => (await props('title')).includes('vim README'));
+            await waitFor('directory', async () => (await props('workingDirectory')).includes('/root/my dir'));
+            await write(`${ESC}]9;4;1;40\x07`);
+            await waitFor('progress', async () => (await props('progressValue')).includes(40) && (await props('progressState')).includes(1));
+            await write(`${ESC}]9;4;0\x07`);
+            await waitFor('progress cleared', async () => (await props('progressState')).includes(0));
+            await write(`${ESC}]777;notify;Agent;Waiting for input\x07${ESC}]9;Build done\x07`);
+            await waitFor('notifications', async () => (await named('notify')).length === 2);
+            expectEqual(await named('notify'), [['Agent', 'Waiting for input'], ['', 'Build done']], 'notifications');
+            // Rate limited: a flood gives one more at most.
+            await clear();
+            for (let i = 0; i < 10; i++)
+                await write(`${ESC}]9;spam ${i}\x07`);
+            await settle();
+            if ((await named('notify')).length > 1)
+                throw new Error('notifications were not rate limited');
+        });
+
+        await check('shell marks jump between prompts and copy the last output', async () => {
+            const prompt = (n) => `${ESC}]133;A\x07$ ${ESC}]133;B\x07cmd${n}\r\n${ESC}]133;C\x07`;
+            let text = `${ESC}c`;
+            for (let n = 1; n <= 3; n++) {
+                text += prompt(n);
+                for (let i = 0; i < 30; i++)
+                    text += `out${n}-${i}\r\n`;
+                text += `${ESC}]133;D;0\x07`;
+            }
+            text += `${ESC}]133;A\x07$ `;
+            await write(text);
+            await waitFor('marks', async () => (await props('hasPromptMarks')).includes(true));
+            const output = await devtools.evaluate('exports.lastCommandOutput()');
+            expectEqual(output.split('\n'), Array.from({length: 30}, (_, i) => `out3-${i}`), 'last output');
+            await clear();
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(-1)'), true, 'previous prompt');
+            await settle();
+            const scrolled = (await named('newScrollTop')).pop();
+            if (!(scrolled >= 0))
+                throw new Error('jumping did not scroll');
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(1)'), true, 'next prompt');
+            await settle();
+            if (!((await named('newScrollTop')).pop() > scrolled))
+                throw new Error('next prompt is not further down');
+            const selected = await devtools.evaluate('exports.selectLastCommandOutput()');
+            expectEqual(selected, output, 'selection text');
+            expectEqual((await named('selectionChanged')).pop(), output, 'selection reported');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('search finds matches in the scrollback with a count', async () => {
+            let text = `${ESC}c`;
+            for (let i = 0; i < 200; i++)
+                text += i % 50 === 7 ? `line ${i} Needle here\r\n` : `line ${i}\r\n`;
+            await write(text);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.search("needle", false, 1)'), true, 'found');
+            await waitFor('count', async () => (await named('searchResults')).some(([, count]) => count === 4));
+            expectEqual(await devtools.evaluate('exports.search("needle", true, 1)'), false, 'case sensitive');
+            expectEqual(await devtools.evaluate('exports.search("Needle", true, -1)'), true, 'backwards');
+            await devtools.evaluate('exports.clearSearch()');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('the WebGL renderer starts or falls back to Canvas', async () => {
+            expectEqual(await devtools.evaluate('exports.rendererName()'), 'canvas', 'default');
+            await devtools.evaluate('exports.updateStyle({renderer: "webgl"})');
+            const name = await devtools.evaluate('exports.rendererName()');
+            if (name !== 'webgl' && name !== 'canvas')
+                throw new Error(`renderer is ${name}`);
+            await write(`${ESC}[2J${ESC}[Hstill drawing`);
+            await settle();
+            await devtools.evaluate('exports.updateStyle({renderer: "canvas"})');
+            expectEqual(await devtools.evaluate('exports.rendererName()'), 'canvas', 'back to Canvas');
+            expectEqual((await named('log')).filter((line) => /failed/.test(line) && !/WebGL/.test(line)), [], 'no other failures');
+        });
+
+        await check('ligatures load after the terminal is ready', async () => {
+            await waitFor('ligatures', () => devtools.evaluate('!!window.xtermModules?.LigaturesAddon'));
+            expectEqual((await named('log')).filter((line) => /ligatures/.test(line)), [], 'no ligature errors');
+        });
+
+        await check('inline images decode only when turned on', async () => {
+            // A 12x12 red sixel image and a 1x1 PNG through the iTerm2 protocol.
+            const sixel = `${ESC}Pq#0;2;100;0;0#0!12~-#0!12~${ESC}\\`;
+            const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+            const iip = `${ESC}]1337;File=inline=1;size=70:${png}\x07`;
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off by default');
+            await write(`${ESC}c${sixel}after sixel\r\n`);
+            await settle();
+            await devtools.evaluate('exports.updateStyle({inlineImages: true})');
+            await waitFor('image addon', async () => (await devtools.evaluate('exports.inlineImageStorage()')) >= 0);
+            await write(`${sixel}\r\n${iip}\r\n`);
+            await waitFor('decoded images', async () => (await devtools.evaluate('exports.inlineImageStorage()')) > 0, 5000);
+            expectEqual((await named('log')).filter((line) => /images failed/.test(line)), [], 'no image errors');
+            await devtools.evaluate('exports.updateStyle({inlineImages: false})');
+            expectEqual(await devtools.evaluate('exports.inlineImageStorage()'), -1, 'off again');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('the bell and the shell state reach the app', async () => {
+            await write('\x07');
+            await waitFor('bell', async () => (await named('bell')).length === 1);
+            await write(`${ESC}]133;A\x07$ ${ESC}]133;B\x07`);
+            await waitFor('prompt state', async () => (await props('shellState')).pop() === 'B');
+            await write(`ls\r\n${ESC}]133;C\x07`);
+            await waitFor('running state', async () => (await props('shellState')).pop() === 'C');
+            await devtools.evaluate(`exports.replay('\x07')`);
+            await settle();
+            expectEqual((await named('bell')).length, 1, 'replayed bells are quiet');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('application cursor mode is reported', async () => {
+            await write(`${ESC}[?1h`);
+            await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
+            await write(`${ESC}[?1l`);
+            await waitFor('applicationCursor off', async () => (await props('applicationCursor')).includes(false));
+        });
+
+        devtools.socket.close();
+    } finally {
+        await close();
+    }
+    if (failures) {
+        console.log(`browser-test: ${failures} failure(s)`);
+        process.exitCode = 1;
+    } else {
+        console.log('browser-test: all passed');
+    }
+}
+
+main().catch((error) => {
+    console.error(`browser-test: ${error.stack || error}`);
+    process.exitCode = 1;
+});

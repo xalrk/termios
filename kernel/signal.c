@@ -92,7 +92,36 @@ static int signal_action(struct sighand *sighand, int sig) {
 // JSC's thread resume path uses RT signals (RTMIN/RT_1/RT_2); dropping a
 // duplicate as "already pending" loses a resume and wedges the GC handshake.
 #define SIGRTMIN_ 32
-static void deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ info) {
+
+// task->sighand is cleared by the task's own do_exit (and by the stuck-thread
+// cleanup) under pids_lock. Senders that hold pids_lock (kill, /proc) are
+// safe; a timer thread is not one of them, and an interval ITIMER_REAL firing
+// while its process exited read the pointer, locked it, and then found it
+// NULL or freed. This lock makes "read the slot and take a reference" atomic
+// against "clear the slot". It is a leaf: nothing else is locked while it is
+// held.
+static lock_t sighand_slot_lock = LOCK_INITIALIZER;
+
+struct sighand *task_sighand_retain(struct task *task) {
+    lock(&sighand_slot_lock);
+    struct sighand *sighand = task->sighand;
+    if (sighand != NULL)
+        sighand->refcount++;
+    unlock(&sighand_slot_lock);
+    return sighand;
+}
+
+struct sighand *task_sighand_detach(struct task *task) {
+    lock(&sighand_slot_lock);
+    struct sighand *sighand = task->sighand;
+    task->sighand = NULL;
+    unlock(&sighand_slot_lock);
+    return sighand;
+}
+
+// `sighand` is the caller's locked, referenced task->sighand. The task's slot
+// may be cleared while the lock is dropped below, so it is never read again.
+static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, int sig, struct siginfo_ info) {
     // Same lock as token publication: closes early-miss/late-queue race.
     if (native_cancel_request_locked(task, sig)) return;
     if (sig < SIGRTMIN_ && sigset_has(task->pending, sig))
@@ -115,7 +144,7 @@ static void deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ 
         // wake up any pthread condition waiters
         // actual madness, I hope to god it's correct
         // must release the sighand lock while going insane, to avoid a deadlock
-        unlock(&task->sighand->lock);
+        unlock(&sighand->lock);
         // Wake up the target thread's condvar wait.
         // We don't acquire waiting_lock (the associated mutex) because:
         // 1. It may be held by the target thread inside pthread_cond_wait,
@@ -126,16 +155,20 @@ static void deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ 
         if (task->waiting_cond != NULL)
             notify(task->waiting_cond);
         unlock(&task->waiting_cond_lock);
-        lock(&task->sighand->lock);
+        lock(&sighand->lock);
     }
 }
 
 void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
-    if (task->sighand == NULL)
+    struct sighand *sighand = task_sighand_retain(task);
+    if (sighand == NULL)
         return;
-    lock(&task->sighand->lock);
-    deliver_signal_unlocked(task, sig, info);
-    unlock(&task->sighand->lock);
+    lock(&sighand->lock);
+    // Detached since: the task is past the point of taking signals.
+    if (task->sighand == sighand)
+        deliver_signal_unlocked(task, sighand, sig, info);
+    unlock(&sighand->lock);
+    sighand_release(sighand);
     cpu_poke(&task->cpu);
 }
 
@@ -160,18 +193,26 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
     if (native_offload_forward_signal(task, sig))
         return;
 
-    struct sighand *sighand = task->sighand;
+    struct sighand *sighand = task_sighand_retain(task);
     if (sighand == NULL)
         return;
     lock(&sighand->lock);
+    // Detached since the reference was taken: the task is in do_exit and its
+    // signal queue is being, or has been, emptied.
+    if (task->sighand != sighand) {
+        unlock(&sighand->lock);
+        sighand_release(sighand);
+        return;
+    }
     if (signal_action(sighand, sig) != SIGNAL_IGNORE) {
-        deliver_signal_unlocked(task, sig, info);
+        deliver_signal_unlocked(task, sighand, sig, info);
         // Poke the target CPU so it exits the JIT loop at the next gadget
         // boundary instead of waiting for INT_TIMER (up to 1024 cycles).
         // This reduces signal delivery latency from ~1024 to ~1 gadget.
         cpu_poke(&task->cpu);
     }
     unlock(&sighand->lock);
+    sighand_release(sighand);
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&task->group->lock);
@@ -189,10 +230,12 @@ bool try_self_signal(int sig) {
     bool can_send = signal_action(sighand, sig) != SIGNAL_IGNORE &&
         !sigset_has(current->blocked, sig);
     if (can_send)
-        deliver_signal_unlocked(current, sig, SIGINFO_NIL);
+        deliver_signal_unlocked(current, sighand, sig, SIGINFO_NIL);
     unlock(&sighand->lock);
     return can_send;
 }
+
+static struct task *process_signal_target(struct task *task, int sig);
 
 int send_group_signal(dword_t pgid, int sig, struct siginfo_ info) {
     lock(&pids_lock);
@@ -203,7 +246,7 @@ int send_group_signal(dword_t pgid, int sig, struct siginfo_ info) {
     }
     struct tgroup *tgroup;
     list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
-        send_signal(tgroup->leader, sig, info);
+        send_signal(process_signal_target(tgroup->leader, sig), sig, info);
     }
     unlock(&pids_lock);
     return 0;
@@ -487,8 +530,10 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
             current->cpu.pc == current->syscall_restart_pc) {
         current->cpu.pc -= 4;
         current->cpu.regs[0] = current->syscall_restart_arg0;
-        current->syscall_restartable = false;
     }
+    // Either way a handler ran: without SA_RESTART it sees EINTR, and the
+    // no-handler restart in receive_signals() must not fire as well.
+    current->syscall_restartable = false;
 #endif
 
     // setup the frame
@@ -638,12 +683,14 @@ void receive_signals() {
     }
 
     struct sigqueue *sigqueue, *tmp;
+    bool received = false;
     list_for_each_entry_safe(&current->queue, sigqueue, tmp, queue) {
         int sig = sigqueue->info.sig;
         if (sigset_has(blocked, sig))
             continue;
         list_remove(&sigqueue->queue);
         sigset_del(&current->pending, sig);
+        received = true;
 
         if (current->ptrace.traced && sig != SIGKILL_) {
             // This notifies the parent, goes to sleep, and waits for the
@@ -656,6 +703,20 @@ void receive_signals() {
         }
         free(sigqueue);
     }
+
+#if defined(GUEST_ARM64)
+    // The signals that interrupted a restartable syscall ran no handler (they
+    // were ignored, or stopped and continued us): Linux restarts the syscall
+    // transparently, so the caller never sees this EINTR. A handler, if one
+    // ran, has already settled it and cleared the flag.
+    if (received && current->syscall_restartable &&
+            current->cpu.pc == current->syscall_restart_pc &&
+            current->cpu.regs[0] == (uint64_t) (int64_t) _EINTR) {
+        current->cpu.pc -= 4;
+        current->cpu.regs[0] = current->syscall_restart_arg0;
+        current->syscall_restartable = false;
+    }
+#endif
 
     unlock(&sighand->lock);
 
@@ -1197,6 +1258,34 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     return info.sig;
 }
 
+// A signal sent to a process goes to one of its threads that does not block
+// it, the leader when it can take it (Linux's complete_signal()); with every
+// thread blocking it, it stays pending on the leader. It used to always go
+// to the leader, so a process whose main thread blocks a signal that another
+// thread waits for (the usual signal-handling-thread pattern) never ran the
+// handler. Called with pids_lock held.
+static struct task *process_signal_target(struct task *task, int sig) {
+    struct tgroup *group = task->group;
+    struct task *leader = group->leader;
+    if (sig == SIGKILL_ || sig == SIGSTOP_)
+        return leader;
+    lock(&group->lock);
+    struct task *target = leader;
+    if (leader->exiting || leader->zombie || leader->sighand == NULL ||
+            sigset_has(leader->blocked & ~leader->waiting, sig)) {
+        struct task *t;
+        list_for_each_entry(&group->threads, t, group_links) {
+            if (!t->exiting && !t->zombie && t->sighand != NULL &&
+                    !sigset_has(t->blocked & ~t->waiting, sig)) {
+                target = t;
+                break;
+            }
+        }
+    }
+    unlock(&group->lock);
+    return target;
+}
+
 static int kill_task(struct task *task, dword_t sig, int code) {
     if (!superuser() &&
             current->uid != task->uid &&
@@ -1213,6 +1302,11 @@ static int kill_task(struct task *task, dword_t sig, int code) {
     return 0;
 }
 
+// kill() and friends address the process the task belongs to.
+static int kill_process(struct task *task, dword_t sig, int code) {
+    return kill_task(sig == 0 ? task : process_signal_target(task, sig), sig, code);
+}
+
 static int kill_group(pid_t_ pgid, dword_t sig, int code) {
     struct pid *pid = pid_get(pgid);
     if (pid == NULL) {
@@ -1222,7 +1316,7 @@ static int kill_group(pid_t_ pgid, dword_t sig, int code) {
     struct tgroup *tgroup;
     int err = _EPERM;
     list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
-        int kill_err = kill_task(tgroup->leader, sig, code);
+        int kill_err = kill_process(tgroup->leader, sig, code);
         // killing a group should return an error only if no process can be signaled
         if (err == _EPERM)
             err = kill_err;
@@ -1236,7 +1330,7 @@ static int kill_everything(dword_t sig, int code) {
         struct task *task = pid_get_task(i);
         if (task == NULL || task == current || !task_is_leader(task))
             continue;
-        int kill_err = kill_task(task, sig, code);
+        int kill_err = kill_process(task, sig, code);
         if (err == _EPERM)
             err = kill_err;
     }
@@ -1270,7 +1364,8 @@ static int do_kill(pid_t_ pid, dword_t sig, pid_t_ tgid, int code) {
             return _ESRCH;
         }
 
-        err = kill_task(task, sig, code);
+        // tkill/tgkill name a thread; kill names the process.
+        err = code == SI_TKILL_ ? kill_task(task, sig, code) : kill_process(task, sig, code);
     }
 
     unlock(&pids_lock);

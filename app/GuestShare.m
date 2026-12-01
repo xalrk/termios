@@ -203,6 +203,12 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
+        return guest_open_in_copy(copy, timeout, stderr_fd, name);
+    }
+}
+
+int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name) {
+    @autoreleasepool {
         __block BOOL presented = NO;
         __block TermiosOpenInSession *current_session = nil;
         int status = guest_run_ui(timeout, stderr_fd, name,

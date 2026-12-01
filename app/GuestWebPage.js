@@ -18,16 +18,40 @@
         }
     }
 
+    // Large objects are not stringified in full: the replacer gives up once
+    // the output would pass the 8 KiB that is kept anyway.
+    function stringify(value) {
+        let budget = 8192;
+        try {
+            return JSON.stringify(value, function (key, item) {
+                budget -= String(key).length + (typeof item === 'string' ? item.length : 8);
+                if (budget < 0)
+                    throw new Error('too large');
+                return item;
+            });
+        } catch (e) {
+            try {
+                return String(value);
+            } catch (e2) {
+                return '[object]';
+            }
+        }
+    }
+
     function text(args) {
         return Array.prototype.map.call(args, function (a) {
-            if (typeof a === 'string')
-                return a;
-            try {
-                return JSON.stringify(a);
-            } catch (e) {
-                return String(a);
-            }
+            return typeof a === 'string' ? a.slice(0, 8192) : stringify(a);
         }).join(' ').slice(0, 8192);
+    }
+
+    // Never throws, so the wrappers below behave like the originals for URLs
+    // they cannot resolve.
+    function absolute(url) {
+        try {
+            return new URL(url, document.baseURI).href;
+        } catch (e) {
+            return String(url);
+        }
     }
 
     ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
@@ -60,9 +84,15 @@
     if (window.fetch) {
         const originalFetch = window.fetch;
         window.fetch = function (input, init) {
-            const url = typeof input === 'string' ? input : (input && input.url) || String(input);
-            const method = (init && init.method) || (input && input.method) || 'GET';
-            const id = begin('fetch', method, new URL(url, location.href).href);
+            let id = null;
+            try {
+                const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+                const method = (init && init.method) || (input && input.method) || 'GET';
+                id = begin('fetch', method, absolute(url));
+            } catch (e) {
+            }
+            if (id === null)
+                return originalFetch.apply(this, arguments);
             return originalFetch.apply(this, arguments).then(function (response) {
                 end(id, response.status, null);
                 return response;
@@ -77,7 +107,10 @@
         const open = XMLHttpRequest.prototype.open;
         const send = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function (method, url) {
-            this.__termios = {method: method, url: new URL(url, location.href).href};
+            try {
+                this.__termios = {method: String(method), url: absolute(url)};
+            } catch (e) {
+            }
             return open.apply(this, arguments);
         };
         XMLHttpRequest.prototype.send = function () {

@@ -12,6 +12,15 @@
 //   --heartbeat SECONDS FILE  append a timestamp to FILE every second, then
 //                             report the largest gap between lines
 //   --alloc MIB               allocate and touch memory in 64 MiB steps
+//   --alloc-file MIB          the same through a MAP_SHARED file in TMPDIR,
+//                             to compare the ceiling of file-backed memory
+//   --locked-io SECONDS FILE  write and fsync FILE every second, reporting
+//                             each failure (lock the phone meanwhile)
+//   --bench SECONDS           CPU loop, sampling thermal state and low-power
+//                             mode every second
+//
+// --json before any mode prints one {"check": ..., "result": ...} object per
+// line instead of aligned text.
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -45,6 +54,7 @@
 #include <os/proc.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <objc/message.h>
@@ -65,13 +75,40 @@
 __attribute__((used, section("__PROBE,__marker")))
 static const char probe_marker[] = MARKER;
 
+// --json: one {"check": NAME, "result": TEXT} object per line instead of the
+// aligned text, for termios selftest.
+static bool json_output;
+
+static void json_string(const char *text) {
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *) text; *p; p++) {
+        if (*p == '"' || *p == '\\')
+            printf("\\%c", *p);
+        else if (*p < 0x20)
+            printf("\\u%04x", *p);
+        else
+            putchar(*p);
+    }
+    putchar('"');
+}
+
 static void report(const char *name, const char *format, ...) __attribute__((format(printf, 2, 3)));
 static void report(const char *name, const char *format, ...) {
     va_list args;
     va_start(args, format);
-    printf("%-24s ", name);
-    vprintf(format, args);
-    printf("\n");
+    if (json_output) {
+        char text[4096];
+        vsnprintf(text, sizeof(text), format, args);
+        printf("{\"check\":");
+        json_string(name);
+        printf(",\"result\":");
+        json_string(text);
+        printf("}\n");
+    } else {
+        printf("%-24s ", name);
+        vprintf(format, args);
+        printf("\n");
+    }
     fflush(stdout);
     va_end(args);
 }
@@ -581,6 +618,181 @@ static void check_threads(void) {
     report("pthread create/join", "%s", err == 0 && result == &value ? "ok" : "failed");
 }
 
+// What arrives on stdin: the native-program contract passes a host pipe,
+// file or socket, and /dev/null for anything else.
+// How many descriptors the process can actually hold (dup until failure,
+// stopping at 8192).
+static void check_fd_limit(void) {
+    enum { cap = 8192 };
+    int *fds = calloc(cap, sizeof(int));
+    int count = 0, error = 0;
+    while (fds != NULL && count < cap) {
+        int fd = dup(2);
+        if (fd < 0) {
+            error = errno;
+            break;
+        }
+        fds[count++] = fd;
+    }
+    for (int i = 0; i < count; i++)
+        close(fds[i]);
+    free(fds);
+    if (count == cap)
+        report("open files", "at least %d more descriptors", count);
+    else
+        report("open files", "%d more descriptors, then %s", count, strerror(error));
+}
+
+// BGContinuedProcessingTask (iOS 26) must be registered by the app at launch
+// with an identifier from BGTaskSchedulerPermittedIdentifiers, so a framework
+// program can only report whether the API exists.
+static void check_continued_processing(void) {
+    dlopen("/System/Library/Frameworks/BackgroundTasks.framework/BackgroundTasks", RTLD_LAZY);
+    bool present = objc_getClass("BGContinuedProcessingTaskRequest") != Nil;
+    report("continued processing", "%s", present ? "API present; a trial needs an identifier registered by the app "
+            "at launch, so it is not run here" : "API absent (iOS 26 or later)");
+}
+
+static void check_stdin(void) {
+    struct stat info;
+    if (fstat(0, &info) != 0) {
+        report_errno("stdin", "fstat", errno);
+        return;
+    }
+    const char *type = S_ISFIFO(info.st_mode) ? "fifo" : S_ISREG(info.st_mode) ? "file" :
+            S_ISSOCK(info.st_mode) ? "socket" : S_ISCHR(info.st_mode) ? "character device" : "other";
+    struct pollfd ready = {.fd = 0, .events = POLLIN};
+    long bytes = -1;
+    if (poll(&ready, 1, 200) > 0) {
+        char buffer[256];
+        bytes = (long) read(0, buffer, sizeof(buffer));
+    }
+    report("stdin", "%s, %ld bytes readable at once", type, bytes);
+}
+
+static void check_debugger(void) {
+    struct kinfo_proc process;
+    size_t length = sizeof(process);
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    if (sysctl(mib, 4, &process, &length, NULL, 0) != 0)
+        report_errno("debugger attached", "sysctl", errno);
+    else
+        report("debugger attached", "%s", (process.kp_proc.p_flag & P_TRACED) ? "yes" : "no");
+}
+
+// Linux programs assume 4 KiB pages; iOS uses 16 KiB, so a file mapping at a
+// 4 KiB offset that is not a multiple of the page size fails.
+static void check_page_mapping(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    report("page size", "%ld", page);
+    const char *tmp = getenv("TMPDIR");
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/native-probe-map.%d", tmp != NULL ? tmp : ".", (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0 || ftruncate(fd, 65536) != 0) {
+        report_errno("4 KiB-offset mapping", "open", errno);
+        if (fd >= 0)
+            close(fd);
+        unlink(path);
+        return;
+    }
+    void *map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 4096);
+    if (map == MAP_FAILED) {
+        report_errno("4 KiB-offset mapping", "mmap", errno);
+    } else {
+        report("4 KiB-offset mapping", "works");
+        munmap(map, 4096);
+    }
+    close(fd);
+    unlink(path);
+}
+
+static void *idle_thread(void *arg) {
+    pthread_mutex_lock((pthread_mutex_t *) arg);
+    pthread_mutex_unlock((pthread_mutex_t *) arg);
+    return NULL;
+}
+
+// How many extra threads the process may create (up to 1024 are tried).
+static void check_thread_limit(void) {
+    enum { tries = 1024 };
+    pthread_t *threads = calloc(tries, sizeof(pthread_t));
+    pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 << 10);
+    pthread_mutex_lock(&gate);
+    int created = 0, error = 0;
+    while (threads != NULL && created < tries) {
+        error = pthread_create(&threads[created], &attr, idle_thread, &gate);
+        if (error != 0)
+            break;
+        created++;
+    }
+    pthread_mutex_unlock(&gate);
+    for (int i = 0; i < created; i++)
+        pthread_join(threads[i], NULL);
+    pthread_attr_destroy(&attr);
+    free(threads);
+    if (created == tries)
+        report("thread limit", "at least %d more threads", created);
+    else
+        report("thread limit", "%d more threads, then %s", created, strerror(error));
+    int max = 0;
+    size_t length = sizeof(max);
+    if (sysctlbyname("kern.num_taskthreads", &max, &length, NULL, 0) == 0)
+        report("kern.num_taskthreads", "%d", max);
+}
+
+static void check_kqueue_events(void) {
+    int queue = kqueue();
+    if (queue < 0) {
+        report_errno("kqueue events", "kqueue", errno);
+        return;
+    }
+    struct kevent change;
+    EV_SET(&change, getpid(), EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+    report("EVFILT_PROC on self", "%s", kevent(queue, &change, 1, NULL, 0, NULL) == 0 ? "registered" : strerror(errno));
+    EV_SET(&change, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    kevent(queue, &change, 1, NULL, 0, NULL);
+    EV_SET(&change, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    kevent(queue, &change, 1, NULL, 0, NULL);
+    struct kevent event;
+    struct timespec timeout = {0, 200000000};
+    int got = kevent(queue, NULL, 0, &event, 1, &timeout);
+    report("EVFILT_USER round trip", "%s", got == 1 && event.filter == EVFILT_USER ? "ok" : "no event");
+    close(queue);
+}
+
+// The longest Unix-socket path that binds in TMPDIR (sun_path is 104 bytes).
+static void check_unix_socket_path(void) {
+    const char *tmp = getenv("TMPDIR");
+    if (tmp == NULL) {
+        report("unix socket path", "TMPDIR unset");
+        return;
+    }
+    size_t base = strlen(tmp);
+    struct sockaddr_un address;
+    size_t longest = 0;
+    for (size_t extra = 4; base + 1 + extra < sizeof(address.sun_path); extra += 4) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%0*d", tmp, (int) extra, 0);
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        memset(&address, 0, sizeof(address));
+        address.sun_family = AF_UNIX;
+        strncpy(address.sun_path, path, sizeof(address.sun_path) - 1);
+        bool ok = fd >= 0 && bind(fd, (struct sockaddr *) &address, sizeof(address)) == 0;
+        if (fd >= 0)
+            close(fd);
+        unlink(path);
+        if (!ok)
+            break;
+        longest = strlen(path);
+    }
+    report("unix socket path", "TMPDIR is %zu bytes long; paths up to %zu bytes bind (limit %zu)", base, longest,
+            sizeof(address.sun_path) - 1);
+}
+
 static void *exit_thread(void *arg) {
     (void) arg;
     report("exit", "calling exit(7) from a secondary thread");
@@ -690,6 +902,148 @@ static int allocate(int argc, char **argv) {
     return 0;
 }
 
+// The file-backed counterpart of --alloc: one MAP_SHARED mapping of a file in
+// TMPDIR, grown and touched in the same steps. Dirty file pages can be
+// written back and evicted, so the ceiling may differ from anonymous memory.
+static int allocate_file(int argc, char **argv) {
+    long cap = argc == 1 ? strtol(argv[0], NULL, 10) : 0;
+    const char *tmp = getenv("TMPDIR");
+    if (cap <= 0 || tmp == NULL) {
+        report("alloc-file", "%s", cap <= 0 ? "usage: --alloc-file MIB" : "TMPDIR unset");
+        return 2;
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/native-probe-alloc.%d", tmp, (int) getpid());
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        report_errno("alloc-file", "open", errno);
+        return 1;
+    }
+    unlink(path);
+    size_t size = (size_t) cap * MIB;
+    if (ftruncate(fd, (off_t) size) != 0) {
+        report_errno("alloc-file", "ftruncate", errno);
+        close(fd);
+        return 1;
+    }
+    char *map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) {
+        report_errno("alloc-file", "mmap", errno);
+        close(fd);
+        return 1;
+    }
+    report("alloc-file", "start: available %zu MiB, footprint %llu MiB",
+            os_proc_available_memory() / MIB, (unsigned long long) (footprint() / MIB));
+    size_t done = 0;
+    while (done + ALLOC_STEP <= size) {
+        size_t available = os_proc_available_memory();
+        if (available < ALLOC_STEP + ALLOC_RESERVE) {
+            report("alloc-file", "stopping at %zu MiB: only %zu MiB available", done / MIB, available / MIB);
+            break;
+        }
+        for (size_t offset = 0; offset < ALLOC_STEP; offset += 4096)
+            map[done + offset] = (char) offset;
+        done += ALLOC_STEP;
+        report("alloc-file", "%zu MiB touched, available %zu MiB, footprint %llu MiB", done / MIB,
+                os_proc_available_memory() / MIB, (unsigned long long) (footprint() / MIB));
+    }
+    munmap(map, size);
+    close(fd);
+    report("alloc-file", "unmapped; available %zu MiB", os_proc_available_memory() / MIB);
+    return 0;
+}
+
+// Writes FILE every second so the phone can be locked meanwhile. A file with
+// complete data protection becomes unwritable about ten seconds after
+// locking; CompleteUntilFirstUserAuthentication stays writable.
+static int locked_io(int argc, char **argv) {
+    long seconds = argc == 2 ? strtol(argv[0], NULL, 10) : 0;
+    if (seconds <= 0) {
+        report("locked-io", "usage: --locked-io SECONDS FILE");
+        return 2;
+    }
+    int fd = open(argv[1], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        report_errno("locked-io", "open", errno);
+        return 1;
+    }
+#ifdef F_GETPROTECTIONCLASS
+    report("locked-io", "protection class %d (3 is until first unlock)", fcntl(fd, F_GETPROTECTIONCLASS));
+#endif
+    close(fd);
+    double start = wall_clock();
+    long writes = 0, failures = 0;
+    report("locked-io", "writing %s every second for %ld s; lock the phone now", argv[1], seconds);
+    while (wall_clock() - start < (double) seconds) {
+        double now = wall_clock();
+        int out = open(argv[1], O_WRONLY | O_APPEND);
+        char line[64];
+        int length = snprintf(line, sizeof(line), "%.3f\n", now);
+        int error = 0;
+        if (out < 0)
+            error = errno;
+        else if (write(out, line, (size_t) length) < 0 || fsync(out) != 0)
+            error = errno;
+        if (out >= 0)
+            close(out);
+        if (error != 0) {
+            if (failures++ < 20)
+                report("locked-io", "at %.0f s: %s", now - start, strerror(error));
+        } else {
+            writes++;
+        }
+        struct timespec pause = {.tv_sec = 1, .tv_nsec = 0};
+        while (nanosleep(&pause, &pause) != 0 && errno == EINTR)
+            ;
+    }
+    report("locked-io", "%ld writes succeeded, %ld failed", writes, failures);
+    return failures == 0 ? 0 : 1;
+}
+
+static long process_info_long(const char *selector) {
+    Class info = objc_getClass("NSProcessInfo");
+    if (info == Nil)
+        return -1;
+    id process = ((id (*)(Class, SEL)) objc_msgSend)(info, sel_registerName("processInfo"));
+    return ((long (*)(id, SEL)) objc_msgSend)(process, sel_registerName(selector));
+}
+
+// A fixed integer workload per second of wall time, with the thermal state
+// (0 nominal to 3 critical) and low-power mode sampled alongside.
+static int bench(int argc, char **argv) {
+    long seconds = argc == 1 ? strtol(argv[0], NULL, 10) : 0;
+    if (seconds <= 0 || seconds > 600) {
+        report("bench", "usage: --bench SECONDS (1 to 600)");
+        return 2;
+    }
+    volatile uint64_t sink = 0;
+    double best = 0, total = 0;
+    for (long second = 0; second < seconds; second++) {
+        double begin = wall_clock();
+        uint64_t rounds = 0, x = 0x9e3779b97f4a7c15ull;
+        while (wall_clock() - begin < 1.0) {
+            for (int i = 0; i < 100000; i++) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+            }
+            rounds++;
+        }
+        sink += x;
+        double rate = (double) rounds * 0.1 / (wall_clock() - begin);
+        total += rate;
+        if (rate > best)
+            best = rate;
+        char name[32];
+        snprintf(name, sizeof(name), "bench %lds", second + 1);
+        report(name, "%.1f M rounds/s, thermal %ld, low power %ld", rate, process_info_long("thermalState"),
+                process_info_long("isLowPowerModeEnabled"));
+    }
+    report("bench", "best %.1f, mean %.1f M rounds/s", best, total / (double) seconds);
+    (void) sink;
+    return 0;
+}
+
 static int sleep_loop(int argc, char **argv) {
     long seconds = argc == 1 ? strtol(argv[0], NULL, 10) : 0;
     if (seconds <= 0) {
@@ -704,6 +1058,12 @@ static int sleep_loop(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--json") == 0) {
+        json_output = true;
+        argv[1] = argv[0];
+        argv++;
+        argc--;
+    }
     report("native-probe", "start");
     if (argc > 1 && strcmp(argv[1], "--symbols") == 0)
         return check_symbols(argc - 2, argv + 2);
@@ -713,9 +1073,15 @@ int main(int argc, char **argv) {
         return allocate(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "--sleep") == 0)
         return sleep_loop(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--alloc-file") == 0)
+        return allocate_file(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--locked-io") == 0)
+        return locked_io(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--bench") == 0)
+        return bench(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "--return") != 0 && strcmp(argv[1], "--exit") != 0) {
-        report("usage", "native-probe [--return | --exit | --symbols NAME... | --heartbeat SECONDS FILE | "
-                "--alloc MIB | --sleep SECONDS]");
+        report("usage", "native-probe [--json] [--return | --exit | --symbols NAME... | --heartbeat SECONDS FILE | "
+                "--alloc MIB | --alloc-file MIB | --locked-io SECONDS FILE | --bench SECONDS | --sleep SECONDS]");
         return 2;
     }
     check_arguments(argc, argv);
@@ -729,7 +1095,15 @@ int main(int argc, char **argv) {
     check_file("file in cwd", ".");
     check_file("file in HOME", getenv("HOME"));
     check_limits();
+    check_fd_limit();
+    check_continued_processing();
     check_app_group();
+    check_stdin();
+    check_debugger();
+    check_page_mapping();
+    check_thread_limit();
+    check_kqueue_events();
+    check_unix_socket_path();
     check_threads();
 
     if (argc > 1 && strcmp(argv[1], "--return") == 0) {

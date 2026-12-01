@@ -12,24 +12,28 @@
 #import <Vision/Vision.h>
 #import <VisionKit/VisionKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
+#import <ImageIO/ImageIO.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
 
 #define MEDIA_IMAGE_LIMIT ((size_t) 64 << 20)
 #define MEDIA_PICK_LIMIT 50
+// Larger images are decoded scaled down to this many pixels.
+#define MEDIA_PIXEL_LIMIT 50e6
+// Scanned pages are laid out this many points wide (US Letter and A4 are close).
+#define MEDIA_PAGE_WIDTH 612.0
 
-// Strong references for delegates while their UI is up; main thread only.
-static NSMutableSet *media_delegates;
+// Each command's delegate is kept alive by the command itself, which holds it
+// until its UI has finished or timed out.
 
-static void keep(id object) {
-    if (media_delegates == nil)
-        media_delegates = [NSMutableSet set];
-    [media_delegates addObject:object];
-}
-
-static void release_delegate(id object) {
-    [media_delegates removeObject:object];
+// Checked before any UI, so a photo or scan is never taken only to fail on
+// its file name afterwards.
+static bool output_directory_exists(const char *path) {
+    NSString *parent = guest_string(path).stringByDeletingLastPathComponent;
+    return guest_is_directory(parent.length > 0 ? parent.UTF8String : ".");
 }
 
 static NSString *join_path(const char *directory, NSString *name) {
@@ -57,6 +61,8 @@ API_AVAILABLE(ios(14.0))
 @property (copy) void (^finish)(int);
 @property NSMutableArray<NSURL *> *files;
 @property NSString *directory;
+@property (atomic) NSUInteger selected;
+@property (atomic) NSUInteger failed;
 @end
 
 @implementation TermiosPickerDelegate
@@ -65,10 +71,10 @@ API_AVAILABLE(ios(14.0))
     [picker.presentingViewController dismissViewControllerAnimated:YES completion:nil];
     if (results.count == 0) {
         self.finish(1);
-        release_delegate(self);
         return;
     }
     // The provider's file only exists during the callback; copy it out.
+    self.selected = results.count;
     dispatch_group_t group = dispatch_group_create();
     NSMutableArray<NSURL *> *files = self.files;
     NSString *directory = self.directory;
@@ -82,8 +88,10 @@ API_AVAILABLE(ios(14.0))
                 break;
             }
         }
-        if (type == nil)
+        if (type == nil) {
+            self.failed++;
             continue;
+        }
         dispatch_group_enter(group);
         [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *error) {
             if (url != nil) {
@@ -95,14 +103,17 @@ API_AVAILABLE(ios(14.0))
                     @synchronized (files) {
                         [files addObject:copy];
                     }
+                } else {
+                    self.failed++;
                 }
+            } else {
+                self.failed++;
             }
             dispatch_group_leave(group);
         }];
     }
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
         self.finish(0);
-        release_delegate(self);
     });
 }
 
@@ -150,7 +161,6 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:configuration];
             delegate.finish = finish;
             picker.delegate = delegate;
-            keep(delegate);
             [presenter presentViewController:picker animated:YES completion:nil];
             return picker;
         }, NULL);
@@ -174,8 +184,13 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
-        if (status == 0)
-            guest_print_json(stdout_fd, @{@"files": written});
+        if (status == 0) {
+            guest_print_json(stdout_fd, @{@"files": written, @"failed": @(delegate.failed)});
+            if (written.count == 0 && delegate.selected > 0) {
+                dprintf(stderr_fd, "%s: none of the picked items could be copied\n", name);
+                return 1;
+            }
+        }
         return status;
     }
     dprintf(stderr_fd, "%s: needs iOS 14 or later\n", name);
@@ -198,7 +213,6 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     [picker.presentingViewController dismissViewControllerAnimated:YES completion:^{
         finish(0);
     }];
-    release_delegate(self);
 }
 
 - (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
@@ -206,7 +220,6 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
     [picker.presentingViewController dismissViewControllerAnimated:YES completion:^{
         finish(1);
     }];
-    release_delegate(self);
 }
 
 @end
@@ -227,6 +240,33 @@ static CGImagePropertyOrientation image_orientation(UIImageOrientation orientati
     return kCGImagePropertyOrientationUp;
 }
 
+static bool camera_allowed(void) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (status == AVAuthorizationStatusAuthorized)
+        return true;
+    if (status != AVAuthorizationStatusNotDetermined)
+        return false;
+    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+    __block BOOL granted = NO;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL ok) {
+        granted = ok;
+        dispatch_semaphore_signal(answered);
+    }];
+    return guest_wait(answered, 120) && granted;
+}
+
+// PNG keeps no orientation flag, so the pixels are redrawn upright first.
+static UIImage *upright(UIImage *image) {
+    if (image.imageOrientation == UIImageOrientationUp)
+        return image;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = image.scale;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:image.size format:format]
+            imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [image drawInRect:CGRectMake(0, 0, image.size.width, image.size.height)];
+    }];
+}
+
 static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     __block bool code = false;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
@@ -240,6 +280,10 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         dprintf(stderr_fd, "usage: %s [-c] [-T SECONDS] [FILE.jpg|FILE.png]\n", name);
         return GUEST_EXIT_USAGE;
     }
+    if (count == 1 && !output_directory_exists(positional[0])) {
+        dprintf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
+        return GUEST_EXIT_USAGE;
+    }
     // Permission check point: capability "camera", target the output file
     // (or "code"), after parsing and before the camera is shown.
     __block BOOL available = NO;
@@ -250,6 +294,12 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         dprintf(stderr_fd, "%s: no camera is available\n", name);
         return 1;
     }
+    // Without access the camera view shows only black, so ask (or refuse)
+    // before showing it.
+    if (!camera_allowed()) {
+        dprintf(stderr_fd, "%s: camera access is not allowed; enable it in Settings\n", name);
+        return 1;
+    }
     TermiosCameraDelegate *delegate = [TermiosCameraDelegate new];
     int status = guest_run_ui(timeout, stderr_fd, name,
             ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
@@ -257,7 +307,6 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         picker.sourceType = UIImagePickerControllerSourceTypeCamera;
         picker.delegate = delegate;
         delegate.finish = finish;
-        keep(delegate);
         [presenter presentViewController:picker animated:YES completion:nil];
         return picker;
     }, NULL);
@@ -268,7 +317,8 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         if (count == 1) {
             NSString *path = guest_string(positional[0]);
             bool png = [path.pathExtension.lowercaseString isEqualToString:@"png"];
-            NSData *data = png ? UIImagePNGRepresentation(delegate.image) : UIImageJPEGRepresentation(delegate.image, 0.9);
+            NSData *data = png ? UIImagePNGRepresentation(upright(delegate.image)) :
+                    UIImageJPEGRepresentation(delegate.image, 0.9);
             NSString *error = nil;
             if (data == nil || !guest_write_file(positional[0], data, &error)) {
                 dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the photo");
@@ -305,18 +355,15 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
 - (void)contactPicker:(CNContactPickerViewController *)picker didSelectContact:(CNContact *)contact {
     self.contacts = @[contact];
     self.finish(0);
-    release_delegate(self);
 }
 
 - (void)contactPicker:(CNContactPickerViewController *)picker didSelectContacts:(NSArray<CNContact *> *)contacts {
     self.contacts = contacts;
     self.finish(0);
-    release_delegate(self);
 }
 
 - (void)contactPickerDidCancel:(CNContactPickerViewController *)picker {
     self.finish(1);
-    release_delegate(self);
 }
 
 // Only the protocol method that matches the mode may be implemented, since
@@ -372,7 +419,6 @@ static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
         CNContactPickerViewController *picker = [CNContactPickerViewController new];
         delegate.finish = finish;
         picker.delegate = delegate;
-        keep(delegate);
         [presenter presentViewController:picker animated:YES completion:nil];
         return picker;
     }, NULL);
@@ -389,32 +435,19 @@ static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
 
 @interface TermiosScanDelegate : NSObject <VNDocumentCameraViewControllerDelegate>
 @property (copy) void (^finish)(int);
-@property NSData *pdf;
-@property NSUInteger pages;
+@property VNDocumentCameraScan *scan;
 @end
 
 @implementation TermiosScanDelegate
 
 - (void)documentCameraViewController:(VNDocumentCameraViewController *)controller
         didFinishWithScan:(VNDocumentCameraScan *)scan {
-    NSMutableArray<UIImage *> *images = [NSMutableArray array];
-    for (NSUInteger i = 0; i < scan.pageCount; i++)
-        [images addObject:[scan imageOfPageAtIndex:i]];
-    UIGraphicsPDFRenderer *renderer = [[UIGraphicsPDFRenderer alloc]
-            initWithBounds:CGRectMake(0, 0, 612, 792) format:[UIGraphicsPDFRendererFormat defaultFormat]];
-    self.pdf = [renderer PDFDataWithActions:^(UIGraphicsPDFRendererContext *context) {
-        for (UIImage *image in images) {
-            CGRect page = CGRectMake(0, 0, image.size.width, image.size.height);
-            [context beginPageWithBounds:page pageInfo:@{}];
-            [image drawInRect:page];
-        }
-    }];
-    self.pages = images.count;
+    // The PDF is made later, on the guest thread.
+    self.scan = scan;
     void (^finish)(int) = self.finish;
     [controller.presentingViewController dismissViewControllerAnimated:YES completion:^{
         finish(0);
     }];
-    release_delegate(self);
 }
 
 - (void)documentCameraViewControllerDidCancel:(VNDocumentCameraViewController *)controller {
@@ -422,7 +455,6 @@ static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
     [controller.presentingViewController dismissViewControllerAnimated:YES completion:^{
         finish(1);
     }];
-    release_delegate(self);
 }
 
 - (void)documentCameraViewController:(VNDocumentCameraViewController *)controller didFailWithError:(NSError *)error {
@@ -441,6 +473,10 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         dprintf(stderr_fd, "usage: %s [-T SECONDS] FILE.pdf\n", name);
         return GUEST_EXIT_USAGE;
     }
+    if (!output_directory_exists(positional[0])) {
+        dprintf(stderr_fd, "%s: %s: no such directory for the PDF\n", name, positional[0]);
+        return GUEST_EXIT_USAGE;
+    }
     // Permission check point: capability "camera", target the output file,
     // after parsing and before the scanner is shown.
     __block BOOL supported = NO;
@@ -457,28 +493,68 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         VNDocumentCameraViewController *scanner = [VNDocumentCameraViewController new];
         delegate.finish = finish;
         scanner.delegate = delegate;
-        keep(delegate);
         [presenter presentViewController:scanner animated:YES completion:nil];
         return scanner;
     }, NULL);
     if (status != 0)
         return status;
+    // One page at a time, each scaled to a page MEDIA_PAGE_WIDTH points wide.
+    VNDocumentCameraScan *scan = delegate.scan;
+    NSUInteger pages = scan.pageCount;
+    NSData *pdf = pages == 0 ? nil : [[[UIGraphicsPDFRenderer alloc] initWithBounds:CGRectMake(0, 0, 612, 792)
+            format:[UIGraphicsPDFRendererFormat defaultFormat]] PDFDataWithActions:^(UIGraphicsPDFRendererContext *context) {
+        for (NSUInteger i = 0; i < pages; i++) {
+            @autoreleasepool {
+                UIImage *image = [scan imageOfPageAtIndex:i];
+                if (image.size.width <= 0)
+                    continue;
+                CGFloat height = image.size.height * MEDIA_PAGE_WIDTH / image.size.width;
+                CGRect page = CGRectMake(0, 0, MEDIA_PAGE_WIDTH, height);
+                [context beginPageWithBounds:page pageInfo:@{}];
+                [image drawInRect:page];
+            }
+        }
+    }];
     NSString *error = nil;
-    if (delegate.pdf == nil || !guest_write_file(positional[0], delegate.pdf, &error)) {
+    if (pdf == nil || !guest_write_file(positional[0], pdf, &error)) {
         dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "the scan produced no pages");
         return 1;
     }
-    guest_print_json(stdout_fd, @{@"file": guest_string(positional[0]), @"pages": @(delegate.pages),
-            @"bytes": @(delegate.pdf.length)});
+    guest_print_json(stdout_fd, @{@"file": guest_string(positional[0]), @"pages": @(pages), @"bytes": @(pdf.length)});
     return 0;
 }
 
 // --- termios ocr, termios barcode ---
 
+// Images above MEDIA_PIXEL_LIMIT (a small file can describe a huge image)
+// are decoded as an upright thumbnail of about that many pixels instead.
 static UIImage *guest_image(const char *path, NSString **error) {
     NSData *data = guest_read_file(path, MEDIA_IMAGE_LIMIT, error);
     if (data == nil)
         return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef) data, NULL);
+    NSDictionary *properties = source != NULL ?
+            CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) : nil;
+    double width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
+    double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
+    if (source != NULL && width * height > MEDIA_PIXEL_LIMIT) {
+        double side = MAX(width, height) * sqrt(MEDIA_PIXEL_LIMIT / (width * height));
+        CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
+            (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(floor(side)),
+        });
+        CFRelease(source);
+        if (thumbnail == NULL) {
+            *error = [NSString stringWithFormat:@"%@: the image is too large to decode", guest_string(path)];
+            return nil;
+        }
+        UIImage *scaled = [UIImage imageWithCGImage:thumbnail];
+        CGImageRelease(thumbnail);
+        return scaled;
+    }
+    if (source != NULL)
+        CFRelease(source);
     UIImage *image = [UIImage imageWithData:data];
     if (image == nil || image.CGImage == NULL)
         *error = [NSString stringWithFormat:@"%@: not an image", guest_string(path)];

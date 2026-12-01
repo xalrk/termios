@@ -9,8 +9,342 @@
  * the xterm.js renderer instead of Ghostty WebGL/Canvas2D.
  */
 
+// Pure helpers, kept free of DOM and xterm.js so tests/terminal can load this
+// file with plain node.
+const TerminalBridgeHelpers = (() => {
+    'use strict';
+
+    const PASTE_START = '\x1b[200~';
+    const PASTE_END = '\x1b[201~';
+
+    // Text as a terminal paste: line breaks become CR, like a typed Enter.
+    // In bracketed paste mode the text is wrapped in paste markers, and any
+    // markers inside it are dropped so pasted text cannot end the paste
+    // early and have the rest run as typed commands.
+    function preparePaste(text, bracketed) {
+        let data = String(text ?? '').replace(/\r\n|\n/g, '\r');
+        if (!bracketed)
+            return data;
+        data = data.split(PASTE_START).join('').split(PASTE_END).join('');
+        return PASTE_START + data + PASTE_END;
+    }
+
+    // Whether the program takes scroll gestures itself: on the alternate
+    // screen (which has no scrollback) or with mouse reporting that includes
+    // the wheel. X10 mode reports button presses only.
+    function wantsApplicationScroll(mouseTrackingMode, bufferType) {
+        if (bufferType === 'alternate')
+            return true;
+        return mouseTrackingMode === 'vt200' || mouseTrackingMode === 'drag' || mouseTrackingMode === 'any';
+    }
+
+    // Turns pixel deltas into whole lines, carrying the partial line over to
+    // the next call and dropping it when the direction changes.
+    function scrollLines(state, deltaY, lineHeight) {
+        if (!Number.isFinite(deltaY) || !Number.isFinite(lineHeight) || lineHeight <= 0)
+            return 0;
+        if (deltaY * state.remainder < 0)
+            state.remainder = 0;
+        state.remainder += deltaY;
+        const lines = Math.trunc(state.remainder / lineHeight) || 0;
+        state.remainder -= lines * lineHeight;
+        return lines;
+    }
+
+    // OSC 52 payload "<selections>;<base64>". Returns {query: true} for a
+    // read request, {text} for a write, or null when malformed or too large.
+    function parseOsc52(data, maxLength = 1 << 20) {
+        const value = String(data ?? '');
+        const split = value.indexOf(';');
+        if (split < 0)
+            return null;
+        const selections = value.slice(0, split);
+        const payload = value.slice(split + 1);
+        if (!/^[cpqs0-7]*$/.test(selections))
+            return null;
+        if (payload === '?')
+            return {query: true};
+        if (payload.length === 0 || payload.length > maxLength)
+            return null;
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload) || payload.length % 4 === 1)
+            return null;
+        let binary;
+        try {
+            binary = atob(payload);
+        } catch (error) {
+            return null;
+        }
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++)
+            bytes[i] = binary.charCodeAt(i);
+        try {
+            return {text: new TextDecoder('utf-8', {fatal: true}).decode(bytes)};
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // The link whose range covers the 1-based cell (x, y). Link ranges are
+    // inclusive and can span rows.
+    function linkContaining(links, x, y) {
+        for (const link of links || []) {
+            const range = link?.range;
+            if (!range?.start || !range?.end)
+                continue;
+            const afterStart = y > range.start.y || (y === range.start.y && x >= range.start.x);
+            const beforeEnd = y < range.end.y || (y === range.end.y && x <= range.end.x);
+            if (afterStart && beforeEnd)
+                return link;
+        }
+        return null;
+    }
+
+    // Keyboard protocols a program can ask for: the kitty keyboard protocol
+    // (CSI > u push, CSI < u pop, CSI = u set, CSI ? u query; one stack per
+    // screen) and xterm's modifyOtherKeys (CSI > 4 ; level m). The native key
+    // path encodes keys from the active state (app/TerminalKeys.h).
+    const KITTY_SUPPORTED = 0b101; // disambiguate, alternate keys
+    const KITTY_STACK_LIMIT = 16;
+
+    function createKeyboardProtocol() {
+        return {kitty: {normal: [0], alternate: [0]}, modifyOtherKeys: 0};
+    }
+
+    function firstParam(params, index, fallback) {
+        const value = params?.[index];
+        const number = Array.isArray(value) ? value[0] : value;
+        return Number.isInteger(number) && number >= 0 ? number : fallback;
+    }
+
+    function kittyStack(state, screen) {
+        return state.kitty[screen === 'alternate' ? 'alternate' : 'normal'];
+    }
+
+    function kittyFlags(state, screen) {
+        const stack = kittyStack(state, screen);
+        return stack[stack.length - 1] || 0;
+    }
+
+    // Handles CSI <prefix> ... u. Returns the reply to send, or ''.
+    function kittyKeyboardCsi(state, prefix, params, screen) {
+        const stack = kittyStack(state, screen);
+        switch (prefix) {
+            case '>':
+                stack.push(firstParam(params, 0, 0) & KITTY_SUPPORTED);
+                if (stack.length > KITTY_STACK_LIMIT)
+                    stack.shift();
+                return '';
+            case '<': {
+                const count = Math.max(1, firstParam(params, 0, 1));
+                if (count >= stack.length)
+                    stack.splice(0, stack.length, 0);
+                else
+                    stack.length -= count;
+                return '';
+            }
+            case '=': {
+                const flags = firstParam(params, 0, 0) & KITTY_SUPPORTED;
+                const mode = firstParam(params, 1, 1) || 1;
+                const top = stack.length - 1;
+                if (mode === 1)
+                    stack[top] = flags;
+                else if (mode === 2)
+                    stack[top] |= flags;
+                else if (mode === 3)
+                    stack[top] &= ~flags;
+                return '';
+            }
+            case '?':
+                return `\x1b[?${kittyFlags(state, screen)}u`;
+            default:
+                return '';
+        }
+    }
+
+    // Handles CSI > Pp ; Pv m, CSI > Pp n and CSI ? Pp m for Pp = 4.
+    // Returns the reply to send, '' for none, or null for another Pp.
+    function modifyOtherKeysCsi(state, prefix, final, params) {
+        if (firstParam(params, 0, -1) !== 4)
+            return null;
+        if (prefix === '>' && final === 'm')
+            state.modifyOtherKeys = Math.min(2, firstParam(params, 1, 0));
+        else if (prefix === '>' && final === 'n')
+            state.modifyOtherKeys = 0;
+        else if (prefix === '?' && final === 'm')
+            return `\x1b[>4;${state.modifyOtherKeys}m`;
+        return '';
+    }
+
+    // Whether a touch from start to end is a tap: one finger, short, still.
+    function isTap(start, end, maxMove = 10, maxDuration = 500) {
+        if (!start || !end)
+            return false;
+        return Math.hypot(end.x - start.x, end.y - start.y) <= maxMove && end.time - start.time <= maxDuration;
+    }
+
+    // The 0-based viewport cell under a point, clamped to the grid, with the
+    // point in pixels from the screen's top left (for SGR pixel mode).
+    function cellAtPoint(x, y, rect, cellWidth, cellHeight, cols, rows) {
+        if (!rect || !(cellWidth > 0) || !(cellHeight > 0) || !Number.isFinite(x) || !Number.isFinite(y))
+            return null;
+        const px = Math.max(0, x - rect.left);
+        const py = Math.max(0, y - rect.top);
+        return {
+            col: Math.max(0, Math.min(cols - 1, Math.floor(px / cellWidth))),
+            row: Math.max(0, Math.min(rows - 1, Math.floor(py / cellHeight))),
+            x: Math.round(px),
+            y: Math.round(py),
+        };
+    }
+
+    // Text from a program for the app's own UI: control and bidirectional
+    // override characters removed, trimmed, capped.
+    function cleanText(text, limit = 200) {
+        const clean = String(text ?? '')
+            .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return Array.from(clean).slice(0, limit).join('');
+    }
+
+    // OSC 7 "file://host/path": the decoded path, or null.
+    function parseOsc7(data) {
+        const match = /^file:\/\/[^/]*(\/.*)$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        try {
+            const path = decodeURIComponent(match[1]);
+            return /[\u0000-\u001f]/.test(path) || path.length > 4096 ? null : path;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // OSC 9;4;state;value (ConEmu progress): state 0 clears, 1 normal, 2
+    // error, 3 indeterminate, 4 paused. Returns {state, value} or null when
+    // data is not a progress report.
+    function parseProgress(data) {
+        const match = /^4(?:;(\d*)(?:;(\d*))?)?$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        const state = match[1] ? Number(match[1]) : 0;
+        if (state > 4)
+            return null;
+        const value = match[2] ? Math.min(100, Number(match[2])) : 0;
+        return {state, value: state === 0 || state === 3 ? 0 : value};
+    }
+
+    // A desktop notification: OSC 9 ; body (iTerm2) or OSC 777 ; notify ;
+    // title ; body (urxvt, foot). Returns {title, body} or null.
+    function parseNotification(code, data) {
+        const text = String(data ?? '');
+        if (code === 9) {
+            if (parseProgress(text) || /^\d+;/.test(text))
+                return null;
+            const body = cleanText(text);
+            return body ? {title: '', body} : null;
+        }
+        if (code === 777) {
+            const parts = text.split(';');
+            if (parts[0] !== 'notify' || parts.length < 2)
+                return null;
+            const title = cleanText(parts[1], 80);
+            const body = cleanText(parts.slice(2).join(';'));
+            return title || body ? {title, body} : null;
+        }
+        return null;
+    }
+
+    // Allows `burst` events at once and then one per `interval` ms.
+    function createRateLimiter(burst, interval) {
+        let tokens = burst;
+        let last = null;
+        return (now) => {
+            if (last !== null)
+                tokens = Math.min(burst, tokens + (now - last) / interval);
+            last = now;
+            if (tokens < 1)
+                return false;
+            tokens -= 1;
+            return true;
+        };
+    }
+
+    // Watermark flow control: add() resolves at once while the bytes waiting
+    // are at or below highWater, otherwise once done() brings them down to
+    // lowWater.
+    function createFlowControl(highWater, lowWater) {
+        let pending = 0;
+        const waiters = [];
+        return {
+            get pending() {
+                return pending;
+            },
+            add(bytes) {
+                pending += bytes;
+                if (pending <= highWater)
+                    return Promise.resolve();
+                return new Promise((resolve) => waiters.push(resolve));
+            },
+            done(bytes) {
+                pending = Math.max(0, pending - bytes);
+                if (pending <= lowWater)
+                    waiters.splice(0).forEach((resolve) => resolve());
+            },
+        };
+    }
+
+    // Shell integration (OSC 133): A prompt start, B command start, C
+    // output start, D command end. Marks are {type, line} in buffer lines.
+    // The prompt line above or below `from`, or null.
+    function adjacentPrompt(marks, from, direction) {
+        const prompts = marks.filter((mark) => mark.type === 'A' && mark.line >= 0).map((mark) => mark.line);
+        if (direction < 0)
+            return prompts.filter((line) => line < from).pop() ?? null;
+        return prompts.find((line) => line > from) ?? null;
+    }
+
+    // The lines [start, end] of the last command's output: from its C mark
+    // to the line before its D mark or the next prompt, or null.
+    function lastOutputRange(marks, lastLine) {
+        let index = -1;
+        for (let i = marks.length - 1; i >= 0; i--) {
+            if (marks[i].type === 'C' && marks[i].line >= 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return null;
+        const start = marks[index].line;
+        let end = lastLine;
+        for (let i = index + 1; i < marks.length; i++) {
+            if ((marks[i].type === 'D' || marks[i].type === 'A') && marks[i].line >= start) {
+                end = marks[i].type === 'D' && marks[i].column === 0 ? marks[i].line - 1 : marks[i].line - (marks[i].type === 'A' ? 1 : 0);
+                break;
+            }
+        }
+        return end >= start ? {start, end} : null;
+    }
+
+    return {
+        createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
+        isTap, cellAtPoint,
+        preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
+        createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
+    };
+})();
+
+if (typeof module === 'object' && module.exports)
+    module.exports = TerminalBridgeHelpers;
+
 (async () => {
     'use strict';
+    if (typeof window === 'undefined')
+        return;
+    // Start-up marks, visible in the Web Inspector's timeline.
+    const mark = (name) => performance.mark?.(`terminal-${name}`);
+    mark('bridge-start');
 
     window.exports = {
         write() {},
@@ -27,9 +361,9 @@
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, UnicodeGraphemesAddon, SerializeAddon, SearchAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
-    if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
+    if (!Terminal || !FitAddon || !WebLinksAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
         return;
     }
@@ -87,6 +421,7 @@
     styleState = {...styleState, ...normalizeStyleUpdate(window.__terminalInitialStyle)};
     applyDocumentStyle(styleState);
     await loadConfiguredFont(styleState);
+    mark('font-loaded');
 
     let resizeFrame = null;
     let pendingScrollSync = false;
@@ -96,6 +431,16 @@
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    let replaying = 0;
+    let reportedFocus = null;
+    const applicationScrollState = {remainder: 0};
+    let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    let shellMarks = [];
+    const loadedScripts = new Map();
+    // Up to 512 KiB may wait in xterm.js's parser before the app is told to
+    // hold further output; it goes on below 128 KiB.
+    const outputFlow = TerminalBridgeHelpers.createFlowControl(512 * 1024, 128 * 1024);
+    const notificationLimiter = TerminalBridgeHelpers.createRateLimiter(3, 20000);
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -114,7 +459,10 @@
         allowTransparency: true,
         scrollback: 10000,
         convertEol: false,
-        disableStdin: true,  // iOS handles text input natively
+        // Keyboard input comes from TerminalView, and the hidden textarea is
+        // made read-only below. Stdin stays enabled so that xterm.js can
+        // answer the program: device attribute and cursor position reports,
+        // colour queries, mouse reports.
         allowProposedApi: true,
         overviewRuler: {width: 0},
         smoothScrollDuration: 0,
@@ -122,30 +470,138 @@
     });
 
     const fitAddon = new FitAddon();
-    term.loadAddon(new CanvasAddon());
+    const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
+    const searchAddon = SearchAddon ? new SearchAddon() : null;
+    let rendererAddon = new CanvasAddon();
+    let rendererName = 'canvas';
+    term.loadAddon(rendererAddon);
     term.loadAddon(fitAddon);
+    if (serializeAddon)
+        term.loadAddon(serializeAddon);
+    if (searchAddon) {
+        term.loadAddon(searchAddon);
+        searchAddon.onDidChangeResults?.((results) =>
+            native.searchResults([results?.resultIndex ?? -1, results?.resultCount ?? 0]));
+    }
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
+        // Replayed output was answered once already; do not answer its
+        // queries again.
+        if (replaying)
+            return;
         native.sendInput(data);
-        syncApplicationCursor();
+        syncModes();
+    });
+    // Mouse reports in the default encoding are bytes, not text.
+    term.onBinary((data) => {
+        if (!replaying)
+            native.sendBinary(data);
     });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
     });
     term.onScroll(scheduleScrollSync);
-    term.onCursorMove(syncApplicationCursor);
+    term.onCursorMove(syncModes);
+    term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    for (const prefix of ['>', '<', '=', '?']) {
+        term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
+            const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    for (const [prefix, final] of [['>', 'm'], ['>', 'n'], ['?', 'm']]) {
+        term.parser.registerCsiHandler({prefix, final}, (params) => {
+            const reply = TerminalBridgeHelpers.modifyOtherKeysCsi(keyboardProtocol, prefix, final, params);
+            if (reply === null)
+                return false;
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    // A full reset (RIS, as sent by `reset`) drops keyboard protocol state, so
+    // a program that crashed with the protocol on cannot leave keys garbled.
+    term.parser.registerEscHandler({final: 'c'}, () => {
+        keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+        syncModes();
+        return false;
+    });
+    // Window title (OSC 0 and 2), for the session's tab.
+    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    // The bell, for the session overview and an optional notification.
+    term.onBell(() => {
+        if (!replaying)
+            native.bell(true);
+    });
+    // Current directory (OSC 7), kept per session.
+    term.parser.registerOscHandler(7, (data) => {
+        const path = TerminalBridgeHelpers.parseOsc7(data);
+        if (path !== null)
+            syncProp('workingDirectory', path);
+        return true;
+    });
+    // Shell integration marks (OSC 133): prompts and command output.
+    term.parser.registerOscHandler(133, (data) => {
+        const type = String(data).charAt(0);
+        if (!'ABCD'.includes(type) || !type)
+            return true;
+        const marker = term.registerMarker(0);
+        if (marker) {
+            shellMarks.push({type, marker, column: term.buffer.active.cursorX});
+            shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
+            syncProp('hasPromptMarks', true);
+            // A or B: the shell waits for a command; C: one is running.
+            syncProp('shellState', type);
+        }
+        return true;
+    });
+    // Progress (OSC 9;4) for the tab, and notifications (OSC 9, OSC 777)
+    // for the app to show when the session is not on screen.
+    term.parser.registerOscHandler(9, (data) => {
+        const progress = TerminalBridgeHelpers.parseProgress(data);
+        if (progress) {
+            syncProp('progressState', progress.state);
+            syncProp('progressValue', progress.value);
+            return true;
+        }
+        postNotification(TerminalBridgeHelpers.parseNotification(9, data));
+        return true;
+    });
+    term.parser.registerOscHandler(777, (data) => {
+        postNotification(TerminalBridgeHelpers.parseNotification(777, data));
+        return true;
+    });
+    term.parser.registerOscHandler(52, (data) => {
+        // Writes go to the clipboard. Reads are passed to the app, which
+        // answers them only if the user turned that on in settings.
+        const request = TerminalBridgeHelpers.parseOsc52(data);
+        if (request && typeof request.text === 'string' && request.text.length > 0 && !replaying)
+            native.clipboardWrite(request.text);
+        else if (request?.query && !replaying)
+            native.clipboardRead(true);
+        return true;
+    });
 
     term.open(terminalElement);
+    mark('opened');
     installNativeFocusAdapter();
-    installLigatures();
+    installUnicodeWidths();
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
-    syncApplicationCursor();
+    syncModes();
     scheduleScrollSync();
+    if (styleState.renderer === 'webgl')
+        useRenderer('webgl');
+    if (styleState.inlineImages)
+        useInlineImages(true);
 
     // ── Resize handling ──────────────────────────────────────────────────────
     function fitTerminal() {
@@ -172,14 +628,37 @@
     }
 
     window.exports = {
+        // The app sends the next chunk when this settles: at once while
+        // little output is waiting to be parsed, otherwise when xterm.js has
+        // caught up, so a flood waits for the terminal instead of queueing
+        // without bound in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            term.write(bytes, scheduleScrollSync);
-            if (bytes.includes(0x1b))
-                syncApplicationCursor();
+            const ready = outputFlow.add(bytes.length);
+            term.write(bytes, () => {
+                afterWrite();
+                outputFlow.done(bytes.length);
+            });
+            return ready;
+        },
+        pendingOutput() {
+            return outputFlow.pending;
         },
         getSize() {
             return [term.cols, term.rows];
+        },
+        // The last line with text at or above the cursor, for previews.
+        lastLine() {
+            const buffer = term.buffer.active;
+            for (let y = buffer.baseY + buffer.cursorY; y >= 0; y--) {
+                const text = buffer.getLine(y)?.translateToString(true).trim();
+                if (text)
+                    return text.slice(0, 200);
+            }
+            return '';
+        },
+        cursorPosition() {
+            return [term.buffer.active.cursorX, term.buffer.active.cursorY];
         },
         copy() {
             return term.getSelection();
@@ -199,10 +678,33 @@
             term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(a - b) + 1);
         },
         selectAll() { term.selectAll(); },
+        // The URL of the link at a point: OSC 8 hyperlinks and plain URLs
+        // found by the web links addon, both through xterm.js's link
+        // providers, which answer synchronously.
+        linkAt(x, y) {
+            const cell = selectionCell(x, y);
+            if (!cell)
+                return null;
+            const line = cell.row + 1;
+            const links = [];
+            for (const provider of term._core?._linkProviderService?.linkProviders || []) {
+                try {
+                    provider.provideLinks(line, (found) => {
+                        if (Array.isArray(found))
+                            links.push(...found);
+                    });
+                } catch (error) {
+                    native.log(`terminal link lookup failed: ${error}`);
+                }
+            }
+            const link = TerminalBridgeHelpers.linkContaining(links, cell.col + 1, line);
+            return link ? String(link.text) : null;
+        },
         clearSelection() { selectionAnchor = null; term.clearSelection(); },
         setFocused(focused) {
             terminalElement.classList.toggle('terminal-focused', !!focused);
             setXtermAppActive(!!focused);
+            reportFocus(!!focused);
         },
         scrollToBottom() {
             term.scrollToBottom();
@@ -234,10 +736,20 @@
             term.options.cursorBlink = !!styleState.blinkCursor;
             term.options.cursorStyle = cursorStyleForXterm(styleState.cursorShape);
             term.options.theme = themeForXterm(styleState);
+            if ((styleState.renderer === 'webgl' ? 'webgl' : 'canvas') !== rendererName)
+                await useRenderer(styleState.renderer);
+            await useInlineImages(!!styleState.inlineImages);
 
             fitTerminal();
             term.refresh(0, term.rows - 1);
             scheduleScrollSync();
+        },
+        rendererName() {
+            return rendererName;
+        },
+        // Bytes of decoded images held, or -1 when inline images are off.
+        inlineImageStorage() {
+            return imageAddon ? imageAddon.storageUsage : -1;
         },
         getCharacterSize() {
             const size = getCellSize();
@@ -248,6 +760,109 @@
             term.scrollToBottom();
             scheduleScrollSync();
         },
+        // Scroll gestures for a program that takes them itself (see
+        // wantsApplicationScroll). Each line scrolled becomes a wheel event
+        // at the touch location, which xterm.js turns into a mouse wheel
+        // report in the program's encoding, or into an arrow key on the
+        // alternate screen, like xterm's alternate scroll mode.
+        applicationScroll(deltaY, x, y) {
+            const lines = TerminalBridgeHelpers.scrollLines(applicationScrollState, deltaY, getCellSize().height);
+            const count = Math.min(Math.abs(lines), 100);
+            for (let i = 0; i < count; i++) {
+                term.element?.dispatchEvent(new WheelEvent('wheel', {
+                    deltaY: Math.sign(lines),
+                    deltaMode: WheelEvent.DOM_DELTA_LINE,
+                    clientX: x,
+                    clientY: y,
+                    bubbles: true,
+                    cancelable: true,
+                }));
+            }
+        },
+        // The normal screen and up to maxLines of scrollback as escape
+        // sequences, for restoring after the app is closed. Modes and the
+        // alternate screen are left out: the programs that set them will
+        // not be running when this is restored.
+        serialize(maxLines) {
+            if (!serializeAddon)
+                return null;
+            return serializeAddon.serialize({
+                scrollback: Math.max(0, Math.min(Number(maxLines) || 0, 100000)),
+                excludeModes: true,
+                excludeAltBuffer: true,
+            });
+        },
+        // Writes a snapshot from serialize(), then a dim line saying what
+        // happened since. Queries in it are not answered.
+        restore(snapshot, note) {
+            replaying++;
+            const line = String(note || 'Restored from the previous session').replace(/[\x00-\x1f\x7f]/g, ' ');
+            // Italic rather than dim, which is hard to read on some themes.
+            term.write(`${String(snapshot || '')}\x1b[0m\r\n\x1b[3m-- ${line} --\x1b[0m\r\n`, () => {
+                replaying--;
+                afterWrite();
+            });
+        },
+        // Finds text in the scrollback, forward (1) or backward (-1) from
+        // the current match. Match counts arrive as searchResults messages.
+        search(query, caseSensitive, direction) {
+            if (!searchAddon || !query)
+                return false;
+            const options = {
+                caseSensitive: !!caseSensitive,
+                decorations: {
+                    matchBackground: '#665c00',
+                    matchOverviewRuler: '#d0b000',
+                    activeMatchBackground: '#d07000',
+                    activeMatchColorOverviewRuler: '#ff8c00',
+                },
+            };
+            const found = direction < 0 ? searchAddon.findPrevious(query, options) : searchAddon.findNext(query, options);
+            scheduleScrollSync();
+            return found;
+        },
+        clearSearch() {
+            searchAddon?.clearDecorations();
+            term.clearSelection();
+        },
+        // Scrolls to the previous (-1) or next (1) shell prompt; false if
+        // there is none.
+        jumpToPrompt(direction) {
+            const line = TerminalBridgeHelpers.adjacentPrompt(currentMarks(), term.buffer.active.viewportY, direction);
+            if (line === null)
+                return false;
+            term.scrollToLine(line);
+            scheduleScrollSync();
+            return true;
+        },
+        // The text of the last command's output, or null without marks.
+        lastCommandOutput() {
+            const range = lastOutputRange();
+            return range ? linesText(range.start, range.end) : null;
+        },
+        selectLastCommandOutput() {
+            const range = lastOutputRange();
+            if (!range)
+                return null;
+            term.selectLines(range.start, range.end);
+            return linesText(range.start, range.end);
+        },
+        // Output shown before the web content process was restarted.
+        replay(data) {
+            replaying++;
+            term.write(latin1StringToBytes(data), () => {
+                replaying--;
+                afterWrite();
+            });
+        },
+        paste(text) {
+            const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
+            if (data.length > 0)
+                native.sendInput(data);
+            term.scrollToBottom();
+            scheduleScrollSync();
+            return true;
+        },
         setUserGesture() {},
         setAccessibilityEnabled() {},
     };
@@ -255,7 +870,10 @@
     // ── Signal ready ─────────────────────────────────────────────────────────
     setXtermAppActive(true);
     fitTerminal();
+    mark('ready');
     native.load();
+    // Ligatures need a font parser that is not needed to show the terminal.
+    setTimeout(installLigatures, 0);
     native.syncFocus();
 
     function disableWebTextInput() {
@@ -282,16 +900,28 @@
     }
 
     function installFocusBridge() {
+        let touchStart = null;
         terminalElement.addEventListener('touchstart', (event) => {
+            const touch = event.touches.length === 1 ? event.touches[0] : null;
+            touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             if (!term.hasSelection())
                 event.preventDefault();
         }, {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
+            const touch = event.changedTouches[0];
+            const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
+            const tap = TerminalBridgeHelpers.isTap(touchStart, end);
+            touchStart = null;
             if (term.hasSelection())
                 term.clearSelection();
+            else if (tap)
+                clickAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();
             native.focus();
+        }, {capture: true});
+        terminalElement.addEventListener('touchcancel', () => {
+            touchStart = null;
         }, {capture: true});
         terminalElement.addEventListener('mousedown', (event) => {
             event.preventDefault();
@@ -302,9 +932,133 @@
         terminalElement.addEventListener('blur', () => native.syncFocus());
     }
 
-    function installLigatures() {
+    // A tap is a left click for a program with mouse reporting on, sent in
+    // the program's mouse encoding. Long-press still selects text.
+    function clickAt(x, y) {
+        if (term.modes.mouseTrackingMode === 'none')
+            return false;
+        const mouse = term._core?.coreMouseService;
+        const screen = terminalElement.querySelector('.xterm-screen');
+        const size = getCellSize();
+        const cell = TerminalBridgeHelpers.cellAtPoint(x, y, screen?.getBoundingClientRect(),
+            size.width, size.height, term.cols, term.rows);
+        if (!mouse || !cell)
+            return false;
+        for (const action of [1, 0]) { // press, release
+            mouse.triggerMouseEvent({
+                col: cell.col, row: cell.row, x: cell.x, y: cell.y,
+                button: 0, action, ctrl: false, alt: false, shift: false,
+            });
+        }
+        return true;
+    }
+
+    // Unicode 15 widths with grapheme clusters, so emoji (including ZWJ
+    // sequences and flags) and combining marks take the cells programs that
+    // measure strings as graphemes expect. The default tables are Unicode 6.
+    function installUnicodeWidths() {
+        if (!UnicodeGraphemesAddon) {
+            native.log('terminal unicode graphemes addon was not loaded');
+            return;
+        }
         try {
-            term.loadAddon(new LigaturesAddon());
+            term.loadAddon(new UnicodeGraphemesAddon());
+            term.unicode.activeVersion = '15-graphemes';
+        } catch (error) {
+            native.log(`terminal unicode graphemes addon failed: ${error?.stack || error}`);
+        }
+    }
+
+    // Loads a classic script from next to this page once.
+    function loadScript(src) {
+        if (!loadedScripts.has(src)) {
+            loadedScripts.set(src, new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = src;
+                script.onload = resolve;
+                script.onerror = () => reject(new Error(`could not load ${src}`));
+                document.head.appendChild(script);
+            }));
+        }
+        return loadedScripts.get(src);
+    }
+
+    // Canvas is the default. WebGL is optional and falls back to Canvas if
+    // it cannot start or loses its context.
+    async function useRenderer(name) {
+        const wanted = name === 'webgl' ? 'webgl' : 'canvas';
+        if (wanted === rendererName)
+            return;
+        if (wanted === 'webgl') {
+            let previousDisposed = false;
+            try {
+                await loadScript('xterm-vendor/addon-webgl-classic.js');
+                const { WebglAddon } = window.xtermModules || {};
+                const webgl = new WebglAddon();
+                rendererAddon.dispose();
+                previousDisposed = true;
+                rendererAddon = webgl;
+                rendererName = 'webgl';
+                term.loadAddon(webgl);
+                webgl.onContextLoss?.(() => {
+                    native.log('terminal WebGL context lost, using Canvas');
+                    useRenderer('canvas');
+                });
+            } catch (error) {
+                native.log(`terminal WebGL renderer failed, using Canvas: ${error?.stack || error}`);
+                if (previousDisposed) {
+                    try {
+                        rendererAddon.dispose();
+                    } catch (disposeError) {
+                    }
+                    rendererAddon = new CanvasAddon();
+                    rendererName = 'canvas';
+                    term.loadAddon(rendererAddon);
+                }
+            }
+        } else {
+            rendererAddon.dispose();
+            rendererAddon = new CanvasAddon();
+            rendererName = 'canvas';
+            term.loadAddon(rendererAddon);
+        }
+        fitTerminal();
+        term.refresh(0, term.rows - 1);
+    }
+
+    // Inline images (sixel and the iTerm2 image protocol), off unless the
+    // setting is on, with limits suited to a phone.
+    let imageAddon = null;
+    async function useInlineImages(enabled) {
+        if (enabled === !!imageAddon)
+            return;
+        if (!enabled) {
+            imageAddon.dispose();
+            imageAddon = null;
+            return;
+        }
+        try {
+            await loadScript('xterm-vendor/addon-image-classic.js');
+            if (imageAddon)
+                return;
+            imageAddon = new window.xtermModules.ImageAddon({
+                pixelLimit: 4 * 1024 * 1024,   // 4 megapixels per image
+                sixelSizeLimit: 8 * 1000 * 1000,
+                iipSizeLimit: 8 * 1000 * 1000,
+                storageLimit: 32,              // MB of decoded images kept
+                enableSizeReports: true,
+            });
+            term.loadAddon(imageAddon);
+        } catch (error) {
+            imageAddon = null;
+            native.log(`terminal inline images failed: ${error?.stack || error}`);
+        }
+    }
+
+    async function installLigatures() {
+        try {
+            await loadScript('xterm-vendor/addon-ligatures-classic.js');
+            term.loadAddon(new window.xtermModules.LigaturesAddon());
         } catch (error) {
             native.log(`terminal ligatures addon failed: ${error?.stack || error}`);
         }
@@ -388,8 +1142,64 @@
         lastNativeScrollTop = scrollTop;
     }
 
-    function syncApplicationCursor() {
-        syncProp('applicationCursor', !!term.modes?.applicationCursorKeysMode);
+    // Focus in/out reports (DECSET 1004). The hidden textarea never takes
+    // focus, so xterm.js does not send these itself; the app being active
+    // stands in for window focus.
+    function reportFocus(focused) {
+        if (reportedFocus === focused)
+            return;
+        reportedFocus = focused;
+        if (term.modes.sendFocusMode)
+            native.sendInput(focused ? '\x1b[I' : '\x1b[O');
+    }
+
+    function currentMarks() {
+        return shellMarks.map((mark) => ({type: mark.type, line: mark.marker.isDisposed ? -1 : mark.marker.line, column: mark.column}));
+    }
+
+    function lastOutputRange() {
+        const buffer = term.buffer.active;
+        if (buffer.type !== 'normal')
+            return null;
+        return TerminalBridgeHelpers.lastOutputRange(currentMarks(), buffer.baseY + buffer.cursorY);
+    }
+
+    function linesText(start, end) {
+        const lines = [];
+        const buffer = term.buffer.active;
+        for (let y = start; y <= end; y++) {
+            const line = buffer.getLine(y);
+            if (!line)
+                break;
+            const text = line.translateToString(true);
+            if (line.isWrapped && lines.length > 0)
+                lines[lines.length - 1] += text;
+            else
+                lines.push(text);
+        }
+        while (lines.length > 0 && lines[lines.length - 1] === '')
+            lines.pop();
+        return lines.join('\n');
+    }
+
+    function postNotification(notification) {
+        if (notification && !replaying && notificationLimiter(Date.now()))
+            native.notify([notification.title, notification.body]);
+    }
+
+    function afterWrite() {
+        scheduleScrollSync();
+        syncModes();
+    }
+
+    function syncModes() {
+        const modes = term.modes;
+        syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
+        syncProp('bracketedPaste', !!modes?.bracketedPasteMode);
+        syncProp('applicationScroll',
+            TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
+        syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
+        syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
     }
 
     function syncProp(name, value) {

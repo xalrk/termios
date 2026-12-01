@@ -1,0 +1,117 @@
+// An AF_UNIX stream connect() completes on the listener's backlog, before
+// any accept(). iSH made connect() wait, ignoring signals, until accept()
+// paired the sockets, so a single-threaded event loop that connects to its
+// own listener (or a server that serves one client at a time) deadlocked.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define SOCK_PATH "/tmp/regress_unix_connect.sock"
+
+static int failures;
+static void check(int ok, const char *what) {
+    printf("  %s  %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok)
+        failures++;
+}
+
+static void on_alarm(int sig) {
+    (void) sig;
+    static const char msg[] = "HUNG\n";
+    write(1, msg, sizeof msg - 1);
+    _exit(1);
+}
+
+static struct sockaddr_un addr = { .sun_family = AF_UNIX, .sun_path = SOCK_PATH };
+
+static int listener(void) {
+    unlink(SOCK_PATH);
+    int l = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (l < 0 || bind(l, (struct sockaddr *) &addr, sizeof addr) != 0 || listen(l, 8) != 0)
+        return -1;
+    return l;
+}
+
+static int roundtrip(int client, int server) {
+    char buf[4] = {0};
+    if (write(client, "hi", 2) != 2 || read(server, buf, 2) != 2 || memcmp(buf, "hi", 2) != 0)
+        return 0;
+    if (write(server, "yo", 2) != 2 || read(client, buf, 2) != 2 || memcmp(buf, "yo", 2) != 0)
+        return 0;
+    return 1;
+}
+
+int main(void) {
+    signal(SIGALRM, on_alarm);
+    signal(SIGPIPE, SIG_IGN);
+    alarm(20);
+
+    puts("blocking connect before accept, one thread");
+    int l = listener();
+    check(l >= 0, "listen");
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(c, (struct sockaddr *) &addr, sizeof addr) == 0, "connect returns before accept");
+    check(write(c, "hi", 2) == 2, "write before accept");
+    int s = accept(l, NULL, NULL);
+    check(s >= 0, "accept");
+    char buf[4] = {0};
+    check(read(s, buf, 2) == 2 && memcmp(buf, "hi", 2) == 0, "server reads what was written before accept");
+    check(write(s, "yo", 2) == 2 && read(c, buf, 2) == 2 && memcmp(buf, "yo", 2) == 0, "and the client reads the reply");
+    struct ucred cred;
+    socklen_t len = sizeof cred;
+    check(getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.pid == getpid(),
+          "SO_PEERCRED on the accepted socket names this process");
+    len = sizeof cred;
+    check(getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.pid == getpid(),
+          "SO_PEERCRED on the connected socket names this process");
+    close(c);
+    close(s);
+
+    puts("non-blocking connects queue several clients, then accept them");
+    int cs[3], ok = 1;
+    for (int i = 0; i < 3; i++) {
+        cs[i] = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        if (connect(cs[i], (struct sockaddr *) &addr, sizeof addr) != 0)
+            ok = 0;
+    }
+    check(ok, "three non-blocking connects return 0 before any accept");
+    ok = 1;
+    for (int i = 0; i < 3; i++) {
+        int a = accept(l, NULL, NULL);
+        int fl = fcntl(cs[i], F_GETFL);
+        fcntl(cs[i], F_SETFL, fl & ~O_NONBLOCK);
+        if (a < 0 || !roundtrip(cs[i], a))
+            ok = 0;
+        close(a);
+        close(cs[i]);
+    }
+    check(ok, "each accepted socket talks to its own client, in order");
+
+    puts("a client that closes before accept");
+    c = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(c, (struct sockaddr *) &addr, sizeof addr) == 0, "connect");
+    close(c);
+    s = accept(l, NULL, NULL);
+    check(s >= 0, "accept still returns the connection");
+    check(read(s, buf, sizeof buf) == 0, "and reads end of file");
+    close(s);
+
+    puts("the listener's own process keeps going after more connects");
+    c = socket(AF_UNIX, SOCK_STREAM, 0);
+    check(connect(c, (struct sockaddr *) &addr, sizeof addr) == 0, "connect");
+    s = accept(l, NULL, NULL);
+    check(s >= 0 && roundtrip(c, s), "round trip");
+    close(c);
+    close(s);
+    close(l);
+    unlink(SOCK_PATH);
+
+    printf("unix-connect: %d failure(s)\n", failures);
+    return failures ? 1 : 0;
+}

@@ -7,6 +7,7 @@
 
 #import <UIKit/UIKit.h>
 #import "Terminal.h"
+#import "TerminalKeys.h"
 
 enum OverrideAppearance {
     OverrideAppearanceNone,
@@ -26,6 +27,24 @@ enum OverrideAppearance {
 
 @property (weak) IBOutlet UIInputView *inputAccessoryView;
 @property (weak) IBOutlet UIButton *controlKey;
+@property (weak) UIButton *altKey;
+
+// Takes the sticky Control and Alt keys of the bar as TerminalMod* flags,
+// releasing them unless they are being held down.
+- (unsigned)consumeStickyModifiers;
+// The grid the web view's terminal will fit into a view of this size, from
+// the current font preferences; NO if it cannot be worked out.
++ (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
+                    columns:(int *)columns rows:(int *)rows;
+// The find bar for searching the scrollback.
+- (void)showFindBar;
+- (void)hideFindBar;
+- (void)findNext:(BOOL)forward;
+// Sends one character with modifiers in the program's keyboard protocol;
+// NO if text is not a single character.
+- (BOOL)sendCharacter:(NSString *)text modifiers:(unsigned)modifiers;
+// Sends the sequence for a key, without applying the sticky keys.
+- (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers;
 
 @property (nonatomic) Terminal *terminal;
 

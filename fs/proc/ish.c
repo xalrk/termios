@@ -17,6 +17,7 @@ bool (*get_user_default)(const char *name, char **buffer, size_t *size);
 bool (*set_user_default)(const char *name, char *buffer, size_t size);
 bool (*remove_user_default)(const char *name);
 char *(*get_documents_directory)(void);
+bool (*user_default_guest_writable)(const char *name);
 
 static int proc_ish_show_colors(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     proc_printf(buf,
@@ -88,19 +89,37 @@ static int proc_ish_underlying_defaults_show(struct proc_entry *entry, struct pr
     return 0;
 }
 
-static int proc_ish_underlying_defaults_update(struct proc_entry *entry, struct proc_data *data) {
+// Guest programs may change only the keys the app lists as writable.
+static bool guest_may_change_default(const char *name) {
+    return user_default_guest_writable != NULL && user_default_guest_writable(name);
+}
+
+static ssize_t proc_ish_underlying_defaults_write(struct proc_entry *entry, struct proc_data *data,
+        off_t UNUSED(offset)) {
+    if (!guest_may_change_default(entry->name))
+        return _EACCES;
     if (set_user_default == NULL || !set_user_default(entry->name, data->data, data->size))
         return _EIO;
-    return 0;
+    return (ssize_t) data->size;
 }
 
 static int proc_ish_underlying_defaults_unlink(struct proc_entry *entry) {
+    if (!guest_may_change_default(entry->name))
+        return _EACCES;
     return (remove_user_default != NULL && remove_user_default(entry->name)) ? 0 : _EIO;
 }
 
 static int proc_ish_defaults_unlink(struct proc_entry *entry) {
+    if (get_underlying_name == NULL)
+        return _EIO;
     char *name = get_underlying_name(entry->name);
-    int err = remove_user_default(name) ? 0 : _EIO;
+    int err = _EIO;
+    if (name == NULL)
+        err = _ENOENT;
+    else if (!guest_may_change_default(name))
+        err = _EACCES;
+    else if (remove_user_default != NULL && remove_user_default(name))
+        err = 0;
     free(name);
     return err;
 }
@@ -108,7 +127,7 @@ static int proc_ish_defaults_unlink(struct proc_entry *entry) {
 struct proc_dir_entry proc_ish_underlying_defaults_fd = { NULL,
     .getname = proc_ish_defaults_getname,
     .show = proc_ish_underlying_defaults_show,
-    .update = proc_ish_underlying_defaults_update,
+    .pwrite = proc_ish_underlying_defaults_write,
     .unlink = proc_ish_underlying_defaults_unlink,
 };
 struct proc_dir_entry proc_ish_defaults_fd = { NULL, S_IFLNK,

@@ -6,6 +6,16 @@
 extern const struct fd_ops realfs_fdops;
 extern const struct fs_ops realfs;
 
+// Decides whether a guest program may mount a host directory with
+// "mount -t real". host_path is the directory that was opened, with symbolic
+// links and ".." resolved by the host. Returns 0 to allow or a negative errno.
+// NULL, the default, allows every directory; the app sets a policy at startup.
+// Mounts the app makes itself, including the root filesystem and folders
+// picked in the Files picker, are never checked.
+extern int (*realfs_guest_mount_policy)(const char *host_path);
+// True on the thread that runs mount(2) for a realfs mount, while it runs.
+extern __thread bool realfs_mounting_for_guest;
+
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode);
 
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize);

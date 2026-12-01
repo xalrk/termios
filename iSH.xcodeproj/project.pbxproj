@@ -180,6 +180,9 @@
 		AA000122AF96D90D00FFB7A4 /* ArrowBarButton.m in Sources */ = {isa = PBXBuildFile; fileRef = BBFB557F21587B6800DFE6DE /* ArrowBarButton.m */; };
 		AA000130AF96D90D00FFB7A4 /* DebugServer.c in Sources */ = {isa = PBXBuildFile; fileRef = AA000131AF96D90D00FFB7A4 /* DebugServer.c */; };
 		C0DEF0030000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
+		7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
+		7E4B00070000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
+		7E4B000B0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
 		BB0F552E239F8A790032A2A1 /* Icons.plist in Resources */ = {isa = PBXBuildFile; fileRef = BB0F552D239F8A790032A2A1 /* Icons.plist */; };
 		BB10E5C9248DBAAC009C7A74 /* libarchive.a in Frameworks */ = {isa = PBXBuildFile; fileRef = BB10E5C8248DBAA1009C7A74 /* libarchive.a */; };
 		BB10E5D0248DC21D009C7A74 /* Roots.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = BB10E5CF248DC21D009C7A74 /* Roots.storyboard */; };
@@ -219,6 +222,9 @@
 		BB28C7BC268975B000BDC834 /* PasteboardDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = 650B337322EA235C00B4C03E /* PasteboardDevice.m */; };
 		BB28C7BF2689799800BDC834 /* Roots.m in Sources */ = {isa = PBXBuildFile; fileRef = BB10E5CD248DBE66009C7A74 /* Roots.m */; };
 		C0DEF0040000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
+		7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
+		7E4B00080000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
+		7E4B000C0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
 		BB2B4DAC231D94C300CB578B /* hterm_all.js in Resources */ = {isa = PBXBuildFile; fileRef = BB2B4DAB231D94C300CB578B /* hterm_all.js */; };
 		BB2B4DAD231D998300CB578B /* term.js in Resources */ = {isa = PBXBuildFile; fileRef = BB4A539C1FAA490C00A72ACE /* term.js */; };
 		BB2B4DAE231D998300CB578B /* term.css in Resources */ = {isa = PBXBuildFile; fileRef = BB4A53AF1FAA787900A72ACE /* term.css */; };
@@ -351,14 +357,33 @@
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
 		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
+		BA5E000100000000000000B1 /* GapDetector.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000100000000000000A1 /* GapDetector.c */; };
+		BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000300000000000000A1 /* KeepAlivePolicy.c */; };
+		BA5E000700000000000000B1 /* KeepAlive.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000700000000000000A1 /* KeepAlive.m */; };
+		BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000800000000000000A1 /* KeepAliveAudio.m */; };
+		BA5E000A00000000000000B1 /* SessionJournal.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000A00000000000000A1 /* SessionJournal.m */; };
+		BA5E000C00000000000000B1 /* NotifyStore.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000C00000000000000A1 /* NotifyStore.m */; };
+		BA5E000D00000000000000B1 /* GuestNotify.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000D00000000000000A1 /* GuestNotify.m */; };
 		A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000010B7C3D2E1F0A9B801 /* GuestPure.m */; };
 		A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */; };
 		A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */; };
 		A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */; };
+		A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */ = {isa = PBXBuildFile; fileRef = A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */; };
 		A1000031B7C3D2E1F0A9B801 /* GuestMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */; };
 		A1000041B7C3D2E1F0A9B801 /* GuestSystem.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */; };
 		A1000043B7C3D2E1F0A9B801 /* GuestAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */; };
 		A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */; };
+		F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */; };
+		F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */; };
+		5EC011020000000000A00001 /* GuestPolicyCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00001 /* GuestPolicyCore.c */; };
+		5EC011020000000000A00002 /* GuestPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00002 /* GuestPolicy.m */; };
+		5EC011020000000000A00003 /* GuestConsent.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00003 /* GuestConsent.m */; };
+		5EC011020000000000A00004 /* GuestActivity.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00004 /* GuestActivity.m */; };
+		5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00005 /* GuestPolicyViewController.m */; };
+		5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00006 /* GuestPermissionsCommand.m */; };
+		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
+		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
+		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -559,6 +584,12 @@
 		408A263B23644102008A4E81 /* iOSFS.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = iOSFS.h; sourceTree = "<group>"; };
 		C0DEF0010000000000000001 /* MountsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MountsViewController.h; sourceTree = "<group>"; };
 		C0DEF0020000000000000001 /* MountsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MountsViewController.m; sourceTree = "<group>"; };
+		7E4B00010000000000000001 /* TerminalKeyBar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalKeyBar.h; sourceTree = "<group>"; };
+		7E4B00020000000000000001 /* TerminalKeyBar.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalKeyBar.m; sourceTree = "<group>"; };
+		7E4B00050000000000000001 /* TerminalCompose.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalCompose.h; sourceTree = "<group>"; };
+		7E4B00060000000000000001 /* TerminalCompose.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalCompose.m; sourceTree = "<group>"; };
+		7E4B00090000000000000001 /* TerminalSessions.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalSessions.h; sourceTree = "<group>"; };
+		7E4B000A0000000000000001 /* TerminalSessions.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalSessions.m; sourceTree = "<group>"; };
 		40AEF95FC5D957E4D8F5E6A1 /* AppARM64-ffmpeg.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = "AppARM64-ffmpeg.xcconfig"; sourceTree = "<group>"; };
 		49087C13295DF0490058075B /* hook.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = hook.h; sourceTree = "<group>"; };
 		49087C14295DF0490058075B /* hook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = hook.c; sourceTree = "<group>"; };
@@ -907,15 +938,42 @@
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
 		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
+		BA5E000100000000000000A1 /* GapDetector.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GapDetector.c; sourceTree = "<group>"; };
+		BA5E000200000000000000A1 /* GapDetector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GapDetector.h; sourceTree = "<group>"; };
+		BA5E000300000000000000A1 /* KeepAlivePolicy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = KeepAlivePolicy.c; sourceTree = "<group>"; };
+		BA5E000400000000000000A1 /* KeepAlivePolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlivePolicy.h; sourceTree = "<group>"; };
+		BA5E000500000000000000A1 /* KeepAlive.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlive.h; sourceTree = "<group>"; };
+		BA5E000600000000000000A1 /* KeepAliveInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAliveInternal.h; sourceTree = "<group>"; };
+		BA5E000700000000000000A1 /* KeepAlive.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAlive.m; sourceTree = "<group>"; };
+		BA5E000800000000000000A1 /* KeepAliveAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAliveAudio.m; sourceTree = "<group>"; };
+		BA5E000900000000000000A1 /* SessionJournal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionJournal.h; sourceTree = "<group>"; };
+		BA5E000A00000000000000A1 /* SessionJournal.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionJournal.m; sourceTree = "<group>"; };
+		BA5E000B00000000000000A1 /* NotifyStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NotifyStore.h; sourceTree = "<group>"; };
+		BA5E000C00000000000000A1 /* NotifyStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NotifyStore.m; sourceTree = "<group>"; };
+		BA5E000D00000000000000A1 /* GuestNotify.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestNotify.m; sourceTree = "<group>"; };
 		A100000FB7C3D2E1F0A9B801 /* GuestPure.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestPure.h; sourceTree = "<group>"; };
 		A1000010B7C3D2E1F0A9B801 /* GuestPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPure.m; sourceTree = "<group>"; };
 		A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestWeb.m; sourceTree = "<group>"; };
 		A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebDriver.js; sourceTree = "<group>"; };
 		A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebPage.js; sourceTree = "<group>"; };
+		A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = "termios-selftest.sh"; sourceTree = "<group>"; };
 		A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestMedia.m; sourceTree = "<group>"; };
 		A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSystem.m; sourceTree = "<group>"; };
 		A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestAudio.m; sourceTree = "<group>"; };
 		A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDownload.m; sourceTree = "<group>"; };
+		F11E5000B7C3D2E1F0A9B801 /* GuestFiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestFiles.h; sourceTree = "<group>"; };
+		F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFiles.m; sourceTree = "<group>"; };
+		F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InboundFiles.h; sourceTree = "<group>"; };
+		F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InboundFiles.m; sourceTree = "<group>"; };
+		5EC011010000000000A00001 /* GuestPolicyCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GuestPolicyCore.c; sourceTree = "<group>"; };
+		5EC011010000000000A00002 /* GuestPolicy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPolicy.m; sourceTree = "<group>"; };
+		5EC011010000000000A00003 /* GuestConsent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestConsent.m; sourceTree = "<group>"; };
+		5EC011010000000000A00004 /* GuestActivity.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestActivity.m; sourceTree = "<group>"; };
+		5EC011010000000000A00005 /* GuestPolicyViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPolicyViewController.m; sourceTree = "<group>"; };
+		5EC011010000000000A00006 /* GuestPermissionsCommand.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPermissionsCommand.m; sourceTree = "<group>"; };
+		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
+		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
+		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1489,16 +1547,39 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */,
+				A1000052B7C3D2E1F0A9B801 /* GuestServe.m */,
+				A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */,
 				A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */,
 				A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */,
 				A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */,
 				A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */,
 				A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */,
 				A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */,
+				A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */,
 				A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */,
 				A100000FB7C3D2E1F0A9B801 /* GuestPure.h */,
 				A1000010B7C3D2E1F0A9B801 /* GuestPure.m */,
 				A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */,
+				BA5E000100000000000000A1 /* GapDetector.c */,
+				BA5E000200000000000000A1 /* GapDetector.h */,
+				BA5E000300000000000000A1 /* KeepAlivePolicy.c */,
+				BA5E000400000000000000A1 /* KeepAlivePolicy.h */,
+				BA5E000500000000000000A1 /* KeepAlive.h */,
+				BA5E000600000000000000A1 /* KeepAliveInternal.h */,
+				BA5E000700000000000000A1 /* KeepAlive.m */,
+				BA5E000800000000000000A1 /* KeepAliveAudio.m */,
+				BA5E000900000000000000A1 /* SessionJournal.h */,
+				BA5E000A00000000000000A1 /* SessionJournal.m */,
+				BA5E000B00000000000000A1 /* NotifyStore.h */,
+				BA5E000C00000000000000A1 /* NotifyStore.m */,
+				BA5E000D00000000000000A1 /* GuestNotify.m */,
+				5EC011010000000000A00001 /* GuestPolicyCore.c */,
+				5EC011010000000000A00002 /* GuestPolicy.m */,
+				5EC011010000000000A00003 /* GuestConsent.m */,
+				5EC011010000000000A00004 /* GuestActivity.m */,
+				5EC011010000000000A00005 /* GuestPolicyViewController.m */,
+				5EC011010000000000A00006 /* GuestPermissionsCommand.m */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -1506,6 +1587,10 @@
 				A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */,
 				A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */,
 				A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */,
+				F11E5000B7C3D2E1F0A9B801 /* GuestFiles.h */,
+				F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */,
+				F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */,
+				F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */,
 				49087C14295DF0490058075B /* hook.c */,
 				49087C13295DF0490058075B /* hook.h */,
 				49087C26295DF1350058075B /* mach_exc.defs */,
@@ -1543,6 +1628,12 @@
 				BB101B372364CF57000A93BC /* FontPickerViewController.m */,
 				C0DEF0010000000000000001 /* MountsViewController.h */,
 				C0DEF0020000000000000001 /* MountsViewController.m */,
+				7E4B00010000000000000001 /* TerminalKeyBar.h */,
+				7E4B00020000000000000001 /* TerminalKeyBar.m */,
+				7E4B00050000000000000001 /* TerminalCompose.h */,
+				7E4B00060000000000000001 /* TerminalCompose.m */,
+				7E4B00090000000000000001 /* TerminalSessions.h */,
+				7E4B000A0000000000000001 /* TerminalSessions.m */,
 				491C4C1D27C8FB65008B1DFA /* Theme.h */,
 				491C4C1E27C8FB65008B1DFA /* Theme.m */,
 				491C4C1527C8F84A008B1DFA /* ThemesViewController.h */,
@@ -2055,6 +2146,7 @@
 				FC000003AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-VENDORED.txt in Resources */,
 				A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */,
 				A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */,
+				A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2609,6 +2701,9 @@
 				AA00011CAF96D90D00FFB7A4 /* AccessibilityFixes.m in Sources */,
 				AA00011DAF96D90D00FFB7A4 /* AboutViewController.m in Sources */,
 				C0DEF0030000000000000001 /* MountsViewController.m in Sources */,
+				7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */,
+				7E4B00070000000000000001 /* TerminalCompose.m in Sources */,
+				7E4B000B0000000000000001 /* TerminalSessions.m in Sources */,
 				AA00011EAF96D90D00FFB7A4 /* UIViewController+Extras.m in Sources */,
 				AA00011FAF96D90D00FFB7A4 /* NSObject+SaneKVO.m in Sources */,
 				AA000120AF96D90D00FFB7A4 /* ThemesViewController.m in Sources */,
@@ -2618,6 +2713,9 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */,
+				A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */,
+				A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */,
 				A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */,
 				A1000041B7C3D2E1F0A9B801 /* GuestSystem.m in Sources */,
 				A1000043B7C3D2E1F0A9B801 /* GuestAudio.m in Sources */,
@@ -2625,12 +2723,27 @@
 				A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */,
 				A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */,
 				A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */,
+				BA5E000100000000000000B1 /* GapDetector.c in Sources */,
+				BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */,
+				BA5E000700000000000000B1 /* KeepAlive.m in Sources */,
+				BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */,
+				BA5E000A00000000000000B1 /* SessionJournal.m in Sources */,
+				BA5E000C00000000000000B1 /* NotifyStore.m in Sources */,
+				BA5E000D00000000000000B1 /* GuestNotify.m in Sources */,
+				5EC011020000000000A00001 /* GuestPolicyCore.c in Sources */,
+				5EC011020000000000A00002 /* GuestPolicy.m in Sources */,
+				5EC011020000000000A00003 /* GuestConsent.m in Sources */,
+				5EC011020000000000A00004 /* GuestActivity.m in Sources */,
+				5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */,
+				5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,
 				A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */,
 				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
+				F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */,
+				F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2730,6 +2843,9 @@
 				497A08C12963401100B323CF /* AccessibilityFixes.m in Sources */,
 				BB28C7A626896B1F00BDC834 /* AboutViewController.m in Sources */,
 				C0DEF0040000000000000001 /* MountsViewController.m in Sources */,
+				7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */,
+				7E4B00080000000000000001 /* TerminalCompose.m in Sources */,
+				7E4B000C0000000000000001 /* TerminalSessions.m in Sources */,
 				BB28C7A726896B1F00BDC834 /* UIViewController+Extras.m in Sources */,
 				BB28C7A826896B1F00BDC834 /* NSObject+SaneKVO.m in Sources */,
 				496C7AB327CC734D005D7613 /* ThemesViewController.m in Sources */,

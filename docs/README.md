@@ -16,12 +16,20 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [NATIVE_AOT_IOS.md](NATIVE_AOT_IOS.md) | Build, sign and test an accelerated iOS app. |
 | [MEMORY_ADMISSION.md](MEMORY_ADMISSION.md) | Portable default-off admission, conservative backing debt, Linux sampling and deferred Darwin contract. |
 | [NATIVE_OFFLOAD.md](NATIVE_OFFLOAD.md) | Startup registration, legacy/cooperative ownership, guest VFS, cancellation, restricted TCP and test-only local-copy contracts. |
-| [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` guest command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
+| [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` guest command: conventions, exit statuses and an index of the subcommands, with one page per area in [guest-commands/](guest-commands/): links and other apps, notifications and downloads, dialogs and speech, web preview and web driver, media, and device information. |
+| [SELFTEST.md](SELFTEST.md) | `termios selftest`: the on-device self-test, its guided checks and its report format. |
+| [GUEST_POLICY.md](GUEST_POLICY.md) | What Linux programs may do on the phone: capabilities, prompts, Keychain storage, termios-permissions JSON. |
+| [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, events, notifications that ask, memory, scheduled launches. |
+| [FILES.md](FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
+| [termios-mcp](../tools/termios-mcp/README.md) | MCP server that exposes the guest commands as tools to MCP clients in the guest. |
+| [JIT_LANE.md](JIT_LANE.md) | Running TypeScript and esbuild in a hidden web view with a JIT: runner page, adapters, guest front end, app contract and status. |
+| [BUILDING_IOS_APPS.md](BUILDING_IOS_APPS.md) | Building iOS apps in the guest with `tools/ios-app-build`: toolchain, mini-SDK, packaging and limits. |
 | [NATIVE_PROGRAMS.md](NATIVE_PROGRAMS.md) | Native programs bundled as frameworks: bundle keys, loading, rebound imports and limits. |
 | [NETLINK_TAILSCALE.md](NETLINK_TAILSCALE.md) | Opt-in read-only interface discovery, isolated Tailscale probe and networking limits. |
 | [VALIDATION.md](VALIDATION.md) | Build and runtime tests, results and failure rules. |
 | [LIMITATIONS.md](LIMITATIONS.md) | Security model, compatibility shims, incomplete facilities and unsupported workloads. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Source, test and documentation requirements for changes. |
+| [INSTALLING.md](INSTALLING.md) | Installing and updating release packages with SideStore or AltStore, free Apple ID limits and checksums. |
 | [RELEASES.md](RELEASES.md) | App versions, Apple build numbers, Git tags and release checks. |
 
 ## Reports

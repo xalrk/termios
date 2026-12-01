@@ -52,6 +52,18 @@ static void test_options(void) {
     const char *c[] = {"cmd", "--", "-t", "x"};
     p = parse("t:", 4, c);
     check(p.count == 2 && p.options == 0 && !strcmp(p.positional[0], "-t"), "-- ends options");
+    // The option specs of termios open, shortcut and preview, each with "--"
+    // before an operand that starts with a dash.
+    const char *open_args[] = {"open", "-a", "--", "-x:y"};
+    p = parse("a", 4, open_args);
+    check(p.count == 1 && p.options == 1 && !strcmp(p.positional[0], "-x:y"), "open accepts --");
+    const char *shortcut_args[] = {"shortcut", "-w", "5", "--", "-My Shortcut"};
+    p = parse("i:f:w:p", 5, shortcut_args);
+    check(p.count == 1 && p.options == 1 && !strcmp(p.positional[0], "-My Shortcut"), "shortcut accepts --");
+    const char *preview_args[] = {"preview", "-c", "-T", "5", "--", "--", "-s"};
+    p = parse("s:e:w:T:ckp", 7, preview_args);
+    check(p.count == 2 && p.options == 2 && !strcmp(p.positional[0], "--") && !strcmp(p.positional[1], "-s"),
+            "preview accepts --, and a second -- is an operand");
     const char *d[] = {"cmd", "-x"};
     check(parse("t:", 2, d).count == -1, "unknown option is a usage error");
     const char *e[] = {"cmd", "-t"};
@@ -83,7 +95,9 @@ static void test_url_policy(void) {
             @"LiveContainer2://x", @"livecontainer3://x", @"sidestore://install?url=x", @"altstore://x",
             @"itms-services://?action=download-manifest", @"prefs:root=General", @"App-Prefs:root",
             @"termios://x-callback/shortcut/1/success", @"file:///etc/passwd", @"javascript:alert(1)",
-            @"data:text/html,x", @"blob:https://x/y", @"about:blank"];
+            @"data:text/html,x", @"blob:https://x/y", @"about:blank",
+            @"apple-magnifier://install?url=https://h/x.ipa", @"itms-beta://x", @"esign://x", @"scarlet://x",
+            @"feather://x", @"ksign://x", @"altstore-classic://x"];
     bool all = true;
     for (NSString *url in denied)
         all = all && !allowed(url, true);
@@ -100,6 +114,10 @@ static void test_text(void) {
     clean = guest_clean_text([NSString stringWithFormat:@"x%Cy%Cz%Cw", (unichar) 0x202e, (unichar) 0x2066,
             (unichar) 0x200f], true, 0);
     check([clean isEqualToString:@"xyzw"], "bidirectional characters removed");
+    clean = guest_clean_line([NSString stringWithFormat:@" Calculator\ncom.apple.calc\t%C%Cx  y%C ",
+            (unichar) 0x2028, (unichar) 0x202e, (unichar) 0x85], 0);
+    check([clean isEqualToString:@"Calculator com.apple.calc x y"], "single-line cleaner flattens and collapses");
+    check([guest_clean_line(@"abcdef", 3) isEqualToString:@"abc…"], "single-line cleaner shortens");
     clean = guest_clean_text(@"abcdefghij", true, 4);
     check([clean isEqualToString:@"abcd…"], "text shortened with an ellipsis");
     clean = guest_clean_text([NSString stringWithFormat:@"ab%@cd", @"\U0001F600"], false, 3);
@@ -118,16 +136,27 @@ static void test_json(void) {
     NSData *line = guest_json_line(@{@"b": @1, @"a": @"x/y"});
     NSString *text = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
     check([text isEqualToString:@"{\"a\":\"x/y\",\"b\":1}\n"], "JSON line with sorted keys and unescaped slashes");
-    line = guest_json_line(@{@"n": @(NAN)});
+    line = guest_json_line(@{@"n": @(NAN), @"list": @[@(INFINITY), @2]});
+    text = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+    check([text isEqualToString:@"{\"list\":[null,2],\"n\":null}\n"], "non-finite numbers become null");
+    line = guest_json_line(@{@"d": [NSDate date]});
     text = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
     check([text hasPrefix:@"{\"error\""] && [text hasSuffix:@"\n"], "invalid JSON becomes an error object");
+    line = guest_json_line(@{@"t": [NSString stringWithFormat:@"a%C2Jb%Cc%Cd%Ce", (unichar) 0x9b, (unichar) 0x7f,
+            (unichar) 0x2028, (unichar) 0x202e]});
+    text = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+    check([text isEqualToString:@"{\"t\":\"a\\u009b2Jb\\u007fc\\u2028d\\u202ee\"}\n"],
+            "C1, DEL, separators and bidirectional controls escaped");
+    check([NSJSONSerialization JSONObjectWithData:line options:0 error:nil] != nil, "escaped line still parses");
 }
 
 static void test_hosts(void) {
     NSArray *local = @[@"127.0.0.1", @"localhost", @"app.localhost", @"printer.local", @"intranet", @"10.1.2.3",
             @"172.16.0.1", @"172.31.255.255", @"192.168.1.1", @"169.254.0.5", @"[::1]", @"::1", @"fd00::1",
-            @"fe80::1", @"::ffff:192.168.0.1", @"0.0.0.0"];
-    NSArray *remote = @[@"example.com", @"8.8.8.8", @"172.32.0.1", @"2001:db8::1", @"::ffff:8.8.8.8"];
+            @"fe80::1", @"::ffff:192.168.0.1", @"0.0.0.0", @"localhost.", @"printer.local.", @"::", @"[::]",
+            @"100.64.0.1", @"100.127.255.254", @"127.1", @"0x7f.0.0.1", @"0.1.2.3", @""];
+    NSArray *remote = @[@"example.com", @"8.8.8.8", @"172.32.0.1", @"2001:db8::1", @"::ffff:8.8.8.8",
+            @"example.com.", @"100.128.0.1", @"100.63.255.255", @"deadbeef.example"];
     bool ok = true;
     for (NSString *host in local)
         ok = ok && guest_local_host(host);
@@ -142,7 +171,8 @@ static void test_viewport_and_keys(void) {
     int w = 0, h = 0;
     check(guest_parse_viewport("390x844", &w, &h) && w == 390 && h == 844, "viewport parsed");
     check(!guest_parse_viewport("390", &w, &h) && !guest_parse_viewport("10x10", &w, &h) &&
-            !guest_parse_viewport("390x844px", &w, &h), "bad viewports rejected");
+            !guest_parse_viewport("390x844px", &w, &h) && !guest_parse_viewport("4096x4096", &w, &h),
+            "bad or oversized viewports rejected");
     NSDictionary *enter = guest_key_event(@"enter");
     check([enter[@"key"] isEqualToString:@"Enter"] && [enter[@"keyCode"] intValue] == 13, "named key");
     NSDictionary *a = guest_key_event(@"a");

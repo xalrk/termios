@@ -55,7 +55,7 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     else if (strcmp(action, "status") != 0) {
         char *end = NULL;
         level = strtod(action, &end);
-        if (end == action || *end != '\0' || !(level > 0 && level <= 1)) {
+        if (end == action || *end != '\0' || !(level >= 0.01 && level <= 1)) {
             dprintf(stderr_fd, "usage: %s on | off | LEVEL | status\n", name);
             return GUEST_EXIT_USAGE;
         }
@@ -202,15 +202,29 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dispatch_semaphore_t sampled = dispatch_semaphore_create(0);
         __block CMDeviceMotion *sample = nil;
         motion.deviceMotionUpdateInterval = 0.05;
-        [motion startDeviceMotionUpdatesUsingReferenceFrame:CMAttitudeReferenceFrameXArbitraryCorrectedZVertical
+        // The magnetic-north frame is the one that reports a heading. The
+        // first samples are often uncalibrated, so a calibrated one is awaited
+        // for up to a second, keeping the latest otherwise.
+        bool north = (CMMotionManager.availableAttitudeReferenceFrames &
+                CMAttitudeReferenceFrameXMagneticNorthZVertical) != 0;
+        __block CMDeviceMotion *latest = nil;
+        [motion startDeviceMotionUpdatesUsingReferenceFrame:north ? CMAttitudeReferenceFrameXMagneticNorthZVertical :
+                        CMAttitudeReferenceFrameXArbitraryCorrectedZVertical
                 toQueue:queue withHandler:^(CMDeviceMotion *data, NSError *error) {
-            if (data != nil && sample == nil) {
+            if (data == nil || sample != nil)
+                return;
+            latest = data;
+            if (data.magneticField.accuracy != CMMagneticFieldCalibrationAccuracyUncalibrated) {
                 sample = data;
                 dispatch_semaphore_signal(sampled);
             }
         }];
-        bool got = guest_wait(sampled, 2);
+        guest_wait(sampled, 1);
         [motion stopDeviceMotionUpdates];
+        [queue waitUntilAllOperationsAreFinished];
+        if (sample == nil)
+            sample = latest;
+        bool got = sample != nil;
         if (got && sample != nil) {
             output[@"attitude"] = @{@"roll": @(sample.attitude.roll), @"pitch": @(sample.attitude.pitch),
                     @"yaw": @(sample.attitude.yaw)};
@@ -247,12 +261,21 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 output[@"pressure_error"] = failure ?: @"no reading";
         }
     }
-    __block BOOL proximity_available = NO, near = NO;
+    // The proximity state is only meaningful a moment after monitoring
+    // starts.
+    __block BOOL proximity_available = NO, near = NO, was = NO;
     guest_on_main(5, ^{
         UIDevice *device = UIDevice.currentDevice;
-        BOOL was = device.proximityMonitoringEnabled;
+        was = device.proximityMonitoringEnabled;
         device.proximityMonitoringEnabled = YES;
         proximity_available = device.proximityMonitoringEnabled;
+    });
+    if (proximity_available) {
+        dispatch_semaphore_t pause = dispatch_semaphore_create(0);
+        guest_wait(pause, 0.3);
+    }
+    guest_on_main(5, ^{
+        UIDevice *device = UIDevice.currentDevice;
         near = device.proximityState;
         device.proximityMonitoringEnabled = was;
     });
@@ -357,10 +380,12 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         [parts addObject:guest_string(words[i])];
     // The reason is guest text: shown cleaned, and marked as coming from a
     // Linux program.
-    NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@",
-            guest_clean_text([parts componentsJoinedByString:@" "], true, 200)];
+    NSString *line = guest_clean_line([parts componentsJoinedByString:@" "], 200);
+    NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@", line];
     // Permission check point: capability "auth", target the reason text,
-    // after parsing and before the system prompt.
+    // after parsing and before the system prompt. The reason is free guest
+    // text, so it identifies nothing; a broker should key a grant on the
+    // calling program rather than on the reason.
     if (!guest_foreground(3)) {
         dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
@@ -372,6 +397,9 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         dprintf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "authentication unavailable");
         return 1;
     }
+    int confirmed = confirm_owner_action(@"Confirm with your identity?", line, stderr_fd, name);
+    if (confirmed != 0)
+        return confirmed;
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
     __block BOOL success = NO;
     __block NSString *failure = nil;
@@ -397,6 +425,49 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     return 0;
 }
 
+// Face ID succeeds while the owner simply looks at the phone and shows no
+// reason text, so a request is first shown in an alert of the app's own that
+// needs a deliberate tap (Continue is enabled after a moment). Until the
+// permission broker's consent window takes over at the check points, this is
+// what turns "the owner is present" into "the owner agreed to this".
+static int confirm_owner_action(NSString *title, NSString *detail, int stderr_fd, const char *name) {
+    return guest_run_ui(GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name,
+            ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                message:[detail stringByAppendingString:@"\n\nThis request comes from a program in the Linux guest."]
+                preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                                                       handler:^(UIAlertAction *action) { finish(1); }];
+        UIAlertAction *proceed = [UIAlertAction actionWithTitle:@"Continue" style:UIAlertActionStyleDefault
+                                                        handler:^(UIAlertAction *action) { finish(0); }];
+        proceed.enabled = NO;
+        [alert addAction:cancel];
+        [alert addAction:proceed];
+        alert.preferredAction = cancel;
+        [presenter presentViewController:alert animated:YES completion:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.6 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                proceed.enabled = YES;
+            });
+        }];
+        return alert;
+    }, NULL);
+}
+
+static NSString *keychain_message(OSStatus status) {
+    switch (status) {
+        case errSecMissingEntitlement:
+            return @"the app's signature lacks the keychain entitlement (errSecMissingEntitlement)";
+        case errSecInteractionNotAllowed:
+            return @"the Keychain is not available while the phone is locked";
+        case errSecUserCanceled:
+        case errSecAuthFailed:
+            return @"not authenticated";
+    }
+    NSString *text = CFBridgingRelease(SecCopyErrorMessageString(status, NULL));
+    return [NSString stringWithFormat:@"Keychain error %d%@%@", (int) status, text != nil ? @": " : @"", text ?: @""];
+}
+
 // --- termios secret ---
 
 static NSString *secret_service(void) {
@@ -417,12 +488,12 @@ static bool valid_secret_name(const char *text) {
 }
 
 static void secret_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s set NAME    (value from stdin, or a secure prompt)\n"
+    dprintf(fd, "usage: %s set [-p] NAME    (value from stdin; -p or no readable stdin: a secure prompt)\n"
             "       %s get NAME | delete NAME | list\n", name, name);
 }
 
 // Asks for the value in a native secure text field when stdin cannot be read.
-static NSString *prompt_secret(NSString *secret, int stderr_fd, const char *name) {
+static NSString *prompt_secret(NSString *secret, int stderr_fd, const char *name, int *outcome) {
     __block NSString *value = nil;
     int status = guest_run_ui(GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name,
             ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
@@ -443,6 +514,7 @@ static NSString *prompt_secret(NSString *secret, int stderr_fd, const char *name
         [presenter presentViewController:alert animated:YES completion:nil];
         return alert;
     }, NULL);
+    *outcome = status;
     return status == 0 ? value : nil;
 }
 
@@ -456,8 +528,9 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
     char *positional[argc > 0 ? argc : 1];
     int count;
-    if (!only_options(argc, argv, "", ^bool(char option, const char *value) { return false; }, positional, &count) ||
-            count < 1) {
+    __block bool prompt = false;
+    if (!only_options(argc, argv, "p", ^bool(char option, const char *value) { prompt = true; return true; },
+            positional, &count) || count < 1) {
         secret_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
@@ -489,7 +562,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 if ([item[(__bridge id) kSecAttrAccount] isKindOfClass:NSString.class])
                     [names addObject:item[(__bridge id) kSecAttrAccount]];
         } else if (status != errSecItemNotFound) {
-            dprintf(stderr_fd, "%s: Keychain error %d\n", name, (int) status);
+            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         [names sortUsingSelector:@selector(compare:)];
@@ -499,19 +572,43 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (strcmp(action, "delete") == 0) {
         OSStatus status = SecItemDelete((__bridge CFDictionaryRef) query);
         if (status != errSecSuccess && status != errSecItemNotFound) {
-            dprintf(stderr_fd, "%s: Keychain error %d\n", name, (int) status);
+            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         guest_print_json(stdout_fd, @{@"deleted": @(status == errSecSuccess), @"name": secret});
         return status == errSecSuccess ? 0 : 1;
     }
     if (strcmp(action, "set") == 0) {
-        NSData *value = stdin_fd >= 0 ? guest_read_fd(stdin_fd, SECRET_LIMIT + 1) : nil;
-        if (value == nil) {
-            NSString *typed = prompt_secret(secret, stderr_fd, name);
+        // The old value is deleted before the new one is added, so check
+        // first what would make the add fail: no passcode, or a locked phone.
+        LAContext *check = [LAContext new];
+        if (![check canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) {
+            dprintf(stderr_fd, "%s: set a device passcode first; secrets need one\n", name);
+            return 1;
+        }
+        __block BOOL unlocked = NO;
+        guest_on_main(5, ^{
+            unlocked = UIApplication.sharedApplication.protectedDataAvailable;
+        });
+        if (!unlocked) {
+            dprintf(stderr_fd, "%s: the phone is locked\n", name);
+            return 1;
+        }
+        NSData *value = nil;
+        if (prompt || stdin_fd < 0) {
+            int outcome = 1;
+            NSString *typed = prompt_secret(secret, stderr_fd, name, &outcome);
             if (typed == nil)
-                return 1;
+                return outcome == 0 ? 1 : outcome;
             value = [typed dataUsingEncoding:NSUTF8StringEncoding];
+        } else {
+            value = guest_read_fd(stdin_fd, SECRET_LIMIT);
+            if (value == nil) {
+                if (guest_cancelled())
+                    return 1;
+                dprintf(stderr_fd, "%s: cannot read stdin, or a value over 64 KiB\n", name);
+                return GUEST_EXIT_USAGE;
+            }
         }
         if (value.length > SECRET_LIMIT) {
             dprintf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
@@ -532,7 +629,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         item[(__bridge id) kSecAttrAccessControl] = (__bridge_transfer id) access;
         OSStatus status = SecItemAdd((__bridge CFDictionaryRef) item, NULL);
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: Keychain error %d\n", name, (int) status);
+            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
         guest_print_json(stdout_fd, @{@"stored": @YES, @"name": secret, @"bytes": @(value.length)});
@@ -543,25 +640,44 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
+        int confirmed = confirm_owner_action(@"Read a secret?",
+                [NSString stringWithFormat:@"A Linux program asks to read the secret \"%@\".", secret], stderr_fd, name);
+        if (confirmed != 0)
+            return confirmed;
         LAContext *context = [LAContext new];
         context.localizedReason = [NSString stringWithFormat:@"A Linux program asks to read the secret \"%@\"", secret];
         query[(__bridge id) kSecReturnData] = @YES;
         query[(__bridge id) kSecMatchLimit] = (__bridge id) kSecMatchLimitOne;
         query[(__bridge id) kSecUseAuthenticationContext] = context;
-        // Blocks this guest thread while the system asks for Face ID, Touch ID
-        // or the passcode.
-        CFTypeRef result = NULL;
-        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef) query, &result);
+        // On a queue of its own, so this guest thread can still be cancelled
+        // (the context is then invalidated, which ends the system prompt).
+        dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+        __block OSStatus status = errSecUserCanceled;
+        __block NSData *data = nil;
+        NSDictionary *request = [query copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            CFTypeRef result = NULL;
+            status = SecItemCopyMatching((__bridge CFDictionaryRef) request, &result);
+            if (status == errSecSuccess)
+                data = (__bridge_transfer NSData *) result;
+            dispatch_semaphore_signal(answered);
+        });
+        if (!guest_wait(answered, 120)) {
+            [context invalidate];
+            dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            if (guest_cancelled())
+                return 1;
+            dprintf(stderr_fd, "%s: no answer within 120 s\n", name);
+            return GUEST_EXIT_TIMEOUT;
+        }
         if (status == errSecItemNotFound) {
             dprintf(stderr_fd, "%s: no secret named %s\n", name, positional[1]);
             return 1;
         }
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: %s\n", name, status == errSecUserCanceled || status == errSecAuthFailed ?
-                    "not authenticated" : "Keychain error");
+            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
             return 1;
         }
-        NSData *data = (__bridge_transfer NSData *) result;
         const char *bytes = data.bytes;
         size_t remaining = data.length;
         while (remaining > 0) {
