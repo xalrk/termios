@@ -217,10 +217,11 @@ static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, add
                 *action = (struct sigaction_) {.handler = SIG_DFL_};
         }
     }
+    int_t pidfd = -1;
     if (flags & CLONE_PIDFD_) {
         // Made before the child runs, so it names the child even if the
         // child has already exited by the time the caller looks.
-        int_t pidfd = sys_pidfd_open(task->pid, 0);
+        pidfd = sys_pidfd_open(task->pid, 0);
         if (pidfd < 0 || user_put(pidfd_addr, pidfd)) {
             if (pidfd >= 0)
                 f_close(pidfd);
@@ -247,6 +248,8 @@ static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, add
 
     int start_err = task_start(task);
     if (start_err < 0) {
+        if (pidfd >= 0)
+            f_close(pidfd);
         if (flags & CLONE_VFORK_) {
             task->vfork = NULL;
             cond_destroy(&vfork.cond);
