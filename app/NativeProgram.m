@@ -518,14 +518,7 @@ static int run_program(struct native_program *program, const char *command,
         dprintf(stderr_fd, "%s: %s\n", command, error != NULL ? error : "cannot load native program");
         return NATIVE_EXIT_CANNOT_RUN;
     }
-    // Initialisers have run; most runtimes cannot be started a second time, so
-    // only programs marked repeatable run again. Later runs reuse the loaded
-    // image and its static state. The image is never closed, since leaked
-    // threads may still execute it.
-    pthread_mutex_lock(&run_lock);
-    program->started = true;
-    pthread_mutex_unlock(&run_lock);
-
+    // The image is never closed, since leaked threads may still execute it.
     struct native_run *run = calloc(1, sizeof(*run));
     if (run == NULL) {
         dprintf(stderr_fd, "%s: out of memory\n", command);
@@ -542,13 +535,6 @@ static int run_program(struct native_program *program, const char *command,
         return NATIVE_EXIT_CANNOT_RUN;
     }
 
-    for (char **variable = program->environment; variable != NULL && *variable != NULL; variable++) {
-        const char *equals = strchr(*variable, '=');
-        char *name = strndup(*variable, (size_t) (equals - *variable));
-        if (name == NULL || setenv(name, equals + 1, 1) != 0)
-            dprintf(stderr_fd, "%s: cannot set %s\n", command, *variable);
-        free(name);
-    }
     char **environment = *_NSGetEnviron();
     size_t environment_count = 0;
     while (environment[environment_count] != NULL)
@@ -638,6 +624,13 @@ static int run_program(struct native_program *program, const char *command,
         dprintf(stderr_fd, "%s: cannot start thread: %s\n", command, strerror(err));
         return NATIVE_EXIT_CANNOT_RUN;
     }
+    // The program is now running; most runtimes cannot be started a second
+    // time, so only programs marked repeatable run again. Later runs reuse the
+    // loaded image and its static state. Failures before this point leave the
+    // program runnable.
+    pthread_mutex_lock(&run_lock);
+    program->started = true;
+    pthread_mutex_unlock(&run_lock);
 
     // The guest task waits here until main returns or the program calls exit.
     // Ctrl-C, SIGTERM, SIGHUP, SIGQUIT or SIGKILL sent to the guest task
@@ -867,6 +860,15 @@ void native_programs_init(void) {
                 free(program->environment);
                 *program = (struct native_program) {0};
                 continue;
+            }
+            // Set once here, while startup is single-threaded, rather than per
+            // run while emulator threads may be reading the environment.
+            for (char **variable = program->environment; variable != NULL && *variable != NULL; variable++) {
+                const char *equals = strchr(*variable, '=');
+                char *name = strndup(*variable, (size_t) (equals - *variable));
+                if (name == NULL || setenv(name, equals + 1, 1) != 0)
+                    NSLog(@"native program %@: cannot set %s", framework, *variable);
+                free(name);
             }
             NSLog(@"native program %@: %u command(s) from %s", framework, registered, program->path);
             program_count++;

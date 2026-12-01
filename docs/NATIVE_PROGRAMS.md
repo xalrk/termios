@@ -19,7 +19,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 |---|---|---|
 | `CFBundleExecutable` | string | The program's Mach-O file inside the framework. |
 | `LKNativeCommands` | array of strings | Guest command names that run the program. |
-| `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` before the program starts. |
+| `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
@@ -129,7 +129,8 @@ The app logs the number of pointer slots matched for each symbol.
 - The program reads the guest's stdin only when it is a pipe, a regular file
   or a socket backed by a host descriptor. A terminal, device or in-memory file
   as stdin gives the program `/dev/null`.
-- `LKNativeEnvironment` values stay set in the app's environment after the run.
+- `LKNativeEnvironment` values are set in the app's environment for the whole
+  session.
 - The C `stdin`, `stdout` and `stderr` streams are the app's. Each run starts
   with the buffered input of `stdin` discarded and the error and end-of-file
   state of all three cleared, unless a thread left behind by an earlier run
