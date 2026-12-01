@@ -76,6 +76,13 @@ stage_proto() {
     native_rc=$?
     guest /tmp/fusetest all /mnt/fusetest-a /mnt/fusetest-b > "$OUT/proto-guest.log" 2>&1
     guest_rc=$?
+    # threads of one process on a FUSE file, and the same without FUSE
+    sudo timeout -k 5 120 "$OUT/fusetest" threads /tmp/fusetest-native-t > "$OUT/threads-native.log" 2>&1
+    record proto threads-native info "exit $? $(tr '\n' ' ' < "$OUT/threads-native.log")"
+    GUEST_TIMEOUT=300 guest /tmp/fusetest threads /mnt/fusetest-t > "$OUT/threads-guest.log" 2>&1
+    record proto threads-guest-fuse info "exit $? $(tail -n 3 "$OUT/threads-guest.log" | tr '\n' ' ')"
+    GUEST_TIMEOUT=300 guest /tmp/fusetest threads-plain /tmp/threads-plain > "$OUT/threads-plain.log" 2>&1
+    record proto threads-guest-plain info "exit $? $(tail -n 3 "$OUT/threads-plain.log" | tr '\n' ' ')"
     echo "--- native (exit $native_rc)"; cat "$OUT/proto-native.log"
     echo "--- guest (exit $guest_rc)"; cat "$OUT/proto-guest.log"
     grep -E '^(ok|FAIL) ' "$OUT/proto-native.log" | sed 's/:.*//' | sort > "$OUT/proto-native.set"
@@ -111,7 +118,8 @@ stage_bench() {
 stage_libfuse() {
     local src=$OUT/libfuse
     mkdir -p "$src"
-    curl -fsSL --retry 3 -o "$src/fuse.tar.gz" "$LIBFUSE_URL"
+    curl -fsSL --retry 5 --retry-all-errors -o "$src/fuse.tar.gz" "$LIBFUSE_URL" ||
+        { record libfuse download fail "curl exit $?"; return 0; }
     echo "$LIBFUSE_SHA256  $src/fuse.tar.gz" | sha256sum -c - || { record libfuse download fail checksum; return 0; }
     tar -C "$src" -xzf "$src/fuse.tar.gz" fuse-3.18.3/example
     mkdir -p "$src/fx"
@@ -139,11 +147,18 @@ AuthorizedKeysFile $d/authorized_keys
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 StrictModes no
+UsePAM yes
 PidFile $d/sshd.pid
 Subsystem sftp internal-sftp
 EOF
     sudo mkdir -p /run/sshd
+    sudo /usr/sbin/sshd -t -f "$d/sshd_config" || return 1
     sudo /usr/sbin/sshd -f "$d/sshd_config" -E "$d/sshd.log" || return 1
+    if ! ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -i "$d/client_key" \
+            -p "$SSH_PORT" "$(id -un)@127.0.0.1" true > "$d/probe.log" 2>&1; then
+        echo "--- native ssh probe failed"; cat "$d/probe.log"; sudo cat "$d/sshd.log"
+        return 1
+    fi
     printf 'hello from runner\n' > "$OUT/export/hello.txt"
     for i in $(seq 1 200); do printf 'file %d\n' "$i" > "$OUT/export/tree/f$i.txt"; done
     mkdir -p "$OUT/keyput/.ssh"

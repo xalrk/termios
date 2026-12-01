@@ -14,7 +14,12 @@ try_mount() {
     t0=$(date +%s)
     rclone "$cmd" /tmp/rsrc /mnt/rclone --vfs-cache-mode off --log-file "/tmp/rclone-$cmd.log" --log-level INFO &
     pid=$!
-    if wait_mounted /mnt/rclone 900; then
+    i=0
+    while [ "$i" -lt 900 ] && kill -0 "$pid" 2> /dev/null && ! mounted /mnt/rclone; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if mounted /mnt/rclone; then
         res "$cmd-mount" ok "$(( $(date +%s) - t0 ))s"
         ls /mnt/rclone | grep -q a.txt && res "$cmd-list" ok || res "$cmd-list" fail
         [ "$(cat /mnt/rclone/a.txt)" = "from rclone source" ] && res "$cmd-read" ok || res "$cmd-read" fail

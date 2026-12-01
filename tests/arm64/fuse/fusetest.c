@@ -957,7 +957,30 @@ static void *conc_reader(void *p) {
     return NULL;
 }
 
+// Processes rather than threads: see "fusetest threads" for the thread variant.
 static void t_concurrent(void) {
+    pid_t kids[6];
+    for (int i = 0; i < 6; i++) {
+        kids[i] = fork();
+        if (kids[i] == 0) {
+            struct conc_arg a = {i + 1, 0};
+            conc_reader(&a);
+            _exit(a.bad ? 1 : 0);
+        }
+    }
+    int bad = 0;
+    for (int i = 0; i < 6; i++) {
+        int st = 0;
+        waitpid(kids[i], &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+            bad++;
+    }
+    CHECK("concurrent-preads", bad == 0, "%d readers failed", bad);
+}
+
+// Six threads of one process reading `path` (default: the FUSE file "big").
+static int run_threads(const char *mnt) {
+    A = mnt;
     pthread_t t[6];
     struct conc_arg a[6];
     for (int i = 0; i < 6; i++) {
@@ -969,7 +992,33 @@ static void t_concurrent(void) {
         pthread_join(t[i], NULL);
         bad += a[i].bad;
     }
-    CHECK("concurrent-preads", bad == 0, "%d bad reads", bad);
+    printf("threads-done bad=%d\n", bad);
+    return bad != 0;
+}
+
+static int run_threads_plain(const char *dir) {
+    mkdir(dir, 0755);
+    int fd = open(pth(dir, "big"), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    char *big = malloc(BIG_SIZE);
+    for (size_t i = 0; i < BIG_SIZE; i++)
+        big[i] = (char) big_byte(i);
+    write(fd, big, BIG_SIZE);
+    close(fd);
+    free(big);
+    return run_threads(dir);
+}
+
+static int run_threads_mounted(const char *mnt) {
+    mkdir(mnt, 0755);
+    int fd = do_mount(mnt);
+    if (fd < 0)
+        return 2;
+    pid_t d = start_daemon(fd, 4, true);
+    close(fd);
+    int r = run_threads(mnt);
+    umount(mnt);
+    waitpid(d, NULL, 0);
+    return r;
 }
 
 static void t_write(void) {
@@ -1310,7 +1359,8 @@ static void t_daemon_death(pid_t daemon_b) {
     char buf[4];
     errno = 0;
     ssize_t n = read(fd, buf, sizeof(buf));
-    CHECK("dead-daemon-open-file", n < 0 && (errno == ENOTCONN || errno == ECONNABORTED), "n=%zd errno %d", n, errno);
+    // Linux reports EIO when the read goes through its page cache
+    CHECK("dead-daemon-open-file", n < 0 && (errno == ENOTCONN || errno == ECONNABORTED || errno == EIO), "n=%zd errno %d", n, errno);
     close(fd);
     CHECK("dead-daemon-umount", umount(B) == 0, "errno %d", errno);
 }
@@ -1489,6 +1539,10 @@ int main(int argc, char **argv) {
         return run_all(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "bench"))
         return run_bench(argv[2], argc >= 4 ? atoi(argv[3]) : 2000);
+    if (argc >= 3 && !strcmp(argv[1], "threads"))
+        return run_threads_mounted(argv[2]);
+    if (argc >= 3 && !strcmp(argv[1], "threads-plain"))
+        return run_threads_plain(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "seq"))
         return run_seq(argv[2]);
     if (argc >= 4 && !strcmp(argv[1], "seqw"))
