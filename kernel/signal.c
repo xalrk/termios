@@ -46,8 +46,15 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize);
 static int signalfd_close(struct fd *fd);
 static int signalfd_getflags(struct fd *fd);
 static int signalfd_setflags(struct fd *fd, dword_t flags);
+// Readiness of a signalfd is not modelled; report never ready, as before
+// fs/poll.c started treating fds without a poll operation as always ready.
+static int signalfd_poll(struct fd *fd) {
+    (void) fd;
+    return 0;
+}
 static const struct fd_ops signalfd_ops = {
     .read = signalfd_read,
+    .poll = signalfd_poll,
     .close = signalfd_close,
     .getflags = signalfd_getflags,
     .setflags = signalfd_setflags,

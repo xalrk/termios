@@ -153,6 +153,13 @@ static int epoll_close(struct fd *fd) {
     return 0;
 }
 
+// A nested epoll fd is reported never ready (its pending events are not
+// modelled); fds without a poll operation would otherwise be always ready.
+static int epoll_poll(struct fd *fd) {
+    (void) fd;
+    return 0;
+}
 static struct fd_ops epoll_ops = {
     .close = epoll_close,
+    .poll = epoll_poll,
 };
