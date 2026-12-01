@@ -64,16 +64,16 @@ Each profile is applied with `--yes` on top of `termios setup base`, then checke
 | Rust programs (rg, fd) with stdout redirected to a file in the guest (`stdout-guest-file`) | `base` | fails | 0.1 | 0.1 |  | 15 | 16 |
 | the same with the ish process's own stdout redirected to a host file (Linux CLI) (`cli-stdout-file`) | `base` | fails | 0.1 | 0.1 |  | 15 | 16 |
 | tmux: start a server, run a command in a pane, read the pane (`tmux`) | `base` | works | 0.3 | 0.1 | 7.0x | 23 | 16 |
-| termios-setup base --yes again (nothing to change) (`setup-rerun`) | `base` | works | 3.5 | 0.3 | 10x | 29 | 16 |
-| termios-setup doctor (`doctor`) | `base` | works | 1.4 | 0.3 | 4.0x | 32 | 16 |
-| the first-run hint at login: shown before termios-setup base, gone after (`login-hint`) | `base` | works | 0.1 | 0.1 | 2.0x | 15 | 16 |
+| termios setup base --yes again (nothing to change) (`setup-rerun`) | `base` | works | 3.5 | 0.3 | 10x | 29 | 16 |
+| termios setup doctor (`doctor`) | `base` | works | 1.4 | 0.3 | 4.0x | 32 | 16 |
+| the first-run hint at login: shown before termios setup base, gone after (`login-hint`) | `base` | works | 0.1 | 0.1 | 2.0x | 15 | 16 |
 | install.sh from a source copy into ~/.local, then that copy lists profiles (`archive-install`) | `base` | works | 0.2 | 0.1 | 2.5x | 22 | 16 |
 | sshd on 127.0.0.1 and ssh to it with the new key (`ssh-localhost`) | `git-ssh` | fails | 86.4 | 0.1 |  | 50 | 16 |
 | gh api (authenticated HTTPS request from a Go program) (`gh-api`) | `github-cli` | works | 1.9 | 0.5 | 3.6x | 89 | 46 |
 | sqlite3: 200k-row insert, index, group-by and join (`sqlite-queries`) | `sqlite` | works | 6.6 | 0.2 | 26x | 20 | 16 |
 | run a small C program built against glibc (`glibc-hello`) | `glibc-compat` | works | 0.1 | 0.1 | 1.0x | 16 | 16 |
 | run Ubuntu's jq (glibc build with its libraries) (`glibc-jq`) | `glibc-compat` | fails (native: fails) | 0.1 | 0.1 |  | 16 | 16 |
-| termios-setup doctor agent (`agent-doctor`) | `agent-cli` | fails | 12.7 | 0.9 |  | 33 | 16 |
+| termios setup doctor agent (`agent-doctor`) | `agent-cli` | fails | 12.7 | 0.9 |  | 33 | 16 |
 | tar -cf of 256 MiB of mixed files (`tar-create`) | `base` | works | 0.3 | 0.1 | 2.6x | 15 | 16 |
 | gzip -6 of the 256 MiB tar (`gzip`) | `base` | works | 108 | 6.8 | 16x | 15 | 16 |
 | tuning: gzip -1 of the 256 MiB tar (`gzip-fast`) | `base` | works | 86.2 | 4.5 | 19x | 15 | 16 |

@@ -13,33 +13,33 @@ the `setup-tests` workflow generates.
 
 ## First steps
 
-TermiOS installs `termios-setup` in the guest: the script as
+Termios installs `termios setup` in the guest: the script as
 `/usr/local/bin/termios-setup`, its profiles and checks under
 `/usr/local/share/termios/setup/`. Until the base profile has been applied,
 each login prints a one-line hint (from `/etc/profile.d/termios-setup.sh`).
 On a new phone, run:
 
 ```sh
-termios-setup base
+termios setup base
 ```
 
 These files are managed by the app: an app update that ships a newer
-`termios-setup` replaces them, so local edits there do not last. Custom
+`termios setup` replaces them, so local edits there do not last. Custom
 profiles belong in `~/.config/termios-setup/profiles` (see
 [Custom profiles](#custom-profiles)).
 
 ### A newer version
 
-To use a newer `termios-setup` than the app ships, download the repository
+To use a newer `termios setup` than the app ships, download the repository
 at a branch or commit and install that copy into `~/.local`, which the app
-does not touch and which comes first on `PATH` after `termios-setup base`:
+does not touch and which comes first on `PATH` after `termios setup base`:
 
 ```sh
 cd /tmp
 wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/dev.tar.gz
 tar -xzf termios.tar.gz
 sh termios-dev/tools/setup/install.sh
-~/.local/bin/termios-setup list
+termios setup list
 ```
 
 `install.sh` copies the script to `~/.local/bin` and the profiles to
@@ -225,7 +225,7 @@ certificates, `libgcc` and `libstdc++` for native binaries, tmux, the ncurses
 tools and `inotify-tools`. Add the `node` profile for tools distributed
 through npm.
 
-`termios-setup doctor agent` adds checks for what these tools rely on:
+`termios setup doctor agent` adds checks for what these tools rely on:
 
 | Check | Passes when |
 |---|---|
