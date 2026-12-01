@@ -277,6 +277,13 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
             return 0;
         // Generous limit in case the system never reports the end of speech.
         if (!guest_wait(spoken, 30 + (double) text.length / 5)) {
+            if (guest_cancelled()) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    for (TermiosSpeech *speech in speeches.allObjects)
+                        [speech.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                });
+                return 1;
+            }
             dprintf(stderr_fd, "%s: speech did not finish\n", name);
             return GUEST_EXIT_TIMEOUT;
         }

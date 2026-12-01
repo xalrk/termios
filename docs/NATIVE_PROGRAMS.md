@@ -117,8 +117,15 @@ The app logs the number of pointer slots matched for each symbol.
 - Descriptors 0 to 2 are redirected for the whole process while the program
   runs. Output written after the run by leaked threads goes to the app's own
   descriptors.
-- Guest signals, including Ctrl-C, do not interrupt the program. The guest task
-  waits until the program finishes.
+- Ctrl-C, `SIGTERM`, `SIGHUP` (for example from closing the terminal),
+  `SIGQUIT` or `SIGKILL` sent to the guest task abandons the run: the command
+  returns 128 plus the signal number at once, descriptors 0 to 2 are restored,
+  and the program's threads keep running, since they cannot be stopped safely.
+  The program is then refused until TermiOS restarts. Signals do not reach
+  the program itself.
+- Once the program has finished, output it still writes, for example from a
+  thread holding a duplicate of the output pipe, is forwarded for at most two
+  more seconds; then the guest command completes.
 - The program reads the guest's stdin only when it is a pipe, a regular file
   or a socket backed by a host descriptor. A terminal, device or in-memory file
   as stdin gives the program `/dev/null`.

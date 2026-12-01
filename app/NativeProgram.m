@@ -44,6 +44,7 @@
 #define NATIVE_STUB_DIR "/usr/local/bin"
 #define NATIVE_EXIT_BUSY 125
 #define NATIVE_EXIT_CANNOT_RUN 126
+#define NATIVE_CANCEL_POLL_NS 100000000L
 
 typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
 
@@ -55,6 +56,7 @@ struct native_program {
     char **environment;   // LKNativeEnvironment as KEY=VALUE, NULL-terminated
     bool started;         // has run in this app session
     bool repeatable;      // LKNativeRepeatable: may run again after a run ends
+    bool abandoned;       // a run was cancelled by a guest signal; never run again
     struct native_run *run;
 };
 
@@ -487,10 +489,14 @@ static bool redirect_stdio(const int fds[3], int saved[3]) {
     return true;
 }
 
+enum stream_end { STREAMS_FLUSH, STREAMS_DISCARD, STREAMS_LEAVE };
+
 // saved[i] == -2 means nothing was replaced; -1 means it was closed before.
-static void restore_stdio(int saved[3], bool discard) {
-    stream_operation(stdout, discard ? fpurge : fflush);
-    stream_operation(stderr, discard ? fpurge : fflush);
+static void restore_stdio(int saved[3], enum stream_end end) {
+    if (end != STREAMS_LEAVE) {
+        stream_operation(stdout, end == STREAMS_DISCARD ? fpurge : fflush);
+        stream_operation(stderr, end == STREAMS_DISCARD ? fpurge : fflush);
+    }
     for (int i = 0; i < 3; i++) {
         if (saved[i] == -2)
             continue;
@@ -613,7 +619,7 @@ static int run_program(struct native_program *program, const char *command,
     int saved[3];
     if (!redirect_stdio(fds, saved)) {
         int error = errno;
-        restore_stdio(saved, false);
+        restore_stdio(saved, STREAMS_FLUSH);
         if (null_fd >= 0)
             close(null_fd);
         dprintf(stderr_fd, "%s: cannot redirect standard descriptors: %s\n", command, strerror(error));
@@ -626,28 +632,55 @@ static int run_program(struct native_program *program, const char *command,
     int err = pthread_create(&run->thread, &attr, entry_thread, run);
     pthread_attr_destroy(&attr);
     if (err != 0) {
-        restore_stdio(saved, false);
+        restore_stdio(saved, STREAMS_FLUSH);
         if (null_fd >= 0)
             close(null_fd);
         dprintf(stderr_fd, "%s: cannot start thread: %s\n", command, strerror(err));
         return NATIVE_EXIT_CANNOT_RUN;
     }
 
-    // Guest signals do not reach the program; the guest task waits here until
-    // main returns or the program calls exit.
+    // The guest task waits here until main returns or the program calls exit.
+    // Ctrl-C, SIGTERM, SIGHUP, SIGQUIT or SIGKILL sent to the guest task
+    // abandons the run instead: the program's threads keep running (they
+    // cannot be stopped safely), and the program is not run again.
+    struct native_cancel cancel;
+    bool cancellable = native_cancel_begin(current, &cancel);
+    int signo = 0;
     pthread_mutex_lock(&run_lock);
-    while (!run->done)
-        pthread_cond_wait(&run_cond, &run_lock);
+    while (!run->done) {
+        if (cancellable && (signo = native_cancel_signal(&cancel)) != 0)
+            break;
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_nsec += NATIVE_CANCEL_POLL_NS;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+    }
+    bool abandoned = !run->done;
+    if (abandoned)
+        program->abandoned = true;
     bool joinable = run->entry_finished;
     int status = run->status;
     bool discard = run->discard_output;
     pthread_mutex_unlock(&run_lock);
+    if (cancellable)
+        signo = native_cancel_finish(current, &cancel);
     if (joinable)
         pthread_join(run->thread, NULL);
     else
         pthread_detach(run->thread);
 
-    restore_stdio(saved, discard);
+    // An abandoned program may hold a stream's lock; leave the streams alone.
+    restore_stdio(saved, abandoned ? STREAMS_LEAVE : discard ? STREAMS_DISCARD : STREAMS_FLUSH);
+    if (abandoned) {
+        if (null_fd >= 0)
+            close(null_fd);
+        dprintf(stderr_fd, "%s: interrupted; the program's threads keep running until TermiOS restarts\n", command);
+        return 128 + (signo != 0 ? signo : SIGINT_);
+    }
     if (null_fd >= 0)
         close(null_fd);
     return status & 0xff;
@@ -672,6 +705,8 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     const char *refusal = NULL;
     if (program_running)
         refusal = "another native program is running";
+    else if (program->abandoned)
+        refusal = "an interrupted run of this program is still running; restart TermiOS to run it again";
     else if (program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";
     else

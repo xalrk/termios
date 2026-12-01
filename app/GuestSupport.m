@@ -13,8 +13,13 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/stat.h"
+#include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
+#define GUEST_WAIT_SLICE 0.1
+
+// The calling guest task's cancellation token while a command runs.
+static __thread struct native_cancel *cancel_token;
 
 extern struct mount *g_fakefs_mount;
 
@@ -41,10 +46,31 @@ bool guest_parse_seconds(const char *text, double *seconds) {
     return true;
 }
 
+bool guest_cancelled(void) {
+    return cancel_token != NULL && native_cancel_signal(cancel_token) != 0;
+}
+
+int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
+        int stdin_fd, int stdout_fd, int stderr_fd) {
+    struct native_cancel token;
+    bool cancellable = native_cancel_begin(current, &token);
+    cancel_token = cancellable ? &token : NULL;
+    int status = handler(argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    cancel_token = NULL;
+    int signo = cancellable ? native_cancel_finish(current, &token) : 0;
+    return signo != 0 ? 128 + signo : status;
+}
+
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
-    dispatch_time_t deadline = seconds > 0 ?
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC)) : DISPATCH_TIME_FOREVER;
-    return dispatch_semaphore_wait(semaphore, deadline) == 0;
+    double waited = 0;
+    for (;;) {
+        double slice = seconds > 0 && seconds - waited < GUEST_WAIT_SLICE ? seconds - waited : GUEST_WAIT_SLICE;
+        if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (slice * NSEC_PER_SEC))) == 0)
+            return true;
+        waited += slice;
+        if (guest_cancelled() || (seconds > 0 && waited >= seconds))
+            return false;
+    }
 }
 
 void guest_print_json(int fd, NSDictionary *object) {
@@ -142,7 +168,8 @@ int guest_run_ui(double seconds, guest_ui_start start) {
             finish(GUEST_EXIT_TIMEOUT);
             [visible.presentingViewController dismissViewControllerAnimated:YES completion:nil];
         });
-        guest_wait(done, 0);
+        // Not cancellable: the dismissal above always finishes promptly.
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     }
     return status;
 }

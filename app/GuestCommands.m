@@ -60,6 +60,8 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             }];
         });
         if (!guest_wait(done, OPEN_TIMEOUT_SECONDS)) {
+            if (guest_cancelled())
+                return 1;
             dprintf(stderr_fd, "%s: no answer from the system; the link may still open\n", name);
             return 0;
         }
@@ -140,6 +142,8 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             dispatch_semaphore_signal(authorized);
         }];
         if (!guest_wait(authorized, AUTHORIZATION_TIMEOUT_SECONDS)) {
+            if (guest_cancelled())
+                return 1;
             dprintf(stderr_fd, "%s: no answer to the notification permission request\n", name);
             return 1;
         }
@@ -164,6 +168,8 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             dispatch_semaphore_signal(posted);
         }];
         if (!guest_wait(posted, NOTIFY_TIMEOUT_SECONDS)) {
+            if (guest_cancelled())
+                return 1;
             dprintf(stderr_fd, "%s: no answer from the notification system\n", name);
             return 1;
         }
@@ -249,7 +255,7 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
         int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) guest_file;
     const struct guest_command *command = context;
-    return command->handler(argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    return guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd);
 }
 
 // Output is forwarded byte for byte (JSON and files written to stdout stay

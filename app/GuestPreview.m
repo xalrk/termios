@@ -69,6 +69,7 @@ static NSString *const console_script =
 @property NSString *snapshotError;
 @property dispatch_semaphore_t ready;
 @property dispatch_semaphore_t closed;
+@property (weak) id controller;
 @end
 
 @implementation TermiosPreviewRun
@@ -330,6 +331,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             }
             TermiosPreviewController *controller = [TermiosPreviewController new];
             controller.run = run;
+            run.controller = controller;
             UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
             // Close only with the button, so the command always learns of it.
             if (@available(iOS 13.0, *))
@@ -339,7 +341,10 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         if (!guest_wait(run.ready, timeout + wait + PREVIEW_READY_MARGIN)) {
             dispatch_sync(dispatch_get_main_queue(), ^{
                 run.consoleFd = -1;
+                [(TermiosPreviewController *) run.controller close];
             });
+            if (guest_cancelled())
+                return 1;
             dprintf(stderr_fd, "%s: the preview did not respond\n", name);
             return GUEST_EXIT_TIMEOUT;
         }
@@ -371,9 +376,11 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         guest_print_json(stdout_fd, summary);
 
         // Automated runs close the sheet themselves; otherwise wait for Close.
-        guest_wait(run.closed, run.closeWhenDone ? PREVIEW_CLOSE_WAIT : 0);
+        bool closed = guest_wait(run.closed, run.closeWhenDone ? PREVIEW_CLOSE_WAIT : 0);
         dispatch_sync(dispatch_get_main_queue(), ^{
             run.consoleFd = -1;
+            if (!closed)
+                [(TermiosPreviewController *) run.controller close];
         });
         if (run.timedOut)
             return GUEST_EXIT_TIMEOUT;

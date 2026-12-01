@@ -12,8 +12,10 @@ only runs if the app could not handle the command, and then exits with status
 127. Output is passed to the guest byte for byte.
 
 The commands run on the calling guest task with the legacy handler contract.
-Arguments that begin with `/` arrive as host paths, and guest signals such as
-Ctrl-C do not interrupt them. Commands that take file names read and write
+Arguments that begin with `/` arrive as host paths. Ctrl-C, `SIGTERM`,
+`SIGHUP`, `SIGQUIT` and `SIGKILL` cancel a waiting command within about 0.1
+seconds: it closes any sheet or alert it showed and exits with 128 plus the
+signal number. Commands that take file names read and write
 those files through the guest filesystem, so symbolic links and ownership
 behave as they do for Linux programs.
 

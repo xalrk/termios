@@ -31,8 +31,15 @@ bool guest_wants_help(int argc, char **argv);
 NSString *guest_string(const char *argument);
 // Parses a non-negative number of seconds; false if the text is not one.
 bool guest_parse_seconds(const char *text, double *seconds);
-// Waits on a semaphore; seconds <= 0 waits without a limit.
+// Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
+// timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);
+// True once Ctrl-C, SIGTERM, SIGHUP, SIGQUIT or SIGKILL has cancelled the
+// running command; it then exits with 128 plus the signal number.
+bool guest_cancelled(void);
+// Runs a command handler with guest signals delivered as cancellation.
+int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
+        int stdin_fd, int stdout_fd, int stderr_fd);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.

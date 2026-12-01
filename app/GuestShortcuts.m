@@ -139,7 +139,9 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 [shortcut_waits removeObjectForKey:identifier];
             });
             // The callback may have arrived while the entry was being removed.
-            if (!guest_wait(wait.done, 0.001)) {
+            if (dispatch_semaphore_wait(wait.done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC)) != 0) {
+                if (guest_cancelled())
+                    return 1;
                 dprintf(stderr_fd, "%s: no answer from Shortcuts within %g s\n", name, seconds);
                 return GUEST_EXIT_TIMEOUT;
             }
