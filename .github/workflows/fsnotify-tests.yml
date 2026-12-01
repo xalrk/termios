@@ -5,6 +5,12 @@ on:
   push:
     branches:
       - 'feature/fsnotify'
+      - integration
+    paths:
+      - 'kernel/**'
+      - 'fs/**'
+      - 'tests/arm64/fsnotify/**'
+      - '.github/workflows/fsnotify-tests.yml'
 
 permissions:
   contents: read
