@@ -49,6 +49,7 @@ struct rowcol {
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
 @property (nullable) NSString *linkAtPress;
+@property NSUInteger linkLookup;
 @property BOOL capsLockHeld;
 @property UIView *findBar;
 @property UITextField *findField;
@@ -186,6 +187,10 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
+        // The session left behind loses focus (a focus-out report, an
+        // unfocused cursor).
+        if (_terminal != terminal && _terminal.loaded)
+            [_terminal.webView evaluateJavaScript:@"exports.setFocused(false)" completionHandler:nil];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
@@ -862,10 +867,12 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (void)findLinkAtPoint:(CGPoint)point {
     self.linkAtPress = nil;
+    // Only the answer for the latest press counts.
+    NSUInteger press = ++self.linkLookup;
     __weak TerminalView *weakSelf = self;
     NSString *script = [NSString stringWithFormat:@"exports.linkAt?.(%f,%f) ?? null", point.x, point.y];
     [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
-        if (error != nil || ![result isKindOfClass:NSString.class])
+        if (error != nil || ![result isKindOfClass:NSString.class] || weakSelf.linkLookup != press)
             return;
         if (terminalLinkRefusal([NSURL URLWithString:result]) == nil)
             weakSelf.linkAtPress = result;
@@ -1049,7 +1056,8 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 }
 
 - (void)findQueryChanged:(id)sender {
-    [self findNext:YES];
+    // Typing refines the current match instead of moving to the next one.
+    [self findNext:YES incremental:YES];
 }
 
 - (void)findNextFromField:(id)sender {
@@ -1066,6 +1074,10 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 }
 
 - (void)findNext:(BOOL)forward {
+    [self findNext:forward incremental:NO];
+}
+
+- (void)findNext:(BOOL)forward incremental:(BOOL)incremental {
     NSString *query = self.findField.text;
     if (self.findBar.superview == nil || query.length == 0) {
         self.findCount.text = @"";
@@ -1076,8 +1088,8 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     if (json == nil)
         return;
     NSString *argument = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d) ?? false", argument,
-                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1];
+    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d, %@) ?? false", argument,
+                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1, incremental ? @"true" : @"false"];
     __weak TerminalView *weakSelf = self;
     [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         if (![result boolValue])
@@ -1260,7 +1272,8 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
-static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
+// Control with 3, 4, 5, 7 and 8 gives ESC, FS, GS, US and DEL as on xterm.
+static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ 34578";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {

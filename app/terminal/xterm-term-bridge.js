@@ -554,7 +554,9 @@ if (typeof module === 'object' && module.exports)
     term.onScroll(scheduleScrollSync);
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
-    term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    // The app needs only whether something is selected and a short sample;
+    // copying reads the whole selection when asked.
+    term.onSelectionChange(() => native.selectionChanged(term.getSelection().slice(0, 4096)));
     for (const prefix of ['>', '<', '=', '?']) {
         term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
             const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
@@ -872,11 +874,12 @@ if (typeof module === 'object' && module.exports)
         },
         // Finds text in the scrollback, forward (1) or backward (-1) from
         // the current match. Match counts arrive as searchResults messages.
-        search(query, caseSensitive, direction) {
+        search(query, caseSensitive, direction, incremental) {
             if (!searchAddon || !query)
                 return false;
             const options = {
                 caseSensitive: !!caseSensitive,
+                incremental: !!incremental && direction >= 0,
                 decorations: {
                     matchBackground: '#665c00',
                     matchOverviewRuler: '#d0b000',
