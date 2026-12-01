@@ -45,6 +45,11 @@ for lane in "${lanes[@]}"; do
     timeout -k 3 "$TIMEOUT_S" "$ISH_BIN" -r "$ROOT" "/thread-churn-$lane" 0 1000 > /dev/null 2> "$TMP/$lane-alone.err" || true
     echo "info $lane without spinners: $(cat "$TMP/$lane-alone.err")"
 done
+# Where the time of a glibc thread goes: the longest pauses between system
+# calls in a traced run of a few threads.
+ISH_SYSTRACE=1 timeout -k 3 60 "$ISH_BIN" -r "$ROOT" /thread-churn-glibc 0 5 > /dev/null 2> "$TMP/trace.err" || true
+awk '/^\[sc\]/ { t = $2 + 0; if (prev != "" && t - pt > 0.005) printf "info pause %.1f ms\n  after  %s\n  before %s\n", (t - pt) * 1000, prev, $0; pt = t; prev = $0 }' \
+    "$TMP/trace.err" | head -n 60
 if [ "$failed" != 0 ]; then
     echo 'thread-churn: FAILED'
     exit 1
