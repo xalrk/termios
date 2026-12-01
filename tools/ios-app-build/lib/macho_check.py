@@ -244,6 +244,8 @@ def checks(info, platform):
     paths = {d["path"] for d in info["dylibs"]}
     # Weak lookup is how weak definitions such as C++ operator new are bound.
     unbound = [name for name, lib in info["imports"] if lib not in paths and lib != "weak-lookup"]
+    pagezero = info["segments"].get("__PAGEZERO", {})
+    text = info["segments"].get("__TEXT", {})
     return {
         "arm64": info["cputype"] == hex(CPU_TYPE_ARM64),
         "MH_EXECUTE": info["filetype"] == "MH_EXECUTE",
@@ -260,7 +262,15 @@ def checks(info, platform):
         "Objective-C class list": bool(info["objc_classes"]),
         "every import bound to a linked library or weak lookup": not unbound,
         "not encrypted": not info.get("encrypted", False),
-        "at least 256 bytes free after load commands": info.get("header_free_bytes", 0) >= 256,
+        # Installers that run apps inside their own process (LiveContainer's
+        # README, "How does it work?") rewrite __PAGEZERO to 0x4000 bytes at
+        # 0xFFFFC000, change MH_EXECUTE to MH_DYLIB, inject a load command for
+        # their TweakLoader, dlopen the executable and jump to its entry point.
+        # That needs the standard layout, PIE, LC_MAIN and free header space.
+        "in-process loaders: standard __PAGEZERO and __TEXT layout": (
+            pagezero.get("vmaddr") == "0x0" and pagezero.get("vmsize") == hex(1 << 32)
+            and text.get("vmaddr") == hex(1 << 32)),
+        "in-process loaders: at least 1024 bytes free after load commands": info.get("header_free_bytes", 0) >= 1024,
     }
 
 
