@@ -49,6 +49,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | ARM64 decoder, gadget interpreter, memory model, userspace kernel and host boundaries. |
 | [NATIVE_OFFLOAD.md](NATIVE_OFFLOAD.md) | Startup registration, legacy/cooperative ownership, guest VFS, cancellation, restricted TCP and test-only local-copy contracts. |
+| [FSNOTIFY.md](FSNOTIFY.md) | File-change notification: the guest inotify implementation, its watch model, limits and host-watch backend. |
 | [HOST_BUS.md](HOST_BUS.md) | The host bus: a guest-to-app message channel at `/dev/termios-bus`, its protocol, policy and client tool. |
 | [MEMORY_ADMISSION.md](MEMORY_ADMISSION.md) | Portable default-off admission, conservative backing debt, Linux sampling and deferred Darwin contract. |
 | [NETLINK_TAILSCALE.md](NETLINK_TAILSCALE.md) | Opt-in read-only interface discovery in the Linux command-line build, an isolated Tailscale probe and networking limits. |
