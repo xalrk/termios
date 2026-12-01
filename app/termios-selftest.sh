@@ -810,7 +810,7 @@ i_clipboard() {
     clip_round_trip
 }
 i_keepalive() {
-    step "Background test: keep-alive is switched on, then a heartbeat is written every second for 90 seconds. Lock the phone now and unlock it after about a minute. Then come back to TermiOS."
+    step "Background test: keep-alive is switched on (if iOS asks for location access, allow it), then a heartbeat is written every second for 90 seconds. Lock the phone now and unlock it after about a minute. Then come back to TermiOS."
     termios keepalive on > "$W/cmd.out" 2>&1
     rm -f "$W/heartbeat" "$W/locked-io"
     if have_probe; then
