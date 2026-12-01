@@ -120,7 +120,7 @@ separate deferred gate, not a Linux prerequisite.
 overflow checks, write-lock revalidation and single-page allocation fallback.
 It is **not connected to current fault allocation paths**. Synthetic 16KiB
 selection tests are not real 16KiB allocation/performance evidence. This host's
-4096-byte pages select one page; multi-page optimisation remains deferred.
+4096-byte pages select one page; multi-page optimisation is deferred.
 
 Profiling/matching, instruction-count guards, semantic/restart tests and frozen
 workload oracles can be shared. Host emitters, ELF/Mach-O packaging, signing and
@@ -143,5 +143,5 @@ BUILD_DIR="$PWD/build-arm64-linux" bash tests/arm64/upstream/run-offload-io.sh
 ```
 
 See [Linux held-out qualification](reports/audits/HELDOUT_LINUX_2026-11-15.md)
-and [tranche receipt](reports/audits/MEMORY_ADMISSION_LINUX_2026-11-15.md)
+and [Linux admission receipt](reports/audits/MEMORY_ADMISSION_LINUX_2026-11-15.md)
 for exact evidence and its limitations.
