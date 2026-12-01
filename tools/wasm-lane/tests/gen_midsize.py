@@ -423,14 +423,13 @@ def cap(name):
     return name[0].upper() + name[1:]
 
 
-def domain_files(name, index, seeded_error):
+def domain_files(name, index, seeded_error, other):
     N = cap(name)
     fields = FIELD_SETS[index % len(FIELD_SETS)]
     numeric = next((f for f, t in fields if t == "number"), None)
     textual = next(f for f, t in fields if t == "string")
     shape = ",\n".join("  %s: %s" % (f, SCHEMA[t]) for f, t in fields)
     sample = ", ".join("%s: %s" % (f, SAMPLE[t]) for f, t in fields)
-    other = DOMAINS[(index + 1) % len(DOMAINS)]
     files = {}
     files["model.ts"] = """import * as s from "../../core/schema";
 import type { Entity } from "../../core/store";
@@ -622,10 +621,12 @@ def generate(out, count):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w") as f:
             f.write(text.lstrip())
-    names = DOMAINS[:count]
+    # Beyond the 40 names, domains repeat them with a number (order2, ...).
+    names = [DOMAINS[i % len(DOMAINS)] + ("" if i < len(DOMAINS) else str(i // len(DOMAINS) + 1))
+             for i in range(count)]
     for i, name in enumerate(names):
         seeded = (i % 9 == 4) + 2 * (i % 13 == 7) + 3 * (i % 17 == 11)
-        for file, text in domain_files(name, i, min(seeded, 3)).items():
+        for file, text in domain_files(name, i, min(seeded, 3), names[(i + 1) % len(names)]).items():
             full = os.path.join(out, "src", "domains", name, file)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w") as f:
