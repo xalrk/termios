@@ -50,6 +50,8 @@ rm -rf "$stage"
 mkdir -p "$stage/bench/repo"
 cp "$here"/workloads/*.js "$here"/workloads/*.mjs "$stage/bench/"
 python3 -I "$here/bench.py" bundle "$stage/bench/bundle.mjs" "$bundle_mib"
+# A smaller bundle for the repeated environment-setting runs (bench.py env).
+python3 -I "$here/bench.py" bundle "$stage/bench/bundle-small.mjs" 6
 tar -C "$src" --exclude=.git --exclude='./build-*' --exclude='./*-fakefs' --exclude=./ci-reports -cf - . |
     tar -C "$stage/bench/repo" -xf -
 (

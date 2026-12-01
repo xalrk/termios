@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - ci/linux-tests
+      - fix/stdio-poll-write
 
 permissions:
   contents: read
@@ -23,6 +24,8 @@ env:
   # in scripts/package-bun-rootfs.py. Checksum from the release SHASUMS256.txt.
   HOST_BUN_VERSION: 1.4.4
   HOST_BUN_SHA256: baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+  # Bun's profile build (same release, with symbols) for the dispatch profile.
+  BUN_PROFILE_SHA256: 4f29d5b17634bb35c9256fd9659cc2a279fadb35470ede781ca8a70a482405fd
 
 jobs:
   linux:
@@ -54,6 +57,8 @@ jobs:
               test-arm64-proc-mem-seek 300
               test-arm64-lseek-width 300
               test-arm64-poll-regular 300
+              test-arm64-stdio-poll 300
+              test-arm64-flock-nb 300
               test-arm64-poke-stress 300
               test-arm64-proc-exit-race 600
               test-arm64-block-hash 300
@@ -110,7 +115,7 @@ jobs:
           # Command-line, TUI and network corner cases in the Alpine guest.
           - suite: cli
             minutes: 40
-            known: test-arm64-cli-corner-smoke~filtered
+            known: ''
             note: >-
               The unfiltered `test-arm64-cli-corner-smoke` passes without testing
               anything: it detects the guest platform from the last output line,
@@ -122,6 +127,36 @@ jobs:
           # Interpreter versus native speed (tests/linux-ci/bench.py).
           - suite: bench
             minutes: 45
+            known: ''
+            targets: ''
+          # Bun under the interpreter with JavaScriptCore and allocator
+          # settings (guest only; bench.py env).
+          - suite: bun-env-import
+            minutes: 45
+            known: ''
+            targets: ''
+            env_workloads: import
+            env_repeats: 3
+          - suite: bun-env-cpu-nojit
+            minutes: 45
+            known: ''
+            targets: ''
+            env_workloads: cpu-nojit
+            env_repeats: 5
+          - suite: bun-env-cpu-jit
+            minutes: 45
+            known: ''
+            targets: ''
+            env_workloads: cpu-jit
+            env_repeats: 3
+          # Failing system calls of a Bun program, emulator against native
+          # strace, and an instruction profile of Bun (tests/linux-ci/bun-diag.sh).
+          - suite: bun-trace
+            minutes: 40
+            known: ''
+            targets: ''
+          - suite: bun-profile
+            minutes: 50
             known: ''
             targets: ''
     env:
@@ -142,7 +177,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
-            libsqlite3-dev libarchive-dev python3 debootstrap debian-archive-keyring
+            libsqlite3-dev libarchive-dev python3 debootstrap debian-archive-keyring strace
 
       - name: Install host Bun
         run: |
@@ -193,7 +228,7 @@ jobs:
             REPORT_DIR="$REPORTS/make" || echo "TARGETS_FAILED=1" >> "$GITHUB_ENV"
 
       - name: Prepare benchmark guest
-        if: matrix.suite == 'bench'
+        if: matrix.suite == 'bench' || startsWith(matrix.suite, 'bun-env')
         env:
           BASE_ARCHIVE: ${{ runner.temp }}/rootfs/alpine-bun-root.tar.gz
         run: |
@@ -210,6 +245,35 @@ jobs:
             --prepare-json "$RUNNER_TEMP/bench-work/prepare.json" --budget 1500 2>&1 |
             tee "$REPORTS/bench.log"
           cp "$RUNNER_TEMP/bench-work/prepare.json" "$REPORTS/"
+
+      - name: Bun environment matrix
+        if: startsWith(matrix.suite, 'bun-env')
+        env:
+          WORKLOADS: ${{ matrix.env_workloads }}
+          REPEATS: ${{ matrix.env_repeats }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 -I tests/linux-ci/bench.py env --ish build-arm64-linux/ish --fakefs alpine-arm64-fakefs \
+            --out "$REPORTS" --workloads $WORKLOADS --repeats "$REPEATS" --budget 2100 2>&1 | tee "$REPORTS/bun-env.log"
+
+      - name: Bun system call trace
+        if: matrix.suite == 'bun-trace'
+        run: |
+          meson setup build-strace -Dguest_arch=arm64 --buildtype=release -Dlog=strace >/dev/null
+          ninja -C build-strace ish >/dev/null
+          bash tests/linux-ci/bun-diag.sh trace build-arm64-linux/ish build-strace/ish alpine-arm64-fakefs \
+            "$RUNNER_TEMP/rootfs/alpine-bun-root.tar.gz" "$RUNNER_TEMP/bun-trace" "$REPORTS" 2>&1 | tee "$REPORTS/bun-trace.log"
+
+      - name: Bun instruction profile
+        if: matrix.suite == 'bun-profile'
+        run: |
+          make build-arm64-profile-exact >/dev/null
+          zip="$RUNNER_TEMP/bun-profile.zip"
+          curl --fail --location --retry 3 --silent --show-error --output "$zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${HOST_BUN_VERSION}/bun-linux-aarch64-musl-profile.zip"
+          echo "${BUN_PROFILE_SHA256}  $zip" | sha256sum -c -
+          bash tests/linux-ci/bun-diag.sh profile build-arm64-profile-exact/ish alpine-arm64-fakefs "$zip" \
+            "$RUNNER_TEMP/bun-profile" "$REPORTS" 2>&1 | tee "$REPORTS/bun-profile.log"
 
       - name: Summary
         if: always()
@@ -232,6 +296,9 @@ jobs:
               printf '%s\n' "$NOT_RUN"
               echo
             fi
+            for f in bun-env.md bun-trace.md bun-profile.md; do
+              if [ -f "$REPORTS/$f" ]; then cat "$REPORTS/$f"; echo; fi
+            done
             if [ -f "$REPORTS/bench.md" ]; then
               echo "Median wall time per fresh process; ratio is guest / native. Same binaries on both sides."
               echo
