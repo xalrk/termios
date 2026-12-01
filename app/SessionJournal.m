@@ -11,6 +11,7 @@
 #include <os/proc.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #import "SessionJournal.h"
@@ -18,16 +19,26 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/path.h"
-#include "fs/real.h"
+#include "fs/dev.h"
+#include "fs/devices.h"
+#include "fs/dyndev.h"
+#include "fs/stat.h"
+#include "kernel/errno.h"
+#import "JournalRecord.h"
+#include "SafeFile.h"
 
 #define JOURNAL_VERSION 1
 #define EVENT_FORMAT_VERSION 1
 #define HEARTBEAT_SECONDS 60
 #define MEMORY_REFRESH_SECONDS 30
 #define LOG_LIMIT (256 * 1024)
+#define TAIL_LIMIT (64 * 1024)
+#define EXPORT_LINES 1000
 #define GAP_INTERVAL 2.0
 #define GAP_THRESHOLD 3.0
 #define MAX_MEMORY_WATCHERS 8
+#define MAX_PAYLOADS 8
+#define LAUNCH_COUNTER @"launch-attempts"
 
 void keepalive_on_main(dispatch_block_t block) {
     if (NSThread.isMainThread)
@@ -36,55 +47,43 @@ void keepalive_on_main(dispatch_block_t block) {
         dispatch_sync(dispatch_get_main_queue(), block);
 }
 
-// --- Files ---
+// --- Private state ---
+//
+// The app's own records live in Library/Application Support/TermiOS/state,
+// which is never mounted into the guest. Guest programs see read-only copies
+// through device nodes under /run/termios (see Exports below); nothing the
+// guest writes is ever read back by the app.
 
-NSString *journal_run_directory(void) {
+NSString *journal_state_directory(void) {
     static NSString *directory;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
                 YES).firstObject;
-        directory = [[support stringByAppendingPathComponent:@"TermiOS"] stringByAppendingPathComponent:@"run"];
+        NSString *app = [support stringByAppendingPathComponent:@"TermiOS"];
+        directory = [app stringByAppendingPathComponent:@"state"];
         // Writable while the phone is locked once it has been unlocked after
         // a restart; the system default, stated so nothing narrows it.
         [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
-                attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication} error:nil];
+                attributes:@{NSFileProtectionKey: NSFileProtectionCompleteUntilFirstUserAuthentication,
+                NSFilePosixPermissions: @0700} error:nil];
     });
     return directory;
 }
 
-static NSString *run_path(NSString *name) {
-    return [journal_run_directory() stringByAppendingPathComponent:name];
+static NSString *state_path(NSString *name) {
+    return [journal_state_directory() stringByAppendingPathComponent:name];
 }
 
-void journal_write_json(NSString *name, NSDictionary *object) {
+static void write_private(NSString *name, NSData *data) {
+    safe_write_atomic(journal_state_directory().fileSystemRepresentation, name.UTF8String, data.bytes, data.length);
+}
+
+static NSData *json_data(NSDictionary *object) {
     if (![NSJSONSerialization isValidJSONObject:object])
-        return;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:object
-            options:NSJSONWritingSortedKeys | NSJSONWritingPrettyPrinted error:nil];
-    NSString *path = run_path(name);
-    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
-            withIntermediateDirectories:YES attributes:nil error:nil];
-    [data writeToFile:path options:NSDataWritingAtomic |
-            NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil];
-}
-
-static void append_line(NSString *name, NSString *line) {
-    NSString *path = run_path(name);
-    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
-    if (attributes.fileSize > LOG_LIMIT) {
-        NSString *rotated = [path stringByAppendingString:@".1"];
-        [NSFileManager.defaultManager removeItemAtPath:rotated error:nil];
-        [NSFileManager.defaultManager moveItemAtPath:path toPath:rotated error:nil];
-    }
-    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-    if (fd < 0)
-        return;
-    // One write, so lines from different threads do not interleave.
-    ssize_t written = write(fd, data.bytes, data.length);
-    (void) written;
-    close(fd);
+        return nil;
+    return [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys |
+            NSJSONWritingPrettyPrinted error:nil];
 }
 
 static NSString *iso_time(double wall) {
@@ -97,13 +96,205 @@ static NSString *now_text(void) {
     return iso_time(NSDate.date.timeIntervalSince1970);
 }
 
-void journal_mount(void) {
-    NSString *directory = journal_run_directory();
-    generic_mkdirat(AT_PWD, "/run", 0755);
+bool journal_launch_guard_begin(int limit) {
+    int count = launch_count_increment(journal_state_directory().fileSystemRepresentation,
+            LAUNCH_COUNTER.UTF8String);
+    if (count > limit) {
+        launch_count_reset(journal_state_directory().fileSystemRepresentation, LAUNCH_COUNTER.UTF8String);
+        return true;
+    }
+    return false;
+}
+
+void journal_launch_guard_end(void) {
+    launch_count_reset(journal_state_directory().fileSystemRepresentation, LAUNCH_COUNTER.UTF8String);
+}
+
+// --- Exports: read-only copies for the guest ---
+//
+// Each file under /run/termios is a character device whose read returns a
+// snapshot taken when it is opened. There is no shared directory: the guest
+// may delete or replace the nodes in its own filesystem, which changes only
+// its own view.
+
+static const char *const export_names[] = {
+    "keepalive.json", "events.log", "gaps.log", "last-exit.json", "journal.json", "memory.json", "memory.log",
+    "exit-counts.json", "metrickit.json",
+};
+#define EXPORT_COUNT (sizeof(export_names) / sizeof(export_names[0]))
+
+static NSObject *exports_lock;
+static NSMutableDictionary<NSString *, NSData *> *export_data;
+static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *export_lines;
+static NSMutableArray<NSData *> *metrickit_payloads;
+
+static void exports_init(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        exports_lock = [NSObject new];
+        export_data = [NSMutableDictionary dictionary];
+        export_lines = [NSMutableDictionary dictionary];
+        metrickit_payloads = [NSMutableArray array];
+    });
+}
+
+void journal_export_set(NSString *name, NSData *data) {
+    exports_init();
+    @synchronized (exports_lock) {
+        export_data[name] = data;
+    }
+}
+
+static void export_add_line(NSString *name, NSString *line) {
+    exports_init();
+    @synchronized (exports_lock) {
+        NSMutableArray *lines = export_lines[name];
+        if (lines == nil)
+            export_lines[name] = lines = [NSMutableArray array];
+        [lines addObject:line];
+        if (lines.count > EXPORT_LINES)
+            [lines removeObjectsInRange:NSMakeRange(0, lines.count - EXPORT_LINES)];
+    }
+}
+
+// Appends to the private log and to the export's lines.
+static void append_line(NSString *name, NSString *line) {
+    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    safe_append(state_path(name).fileSystemRepresentation, data.bytes, data.length, LOG_LIMIT);
+    export_add_line(name, line);
+}
+
+// Seeds an export's lines with the end of the private log from earlier runs.
+static void load_tail(NSString *name) {
+    char *bytes = NULL;
+    size_t length = 0;
+    if (safe_read_tail(state_path(name).fileSystemRepresentation, TAIL_LIMIT, &bytes, &length) != 0)
+        return;
+    NSString *text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+    free(bytes);
+    for (NSString *line in [text componentsSeparatedByString:@"\n"])
+        if (line.length > 0)
+            export_add_line(name, line);
+}
+
+void journal_write_json(NSString *name, NSDictionary *object) {
+    NSData *data = json_data(object);
+    if (data == nil)
+        return;
+    write_private(name, data);
+    journal_export_set(name, data);
+}
+
+NSDictionary *journal_memory_status(void);
+
+static NSData *export_snapshot(size_t index) {
+    NSString *name = @(export_names[index]);
+    if ([name isEqualToString:@"memory.json"])
+        return json_data(journal_memory_status());
+    exports_init();
+    @synchronized (exports_lock) {
+        if ([name isEqualToString:@"metrickit.json"]) {
+            NSMutableData *array = [NSMutableData dataWithBytes:"[" length:1];
+            for (NSUInteger i = 0; i < metrickit_payloads.count; i++) {
+                if (i > 0)
+                    [array appendBytes:",\n" length:2];
+                [array appendData:metrickit_payloads[i]];
+            }
+            [array appendBytes:"]\n" length:2];
+            return array;
+        }
+        NSArray *lines = export_lines[name];
+        if (lines != nil)
+            return [[[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
+                    dataUsingEncoding:NSUTF8StringEncoding];
+        return export_data[name] ?: [NSData data];
+    }
+}
+
+@interface JournalExportFile : NSObject
+@property NSData *data;
+@end
+
+@implementation JournalExportFile
+@end
+
+static int export_open(int major, int minor, struct fd *fd) {
+    (void) major;
+    int index = minor - JOURNAL_EXPORT_MINOR_BASE;
+    if (index < 0 || (size_t) index >= EXPORT_COUNT)
+        return _ENXIO;
+    @autoreleasepool {
+        JournalExportFile *file = [JournalExportFile new];
+        file.data = export_snapshot((size_t) index);
+        fd->data = (void *) CFBridgingRetain(file);
+    }
+    return 0;
+}
+
+static int export_close(struct fd *fd) {
+    CFBridgingRelease(fd->data);
+    return 0;
+}
+
+static ssize_t export_read(struct fd *fd, void *buf, size_t size) {
+    JournalExportFile *file = (__bridge JournalExportFile *) fd->data;
+    @synchronized (file) {
+        size_t length = file.data.length;
+        size_t offset = fd->offset < length ? (size_t) fd->offset : length;
+        size_t count = size < length - offset ? size : length - offset;
+        [file.data getBytes:buf range:NSMakeRange(offset, count)];
+        fd->offset = offset + count;
+        return (ssize_t) count;
+    }
+}
+
+static off_t_ export_lseek(struct fd *fd, off_t_ off, int whence) {
+    JournalExportFile *file = (__bridge JournalExportFile *) fd->data;
+    @synchronized (file) {
+        int err = generic_seek(fd, off, whence, file.data.length);
+        return err < 0 ? err : (off_t_) fd->offset;
+    }
+}
+
+static struct dev_ops export_dev = {
+    .open = export_open,
+    .fd.read = export_read,
+    .fd.lseek = export_lseek,
+    .fd.close = export_close,
+};
+
+// Guest context (-boot). Creates /run/termios and one read-only node per
+// export, replacing whatever is at those names (a guest program may have put
+// anything there; this is the guest's own filesystem).
+void journal_install_exports(void) {
+    for (size_t i = 0; i < EXPORT_COUNT; i++) {
+        int err = dyn_dev_register(&export_dev, DEV_CHAR, DYN_DEV_MAJOR, JOURNAL_EXPORT_MINOR_BASE + (int) i);
+        if (err != 0 && err != _EEXIST)
+            NSLog(@"session journal: cannot register export %s: %d", export_names[i], err);
+    }
+    struct statbuf st;
+    if (generic_statat(AT_PWD, "/run", &st, false) < 0)
+        generic_mkdirat(AT_PWD, "/run", 0755);
+    if (generic_statat(AT_PWD, "/run/termios", &st, false) == 0 && (st.mode & S_IFMT) != S_IFDIR)
+        generic_unlinkat(AT_PWD, "/run/termios");
     generic_mkdirat(AT_PWD, "/run/termios", 0755);
-    int err = do_mount(&realfs, directory.fileSystemRepresentation, "/run/termios", "", 0);
-    if (err < 0)
-        NSLog(@"session journal: cannot mount /run/termios: %d", err);
+    for (size_t i = 0; i < EXPORT_COUNT; i++) {
+        char path[128];
+        snprintf(path, sizeof(path), "/run/termios/%s", export_names[i]);
+        dev_t_ device = dev_make(DYN_DEV_MAJOR, JOURNAL_EXPORT_MINOR_BASE + (int) i);
+        if (generic_statat(AT_PWD, path, &st, false) == 0) {
+            if ((st.mode & S_IFMT) == S_IFCHR && st.rdev == device)
+                continue;
+            if ((st.mode & S_IFMT) == S_IFDIR) {
+                NSLog(@"session journal: %s is a directory; not exported", path);
+                continue;
+            }
+            generic_unlinkat(AT_PWD, path);
+        }
+        int err = generic_mknodat(AT_PWD, path, S_IFCHR | 0444, device);
+        if (err < 0)
+            NSLog(@"session journal: cannot create %s: %d", path, err);
+    }
 }
 
 // --- Journal and the previous run ---
@@ -134,62 +325,6 @@ static void write_journal(void) {
     journal_write_json(@"journal.json", journal);
 }
 
-static NSDictionary *classify_previous(NSDictionary *previous) {
-    if (previous == nil)
-        return @{@"reason": @"no record of a previous run"};
-    NSMutableDictionary *result = [NSMutableDictionary dictionary];
-    for (NSString *key in @[@"launch", @"heartbeat", @"state", @"version", @"keepalive", @"busy_jobs",
-            @"memory_warnings", @"available_memory", @"exit", @"launched_for"]) {
-        if (previous[key] != nil)
-            result[key] = previous[key];
-    }
-    double heartbeat = [previous[@"heartbeat"] doubleValue];
-    result[@"last_seen"] = iso_time(heartbeat);
-    result[@"clean"] = previous[@"clean"] ?: @NO;
-    NSString *state = previous[@"state"];
-    bool memory = [previous[@"memory_warnings"] integerValue] > 0;
-    // reason: precise, for last-exit.json; summary: a short phrase for people,
-    // such as the terminal's note about the previous session.
-    NSString *reason, *summary;
-    if ([previous[@"clean"] boolValue]) {
-        reason = [NSString stringWithFormat:@"exited (%@)", previous[@"exit"] ?: @"normal"];
-        summary = @"TermiOS was quit";
-    } else if (boot_time() > heartbeat + 1) {
-        reason = @"the device restarted or shut down";
-        summary = @"the phone restarted";
-    } else if (![previous[@"version"] isEqual:app_version()]) {
-        reason = @"the app was updated or reinstalled";
-        summary = @"TermiOS was updated";
-    } else if ([state isEqualToString:@"background"]) {
-        NSArray *held = previous[@"keepalive"][@"held"];
-        if (memory) {
-            reason = @"terminated in the background, probably for memory";
-            summary = @"iOS closed the app in the background to free memory";
-        } else if (held.count > 0) {
-            reason = @"terminated in the background while kept alive (closed from the app switcher, "
-                    "memory or the system)";
-            summary = @"the app was closed while it was kept running in the background";
-        } else {
-            reason = @"terminated while suspended in the background (closed from the app switcher, or "
-                    "the system reclaimed it)";
-            summary = @"iOS closed the app while it was in the background";
-        }
-    } else if ([state isEqualToString:@"launching"]) {
-        reason = @"terminated during startup";
-        summary = @"the app stopped while starting";
-    } else {
-        reason = memory ? @"terminated in the foreground, probably for memory" :
-                @"terminated in the foreground (crash, watchdog or memory limit)";
-        summary = memory ? @"the app ran out of memory" : @"the app stopped unexpectedly";
-    }
-    result[@"reason"] = reason;
-    result[@"summary"] = summary;
-    NSArray *busy = previous[@"busy_jobs"];
-    if (busy.count > 0)
-        result[@"interrupted_jobs"] = busy;
-    return result;
-}
-
 static NSString *gap_context = @"";
 static NSObject *gap_context_lock;
 static NSString *memory_level = @"normal";
@@ -198,19 +333,56 @@ static NSString *memory_last_warning;
 static NSMutableArray<NSDictionary *> *memory_watchers;
 static NSObject *memory_lock;
 
+// The directory this app used before version 2 of the journal: mounted into
+// the guest read-write, so nothing in it is read. Removed in the background;
+// removal never follows links inside it.
+static void remove_old_shared_directory(void) {
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask,
+            YES).firstObject;
+    NSString *old = [[support stringByAppendingPathComponent:@"TermiOS"] stringByAppendingPathComponent:@"run"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        struct stat st;
+        if (lstat(old.fileSystemRepresentation, &st) != 0)
+            return;
+        if (S_ISDIR(st.st_mode))
+            [NSFileManager.defaultManager removeItemAtPath:old error:nil];
+        else
+            unlink(old.fileSystemRepresentation);
+    });
+}
+
 void journal_start(void) {
     // Guest commands may use these before launching finishes.
     gap_context_lock = [NSObject new];
     memory_lock = [NSObject new];
     memory_watchers = [NSMutableArray array];
-    NSData *data = [NSData dataWithContentsOfFile:run_path(@"journal.json")];
-    NSDictionary *previous = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    if (![previous isKindOfClass:NSDictionary.class])
+    exports_init();
+    remove_old_shared_directory();
+    for (NSString *name in @[@"events.log", @"gaps.log", @"memory.log"])
+        load_tail(name);
+
+    // Every value read here is checked; a record that cannot be used is set
+    // aside, so it cannot stop the next launch either.
+    NSString *problem = nil;
+    NSDictionary *previous = nil;
+    @try {
+        previous = journal_record_load(journal_state_directory(), @"journal.json", &problem);
+        last_exit = journal_record_classify(previous, boot_time(), app_version());
+    } @catch (NSException *exception) {
+        problem = [NSString stringWithFormat:@"reading the record failed: %@", exception.reason];
         previous = nil;
-    last_exit = classify_previous(previous);
+        last_exit = journal_record_classify(nil, boot_time(), app_version());
+    }
+    if (problem != nil) {
+        NSMutableDictionary *noted = [last_exit mutableCopy];
+        noted[@"problem"] = problem;
+        last_exit = noted;
+    }
     journal_write_json(@"last-exit.json", last_exit);
     launch_id = (long) NSDate.date.timeIntervalSince1970;
     journal_event(@"launch", @"");
+    if (problem != nil)
+        journal_event(@"journal-reset", problem);
     if (previous != nil && ![previous[@"clean"] boolValue])
         journal_event(@"previous-run", last_exit[@"reason"]);
 
@@ -245,7 +417,7 @@ NSDictionary *journal_last_exit(void) {
 
 NSString *journal_previous_run_summary(void) {
     NSDictionary *last = last_exit;
-    if (last == nil || last[@"summary"] == nil || [last[@"clean"] boolValue])
+    if (last == nil || ![last[@"summary"] isKindOfClass:NSString.class] || [last[@"clean"] boolValue])
         return nil;
     return last[@"summary"];
 }
@@ -260,17 +432,23 @@ void journal_clean_exit(void) {
         journal[@"state"] = @"exited";
         journal[@"exit"] = journal[@"exit"] ?: @"normal";
         write_journal();
-    } else {
-        // Off the main thread journal may be changing; read the file instead.
-        NSData *data = [NSData dataWithContentsOfFile:run_path(@"journal.json")];
-        NSMutableDictionary *saved = data != nil ? [[NSJSONSerialization JSONObjectWithData:data
-                options:NSJSONReadingMutableContainers error:nil] mutableCopy] : nil;
-        if ([saved isKindOfClass:NSMutableDictionary.class]) {
-            saved[@"clean"] = @YES;
-            saved[@"state"] = @"exited";
-            saved[@"heartbeat"] = @(NSDate.date.timeIntervalSince1970);
-            journal_write_json(@"journal.json", saved);
-        }
+        return;
+    }
+    // Off the main thread the dictionary may be changing: write the last
+    // exported copy with the clean flag set.
+    NSData *data;
+    @synchronized (exports_lock) {
+        data = export_data[@"journal.json"];
+    }
+    id saved = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers
+            error:nil] : nil;
+    if ([saved isKindOfClass:NSMutableDictionary.class]) {
+        saved[@"clean"] = @YES;
+        saved[@"state"] = @"exited";
+        saved[@"heartbeat"] = @(NSDate.date.timeIntervalSince1970);
+        NSData *updated = json_data(saved);
+        if (updated != nil)
+            write_private(@"journal.json", updated);
     }
 }
 
@@ -384,9 +562,15 @@ static void gap_found(const struct gap_record *gap, void *context) {
     @synchronized (gap_context_lock) {
         where = gap_context;
     }
-    gap_log_append(run_path(@"gaps.log").fileSystemRepresentation, gap, where.UTF8String, LOG_LIMIT);
-    journal_event(@"resume", [NSString stringWithFormat:@"after %.1f s frozen (asleep %.1f s)", gap->duration,
-            gap->asleep]);
+    gap_log_append(state_path(@"gaps.log").fileSystemRepresentation, gap, where.UTF8String, LOG_LIMIT);
+    char line[128];
+    gap_format_record(gap, line, sizeof(line));
+    export_add_line(@"gaps.log", [NSString stringWithFormat:@"%s %@", line, where]);
+    if (gap->device_asleep)
+        journal_event(@"wake", [NSString stringWithFormat:@"after %.1f s of device sleep", gap->duration]);
+    else
+        journal_event(@"resume", [NSString stringWithFormat:@"after %.1f s frozen (asleep %.1f s)", gap->duration,
+                gap->asleep]);
 }
 
 void journal_start_gap_monitor(void) {
@@ -434,11 +618,8 @@ NSDictionary *journal_memory_status(void) {
     return status;
 }
 
-static void write_memory_status(void) {
-    journal_write_json(@"memory.json", journal_memory_status());
-}
 
-bool journal_memory_watch(int pid, int signal) {
+bool journal_memory_watch(int pid, int signal, int parent) {
     @synchronized (memory_lock) {
         NSUInteger index = [memory_watchers indexOfObjectPassingTest:^BOOL(NSDictionary *watcher, NSUInteger i,
                 BOOL *stop) {
@@ -450,9 +631,17 @@ bool journal_memory_watch(int pid, int signal) {
             return true;
         if (memory_watchers.count >= MAX_MEMORY_WATCHERS)
             return false;
-        [memory_watchers addObject:@{@"pid": @(pid), @"signal": @(signal)}];
+        [memory_watchers addObject:@{@"pid": @(pid), @"signal": @(signal), @"parent": @(parent)}];
         return true;
     }
+}
+
+void journal_memory_prune_watchers(void) {
+    if (journal_memory_watchers().count == 0)
+        return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        signal_watchers(false);
+    });
 }
 
 NSArray<NSDictionary *> *journal_memory_watchers(void) {
@@ -461,21 +650,26 @@ NSArray<NSDictionary *> *journal_memory_watchers(void) {
     }
 }
 
-static void signal_watchers(void) {
+// Signals the watchers (send) or only forgets those that have exited. Takes
+// the kernel's pids_lock: never call on the main thread.
+static void signal_watchers(bool send) {
     NSArray<NSDictionary *> *watchers = journal_memory_watchers();
     NSMutableArray *gone = [NSMutableArray array];
     for (NSDictionary *watcher in watchers) {
         int pid = [watcher[@"pid"] intValue];
         lock(&pids_lock);
         struct task *task = pid_get_task(pid);
-        if (task != NULL)
+        // The same pid under another parent is a different process.
+        bool same = task != NULL && !task->zombie && !task->exiting && task->parent != NULL &&
+                task->parent->pid == [watcher[@"parent"] intValue];
+        if (same && send)
             send_signal(task, [watcher[@"signal"] intValue], SIGINFO_NIL);
         unlock(&pids_lock);
-        if (task == NULL)
+        if (!same)
             [gone addObject:@(pid)];
     }
     for (NSNumber *pid in gone)
-        journal_memory_watch(pid.intValue, 0);
+        journal_memory_watch(pid.intValue, 0, 0);
 }
 
 static void memory_pressure(NSString *level) {
@@ -487,7 +681,6 @@ static void memory_pressure(NSString *level) {
         }
     }
     NSDictionary *status = journal_memory_status();
-    journal_write_json(@"memory.json", status);
     if ([level isEqualToString:@"normal"])
         return;
     append_line(@"memory.log", [NSString stringWithFormat:@"%@ %@ footprint=%@ available=%@", now_text(), level,
@@ -500,7 +693,7 @@ static void memory_pressure(NSString *level) {
     });
     // Sending takes the kernel's pids_lock; keep it off the main thread.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        signal_watchers();
+        signal_watchers(true);
     });
 }
 
@@ -519,12 +712,7 @@ void journal_start_memory_monitor(void) {
             object:nil queue:nil usingBlock:^(NSNotification *note) {
         memory_pressure(@"warning");
     }];
-    write_memory_status();
-    static NSTimer *refresh;
-    refresh = [NSTimer scheduledTimerWithTimeInterval:MEMORY_REFRESH_SECONDS repeats:YES block:^(NSTimer *timer) {
-        write_memory_status();
-    }];
-    refresh.tolerance = 10;
+    // memory.json is computed when it is opened; no timer is needed.
 }
 
 // --- MetricKit ---
@@ -537,14 +725,22 @@ void journal_start_memory_monitor(void) {
 static void save_payload(NSString *kind, NSData *json) {
     if (json == nil)
         return;
-    NSString *name = [NSString stringWithFormat:@"metrickit/%@-%.0f-%@.json", kind,
-            NSDate.date.timeIntervalSince1970, [NSUUID.UUID.UUIDString substringToIndex:8]];
-    [json writeToFile:run_path(name) options:NSDataWritingAtomic error:nil];
+    NSString *directory = state_path(@"metrickit");
+    struct stat st;
+    if (lstat(directory.fileSystemRepresentation, &st) != 0)
+        mkdir(directory.fileSystemRepresentation, 0700);
+    NSString *name = [NSString stringWithFormat:@"%@-%.0f-%@.json", kind, NSDate.date.timeIntervalSince1970,
+            [NSUUID.UUID.UUIDString substringToIndex:8]];
+    safe_write_atomic(directory.fileSystemRepresentation, name.UTF8String, json.bytes, json.length);
+    exports_init();
+    @synchronized (exports_lock) {
+        [metrickit_payloads addObject:json];
+        if (metrickit_payloads.count > MAX_PAYLOADS)
+            [metrickit_payloads removeObjectAtIndex:0];
+    }
 }
 
 - (void)didReceiveMetricPayloads:(NSArray<MXMetricPayload *> *)payloads {
-    [NSFileManager.defaultManager createDirectoryAtPath:run_path(@"metrickit") withIntermediateDirectories:YES
-            attributes:nil error:nil];
     for (MXMetricPayload *payload in payloads) {
         save_payload(@"metrics", payload.JSONRepresentation);
         MXAppExitMetric *exits = payload.applicationExitMetrics;
@@ -580,8 +776,6 @@ static void save_payload(NSString *kind, NSData *json) {
 }
 
 - (void)didReceiveDiagnosticPayloads:(NSArray<MXDiagnosticPayload *> *)payloads API_AVAILABLE(ios(14.0)) {
-    [NSFileManager.defaultManager createDirectoryAtPath:run_path(@"metrickit") withIntermediateDirectories:YES
-            attributes:nil error:nil];
     for (MXDiagnosticPayload *payload in payloads)
         save_payload(@"diagnostics", payload.JSONRepresentation);
     journal_event(@"metrickit", @"diagnostics");
