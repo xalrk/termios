@@ -88,7 +88,7 @@ Prints device and app facts as one JSON object:
 | `battery_state` | `unplugged`, `charging`, `full` or `unknown`. |
 | `disk_free`, `disk_total` | Bytes free and total on the app's volume. |
 | `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
-| `keepalive` | Whether `termios keepalive` is on. |
+| `keepalive` | Whether any keep-alive mechanism holds the app. |
 | `commands` | The interface version of each subcommand, such as `{"open": 2, "preview": 2, ...}`. A version rises when options, output or exit statuses change in a way a caller may need to detect. |
 
 ## termios open, xdg-open
@@ -116,12 +116,17 @@ when the system gives no answer within 10 seconds.
 ## termios notify
 
 ```sh
-termios notify [-t TITLE] MESSAGE...
+termios notify [-t TITLE] [--subtitle TEXT] [--id ID] [--group NAME] [--sound default|none] [--silent]
+               [--level active|passive] [--badge N] [--progress N[/T]|N%] MESSAGE...
+termios notify --ask QUESTION --option LABEL... [--reply [--reply-label L] [--placeholder P]]
+               [--no-auth] [--wait SECONDS] [--json]
+termios notify --collect ID [--wait SECONDS] [--json]
+termios notify --list | --remove ID | --clear
 ```
 
 Posts a local notification with the words of `MESSAGE` as its body and
 `TITLE` as its title (default `TermiOS`). The fixed subtitle "From a Linux
-program" marks its origin. The first use asks for permission to
+program" marks its origin; `--subtitle` text follows it. The first use asks for permission to
 show notifications. Notifications appear while TermiOS is in the foreground as
 well. The command returns 0 once the notification is scheduled, 1 when
 notifications are not allowed or the system reports an error, and 2 for a
@@ -131,41 +136,39 @@ usage error.
 make && termios notify -t build "finished with status $?"
 ```
 
+`--ask` questions, with up to four options or a typed reply, are answered from
+the lock screen; see [Background work](BACKGROUND.md#notifications-that-ask).
+`--wait` waits for the answer (0 waits without a limit) and `--collect` reads it
+later. Exit status: 0 for an answer or a posted notification, 1 when the
+notification is dismissed, opened without an answer, or refused, 2 for a usage
+error and 4 on timeout.
+
 ## termios keepalive
 
 ```sh
-termios keepalive on
+termios keepalive on [MODE] [--for MINUTES]
 termios keepalive off
-termios keepalive status
+termios keepalive status [--json]
+termios keepalive doctor
+termios keepalive mode MODE [--while-busy]
+termios keepalive set NAME VALUE
+termios keepalive job ...
+termios keepalive gaps
+termios keepalive wait-event [--after SEQUENCE] [--timeout SECONDS] [--json]
+termios keepalive memory
+termios keepalive last-exit
+termios keepalive schedule ...
+termios keepalive location-data [on|off]
 ```
 
-iOS suspends an app shortly after it leaves the foreground, which stops every
-guest process. `termios keepalive on` keeps TermiOS running in the background
-by keeping location updates active, the only background mode the app declares.
-It asks for location permission if none has been given. While it is on, iOS
-shows the location indicator in the status bar, and the battery drains faster.
-`termios keepalive off` releases it. Each action prints the state:
-
-```text
-keep-alive: on
-location permission: always
-background activity session: held
-latest location update: 3 s ago
-```
-
-On iOS 17 and later the app also holds a `CLBackgroundActivitySession` while
-location updates are active, which Apple documents as the way an app keeps
-receiving location updates in the background. Without it, updates have been
-reported to stop about a minute after the app moves to the background on
-recent iOS versions. The keep-alive ends when the app quits or iOS terminates
-it, and is not restored at the next launch.
-
-Holding `/dev/location` open has the same effect, for as long as the reading
-process runs:
-
-```sh
-cat /dev/location > /dev/null &
-```
+`termios keepalive` keeps TermiOS running in the background with location, a
+silent audio session and, on iOS 26, a continued-processing task. MODE is auto
+(default), location, audio, continued, both, off or a list. `doctor` explains
+why TermiOS is or is not protected. `termios-busy run -- COMMAND` holds the app
+while COMMAND runs and notifies when it ends; `termios-wake-lock` and
+`termios-wake-unlock` are aliases of on and off. Reading `/dev/location` needs
+`location-data on`, confirmed in TermiOS. Status files and the event log are
+under `/run/termios`. See [Background work](BACKGROUND.md).
 
 ## termios share
 
@@ -685,4 +688,6 @@ cat /dev/clipboard            # paste
 ## Location
 
 Reading `/dev/location` prints the device position as `latitude,longitude`
-lines. The first read asks for location permission.
+lines. The first read asks for location permission. Reading it needs
+`termios keepalive location-data on`, confirmed with a tap; it is off at every
+launch.
