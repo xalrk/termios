@@ -6,6 +6,7 @@ on:
     branches:
       - dev
       - 'feature/**'
+      - integration
     paths:
       - 'tools/remote-run/**'
       - 'docs/REMOTE_EXECUTION.md'
