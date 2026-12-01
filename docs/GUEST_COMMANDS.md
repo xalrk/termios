@@ -42,6 +42,42 @@ usage error.
 make && termios-notify -t build "finished with status $?"
 ```
 
+## termios-keepalive
+
+```sh
+termios-keepalive on
+termios-keepalive off
+termios-keepalive status
+```
+
+iOS suspends an app shortly after it leaves the foreground, which stops every
+guest process. `termios-keepalive on` keeps TermiOS running in the background
+by keeping location updates active, the only background mode the app declares.
+It asks for location permission if none has been given. While it is on, iOS
+shows the location indicator in the status bar, and the battery drains faster.
+`termios-keepalive off` releases it. Each action prints the state:
+
+```text
+keep-alive: on
+location permission: always
+background activity session: held
+latest location update: 3 s ago
+```
+
+On iOS 17 and later the app also holds a `CLBackgroundActivitySession` while
+location updates are active, which Apple documents as the way an app keeps
+receiving location updates in the background. Without it, updates have been
+reported to stop about a minute after the app moves to the background on
+recent iOS versions. The keep-alive ends when the app quits or iOS terminates
+it, and is not restored at the next launch.
+
+Holding `/dev/location` open has the same effect, for as long as the reading
+process runs:
+
+```sh
+cat /dev/location > /dev/null &
+```
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,

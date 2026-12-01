@@ -1,16 +1,18 @@
-// Built-in guest commands that reach iOS services: opening web links and
-// posting notifications. Each runs as a legacy native offload handler on the
+// Built-in guest commands that reach iOS services: opening web links,
+// posting notifications and keeping the app running in the background. Each runs as a legacy native offload handler on the
 // calling guest thread, so arguments that begin with "/" arrive as host paths.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <CoreLocation/CoreLocation.h>
 #import <UserNotifications/UserNotifications.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "GuestCommands.h"
+#include "LocationKeepAlive.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
@@ -172,6 +174,50 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     return 0;
 }
 
+// --- termios-keepalive ---
+
+static const char *authorization_name(int status) {
+    switch (status) {
+        case kCLAuthorizationStatusNotDetermined: return "not determined";
+        case kCLAuthorizationStatusRestricted: return "restricted";
+        case kCLAuthorizationStatusDenied: return "denied";
+        case kCLAuthorizationStatusAuthorizedAlways: return "always";
+        case kCLAuthorizationStatusAuthorizedWhenInUse: return "when in use";
+        default: return "unknown";
+    }
+}
+
+static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = command_name(argv);
+    const char *action = argc == 2 ? argv[1] : "";
+    if (strcmp(action, "on") == 0) {
+        location_keepalive_set(true);
+    } else if (strcmp(action, "off") == 0) {
+        location_keepalive_set(false);
+    } else if (strcmp(action, "status") != 0) {
+        dprintf(stderr_fd, "usage: %s on|off|status\n", name);
+        return EXIT_USAGE;
+    }
+    struct location_keepalive_state state;
+    location_keepalive_get(&state);
+    dprintf(stdout_fd, "keep-alive: %s\n", state.enabled ? "on" : "off");
+    dprintf(stdout_fd, "location permission: %s\n", authorization_name(state.authorization));
+    const char *session = "not held";
+    if (@available(iOS 17.0, *)) {
+        if (state.session)
+            session = "held";
+    } else {
+        session = "not available before iOS 17";
+    }
+    dprintf(stdout_fd, "background activity session: %s\n", session);
+    if (state.latest_age >= 0)
+        dprintf(stdout_fd, "latest location update: %.0f s ago\n", state.latest_age);
+    else
+        dprintf(stdout_fd, "latest location update: none\n");
+    return 0;
+}
+
 // --- Registration ---
 
 static const struct {
@@ -181,6 +227,7 @@ static const struct {
     {"termios-open", open_main},
     {"xdg-open", open_main},
     {"termios-notify", notify_main},
+    {"termios-keepalive", keepalive_main},
 };
 
 void guest_commands_init(void) {
