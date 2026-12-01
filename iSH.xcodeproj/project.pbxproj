@@ -355,6 +355,13 @@
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
 		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
+		BA5E000100000000000000B1 /* GapDetector.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000100000000000000A1 /* GapDetector.c */; };
+		BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000300000000000000A1 /* KeepAlivePolicy.c */; };
+		BA5E000700000000000000B1 /* KeepAlive.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000700000000000000A1 /* KeepAlive.m */; };
+		BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000800000000000000A1 /* KeepAliveAudio.m */; };
+		BA5E000A00000000000000B1 /* SessionJournal.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000A00000000000000A1 /* SessionJournal.m */; };
+		BA5E000C00000000000000B1 /* NotifyStore.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000C00000000000000A1 /* NotifyStore.m */; };
+		BA5E000D00000000000000B1 /* GuestNotify.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000D00000000000000A1 /* GuestNotify.m */; };
 		A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000010B7C3D2E1F0A9B801 /* GuestPure.m */; };
 		A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */; };
 		A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */; };
@@ -917,6 +924,19 @@
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
 		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
+		BA5E000100000000000000A1 /* GapDetector.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GapDetector.c; sourceTree = "<group>"; };
+		BA5E000200000000000000A1 /* GapDetector.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GapDetector.h; sourceTree = "<group>"; };
+		BA5E000300000000000000A1 /* KeepAlivePolicy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = KeepAlivePolicy.c; sourceTree = "<group>"; };
+		BA5E000400000000000000A1 /* KeepAlivePolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlivePolicy.h; sourceTree = "<group>"; };
+		BA5E000500000000000000A1 /* KeepAlive.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlive.h; sourceTree = "<group>"; };
+		BA5E000600000000000000A1 /* KeepAliveInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAliveInternal.h; sourceTree = "<group>"; };
+		BA5E000700000000000000A1 /* KeepAlive.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAlive.m; sourceTree = "<group>"; };
+		BA5E000800000000000000A1 /* KeepAliveAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAliveAudio.m; sourceTree = "<group>"; };
+		BA5E000900000000000000A1 /* SessionJournal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionJournal.h; sourceTree = "<group>"; };
+		BA5E000A00000000000000A1 /* SessionJournal.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionJournal.m; sourceTree = "<group>"; };
+		BA5E000B00000000000000A1 /* NotifyStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NotifyStore.h; sourceTree = "<group>"; };
+		BA5E000C00000000000000A1 /* NotifyStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NotifyStore.m; sourceTree = "<group>"; };
+		BA5E000D00000000000000A1 /* GuestNotify.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestNotify.m; sourceTree = "<group>"; };
 		A100000FB7C3D2E1F0A9B801 /* GuestPure.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestPure.h; sourceTree = "<group>"; };
 		A1000010B7C3D2E1F0A9B801 /* GuestPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPure.m; sourceTree = "<group>"; };
 		A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestWeb.m; sourceTree = "<group>"; };
@@ -1513,6 +1533,19 @@
 				A100000FB7C3D2E1F0A9B801 /* GuestPure.h */,
 				A1000010B7C3D2E1F0A9B801 /* GuestPure.m */,
 				A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */,
+				BA5E000100000000000000A1 /* GapDetector.c */,
+				BA5E000200000000000000A1 /* GapDetector.h */,
+				BA5E000300000000000000A1 /* KeepAlivePolicy.c */,
+				BA5E000400000000000000A1 /* KeepAlivePolicy.h */,
+				BA5E000500000000000000A1 /* KeepAlive.h */,
+				BA5E000600000000000000A1 /* KeepAliveInternal.h */,
+				BA5E000700000000000000A1 /* KeepAlive.m */,
+				BA5E000800000000000000A1 /* KeepAliveAudio.m */,
+				BA5E000900000000000000A1 /* SessionJournal.h */,
+				BA5E000A00000000000000A1 /* SessionJournal.m */,
+				BA5E000B00000000000000A1 /* NotifyStore.h */,
+				BA5E000C00000000000000A1 /* NotifyStore.m */,
+				BA5E000D00000000000000A1 /* GuestNotify.m */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -2649,6 +2682,13 @@
 				A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */,
 				A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */,
 				A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */,
+				BA5E000100000000000000B1 /* GapDetector.c in Sources */,
+				BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */,
+				BA5E000700000000000000B1 /* KeepAlive.m in Sources */,
+				BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */,
+				BA5E000A00000000000000B1 /* SessionJournal.m in Sources */,
+				BA5E000C00000000000000B1 /* NotifyStore.m in Sources */,
+				BA5E000D00000000000000B1 /* GuestNotify.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,
