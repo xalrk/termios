@@ -123,6 +123,14 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     PROVISIONAL(GUEST_CAP_NOTIFY_ASK, "notify.ask", "notify", "Notification questions",
         "Programs ask a question in a notification marked as coming from Linux; the answer goes back to them.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    // termios web open and goto, by destination host, on every navigation.
+    [GUEST_CAP_WEB_LOCAL] = {"web.local", "web", "Web automation on this device",
+        "Programs load pages served on this device (127.0.0.1, localhost) in a scriptable web view.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
+    [GUEST_CAP_WEB_REMOTE] = {"web.remote", "web", "Web automation of remote pages",
+        "Programs load pages from the network in a scriptable web view; remembered hosts load without asking.",
+        GUEST_LEVEL_SESSION, OFF_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
+        .offer_session = true, .auth_always = true, .flash = true},
 #undef PROVISIONAL
 };
 
@@ -218,6 +226,7 @@ int guest_policy_list_index(enum guest_capability capability) {
         case GUEST_CAP_OPEN_SCHEME: return 1;
         case GUEST_CAP_SHORTCUT: return 2;
         case GUEST_CAP_PREVIEW_REMOTE: return 3;
+        case GUEST_CAP_WEB_REMOTE: return 4;
         default: return -1;
     }
 }

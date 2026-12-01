@@ -56,6 +56,7 @@ static void test_table(void) {
         {"files.pick", "files", GUEST_LEVEL_ALWAYS}, {"files.mount", "files", GUEST_LEVEL_ALWAYS},
         {"files.export", "export", GUEST_LEVEL_ALWAYS}, {"quicklook", "quicklook", GUEST_LEVEL_ALWAYS},
         {"busy", "busy", GUEST_LEVEL_ALWAYS}, {"notify.ask", "notify", GUEST_LEVEL_ALWAYS},
+        {"web.local", "web", GUEST_LEVEL_ALWAYS}, {"web.remote", "web", GUEST_LEVEL_SESSION},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();

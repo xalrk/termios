@@ -55,6 +55,8 @@ enum guest_capability {
     GUEST_CAP_QUICKLOOK,
     GUEST_CAP_BUSY,
     GUEST_CAP_NOTIFY_ASK,
+    GUEST_CAP_WEB_LOCAL,
+    GUEST_CAP_WEB_REMOTE,
     GUEST_CAP_COUNT,
 };
 
@@ -106,7 +108,7 @@ int guest_level_from_id(const char *id);
 
 #define GUEST_POLICY_KEY_MAX 256
 #define GUEST_POLICY_LIST_MAX 64
-#define GUEST_POLICY_LISTS 4
+#define GUEST_POLICY_LISTS 5
 
 struct guest_policy_entry {
     char key[GUEST_POLICY_KEY_MAX];

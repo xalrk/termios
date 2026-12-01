@@ -74,6 +74,7 @@ static NSString *list_title(enum guest_capability capability) {
         case GUEST_CAP_OPEN_SCHEME: return @"Other Apps' Link Types";
         case GUEST_CAP_SHORTCUT: return @"Shortcuts";
         case GUEST_CAP_PREVIEW_REMOTE: return @"Preview Hosts";
+        case GUEST_CAP_WEB_REMOTE: return @"Web Automation Hosts";
         default: return @"";
     }
 }
@@ -375,7 +376,7 @@ enum {
 };
 
 static const enum guest_capability listed_capabilities[] = {
-    GUEST_CAP_OPEN_WEB, GUEST_CAP_OPEN_SCHEME, GUEST_CAP_SHORTCUT, GUEST_CAP_PREVIEW_REMOTE,
+    GUEST_CAP_OPEN_WEB, GUEST_CAP_OPEN_SCHEME, GUEST_CAP_SHORTCUT, GUEST_CAP_PREVIEW_REMOTE, GUEST_CAP_WEB_REMOTE,
 };
 #define LISTED_COUNT (sizeof(listed_capabilities) / sizeof(listed_capabilities[0]))
 
