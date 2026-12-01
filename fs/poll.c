@@ -131,15 +131,24 @@ static int poll_real_types(struct poll *poll, struct fd *fd) {
 // types deletes the host registration. poll->lock must be held.
 static int poll_real_refresh(struct poll *poll, struct fd *fd) {
     int types = 0;
+    bool armed = false;
     struct poll_fd *pf, *first = NULL;
     list_for_each_entry(&poll->poll_fds, pf, fds) {
         if (pf->fd == fd) {
             if (first == NULL)
                 first = pf;
-            if (!pf->oneshot_fired)
+            if (!pf->oneshot_fired) {
                 types |= pf->types;
+                armed = true;
+            }
         }
     }
+    // Linux reports POLLERR and POLLHUP whether or not they were requested,
+    // so an armed registration always watches them, even one with no events
+    // at all (poll {fd, 0}, epoll_ctl ADD with events 0). Without this the
+    // empty union read as "delete" and the guest got the host's ENOENT.
+    if (armed)
+        types |= POLL_ERR | POLL_HUP;
     return real_poll_update(&poll->real, fd->real_fd, types, first);
 }
 
@@ -673,8 +682,13 @@ static int real_poll_wait(struct real_poll *real, struct real_poll_event *events
 
 static int real_poll_update(struct real_poll *real, int fd, int types, void *data) {
     types &= ~EPOLLONESHOT;
-    if (types == 0)
-        return epoll_ctl(real->fd, EPOLL_CTL_DEL, fd, NULL);
+    if (types == 0) {
+        // Deleting a registration that was never made is not an error here.
+        int err = epoll_ctl(real->fd, EPOLL_CTL_DEL, fd, NULL);
+        if (err < 0 && errno == ENOENT)
+            return 0;
+        return err;
+    }
     struct epoll_event epevent = {.events = types, .data.ptr = data};
     int err = epoll_ctl(real->fd, EPOLL_CTL_MOD, fd, &epevent);
     if (err < 0 && errno == ENOENT)

@@ -17,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -161,8 +163,160 @@ static void own_regular_file(void) {
     close(fd);
 }
 
+// ---- readiness matrix -------------------------------------------------
+// Every descriptor kind through poll, ppoll, select, pselect and epoll, with
+// no events, several events, the same descriptor listed several times, a
+// negative descriptor and a closed one. Results are printed, not judged: the
+// script compares them with the native run line by line. A few rules are
+// checked here too because they are what broke real programs: poll must not
+// fail for an entry with no events or a repeated descriptor.
+
+static void show_poll(const char *kind, const char *test, struct pollfd *p, int n, int r) {
+    printf("%-12s %-10s ret=%d", kind, test, r < 0 ? -errno : r);
+    for (int i = 0; i < n; i++)
+        printf(" %#x", p[i].revents);
+    printf("\n");
+}
+
+static void matrix_one(const char *kind, int fd) {
+    struct pollfd p[4];
+    int r;
+
+    p[0] = (struct pollfd) {fd, 0, 0};
+    r = poll(p, 1, 0);
+    show_poll(kind, "none", p, 1, r);
+    CHECK(r >= 0, "%s: poll with no events failed: %s", kind, strerror(errno));
+
+    p[0] = (struct pollfd) {fd, POLLIN | POLLOUT, 0};
+    r = poll(p, 1, 0);
+    show_poll(kind, "in|out", p, 1, r);
+    int ready = r > 0;
+
+    p[0] = (struct pollfd) {fd, POLLIN, 0};
+    p[1] = (struct pollfd) {fd, 0, 0};
+    p[2] = (struct pollfd) {fd, POLLOUT, 0};
+    p[3] = (struct pollfd) {-1, POLLIN, 0};
+    r = poll(p, 4, 0);
+    show_poll(kind, "repeated", p, 4, r);
+    CHECK(r >= 0, "%s: poll with a repeated fd failed: %s", kind, strerror(errno));
+
+    struct timespec zero = {0, 0};
+    p[0] = (struct pollfd) {fd, POLLIN | POLLOUT, 0};
+    r = ppoll(p, 1, &zero, NULL);
+    show_poll(kind, "ppoll", p, 1, r);
+
+    if (ready) {  // an infinite timeout must return at once for a ready fd
+        p[0] = (struct pollfd) {fd, POLLIN | POLLOUT, 0};
+        r = ppoll(p, 1, NULL, NULL);
+        show_poll(kind, "ppoll-inf", p, 1, r);
+    } else {      // a finite one must wait for about its length
+        p[0] = (struct pollfd) {fd, POLLIN, 0};
+        double start = now_ms();
+        r = poll(p, 1, 150);
+        double took = now_ms() - start;
+        printf("%-12s %-10s ret=%d waited=%s\n", kind, "poll-150", r < 0 ? -errno : r,
+               took >= 100 ? "yes" : "no");
+    }
+
+    fd_set rd, wr;
+    FD_ZERO(&rd); FD_ZERO(&wr);
+    if (fd >= 0) { FD_SET(fd, &rd); FD_SET(fd, &wr); }
+    struct timeval tv = {0, 0};
+    r = select(fd + 1, &rd, &wr, NULL, &tv);
+    printf("%-12s %-10s ret=%d r=%d w=%d\n", kind, "select", r < 0 ? -errno : r,
+           r > 0 && FD_ISSET(fd, &rd), r > 0 && FD_ISSET(fd, &wr));
+
+    FD_ZERO(&rd); FD_ZERO(&wr);
+    FD_SET(fd, &rd);
+    sigset_t mask;
+    sigemptyset(&mask);
+    r = pselect(fd + 1, &rd, NULL, NULL, &zero, &mask);
+    printf("%-12s %-10s ret=%d r=%d\n", kind, "pselect-r", r < 0 ? -errno : r, r > 0 && FD_ISSET(fd, &rd));
+
+    for (int with_events = 0; with_events < 2; with_events++) {
+        int ep = epoll_create1(0);
+        struct epoll_event ev = {.events = with_events ? EPOLLIN | EPOLLOUT : 0, .data.u32 = 7};
+        r = epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
+        int add = r < 0 ? -errno : r;
+        struct epoll_event out[2] = {{0}};
+        int n = add == 0 ? epoll_wait(ep, out, 2, 0) : 0;
+        printf("%-12s %-10s add=%d n=%d events=%#x\n", kind, with_events ? "epoll-io" : "epoll-0",
+               add, n < 0 ? -errno : n, n > 0 ? out[0].events : 0);
+        close(ep);
+    }
+}
+
+static void matrix(void) {
+    int pr[2], ph[2], sp[2], sd[2];
+    if (pipe(pr) < 0 || pipe(ph) < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sp) < 0 ||
+            socketpair(AF_UNIX, SOCK_STREAM, 0, sd) < 0) {
+        CHECK(0, "setup: %s", strerror(errno));
+        return;
+    }
+    if (write(ph[1], "x", 1) != 1 || write(sd[1], "x", 1) != 1)
+        CHECK(0, "setup write: %s", strerror(errno));
+    int phup[2];
+    if (pipe(phup) == 0)
+        close(phup[1]);
+    int efd0 = eventfd(0, 0), efd1 = eventfd(1, 0);
+    char path[] = "/tmp/stdio-poll-matrix-XXXXXX";
+    int file = mkstemp(path);
+    unlink(path);
+    int devnull = open("/dev/null", O_RDWR);
+    int dir = open("/", O_RDONLY | O_DIRECTORY);
+    int master = posix_openpt(O_RDWR | O_NOCTTY), slave = -1;
+    if (master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0)
+        slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+
+    matrix_one("pipe-empty", pr[0]);
+    matrix_one("pipe-write", pr[1]);
+    matrix_one("pipe-data", ph[0]);
+    matrix_one("pipe-hup", phup[0]);
+    matrix_one("sock-empty", sp[0]);
+    matrix_one("sock-data", sd[0]);
+    matrix_one("eventfd-0", efd0);
+    matrix_one("eventfd-1", efd1);
+    matrix_one("file", file);
+    matrix_one("dev-null", devnull);
+    matrix_one("directory", dir);
+    matrix_one("pty-master", master);
+    matrix_one("pty-slave", slave);
+    matrix_one("stdin", 0);
+    matrix_one("stdout", 1);
+
+    // A closed descriptor: poll reports POLLNVAL in revents and succeeds,
+    // select and epoll fail with EBADF. The epoll fd is made first so that it
+    // cannot take the closed number.
+    int ep = epoll_create1(0);
+    int closed = dup(0);
+    close(closed);
+    struct pollfd p[2] = {{closed, POLLIN, 0}, {pr[1], POLLOUT, 0}};
+    int r = poll(p, 2, 0);
+    show_poll("closed", "poll", p, 2, r);
+    CHECK(r == 2 && p[0].revents == POLLNVAL, "closed fd: poll = %d revents %#x", r, p[0].revents);
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(closed, &rd);
+    struct timeval tv = {0, 0};
+    r = select(closed + 1, &rd, NULL, NULL, &tv);
+    printf("%-12s %-10s ret=%d\n", "closed", "select", r < 0 ? -errno : r);
+    struct epoll_event ev = {.events = EPOLLIN};
+    r = epoll_ctl(ep, EPOLL_CTL_ADD, closed, &ev);
+    printf("%-12s %-10s add=%d\n", "closed", "epoll", r < 0 ? -errno : r);
+    close(ep);
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "default";
+    if (strcmp(mode, "matrix") == 0) {
+        matrix();
+        if (failures) {
+            printf("stdio-poll-failed %s failures=%d\n", mode, failures);
+            return 1;
+        }
+        printf("stdio-poll-ok %s\n", mode);
+        return 0;
+    }
     // Close-on-exec probes from the Rust runtime also use fcntl.
     for (int fd = 0; fd < 3; fd++)
         CHECK(fcntl(fd, F_GETFD) >= 0, "fcntl(%d, F_GETFD): %s", fd, strerror(errno));

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Inherited stdio that is a regular file or /dev/null must poll ready, as on
-# Linux. Runs stdio-poll natively and under the emulator with the same
-# redirections and compares the reports byte for byte.
+# Linux, and every descriptor kind must give Linux results through poll,
+# ppoll, select, pselect and epoll (the "matrix" mode). Runs stdio-poll
+# natively and under the emulator with the same redirections and compares the
+# reports byte for byte.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PROJECT=$(cd "$HERE/../../.." && pwd)
@@ -25,11 +27,12 @@ run() {
         file-file) timeout -k 3 "$TIMEOUT_S" "${cmd[@]}" <"$TMP/input.txt" >"$out" 2>"$err" ;;
         pipe-file) printf 'x\n' | timeout -k 3 "$TIMEOUT_S" "${cmd[@]}" >"$out" 2>"$err" ;;
         null-null) timeout -k 3 "$TIMEOUT_S" "${cmd[@]}" </dev/null >"$out" 2>/dev/null ;;
+        matrix) timeout -k 3 "$TIMEOUT_S" "${cmd[@]}" </dev/null >"$out" 2>"$err" ;;
     esac
 }
 
 status=0
-for mode in null-file file-file pipe-file null-null; do
+for mode in null-file file-file pipe-file null-null matrix; do
     native_rc=0; guest_rc=0
     run native "$mode" || native_rc=$?
     run guest "$mode" || guest_rc=$?
