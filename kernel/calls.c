@@ -5,6 +5,7 @@
 #include <time.h>
 #include "debug.h"
 #include "kernel/calls.h"
+#include "kernel/fsnotify.h"
 #include "emu/interrupt.h"
 #include "kernel/memory.h"
 #include "kernel/signal.h"
@@ -846,7 +847,7 @@ static inline int fast_read(struct cpu_state *cpu) {
         return -1;
 
     struct fd *fd = f_get(fd_no);
-    if (fd == NULL || fd->ops != &realfs_fdops)
+    if (fd == NULL || fd->ops != &realfs_fdops || fsnotify_active())
         return -1;
 
     // Direct host read. Retry spurious host EINTR, but surface guest signals
@@ -881,7 +882,7 @@ static inline int fast_write(struct cpu_state *cpu) {
         return -1;
 
     struct fd *fd = f_get(fd_no);
-    if (fd == NULL || fd->ops != &realfs_fdops)
+    if (fd == NULL || fd->ops != &realfs_fdops || fsnotify_active())
         return -1;
 
     // Copy from guest memory
