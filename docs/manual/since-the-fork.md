@@ -75,7 +75,7 @@ Status:
 | `termios serve`, `termios preview` and the `termios web` driver | Built; exercised by the self-test | [Web apps and iOS apps](web-and-apps.md) |
 | Building small iOS apps in the guest with `ios-app-build` | Built; tested in CI in the guest on Linux and on an iOS simulator | [Building iOS apps](../BUILDING_IOS_APPS.md) |
 | JIT lane: running `tsc` and `esbuild` in a web view | Runner and guest front end built and tested in CI; the app side is planned | [JIT lane](../JIT_LANE.md) |
-| `termios setup` profiles for a development guest | Built; tested in CI on Linux | [Guest setup](../GUEST_SETUP.md) |
+| `termios setup`, installed with the app, and its profiles for a development guest | Built; tested in CI on Linux with the copy the app installs | [Guest setup](../GUEST_SETUP.md) |
 
 ## Permissions, checks and diagnostics
 

@@ -24,7 +24,7 @@ What this fork adds to ios-linuxkit:
 - [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
 - [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
 - [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
-- [guest setup](docs/GUEST_SETUP.md): `termios setup` and its profiles for language toolchains and tools;
+- [guest setup](docs/GUEST_SETUP.md): `termios setup`, installed with the app, and its profiles for language toolchains, tools and agent programs;
 - [remote execution](docs/REMOTE_EXECUTION.md): `termios remote` runs selected commands on a faster machine over SSH;
 - [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
 - the [host bus](docs/HOST_BUS.md): the kernel side, the `termios bus` client and an SSH key agent shim; the app does not use it yet;
