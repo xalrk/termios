@@ -30,6 +30,13 @@ void timer_free(struct timer *timer) {
     }
 }
 
+void timer_retarget(struct timer *timer, void *from, void *to) {
+    lock(&timer->lock);
+    if (timer->data == from)
+        timer->data = to;
+    unlock(&timer->lock);
+}
+
 static void *timer_thread(void *param) {
     struct timer *timer = param;
     lock(&timer->lock);

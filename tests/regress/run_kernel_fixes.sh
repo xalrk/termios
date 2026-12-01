@@ -53,6 +53,9 @@ for c in normal fork signo ids thread_id stale exit; do
     check regress_posix_timer "$c: 0 failure(s)" "$c"
 done
 
+build regress_itimer_exit
+check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
+
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
     exit 1
