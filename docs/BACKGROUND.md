@@ -94,6 +94,26 @@ session is active and playing. TermiOS plays silence through an audio engine:
 
 Audio works indoors, needs no permission and shows no location indicator.
 
+The app has a single audio session, which `termios say` and audio recording
+share with the keep-alive. Native code that plays or records calls
+`keepalive_audio_session_begin_use()` before and
+`keepalive_audio_session_end_use()` after (declared in `app/KeepAlive.h`)
+instead of setting the session's category or activating and deactivating it.
+While the keep-alive holds audio, these helpers:
+
+- keep `AVAudioSessionCategoryOptionMixWithOthers` in the options, so the
+  user's music keeps playing, and leave out
+  `AVAudioSessionCategoryOptionDuckOthers`, because ducking lasts as long as
+  the session is active and the keep-alive keeps it active;
+- use the playback category with the spoken-audio mode for speech, and the
+  play-and-record category with output to the speaker for recording;
+- never deactivate the session, and give it back to the keep-alive's own
+  configuration when the last user ends.
+
+Without the keep-alive they do what the speech and recording code did before:
+speech ducks other audio, and the session is deactivated afterwards so other
+apps resume.
+
 ### Continued processing (iOS 26 and later)
 
 A `BGContinuedProcessingTask` lets work that the user started in the
@@ -201,6 +221,10 @@ The keep-alive releases everything:
 
 `on` is forgotten when the app is terminated, unless `set persist on` was
 given; the mode and the other settings are kept.
+
+TermiOS itself can turn every mechanism off, for example in a safe mode: then
+`on` fails with a message, busy jobs hold nothing, and location data for
+programs is withdrawn until it is turned on again.
 
 `termios-keepalive doctor` explains in plain words whether TermiOS is
 protected right now and why: the mode, permissions, battery and thermal
@@ -314,6 +338,7 @@ VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
 | `memory` | Memory pressure. | `warning` or `critical` (stable). |
 | `busy-begin`, `busy-end` | A busy job began or ended. | The job id first (stable), then its label or result. |
 | `keepalive`, `keepalive-expired` | What holds the app changed; `on --for` ran out. | |
+| `keepalive-disabled`, `keepalive-enabled` | TermiOS turned every mechanism off (safe mode), or allowed them again. | |
 | `audio-interrupted`, `audio-resumed` | A call, alarm or Siri took the audio session, and it came back. | |
 | `continued-start`, `continued-expired`, `continued-refused` | Continued processing started, ended early, or was refused. | |
 | `suspending` | The grace period for busy jobs ran out. | |
