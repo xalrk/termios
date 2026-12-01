@@ -10,7 +10,7 @@
 #import "GuestPolicy.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
-#include "LocationKeepAlive.h"
+#import "KeepAlive.h"
 
 #define SETTINGS_INERT 0.6
 
@@ -459,9 +459,7 @@ static const enum guest_capability listed_capabilities[] = {
     }, ^(BOOL applied) {
         if (applied && on) {
             guest_policy_clear_session();
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                location_keepalive_set(false);
-            });
+            keepalive_turn_off();
         }
         [self reload];
     });

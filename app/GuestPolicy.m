@@ -23,6 +23,7 @@
 #include "fs/real.h"
 #import "AppGroup.h"
 #include "LocationKeepAlive.h"
+#import "KeepAlive.h"
 void guest_consent_install(void);
 void guest_permissions_command_init(void);
 #else
@@ -856,6 +857,9 @@ void guest_policy_init(void) {
         documents_path[0] = '\0';
     realfs_guest_mount_policy = realfs_mount_policy;
     location_data_permission = location_permission;
+    // A keep-alive restored from the previous run does not survive safe mode.
+    if (guest_policy_safe_mode())
+        keepalive_turn_off();
     guest_consent_install();
     guest_permissions_command_init();
 #endif
