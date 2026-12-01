@@ -70,6 +70,7 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 | [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
 | [Building iOS apps](docs/BUILDING_IOS_APPS.md) | Building iOS apps in the guest from Objective-C, C and C++ sources. |
+| [JIT lane](docs/JIT_LANE.md) | Running JavaScript tools such as `tsc` and esbuild in a web view with a JIT; the app side is not built yet. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
 | [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
