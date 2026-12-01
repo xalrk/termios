@@ -126,9 +126,11 @@ ignore those differences on both sides:
 | `safe.directory` | In `~/.gitconfig`: files on a mounted folder belong to root, which git otherwise refuses for other users. |
 
 `termios files -d --git` finds the repositories at the top of the picked
-folder or one level down, asks for confirmation, and then writes the `core`
+folder or one level down, whose `.git` is a folder and not a link, asks for
+confirmation, and then writes the `core`
 settings into each repository's `.git/config` and the repositories' guest
-paths to `safe.directory` in the caller's `~/.gitconfig`. The output gains a
+paths to `safe.directory` in the caller's `~/.gitconfig`. `--git` cannot be
+combined with `--ro`, which leaves the folder unchanged. The output gains a
 `git` member with `repositories`, `settings` and `applied`. For a repository
 cloned later, set the same values with `git config`.
 

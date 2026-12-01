@@ -7,7 +7,9 @@
 #import <QuickLook/QuickLook.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <errno.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestFiles.h"
@@ -150,16 +152,30 @@ static bool host_folder_ignores_case(NSString *folder) {
     return same;
 }
 
-// Git repositories at the top of a folder or one level down (host paths).
+// True when path is a real directory, not a link to one: settings are
+// written only inside the mounted folder itself.
+static bool real_directory(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// Git repositories at the top of a folder or one level down (host paths),
+// whose .git is a real directory and whose config, if any, a regular file.
+static bool git_repository(NSString *path) {
+    struct stat st;
+    NSString *config = [path stringByAppendingPathComponent:@".git/config"];
+    return real_directory(path) && real_directory([path stringByAppendingPathComponent:@".git"]) &&
+            (lstat(config.fileSystemRepresentation, &st) < 0 ? errno == ENOENT : S_ISREG(st.st_mode));
+}
+
 static NSArray<NSString *> *git_repositories(NSString *folder) {
-    NSFileManager *files = NSFileManager.defaultManager;
-    BOOL directory = NO;
-    if ([files fileExistsAtPath:[folder stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+    if (git_repository(folder))
         return @[folder];
     NSMutableArray<NSString *> *found = [NSMutableArray array];
-    for (NSString *child in [[files contentsOfDirectoryAtPath:folder error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+    NSArray<NSString *> *children = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil];
+    for (NSString *child in [children sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *path = [folder stringByAppendingPathComponent:child];
-        if ([files fileExistsAtPath:[path stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+        if (git_repository(path))
             [found addObject:path];
     }
     return found;
@@ -357,6 +373,8 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
         bool conflict = folder ? (multiple || in_place || to != NULL || types.count > 0) :
                 (at != NULL || git_profile || (in_place && to != NULL) || (read_only && !in_place));
+        // A read-only mount is left as it is, git settings included.
+        conflict = conflict || (git_profile && read_only);
         if (conflict) {
             pick_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
