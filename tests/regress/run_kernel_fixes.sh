@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Guest fixtures for kernel fixes ported from OpenMinis/ish-arm64 and
 # ish-app/ish. Each static fixture runs natively first (the host kernel is the
-# oracle), then under iSH on a disposable realfs root. A fixture passes when it
-# exits 0 and prints its exact marker line.
+# oracle), then under iSH on a disposable realfs root (or, for the guest-fakefs
+# lane, on the fakefs at ROOTFS). A fixture passes when it exits 0 and prints
+# its exact marker line on stdout.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -27,7 +28,9 @@ build() {
 
 # check <fixture> <marker line> [args...]
 # With MAX_MS set, each lane must also finish within that many milliseconds.
-# LANES may add guest-sigusr1-blocked to the default native and guest lanes.
+# LANES may add guest-sigusr1-blocked (iSH started with SIGUSR1 blocked) and
+# guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes.
+# With SAME_AS_NATIVE set, each guest lane's stdout must equal the native one.
 check() {
     local name=$1 marker=$2; shift 2
     local lane status log start ms
@@ -37,15 +40,32 @@ check() {
         case "$lane" in
             guest) cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
             guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+            guest-fakefs)
+                test -d "${ROOTFS:-}" || { echo "FAIL $name ($lane): set ROOTFS to a fakefs"; failed=1; continue; }
+                # Stage through the guest; never write into the fakefs directly.
+                tar -C "$TMP/root" -cf - "$name" | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
+                    /bin/sh -c 'mkdir -p /tmp/kernel-fixes && tar -xf - -C /tmp/kernel-fixes' > /dev/null 2>&1
+                cmd=("$ISH_BIN" -f "$ROOTFS" "/tmp/kernel-fixes/$name" "$@") ;;
         esac
         status=0
         start=$(date +%s%N)
-        timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2>&1 || status=$?
+        timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2> "$log.err" || status=$?
         ms=$(( ($(date +%s%N) - start) / 1000000 ))
-        if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$log" ||
+        local same=1
+        if [ -n "${SAME_AS_NATIVE:-}" ] && [ "$lane" != native ] &&
+                ! cmp -s "$TMP/$name-native.log" "$log"; then
+            same=0
+        fi
+        if [ "$status" != 0 ] || [ "$same" = 0 ] ||
+                { [ -n "$marker" ] && ! grep -Fxq -- "$marker" "$log"; } ||
                 { [ -n "${MAX_MS:-}" ] && [ "$ms" -ge "$MAX_MS" ]; }; then
             echo "FAIL $name ($lane, exit $status, ${ms} ms)"
-            cat "$log"
+            if [ "$same" = 0 ]; then
+                diff "$TMP/$name-native.log" "$log" || true
+            else
+                cat "$log"
+            fi
+            cat "$log.err"
             failed=1
         else
             echo "ok   $name ($lane, ${ms} ms)"
@@ -81,6 +101,14 @@ check regress_writer_starve 'writer-starve: 0 failure(s)'
 
 build regress_signal_thread
 check regress_signal_thread 'signal-thread: 0 failure(s)'
+
+# Signals against blocking calls: iSH must print what the host prints.
+build regress_signal_eintr
+if ! diff "$HERE/regress_signal_eintr.expected" - < <("$TMP/root/regress_signal_eintr" 2>/dev/null) > "$TMP/eintr-expected.diff"; then
+    echo "note: this host differs from the recorded arm64 Alpine output:"
+    cat "$TMP/eintr-expected.diff"
+fi
+LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=900 check regress_signal_eintr ''
 
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
