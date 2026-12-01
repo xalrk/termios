@@ -20,18 +20,27 @@ struct select_context {
     char *readfds;
     char *writefds;
     char *exceptfds;
+    // the sets the caller asked about; results only ever go into these
+    char *want_read;
+    char *want_write;
+    char *want_except;
 };
 static int select_event_callback(void *context, int types, union poll_fd_info info) {
     struct select_context *c = context;
-    if (types & SELECT_READ)
+    bool hit = false;
+    if (types & SELECT_READ && bit_test(info.fd, c->want_read)) {
         bit_set(info.fd, c->readfds);
-    if (types & SELECT_WRITE)
+        hit = true;
+    }
+    if (types & SELECT_WRITE && bit_test(info.fd, c->want_write)) {
         bit_set(info.fd, c->writefds);
-    if (types & SELECT_EX)
+        hit = true;
+    }
+    if (types & SELECT_EX && bit_test(info.fd, c->want_except)) {
         bit_set(info.fd, c->exceptfds);
-    if (!(types & (SELECT_READ | SELECT_WRITE | SELECT_EX)))
-        return 0;
-    return 1;
+        hit = true;
+    }
+    return hit ? 1 : 0;
 }
 
 static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, struct timespec *timeout_addr, const char *name) {
@@ -47,6 +56,7 @@ static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_add
     char exceptfds[fdset_size];
     if (user_read_or_zero(exceptfds_addr, exceptfds, fdset_size))
         return _EFAULT;
+    char want_read[fdset_size], want_write[fdset_size], want_except[fdset_size];
 
     STRACE("%s(%d, 0x%x, 0x%x, 0x%x, 0x%x {%lus %luns}) ",
            name, nfds, readfds_addr, writefds_addr, exceptfds_addr,
@@ -81,11 +91,21 @@ static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_add
     }
     STRACE("...\n");
 
+    memcpy(want_read, readfds, fdset_size);
+    memcpy(want_write, writefds, fdset_size);
+    memcpy(want_except, exceptfds, fdset_size);
     memset(readfds, 0, fdset_size);
     memset(writefds, 0, fdset_size);
     memset(exceptfds, 0, fdset_size);
-    struct select_context context = {readfds, writefds, exceptfds};
+    struct select_context context = {readfds, writefds, exceptfds, want_read, want_write, want_except};
     err = poll_wait(poll, select_event_callback, &context, timeout_addr);
+    if (err > 0) {
+        // select returns the number of bits set in all three sets, so a
+        // descriptor ready for both reading and writing counts twice.
+        err = 0;
+        for (fd_t i = 0; i < nfds; i++)
+            err += bit_test(i, readfds) + bit_test(i, writefds) + bit_test(i, exceptfds);
+    }
     STRACE("%d end %s ", current->pid, name);
     for (fd_t i = 0; i < nfds; i++) {
         if (bit_test(i, readfds) || bit_test(i, writefds) || bit_test(i, exceptfds)) {
