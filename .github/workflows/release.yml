@@ -1,0 +1,367 @@
+name: Release
+
+# Builds a release package of TermiOS, the AltStore/SideStore source catalogue
+# and the release notes. With publish set to false (the default) the results
+# are only uploaded as workflow artifacts. With publish set to true the run
+# also creates the GitHub release and updates apps.json on the source branch.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, YEAR.MONTH.N (empty: next free version for this month)'
+        required: false
+        default: ''
+        type: string
+      publish:
+        description: 'Create the GitHub release and update the source catalogue'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark the release as a prerelease and leave the source catalogue unchanged'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BUNDLE_ID: dev.termios.app
+  SOURCE_BRANCH: source
+  RELEASE_BRANCH: dev
+
+jobs:
+  test:
+    name: Test release tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests
+        run: python3 -I -m unittest discover -s tools/release -v
+
+  plan:
+    name: Plan version
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      asset: ${{ steps.plan.outputs.asset }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      notes_base: ${{ steps.plan.outputs.notes_base }}
+      notes_label: ${{ steps.plan.outputs.notes_label }}
+      upstream_version: ${{ steps.plan.outputs.upstream_version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check publishing branch
+        if: ${{ inputs.publish }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$RELEASE_BRANCH" ]; then
+            echo "::error::Publishing runs only from $RELEASE_BRANCH, not $GITHUB_REF"
+            exit 1
+          fi
+
+      - name: Choose version and build number
+        id: plan
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 -I tools/release/termios_release.py plan \
+            --version "$REQUESTED_VERSION" --run-number "$RUN_NUMBER"
+
+  build:
+    name: Build release package
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      SCHEME: iSH-ARM64
+      CONFIGURATION: Release
+      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+      ASSET: ${{ needs.plan.outputs.asset }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          brew install meson ninja
+          meson --version
+          ninja --version
+          xcodebuild -version
+
+      - name: Build app (unsigned, device)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild \
+            -project iSH.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED_DATA" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM= \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Locate app
+        run: |
+          xcodebuild \
+            -project iSH.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED_DATA" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+            ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            -showBuildSettings -json > build/settings.json
+          python3 -I - build/settings.json >> "$GITHUB_ENV" <<'EOF'
+          import json, sys
+          settings = json.load(open(sys.argv[1]))
+          s = next(x["buildSettings"] for x in settings if x["target"] == "iSH-ARM64")
+          print(f'APP_PATH={s["TARGET_BUILD_DIR"]}/{s["FULL_PRODUCT_NAME"]}')
+          print(f'APP_NAME={s["FULL_PRODUCT_NAME"]}')
+          print(f'APP_GROUP={s["PRODUCT_APP_GROUP_IDENTIFIER"]}')
+          EOF
+
+      - name: Prepare entitlements
+        run: |
+          xcent=$(find "$DERIVED_DATA/Build/Intermediates.noindex" -name "$APP_NAME.xcent" -print -quit)
+          if [ -n "$xcent" ]; then
+            cp "$xcent" build/app.entitlements
+          else
+            python3 -I - build/app.entitlements <<'EOF'
+          import os, plistlib, sys
+          ents = {"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(ents, f)
+          EOF
+          fi
+          cat build/app.entitlements
+
+      - name: Package IPA
+        run: |
+          stage=build/stage
+          app="$stage/Payload/$APP_NAME"
+          rm -rf "$stage"
+          mkdir -p "$stage/Payload" build/release
+          cp -R "$APP_PATH" "$stage/Payload/"
+          find "$app" -depth -mindepth 1 \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) \
+            -exec codesign --force --sign - --timestamp=none {} \;
+          codesign --force --sign - --timestamp=none --entitlements build/app.entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d --entitlements - --xml "$app" > build/release/signed.entitlements
+          (cd "$stage" && zip -qry "../release/$ASSET" Payload)
+          ls -la "build/release/$ASSET"
+          shasum -a 256 "build/release/$ASSET"
+
+      - name: Record package facts
+        run: |
+          python3 -I tools/release/termios_release.py facts \
+            --ipa "build/release/$ASSET" \
+            --entitlements build/app.entitlements \
+            --entitlements build/release/signed.entitlements \
+            --expect-version "$VERSION" \
+            --expect-build "$BUILD" \
+            --expect-bundle-id "$BUNDLE_ID" \
+            --output build/release/facts.json
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/release/${{ env.ASSET }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload package facts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-facts
+          path: build/release/facts.json
+          if-no-files-found: error
+
+  prepare:
+    name: Prepare source and notes
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source_parent: ${{ steps.previous.outputs.source_parent }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      ASSET: ${{ needs.plan.outputs.asset }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ASSET }}
+          path: release
+          skip-decompress: true
+
+      - name: Download package facts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-facts
+          path: release
+
+      - name: Check package
+        run: |
+          python3 -I tools/release/termios_release.py check-ipa \
+            --ipa "release/$ASSET" --facts release/facts.json
+
+      - name: Fetch published source
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I tools/release/termios_release.py fetch-previous \
+            --repo "$GITHUB_REPOSITORY" --branch "$SOURCE_BRANCH" --output release/previous-apps.json
+
+      - name: Generate source and notes
+        env:
+          NOTES_BASE: ${{ needs.plan.outputs.notes_base }}
+          NOTES_LABEL: ${{ needs.plan.outputs.notes_label }}
+          UPSTREAM_VERSION: ${{ needs.plan.outputs.upstream_version }}
+        run: |
+          python3 -I tools/release/termios_release.py source \
+            --template tools/release/source-template.json \
+            --facts release/facts.json \
+            --previous release/previous-apps.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --branch "$SOURCE_BRANCH" \
+            --tag "$TAG" \
+            --commit "$GITHUB_SHA" \
+            --notes-base "$NOTES_BASE" \
+            --notes-label "$NOTES_LABEL" \
+            --upstream-version "$UPSTREAM_VERSION" \
+            --output release/apps.json \
+            --notes-output release/release-notes.md
+          python3 -I tools/release/termios_release.py validate \
+            --source release/apps.json --facts release/facts.json
+          (cd release && sha256sum "$ASSET" > SHA256SUMS)
+          cat release/release-notes.md
+          cat release/apps.json
+
+      - name: Upload source and notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-metadata
+          path: |
+            release/apps.json
+            release/release-notes.md
+            release/facts.json
+            release/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [plan, build, prepare]
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      ASSET: ${{ needs.plan.outputs.asset }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.ASSET }}
+          path: release
+          skip-decompress: true
+
+      - name: Download source and notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-metadata
+          path: release
+
+      - name: Check package
+        run: |
+          python3 -I tools/release/termios_release.py check-ipa \
+            --ipa "release/$ASSET" --facts release/facts.json
+
+      - name: Create GitHub release
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" "release/$ASSET" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "TermiOS $VERSION" \
+            --notes-file release/release-notes.md \
+            --draft "${flags[@]}"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+
+      - name: Check published download
+        run: |
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ASSET"
+          curl --fail --location --silent --show-error --retry 5 --retry-delay 10 \
+            --output downloaded.ipa "$url"
+          python3 -I tools/release/termios_release.py check-ipa \
+            --ipa downloaded.ipa --facts release/facts.json
+
+      - name: Update source catalogue
+        if: ${{ !inputs.prerelease }}
+        env:
+          SOURCE_PARENT: ${{ needs.prepare.outputs.source_parent }}
+        run: |
+          python3 -I tools/release/termios_release.py publish-source \
+            --repo "$GITHUB_REPOSITORY" \
+            --branch "$SOURCE_BRANCH" \
+            --source release/apps.json \
+            --message "Publish TermiOS $VERSION" \
+            --expected-parent "$SOURCE_PARENT"
