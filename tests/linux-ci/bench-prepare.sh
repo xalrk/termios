@@ -66,6 +66,19 @@ tar -C "$src" --exclude=.git --exclude='./build-*' --exclude='./*-fakefs' --excl
 tar -C "$stage" --owner=0 --group=0 --numeric-owner -cf - bench |
     timeout -k 10 600 "$ish" -f "$fakefs" /bin/sh -c 'rm -rf /bench && tar -xf - -C /'
 
+echo ">>> guest diagnostics (informational)"
+# Rust programs (rg, rustc) have aborted at startup under the interpreter;
+# record what the standard-descriptor check they perform sees.
+if clang -O2 -static "$here/probes/std-fds.c" -o "$work/std-fds"; then
+    tar -C "$work" -cf - std-fds | guest 60 'tar -xf - -C /tmp' || true
+    echo "native, stdin /dev/null:"; "$work/std-fds" </dev/null || true
+    echo "guest, stdin /dev/null:"; guest 60 /tmp/std-fds </dev/null || true
+    echo "guest, stdin pipe:"; echo x | guest 60 /tmp/std-fds || true
+fi
+echo "guest rg, stdin /dev/null:"; guest 60 'rg --version; echo "rg exit $?"' </dev/null || true
+echo "guest rg, stdin pipe:"; echo x | guest 60 'rg --version; echo "rg exit $?"' || true
+echo "guest rg, stdin from file:"; guest 60 'rg --version </etc/hostname; echo "rg exit $?"' </dev/null || true
+
 echo ">>> exporting the guest to a native chroot"
 native_source=unfakefsify
 sudo rm -rf "$native"

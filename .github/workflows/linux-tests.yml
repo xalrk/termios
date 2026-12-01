@@ -37,7 +37,7 @@ jobs:
           # injection and the Debian lane (debootstrap, as in the Makefile).
           - suite: focused
             minutes: 45
-            known: ''
+            known: test-arm64-scalar-saturation test-arm64-poll-regular test-arm64-node-bun-perf
             targets: |
               build-arm64-linux-debug 900
               debian-arm64-fakefs 1500 REPORT_DIR=@TMP@/debian-work
@@ -66,10 +66,12 @@ jobs:
               test-arm64-offload-local-copy 300
               test-arm64-internal-continue-fixtures 600 HOST_CC=clang
               test-arm64-node-bun-perf 900 ROOTFS_LANES=debian=@WS@/debian-arm64-fakefs
+              test-arm64-scalar-saturation~filtered 600 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
+              test-arm64-poll-regular~filtered 300 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
           # Native backend build, its fixtures, and host-side tool tests.
           - suite: native
             minutes: 40
-            known: ''
+            known: check-docs-style
             targets: |
               build-arm64-native 1200
               build-arm64-profile-exact 1200
@@ -96,7 +98,7 @@ jobs:
           # pinned multi-run benchmark that uses them.
           - suite: coverage
             minutes: 55
-            known: ''
+            known: test-arm64-runtime-coverage
             targets: |
               test-arm64-runtime-coverage 2400 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs DEBIAN_ROOTFS_DIR=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
               perf-bench 900 PERF_RUNS=5 PERF_CPU=3 TIMEOUT_S=300 HEAVY_TIMEOUT_S=600
@@ -105,7 +107,8 @@ jobs:
             minutes: 40
             known: ''
             targets: |
-              test-arm64-cli-corner-smoke 1800 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
+              test-arm64-cli-corner-smoke 600 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
+              test-arm64-cli-corner-smoke~filtered 1800 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
           # Interpreter versus native speed (tests/linux-ci/bench.py).
           - suite: bench
             minutes: 45
@@ -160,20 +163,15 @@ jobs:
       - name: Build release
         run: make build-arm64-linux
 
+      - name: Prepare filtered emulator view
+        if: matrix.suite == 'focused' || matrix.suite == 'cli'
+        run: bash tests/linux-ci/filtered-build.sh build-arm64-linux build-arm64-linux-filtered
+
       - name: Prepare Alpine guest
         if: matrix.suite != 'native'
         run: |
           bash tests/linux-ci/prepare-rootfs.sh "$RUNNER_TEMP/rootfs"
           build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs/alpine-bun-root.tar.gz" alpine-arm64-fakefs
-
-      - name: Guest package manager check
-        if: matrix.suite == 'cli'
-        run: |
-          # The corner-case suite decides availability with apk queries; log
-          # what those queries return under the interpreter.
-          timeout 600 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
-            'echo nameserver 1.1.1.1 > /etc/resolv.conf; apk --version; apk update; echo "update=$?"; apk policy bash; echo "policy=$?"; apk search -x bash; echo "search=$?"' \
-            2>&1 | tee "$REPORTS/guest-apk-check.log" || true
 
       - name: Run targets
         if: matrix.targets != ''

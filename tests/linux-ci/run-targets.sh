@@ -7,7 +7,8 @@
 # MAKE_ARGs given on the command line apply to every target; a row's own
 # MAKE_ARGs come later and win.
 #
-# SPEC_FILE has one target per line:  TARGET TIMEOUT_SECONDS [MAKE_ARG ...]
+# SPEC_FILE has one target per line:  TARGET[~LABEL] TIMEOUT_SECONDS [MAKE_ARG ...]
+# A ~LABEL suffix runs the same make target again under a different row name.
 # Blank lines and lines starting with '#' are ignored. In MAKE_ARGs, @WS@ is
 # replaced by the working directory and @TMP@ by $RUNNER_TEMP (or /tmp).
 #
@@ -42,15 +43,16 @@ while read -r target limit args; do
     case "$target" in '' | '#'*) continue ;; esac
     args="${args//@WS@/$ws}"
     args="${args//@TMP@/$tmp}"
+    make_target="${target%%~*}"
     extra=()
     for f in ${ASSUME_OLD:-}; do
-        [ "$(basename "$f")" = "$target" ] || extra+=("--assume-old=$f")
+        [ "$(basename "$f")" = "$make_target" ] || extra+=("--assume-old=$f")
     done
     log="$reports/logs/$target.log"
     echo "::group::$target (limit ${limit}s)"
     start=$(date +%s)
     # shellcheck disable=SC2086 # MAKE_ARGs are whitespace separated by design
-    timeout -k 30 "$limit" make --no-print-directory "${extra[@]}" "$target" "${common[@]}" $args </dev/null 2>&1 | tee "$log"
+    timeout -k 30 "$limit" make --no-print-directory "${extra[@]}" "$make_target" "${common[@]}" $args </dev/null 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
     seconds=$(($(date +%s) - start))
     # Nested timeouts run in their own process groups; do not let a stray
@@ -82,6 +84,10 @@ status=0
         printf '| `%s` | %s | %dm%02ds |\n' "$target" "$shown" $((seconds / 60)) $((seconds % 60))
     done
     echo
+    if grep -q '^[^[:space:]]*~filtered' "$tsv"; then
+        echo '`~filtered`: the same target run again with `GUEST_SHUTDOWN:` lines removed from the emulator stderr (tests/linux-ci/filtered-build.sh).'
+        echo
+    fi
     tail -n +2 "$tsv" | while IFS=$'\t' read -r target result seconds rc; do
         case "$result" in PASS) continue ;; esac
         echo "<details><summary><code>$target</code>: $result (exit $rc), last lines</summary>"
