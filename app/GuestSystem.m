@@ -155,6 +155,8 @@ int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "audio-info", target "route", after
+    // parsing and before the session is read.
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionRouteDescription *route = session.currentRoute;
     guest_print_json(stdout_fd, @{
@@ -273,6 +275,8 @@ int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "network-info", target "interfaces",
+    // after parsing and before anything is read.
     NSMutableDictionary *interfaces = [NSMutableDictionary dictionary];
     struct ifaddrs *list = NULL;
     if (getifaddrs(&list) == 0) {
