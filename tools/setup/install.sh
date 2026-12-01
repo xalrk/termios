@@ -1,18 +1,22 @@
 #!/bin/sh
-# Install termios-setup into the guest: PREFIX/lib/termios-setup holds the
-# script and its profiles, PREFIX/bin/termios-setup links to it.
-# Usage: sh install.sh [PREFIX]   (default /usr/local)
+# Install a copy of termios-setup from a source archive or checkout.
+# PREFIX/bin/termios-setup is the script; PREFIX/share/termios/setup holds
+# doctor.sh and the profiles. The default PREFIX, ~/.local, keeps this copy
+# apart from the one the app installs under /usr/local and replaces on
+# updates; ~/.local/bin comes first on PATH after termios setup base.
+# Usage: sh install.sh [PREFIX]
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-prefix=${1:-/usr/local}
-lib=$prefix/lib/termios-setup
+prefix=${1:-$HOME/.local}
+share=$prefix/share/termios/setup
 
-mkdir -p "$lib/profiles" "$prefix/bin"
+mkdir -p "$share/profiles" "$prefix/bin"
 # Replace the profile set as a whole so removed profiles disappear.
-rm -f "$lib"/profiles/*.sh
-cp "$here/termios-setup" "$here/doctor.sh" "$lib/"
-cp "$here"/profiles/*.sh "$lib/profiles/"
-chmod 0755 "$lib/termios-setup"
-chmod 0644 "$lib/doctor.sh" "$lib"/profiles/*.sh
-ln -sf "$lib/termios-setup" "$prefix/bin/termios-setup"
-printf 'installed %s/bin/termios-setup (%s profiles)\n' "$prefix" "$(ls "$lib/profiles" | wc -l | tr -d ' ')"
+rm -f "$share"/profiles/*.sh
+cp "$here/doctor.sh" "$share/"
+cp "$here"/profiles/*.sh "$share/profiles/"
+cp "$here/termios-setup" "$prefix/bin/termios-setup.new"
+chmod 0755 "$prefix/bin/termios-setup.new"
+mv "$prefix/bin/termios-setup.new" "$prefix/bin/termios-setup"
+chmod 0644 "$share/doctor.sh" "$share"/profiles/*.sh
+printf 'installed %s/bin/termios-setup (%s profiles)\n' "$prefix" "$(ls "$share/profiles" | wc -l | tr -d ' ')"

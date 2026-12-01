@@ -26,21 +26,22 @@ concurrency:
 env:
   # Official Alpine image matching the guest minirootfs pinned in app/GuestARM64.xcconfig.
   ALPINE_IMAGE: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-  SAMPLES: Hello Lists Shapes
 
 jobs:
   native:
     name: Native Alpine build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Helper tests
-        run: python3 -I -m unittest discover -s tools/ios-app-build/tests -v
+      - name: Helper tests and mini-SDK consistency
+        run: |
+          python3 -I -m unittest discover -s tools/ios-app-build/tests -v
+          python3 -I tools/ios-app-build/lib/minisdk.py check
 
       - name: Build samples
         run: bash tools/ios-app-build/ci/native-run.sh "$RUNNER_TEMP/native"
@@ -65,6 +66,7 @@ jobs:
 
   guest:
     name: Build inside the Termios guest
+    needs: native
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
@@ -122,7 +124,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p "$RUNNER_TEMP/guest/native-same-runner"
-          cp "$RUNNER_TEMP/native/times.tsv" "$RUNNER_TEMP/native/apk.txt" "$RUNNER_TEMP/guest/native-same-runner/" || true
+          cp "$RUNNER_TEMP/native/times.tsv" "$RUNNER_TEMP/native/apk.txt" "$RUNNER_TEMP/native/header-cost.tsv" \
+            "$RUNNER_TEMP/guest/native-same-runner/" || true
           { nproc; lscpu; grep MemTotal /proc/meminfo; } > "$RUNNER_TEMP/guest/host.txt"
           tar -C "$RUNNER_TEMP/guest" -cf "$RUNNER_TEMP/guest-builds.tar" .
 
@@ -194,22 +197,18 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
 
-      - name: Run native builds
+      - name: Run the apps
+        # Guest builds are byte-identical to the native ones (checked in the
+        # guest job), so only the guest builds run here; native builds are the
+        # fallback when the guest job failed.
         run: |
-          LINKER_SIGNED_ONLY=1 bash tools/ios-app-build/ci/simulator.sh \
-            "$RUNNER_TEMP/native" native "$RUNNER_TEMP/results/simulator" ||
-            echo "SIM_NATIVE_FAILED=1" >> "$GITHUB_ENV"
-
-      - name: Run guest builds
-        run: |
-          if [ -d "$RUNNER_TEMP/guest/guest" ]; then
-            bash tools/ios-app-build/ci/simulator.sh \
-              "$RUNNER_TEMP/guest/guest" guest "$RUNNER_TEMP/results/simulator" ||
-              echo "SIM_GUEST_FAILED=1" >> "$GITHUB_ENV"
-          else
-            echo "no guest builds"
+          builds="$RUNNER_TEMP/guest/guest" origin=guest
+          if [ ! -d "$builds/Hello" ]; then
+            builds="$RUNNER_TEMP/native" origin=native
             echo "SIM_GUEST_FAILED=1" >> "$GITHUB_ENV"
           fi
+          LINKER_SIGNED_ONLY=1 bash tools/ios-app-build/ci/simulator.sh "$builds" "$origin" \
+            "$RUNNER_TEMP/results/simulator" || echo "SIM_FAILED=1" >> "$GITHUB_ENV"
 
       - name: Summary
         if: always()
@@ -233,7 +232,7 @@ jobs:
       - name: Result
         run: |
           status=0
-          for flag in SDK_COMPARE_FAILED SIM_NATIVE_FAILED SIM_GUEST_FAILED; do
+          for flag in SDK_COMPARE_FAILED SIM_FAILED SIM_GUEST_FAILED; do
             if [ "${!flag:-0}" = 1 ]; then echo "$flag"; status=1; fi
           done
           exit "$status"

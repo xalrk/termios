@@ -128,7 +128,7 @@ Each group is independent. Run the commands exactly as written.
 | T4 | Tap ⧉ (or the **+** in the tab strip) | A second session; tabs appear. |
 | T5 | `echo https://example.com`, touch and hold the link, choose **Open Link** | Safari opens the page. |
 | T6 | With a hardware keyboard: ⌘T, ⌘F, ⌘E | New session, find bar, compose box. |
-| T7 | Close Termios from the app switcher and open it again | The previous screens return with a line starting "Previous session ended". |
+| T7 | Close Termios from the app switcher and open it again; then turn on Settings > Terminal > Restore Screens and repeat | First a hint, "Screens from the last run were not kept"; after turning the setting on, the previous screens return with a line starting "Previous session ended". |
 
 ### Longer background checks
 

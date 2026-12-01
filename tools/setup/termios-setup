@@ -268,13 +268,23 @@ ts_fetch() {
 
 # ---------------------------------------------------------------- profiles
 
+# Profiles and doctor.sh live next to the script in a source checkout, and
+# in PREFIX/share/termios/setup when installed as PREFIX/bin/termios-setup
+# (the app installs it under /usr/local; install.sh under ~/.local).
 ts_libdir() {
     if [ -n "${TERMIOS_SETUP_LIBDIR-}" ]; then
         printf '%s\n' "$TERMIOS_SETUP_LIBDIR"
         return
     fi
     _self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
-    dirname "$_self"
+    _bindir=$(dirname "$_self")
+    for _d in "$_bindir" "$(dirname "$_bindir")/share/termios/setup" /usr/local/share/termios/setup; do
+        if [ -f "$_d/doctor.sh" ] && [ -d "$_d/profiles" ]; then
+            printf '%s\n' "$_d"
+            return
+        fi
+    done
+    printf '%s\n' "$_bindir"
 }
 
 ts_profile_dirs() {
@@ -605,7 +615,8 @@ Commands:
   show PROFILE         print a profile's packages, plan and script
   status [PROFILE...]  check applied profiles (exit 1 when one is incomplete)
   test PROFILE...      run a profile's smoke test
-  doctor               check DNS, HTTPS, clock, disk, repositories, PATH, terminal
+  doctor [agent]       check DNS, HTTPS, clock, disk, repositories, PATH, terminal;
+                       with agent, also what AI coding-agent tools rely on
   run-file FILE|URL    show a profile from a file or an https:// URL, then apply
                        it after confirmation (--sha256 HASH instead of asking,
                        --save to keep it in ~/.config/termios-setup/profiles)
@@ -670,7 +681,7 @@ case $TS_CMD in
     doctor)
         # shellcheck disable=SC1091
         . "$TS_LIBDIR/doctor.sh"
-        ts_doctor
+        ts_doctor "$@"
         ;;
     run-file) cmd_run_file "$@" ;;
     help|'') ts_usage ;;

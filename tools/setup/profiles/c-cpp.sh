@@ -16,12 +16,19 @@ ccpp_questions() {
 profile_plan() {
     ccpp_questions
     [ "$TS_LLDB" = yes ] && ts_info "also install lldb"
+    ts_info "~/.profile block: MAKEFLAGS=-jN with N the number of CPUs"
     return 0
 }
 
 profile_apply() {
     ccpp_questions
     [ "$TS_LLDB" = yes ] && ts_apk_add_optional lldb
+    # Guest processes run on separate host threads, so make -j scales with
+    # the CPUs (setup-tests, Lua 5.4.8 on 4 CPUs: -j1 362 s, -j2 187 s, -j4 103 s).
+    ts_block "$TS_HOME/.profile" c-cpp <<'EOF'
+[ -n "$MAKEFLAGS" ] || export MAKEFLAGS="-j$(nproc 2>/dev/null || echo 2)"
+EOF
+    [ "$TS_DRY" = 1 ] || ts_own "$TS_HOME/.profile"
     return 0
 }
 
