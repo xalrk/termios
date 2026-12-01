@@ -28,6 +28,7 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_web_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);

@@ -238,7 +238,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
         @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2,
+        @"preview": @2, @"install-ipa": @2, @"web": @1,
     };
 }
 
@@ -278,6 +278,7 @@ static const struct {
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+    {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
 };
 
 static void termios_usage(int fd) {
