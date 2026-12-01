@@ -254,9 +254,6 @@ static NSDictionary *apply_git_profile(NSDictionary<NSString *, id> *mount, doub
     NSString *message = [NSString stringWithFormat:@"Set %@ in %@, and add %@ to safe.directory in ~/.gitconfig?",
             [lines componentsJoinedByString:@", "], [guest_paths componentsJoinedByString:@", "],
             guest_paths.count == 1 ? @"it" : @"them"];
-    // Permission check point: capability "files.mount", target the
-    // repositories' guest paths, after the user agreed and before any git
-    // configuration is written.
     if (ask_git_profile(timeout, stderr_fd, name, message) != 0)
         return result;
 
@@ -387,11 +384,6 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             }
         }
 
-        // Permission check point: capability "files.pick", target the guest
-        // directory (or "in-place", or "folder" with -d), after parsing and
-        // the destination checks and before the picker is shown.
-        // Imports take copies that iOS makes, already downloaded; mounts open
-        // the original with security-scoped access.
         NSArray<UTType *> *content = folder ? @[UTTypeFolder] : types.count > 0 ? types : @[UTTypeItem];
         BOOL copy = !folder && !in_place;
         TermiosPickSession *session = [TermiosPickSession new];
@@ -411,9 +403,6 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
 
         if (folder) {
-            // Permission check point: capability "files.mount", target the
-            // picked folder's display name and the mount point, after the
-            // pick and before the folder is mounted.
             NSString *failure = nil;
             NSDictionary<NSString *, id> *mount = add_mount(session.urls.firstObject, point, read_only, &failure);
             if (mount == nil) {
@@ -486,9 +475,6 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         mounts_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "files.mount", target the action
-    // and, for remove, the mount name, after parsing and before the table is
-    // read or changed.
     @autoreleasepool {
         if (!removing) {
             __block NSArray<NSDictionary<NSString *, id> *> *mounts = nil;
@@ -569,8 +555,6 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         export_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "files.export", target the file
-    // names, after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
         NSMutableArray<NSString *> *files = [NSMutableArray array];
@@ -665,8 +649,6 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         quicklook_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "quicklook", target the file names,
-    // after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray<NSURL *> *items = [NSMutableArray array];
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];

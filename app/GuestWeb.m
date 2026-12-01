@@ -1045,8 +1045,6 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     NSArray<NSString *> *positional = args.positional;
 
     if ([sub isEqualToString:@"sessions"]) {
-        // Permission check point: capability "web", target "sessions" (it
-        // lists the URL and title of every session), before reading them.
         __block NSArray *list = @[];
         guest_on_main(5, ^{
             NSMutableArray *result = [NSMutableArray array];
@@ -1075,8 +1073,6 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         }
         if (args.values[@"--viewport"] != nil && !guest_parse_viewport(args.values[@"--viewport"].UTF8String, &width, &height))
             return web_fail(stdout_fd, @"usage", @"--viewport takes WIDTHxHEIGHT", GUEST_EXIT_USAGE);
-        // Permission check point: capability "web", target the URL's host
-        // (url.host), after parsing and before a session is created.
         if (!guest_foreground(3))
             return web_fail(stdout_fd, @"not-foreground", @"TermiOS is not in the foreground", GUEST_EXIT_BACKGROUND);
         bool headless = args.values[@"--headless"] != nil, persistent = args.values[@"--persistent"] != nil;
@@ -1144,8 +1140,6 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     }
 
     if ([sub isEqualToString:@"close"]) {
-        // Permission check point: capability "web", target the session name,
-        // or every session with --all, before anything is closed.
         bool all = args.values[@"--all"] != nil;
         __block NSUInteger closed = 0;
         __block BOOL busy = NO, found = NO;
@@ -1227,8 +1221,6 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             if (url == nil || url.host.length == 0 ||
                     !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
                 return web_fail(stdout_fd, @"usage", @"goto takes one http or https URL", GUEST_EXIT_USAGE);
-            // Permission check point: capability "web", target the URL's host
-            // (url.host), as for open, before navigating.
         }
         __block BOOL possible = YES;
         guest_on_main(5, ^{

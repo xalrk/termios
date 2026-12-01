@@ -60,8 +60,6 @@ int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             return GUEST_EXIT_USAGE;
         }
     }
-    // Permission check point: capability "torch", target the action, after
-    // parsing and before the torch is touched.
     if (level >= 0 && !guest_foreground(3)) {
         dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
@@ -118,8 +116,6 @@ int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
             dprintf(stderr_fd, "usage: %s [LEVEL]\n", name);
             return GUEST_EXIT_USAGE;
         }
-        // Permission check point: capability "brightness", target the level,
-        // after parsing and before the screen is changed.
         if (!guest_foreground(3)) {
             dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
@@ -155,8 +151,6 @@ int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "audio-info", target "route", after
-    // parsing and before the session is read.
     AVAudioSession *session = AVAudioSession.sharedInstance;
     AVAudioSessionRouteDescription *route = session.currentRoute;
     guest_print_json(stdout_fd, @{
@@ -192,8 +186,6 @@ int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [-p]\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "sensor", target "motion" (and
-    // "pressure" with -p), after parsing and before any sensor starts.
     NSMutableDictionary *output = [NSMutableDictionary dictionary];
     CMMotionManager *motion = [CMMotionManager new];
     NSOperationQueue *queue = [NSOperationQueue new];
@@ -298,8 +290,6 @@ int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "network-info", target "interfaces",
-    // after parsing and before anything is read.
     NSMutableDictionary *interfaces = [NSMutableDictionary dictionary];
     struct ifaddrs *list = NULL;
     if (getifaddrs(&list) == 0) {
@@ -384,10 +374,6 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     // Linux program.
     NSString *line = guest_clean_line([parts componentsJoinedByString:@" "], 200);
     NSString *reason = [NSString stringWithFormat:@"A Linux program asks: %@", line];
-    // Permission check point: capability "auth", target the reason text,
-    // after parsing and before the system prompt. The reason is free guest
-    // text, so it identifies nothing; a broker should key a grant on the
-    // calling program rather than on the reason.
     if (!guest_foreground(3)) {
         dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
@@ -544,8 +530,6 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: NAME is 1 to 128 letters, digits, '.', '_' or '-'\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "secret", target the action and NAME,
-    // after parsing and before the Keychain is touched.
     NSString *secret = list ? nil : guest_string(positional[1]);
     NSMutableDictionary *query = [@{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
             (__bridge id) kSecAttrService: secret_service()} mutableCopy];
