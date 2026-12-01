@@ -909,15 +909,10 @@ NSDictionary *guest_policy_status(void) {
             @"title": @(info->title),
         } mutableCopy];
         int index = guest_policy_list_index(i);
-        if (index >= 0) {
-            NSMutableDictionary *allow = [NSMutableDictionary dictionary];
-            for (unsigned j = 0; j < value->lists[index].count; j++) {
-                NSString *key = [NSString stringWithUTF8String:value->lists[index].entries[j].key];
-                if (key != nil)
-                    allow[key] = @(guest_level_id(value->lists[index].entries[j].level));
-            }
-            entry[@"allow"] = allow;
-        }
+        // The number of entries only: which Shortcut names or hosts run
+        // without asking is not for programs to learn.
+        if (index >= 0)
+            entry[@"listed"] = @(value->lists[index].count);
         capabilities[@(info->id)] = entry;
     }
     // Coarse names for clients that know only the subcommands.
