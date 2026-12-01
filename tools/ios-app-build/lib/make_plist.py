@@ -2,7 +2,8 @@
 
 Usage:
   make_plist.py --name NAME --bundle-id ID [--version 1.0] [--build 1]
-                [--min-ios 15.0] [--platform device|simulator] OUT
+                [--min-ios 15.0] [--platform device|simulator]
+                [--orientation all|portrait|landscape] OUT
 """
 
 import argparse
@@ -13,11 +14,18 @@ import sys
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 BUNDLE_ID = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 VERSION = re.compile(r"^[0-9]+(\.[0-9]+){0,2}$")
-ORIENTATIONS = ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",
-                "UIInterfaceOrientationLandscapeRight"]
+PORTRAIT = "UIInterfaceOrientationPortrait"
+UPSIDE_DOWN = "UIInterfaceOrientationPortraitUpsideDown"
+LANDSCAPE = ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
+ORIENTATIONS = {
+    # iPhone list, iPad list
+    "all": ([PORTRAIT] + LANDSCAPE, [PORTRAIT, UPSIDE_DOWN] + LANDSCAPE),
+    "portrait": ([PORTRAIT], [PORTRAIT, UPSIDE_DOWN]),
+    "landscape": (LANDSCAPE, LANDSCAPE),
+}
 
 
-def info_plist(name, bundle_id, version="1.0", build="1", min_ios="15.0", platform="device"):
+def info_plist(name, bundle_id, version="1.0", build="1", min_ios="15.0", platform="device", orientation="all"):
     if not NAME.match(name):
         raise ValueError(f"invalid app name: {name!r}")
     if not BUNDLE_ID.match(bundle_id):
@@ -27,6 +35,9 @@ def info_plist(name, bundle_id, version="1.0", build="1", min_ios="15.0", platfo
             raise ValueError(f"invalid {label}: {value!r}")
     if platform not in ("device", "simulator"):
         raise ValueError(f"invalid platform: {platform!r}")
+    if orientation not in ORIENTATIONS:
+        raise ValueError(f"invalid orientation: {orientation!r}")
+    iphone, ipad = ORIENTATIONS[orientation]
     return {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": name,
@@ -44,8 +55,8 @@ def info_plist(name, bundle_id, version="1.0", build="1", min_ios="15.0", platfo
         # An empty launch screen dictionary gives a full-screen launch without a storyboard.
         "UILaunchScreen": {},
         "UIRequiredDeviceCapabilities": ["arm64"],
-        "UISupportedInterfaceOrientations": ORIENTATIONS,
-        "UISupportedInterfaceOrientations~ipad": ORIENTATIONS + ["UIInterfaceOrientationPortraitUpsideDown"],
+        "UISupportedInterfaceOrientations": iphone,
+        "UISupportedInterfaceOrientations~ipad": ipad,
     }
 
 
@@ -57,10 +68,12 @@ def main(argv=None):
     parser.add_argument("--build", default="1")
     parser.add_argument("--min-ios", default="15.0")
     parser.add_argument("--platform", default="device", choices=["device", "simulator"])
+    parser.add_argument("--orientation", default="all", choices=sorted(ORIENTATIONS))
     parser.add_argument("out")
     args = parser.parse_args(argv)
     try:
-        info = info_plist(args.name, args.bundle_id, args.version, args.build, args.min_ios, args.platform)
+        info = info_plist(args.name, args.bundle_id, args.version, args.build, args.min_ios, args.platform,
+                          args.orientation)
     except ValueError as error:
         print(f"make_plist: {error}", file=sys.stderr)
         return 2
