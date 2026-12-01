@@ -634,8 +634,31 @@
          [UIKeyCommand commandWithTitle:@"Reset Font Size" image:nil action:@selector(resetFontSize:) input:@"0" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        // Each window has its own session, so new and close window stand in
+        // for tabs where the system supports several windows (iPad).
+        if (UIApplication.sharedApplication.supportsMultipleScenes) {
+            [commands addObject:
+             [UIKeyCommand commandWithTitle:@"New Window" image:nil action:@selector(newWindow:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+            [commands addObject:
+             [UIKeyCommand commandWithTitle:@"Close Window" image:nil action:@selector(closeWindow:) input:@"w" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        }
     }
     return commands;
+}
+
+- (void)newWindow:(UIKeyCommand *)command {
+    [UIApplication.sharedApplication requestSceneSessionActivation:nil userActivity:nil options:nil errorHandler:^(NSError *error) {
+        NSLog(@"could not open a new window: %@", error);
+    }];
+}
+
+- (void)closeWindow:(UIKeyCommand *)command {
+    UISceneSession *session = self.view.window.windowScene.session;
+    if (session == nil || UIApplication.sharedApplication.openSessions.count < 2)
+        return;
+    [UIApplication.sharedApplication requestSceneSessionDestruction:session options:nil errorHandler:^(NSError *error) {
+        NSLog(@"could not close the window: %@", error);
+    }];
 }
 
 - (void)setTerminal:(Terminal *)terminal {
