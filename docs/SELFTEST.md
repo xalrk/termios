@@ -91,6 +91,7 @@ checks and new fields can appear within `termios-selftest/1`.
 | `state.*` | Data protection of the root filesystems and their databases (complete protection would make them unreadable while the phone is locked); debugger attached; thermal state and low-power mode; notification and location authorisation (read only, no prompt); the background download session identifier; keep-alive status. |
 | `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`, which would ask); `info` lists `features`; a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
 | `policy.*` | Usage errors and refusals that must happen before any UI: URLs `termios open` refuses, bad options and missing files, and `NO_OFFLOAD=1` reaching the placeholder. |
+| `compat.*` | The Termux compatibility commands are installed, and their harmless paths work: `termux-info`, `termux-battery-status`, `termux-tts-engines`, `termux-dialog -l`, `termux-sensor -l`, `termux-reload-settings`, `pkg help`, an impossible command (`termux-sms-send` exits 1) and a usage error. |
 | `io.*` | Output is byte-identical through a pipe and a file; a command writes to the terminal and runs with `/dev/null` as stdin; SIGTERM stops a running command at once. |
 | `probe.*` | With `TermiOS-probe.ipa` only: the probe's default run, `--return`, `--exit` and `--symbols` with their exit statuses and every line as data; stdin through a pipe and from `/dev/null`; SIGTERM ending a sleeping native program with status 143. |
 | `web.*` | `termios serve` serves a test page; a headless `termios web` session opens it, reads, queries, fills, clicks, waits, collects console output, writes a snapshot that must be a PNG, navigates to a second loopback page, reports a missing element and closes; a public page cannot send its own tab to the loopback page; `termios preview` evaluates a script and saves a snapshot. |
@@ -148,7 +149,8 @@ shows no prompt and changes nothing.
 ## Testing the script
 
 `.github/workflows/selftest-script.yml` runs `app/termios-selftest.sh` under
-busybox `ash` in the official Alpine image, with no network, against stub
+busybox `ash` in the official Alpine image (with Alpine's `busybox-extras`
+for the stub's HTTP server), against stub
 `termios` and `native-probe` commands (`tests/selftest-script/bin/`) that
 answer like the real ones. `tests/selftest-script/run.sh` makes the stub
 probe end the script in the middle of `probe.default`, as an app crash would,

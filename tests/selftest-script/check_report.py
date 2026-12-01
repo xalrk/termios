@@ -50,13 +50,16 @@ for name in ["app.version", "signature.signed", "signature.app-group", "state.da
              "policy.clipboard-usage", "io.pipe-exact", "io.stdin-devnull", "io.cancel-command",
              "probe.return", "probe.exit", "probe.stdin-pipe", "probe.stdin-devnull", "probe.cancel",
              "web.serve", "web.open", "web.snapshot", "web.console", "fs.rename", "fs.hardlink",
-             "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive"]:
+             "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive",
+             "compat.installed", "compat.info", "compat.battery-status", "compat.tts-engines",
+             "compat.dialog-list", "compat.sensor-list", "compat.reload-settings", "compat.pkg-help",
+             "compat.impossible-stub", "compat.usage-error"]:
     need(by_id.get(name, {}).get("status") == "PASS", "%s passes: %r" % (name, by_id.get(name)))
 for name in ["memory.now", "bench.cpu", "bench.write", "fs.sparse", "memory.ceiling-anonymous",
              "memory.ceiling-file"]:
     need(by_id.get(name, {}).get("status") == "INFO", "%s is a measurement: %r" % (name, by_id.get(name)))
 need(by_id.get("io.terminal", {}).get("status") == "SKIP", "io.terminal is skipped without a terminal")
-need(by_id.get("web.loopback-rule", {}).get("status") == "SKIP", "web.loopback-rule is skipped offline")
+need(by_id.get("web.loopback-rule", {}).get("status") == "SKIP", "web.loopback-rule is skipped (the stub has no public page)")
 need(isinstance(by_id.get("probe.return", {}).get("data"), list), "probe data is a list of lines")
 need(by_id.get("memory.ceiling-anonymous", {}).get("detail", "").startswith("64 MiB touched"),
      "the allocation result is parsed")

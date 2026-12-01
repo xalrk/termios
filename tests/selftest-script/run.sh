@@ -12,6 +12,18 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 SCRIPT=$ROOT/app/termios-selftest.sh
 export PATH="$HERE/bin:$PATH"
+# Launchers for the Termux compatibility commands, as the app installs them.
+COMPAT_BIN=${TMPDIR:-/tmp}/compat-bin
+rm -rf "$COMPAT_BIN"
+mkdir -p "$COMPAT_BIN"
+for name in notification open share dialog battery-status location sensor camera-photo fingerprint info \
+        tts-engines reload-settings sms-send torch pkg; do
+    target=$COMPAT_BIN/termux-$name
+    [ "$name" = pkg ] && target=$COMPAT_BIN/pkg
+    printf '#!/bin/sh\nexec /bin/sh %s %s "$@"\n' "$ROOT/app/termux-compat.sh" "$name" > "$target"
+    chmod +x "$target"
+done
+export PATH="$COMPAT_BIN:$PATH"
 export HOME=${TMPDIR:-/tmp}/selftest-home
 export STUB_STATE=${TMPDIR:-/tmp}/termios-stub
 rm -rf "$HOME" "$STUB_STATE"

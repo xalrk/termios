@@ -73,6 +73,9 @@ have a default limit of 600 seconds, changed with `-T SECONDS`; when it
 passes, the command closes its sheet and exits 4. Options may come before or
 after the other arguments, and `--` ends the options.
 
+Scripts written for Termux can use the same features through `termux-*`
+commands; see [TERMUX_COMPAT.md](TERMUX_COMPAT.md).
+
 The subcommands are described on one page per area:
 
 | Page | Subcommands |
@@ -82,8 +85,7 @@ The subcommands are described on one page per area:
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
 | [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
-| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` |
-| [Self-test](SELFTEST.md) | `selftest`, `doctor`, `facts` |
+| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 
 The sections below link each subcommand to its page.

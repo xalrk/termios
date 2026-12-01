@@ -4,8 +4,10 @@
 //       app/GuestPure.m tests/guest-commands/unit.m -o unit && ./unit
 
 #import <Foundation/Foundation.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #import "GuestPure.h"
 
 static int failures, checks;
@@ -97,7 +99,7 @@ static void test_url_policy(void) {
             @"termios://x-callback/shortcut/1/success", @"file:///etc/passwd", @"javascript:alert(1)",
             @"data:text/html,x", @"blob:https://x/y", @"about:blank",
             @"apple-magnifier://install?url=https://h/x.ipa", @"itms-beta://x", @"esign://x", @"scarlet://x",
-            @"feather://x", @"ksign://x", @"altstore-classic://x"];
+            @"feather://x", @"ksign://x", @"altstore-classic://x", @"ictrl://x"];
     bool all = true;
     for (NSString *url in denied)
         all = all && !allowed(url, true);
@@ -167,6 +169,85 @@ static void test_hosts(void) {
     check(ok, "public hosts not local");
 }
 
+
+// A zip archive with stored entries, enough for the package parser.
+static NSData *zip_with(NSArray<NSArray *> *entries, NSData *trailer) {
+    NSMutableData *zip = [NSMutableData data], *directory = [NSMutableData data];
+    void (^u16)(NSMutableData *, uint16_t) = ^(NSMutableData *d, uint16_t v) { uint8_t b[2] = {v, v >> 8}; [d appendBytes:b length:2]; };
+    void (^u32)(NSMutableData *, uint32_t) = ^(NSMutableData *d, uint32_t v) {
+        uint8_t b[4] = {v, v >> 8, v >> 16, v >> 24}; [d appendBytes:b length:4]; };
+    for (NSArray *entry in entries) {
+        NSData *name = [entry[0] dataUsingEncoding:NSUTF8StringEncoding], *content = entry[1];
+        uint32_t offset = (uint32_t) zip.length;
+        u32(zip, 0x04034b50); u16(zip, 20); u16(zip, 0); u16(zip, 0); u16(zip, 0); u16(zip, 0); u32(zip, 0);
+        u32(zip, (uint32_t) content.length); u32(zip, (uint32_t) content.length);
+        u16(zip, (uint16_t) name.length); u16(zip, 0); [zip appendData:name]; [zip appendData:content];
+        u32(directory, 0x02014b50); u16(directory, 20); u16(directory, 20); u16(directory, 0); u16(directory, 0);
+        u16(directory, 0); u16(directory, 0); u32(directory, 0); u32(directory, (uint32_t) content.length);
+        u32(directory, (uint32_t) content.length); u16(directory, (uint16_t) name.length); u16(directory, 0);
+        u16(directory, 0); u16(directory, 0); u16(directory, 0); u32(directory, 0); u32(directory, offset);
+        [directory appendData:name];
+    }
+    uint32_t start = (uint32_t) zip.length;
+    [zip appendData:directory];
+    u32(zip, 0x06054b50); u16(zip, 0); u16(zip, 0); u16(zip, (uint16_t) entries.count);
+    u16(zip, (uint16_t) entries.count); u32(zip, (uint32_t) directory.length); u32(zip, start); u16(zip, 0);
+    if (trailer != nil)
+        [zip appendData:trailer];
+    return zip;
+}
+
+static NSDictionary *package_from(NSData *zip, NSString **folder, NSString **error) {
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    [zip writeToFile:path atomically:NO];
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    NSDictionary *info = guest_package_info(fd, folder, error);
+    close(fd);
+    unlink(path.fileSystemRepresentation);
+    return info;
+}
+
+static void test_package(void) {
+    NSData *plist = [NSPropertyListSerialization dataWithPropertyList:@{@"CFBundleIdentifier": @"com.example.a"}
+            format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+    NSData *empty = [NSData data];
+    NSString *folder = nil, *error = nil;
+    NSDictionary *info = package_from(zip_with(@[@[@"Payload/A.app/Info.plist", plist],
+            @[@"Payload/A.app/A", empty]], nil), &folder, &error);
+    check([info[@"CFBundleIdentifier"] isEqualToString:@"com.example.a"] && [folder isEqualToString:@"A.app"],
+            "package: the app's Info.plist is read");
+    check(package_from(zip_with(@[@[@"Payload/A.app/Info.plist", plist], @[@"Payload/A.app/Info.plist", plist]], nil),
+            &folder, &error) == nil, "package: an entry listed twice is refused");
+    check(package_from(zip_with(@[@[@"Payload/Z.app/Info.plist", plist], @[@"Payload/A.app/Info.plist", plist]], nil),
+            &folder, &error) == nil, "package: two apps are refused");
+    check(package_from(zip_with(@[@[@"Payload/A.app/../x", empty], @[@"Payload/A.app/Info.plist", plist]], nil),
+            &folder, &error) == nil, "package: '..' in a name is refused");
+    check(package_from(zip_with(@[@[@"Payload/A.app/Info.plist", plist]], [@"extra" dataUsingEncoding:NSUTF8StringEncoding]),
+            &folder, &error) == nil, "package: data after the archive is refused");
+    check(package_from([@"not a zip" dataUsingEncoding:NSUTF8StringEncoding], &folder, &error) == nil,
+            "package: not a zip");
+    check(package_from(zip_with(@[@[@"Payload/A.app/A", empty]], nil), &folder, &error) == nil,
+            "package: no Info.plist");
+}
+
+static int request(const char *text) {
+    return guest_package_request(text, strlen(text), "127.0.0.1:4000", "/token/app.ipa");
+}
+
+static void test_package_request(void) {
+    check(request("GET /token/app.ipa HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n") == 200, "request: exact GET");
+    check(request("POST /token/app.ipa HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n") == 405, "request: POST");
+    check(request("GET /token/app.ipa HTTP/1.1\r\nHost: localhost:4000\r\n\r\n") == 403, "request: other Host");
+    check(request("GET /token/app.ipa HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nOrigin: http://x\r\n\r\n") == 403,
+            "request: Origin");
+    check(request("GET /token/app.ipa HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nReferer: http://x/\r\n\r\n") == 403,
+            "request: Referer");
+    check(request("GET /token/app.ipa HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nSec-Fetch-Site: cross-site\r\n\r\n") == 403,
+            "request: Sec-Fetch");
+    check(request("GET /other HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n") == 404, "request: other path");
+    check(request("garbage") == 400, "request: malformed");
+}
+
 static void test_viewport_and_keys(void) {
     int w = 0, h = 0;
     check(guest_parse_viewport("390x844", &w, &h) && w == 390 && h == 844, "viewport parsed");
@@ -188,6 +269,8 @@ int main(void) {
         test_json();
         test_hosts();
         test_viewport_and_keys();
+        test_package();
+        test_package_request();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
