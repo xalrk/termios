@@ -292,7 +292,10 @@ jobs:
             cp "$guest/output.txt" "$OUT/guest-output.txt" 2>/dev/null || true
             cp -R "$guest/logs" "$OUT/guest-logs" 2>/dev/null || true
             cp "$guest/work/page.png" "$OUT/guest-preview-page.png" 2>/dev/null || true
+            cp -R "$guest/reports" "$OUT/selftest-reports" 2>/dev/null || true
           fi
+          echo "--- background download storage"
+          ls -laR "$APP_DATA/Library/Application Support/TermiOSDownloads" 2>&1 | tee "$OUT/downloads-listing.txt" || true
           running && echo "app still running" || echo "app not running"
 
       - name: Collect logs and crash reports
@@ -360,6 +363,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           grep '^CHECK FAIL' "$output" 2>/dev/null || true
           if [ "$outcome" != done ]; then
+            echo "--- last lines of the guest output"
+            tail -n 5 "$output" 2>/dev/null || true
             echo "::error::self-test did not finish: $outcome"
             exit 1
           fi

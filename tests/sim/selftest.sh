@@ -550,8 +550,12 @@ fi
 stage doctor "termios selftest --quick, the app's own device self-test"
 
 if termios help 2>/dev/null | grep -q selftest; then
-    rm -f /root/termios-selftest-*.txt
-    run doctor 900 termios selftest --quick
+    rm -f /root/termios-selftest-*.txt /root/termios-selftest-*.json
+    # stdin stays the terminal, so the terminal checks can run.
+    _start=$(now)
+    timeout 900 termios selftest --quick >"$LOGS/doctor.out" 2>&1
+    rc=$?
+    elapsed=$(awk -v a="$_start" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }')
     report=$(ls -t /root/termios-selftest-*.txt 2>/dev/null | head -n 1)
     if [ -n "$report" ]; then
         result INFO doctor-exit "exit $rc in ${elapsed}s; $(grep '^summary' "$report")"
@@ -563,6 +567,13 @@ if termios help 2>/dev/null | grep -q selftest; then
         echo "--- $report"
         cat "$report"
         echo "---"
+        mkdir -p "$D/reports"
+        cp /root/termios-selftest-*.txt /root/termios-selftest-*.json "$D/reports/" 2>/dev/null
+        run doctor-resume 600 termios selftest --resume --quick
+        if [ $rc = 0 ]; then result PASS doctor-resume "exit 0 in ${elapsed}s: $(tail -n 1 "$LOGS/doctor-resume.out")"
+        else result FAIL doctor-resume "exit $rc after ${elapsed}s"; show doctor-resume 10; fi
+        mkdir -p "$D/reports/resume"
+        cp /root/termios-selftest-*.txt /root/termios-selftest-*.json "$D/reports/resume/" 2>/dev/null
     else
         result FAIL doctor "exit $rc after ${elapsed}s and no report in /root"
         show doctor 40
@@ -589,6 +600,250 @@ if [ -f /usr/local/bin/native-probe ]; then
     check probe-refused-after-cancel 125 30 native-probe --return
 fi
 
+# ---------------------------------------------------------------------------
+stage review "checks from the review of the newest guest commands (section I)"
+
+# R1 is the suite stage above. The others use the test page of
+# tests/guest-commands/run.sh on 127.0.0.1:8765. "wanted" is the behaviour the
+# review asks for; a FAIL confirms the finding named in the detail.
+RW=$WORK/review
+mkdir -p "$RW"
+cat >"$RW/index.html" <<'HTML'
+<!doctype html>
+<title>TermiOS test page</title>
+<h1>Test page</h1>
+<form id="f"><input name="name" id="name"> <select id="color"><option>red</option><option>blue</option></select>
+<button id="go">Greet</button></form>
+<p id="out"></p>
+<script>
+f.onsubmit = function (e) {
+    e.preventDefault();
+    out.textContent = 'Hello, ' + f.name.value + ' in ' + color.value;
+    window.submitted = (window.submitted || 0) + 1;
+};
+</script>
+HTML
+U=http://127.0.0.1:8765/index.html
+# value KEY LOG: a top-level value from the last JSON line of a check's log.
+value() { grep '^{' "$LOGS/$2.out" | tail -n 1 | jq -r --arg k "$1" '.[$k] | if type == "string" then . else tojson end' 2>/dev/null; }
+
+if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    result SKIP review "needs python3 and jq from the network stage"
+else
+    (cd "$RW" && exec python3 -m http.server 8765 --bind 127.0.0.1) >"$LOGS/review-server.out" 2>&1 &
+    SERVER=$!
+    i=0
+    until wget -q -O /dev/null "$U" 2>/dev/null || [ $i -ge 90 ]; do sleep 1; i=$((i + 1)); done
+    result INFO review-server "python3 answered after ${i}s"
+
+    # R2 (A1): same-document navigations.
+    check r02-open 0 60 termios web open --headless "$U"
+    run r02-hash 60 termios web goto "$U#x"
+    if [ $rc = 0 ] && [ "${elapsed%.*}" -lt 10 ]; then result PASS r02-hash-goto "exit 0 in ${elapsed}s"
+    else result FAIL r02-hash-goto "A1: exit $rc after ${elapsed}s; wanted 0 at once"; show r02-hash 3; fi
+    check r02-pushstate 0 30 termios web eval 'history.pushState({},"","/a");1'
+    run r02-back 60 termios web back
+    if [ $rc = 0 ] && [ "${elapsed%.*}" -lt 10 ]; then result PASS r02-back "exit 0 in ${elapsed}s"
+    else result FAIL r02-back "A1: exit $rc after ${elapsed}s; wanted 0 at once"; show r02-back 3; fi
+
+    # R3 (A1): a navigation the policy blocks.
+    if soft r03-open-public 0 60 termios web open --headless --session p https://example.com/; then
+        run r03-blocked 60 termios web --session p goto "$U"
+        if [ $rc != 0 ] && [ "${elapsed%.*}" -lt 10 ] && grep -q 'navigation-failed\|blocked' "$LOGS/r03-blocked.out"; then
+            result PASS r03-blocked-goto "exit $rc in ${elapsed}s: $(value error r03-blocked)"
+        else
+            result FAIL r03-blocked-goto "A1: exit $rc after ${elapsed}s, error $(value error r03-blocked); wanted navigation-failed at once"
+            show r03-blocked 3
+        fi
+
+        # R5 (B7): a trailing-dot loopback name from a public page.
+        run r05-set 30 termios web --session p eval 'location.href="http://localhost.:8765/index.html";1'
+        sleep 2
+        run r05-href 30 termios web --session p eval location.href
+        href=$(value result r05-href)
+        case $href in
+            *example.com*) result PASS r05-localhost-dot "public page stayed on $href" ;;
+            *) result FAIL r05-localhost-dot "B7: public page reached $href" ;;
+        esac
+        show r05-href 2
+
+        # R6 (B7): a loopback subresource from an https page.
+        before=$(wc -l <"$LOGS/review-server.out")
+        run r06-fetch 30 termios web --session p eval 'fetch("http://127.0.0.1:8765/index.html",{mode:"no-cors"}).then(()=>"sent",e=>"blocked "+e)'
+        sleep 1
+        after=$(wc -l <"$LOGS/review-server.out")
+        result INFO r06-loopback-fetch "eval result $(value result r06-fetch); server saw $((after - before)) new request lines"
+        check r03-close 0 30 termios web --session p close
+    fi
+
+    # R4 (B7): a public page in a loopback session navigating to loopback.
+    if soft r04-goto-public 0 60 termios web goto https://example.com/; then
+        run r04-set 30 termios web eval 'location.href="http://127.0.0.1:8765/index.html";1'
+        sleep 2
+        run r04-href 30 termios web eval location.href
+        href=$(value result r04-href)
+        case $href in
+            *127.0.0.1*) result FAIL r04-public-to-loopback "B7: the public page reached $href" ;;
+            *) result PASS r04-public-to-loopback "stayed on $href" ;;
+        esac
+    fi
+
+    # R7 (G5): plain http to a public host.
+    run r07-http 60 termios web open --headless --session h http://example.com/
+    result INFO r07-plain-http "exit $rc: error $(value error r07-http), $(value message r07-http)"
+    run r07-close 30 termios web --session h close
+
+    # R8-R12 on the loopback page.
+    check r08-goto 0 60 termios web goto "$U"
+    run r08-post 30 termios web eval 'webkit.messageHandlers.termiosWeb.postMessage({kind:"resource",type:"x",url:"x",status:NaN});1'
+    run r08-network 30 termios web network
+    if grep -q 'output is not valid JSON' "$LOGS/r08-network.out"; then
+        result FAIL r08-nan-network "B13: network printed {\"error\":\"output is not valid JSON\"} with exit $rc"
+    else
+        result PASS r08-nan-network "exit $rc with a usable log"
+    fi
+    run r09-post 30 termios web eval 'webkit.messageHandlers.termiosWeb.postMessage({kind:"request",id:"z",type:"fetch",method:"GET",url:"x"});1'
+    run r09-reload 60 termios web reload
+    run r09-idle 30 termios web wait --idle -T 3
+    if [ $rc = 0 ]; then result PASS r09-forged-request-idle "wait --idle exit 0"
+    else result FAIL r09-forged-request-idle "B13: wait --idle exit $rc after a forged request entry"; fi
+    run r10-eval 30 termios web eval '(window.n=(window.n||0)+1, JSON.parse("{"))'
+    run r10-n 30 termios web eval 'window.n'
+    n=$(value result r10-n)
+    if [ "$n" = 1 ]; then result PASS r10-eval-once "the expression ran once"
+    else result FAIL r10-eval-once "C1: the expression ran $n times"; fi
+    run r11-query 30 termios web query h1
+    run r11-reload 60 termios web reload
+    run r11-query2 30 termios web query '#name'
+    run r11-click 30 termios web click @1
+    if [ $rc != 0 ] && grep -q 'stale' "$LOGS/r11-click.out"; then result PASS r11-stale-reference "click @1 after reload: $(value error r11-click)"
+    else result FAIL r11-stale-reference "C2: click @1 after reload gave exit $rc, $(value error r11-click); wanted stale-reference"; show r11-click 2; fi
+    run r12-prevent 30 termios web eval 'var i=document.getElementById("name");i.addEventListener("keydown",e=>e.preventDefault());i.focus();1'
+    run r12-press 30 termios web press Enter
+    run r12-submitted 30 termios web eval 'window.submitted||0'
+    if grep -q '"submitted" *: *true' "$LOGS/r12-press.out" || [ "$(value result r12-submitted)" != 0 ]; then
+        result FAIL r12-press-cancelled "C3: Enter submitted the form although keydown was cancelled (submitted $(value result r12-submitted))"
+    else
+        result PASS r12-press-cancelled "form not submitted"
+    fi
+
+    # R13 (C5): close --all without a default session.
+    run r13-open 60 termios web open --headless --session a "$U"
+    run r13-close-default 30 termios web close
+    run r13-close-all 30 termios web close --all
+    if [ $rc = 0 ]; then result PASS r13-close-all "exit 0"
+    else result FAIL r13-close-all "C5: close --all exit $rc, $(value error r13-close-all)"; fi
+    run r13-sessions 30 termios web sessions
+    result INFO r13-sessions-left "$(grep '^{' "$LOGS/r13-sessions.out" | tail -n 1)"
+    run r13-close-a 30 termios web --session a close
+    run r13-close-p 30 termios web --session p close
+
+    # R14 (B6): a web sheet while a dialog is up.
+    timeout 40 termios dialog confirm -T 30 one </dev/null >"$LOGS/r14-dialog.out" 2>&1 &
+    dialog=$!
+    sleep 3
+    run r14-open 60 termios web open --session s "$U"
+    sleep 2
+    shot review-sheet-over-dialog 2
+    if [ $rc = 6 ]; then result PASS r14-ui-busy "web open exit 6 while the dialog is up"
+    else result FAIL r14-ui-busy "B6: web open exit $rc while a dialog was up; wanted 6"; fi
+    start=$(now)
+    run r14-close 30 termios web --session s close
+    wait $dialog
+    drc=$?
+    result INFO r14-dialog-after-close "dialog exit $drc, $(awk -v a="$start" -v b="$(now)" 'BEGIN { printf "%.0f", b - a }')s after the sheet was closed"
+
+    # R15 (C16): an alert while a headless session exists.
+    check r15-open 0 60 termios web open --headless "$U"
+    timeout 20 termios dialog confirm -T 5 visible </dev/null >"$LOGS/r15-dialog.out" 2>&1 &
+    dialog=$!
+    sleep 2
+    shot review-alert-with-headless 2
+    wait $dialog
+    rc=$?
+    if [ $rc = 4 ]; then result PASS r15-alert-with-headless "alert shown and timed out (4); see the screenshot"
+    else result FAIL r15-alert-with-headless "C16: dialog exit $rc with a headless session open"; show r15-dialog 3; fi
+
+    # R16 (A2): a full-page snapshot of a 20,000 px page.
+    run r16-height-before 30 termios web eval innerHeight
+    run r16-tall 30 termios web eval 'document.body.style.height="20000px";1'
+    run r16-snapshot 90 termios web snapshot --full-page "$RW/tall.png"
+    dims=$(python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(24); print("%dx%d" % struct.unpack(">II", d[16:24]))' "$RW/tall.png" 2>&1)
+    run r16-height-after 30 termios web eval innerHeight
+    hb=$(value result r16-height-before) ha=$(value result r16-height-after)
+    h=${dims#*x}
+    if [ $rc = 0 ] && [ "$hb" = "$ha" ] && [ "${h:-0}" -le 16384 ] 2>/dev/null; then
+        result PASS r16-full-page "exit 0 in ${elapsed}s, $dims px, view restored ($ha)"
+    else
+        result FAIL r16-full-page "A2: snapshot $dims px in ${elapsed}s; innerHeight $hb before, $ha after"
+        show r16-snapshot 3
+    fi
+
+    # R17 (B12): a C1 control character in a page title.
+    run r17-title 30 termios web eval 'document.title="a\u009b2Jb";1'
+    run r17-read 30 termios web eval document.title
+    if od -An -tx1 "$LOGS/r17-read.out" | tr -d ' \n' | grep -q c29b; then
+        result FAIL r17-c1-title "B12: U+009B reaches stdout unescaped (C2 9B); see the screenshot after printing it to the terminal"
+        termios web eval document.title >/dev/tty 2>&1
+        shot review-c1-title-on-terminal 2
+    else
+        result PASS r17-c1-title "U+009B is escaped in the JSON output"
+    fi
+    run r17-close 30 termios web close
+
+    # R19 (B16): Keychain.
+    run r19-set 30 sh -c 'echo v | termios secret set t1'
+    result INFO r19-secret-set "exit $rc: $(head -c 200 "$LOGS/r19-set.out" | tr '\n' ' ')"
+    run r19-list 30 termios secret list
+    result INFO r19-secret-list "exit $rc: $(head -c 200 "$LOGS/r19-list.out" | tr '\n' ' ')"
+    run r19-get 30 termios secret get t1
+    result INFO r19-secret-get "exit $rc: $(head -c 200 "$LOGS/r19-get.out" | tr '\n' ' ')"
+    run r19-delete 30 termios secret delete t1
+    result INFO r19-secret-delete "exit $rc"
+    timeout 20 sh -c 'head -c 70000 /dev/zero | termios secret set big' </dev/null >"$LOGS/r19-big.out" 2>&1 &
+    big=$!
+    sleep 3
+    shot review-secret-too-big 1
+    wait $big
+    rc=$?
+    if [ $rc = 2 ]; then result PASS r19-secret-too-big "exit 2: $(head -n 1 "$LOGS/r19-big.out")"
+    else result FAIL r19-secret-too-big "B16: 70,000 bytes on stdin gave exit $rc; wanted 2 (at most 64 KiB)"; show r19-big 3; fi
+
+    # R20 (B15): background downloads.
+    check r20-download 0 120 termios download -o "$RW/d.html" "$U"
+    expect r20-download-bytes r20-download '"(bytes|size)"' "summary has the size"
+    if cmp -s "$RW/d.html" "$RW/index.html"; then result PASS r20-download-content "d.html matches the served page"
+    else result FAIL r20-download-content "d.html missing or different"; fi
+    iso=$(wget -q -O - https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/ 2>/dev/null |
+        grep -o 'alpine-standard-[0-9.]*-aarch64\.iso' | head -n 1)
+    if [ -n "$iso" ]; then
+        run r20-large 60 termios download -T 2 -o "$RW/large.iso" "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/$iso"
+        id=$(value id r20-large)
+        run r20-forget 30 termios download --forget "$id"
+        result INFO r20-forget "large download id '$id' (exit $rc); the workflow lists Library/Application Support/TermiOSDownloads afterwards"
+        run r20-list 30 termios download --list
+        result INFO r20-list "$(head -c 300 "$LOGS/r20-list.out" | tr '\n' ' ')"
+    else
+        result SKIP r20-large "no large file found on the mirror"
+    fi
+
+    # R21 (B2): an install confirmation with a forged display name.
+    mkdir -p "$RW/ipa/Payload/A.app"
+    printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.a</string><key>CFBundleDisplayName</key><string>Calculator\ncom.apple.calculator\nVersion 9\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n</string></dict></plist>' \
+        >"$RW/ipa/Payload/A.app/Info.plist"
+    (cd "$RW/ipa" && python3 -m zipfile -c ../a.ipa Payload)
+    timeout 20 termios install-ipa --via livecontainer "$RW/a.ipa" </dev/null >"$LOGS/r21-install.out" 2>&1 &
+    install=$!
+    sleep 4
+    shot review-install-confirmation 2
+    wait $install
+    rc=$?
+    result INFO r21-install-forged-name "exit $rc (cancelled by timeout if the confirmation waited); judge B2 from the screenshot: $(head -c 200 "$LOGS/r21-install.out" | tr '\n' ' ')"
+
+    kill "$SERVER" 2>/dev/null
+    SERVER=
+fi
+
 shot terminal-before-notify 3
 
 # ---------------------------------------------------------------------------
@@ -608,6 +863,19 @@ case $rc in
 esac
 show notify
 shot after-notify 1
+
+# ---------------------------------------------------------------------------
+stage last "checks that end the app if the finding is right (review A3, A4)"
+
+# If the app ends here, the output stops after the "starting" line and the
+# workflow collects the crash report.
+echo "starting r18-listen: termios listen -d 2"
+run r18-listen 30 termios listen -d 2
+result INFO r18-listen "A3: the app survived termios listen -d 2, exit $rc: $(head -c 200 "$LOGS/r18-listen.out" | tr '\n' ' ')"
+echo "starting r22-many-arguments: termios haptic with 60,000 arguments"
+run r22-args 60 sh -c 'termios haptic $(yes x | head -n 60000)'
+if [ $rc = 2 ]; then result PASS r22-many-arguments "exit 2"
+else result FAIL r22-many-arguments "A4: exit $rc; wanted 2"; show r22-args 3; fi
 
 # ---------------------------------------------------------------------------
 echo
