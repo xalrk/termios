@@ -37,6 +37,10 @@ typedef struct linux_tty *tty_t;
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
 @property (nonatomic) NSUInteger windowSizeRequestID;
+// Input the tty could not take yet; main thread only
+@property (nonatomic) NSMutableData *pendingInput;
+@property (nonatomic) NSUInteger pendingInputOffset;
+@property (nonatomic) BOOL inputRetryScheduled;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -179,6 +183,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         _windowSizeRequestID++;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self discardPendingInput];
         [self syncWindowSize];
     });
 }
@@ -296,15 +301,33 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
 
 - (void)sendInput:(NSData *)input {
+    if (input == nil || input.length == 0)
+        return;
+#if !ISH_LINUX
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self sendInput:input];
+        });
+        return;
+    }
+    // An interrupt, quit or suspend key cancels a paste that is still waiting
+    // for the program to read it, instead of queueing behind it.
+    if (input.length == 1 && self.pendingInput.length > self.pendingInputOffset) {
+        char ch = ((const char *) input.bytes)[0];
+        if (ch == '\x03' || ch == '\x1a' || ch == '\x1c')
+            [self discardPendingInput];
+    }
+    if (self.pendingInput == nil)
+        self.pendingInput = [NSMutableData new];
+    [self.pendingInput appendData:input];
+    [self drainPendingInput];
+#else
     tty_t tty;
     @synchronized (self) {
         tty = self->_tty;
     }
-    if (tty == NULL || input == nil)
+    if (tty == NULL)
         return;
-#if !ISH_LINUX
-    tty_input(tty, input.bytes, input.length, 0);
-#else
     async_do_in_workqueue(^{
         NSData *inputRef = input;
         @synchronized (self) {
@@ -314,6 +337,50 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         }
     });
 #endif
+}
+
+#if !ISH_LINUX
+// tty_input takes only what fits in the tty's input buffer (4 KiB) and says
+// how much that was. Keep the rest and offer it again once the program has
+// read some, so that large pastes are not cut short.
+- (void)drainPendingInput {
+    tty_t tty;
+    @synchronized (self) {
+        tty = self->_tty;
+    }
+    if (tty == NULL) {
+        [self discardPendingInput];
+        return;
+    }
+    NSMutableData *pending = self.pendingInput;
+    while (pending.length > self.pendingInputOffset) {
+        ssize_t written = tty_input(tty, (const char *) pending.bytes + self.pendingInputOffset,
+                                    pending.length - self.pendingInputOffset, 0);
+        if (written <= 0)
+            break;
+        self.pendingInputOffset += (NSUInteger) written;
+    }
+    if (self.pendingInputOffset >= pending.length) {
+        [self discardPendingInput];
+        return;
+    }
+    if (self.pendingInputOffset > 64 * 1024) {
+        [pending replaceBytesInRange:NSMakeRange(0, self.pendingInputOffset) withBytes:NULL length:0];
+        self.pendingInputOffset = 0;
+    }
+    if (!self.inputRetryScheduled) {
+        self.inputRetryScheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            self.inputRetryScheduled = NO;
+            [self drainPendingInput];
+        });
+    }
+}
+#endif
+
+- (void)discardPendingInput {
+    self.pendingInput = nil;
+    self.pendingInputOffset = 0;
 }
 
 - (NSString *)arrow:(char)direction {
