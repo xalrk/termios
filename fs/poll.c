@@ -76,7 +76,7 @@ static inline bool poll_fd_is_real(struct poll_fd *pollfd) {
     // but the host epoll backend rejects their registration with EPERM. Keep
     // them in the userspace readiness scan instead. Guest epoll_ctl has its
     // own explicit regular-file/directory rejection and remains unchanged.
-    if (pollfd->host_unpollable)
+    if (pollfd->always_ready)
         return false;
     mode_t_ type = pollfd->fd->type;
     return pollfd->fd->ops->poll == realfs_poll && type != S_IFREG && type != S_IFDIR;
@@ -200,12 +200,19 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
     poll_fd->info = info;
     poll_fd->triggered_types = 0;
     poll_fd->oneshot_fired = false;
-    poll_fd->host_unpollable = false;
+    poll_fd->always_ready = false;
 
     // Link first, then refresh the (shared) host registration to the union of
     // all registrations of this description in this poll.
     list_add(&fd->poll_fds, &poll_fd->polls);
     list_add(&poll->poll_fds, &poll_fd->fds);
+
+    // Linux poll/select treat a file without a poll operation as ready for
+    // reading and writing (procfs and tmpfs files here have none; without
+    // this they were never ready and a shell `read` from /proc waited for
+    // the whole timeout).
+    if (fd->ops->poll == NULL && flags & POLL_ADD_ALLOW_UNPOLLABLE)
+        poll_fd->always_ready = true;
 
     if (poll_fd_is_real(poll_fd)) {
         bool unpollable = host_fd_unpollable_by_type(fd->real_fd);
@@ -224,7 +231,7 @@ int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, un
                 err = _EPERM;
                 goto unlink;
             }
-            poll_fd->host_unpollable = true;
+            poll_fd->always_ready = true;
         }
     }
 
@@ -477,7 +484,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
                 continue;
             struct fd *fd = poll_fd->fd;
             int poll_types = 0;
-            if (poll_fd->host_unpollable)
+            if (poll_fd->always_ready)
                 poll_types = POLL_READ | POLL_WRITE;
             else if (fd->ops->poll)
                 poll_types = fd->ops->poll(fd);
