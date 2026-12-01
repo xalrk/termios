@@ -53,9 +53,13 @@ WORKLOADS = [
     ("bun JSON 4.6 MB", "json", "bun json.js 40000", 3, 5, 600),
     ("node JSON 4.6 MB", "json", "node json.js 40000", 3, 5, 600),
     ("bun CPU, JIT", "cpu", "bun cpu.js 3000", 3, 5, 600),
-    ("node CPU, JIT", "cpu", "node cpu.js 3000", 3, 5, 600),
+    ("node CPU, default flags", "cpu", "node cpu.js 3000", 3, 5, 600),
     ("bun CPU, no JIT", "cpu", "BUN_JSC_useJIT=0 JSC_useJIT=0 bun cpu.js 1000", 3, 5, 600),
     ("node CPU, --jitless", "cpu", "node --jitless cpu.js 1000", 3, 5, 600),
+    # The emulator's execve adds --jitless --no-lazy --max-old-space-size=512
+    # to node unless ISH_NODE_NO_ARG_INJECTION=1; these rows run V8 as natively.
+    ("node CPU, no injected flags", "cpu", "ISH_NODE_NO_ARG_INJECTION=1 node cpu.js 3000", 1, 3, 600),
+    ("node import, no injected flags", "modules", "ISH_NODE_NO_ARG_INJECTION=1 node load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("bun import 24 MiB bundle", "modules", "bun load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("node import 24 MiB bundle", "modules", "node load.mjs /bench/bundle.mjs", 1, 3, 900),
 ]
@@ -314,20 +318,21 @@ def run(args):
 
 
 # JavaScriptCore and allocator settings tried by the env subcommand. Bun reads
-# JSC options from BUN_JSC_<option>. Import rows disable Bun's runtime
+# JSC options from BUN_JSC_<option>. The emulator's execve already injects
+# BUN_JSC_numberOfGCMarkers=1 and BUN_JSC_useConcurrentGC=0 when they are unset
+# (kernel/exec.c), so "emulator defaults" includes those and the GC rows put
+# JavaScriptCore's own defaults back. Import rows disable Bun's runtime
 # transpiler cache (files over 50 KB) unless the setting is about that cache,
 # so that every sample parses the bundle again.
 ENV_SETTINGS = [
-    ("default", ""),
+    ("emulator defaults", ""),
+    ("JSC GC defaults (concurrent GC, 4 markers)", "BUN_JSC_useConcurrentGC=1 BUN_JSC_numberOfGCMarkers=4"),
+    ("concurrent GC, 1 marker", "BUN_JSC_useConcurrentGC=1"),
     ("useJIT=0", "BUN_JSC_useJIT=0"),
     ("useConcurrentJIT=0", "BUN_JSC_useConcurrentJIT=0"),
     ("useDFGJIT=0", "BUN_JSC_useDFGJIT=0"),
     ("useFTLJIT=0", "BUN_JSC_useFTLJIT=0"),
-    ("numberOfGCMarkers=1", "BUN_JSC_numberOfGCMarkers=1"),
-    ("useConcurrentGC=0", "BUN_JSC_useConcurrentGC=0"),
-    ("GC markers=1 + concurrent GC off", "BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0"),
-    ("concurrent JIT off + GC markers=1 + concurrent GC off",
-     "BUN_JSC_useConcurrentJIT=0 BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0"),
+    ("useConcurrentJIT=0 + useFTLJIT=0", "BUN_JSC_useConcurrentJIT=0 BUN_JSC_useFTLJIT=0"),
     ("mimalloc purge off", "MIMALLOC_PURGE_DELAY=-1"),
     ("transpiler cache on", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=/tmp/bun-transpiler-cache"),
 ]
