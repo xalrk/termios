@@ -11,10 +11,8 @@ if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
 timeout -k 3 20 "$TMP/poll-regular" > "$TMP/native.log" 2>&1
 grep -q '^poll-regular-ok:' "$TMP/native.log"
 tar -C "$TMP" -cf - poll-regular | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
-timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /tmp/poll-regular > "$TMP/guest.log" 2> "$TMP/guest.err"
+timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /tmp/poll-regular > "$TMP/guest.log" 2>&1
 cmp "$TMP/native.log" "$TMP/guest.log"
-# The runtime's own shutdown notice is not guest output; anything else is.
-if grep -v '^GUEST_SHUTDOWN: ' "$TMP/guest.err"; then exit 1; fi
 # On Alpine this exercises BusyBox ash's actual ppoll-before-read path.
 timeout -k 3 10 "$ISH_BIN" -f "$ROOTFS" /bin/sh -ec 'echo 123 >/tmp/read-probe; read -r n </tmp/read-probe; test "$n" = 123; rm /tmp/read-probe; echo READ_OK' > "$TMP/shell-read.log" 2>&1
 grep -qx READ_OK "$TMP/shell-read.log"

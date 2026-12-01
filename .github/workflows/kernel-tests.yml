@@ -108,6 +108,7 @@ jobs:
           mk test-arm64-poke-stress
           mk test-arm64-load64-fault-pc
           mk test-arm64-poll-regular
+          mk test-arm64-scalar-saturation
           mk test-arm64-proc-exit-race
           mk test-arm64-poll-fixes
           mk test-arm64-socket-ownership

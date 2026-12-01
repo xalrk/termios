@@ -66,6 +66,18 @@ static bool exit_tgroup(struct task *task) {
 
 void (*exit_hook)(struct task *task, int code) = NULL;
 
+// The GUEST_SHUTDOWN lines are diagnostics, not guest output: the CLI's
+// printk goes to the guest's stderr, so print them only when
+// ISH_TRACE_SHUTDOWN=1 is in the host environment.
+static bool trace_shutdown(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("ISH_TRACE_SHUTDOWN");
+        on = e != NULL && strcmp(e, "1") == 0;
+    }
+    return on;
+}
+
 #ifdef GUEST_ARM64
 extern void arm64_fusion_stats_dump_if_enabled(void);
 extern void arm64_block_stats_dump_if_enabled(void);
@@ -221,8 +233,9 @@ noreturn void do_exit(int status) {
 
         if (parent == NULL) {
             // init died
-            printk("GUEST_SHUTDOWN: pid=%d leader=%d status=%d (no parent)\n",
-                   current->pid, leader->pid, status);
+            if (trace_shutdown())
+                printk("GUEST_SHUTDOWN: pid=%d leader=%d status=%d (no parent)\n",
+                       current->pid, leader->pid, status);
             if (exit_hook != NULL)
                 exit_hook(current, status);
             halt_system();
@@ -496,7 +509,8 @@ static void halt_system(void) {
     extern void restore_termios(void);
     restore_termios();
 
-    printk("GUEST_SHUTDOWN: exiting host process\n");
+    if (trace_shutdown())
+        printk("GUEST_SHUTDOWN: exiting host process\n");
 
     // Force exit the entire host process. Orphaned guest threads
     // (stuck in JIT loops after do_exit_group force cleanup) keep

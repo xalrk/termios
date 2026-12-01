@@ -83,7 +83,7 @@ host_check() {
 # guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes,
 # and guest-as-limit (iSH under a host address-space limit of AS_LIMIT_KB).
 # With SAME_AS_NATIVE set, each guest lane's stdout must equal the native one.
-# With CLEAN_STDERR set, iSH may print nothing but its shutdown notice.
+# With CLEAN_STDERR set, iSH must print nothing on stderr.
 check() {
     local name=$1 marker=$2; shift 2
     local label="$name${*:+ $*}"
@@ -112,8 +112,7 @@ check() {
                 ! cmp -s "$TMP/$name-native.log" "$log"; then
             same=0
         fi
-        if [ -n "${CLEAN_STDERR:-}" ] && [ "$lane" != native ] &&
-                grep -qv '^GUEST_SHUTDOWN: ' "$log.err"; then
+        if [ -n "${CLEAN_STDERR:-}" ] && [ "$lane" != native ] && [ -s "$log.err" ]; then
             clean=0
         fi
         if [ "$status" != "${EXPECT_STATUS:-0}" ] || [ "$same" = 0 ] || [ "$clean" = 0 ] ||
