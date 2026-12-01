@@ -16,6 +16,12 @@
 // installs termios-busy, termios-wake-lock and termios-wake-unlock as scripts.
 void keepalive_boot(void);
 
+// First thing in application:willFinishLaunchingWithOptions:, before the
+// recovery-mode check: counts launches that never finished. After three in a
+// row it turns on the app's recovery mode (and keeps the keep-alive from
+// coming back on) and returns true.
+bool keepalive_launch_guard(void);
+
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
 // In application:didFinishLaunchingWithOptions:, before it returns: sets the
