@@ -49,7 +49,9 @@ stays in the list with the reason, in the Mounts screen and in
 `termios mounts list`; `termios mounts refresh` tries again without a restart.
 
 `termios mounts remove NAME`, or swiping the row in the Mounts screen, removes
-a mount and its mount point. Settings > Reset ios mounts removes all of them.
+a mount and its mount point. Reset ios mounts, in the advanced section of
+Settings that appears after holding the gear button for five seconds, removes
+all of them.
 The files in the folder are never changed by removing a mount.
 
 At most 32 folders and files can be mounted at once.
@@ -253,7 +255,8 @@ which the user chose TermiOS in iOS: Open in, Copy to TermiOS, drag and drop,
 the document picker and the clipboard.
 
 The app's Documents folder is not shown in the Files app. It holds themes and,
-after Settings > Export container, a copy of the root filesystems, and is
+after Export container (in the same advanced section), a copy of the root
+filesystems, and is
 visible through file sharing in Finder or the Apple Devices app on a computer
 connected to the device.
 
