@@ -390,27 +390,26 @@ GitHub-hosted runners, December 2026, build host on the same runner over
 
 | Case | Result |
 |---|---|
-| `run -- true`, 200-file project, nothing changed, native client (x86-64 / AArch64) | 102–113 ms / 99 ms median wall time, of which 51–60 ms in the tool's phases (ssh exec 17–25 ms, copy-back check 32–35 ms) |
-| Same, client in the TermiOS guest | 2.45–2.57 s median wall time, of which 217 ms in the tool's phases; Python start-up and module imports take the rest |
-| Ctrl-C until the remote command is gone | 114 ms native, 216 ms in the guest |
-| Unreachable host (connection refused), first and cached | 35–67 ms / 26–59 ms native |
-| Plain `ssh host true` from the guest (new connection) | 1.28 s |
+| `run -- true`, 200-file project, nothing changed, native client (x86-64 / AArch64) | 88–109 ms / 93 ms median wall time, of which 44–58 ms in the tool's phases (ssh exec 12–23 ms, copy-back check 30–35 ms) |
+| Same, client in the TermiOS guest | 1.6–1.7 s median wall time, of which 220 ms in the tool's phases; Python start-up (0.38 s) and module imports take the rest |
+| Ctrl-C until the remote command is gone | 64–114 ms native, 217 ms in the guest |
+| Unreachable host (connection refused), first and cached | 30–44 ms / 25–37 ms native, 1.46 s / 1.36 s in the guest |
+| Plain `ssh host true` from the guest (new connection) | 1.29 s |
 
 Lua 5.4.7, `make -j4 linux`, 4-core `ubuntu-24.04-arm` runner:
 
 | Where | Seconds |
 |---|---|
-| Guest, local compile | 97.4 |
-| Guest, `termios-remote run`, first run (mirror upload, 37 files copied back) | 6.1 |
-| Guest, `termios-remote run` after changing one source file | 3.4 |
-| Guest, `termios-remote run` in an Alpine AArch64 container (musl binaries that run in the guest) | 7.3 |
+| Guest, local compile | 99.1 |
+| Guest, `termios-remote run`, first run (mirror upload, 37 files copied back) | 5.5 |
+| Guest, `termios-remote run` after changing one source file | 2.5 |
+| Guest, `termios-remote run` in an Alpine AArch64 container (musl binaries that run in the guest) | 6.7 |
 | Runner, native `make` | 1.8 |
 
-The first remote build is 16 times faster than the guest build. In the guest,
-the fixed cost per invocation is dominated by starting Python (0.37 s) and
-importing the standard library modules the client uses, so batching work into
-one remote command (`make` rather than many `cc` calls) matters more than the
-transfer.
+The first remote build is 18 times faster than the guest build. In the guest,
+the fixed cost per invocation is dominated by starting Python and importing the
+standard library modules the client uses, so batching work into one remote
+command (`make` rather than many `cc` calls) matters more than the transfer.
 
 ## Guest notes
 
