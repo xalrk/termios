@@ -11,6 +11,14 @@ on:
         description: With repeat_open_unlink, also run open-unlink.c from this commit for comparison
         required: false
         default: ''
+      targets:
+        description: Run only these make targets, space-separated (empty runs the full suite)
+        required: false
+        default: ''
+      bases:
+        description: JSON list of commits to run the same targets against, to show they fail there (needs targets)
+        required: false
+        default: ''
   push:
     branches:
       - feature/kernel-fixes
@@ -53,6 +61,7 @@ jobs:
         run: make build-arm64-linux
 
       - name: Build debug
+        if: ${{ !inputs.targets }}
         run: make build-arm64-linux-debug
 
       - name: Build Debian fakefs
@@ -70,6 +79,8 @@ jobs:
           sudo rm -rf "$work" "$RUNNER_TEMP/debian.tar"
 
       - name: Run regression targets
+        env:
+          ONLY_TARGETS: ${{ inputs.targets }}
         run: |
           set +e -u
           mkdir -p "$LOG_DIR"
@@ -113,6 +124,12 @@ jobs:
             fi
           }
           mk() { local t=$1; shift; run "$t" make "$t" DEBIAN_ROOTFS_DIR="$rootfs" ROOTFS_DIR="$rootfs" "$@"; }
+          if [ -n "${ONLY_TARGETS:-}" ]; then
+            for t in $ONLY_TARGETS; do
+              case "$t" in test-arm64-*) mk "$t" ;; *) echo "::error::not a test target: $t"; failed=1 ;; esac
+            done
+            exit "$failed"
+          fi
           mk test-arm64-upstream
           mk test-arm64-proc-mem-seek
           mk test-arm64-lseek-width
@@ -145,11 +162,83 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  targets-at-bases:
+    # The targets named in the inputs against the runtime built from other
+    # commits. Informational: never fails.
+    name: Targets against ${{ matrix.base }}
+    if: ${{ inputs.bases && inputs.targets }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ${{ fromJSON(inputs.bases || '["none"]') }}
+    env:
+      CC: clang
+      DEBIAN_SUITE: trixie
+      BASE: ${{ matrix.base }}
+      ONLY_TARGETS: ${{ inputs.targets }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar \
+            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring musl-tools
+
+      - name: Build the runtime at the base commit
+        run: |
+          set -eu
+          case "$BASE" in *[!0-9a-f]*) echo "bases must list commit ids" >&2; exit 2;; esac
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          make -C "$RUNNER_TEMP/base" build-arm64-linux
+
+      - name: Build Debian fakefs
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/debian-root"
+          sudo debootstrap --arch=arm64 --variant=minbase \
+            --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+            --include=busybox,python3 \
+            "$DEBIAN_SUITE" "$work" http://deb.debian.org/debian
+          sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/*'
+          sudo tar --numeric-owner -C "$work" -cf "$RUNNER_TEMP/debian.tar" .
+          sudo chmod a+r "$RUNNER_TEMP/debian.tar"
+          "$RUNNER_TEMP/base/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/debian.tar" debian-arm64-fakefs
+          sudo rm -rf "$work" "$RUNNER_TEMP/debian.tar"
+
+      - name: Run this commit's targets against the base runtime
+        run: |
+          set +e -u
+          rootfs="$PWD/debian-arm64-fakefs"
+          {
+            echo "## Targets against $BASE"
+            echo
+            echo '| Target | Result on the base |'
+            echo '|---|---|'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for t in $ONLY_TARGETS; do
+            case "$t" in test-arm64-*) ;; *) continue ;; esac
+            echo "::group::$t"
+            timeout -k 10 1200 make "$t" RELEASE_BUILD_DIR="$RUNNER_TEMP/base/build-arm64-linux" \
+              DEBIAN_ROOTFS_DIR="$rootfs" ROOTFS_DIR="$rootfs" 2>&1 | tail -n 200
+            status=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "| $t | $([ "$status" = 0 ] && echo pass || echo "fail (exit $status)") |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit 0
+
   before-fixes:
     # The same fixtures against the runtime built from a commit without the
     # fixes, to show each fixture fails there. Informational: never fails.
     name: Fixtures against ${{ matrix.label }}
-    if: ${{ !inputs.repeat_open_unlink || inputs.repeat_open_unlink == '0' }}
+    if: ${{ (!inputs.repeat_open_unlink || inputs.repeat_open_unlink == '0') && !inputs.targets }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
