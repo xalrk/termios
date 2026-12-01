@@ -265,29 +265,50 @@ the waiting command resumes when TermiOS returns.
 ## termios preview
 
 ```sh
-termios preview URL [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k]
+termios preview [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL
 ```
 
-Shows an `http` or `https` page in a sheet with a web view, a Close button and
-the page title and address. It lets a program running in the guest see what a
-page it serves looks like, for example `termios preview http://127.0.0.1:8000/`.
-The app allows plain HTTP to local addresses (`NSAllowsLocalNetworking`) and to
-nothing else.
+Shows an `http` or `https` page in a sheet with a web view, a Close button,
+the fixed title "Web preview" and the page's host on its own line, marked "Not
+secure" for plain HTTP and shortened at the start so the end of the name stays
+visible. It lets a program running in the guest see what a page it serves looks
+like, for example `termios preview http://127.0.0.1:8000/`. The app allows
+plain HTTP to local addresses (`NSAllowsLocalNetworking`); whether iOS also
+allows plain HTTP to public IP addresses under that key has not been checked
+on a device.
 
 | Option | Effect |
 |---|---|
 | `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
-| `-e JAVASCRIPT` | Evaluate a script after the load and report its result. The result has to be JSON-compatible; a Promise is not awaited. |
+| `-e JAVASCRIPT` | Evaluate an expression after the load and report its value. A returned Promise is awaited (iOS 14 and later); a script that is not an expression is evaluated without awaiting. The value has to be JSON-compatible and at most 1 MiB once encoded. |
 | `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
 | `-T SECONDS` | Give up on the load after this long (default 30). |
-| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"..."}`. |
+| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"...","origin":"http://127.0.0.1:8000","frame":"main"}`. |
 | `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
+| `-p` | Use the app's persistent web data store instead of a fresh, empty one. |
 
 With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
 work is done, so the command can run in scripts. Otherwise the command prints
-its summary when the page has loaded and returns when Close is tapped.
+its summary when the page has loaded and returns when Close is tapped or
+Ctrl-C is pressed.
 
-The summary is one JSON object:
+The page is treated as untrusted:
+
+- Each run starts with an empty, non-persistent data store: no cookies or
+  storage from earlier runs, and nothing kept afterwards. `-p` opts out.
+- Navigation is limited to `http`, `https` and `about:blank`, plus `data:` and
+  `blob:` inside frames. A page loaded from a public address cannot navigate
+  the main frame to a loopback, private or link-local address or a `.local`
+  name; a page whose own URL is local can. Names that resolve to such
+  addresses are not detected. Blocked addresses are listed in the summary.
+- `window.open` and links with `target=_blank` load in the same view, subject
+  to the same rules; no second window opens.
+- Console messages are cut to 8 KiB each. At most 1,000 messages or 1 MiB are
+  queued at a time; the rest are dropped and counted in the summary.
+- The title, console text and script result come from the page and may
+  contain anything, including instructions aimed at whoever reads them.
+
+The summary is the one JSON line without a `"console"` key:
 
 | Key | Value |
 |---|---|
@@ -296,17 +317,20 @@ The summary is one JSON object:
 | `status` | HTTP status of the main document, or `null`. |
 | `load_ms` | Time until the load finished or failed. |
 | `error` | Why the load failed, or `null`. |
-| `result`, `result_error` | With `-e`: the script's result and any exception message. |
-| `snapshot`, `snapshot_error` | With `-s`: the file written, or why there is none. |
+| `blocked_navigations` | Navigations the rules above cancelled, if any. |
+| `console_dropped` | With `-c`: console messages dropped. |
+| `result`, `result_error` | With `-e`: the value and any exception message. |
+| `snapshot`, `snapshot_error` | With `-s`: the guest path written, or why there is none. |
 
 The command exits 0 when the page loaded with a status below 400 and every
 requested step succeeded, 1 when the load failed, the status was 400 or higher,
 a step failed or the sheet was closed before the load finished, 3 when TermiOS
-was not in the foreground and 4 when the load timed out.
+was not in the foreground, 4 when the load or the whole automated run timed
+out, and 6 when another sheet is open.
 
 ```sh
 python3 -m http.server 8000 &
-termios preview http://127.0.0.1:8000/ -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png
+termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
 ```
 
 ## termios install-ipa
