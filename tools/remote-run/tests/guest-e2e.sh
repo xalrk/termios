@@ -85,6 +85,11 @@ CFG
     mark begin termios-remote-version-first; termios-remote --version; mark end termios-remote-version-first
     mark begin termios-remote-version; termios-remote --version; mark end termios-remote-version
     python3 -X importtime /usr/local/bin/termios-remote --version 2>&1 | sort -t'|' -k2 -n | tail -25
+    ls -la /usr/local/lib/termios-remote /usr/local/lib/termios-remote/__pycache__
+    python3 -v /usr/local/bin/termios-remote --version 2>&1 | grep -i 'termios_remote' | head -5
+    python3 -m compileall -q /usr/local/lib/termios-remote
+    ls -la /usr/local/lib/termios-remote/__pycache__
+    mark begin termios-remote-version-compiled; termios-remote --version; mark end termios-remote-version-compiled
 }
 
 step_ssh() {
