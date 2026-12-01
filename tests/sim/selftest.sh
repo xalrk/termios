@@ -768,14 +768,15 @@ else
     run r16-height-before 30 termios web eval innerHeight
     run r16-tall 30 termios web eval 'document.body.style.height="20000px";1'
     run r16-snapshot 90 termios web snapshot --full-page "$RW/tall.png"
+    snaprc=$rc snaptime=$elapsed
     dims=$(python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(24); print("%dx%d" % struct.unpack(">II", d[16:24]))' "$RW/tall.png" 2>&1)
     run r16-height-after 30 termios web eval innerHeight
     hb=$(value result r16-height-before) ha=$(value result r16-height-after)
     h=${dims#*x}
-    if [ $rc = 0 ] && [ "$hb" = "$ha" ] && [ "${h:-0}" -le 16384 ] 2>/dev/null; then
-        result PASS r16-full-page "exit 0 in ${elapsed}s, $dims px, view restored ($ha)"
+    if [ $snaprc = 0 ] && [ "$hb" = "$ha" ] && [ "${h:-0}" -le 16384 ] 2>/dev/null; then
+        result PASS r16-full-page "exit 0 in ${snaptime}s, $dims px, view restored ($ha)"
     else
-        result FAIL r16-full-page "A2: snapshot $dims px in ${elapsed}s; innerHeight $hb before, $ha after"
+        result FAIL r16-full-page "A2: exit $snaprc, snapshot $dims px in ${snaptime}s; innerHeight $hb before, $ha after"
         show r16-snapshot 3
     fi
 
@@ -840,6 +841,12 @@ else
     rc=$?
     result INFO r21-install-forged-name "exit $rc (cancelled by timeout if the confirmation waited); judge B2 from the screenshot: $(head -c 200 "$LOGS/r21-install.out" | tr '\n' ' ')"
 
+    # R18 (A3) while TermiOS is in the foreground; if the app ends here, the
+    # output stops after the "starting" line.
+    echo "starting r18-listen: termios listen -d 2"
+    run r18-listen 30 termios listen -d 2
+    result INFO r18-listen "A3: the app survived termios listen -d 2, exit $rc: $(head -c 200 "$LOGS/r18-listen.out" | tr '\n' ' ')"
+
     kill "$SERVER" 2>/dev/null
     SERVER=
 fi
@@ -865,13 +872,10 @@ show notify
 shot after-notify 1
 
 # ---------------------------------------------------------------------------
-stage last "checks that end the app if the finding is right (review A3, A4)"
+stage last "a check that ends the app if the finding is right (review A4)"
 
 # If the app ends here, the output stops after the "starting" line and the
 # workflow collects the crash report.
-echo "starting r18-listen: termios listen -d 2"
-run r18-listen 30 termios listen -d 2
-result INFO r18-listen "A3: the app survived termios listen -d 2, exit $rc: $(head -c 200 "$LOGS/r18-listen.out" | tr '\n' ' ')"
 echo "starting r22-many-arguments: termios haptic with 60,000 arguments"
 run r22-args 60 sh -c 'termios haptic $(yes x | head -n 60000)'
 if [ $rc = 2 ]; then result PASS r22-many-arguments "exit 2"
