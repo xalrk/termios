@@ -295,8 +295,13 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     // supported.
     if (flags & ~(MNT_FORCE_ | MNT_DETACH_ | UMOUNT_NOFOLLOW_))
         return _EINVAL;
+    // A missing target is ENOENT, as on Linux; path_normalize accepts it.
+    struct statbuf stat;
+    int err = generic_statat(AT_PWD, target_raw, &stat, !(flags & UMOUNT_NOFOLLOW_));
+    if (err < 0)
+        return err;
     char target[MAX_PATH];
-    int err = path_normalize(AT_PWD, target_raw, target,
+    err = path_normalize(AT_PWD, target_raw, target,
             flags & UMOUNT_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW);
     if (err < 0)
         return err;
