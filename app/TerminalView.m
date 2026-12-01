@@ -16,6 +16,7 @@
 #import "NSObject+SaneKVO.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #endif
 
 #include <math.h>
@@ -469,8 +470,10 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
             // Terminal output is under guest control (a hyperlink hides its
             // target), so links follow the same policy as termios open.
             if (guest_url_refusal([NSURL URLWithString:message.body], false) == nil)
-#endif
+                guest_policy_open_link(message.body);
+#else
                 [UIApplication openURL:message.body];
+#endif
         }
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
@@ -891,7 +894,11 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
         [view clearTerminalSelection];
         if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+            guest_policy_open_link(link);
+#else
             [UIApplication openURL:link];
+#endif
     }];
     [items insertObject:open atIndex:0];
     return [UIMenu menuWithChildren:items];

@@ -13,6 +13,9 @@
 #include "LinuxInterop.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestPolicy.h"
+#endif
 
 extern struct tty_driver ios_pty_driver;
 
@@ -476,7 +479,11 @@ static CFAbsoluteTime spareCreated;
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"clipboardWrite"]) {
         // OSC 52 from a program, such as a copy in tmux or an editor
-        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
+        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+                && guest_policy_request(GUEST_CAP_CLIPBOARD_WRITE, "", "terminal output (OSC 52)") == 0
+#endif
+                )
             UIPasteboard.generalPasteboard.string = message.body;
     } else if ([message.name isEqualToString:@"clipboardRead"]) {
         // OSC 52 read: off unless the user allowed it, and only while the
