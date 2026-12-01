@@ -262,7 +262,7 @@ stage cmd "guest commands"
 
 for c in termios termios-info termios-open xdg-open termios-notify termios-keepalive termios-share \
         termios-open-in termios-dialog termios-say termios-haptic termios-shortcut termios-preview \
-        termios-install-ipa; do
+        termios-install-ipa termios-version; do
     if [ -f "/usr/local/bin/$c" ]; then
         check "help-$c" 0 20 "$c" -h
         [ -s "$LOGS/help-$c.out" ] || result FAIL "help-$c-output" "-h printed nothing"
@@ -279,7 +279,8 @@ else
     show info
 fi
 for key in model system_name system_version app_version app_build physical_memory available_memory \
-        processor_count thermal_state low_power_mode battery_level battery_state disk_free disk_total keepalive; do
+        processor_count thermal_state low_power_mode battery_level battery_state disk_free disk_total keepalive \
+        commands; do
     grep -q "\"$key\"" "$LOGS/info.out" || result FAIL "info-key-$key" "key missing"
 done
 result INFO info-summary "model=$(json_get "$LOGS/info.out" model) system=$(json_get "$LOGS/info.out" system_version) app=$(json_get "$LOGS/info.out" app_version)"
@@ -292,6 +293,8 @@ check info-no-offload 127 0 sh -c "NO_OFFLOAD=1 /usr/local/bin/termios-info"
 
 check termios-version 0 20 termios version
 expect termios-version-output termios-version '^TermiOS [0-9]'
+check termios-version-hyphen 0 20 termios-version
+expect termios-version-hyphen-output termios-version-hyphen '^TermiOS [0-9]'
 check termios-help 0 20 termios help
 expect termios-help-lists termios-help 'preview'
 check termios-unknown 2 20 termios no-such-subcommand
@@ -316,6 +319,8 @@ check open-file-url 2 20 termios-open -a file:///etc/passwd
 check open-path 2 20 termios-open /etc/passwd
 check xdg-open-unsupported 2 20 xdg-open foo:bar
 check open-subcommand-unsupported 2 20 termios open foo:bar
+check open-shortcuts-refused 2 20 termios open -a shortcuts://run-shortcut?name=x
+check open-settings-refused 2 20 termios open -a prefs:root=General
 
 check dialog-usage 2 20 termios-dialog frobnicate
 timeout 30 termios-dialog confirm -T 6 "TermiOS self-test: this alert closes itself" </dev/null >"$LOGS/dialog-timeout.out" 2>&1 &
@@ -338,6 +343,7 @@ shot after-dialog 1
 check say 0 30 termios-say -n "TermiOS self-test"
 check say-language 0 90 termios-say -n -l en-US "TermiOS"
 check say-usage 2 90 termios-say -l xx-NOTALANGUAGE "hello"
+check say-empty 2 30 termios say -n ""
 
 check shortcut-usage 2 20 termios-shortcut
 check share-missing 2 20 termios-share "$WORK/does-not-exist"
