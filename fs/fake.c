@@ -32,63 +32,71 @@
 
 #define FAKEFS_MAX_BIND_MOUNTS 32
 
-/* Compute a relative symlink target from link_dir to abs_target.
- * link_dir is the absolute path of the directory containing the symlink.
- * abs_target is the absolute path the symlink should point to.
- * Result is written to out (must be PATH_MAX). Returns 0 on success. */
-static int compute_relative_path(const char *link_dir, const char *abs_target,
-                                  char *out, size_t out_size) {
-    /* Find common prefix (up to the last shared '/') */
+/* The relative path from directory from_dir to target, both absolute and
+ * canonical (no "." or ".." components, no repeated or trailing slashes).
+ * Returns 0, or -1 when out is too small. */
+static int compute_relative_path(const char *from_dir, const char *target, char *out, size_t out_size) {
+    /* The common prefix ends at the last component boundary both share. */
     size_t common = 0;
-    size_t last_slash = 0;
-    for (size_t i = 0; link_dir[i] && abs_target[i]; i++) {
-        if (link_dir[i] != abs_target[i])
+    for (size_t i = 0;; i++) {
+        char a = from_dir[i], b = target[i];
+        bool boundary_a = a == '\0' || a == '/', boundary_b = b == '\0' || b == '/';
+        if (boundary_a && boundary_b) {
+            common = i;
+            if (a == '\0' || b == '\0')
+                break;
+        } else if (a != b) {
             break;
-        common = i + 1;
-        if (link_dir[i] == '/')
-            last_slash = common;
+        }
     }
-    /* If both ended at common, check for trailing slash boundary */
-    if (link_dir[common] == '\0' && abs_target[common] == '/') {
-        last_slash = common;
-    } else if (abs_target[common] == '\0' && link_dir[common] == '/') {
-        last_slash = common;
-    } else {
-        common = last_slash;
-    }
-
-    /* Count remaining '/' in link_dir after common prefix => number of "../" */
-    int ups = 0;
-    for (const char *p = link_dir + common; *p; p++) {
-        if (*p == '/')
-            ups++;
-    }
-    /* If link_dir doesn't end with '/', the last component is the dir name */
-    size_t ld_len = strlen(link_dir);
-    if (ld_len > 0 && link_dir[ld_len - 1] != '/')
-        ups++;
-
     out[0] = '\0';
-    for (int i = 0; i < ups; i++) {
-        if (i == 0)
-            strlcpy(out, "..", out_size);
-        else
-            strlcat(out, "/..", out_size);
+    size_t used = 0;
+    /* One ".." for each component of from_dir after the common prefix. */
+    for (const char *p = from_dir + common; *p != '\0'; p++) {
+        if (*p == '/' || (p > from_dir + common && p[-1] != '/'))
+            continue;
+        int n = snprintf(out + used, out_size - used, used == 0 ? ".." : "/..");
+        if (n < 0 || (size_t) n >= out_size - used)
+            return -1;
+        used += (size_t) n;
     }
-
-    /* Append the remainder of abs_target after common prefix */
-    const char *suffix = abs_target + common;
-    if (*suffix == '/') suffix++; /* skip leading slash */
-    if (*suffix) {
-        if (ups > 0) strlcat(out, "/", out_size);
-        strlcat(out, suffix, out_size);
-    }
-
-    if (out[0] == '\0') {
-        strlcpy(out, ".", out_size);
-    }
-
+    const char *rest = target + common;
+    while (*rest == '/')
+        rest++;
+    int n = *rest != '\0' ? snprintf(out + used, out_size - used, used == 0 ? "%s" : "/%s", rest) :
+            used == 0 ? snprintf(out, out_size, ".") : 0;
+    if (n < 0 || (size_t) n >= out_size - used)
+        return -1;
     return 0;
+}
+
+/* Writes the canonical form of an absolute guest path: repeated slashes,
+ * "." components and a trailing slash go; ".." is refused, as is "/" itself.
+ * Returns 0 or _EINVAL. */
+static int normalize_bind_path(const char *path, char *out, size_t out_size) {
+    if (path[0] != '/')
+        return _EINVAL;
+    size_t used = 0;
+    for (const char *p = path; *p != '\0';) {
+        while (*p == '/')
+            p++;
+        const char *end = p;
+        while (*end != '\0' && *end != '/')
+            end++;
+        size_t length = (size_t) (end - p);
+        if (length == 2 && p[0] == '.' && p[1] == '.')
+            return _EINVAL;
+        if (length > 0 && !(length == 1 && p[0] == '.')) {
+            if (used + 1 + length >= out_size)
+                return _EINVAL;
+            out[used++] = '/';
+            memcpy(out + used, p, length);
+            used += length;
+        }
+        p = end;
+    }
+    out[used] = '\0';
+    return used == 0 ? _EINVAL : 0;
 }
 
 struct fakefs_bind_mount {
@@ -992,39 +1000,36 @@ static void __attribute__((constructor)) init_fake_fdops() {
 
 /* ===== Public Bind Mount API ===== */
 
-/* Create a relative symlink at root_fd/host_link -> host_path.
- * Computes a relative target so openat() can follow the symlink
- * without escaping the sandbox (absolute symlinks fail on iOS). */
+/* Creates the link root_fd/host_link -> host_path, relative so openat() can
+ * follow it inside the iOS sandbox, which refuses absolute links. The link
+ * must lead to exactly host_path: it is checked after creation and removed
+ * when it leads anywhere else, so a miscomputed target can never expose a
+ * host directory that was not shared. Returns 0, or -1 with errno set. */
 static int create_relative_symlink(int root_fd, const char *host_link,
                                     const char *host_path) {
-    /* Get the absolute path of root_fd via the host FD-path ABI
-     * (F_GETPATH on Apple platforms, /proc/self/fd on Linux). */
-    char root_abs[PATH_MAX];
-    if (platform_fd_get_path(root_fd, root_abs, sizeof(root_abs)) < 0) {
-        /* Fall back to absolute symlink */
-        return symlinkat(host_path, root_fd, host_link);
-    }
-
-    /* Resolve host_path too, so both paths use the same prefix
-     * (e.g. both /private/var/... instead of mixing /var/... and /private/var/...) */
-    char host_real[PATH_MAX];
-    if (realpath(host_path, host_real) == NULL) {
-        return symlinkat(host_path, root_fd, host_link);
-    }
-
-    /* Build the absolute path of the symlink's parent directory */
-    char link_abs[PATH_MAX];
+    char root_abs[PATH_MAX], host_real[PATH_MAX], parent[PATH_MAX], link_dir[PATH_MAX];
+    char target[PATH_MAX], link_abs[PATH_MAX], resolved[PATH_MAX];
+    if (platform_fd_get_path(root_fd, root_abs, sizeof(root_abs)) < 0 || realpath(host_path, host_real) == NULL)
+        return -1;
     snprintf(link_abs, sizeof(link_abs), "%s/%s", root_abs, host_link);
-    /* Strip the last component to get the parent dir */
-    char *last_slash = strrchr(link_abs, '/');
-    if (last_slash) *last_slash = '\0';
-
-    /* Compute relative path from link parent dir to host_path */
-    char rel_target[PATH_MAX];
-    compute_relative_path(link_abs, host_real, rel_target, sizeof(rel_target));
-
-
-    return symlinkat(rel_target, root_fd, host_link);
+    strlcpy(parent, link_abs, sizeof(parent));
+    char *last_slash = strrchr(parent, '/');
+    if (last_slash != NULL)
+        *last_slash = '\0';
+    /* Both ends canonical, so their common prefix is a real common ancestor. */
+    if (realpath(parent, link_dir) == NULL ||
+            compute_relative_path(link_dir, host_real, target, sizeof(target)) < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (symlinkat(target, root_fd, host_link) < 0)
+        return -1;
+    if (realpath(link_abs, resolved) == NULL || strcmp(resolved, host_real) != 0) {
+        unlinkat(root_fd, host_link, 0);
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 }
 
 /* Makes room for a mount's link at path: a link left by an earlier mount or
@@ -1061,10 +1066,11 @@ static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
     db_commit(fs);
 }
 
-static int bind_mount_locked(const char *linux_path, const char *host_path, bool read_only) {
+static int bind_mount_locked(const char *requested_path, const char *host_path, bool read_only) {
     if (g_fakefs_mount == NULL)
         return _ENODEV;
-    if (linux_path[0] != '/' || strlen(linux_path) >= PATH_MAX)
+    char linux_path[PATH_MAX];
+    if (normalize_bind_path(requested_path, linux_path, sizeof(linux_path)) < 0)
         return _EINVAL;
 
     /* Verify host path exists (directory or regular file) */
@@ -1184,10 +1190,11 @@ static void bind_mount_forget_metadata(const char *linux_path) {
 /* Removes the mount, its link in the root filesystem, also when it was not
  * mounted in this session, and its guest metadata. Returns _ENOENT when it
  * was not mounted. */
-int fakefs_bind_unmount(const char *linux_path) {
+int fakefs_bind_unmount(const char *requested_path) {
     if (g_fakefs_mount == NULL)
         return _ENODEV;
-    if (linux_path[0] != '/')
+    char linux_path[PATH_MAX];
+    if (normalize_bind_path(requested_path, linux_path, sizeof(linux_path)) < 0)
         return _EINVAL;
 
     pthread_mutex_lock(&g_bind_change_lock);

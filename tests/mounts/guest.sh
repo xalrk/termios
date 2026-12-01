@@ -266,7 +266,18 @@ t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readl
 t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
 
-if [ "$PHASE" = 1 ]; then
+# Session "paths": mounts whose host folders sit around the fakefs directory
+# (see run-mounts.sh). Each folder holds .mounts-where naming its mount, so a
+# link that resolves one level off shows another name.
+t_target() { w=$(cat /mnt/$1/.mounts-where 2>&1); echo "/mnt/$1 shows '$w'"; test "$w" = "$1"; }
+t_dotdot_refused() { if [ -e /etc/escape ]; then echo "/etc/escape exists"; return 1; fi; echo "not mounted"; }
+
+if [ "$PHASE" = paths ]; then
+    for t in anc-parent anc-fakefs anc-data same sibling desc trail dot; do
+        check "target_$t" t_target "$t"
+    done
+    check target_dotdot_refused t_dotdot_refused
+elif [ "$PHASE" = 1 ]; then
     rm -rf $G && mkdir -p $G
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \

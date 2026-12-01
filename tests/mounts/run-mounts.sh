@@ -150,6 +150,38 @@ if ! grep -q '^guest phase 2 done' "$WORK/guest-2.out"; then
     exit 2
 fi
 
+# --- Mount targets around the fakefs directory ---
+# The links in data/ are relative; each target has to resolve to exactly the
+# shared folder, never to a neighbour or a parent.
+
+PARENT=$(dirname "$FAKEFS")
+SIBLING=$PARENT/mounts-sibling-$$
+DESCENDANT=$FAKEFS/data/mnt/mounts-descendant
+mkdir -p "$SIBLING/sub" "$DESCENDANT"
+declare -A TARGETS=(
+    [anc-parent]=$PARENT [anc-fakefs]=$FAKEFS [anc-data]=$FAKEFS/data [same]=$FAKEFS/data/mnt
+    [sibling]=$SIBLING [desc]=$DESCENDANT [trail]=$SIBLING/sub
+)
+for id in "${!TARGETS[@]}"; do
+    echo "$id" > "${TARGETS[$id]}/.mounts-where"
+done
+mkdir -p "$SIBLING/dotted"
+echo dot > "$SIBLING/dotted/.mounts-where"
+spec="/mnt/anc-parent=$PARENT:ro,/mnt/anc-fakefs=$FAKEFS:ro,/mnt/anc-data=$FAKEFS/data:ro"
+spec="$spec,/mnt/same=$FAKEFS/data/mnt:ro,/mnt/sibling=$SIBLING:ro,/mnt/desc=$DESCENDANT:ro"
+spec="$spec,/mnt/trail/=$SIBLING/sub/:ro,/mnt/./dot=$SIBLING/./dotted/.:ro,/mnt/../etc/escape=$SIBLING:ro"
+spec="$spec,/mnt/ro-paths=$RODIR:ro"
+ISH_BIND_MOUNTS=$spec timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" /bin/sh /mnt/ro-paths/guest.sh paths \
+    > "$WORK/guest-paths.out" 2> "$WORK/guest-paths.err"
+grep '^check ' "$WORK/guest-paths.out" >> "$RESULTS"
+for id in "${!TARGETS[@]}"; do rm -f "${TARGETS[$id]}/.mounts-where"; done
+rm -rf "$SIBLING" "$DESCENDANT"
+if ! grep -q '^guest phase paths done' "$WORK/guest-paths.out"; then
+    echo "guest session paths did not finish" >&2
+    tail -n 20 "$WORK/guest-paths.out" "$WORK/guest-paths.err" >&2
+    exit 2
+fi
+
 # --- Report ---
 
 failed=0

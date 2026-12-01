@@ -93,3 +93,12 @@ git_status_new_session ok git status is clean in a new session
 file_mount_rebound ok A new session binds the file mount to the host file again
 busy_mount_point_kept ok A mount on a directory that holds guest files is refused and the files stay
 stale_link_contained ok A file replaced by a link on the host shows as a link and does not reach host files
+target_anc-parent ok A mount of the folder that contains the fakefs directory shows that folder
+target_anc-fakefs ok A mount of the fakefs directory itself shows that directory, not its parent
+target_anc-data ok A mount of the fakefs data directory shows that directory
+target_same ok A mount of the directory that holds the mount point shows that directory
+target_sibling ok A mount of a folder next to the fakefs directory shows that folder
+target_desc ok A mount of a folder inside the mount point's directory shows that folder
+target_trail ok Trailing slashes on both sides of a mount are ignored
+target_dot ok "." components on both sides of a mount are ignored
+target_dotdot_refused ok A mount point with ".." is refused
