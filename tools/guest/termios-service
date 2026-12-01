@@ -30,6 +30,7 @@ EOF
 }
 
 base=${TERMIOS_SERVICE_DIR:-${HOME:-/root}/.termios/services}
+shell=${TERMIOS_SERVICE_SHELL:-/bin/sh}
 nl='
 '
 
@@ -251,9 +252,9 @@ cmd_start() {
     load_conf
     rotate_log
     if command -v setsid >/dev/null 2>&1; then
-        setsid /bin/sh "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
+        setsid "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
     else
-        /bin/sh "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
+        "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
     fi
     i=0
     while [ "$i" -lt 50 ]; do
@@ -466,11 +467,7 @@ cmd_hook() {
                 say "hook already in $target"
                 return 0
             fi
-            if [ -f "$target" ] && [ -s "$target" ]; then
-                { printf '\n'; hook_text; } >>"$target" || die 1 "cannot write $target"
-            else
-                hook_text >>"$target" || die 1 "cannot write $target"
-            fi
+            hook_text >>"$target" || die 1 "cannot write $target"
             say "hook added to $target"
             ;;
         remove)

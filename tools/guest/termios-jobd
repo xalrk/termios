@@ -878,6 +878,8 @@ class Spool:
         self.root = os.path.abspath(root)
         self.config = config
         self.flock_ok = True
+        self.lock_depth = 0
+        self.lock_held = None
 
     def p(self, *parts):
         return os.path.join(self.root, *parts)
@@ -1041,18 +1043,25 @@ class Spool:
 
 
 class _Locked:
+    """spool.lock, reentrant within one process: flock locks belong to the
+    open file, so taking it again on a second descriptor would deadlock."""
+
     def __init__(self, spool):
         self.spool = spool
-        self.fd = None
 
     def __enter__(self):
-        self.fd = self.spool.lock_fd("spool.lock")
+        sp = self.spool
+        if sp.lock_depth == 0:
+            sp.lock_held = sp.lock_fd("spool.lock")
+        sp.lock_depth += 1
         return self
 
     def __exit__(self, *exc):
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
+        sp = self.spool
+        sp.lock_depth -= 1
+        if sp.lock_depth == 0 and sp.lock_held is not None:
+            os.close(sp.lock_held)
+            sp.lock_held = None
         return False
 
 
@@ -3036,11 +3045,11 @@ class Cli:
             raise PolicyError("too many pending jobs (max_pending = %d)" % self.config["max_pending"])
         key = job.get("idempotency_key")
         if key:
-            rec = read_json(self.spool.p("keys", key)) or {}
-            if rec.get("id") and is_number(rec.get("time")) and self.clock.wall() - rec["time"] <= self.config["idempotency_window"]:
-                sys.stderr.write("termios-job: key %s already belongs to job %s\n" % (key, rec["id"]))
-                self.out(rec["id"])
-                return self.after_add(rec["id"], o)
+            owner = self.claim_key(key, job["id"])
+            if owner != job["id"]:
+                sys.stderr.write("termios-job: key %s already belongs to job %s\n" % (key, owner))
+                self.out(owner)
+                return self.after_add(owner, o)
         if schedule_name:
             with self.spool.locked():
                 exists = os.path.lexists(self.spool.p("scheduled", schedule_name + ".json"))
@@ -3054,6 +3063,19 @@ class Cli:
         self.spool.wake()
         self.out(job["id"])
         return self.after_add(job["id"], o)
+
+    def claim_key(self, key, jid):
+        """Record an idempotency key for a job about to be queued. Returns the
+        ID of the job that holds the key (jid when it is new or expired)."""
+        path = self.spool.p("keys", key)
+        now = self.clock.wall()
+        with self.spool.locked():
+            rec = read_json(path) or {}
+            if rec.get("id") and is_number(rec.get("time")) and now - rec["time"] <= self.config["idempotency_window"]:
+                if self.spool.find(rec["id"])[0] is not None:
+                    return rec["id"]
+            write_json(path, {"id": jid, "time": now})
+        return jid
 
     def after_add(self, jid, o):
         if "--wait" in o:
@@ -3566,7 +3588,9 @@ class Cli:
         add("ok", "inotifyd", inot or "absent (the FIFO or polling is used)")
         pointer = self.config["pointer_file"]
         pinfo = read_json(pointer) if pointer else None
-        if pinfo:
+        if not pointer:
+            add("ok", "app pointer", "disabled (pointer_file is empty)")
+        elif pinfo:
             add("ok" if pinfo.get("spool") == root else "warn", "app pointer",
                 "%s names %s" % (pointer, pinfo.get("spool")))
         else:
