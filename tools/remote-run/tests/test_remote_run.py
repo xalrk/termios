@@ -28,6 +28,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(os.path.dirname(HERE), "termios-remote")
 SSH_CONFIG = os.environ.get("TRR_SSH_CONFIG")
 HOST = "trr-test"
+# Multiplier for wall-clock limits; the guest interpreter sets it higher.
+TIME_SCALE = float(os.environ.get("TRR_TIME_SCALE", "1"))
+sys.path.insert(0, os.path.dirname(TOOL))
+import termios_remote  # noqa: E402
 
 
 def report(line):
@@ -120,8 +124,15 @@ class RemoteRunTest(unittest.TestCase):
         })
         r = self.run_ok(proj, "make")
         self.assertIn(b"running make on trr-test", r.stderr)
-        out = subprocess.run([os.path.join(proj, "hello")], capture_output=True)
-        self.assertEqual(out.stdout, b"42\n")
+        hello = os.path.join(proj, "hello")
+        exe = termios_remote.executable_platform(hello)
+        runnable = not termios_remote.platform_mismatch(exe, termios_remote.local_platform())
+        if runnable:
+            out = subprocess.run([hello], capture_output=True)
+            self.assertEqual(out.stdout, b"42\n")
+        else:
+            self.assertIn(b"hello is a", r.stderr)
+            self.assertIn(b"may not run it", r.stderr)
         # Second make: nothing to rebuild remotely, nothing copied back.
         r = self.run_ok(proj, "make")
         self.assertIn(b"up to date", r.stdout)
@@ -131,8 +142,12 @@ class RemoteRunTest(unittest.TestCase):
         with open(os.path.join(proj, "util.c"), "w") as f:
             f.write("int twice(int x){return 2*x+1;}\n")
         self.run_ok(proj, "make")
-        out = subprocess.run([os.path.join(proj, "hello")], capture_output=True)
-        self.assertEqual(out.stdout, b"43\n")
+        if runnable:
+            out = subprocess.run([hello], capture_output=True)
+            self.assertEqual(out.stdout, b"43\n")
+        else:
+            r = self.run_ok(proj, "./hello", extra=["-q"])
+            self.assertEqual(r.stdout, b"43\n")
 
     def test_python_project_round_trip(self):
         proj = self.project({
@@ -191,7 +206,7 @@ class RemoteRunTest(unittest.TestCase):
         rc = p.wait(timeout=30)
         elapsed = time.monotonic() - t0
         self.assertIn(rc, (-signal.SIGINT, 130), p.stderr.read())
-        self.assertLess(elapsed, 10)
+        self.assertLess(elapsed, 10 * TIME_SCALE)
         time.sleep(0.5)
         self.assertNotEqual(self.remote_sh(f"pgrep -f {marker}").returncode, 0, "remote sleep still running")
         report(f"ctrl-c to remote stop: {elapsed * 1000:.0f} ms")
@@ -515,7 +530,7 @@ class RemoteRunTest(unittest.TestCase):
             r = self.trr("run", "--host", "dead", "--", "true", cwd=proj)
             cached = time.monotonic() - t0
             self.assertEqual(r.returncode, 0)
-            self.assertLess(cached, 2.0)
+            self.assertLess(cached, 2.0 * TIME_SCALE)
             r = self.trr("run", "--host", "dead", "--no-local-fallback", "--", "true", cwd=proj)
             self.assertEqual(r.returncode, 125)
             r = self.trr("run", "-q", "--host", "dead", "--", "true", cwd=proj)
@@ -642,7 +657,8 @@ class RemoteRunTest(unittest.TestCase):
                      "echo begin; sleep 2; echo done > job-out.txt; echo end; exit 5", cwd=proj, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("job build1 started", r.stderr)
-        self._wait_state(proj, "build1", "running", 10)
+        # A slow client may first see the job after it ended.
+        self._wait_state(proj, "build1", "", 10 * TIME_SCALE)
         r = self.trr("wait", "build1", "--pull", cwd=proj, text=True, timeout=120)
         self.assertEqual(r.returncode, 5, r.stderr)
         self.assertIn("exited 5", r.stdout)
@@ -657,11 +673,11 @@ class RemoteRunTest(unittest.TestCase):
         r = self.trr("start", "--name", "long", "--backend", backend, "--", "sh", "-c",
                      "echo tick; sleep 600", cwd=proj, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self._wait_state(proj, "long", "running", 10)
+        self._wait_state(proj, "long", "running", 10 * TIME_SCALE)
         subprocess.run(["ssh", "-F", SSH_CONFIG, "-o", f"ControlPath={self.tmp}/none", HOST, "true"])
         r = self.trr("stop", "long", cwd=proj, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
-        state = self._wait_state(proj, "long", "exited", 30)
+        state = self._wait_state(proj, "long", "exited", 30 * TIME_SCALE)
         self.assertIn(state, ("exited 130", "exited 143", "exited 137"))
         # logs -f on a finished job ends by itself.
         r = self.trr("logs", "-f", "build1", cwd=proj, timeout=30)
