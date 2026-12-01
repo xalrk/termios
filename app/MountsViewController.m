@@ -8,7 +8,7 @@
 
 @interface MountsViewController () <UIDocumentPickerDelegate>
 
-@property NSArray<NSDictionary<NSString *, NSString *> *> *mounts;
+@property NSArray<NSDictionary<NSString *, id> *> *mounts;
 
 @end
 
@@ -46,9 +46,15 @@
     if (cell == nil) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"Mount"];
     }
-    NSDictionary<NSString *, NSString *> *mount = self.mounts[indexPath.row];
+    NSDictionary<NSString *, id> *mount = self.mounts[indexPath.row];
     cell.textLabel.text = mount[@"name"];
-    cell.detailTextLabel.text = mount[@"mountPoint"];
+    NSString *detail = mount[@"mountPoint"];
+    if ([mount[@"readOnly"] boolValue])
+        detail = [detail stringByAppendingString:@" (read-only)"];
+    if (mount[@"error"] != nil)
+        detail = [detail stringByAppendingFormat:@" - unavailable: %@", mount[@"error"]];
+    cell.detailTextLabel.text = detail;
+    cell.detailTextLabel.numberOfLines = 0;
     cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
 }
