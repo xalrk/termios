@@ -8,11 +8,13 @@
 #define FIBER_INITIAL_HASH_SIZE (1 << 10)
 #define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
 #define FIBER_PAGE_HASH_SIZE (1 << 10)
-// Lock-free filter in front of the page hash: blocks starting or ending on
-// pages with the same low FIBER_PAGE_FILTER_BITS page-number bits. A zero
-// count proves the page has no translated blocks.
-#define FIBER_PAGE_FILTER_BITS 13
-#define FIBER_PAGE_FILTER(page) ((page) & ((1u << FIBER_PAGE_FILTER_BITS) - 1))
+// Lock-free filter in front of the page hash: counts of blocks starting or
+// ending on pages that hash to the same slot. A zero count proves the page
+// has no translated blocks. Hashing rather than masking keeps regularly spaced
+// heap and code regions from sharing slots.
+#define FIBER_PAGE_FILTER_BITS 15
+#define FIBER_PAGE_FILTER(page) \
+    ((uint32_t) (((uint64_t) (page) * 0x9e3779b97f4a7c15ull) >> (64 - FIBER_PAGE_FILTER_BITS)))
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
 // are four-byte aligned; raw address modulo a power-of-two table leaves
