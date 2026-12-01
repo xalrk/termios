@@ -49,6 +49,7 @@ struct rowcol {
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
 @property (nullable) NSString *linkAtPress;
 @property BOOL capsLockHeld;
+@property CGFloat pinchStartFontSize;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -89,6 +90,8 @@ struct rowcol {
 #if USE_XTERM_RENDERER
     UILongPressGestureRecognizer *selectionGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
     [self addGestureRecognizer:selectionGesture];
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinchFontSize:)];
+    [self addGestureRecognizer:pinch];
     if (@available(iOS 16.0, *)) {
         self.terminalEditMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
         [self addInteraction:self.terminalEditMenu];
@@ -236,6 +239,20 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.updateStyle(%@)", json] completionHandler:^(id result, NSError *error){
         [self updateFloatingCursorSensitivity];
     }];
+}
+
+// Pinch to change the font size for this window, in whole points so the
+// terminal is refitted only a few times per pinch. Command+0 resets it.
+- (void)pinchFontSize:(UIPinchGestureRecognizer *)pinch {
+    if (pinch.state == UIGestureRecognizerStateBegan) {
+        self.pinchStartFontSize = self.effectiveFontSize;
+        return;
+    }
+    if (pinch.state != UIGestureRecognizerStateChanged || self.pinchStartFontSize <= 0)
+        return;
+    CGFloat size = round(MIN(36, MAX(6, self.pinchStartFontSize * pinch.scale)));
+    if (size != round(self.effectiveFontSize))
+        self.overrideFontSize = size;
 }
 
 - (void)setOverrideFontSize:(CGFloat)overrideFontSize {
