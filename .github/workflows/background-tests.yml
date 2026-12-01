@@ -10,6 +10,8 @@ on:
       - 'app/GapDetector.*'
       - 'app/KeepAlivePolicy.*'
       - 'app/NotifyStore.*'
+      - 'app/SafeFile.*'
+      - 'app/JournalRecord.*'
       - 'tests/background/**'
       - '.github/workflows/background-tests.yml'
   pull_request:
@@ -17,6 +19,8 @@ on:
       - 'app/GapDetector.*'
       - 'app/KeepAlivePolicy.*'
       - 'app/NotifyStore.*'
+      - 'app/SafeFile.*'
+      - 'app/JournalRecord.*'
       - 'tests/background/**'
       - '.github/workflows/background-tests.yml'
 
@@ -29,7 +33,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Gap detector and policy (Linux)
+    name: Background unit tests in C (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -45,7 +49,7 @@ jobs:
         run: CC=clang sh tests/background/run.sh
 
   macos:
-    name: Gap detector, policy and notification store (macOS)
+    name: Background unit tests (macOS)
     runs-on: macos-26
     timeout-minutes: 10
     steps:
