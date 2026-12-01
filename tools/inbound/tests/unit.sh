@@ -68,7 +68,7 @@ cat > "$TMP/bin/tmux" <<'EOF'
 echo "tmux $*" >> "$STUB_LOG"
 case "$1" in
     has-session) [ "$3" = "=$STUB_TMUX_EXISTS" ] ;;
-    list-sessions) [ -n "$STUB_TMUX_EXISTS" ] && printf '%s\t1\t1\tnow\n' "$STUB_TMUX_EXISTS" ;;
+    list-sessions) [ -n "$STUB_TMUX_EXISTS" ] && printf '%s|1|1|now\n' "$STUB_TMUX_EXISTS" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -302,7 +302,7 @@ case_ 'session: new needs -- before the command'; run termios-session new agent 
 case_ 'session: new with -- and no command'; run termios-session new agent --; expect_rc 2
 case_ 'session: new -d'; run termios-session new -d w2; expect_rc 0; expect_file "$STUB_LOG" 'new-session -d -s w2'
 case_ 'session: list with none'; run termios-session list; expect_rc 0
-case_ 'session: list'; STUB_TMUX_EXISTS=agent run termios-session list; expect_out agent
+case_ 'session: list'; STUB_TMUX_EXISTS=agent run termios-session list; expect_out 'agent                1         1        now'
 case_ 'session: send'; STUB_TMUX_EXISTS=agent run termios-session send agent echo hello
 expect_rc 0; expect_file "$STUB_LOG" 'send-keys -t =agent: -l -- echo hello'; expect_file "$STUB_LOG" 'send-keys -t =agent: Enter'
 case_ 'session: send needs text'; run termios-session send agent; expect_rc 2

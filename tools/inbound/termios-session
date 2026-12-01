@@ -141,16 +141,18 @@ cmd_watch() {
 cmd_list() {
     [ $# = 0 ] || usage_error "list takes no arguments"
     have_tmux
-    if ! t list-sessions -F '#{session_name}	#{session_attached}	#{session_windows}	#{t:session_created}' > "${LIST_TMP:=/tmp/$PROG.$$}" 2>/dev/null; then
-        rm -f "$LIST_TMP"
+    local out
+    # tmux replaces control characters such as tabs in formats, so the
+    # fields are split on '|', which session names cannot contain.
+    if ! out=$(t list-sessions -F '#{session_name}|#{session_attached}|#{session_windows}|#{t:session_created}' 2>/dev/null) ||
+       [ -z "$out" ]; then
         echo "No sessions."
         return 0
     fi
     printf '%-20s %-9s %-8s %s\n' NAME CLIENTS WINDOWS CREATED
-    while IFS="$(printf '\t')" read -r n c w d; do
+    printf '%s\n' "$out" | while IFS='|' read -r n c w d; do
         printf '%-20s %-9s %-8s %s\n' "$n" "$c" "$w" "$d"
-    done < "$LIST_TMP"
-    rm -f "$LIST_TMP"
+    done
 }
 
 cmd_detach() {
