@@ -85,6 +85,7 @@ enum { UITableViewCellAccessoryDisclosureIndicator = 1 };
 
 @interface UIControl : UIView
 - (void)addTarget:(id)target action:(SEL)action forControlEvents:(UIControlEvents)events;
+- (void)sendActionsForControlEvents:(UIControlEvents)events;
 @end
 
 @interface UIButton : UIControl

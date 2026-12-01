@@ -25,7 +25,7 @@ expect_for() {
     case "$1" in
         Hello) echo 'label=Hello from TermiOS' ;;
         Lists) echo 'launches=1|rows=3' ;;
-        Lists-detail) echo 'launches=2|detail=2 badge=160x160' ;;
+        Lists-detail) echo 'launches=2|detail=2 badge=160x160|taps=2' ;;
         Shapes) echo 'status=0|report=3 shapes, total area 19.57, largest circle, rejected hexagon, static init 42' ;;
     esac
 }
@@ -119,8 +119,9 @@ for sample in $samples; do
     check "$origin-$sample" "$sample" "$bundle" "$(expect_for "$sample")"
     if [ "$sample" = Lists ]; then
         # Second launch: NSUserDefaults must show two launches, and the
-        # navigation controller opens the second row's detail screen.
-        check "$origin-$sample-detail" "$sample" "$bundle" "$(expect_for Lists-detail)" -open-row 1
+        # navigation controller opens the second row's detail screen, where
+        # the button sends its touch-up action twice.
+        check "$origin-$sample-detail" "$sample" "$bundle" "$(expect_for Lists-detail)" -open-row 1 -tap 2
     fi
     echo "::endgroup::"
 done

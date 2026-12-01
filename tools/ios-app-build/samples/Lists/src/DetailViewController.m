@@ -1,10 +1,12 @@
 #import "DetailViewController.h"
+#import "AppDelegate.h"
 #import "Drawing.h"
 #import "Marker.h"
 
 @implementation DetailViewController {
     NSInteger _row;
     UILabel *_countLabel;
+    UIButton *_button;
 }
 
 - (instancetype)initWithRow:(NSInteger)row {
@@ -35,11 +37,11 @@
     [_countLabel setFont:[UIFont systemFontOfSize:20]];
     [root addSubview:_countLabel];
 
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:@"Tap to count" forState:UIControlStateNormal];
-    [button setFrame:CGRectMake((width - 200) / 2, 370, 200, 44)];
-    [button addTarget:self action:@selector(countTap) forControlEvents:UIControlEventTouchUpInside];
-    [root addSubview:button];
+    _button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_button setTitle:@"Tap to count" forState:UIControlStateNormal];
+    [_button setFrame:CGRectMake((width - 200) / 2, 370, 200, 44)];
+    [_button addTarget:self action:@selector(countTap) forControlEvents:UIControlEventTouchUpInside];
+    [root addSubview:_button];
 
     [self setView:root];
     CGSize size = [badge size];
@@ -50,6 +52,9 @@
     [super viewDidLoad];
     [self setTitle:[NSString stringWithFormat:@"Item %ld", (long)_row + 1]];
     [self showCount];
+    // The same path as a finger tap: UIControl dispatches to the target-action pair.
+    for (NSInteger i = 0; i < gAutoTaps; i++)
+        [_button sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 
 - (void)showCount {
@@ -59,8 +64,10 @@
 
 - (void)countTap {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    [defaults setInteger:[defaults integerForKey:[self tapsKey]] + 1 forKey:[self tapsKey]];
+    NSInteger taps = [defaults integerForKey:[self tapsKey]] + 1;
+    [defaults setInteger:taps forKey:[self tapsKey]];
     [self showCount];
+    marker_add("taps=%ld", (long)taps);
 }
 
 @end

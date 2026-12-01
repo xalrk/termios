@@ -3,6 +3,7 @@
 #import "Marker.h"
 
 NSInteger gOpenRow = -1;
+NSInteger gAutoTaps = 0;
 
 @implementation AppDelegate
 
