@@ -114,3 +114,89 @@ Deadlock argument: a cycle would need a thread that holds a kernel lock while wa
 ### Memory mapping and execution
 
 There is no page cache. A private mapping (`MAP_PRIVATE`, including every `PT_LOAD` segment of an executable) is filled with `READ` requests when it is created; writes to it stay private, as they should. A read-only shared mapping is accepted and holds a snapshot of the file at `mmap` time; later changes to the file are not visible through it. A writable shared mapping fails with `ENODEV`, because there is nothing that could write the pages back. Executing binaries, loading shared libraries and `mmap`-reading files (as `git`, `sha256sum` and compilers do) therefore work; programs that need writable shared file mappings (SQLite's WAL index, LMDB) do not work on a FUSE mount.
+
+## Using FUSE in the guest
+
+The command-line runtime creates `/dev/fuse` (character device 10:229, mode 0666) at start-up together with the other device nodes. In an existing root filesystem without it:
+
+```sh
+mknod -m 666 /dev/fuse c 10 229
+```
+
+### sshfs
+
+```sh
+apk add sshfs
+mkdir -p /mnt/laptop
+sshfs -o reconnect,ServerAliveInterval=15 user@laptop:/home/user/project /mnt/laptop
+ls /mnt/laptop
+fusermount3 -u /mnt/laptop        # or: umount /mnt/laptop
+```
+
+`sshfs` starts `ssh`, so the usual `~/.ssh/config`, keys and agent apply. Add `-f` to keep it in the foreground and `-o sshfs_debug,debug` to see the requests.
+
+git on sshfs: a repository on the mount belongs to the remote account, so git run as root asks for `git config --global --add safe.directory <path>` first. `git clone` from a local path on sshfs to the same mount fails with `hardlink different from source`, on Linux as well: sshfs gives each path its own inode number, and git checks that a hard link has the source's. Use `git clone --no-hardlinks` or a `file://` URL.
+
+### libfuse filesystems
+
+`apk add fuse3` provides `fusermount3` and the library; `fuse3-dev` the headers for building filesystems with the guest compiler. Programs built on libfuse 3 mount with `mount(2)` directly because the guest runs as root.
+
+### rclone
+
+`rclone mount` and `rclone mount2` read `/proc/self/mountinfo` before mounting, which this kernel does not provide yet, and stop with `cannot get mounts: open /proc/self/mountinfo: no such file or directory`. The FUSE side does not take part in that failure.
+
+## Status
+
+| Area | State |
+|---|---|
+| Device, INIT, mount, unmount, daemon death, request timeout | Works; covered by `tests/arm64/fuse/fusetest.c` natively and in the guest |
+| Read-only operations | Works |
+| Read-write operations | Works |
+| Interrupts, fatal signals, forgets, several mounts, threaded daemons, `poll(2)` on `/dev/fuse` | Works |
+| Private and read-only shared `mmap`, executing binaries from a mount | Works |
+| Writable shared `mmap` | Refused with `ENODEV` |
+| `access(2)` forwarding, extended attributes, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
+| libfuse 3.18.3 `hello`, `hello_ll`, `passthrough` | Work (built with the guest's gcc) |
+| libfuse 3.18.3 `passthrough_ll` | Mounts, but its `fstatat(fd, "", AT_EMPTY_PATH \| AT_SYMLINK_NOFOLLOW)` calls fail with `ENOENT` in this kernel's `fstatat`, so every `GETATTR` and `LOOKUP` it answers is `ENOENT` |
+| git on sshfs | Works: clone (`--no-hardlinks`), build with `make`, run the built binary, commit, push to a bare repository |
+| rclone 1.75 | `rclone version` starts in about a second; `mount` and `mount2` stop before mounting because `/proc/self/mountinfo` is missing |
+| sshfs 3.7 | Works: mount, list, read, write, rename, symlinks, chmod, times, 8 MiB copy with checksum, concurrent access, unmount |
+
+`.github/workflows/fuse-tests.yml` records the full acceptance table, with timings, in each run's summary.
+
+## Performance
+
+Measured on a GitHub `ubuntu-24.04-arm` runner. "Native" is the same program against the runner's Linux kernel; "guest" runs under the interpreter. The test daemon answers from memory, so its numbers are the cost of the kernel round trip.
+
+| Measurement | Native Linux | Native, `direct_io` | Guest |
+|---|---|---|---|
+| Test daemon: `fstat` with attribute timeout 0 (one `GETATTR`) | 15 µs | | 18 µs |
+| Test daemon: 1-byte `pread` (native: page cache; guest: one `READ`) | 0.3 µs | | 18 µs |
+| Test daemon: 4 MiB sequential read | 1490 MB/s | | 885 MB/s |
+| Test daemon: 4 MiB sequential write | 1030 MB/s | | 450–570 MB/s |
+| Guest fakefs, no FUSE: 1-byte `pread` / `stat` | | | 0.9 µs / 16 µs |
+| sshfs: 8 MiB sequential read, 128 KiB reads | 316 MB/s | 228 MB/s | 17 MB/s |
+| sshfs: 8 MiB sequential write | 81 MB/s | 80 MB/s | 19.5 MB/s |
+| sshfs: 1-byte `pread` | 1.6 µs | 161 µs | 680 µs |
+| sshfs: `open` + `close` | 231 µs | 207 µs | 1200 µs |
+| sshfs: cached `stat` | 2.1 µs | 2.1 µs | 12 µs |
+
+The kernel round trip is a hand-off between two host threads and costs about as much as a Linux FUSE round trip; the daemon's own code runs under the interpreter. "Native, `direct_io`" mounts sshfs on the runner with `-o direct_io`, which bypasses the Linux page cache as this kernel always does: the remaining gap (4 to 13 times for sshfs) is `ssh` and the SFTP client running under the interpreter, encryption included. Expect sshfs in the guest to move tens of megabytes per second on the runner's cores, and less on a phone, and every uncached operation to cost about a millisecond.
+
+## Security
+
+- A FUSE daemon is an ordinary guest program with the guest's privileges. The kernel trusts its replies only as far as their format: sizes are checked, names in directory listings may not contain `/`, a node id cannot be reused as the root, and file types do not change under a cached node.
+- A mount is visible to every guest process, as on Linux. Without `allow_other`, only processes whose real, effective and saved user and group ids equal the mounting user's (`user_id=`, `group_id=`) may use it, including root. In the usual single-user guest everything runs as root and mounts with `user_id=0`, so `allow_other` changes nothing; it matters once processes run as other users.
+- `default_permissions` is in effect for every mount: permission checks use the file's mode bits from the daemon, and root bypasses them.
+- A daemon can make callers wait indefinitely. Callers can always be killed; killing the daemon fails every waiting call with `ECONNABORTED` and later ones with `ENOTCONN`, after which `umount` removes the mount. `ISH_FUSE_REQUEST_TIMEOUT` bounds the wait for unattended runs.
+- Data passes through host memory of the app; nothing leaves the guest except what the daemon itself sends (for example over `ssh`).
+
+## Limits
+
+- No page cache: every `read` and `write` reaches the daemon, in pieces of at most `max_pages` × 4 KiB (1 MiB with libfuse 3).
+- `getcwd(2)` and `/proc/<pid>/fd` show the path a file or directory was opened with; a later rename of a parent is not reflected.
+- `close(2)` sends `FLUSH` and `RELEASE` without waiting when the closing process has itself read from `/dev/fuse` (it might be the daemon); its `close` then does not report the daemon's flush result.
+- `FUSE_DESTROY` is not sent; `fuseblk` mounts are not supported.
+- 256 unread synchronous requests per connection; up to 8192 cached directory entries per mount before the oldest are forgotten.
+- `/proc/mounts` lists FUSE mounts as type `fuse` without the subtype.
+- A reply may be written to any descriptor of the connection. Linux keeps a separate processing queue per cloned descriptor (`FUSE_DEV_IOC_CLONE`) and rejects a reply on another one with `ENOENT`; daemons written for Linux already reply on the descriptor they read from.

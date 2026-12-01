@@ -66,6 +66,7 @@ struct parked {
     bool used;
     uint64_t unique;
     time_t deadline;
+    int fd; // the descriptor the request was read from
 };
 
 static struct {
@@ -100,7 +101,7 @@ static void reply_iov(uint64_t unique, int err, struct iovec *iov, int n) {
     }
     h.len = (uint32_t) len;
     ssize_t w = writev(tfd >= 0 ? tfd : D.fd, v, n + 1);
-    if (w < 0 && errno != ENOENT)
+    if (w < 0)
         fprintf(stderr, "fusetest daemon: reply write: %s\n", strerror(errno));
 }
 
@@ -554,7 +555,7 @@ static void handle(char *buf, size_t len) {
             }
             for (int i = 0; i < 64; i++) {
                 if (!D.parked[i].used) {
-                    D.parked[i] = (struct parked) {true, u, time(NULL) + 10};
+                    D.parked[i] = (struct parked) {true, u, time(NULL) + 10, tfd};
                     break;
                 }
             }
@@ -660,7 +661,10 @@ static void handle(char *buf, size_t len) {
         for (int i = 0; i < 64; i++) {
             if (D.parked[i].used && D.parked[i].unique == in->unique) {
                 D.parked[i].used = false;
+                int saved = tfd;
+                tfd = D.parked[i].fd;
                 reply(in->unique, -EINTR, NULL, 0);
+                tfd = saved;
                 found = true;
             }
         }
@@ -725,6 +729,7 @@ static void *watchdog(void *arg) {
         for (int i = 0; i < 64; i++) {
             if (D.parked[i].used && now >= D.parked[i].deadline) {
                 D.parked[i].used = false;
+                tfd = D.parked[i].fd;
                 reply(D.parked[i].unique, 0, "late\n", 5);
             }
         }
