@@ -149,7 +149,21 @@ static int bind_find_locked(const char *path, bool read_only) {
  * e.g. "/Users/.../MinisChat/minis/<sid>/attachments/file.mp4"
  *   -> "/var/minis/attachments/file.mp4"
  * Returns true and writes to out_path if a match was found. */
+static bool host_path_within(const char *path, const char *dir) {
+    size_t length = strlen(dir);
+    return strncmp(path, dir, length) == 0 && (path[length] == '/' || path[length] == '\0');
+}
+
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
+    /* A host path inside the root filesystem's own data directory is a guest
+     * path, also when a mounted folder contains that directory: mapping it to
+     * the mount would move every guest file under the mount point, with the
+     * mount's read-only flag and metadata. */
+    const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
+    if (root != NULL && (host_path_within(resolved, root) ||
+            (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
+            (strncmp(root, "/private/var/", 13) == 0 && host_path_within(resolved, root + 8))))
+        return false;
     /* With nested or repeated host folders, the longest matching host path
      * names the mount the file was reached through. */
     int best = -1, best_len = -1;
