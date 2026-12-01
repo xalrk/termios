@@ -25,11 +25,8 @@ import urllib.request
 import uuid
 import base64
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-LANE = os.path.dirname(HERE)
-sys.path.insert(0, LANE)
-sys.path.insert(0, HERE)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import BUNDLE  # noqa: E402  (also puts the front end on sys.path)
 import termios_jit  # noqa: E402  (pack format and file collection)
 from browsers import open_browser, BrowserError  # noqa: E402
 
@@ -39,7 +36,7 @@ class LaneError(Exception):
         super().__init__("%s: %s" % (code, message))
         self.code = code
 
-CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; "
+CSP = ("default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'; "
        "style-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; "
        "frame-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 TYPES = {".js": "text/javascript; charset=utf-8", ".html": "text/html; charset=utf-8",
@@ -47,8 +44,9 @@ TYPES = {".js": "text/javascript; charset=utf-8", ".html": "text/html; charset=u
 
 
 class LaneServer:
-    """Serves the runner page, its scripts and the vendored files listed in
-    vendor/index.json, read-only, plus job packs registered for one fetch."""
+    """Serves the runner page and its scripts from app/JitLane.bundle,
+    read-only, plus job packs registered for one fetch, as the app's URL
+    scheme handler does. Tools' own files arrive with each job."""
 
     def __init__(self, csp_header=True, isolate=False):
         self.packs = {}
@@ -66,7 +64,7 @@ class LaneServer:
                 if path.startswith("jobs/") and path in server.packs:
                     body, ctype = server.packs.pop(path), "application/octet-stream"
                 elif path in server.allowed:
-                    with open(os.path.join(LANE, path), "rb") as f:
+                    with open(os.path.join(BUNDLE, path), "rb") as f:
                         body = f.read()
                     ctype = TYPES.get(os.path.splitext(path)[1], "application/octet-stream")
                 else:
@@ -97,19 +95,11 @@ class LaneServer:
 
     @staticmethod
     def _allowed_files():
-        allowed = {"runner.html", "vendor/index.json"}
+        allowed = {"runner.html"}
         for sub in ("lane", "adapters"):
-            for name in os.listdir(os.path.join(LANE, sub)):
+            for name in os.listdir(os.path.join(BUNDLE, sub)):
                 if name.endswith(".js"):
                     allowed.add(sub + "/" + name)
-        index_path = os.path.join(LANE, "vendor", "index.json")
-        if os.path.exists(index_path):
-            with open(index_path) as f:
-                index = json.load(f)
-            for pkg in index["packages"].values():
-                if pkg.get("group") == "lane":
-                    for entry in pkg["files"]:
-                        allowed.add("vendor/%s/%s" % (pkg["dest"], entry["path"]))
         return allowed
 
     def add_pack(self, data):

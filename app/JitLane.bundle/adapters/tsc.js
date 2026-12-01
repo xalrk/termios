@@ -5,16 +5,15 @@
 // --build) and the diagnostic text are the compiler's own. It also returns the
 // diagnostics as structured JSON.
 //
-// The compiler's library files (lib.*.d.ts) are mounted read-only at
-// options.lib_dir, by default /__termios_lane__/typescript/lib. A front end
-// that knows where the project's own typescript package lives can mount them
-// there so that paths in diagnostics match.
+// The compiler and its library files (lib.*.d.ts) are part of the job's file
+// set, under options.tool_dir. The compiler looks for its library files next
+// to itself: options.lib_dir when given (the project's own
+// node_modules/typescript/lib, so printed paths match), else
+// options.tool_dir/lib.
 (function (root) {
   'use strict';
 
-  const DEFAULT_LIB_DIR = '/__termios_lane__/typescript/lib';
   let tsModule = null;
-  let libFiles = null;   // Map of file name -> text
 
   class Exit {
     constructor(code) { this.code = code; }
@@ -85,7 +84,7 @@
       directoryExists(path) { return vfs.directoryExists(path); },
       getAccessibleFileSystemEntries(path) { return vfs.entries(path); },
       createDirectory(path) { vfs.mkdirp(path); },
-      getExecutingFilePath() { return (job.options.lib_dir || DEFAULT_LIB_DIR) + '/tsc.js'; },
+      getExecutingFilePath() { return (job.options.lib_dir || job.options.tool_dir + '/lib') + '/tsc.js'; },
       getCurrentDirectory() { return cwd; },
       getDirectories(path) { return vfs.entries(path).directories.slice(); },
       getEnvironmentVariable(name) { return env[name] || ''; },
@@ -114,33 +113,21 @@
   const adapter = {
     name: 'tsc',
 
-    // ts: the loaded typescript module; libs: Map of lib file name -> text.
-    setup(ts, libs) {
+    // ts: the loaded typescript module (the Node harness passes its own).
+    setup(ts) {
       tsModule = ts;
-      libFiles = libs;
     },
 
     async init(ctx) {
-      const pkg = ctx.vendor.packages.typescript;
-      root.importScripts(ctx.base + 'vendor/typescript/lib/typescript.js');
-      const names = pkg.files.map((f) => f.path).filter((p) => /^lib\/lib(\.[^/]*)?\.d\.ts$/.test(p));
-      const texts = await Promise.all(names.map(async (p) => {
-        const response = await fetch(ctx.base + 'vendor/typescript/' + p);
-        if (!response.ok) throw new Error('cannot load ' + p);
-        return [p.slice(4), await response.text()];
-      }));
-      adapter.setup(root.ts, new Map(texts));
-      return { version: root.ts.version, package: 'typescript@' + pkg.version };
+      ctx.script('lib/typescript.js');
+      adapter.setup(root.ts);
+      return { version: root.ts.version };
     },
 
     version() { return tsModule ? tsModule.version : null; },
 
     run(job, vfs, io) {
       const ts = tsModule;
-      const libDir = job.options.lib_dir || DEFAULT_LIB_DIR;
-      for (const [name, text] of libFiles)
-        if (!vfs.fileExists(libDir + '/' + name)) vfs.addFile(libDir + '/' + name, null, 0, 0o644, text);
-      vfs.addRoot(libDir);
       vfs.cwd = job.cwd;
       const out = [];
       let captured = null;

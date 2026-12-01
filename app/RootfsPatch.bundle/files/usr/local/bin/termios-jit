@@ -1,7 +1,8 @@
 #!/bin/sh
 # termios-jit TOOL [ARGS...]: run TOOL in the JIT lane when it is available,
-# otherwise the guest's own copy. The work is done by termios_jit.py; without
-# python3 this wrapper runs the guest tool directly.
+# otherwise the guest's own copy. termios-jit setup installs the tools'
+# pinned packages and works before Python is installed. The rest is done by
+# termios_jit.py; without python3 this wrapper runs the guest tool directly.
 self=$0
 while [ -L "$self" ]; do
     link=$(readlink "$self")
@@ -11,11 +12,16 @@ while [ -L "$self" ]; do
     esac
 done
 here=$(cd "$(dirname "$self")" && pwd)
-if command -v python3 >/dev/null 2>&1 && [ -f "$here/termios_jit.py" ]; then
-    exec python3 "$here/termios_jit.py" "$@"
+lib=${TERMIOS_JIT_LIB:-$here/../lib/termios-jit}
+if [ "$1" = setup ]; then
+    shift
+    exec /bin/sh "$lib/setup.sh" "$@"
+fi
+if command -v python3 >/dev/null 2>&1 && [ -f "$lib/termios_jit.py" ]; then
+    exec python3 "$lib/termios_jit.py" "$@"
 fi
 if [ $# -lt 1 ]; then
-    echo "usage: termios-jit TOOL [ARGS...]" >&2
+    echo "usage: termios-jit TOOL [ARGS...] | termios-jit setup" >&2
     exit 2
 fi
 tool=$1
