@@ -106,6 +106,8 @@ def render(data):
     w('|---|---|')
     w(f"| Alpine release | {meta.get('alpine_release', '')} (minirootfs SHA-256 `{meta.get('minirootfs_sha256', '')[:16]}...`) |")
     w(f"| Commit tested | `{meta.get('commit', '')[:12]}` |")
+    if meta.get('emulator_commit') and meta.get('emulator_commit') != meta.get('commit'):
+        w(f"| Runtime built from | `{meta.get('emulator_ref', '')}` at `{meta['emulator_commit'][:12]}` |")
     if meta.get('run_url'):
         w(f"| Workflow run | {meta['run_url']} |")
     w(f"| Date | {meta.get('date', '')} |")

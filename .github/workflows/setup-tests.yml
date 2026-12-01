@@ -15,6 +15,10 @@ on:
           - all
           - diagnose
         default: all
+      emulator_ref:
+        description: Branch to build the runtime from (empty for this branch); tools and checks stay from this branch
+        type: string
+        default: ''
   push:
     branches:
       - feature/setup-profiles
@@ -23,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: setup-tests-${{ github.ref }}
+  group: setup-tests-${{ github.ref }}-${{ inputs.suite }}-${{ inputs.emulator_ref }}
   cancel-in-progress: true
 
 env:
@@ -52,7 +56,9 @@ jobs:
             echo "sh -n ok: $f"
           done
           bash -n tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
-          python3 -m py_compile tools/setup/ci/compat.py tools/setup/ci/render.py
+          bash -n tools/setup/ci/build-emulator.sh
+          sh -n tools/setup/overlay/termios-setup.sh
+          python3 -m py_compile tools/setup/ci/compat.py tools/setup/ci/render.py tools/setup/sync-overlay.py
 
       - name: ShellCheck
         run: |
@@ -65,8 +71,11 @@ jobs:
           # TS_ variables they use.
           shellcheck -s sh -S warning -e SC2034,SC2088,SC2154,SC3043 \
             tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
-            tools/setup/profiles/*.sh tools/setup/ci/checks.sh
-          shellcheck -S warning tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
+            tools/setup/profiles/*.sh tools/setup/ci/checks.sh tools/setup/overlay/termios-setup.sh
+          shellcheck -S warning tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh tools/setup/ci/build-emulator.sh
+
+      - name: App overlay matches tools/setup
+        run: python3 -I tools/setup/sync-overlay.py --check
 
       - name: Bun pin matches the root filesystem packaging script
         run: |
@@ -112,11 +121,12 @@ jobs:
           - group: core
             minutes: 150
             data_mib: 0
-            profiles: git-ssh github-cli sqlite editors net-tools glibc-compat containers
+            profiles: git-ssh github-cli sqlite editors net-tools glibc-compat containers agent-cli
             checks: >-
-              git-clone git-status git-log git-commit git-clone-https curl-https find-rg
-              stdout-guest-file cli-stdout-file tmux
-              setup-rerun doctor ssh-localhost gh-api sqlite-queries glibc-hello glibc-jq
+              git-clone git-status git-log git-commit git-status-default git-status-tuned git-gc
+              git-clone-https curl-https find-rg stdout-guest-file cli-stdout-file tmux
+              setup-rerun doctor login-hint archive-install ssh-localhost gh-api sqlite-queries
+              glibc-hello glibc-jq agent-doctor
             answers: |
               TERMIOS_SETUP_SHELL=bash
               TERMIOS_SETUP_EDITOR=both
@@ -125,25 +135,25 @@ jobs:
             minutes: 150
             data_mib: 256
             profiles: ''
-            checks: tar-create gzip gunzip-extract xz zstd
+            checks: tar-create gzip gzip-fast gunzip-extract xz xz-threads zstd zstd-threads
             answers: ''
           - group: javascript
             minutes: 120
             data_mib: 0
             profiles: node bun
-            checks: npm-ci-test pnpm-yarn bun-install-run
+            checks: npm-ci-default npm-ci-test npm-ci-warm pnpm-yarn bun-install-run
             answers: ''
           - group: scripting
             minutes: 150
             data_mib: 0
             profiles: python ruby php lua
-            checks: pip-pure pip-wheel uv-venv http-server ruby-gem php-cli lua-run
+            checks: pip-pure pip-wheel pip-compile pip-nocompile uv-venv http-server ruby-gem php-cli lua-run
             answers: ''
           - group: c-rust
             minutes: 240
             data_mib: 0
             profiles: c-cpp rust
-            checks: c-hello c-lua-build cargo-build
+            checks: c-hello c-lua-build-j1 c-lua-build c-lua-build-j4 cargo-build
             answers: ''
           - group: go-zig
             minutes: 240
@@ -193,10 +203,12 @@ jobs:
           } | tee "$RESULTS/host-${{ matrix.group }}.txt"
 
       - name: Build the command-line runtime
-        run: make build-arm64-linux
+        env:
+          EMULATOR_REF_INPUT: ${{ inputs.emulator_ref }}
+        run: bash tools/setup/ci/build-emulator.sh "$EMULATOR_REF_INPUT"
 
       - name: Prepare the guest and the native chroot
-        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish build-arm64-linux/ish --work "$WORK"
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish "$ISH" --work "$WORK"
 
       - name: Build check inputs
         env:
@@ -227,8 +239,8 @@ jobs:
           TERMIOS_SETUP_EDITORS=neovim helix micro
           $ANSWERS
           EOF
-          sudo --preserve-env=GITHUB_SHA,RUN_URL python3 -I tools/setup/ci/compat.py run \
-            --ish build-arm64-linux/ish --work "$WORK" --assets "$ASSETS" \
+          sudo --preserve-env=GITHUB_SHA,RUN_URL,EMULATOR_REF,EMULATOR_COMMIT python3 -I tools/setup/ci/compat.py run \
+            --ish "$ISH" --work "$WORK" --assets "$ASSETS" \
             --group "${{ matrix.group }}" --profiles "$PROFILES" --checks "$CHECKS" "${args[@]}" \
             --out "$RESULTS/results-${{ matrix.group }}.json"
 
@@ -252,6 +264,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Other branches, for building the runtime from emulator_ref.
+          fetch-depth: 0
 
       - name: Initialise submodules
         run: git submodule update --init --recursive
@@ -264,17 +278,16 @@ jobs:
             libsqlite3-dev libarchive-dev python3
 
       - name: Build the runtime and a system-call tracing build
-        run: |
-          make build-arm64-linux
-          meson setup build-arm64-strace -Dguest_arch=arm64 --buildtype=release -Dlog=strace
-          ninja -C build-arm64-strace ish
+        env:
+          EMULATOR_REF_INPUT: ${{ inputs.emulator_ref }}
+        run: bash tools/setup/ci/build-emulator.sh "$EMULATOR_REF_INPUT" --strace
 
       - name: Prepare the guest
-        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish build-arm64-linux/ish --work "$WORK"
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish "$ISH" --work "$WORK"
 
       - name: Trace
         run: |
-          sudo bash tools/setup/ci/diagnose.sh build-arm64-linux/ish build-arm64-strace/ish \
+          sudo bash tools/setup/ci/diagnose.sh "$ISH" "$ISH_STRACE" \
             "$WORK/fakefs" "$GITHUB_WORKSPACE/diagnose"
           sudo chown -R "$(id -u)" diagnose
 

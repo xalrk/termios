@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -373,29 +374,31 @@ def cmd_prepare(args):
     os.makedirs(native)
     subprocess.run(['tar', '--numeric-owner', '-xpzf', archive, '-C', native], check=True)
 
-    patch = os.path.join(REPO_ROOT, 'app', 'RootfsPatch.bundle', 'files')
+    # Apply the app's guest overlay the way FsApplyOverlay does: each
+    # manifest entry copied to its destination with its mode. It includes
+    # termios-setup itself, so both sides run the copy a new phone gets.
+    bundle = os.path.join(REPO_ROOT, 'app', 'RootfsPatch.bundle')
+    manifest = plistlib.load(open(os.path.join(bundle, 'manifest.plist'), 'rb'))
     stage = tempfile.mkdtemp()
-    shutil.copytree(SETUP_DIR, os.path.join(stage, 'setup'), ignore=shutil.ignore_patterns('ci'))
+    tree = os.path.join(stage, 'overlay')
+    for e in manifest['files']:
+        dst = os.path.join(tree, e['dst'].lstrip('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(bundle, e['src']), dst)
+        os.chmod(dst, e.get('mode', 0o644))
+    meta_overlay = {'overlay_version': manifest.get('version'), 'overlay_files': len(manifest['files'])}
     guest, nat = Guest(args.ish, fakefs), Native(native)
     for side in (guest, nat):
-        # Same files the app adds to a new root filesystem (resolv.conf,
-        # motd, Node polyfills); the native side gets resolv.conf only.
-        if side is guest:
-            push_tree(side, patch, '/tmp/rootfs-patch')
-            setup_cmd = 'cp -a /tmp/rootfs-patch/. / && rm -rf /tmp/rootfs-patch'
-        else:
-            shutil.copy(os.path.join(patch, 'etc', 'resolv.conf'), os.path.join(native, 'etc', 'resolv.conf'))
-            setup_cmd = ':'
-        push_tree(side, os.path.join(stage, 'setup'), '/tmp/termios-setup')
-        res = side.run(f'{setup_cmd} && sh /tmp/termios-setup/install.sh && rm -rf /tmp/termios-setup && '
-                       f'mkdir -p /mnt/assets /root/w', 300)
+        push_tree(side, tree, '/tmp/rootfs-overlay')
+        res = side.run('cp -a /tmp/rootfs-overlay/. / && rm -rf /tmp/rootfs-overlay && '
+                       'mkdir -p /mnt/assets /root/w && termios-setup --version', 300)
         print(res['stdout'], res['stderr'], sep='\n')
         if STATUS_MARK + '0' not in res['stdout']:
-            raise SystemExit(f'installing termios-setup on the {side.name} side failed')
+            raise SystemExit(f'applying the overlay on the {side.name} side failed')
     shutil.rmtree(stage)
     meta = {'minirootfs_url': url, 'minirootfs_sha256': sha,
             'alpine_release': open(os.path.join(native, 'etc', 'alpine-release')).read().strip(),
-            'fakefs_kib': du_kib(fakefs)}
+            'fakefs_kib': du_kib(fakefs), **meta_overlay}
     json.dump(meta, open(os.path.join(work, 'prepare.json'), 'w'), indent=2)
     log('prepared', json.dumps(meta))
 
@@ -448,6 +451,8 @@ def cmd_run(args):
             'mem_mib': int(open('/proc/meminfo').read().split()[1]) // 1024,
             'ish_sha256': sha256(args.ish) if os.path.exists(args.ish) else '',
             'run_url': os.environ.get('RUN_URL', ''),
+            'emulator_ref': os.environ.get('EMULATOR_REF', ''),
+            'emulator_commit': os.environ.get('EMULATOR_COMMIT', ''),
         },
         'rows': [],
         'packages': {},
