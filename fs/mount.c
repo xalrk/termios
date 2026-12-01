@@ -11,6 +11,7 @@ static const struct fs_ops *filesystems[MAX_FILESYSTEMS] = {
     &procfs,
     &devptsfs,
     &tmpfs,
+    &fusefs,
 };
 
 void fs_register(const struct fs_ops *fs) {
@@ -195,6 +196,8 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     if (user_read_string(type_addr, type, sizeof(type)))
         return _EFAULT;
     STRACE("mount(\"%s\", \"%s\", \"%s\", %#x, \"%s\")", source, point_raw, type, flags, data_addr != 0 ? data : NULL);
+    if (strncmp(type, "fuse.", 5) == 0)
+        type[4] = '\0'; // libfuse passes "fuse.<subtype>"
 
     if (flags & ~MS_SUPPORTED) {
         FIXME("missing mount flags %#x", flags & ~MS_SUPPORTED);
