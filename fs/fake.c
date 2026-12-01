@@ -202,6 +202,30 @@ static bool is_under_readonly_bind_mount(const char *path) {
     return i >= 0;
 }
 
+/* True when path is a bind mount point or, with ancestors, a directory that
+ * contains one. Such paths cannot be renamed or removed (EBUSY): the table is
+ * keyed by path and would point at the wrong place. */
+static bool is_bind_mount_point(const char *path, bool ancestors) {
+    char normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    size_t len = strlen(cmp_path);
+    while (len > 1 && cmp_path[len - 1] == '/')
+        len--;
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++) {
+        if (!g_bind_mounts[i].active)
+            continue;
+        const char *point = g_bind_mounts[i].path;
+        if (strncmp(point, cmp_path, len) == 0 && point[len] == '\0')
+            found = true;
+        else if (ancestors && (len == 1 || (strncmp(point, cmp_path, len) == 0 && point[len] == '/')))
+            found = true;
+    }
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
+}
+
 /* Auto-create a meta.db entry for a path under a bind mount.
  * Probes the host filesystem to determine if it's a file or directory. */
 static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount,
@@ -366,6 +390,8 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
 
 static int fakefs_unlink(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(path, false))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     /* Auto-create entry if under bind mount so path_unlink won't die */
@@ -385,6 +411,8 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
 
 static int fakefs_rmdir(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(path, false))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     /* Auto-create entry if under bind mount so path_unlink won't die */
@@ -404,6 +432,8 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
 
 static int fakefs_rename(struct mount *mount, const char *src, const char *dst) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(src, true) || is_bind_mount_point(dst, true))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);

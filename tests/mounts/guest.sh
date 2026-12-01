@@ -7,6 +7,7 @@
 #   /mnt/tmpfs   read-write, on another host filesystem
 #   /mnt/ro      read-only
 #   /mnt/one.txt a single bind-mounted file
+#   /mnt/empty   an empty folder
 
 PHASE=$1
 export TZ=UTC
@@ -161,7 +162,14 @@ t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo 
 t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
 t_file_mount_read() { test "$(cat $F)" = one && echo read; }
 t_file_mount_append() { echo two >> $F && test "$(tail -n 1 $F)" = two && echo appended; }
-t_file_mount_replace() { echo replaced > $G/rep && $P rename $G/rep $F && c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(cat $F)" = replaced; }
+# Renaming or removing a mount point, or a directory above one, fails with
+# EBUSY as on Linux; anything that got through is put back.
+busy() { r=$("$@" 2>&1); echo "$r"; case $r in *"errno 16"*) return 0 ;; esac; return 1; }
+t_file_mount_replace() { echo replaced > $G/rep && busy $P rename $G/rep $F; }
+t_mount_point_unlink() { if rm $F 2> /tmp/busy.err; then echo "removed"; return 1; fi; cat /tmp/busy.err; }
+t_mount_point_rmdir() { if rmdir /mnt/empty 2> /tmp/busy.err; then mkdir /mnt/empty; echo "removed"; return 1; fi; cat /tmp/busy.err; }
+t_mount_point_rename() { busy $P rename /mnt/empty /mnt/empty2 || { $P rename /mnt/empty2 /mnt/empty > /dev/null; return 1; }; }
+t_mount_parent_rename() { busy $P rename /mnt /mnt-moved || { $P rename /mnt-moved /mnt > /dev/null; return 1; }; }
 
 # --- Git ---
 
@@ -232,7 +240,8 @@ if [ "$PHASE" = 1 ]; then
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
-            git_status_guest git_clone_to_mount git_clone_links file_mount_replace; do
+            git_status_guest git_clone_to_mount git_clone_links file_mount_replace mount_point_unlink \
+            mount_point_rmdir mount_point_rename mount_parent_rename; do
         check "$t" "t_$t"
     done
 else
