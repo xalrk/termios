@@ -136,6 +136,7 @@ static void queue_locked(struct fuse_conn *conn, struct fuse_req *req) {
     list_add_tail(&conn->pending, &req->link);
     conn->npending++;
     conn->nrequests++;
+    conn->wake_pollers = true;
     notify(&conn->readers);
 }
 
@@ -145,6 +146,7 @@ static void queue_interrupt_locked(struct fuse_conn *conn, struct fuse_req *req)
     req->intr_queued = true;
     list_add_tail(&conn->interrupts, &req->intr_link);
     conn->ninterrupts++;
+    conn->wake_pollers = true;
     notify(&conn->readers);
 }
 
@@ -257,6 +259,7 @@ void fuse_queue_forget_locked(struct fuse_conn *conn, uint64_t nodeid, uint64_t 
         conn->forgets_cap = cap;
     }
     conn->forgets[conn->nforgets++] = (struct fuse_forget_ent) {nodeid, nlookup};
+    conn->wake_pollers = true;
     notify(&conn->readers);
 }
 
@@ -427,10 +430,19 @@ int fuse_conn_bind_dev(struct fuse_conn *conn, struct fd *dev) {
     return 0;
 }
 
+void fuse_wake_if_needed(struct fuse_conn *conn) {
+    lock(&conn->lock);
+    bool wake = conn->wake_pollers;
+    unlock(&conn->lock);
+    if (wake)
+        fuse_wake_pollers(conn);
+}
+
 void fuse_wake_pollers(struct fuse_conn *conn) {
     struct fd *held[16];
     size_t n = 0;
     lock(&conn->lock);
+    conn->wake_pollers = false;
     for (size_t i = 0; i < conn->ndevs && n < 16; i++) {
         struct fd *fd = conn->devs[i];
         // Retain only while the descriptor is alive: a descriptor whose last
@@ -687,6 +699,8 @@ static ssize_t fuse_dev_write(struct fd *fd, const void *buf, size_t size) {
     complete_locked(conn, req);
 out:
     unlock(&conn->lock);
+    // an end handler may have queued RELEASE, or a node may have been forgotten
+    fuse_wake_if_needed(conn);
     return res;
 }
 

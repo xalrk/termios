@@ -139,6 +139,9 @@ struct fuse_conn {
 
     struct fuse_cache *cache;
 
+    // set when work was queued for the daemon; see fuse_wake_if_needed
+    bool wake_pollers;
+
     // statistics, for /proc-free diagnostics in tests
     uint64_t nrequests, ninterrupts, nforgets_sent;
 };
@@ -175,6 +178,8 @@ bool fuse_may_block_locked(struct fuse_conn *conn);
 // Wakes poll(2)/epoll waiters on every device bound to conn. Never call with
 // conn->lock held.
 void fuse_wake_pollers(struct fuse_conn *conn);
+// Wakes pollers if work was queued under the lock since the last wake.
+void fuse_wake_if_needed(struct fuse_conn *conn);
 
 // Called by the device under conn->lock (fuse.c)
 void fuse_cache_inval_inode_locked(struct fuse_conn *conn, uint64_t nodeid);

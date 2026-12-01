@@ -133,7 +133,10 @@ static void node_put(struct fuse_conn *conn, struct fuse_node *n) {
         return;
     lock(&conn->lock);
     node_put_locked(conn, n);
+    bool wake = conn->wake_pollers;
     unlock(&conn->lock);
+    if (wake)
+        fuse_wake_pollers(conn);
 }
 
 static void node_set_attr_locked(struct fuse_node *n, const struct fuse_attr *a, uint64_t valid, uint32_t nsec) {
