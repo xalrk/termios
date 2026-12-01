@@ -60,6 +60,9 @@ jobs:
           python3 tools/wasm-lane/tests/run_tests.py --browser chrome-webdriver --no-csp-header \
             --only "tsc clean,tsc errors,esbuild bundle,security" --report reports/tests-chrome-webdriver.json
 
+      - name: Front end through the command transport (the jit-exec interface)
+        run: bash tools/wasm-lane/tests/bridge_test.sh
+
       - name: Timing
         run: |
           python3 tools/wasm-lane/tests/bench.py --browser chromium --runs 3 --label "ubuntu-latest x86-64" \
