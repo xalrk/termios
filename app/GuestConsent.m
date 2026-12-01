@@ -186,16 +186,21 @@ static NSString *target_kind(enum guest_capability capability) {
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:400];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    // Centred when there is room; always above the keyboard and anything
+    // attached to it, should a keyboard still be on screen.
+    NSLayoutConstraint *centered = [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
+    centered.priority = UILayoutPriorityDefaultHigh - 50;
     NSLayoutConstraint *contentHeight = [scroll.heightAnchor constraintEqualToAnchor:content.heightAnchor];
     contentHeight.priority = UILayoutPriorityDefaultLow;
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
+        centered,
         preferredWidth,
         [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
         [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-16],
         [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:16],
         [card.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-16],
         [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:20],
         [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
         [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
