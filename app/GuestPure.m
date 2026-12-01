@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "GuestPure.h"
+#include "GuestPolicyCore.h"
 
 const char *guest_command_name(char **argv) {
     const char *name = strrchr(argv[0], '/');
@@ -68,26 +69,14 @@ bool guest_parse_seconds(const char *text, double *seconds) {
 }
 
 NSString *guest_url_refusal(NSURL *url, bool other_apps) {
-    static NSSet<NSString *> *denied;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // Shortcuts, the settings, this app, and every installer's
-        // install link (TrollStore's apple-magnifier, TestFlight and the
-        // sideloading apps): installing goes through termios install-ipa.
-        // The single source of truth is hard_denied in GuestPolicyCore.c
-        // (the permission core); keep this list identical to it until the
-        // handlers ask the core directly.
-        denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
-                @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
-                @"termios", @"ictrl", @"file", @"javascript", @"data", @"blob", @"about"]];
-    });
+    // Shortcuts, the settings, this app and every installer's install link
+    // are never opened: the list is the permission core's (GuestPolicyCore.c).
     NSString *scheme = url.scheme.lowercaseString;
     if (url == nil || scheme.length == 0)
         return @"not a URL";
     if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
         return url.host.length > 0 ? nil : @"no host in the URL";
-    if ([denied containsObject:scheme])
+    if (guest_scheme_hard_denied(scheme.UTF8String))
         return [NSString stringWithFormat:@"%@: URLs are never opened for the guest", scheme];
     return other_apps ? nil : @"only http and https URLs can be opened without -a";
 }

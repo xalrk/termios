@@ -1,7 +1,7 @@
 // Unit tests for the pure guest-command helpers (app/GuestPure.m). Built and
 // run on a Mac by .github/workflows/guest-commands-tests.yml:
 //   clang -fobjc-arc -DGUEST_ARM64=1 -Iapp -framework Foundation \
-//       app/GuestPure.m tests/guest-commands/unit.m -o unit && ./unit
+//       app/GuestPure.m app/GuestPolicyCore.c tests/guest-commands/unit.m -o unit && ./unit
 
 #import <Foundation/Foundation.h>
 #include <stdio.h>
