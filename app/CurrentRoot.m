@@ -192,6 +192,11 @@ void FsApplyOverlay(void) {
         } else {
             NSLog(@"[RootfsPatch] OK %@ -> %@ (%lu bytes)", src, dst, (unsigned long)data.length);
             applied++;
+#if !ISH_LINUX
+            // Optional permissions, e.g. 493 (0755) for scripts.
+            if ([entry[@"mode"] isKindOfClass:NSNumber.class])
+                generic_setattrat(AT_PWD, dst.UTF8String, make_attr(mode, (mode_t_) ([entry[@"mode"] unsignedIntValue] & 07777)), true);
+#endif
         }
     }
 
