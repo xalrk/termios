@@ -445,7 +445,7 @@ bool keepalive_busy_end(long identifier, int status, bool notify) {
         NSString *notification = [NSString stringWithFormat:@"termios-busy-%ld", identifier];
         if (notify)
             guest_notify_post(notification, [label stringByAppendingString:outcome],
-                    [NSString stringWithFormat:@"%@ after %@", result, duration_text(seconds)], false);
+                    [NSString stringWithFormat:@"%@ after %@", result, duration_text(seconds)], false, true);
         else if (job[@"notified"] != nil)
             [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:
                     @[notification]];
@@ -500,7 +500,7 @@ static void notify_progress(NSMutableDictionary *job, long percent) {
     NSString *label = [job[@"label"] length] > 0 ? job[@"label"] : @"Busy job";
     guest_notify_post([NSString stringWithFormat:@"termios-busy-%@", job[@"id"]], label,
             [NSString stringWithFormat:@"%@, running for %@", progress_text(percent),
-            duration_text(now - [job[@"start"] doubleValue])], true);
+            duration_text(now - [job[@"start"] doubleValue])], true, true);
 }
 
 static long newest_job(void) {
@@ -572,7 +572,7 @@ static void did_enter_background(void) {
         grace_task = [application beginBackgroundTaskWithName:@"TermiOS busy jobs" expirationHandler:^{
             guest_notify_post(@"termios-suspending", @"TermiOS is being suspended",
                     [NSString stringWithFormat:@"%lu busy job%s will pause until TermiOS is opened again. "
-                    "termios-keepalive on keeps it running.", count, count == 1 ? "" : "s"], false);
+                    "termios-keepalive on keeps it running.", count, count == 1 ? "" : "s"], false, false);
             journal_event(@"suspending", [NSString stringWithFormat:@"%lu busy jobs", count]);
             background_task_state = @"none";
             end_grace();
