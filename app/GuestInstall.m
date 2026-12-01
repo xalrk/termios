@@ -307,8 +307,8 @@ static void install_usage(int fd, const char *name) {
 }
 
 static NSDictionary<NSString *, NSNumber *> *installed_handlers(void) {
-    __block NSMutableDictionary *found = [NSMutableDictionary dictionary];
-    dispatch_sync(dispatch_get_main_queue(), ^{
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    guest_on_main(5, ^{
         for (NSString *scheme in @[@"livecontainer", @"livecontainer2", @"livecontainer3", @"sidestore"]) {
             NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
             found[scheme] = @([UIApplication.sharedApplication canOpenURL:url]);
@@ -317,24 +317,10 @@ static NSDictionary<NSString *, NSNumber *> *installed_handlers(void) {
     return found;
 }
 
-static bool foreground(void) {
-    __block BOOL active = NO;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        active = guest_presenter() != nil;
-    });
-    return active;
-}
-
 static bool wait_until_active(double seconds) {
-    for (double waited = 0; waited < seconds && !guest_cancelled(); waited += 0.5) {
-        __block BOOL active = NO;
-        dispatch_sync(dispatch_get_main_queue(), ^{
-            active = guest_presenter() != nil;
-        });
-        if (active)
+    for (double waited = 0; waited < seconds && !guest_cancelled(); waited += 1)
+        if (guest_foreground(1))
             return true;
-        usleep(500000);
-    }
     return false;
 }
 
@@ -443,7 +429,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         double started = CACurrentMediaTime();
         // Covers the switch to the installer until its download starts.
         __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        guest_on_main(5, ^{
             task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"termios-install-ipa"
                                                               expirationHandler:^{
                 [UIApplication.sharedApplication endBackgroundTask:task];
@@ -452,12 +438,12 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         });
         // No answer to the open request is treated as opened: the installer
         // may be in front already, and the download is what counts.
-        int status = foreground() ? guest_open_url(install, INSTALL_OPEN_TIMEOUT) : GUEST_EXIT_BACKGROUND;
+        int status = guest_foreground(3) ? guest_open_url(install, INSTALL_OPEN_TIMEOUT) : GUEST_EXIT_BACKGROUND;
         bool complete = false;
         if (status == 0 || status == GUEST_EXIT_TIMEOUT)
             complete = guest_wait(server.complete, seconds);
         [server stopServing];
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        guest_on_main(5, ^{
             if (task != UIBackgroundTaskInvalid)
                 [UIApplication.sharedApplication endBackgroundTask:task];
             task = UIBackgroundTaskInvalid;

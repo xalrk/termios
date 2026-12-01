@@ -54,6 +54,16 @@ commands:
 | 2 | Usage error or invalid argument. |
 | 3 | The command needs TermiOS in the foreground and it is not. |
 | 4 | Timed out. |
+| 5 | Reserved for a request denied by policy. |
+| 6 | Another command is showing a sheet or alert. |
+
+Commands that show a sheet or alert do so one at a time; a second one exits 6
+at once. If TermiOS is briefly inactive, for example under a system permission
+prompt or Control Center, or another sheet is still animating away, a command
+waits up to three seconds before giving up with status 3. Sheets and alerts
+have a default limit of 600 seconds, changed with `-T SECONDS`; when it
+passes, the command closes its sheet and exits 4. Options may come before or
+after the other arguments, and `--` ends the options.
 
 ## termios info
 
@@ -151,7 +161,7 @@ cat /dev/location > /dev/null &
 ## termios share
 
 ```sh
-termios share [-t TITLE] [FILE...]
+termios share [-t TITLE] [-T SECONDS] [FILE...]
 some-command | termios share
 ```
 
@@ -169,7 +179,7 @@ means TermiOS was not in the foreground.
 ## termios open-in
 
 ```sh
-termios open-in FILE
+termios open-in [-T SECONDS] FILE
 ```
 
 Presents the system menu of apps that can open the file, and hands a copy of
@@ -194,9 +204,8 @@ Shows a native alert and waits for the answer.
 | `input` | Prints the entered text and exits 0; exits 1 on Cancel. `-d` fills in a default. |
 | `choose` | Prints the chosen option and exits 0; exits 1 on Cancel. |
 
-The command exits 3 at once when TermiOS is not in the foreground. With
-`-T SECONDS` it dismisses the alert and exits 4 when no answer arrives in time;
-without it, it waits until the user answers.
+The command exits 3 when TermiOS is not in the foreground. It dismisses the
+alert and exits 4 when no answer arrives within `-T SECONDS` (default 600).
 
 ```sh
 if termios dialog confirm "Delete build output?"; then rm -rf build; fi
