@@ -87,19 +87,29 @@ jobs:
           "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" alpine-arm64-fakefs
 
       - name: End-to-end checks
-        id: e2e
         run: |
-          set +e
           ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs \
             bash tools/inbound/tests/e2e.sh
-          status=$?
+
+      - name: Userspace tailscaled, logged out
+        if: always()
+        run: |
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/tailscale" \
+            bash tests/connect/tailscaled-userspace.sh || true
+
+      - name: Results
+        if: always()
+        run: |
           {
             echo '## Inbound access'
             echo
             echo "Emulator: \`$(git -C "$EMU" rev-parse HEAD)\`"
             echo
-            cat "$WORK/summary.md"
           } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          sh tools/inbound/tests/check-expected.sh tools/inbound/tests/expected-works \
+            "$WORK/results.tsv" "$WORK/tailscale/results.tsv" > "$WORK/summary.md" || status=$?
+          cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
 
       - name: Trace terminal multiplexers
@@ -118,6 +128,7 @@ jobs:
           path: |
             inbound-work/logs
             inbound-work/traces
+            inbound-work/tailscale
             inbound-work/results.tsv
             inbound-work/summary.md
             inbound-work/ctl/*.log
