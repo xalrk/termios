@@ -114,6 +114,9 @@ static void *disturber(void *arg) {
             c = nchunks - 1 - rng(&s) % (DISTURB_ZONE - 1);
         else
             c = 1 + rng(&s) % (low - 4);
+        // Each disturber owns every other chunk, so one never munmaps a
+        // chunk between another's munmap and mmap (Linux would fail that too).
+        c = (c & ~(size_t)1) | (((uintptr_t)arg - 1) & 1);
         char *p = base + c * CHUNK;
         switch (rng(&s) % 4) {
         case 0:
