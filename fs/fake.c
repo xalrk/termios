@@ -1277,6 +1277,13 @@ int fakefs_bind_unmount(const char *requested_path) {
         return _EINVAL;
 
     pthread_mutex_lock(&g_bind_change_lock);
+    /* The link goes first: while it exists the entry stays active, so no
+     * path below the point reaches the folder without the bind logic. */
+    struct stat st;
+    const char *host_link = fix_path(linux_path);
+    bool linked = fstatat(g_fakefs_mount->root_fd, host_link, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+    if (linked)
+        unlinkat(g_fakefs_mount->root_fd, host_link, 0);
     pthread_rwlock_wrlock(&g_bind_lock);
     int slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
@@ -1286,12 +1293,6 @@ int fakefs_bind_unmount(const char *requested_path) {
         }
     }
     pthread_rwlock_unlock(&g_bind_lock);
-    /* Only bind mounts make host symbolic links in the root filesystem. */
-    struct stat st;
-    const char *host_link = fix_path(linux_path);
-    bool linked = fstatat(g_fakefs_mount->root_fd, host_link, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
-    if (linked)
-        unlinkat(g_fakefs_mount->root_fd, host_link, 0);
     if (slot >= 0 || linked)
         bind_mount_forget_metadata(linux_path);
     pthread_mutex_unlock(&g_bind_change_lock);

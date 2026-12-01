@@ -321,6 +321,21 @@ static NSDictionary<NSString *, id> *describe_external_mount(NSString *name) {
     return description;
 }
 
+// A mount that is not bound in this launch must not leave the link of an
+// earlier launch in the root filesystem: paths below it would reach the
+// folder without the bind table, its read-only flag included. The link is
+// replaced by an empty directory until the mount is bound again.
+static void park_unbound_mount_point(NSString *point) {
+    char translated[PATH_MAX];
+    if (g_fakefs_mount == NULL || fakefs_bind_mount_translate_path(point.fileSystemRepresentation, translated, sizeof(translated)))
+        return;
+    const char *relative = fix_path(point.fileSystemRepresentation);
+    struct stat st;
+    if (fstatat(g_fakefs_mount->root_fd, relative, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode) &&
+            unlinkat(g_fakefs_mount->root_fd, relative, 0) == 0)
+        mkdirat(g_fakefs_mount->root_fd, relative, 0755);
+}
+
 // Resolves the bookmark of one mount and binds it, keeping security-scoped
 // access for as long as it stays mounted. Returns YES when the stored entry
 // changed.
@@ -343,6 +358,7 @@ static BOOL restore_external_mount(NSString *name) {
     if (url == nil) {
         NSLog(@"restoring external folder mount %@ failed: %@", name, error);
         external_folder_mount_errors[name] = error.localizedDescription ?: @"The bookmark could not be resolved.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
     NSURL *bound = external_folder_mount_urls[name];
@@ -352,12 +368,14 @@ static BOOL restore_external_mount(NSString *name) {
     } else if (![url startAccessingSecurityScopedResource]) {
         NSLog(@"restoring external folder mount %@ failed: permission denied", name);
         external_folder_mount_errors[name] = @"Permission to access the item was denied.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
     if (![url checkResourceIsReachableAndReturnError:&error]) {
         if (!same)
             [url stopAccessingSecurityScopedResource];
         external_folder_mount_errors[name] = error.localizedDescription ?: @"The item cannot be reached.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
 
@@ -368,6 +386,7 @@ static BOOL restore_external_mount(NSString *name) {
         if (!same)
             [url stopAccessingSecurityScopedResource];
         external_folder_mount_errors[name] = external_mount_bind_failure(err, point);
+        park_unbound_mount_point(point);
         return NO;
     }
     if (!same) {
