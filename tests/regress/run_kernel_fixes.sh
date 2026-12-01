@@ -77,7 +77,8 @@ host_check() {
 }
 
 # check <fixture> <marker line> [args...]
-# With MAX_MS set, each lane must also finish within that many milliseconds.
+# With MAX_MS set, each lane must also finish within that many milliseconds;
+# with EXPECT_STATUS set, exit with that status instead of 0.
 # LANES may add guest-sigusr1-blocked (iSH started with SIGUSR1 blocked) and
 # guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes,
 # and guest-as-limit (iSH under a host address-space limit of AS_LIMIT_KB).
@@ -115,7 +116,7 @@ check() {
                 grep -qv '^GUEST_SHUTDOWN: ' "$log.err"; then
             clean=0
         fi
-        if [ "$status" != 0 ] || [ "$same" = 0 ] || [ "$clean" = 0 ] ||
+        if [ "$status" != "${EXPECT_STATUS:-0}" ] || [ "$same" = 0 ] || [ "$clean" = 0 ] ||
                 { [ -n "$marker" ] && ! grep -Fxq -- "$marker" "$log"; } ||
                 { [ -n "${MAX_MS:-}" ] && [ "$ms" -ge "$MAX_MS" ]; }; then
             echo "FAIL $label ($lane, exit $status, ${ms} ms)"
@@ -144,7 +145,7 @@ build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 
 build regress_init_thread_exit
-MAX_MS=2000 check regress_init_thread_exit 'init-thread-exit-ok'
+MAX_MS=2000 EXPECT_STATUS=7 check regress_init_thread_exit 'init-thread-exit-ok'
 
 build regress_posix_timer
 for c in normal fork signo ids thread_id stale exit thread_tid lock_order; do

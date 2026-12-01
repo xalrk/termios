@@ -29,7 +29,10 @@ static inline int append_exec_arg(char *buf, size_t cap, size_t *pos, const char
 }
 
 static void exit_handler(struct task *task, int code) {
-    if (task->parent != NULL)
+    // Only the end of init's process ends the CLI. Ask its leader: the last
+    // thread out need not be the first, and every other thread has the
+    // thread that created it as parent.
+    if (task->group->leader->parent != NULL)
         return;
     real_tty_reset_term();
     if (code & 0xff) {
