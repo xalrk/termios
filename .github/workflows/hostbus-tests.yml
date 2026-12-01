@@ -141,3 +141,41 @@ jobs:
           timeout 60 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
             'echo guest-ok; ls /dev; echo hi | sed s/hi/sed-ok/' | tee smoke.log
           grep -q sed-ok smoke.log
+
+  app-compile:
+    name: App host bus files for device and simulator (iOS SDK)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compile for iphoneos and iphonesimulator
+        run: |
+          set -o pipefail
+          mkdir -p build/app-compile
+          status=0
+          for sdk in iphoneos iphonesimulator; do
+            for f in app/HostBus.m app/HostBusAgent.m app/HostBusClipboard.m app/HostBusCore.c \
+                app/HostBusAgentProto.c app/GuestPolicyCore.c; do
+              lang=(); case "$f" in *.m) lang=(-fobjc-arc -fmodules) ;; esac
+              echo "== $sdk $f"
+              xcrun --sdk "$sdk" clang -arch arm64 -mios-version-min=15.0 "${lang[@]}" -std=gnu11 \
+                -DGUEST_ARM64=1 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+                -I. -Iapp -c "$f" -o "build/app-compile/$sdk-$(basename "$f").o" 2>&1 | tee -a build/app-compile/log.txt \
+                || status=1
+            done
+          done
+          # Device keys: Secure Enclave with a passcode-bound access class. The
+          # simulator build has the software-key path instead, never the device.
+          dev=build/app-compile/iphoneos-HostBusAgent.m.o sim=build/app-compile/iphonesimulator-HostBusAgent.m.o
+          nm -u "$dev" | grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly || status=1
+          ! nm -u "$dev" | grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly || status=1
+          nm -u "$sim" | grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly || status=1
+          ! nm -u "$sim" | grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly || status=1
+          if grep -E 'app/(HostBus[A-Za-z]*|GuestPolicyCore)\.[cm]:[0-9]+:[0-9]+: (warning|error)' build/app-compile/log.txt; then
+            status=1
+          fi
+          exit $status
