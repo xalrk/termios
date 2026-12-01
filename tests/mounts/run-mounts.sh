@@ -88,6 +88,7 @@ host_check host_sees_mtime bash -c "t=\$(stat -c %Y '$HOSTDIR/ts'); echo \"mtime
 host_check host_sees_mtime_ns bash -c "t=\$(stat -c %y '$HOSTDIR/tsn'); echo \"\$t\"; [[ \$t == *.123456789* ]]"
 host_check host_sees_unicode_name test -f "$HOSTDIR/é-ü.txt"
 host_check host_sees_mmap_write bash -c "test \"\$(cat '$HOSTDIR/mm')\" = mmap...."
+host_check host_ro_file_unchanged bash -c "c=\$(cat '$RODIR/existing'); t=\$(stat -c %Y '$RODIR/existing'); echo \"reads '\$c' mtime \$t\"; test \"\$c\" = ro && test \"\$t\" != 946684800"
 host_check host_file_mount_content bash -c "c=\$(tr '\n' ' ' < '$FILE'); echo \"host file reads '\$c'\"; test \"\$(cat '$FILE')\" = replaced"
 if command -v git > /dev/null && [ -d "$HOSTDIR/repo" ]; then
     host_check host_git_fsck git -C "$HOSTDIR/repo" fsck --strict
