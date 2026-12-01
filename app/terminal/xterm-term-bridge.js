@@ -46,7 +46,7 @@ const TerminalBridgeHelpers = (() => {
         if (deltaY * state.remainder < 0)
             state.remainder = 0;
         state.remainder += deltaY;
-        const lines = Math.trunc(state.remainder / lineHeight);
+        const lines = Math.trunc(state.remainder / lineHeight) || 0;
         state.remainder -= lines * lineHeight;
         return lines;
     }
