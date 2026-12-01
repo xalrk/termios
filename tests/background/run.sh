@@ -8,9 +8,11 @@ mkdir -p "$out"
 cc="${CC:-cc}"
 flags="-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -I app"
 
-$cc $flags tests/background/gap_detector_test.c app/GapDetector.c -lm -lpthread -o "$out/gap-detector"
+$cc $flags tests/background/safe_file_test.c app/SafeFile.c -o "$out/safe-file"
+"$out/safe-file"
+$cc $flags tests/background/gap_detector_test.c app/GapDetector.c app/SafeFile.c -lm -lpthread -o "$out/gap-detector"
 "$out/gap-detector"
-$cc $flags tests/background/keepalive_policy_test.c app/KeepAlivePolicy.c -o "$out/keepalive-policy"
+$cc $flags tests/background/keepalive_policy_test.c app/KeepAlivePolicy.c -lm -o "$out/keepalive-policy"
 "$out/keepalive-policy"
 
 if [ "$(uname -s)" = Darwin ]; then
