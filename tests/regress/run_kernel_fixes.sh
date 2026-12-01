@@ -210,6 +210,21 @@ LANES='native guest-fakefs' check regress_threads_glibc_dynamic 'threads: 0 fail
 build regress_fd_path
 CLEAN_STDERR=1 check regress_fd_path 'fd-path: 0 failure(s)'
 
+# exit_group from a thread other than the leader, in every state of the
+# leader, and from a multi-threaded Go program when a Go toolchain is there.
+build regress_group_exit
+LANES='native guest guest-fakefs' check regress_group_exit 'group-exit: 0 failure(s)'
+if command -v go > /dev/null; then
+    (cd "$HERE" && CGO_ENABLED=0 GOARCH=arm64 go build -o "$ROOT/regress_go_exit" regress_go_exit.go)
+    EXPECT_STATUS=1 LANES='native guest guest-fakefs' check regress_go_exit 'go-exit: exiting with 1'
+else
+    echo 'note: no Go toolchain; the Go exit-status check did not run'
+fi
+
+# Probed system calls iSH does not implement fail quietly with the right errno.
+build regress_syscall_probes
+CLEAN_STDERR=1 LANES='native guest' check regress_syscall_probes 'syscall-probes: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 
 if [ "$failed" != 0 ]; then
