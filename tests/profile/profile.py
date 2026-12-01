@@ -66,10 +66,12 @@ WORKLOADS = [
     ("git-status", "tools",
      "cd /bench/repo && git status --porcelain | wc -l && git status --porcelain | wc -l", None, 300),
     ("git-log", "tools",
-     "cd /bench/history && git log --oneline | wc -l && git log -p -n 40 | wc -c", None, 600),
-    ("pigz", "compress", "pigz -p 1 -6 -c part8m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz | wc -c", None, 600),
-    ("zstd", "compress", "zstd -q -3 -T1 -c part8m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst | wc -c",
-     None, 600),
+     "cd /bench/history && git log --oneline > /tmp/o.txt && git log -p -n 40 > /tmp/l.txt && "
+     "stat -c %s /tmp/o.txt /tmp/l.txt", None, 600),
+    ("pigz", "compress", "pigz -p 1 -6 -c part8m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz > /tmp/p.out && "
+     "stat -c %s /tmp/p.out", None, 600),
+    ("zstd", "compress", "zstd -q -3 -T1 -c part8m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst > /tmp/p.out && "
+     "stat -c %s /tmp/p.out", None, 600),
     ("curl-https", "network", f"curl -sS -o /dev/null -w '%{{size_download}} %{{speed_download}}\\n' {DOWNLOAD_URL}",
      None, 600),
     ("ripgrep", "tools",
@@ -92,10 +94,12 @@ HLE_WORKLOADS = [
     # (stat data differs); the second one sees a refreshed index.
     ("git-status-cold", "cd /bench/repo && git status --porcelain | wc -l"),
     ("git-status", "cd /bench/repo && git status --porcelain | wc -l"),
-    ("git-log", "cd /bench/history && git log --oneline | wc -l && git log -p -n 20 | wc -c"),
+    ("git-log", "cd /bench/history && git log --oneline > /tmp/o.txt && git log -p -n 20 > /tmp/l.txt && "
+                "stat -c %s /tmp/o.txt /tmp/l.txt"),
     ("ripgrep", "rg -j1 -c static /bench/repo | wc -l"),
-    ("pigz", "pigz -p 1 -6 -c part2m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz | wc -c"),
-    ("zstd", "zstd -q -3 -T1 -c part2m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst | wc -c"),
+    ("pigz", "pigz -p 1 -6 -c part2m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz > /tmp/p.out && stat -c %s /tmp/p.out"),
+    ("zstd", "zstd -q -3 -T1 -c part2m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst > /tmp/p.out && "
+             "stat -c %s /tmp/p.out"),
     ("curl-https", f"curl -sS -o /dev/null -w '%{{size_download}}\\n' {SMALL_DOWNLOAD_URL}"),
     ("startup-node-eval", "node -e 'console.log(1)'"),
     ("startup-bun-eval", "bun -e 'console.log(1)'"),
