@@ -8,6 +8,11 @@
 #define FIBER_INITIAL_HASH_SIZE (1 << 10)
 #define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
 #define FIBER_PAGE_HASH_SIZE (1 << 10)
+// Lock-free filter in front of the page hash: blocks starting or ending on
+// pages with the same low FIBER_PAGE_FILTER_BITS page-number bits. A zero
+// count proves the page has no translated blocks.
+#define FIBER_PAGE_FILTER_BITS 15
+#define FIBER_PAGE_FILTER(page) ((page) & ((1u << FIBER_PAGE_FILTER_BITS) - 1))
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
 // are four-byte aligned; raw address modulo a power-of-two table leaves
@@ -38,6 +43,8 @@ struct asbestos {
     struct {
         struct list blocks[2];
     } *page_hash;
+    // Updated under lock, read without it by asbestos_invalidate_page.
+    _Atomic uint32_t *page_filter;
 
     // Incremented on every block invalidation; used to invalidate persistent
     // per-thread block caches (which may hold pointers to jetsam'd blocks).
