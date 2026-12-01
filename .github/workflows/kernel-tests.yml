@@ -283,7 +283,7 @@ jobs:
           fi
           echo "CPUs: $(nproc)"
           status=0
-          ISH_BIN="$PWD/build-arm64-linux/ish" ROOTFS="$PWD/debian-arm64-fakefs" NATIVE_N=$((REPEAT * 4)) \
+          ISH_BIN="$PWD/build-arm64-linux/ish" ROOTFS="$PWD/debian-arm64-fakefs" NATIVE_N=$((REPEAT * 4)) SOLO=2000 \
             tests/arm64/upstream/repeat-open-unlink.sh "$REPEAT" $baseline > "$RUNNER_TEMP/repeat.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/repeat.log"
           {

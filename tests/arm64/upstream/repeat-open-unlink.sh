@@ -4,6 +4,7 @@
 # Usage: ISH_BIN=... ROOTFS=... repeat-open-unlink.sh N [older-open-unlink.c]
 # With a second argument that source is run the same way, for comparison.
 # NATIVE_N sets the native run count (default N; native runs are cheap).
+# SOLO passes the current test that many uncontended churn cycles to time first.
 # Exits 1 when any run of the current test failed.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,6 +13,7 @@ TIMEOUT_S="${TIMEOUT_S:-120}"
 N="${1:?usage: repeat-open-unlink.sh N [older-open-unlink.c]}"
 BASELINE="${2:-}"
 NATIVE_N="${NATIVE_N:-$N}"
+SOLO="${SOLO:-0}"
 test "$N" -gt 0; test "$NATIVE_N" -gt 0
 test -x "$ISH_BIN"; test -d "$ROOTFS"
 TMP="$(mktemp -d)"
@@ -52,8 +54,8 @@ lane() {
         END { for (k in max) printf "  %s: max %d, min %d\n", k, max[k], min[k] }' | sort
 }
 status=0
-lane native "$NATIVE_N" "$TMP/open-unlink"; [ "$passed_all" = 1 ] || status=1
-lane guest "$N" "$ISH_BIN" -f "$ROOTFS" /tmp/open-unlink-repeat/open-unlink; [ "$passed_all" = 1 ] || status=1
+lane native "$NATIVE_N" "$TMP/open-unlink" "$SOLO"; [ "$passed_all" = 1 ] || status=1
+lane guest "$N" "$ISH_BIN" -f "$ROOTFS" /tmp/open-unlink-repeat/open-unlink "$SOLO"; [ "$passed_all" = 1 ] || status=1
 if [ -n "$BASELINE" ]; then
     lane native-baseline "$NATIVE_N" "$TMP/open-unlink-baseline"
     lane guest-baseline "$N" "$ISH_BIN" -f "$ROOTFS" /tmp/open-unlink-repeat/open-unlink-baseline

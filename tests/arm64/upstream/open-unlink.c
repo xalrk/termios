@@ -18,6 +18,9 @@
 // opens at the deadline is reported as not exercised; that fails the test only
 // when the churn side also fell short of MIN_CYCLES, i.e. a creator that could
 // not make progress.
+//
+// An optional argument N first runs N unlink+create cycles with no reader, so
+// the churn figures in the stats line can be compared with an uncontended run.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -101,13 +104,33 @@ static int read_result(int fd, struct result *r) {
     return 1;
 }
 
-int main(void) {
+// One unlink+create cycle of the churn side; returns its length in us.
+static long long churn_cycle(long long *unlink_us, long long *create_us) {
+    long long t0 = now_us();
+    unlink(PATH);
+    long long t1 = now_us();
+    int f = open(PATH, O_CREAT | O_WRONLY, 0644);
+    long long t2 = now_us();
+    if (f >= 0) { write(f, "y", 1); close(f); }
+    *unlink_us = t1 - t0;
+    *create_us = t2 - t1;
+    return t2 - t0;
+}
+
+int main(int argc, char **argv) {
     char directory[] = "/tmp/ish-open-unlink-XXXXXX";
     if (!mkdtemp(directory)) { perror("mkdtemp"); return 1; }
     snprintf(path, sizeof(path), "%s/file", directory);
     int fd = open(PATH, O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (fd < 0) { perror("create"); return 1; }
     write(fd, "x", 1); close(fd);
+    long solo = argc > 1 ? atol(argv[1]) : 0, solo_slow = 0;
+    long long solo_max = 0, u, c;
+    for (long i = 0; i < solo; i++) {
+        long long t = churn_cycle(&u, &c);
+        if (t > solo_max) solo_max = t;
+        if (t > 5000) solo_slow++;
+    }
     int results[2];
     if (pipe(results) < 0) { perror("pipe"); return 1; }
     long long start = now_us();
@@ -127,19 +150,15 @@ int main(void) {
     fcntl(results[0], F_SETFL, O_NONBLOCK);
     struct result got[WORKERS];
     int reported[WORKERS] = {0}, done = 0;
-    long cycles = 0;
+    long cycles = 0, slow = 0, slowest_at = 0;
     long long max_unlink = 0, max_create = 0, max_cycle = 0;
     // churn: the deletion side of the race, until every worker has had its opens
     while (done < WORKERS && now_us() <= deadline) {
-        long long t0 = now_us();
-        unlink(PATH);
-        long long t1 = now_us();
-        int f = open(PATH, O_CREAT | O_WRONLY, 0644);
-        long long t2 = now_us();
-        if (f >= 0) { write(f, "y", 1); close(f); }
-        if (t1 - t0 > max_unlink) max_unlink = t1 - t0;
-        if (t2 - t1 > max_create) max_create = t2 - t1;
-        if (t2 - t0 > max_cycle) max_cycle = t2 - t0;
+        long long t = churn_cycle(&u, &c);
+        if (u > max_unlink) max_unlink = u;
+        if (c > max_create) max_create = c;
+        if (t > max_cycle) { max_cycle = t; slowest_at = cycles; }
+        if (t > 5000) slow++;
         cycles++;
         if ((cycles & 63) == 0) {
             struct result r;
@@ -171,8 +190,11 @@ int main(void) {
         }
         fails += failed;
     }
-    printf("open-unlink-stats: cycles=%ld churn_ms=%lld max_unlink_us=%lld max_create_us=%lld max_cycle_us=%lld",
-           cycles, churn_us / 1000, max_unlink, max_create, max_cycle);
+    printf("open-unlink-stats: cycles=%ld churn_ms=%lld max_unlink_us=%lld max_create_us=%lld max_cycle_us=%lld"
+           " slowest_cycle=%ld cycles_over_5ms=%ld",
+           cycles, churn_us / 1000, max_unlink, max_create, max_cycle, slowest_at, slow);
+    if (solo)
+        printf(" solo_cycles=%ld solo_max_cycle_us=%lld solo_over_5ms=%ld", solo, solo_max, solo_slow);
     printf(" enoent_before_open=");
     for (int w = 0; w < WORKERS; w++) printf("%s%ld", w ? "," : "", reported[w] ? got[w].enoent_before_open : -1);
     printf(" longest_enoent_run=");
