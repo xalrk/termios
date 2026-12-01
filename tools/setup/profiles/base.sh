@@ -179,6 +179,8 @@ export TERM="\${TERM:-xterm-256color}"
 [ "\$TERM" = dumb ] || export COLORTERM="\${COLORTERM:-truecolor}"
 export LANG="\${LANG:-C.UTF-8}" CHARSET=UTF-8
 export EDITOR=$_editor VISUAL=$_editor PAGER=less LESS=-FRX
+# zstd on every CPU: 256 MiB took 40 s with one thread, 6 s with four (setup-tests).
+export ZSTD_NBTHREADS=0
 case ":\$PATH:" in *":/usr/local/bin:"*) ;; *) PATH="/usr/local/bin:\$PATH" ;; esac
 case ":\$PATH:" in *":\$HOME/.local/bin:"*) ;; *) PATH="\$HOME/.local/bin:\$PATH" ;; esac
 export PATH
@@ -248,6 +250,9 @@ base_git() {
     base_gitset "$_cfg" pull.rebase false
     base_gitset "$_cfg" fetch.prune true
     base_gitset "$_cfg" core.editor "$_editor"
+    # Index version 4 and the untracked cache: fewer bytes and stat calls per
+    # git status (setup-tests: 3 x git status 0.40 s -> 0.30 s in the guest).
+    base_gitset "$_cfg" feature.manyFiles true
     if [ "$TS_DRY" = 0 ] && [ "$_owner" != root ] && [ -f "$_cfg" ]; then
         chown "$_owner:$(id -gn "$_owner")" "$_cfg"
     fi
