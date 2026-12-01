@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -171,6 +172,65 @@ static void native__exit(int status) {
 static void native__Exit(int status) __attribute__((__noreturn__));
 static void native__Exit(int status) {
     native_exit_common(status, __builtin_return_address(0), false);
+}
+
+// err(3) and friends: print as the system versions do, with the program's
+// name, then end the run instead of calling the real exit.
+static void native_err_print(const void *caller, const char *format, va_list args, bool with_code, int code) {
+    struct native_run *run = run_for_caller(caller);
+    fprintf(stderr, "%s: ", run != NULL ? run->progname : getprogname());
+    if (format != NULL)
+        vfprintf(stderr, format, args);
+    if (with_code)
+        fprintf(stderr, "%s%s", format != NULL ? ": " : "", strerror(code));
+    fputc('\n', stderr);
+}
+
+static void native_verr(int status, const char *format, va_list args) __attribute__((__noreturn__));
+static void native_verr(int status, const char *format, va_list args) {
+    int code = errno;
+    native_err_print(__builtin_return_address(0), format, args, true, code);
+    native_exit_common(status, __builtin_return_address(0), true);
+}
+
+static void native_err(int status, const char *format, ...) __attribute__((__noreturn__));
+static void native_err(int status, const char *format, ...) {
+    int code = errno;
+    va_list args;
+    va_start(args, format);
+    native_err_print(__builtin_return_address(0), format, args, true, code);
+    va_end(args);
+    native_exit_common(status, __builtin_return_address(0), true);
+}
+
+static void native_verrc(int status, int code, const char *format, va_list args) __attribute__((__noreturn__));
+static void native_verrc(int status, int code, const char *format, va_list args) {
+    native_err_print(__builtin_return_address(0), format, args, true, code);
+    native_exit_common(status, __builtin_return_address(0), true);
+}
+
+static void native_errc(int status, int code, const char *format, ...) __attribute__((__noreturn__));
+static void native_errc(int status, int code, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    native_err_print(__builtin_return_address(0), format, args, true, code);
+    va_end(args);
+    native_exit_common(status, __builtin_return_address(0), true);
+}
+
+static void native_verrx(int status, const char *format, va_list args) __attribute__((__noreturn__));
+static void native_verrx(int status, const char *format, va_list args) {
+    native_err_print(__builtin_return_address(0), format, args, false, 0);
+    native_exit_common(status, __builtin_return_address(0), true);
+}
+
+static void native_errx(int status, const char *format, ...) __attribute__((__noreturn__));
+static void native_errx(int status, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    native_err_print(__builtin_return_address(0), format, args, false, 0);
+    va_end(args);
+    native_exit_common(status, __builtin_return_address(0), true);
 }
 
 // The standard streams are the app's; closing them must not close the app's
@@ -494,6 +554,12 @@ static int run_program(struct native_program *program, const char *command,
         {"_exit", (void *) native__exit, NULL, 0},
         {"_Exit", (void *) native__Exit, NULL, 0},
         {"fclose", (void *) native_fclose, NULL, 0},
+        {"err", (void *) native_err, NULL, 0},
+        {"verr", (void *) native_verr, NULL, 0},
+        {"errc", (void *) native_errc, NULL, 0},
+        {"verrc", (void *) native_verrc, NULL, 0},
+        {"errx", (void *) native_errx, NULL, 0},
+        {"verrx", (void *) native_verrx, NULL, 0},
         {"_NSGetMachExecuteHeader", (void *) native_NSGetMachExecuteHeader, NULL, 0},
         {"_NSGetExecutablePath", (void *) native_NSGetExecutablePath, NULL, 0},
         {"_NSGetArgc", (void *) native_NSGetArgc, NULL, 0},

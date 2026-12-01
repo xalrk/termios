@@ -83,6 +83,7 @@ libraries the program loads, keep their bindings.
 | Imports | Behaviour in the program |
 |---|---|
 | `exit`, `_exit`, `_Exit` | Record the status and finish the run. `exit` flushes `stdout` and `stderr`; `_exit` and `_Exit` discard their buffered output. The entry thread ends with `pthread_exit`; another calling thread is parked. |
+| `err`, `verr`, `errc`, `verrc`, `errx`, `verrx` | Print the message as the system functions do, with the program's name, then end the run like `exit`. |
 | `fclose` | Closing `stdin`, `stdout` or `stderr` only flushes the stream, since the streams and their descriptors belong to the app. Other streams close normally. |
 | `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
@@ -96,6 +97,10 @@ The app logs the number of pointer slots matched for each symbol.
 - The program runs in the app's process with the app's privileges, address
   space, heap, signal handlers and sandbox. A crash or `abort()` ends the app.
 - Static initialisers run during `dlopen`, before the imports are rebound.
+- Only the program image's own imports are rebound. A library the program
+  loads that calls `exit` itself ends the whole app. Swift's `CommandLine`
+  and `ProcessInfo`, and Foundation in general, read the process's own
+  arguments and name, so they see the app's, not the program's.
 - Threads the program leaves running, and threads parked by `exit`, are leaked
   until the app exits. The image is never unloaded.
 - `atexit` handlers and static destructors do not run on `exit`.
