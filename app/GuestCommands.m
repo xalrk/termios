@@ -13,6 +13,7 @@
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
 #import "GuestFiles.h"
+#import "GuestJit.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
@@ -81,7 +82,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
-        @"quicklook": @1,
+        @"quicklook": @1, @"jit-exec": @1,
     };
 }
 
@@ -135,6 +136,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"mounts": @[@"list", @"remove", @"refresh"],
         @"export": @[@"--to-files", @"-T", @"--"],
         @"quicklook": @[@"-T", @"--"],
+        @"jit-exec": @[@"-T", @"--"],
     };
 }
 
@@ -199,6 +201,7 @@ static const struct {
     {"mounts", guest_mounts_main, "list, refresh or remove folders mounted from Files"},
     {"export", guest_export_main, "save copies of files to a place the user picks in Files"},
     {"quicklook", guest_quicklook_main, "preview files with Quick Look"},
+    {"jit-exec", guest_jit_exec_main, "run a JIT lane job file for termios-jit (TypeScript, esbuild)"},
 };
 
 static void termios_usage(int fd) {
