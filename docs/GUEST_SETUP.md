@@ -162,6 +162,7 @@ once.
 | `editors` | Neovim, Helix or micro | `EDITORS` | 56 MiB |
 | `net-tools` | `drill`, `mtr`, `nmap`, `socat`, `websocat` |  | 17 MiB |
 | `glibc-compat` | `gcompat`, `libgcc`, `libstdc++` |  | 0.4 MiB |
+| `agent-cli` | GNU tools, `bash`, ripgrep, Git, `less`, OpenSSH client, `curl`, `libgcc`, `libstdc++`, tmux, ncurses tools, `inotify-tools`; see [Agent tools](#agent-tools) |  | 16 MiB |
 
 Notes on individual profiles:
 
@@ -309,6 +310,30 @@ termios-setup run-file https://example.org/profiles/datasci.sh --save
 numbers and its SHA-256, and asks before running it, also with `--yes`.
 Without a terminal it runs only with `--sha256` set to the hash of the
 reviewed script.
+
+## Phone defaults
+
+The profiles set a few defaults chosen from measurements of the
+`setup-tests` workflow on a 4-CPU AArch64 runner; the before and after
+times are in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#phone-defaults).
+
+| Setting | Profile | Measured in the guest |
+|---|---|---|
+| `ZSTD_NBTHREADS=0` (zstd uses every CPU) | `base` | 256 MiB: 40 s with one thread, 6.5 s with four |
+| `feature.manyFiles=true` (index version 4, untracked cache) | `base` | three `git status` runs: 0.40 s before, 0.30 s after |
+| npm: `audit=false`, `fund=false`, `progress=false`, `update-notifier=false`, `prefer-offline=true` | `node` | cold `npm ci`: 22 s with npm's defaults; a second install from the cache: 14 s |
+| `MAKEFLAGS=-jN`, N the number of CPUs | `c-cpp` | Lua 5.4.8: 362 s with `-j1`, 187 s with `-j2`, 103 s with `-j4` |
+
+Not changed, after measuring:
+
+- pip keeps compiling bytecode at install time. `--no-compile` made the
+  install 31 s shorter, but the runtime sets `PYTHONDONTWRITEBYTECODE=1`, so
+  without the compiled files every later start of a program pays about 2 s
+  more for the same imports.
+- `xz` already uses every CPU by default (256 MiB: 270 s with one thread,
+  85 s with four). For new archives zstd is faster still: `tar -cf - DIR |
+  zstd -o DIR.tar.zst`.
+- `gzip -1` saved only 20% over the default `-6` (86 s against 108 s).
 
 ## Phone tips
 
