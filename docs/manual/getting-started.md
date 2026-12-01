@@ -140,7 +140,7 @@ Closing a session stops the programs running in it, after asking. When the
 shell in a session exits, the session closes. A session's title is the one
 its program sets, or `Shell N`.
 
-With **Restore Screens** on (Settings > Terminal, off by default), TermiOS
+With **Restore Screens** on (Settings > Terminal, off by default), Termios
 saves what each session shows, with up to 2,000 lines of scrollback, when it
 leaves the screen and every 30 seconds. If iOS ends the app, the next launch
 shows the saved screens with a line such as "Previous session ended: iOS
@@ -212,7 +212,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | Appearance | Theme, font, size, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
 | Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell. |
-| Keep Screen Turned On | Stops the screen dimming while TermiOS is in front. |
+| Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
 | Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts. |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
 | Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |

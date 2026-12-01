@@ -105,6 +105,6 @@ is the full checklist for a new phone or build.
 - Restoring sessions restores their screens, not the programs or the working
   directory.
 - Some Settings screens still say ios-linuxkit.
-- The security boundary is the iOS app sandbox, not TermiOS: a Linux
+- The security boundary is the iOS app sandbox, not Termios: a Linux
   program that exploits a bug in the interpreter runs with the app's rights
   ([SECURITY.md](../../SECURITY.md)).
