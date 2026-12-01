@@ -39,6 +39,7 @@ SHIM_MARKER = "# termios-remote shim"
 EXIT_TOOL = 125
 EXIT_CONN = 255
 STALE_TREE = 254
+NO_HELPER = 199
 
 DEFAULT_ENV = [
     "AR", "CC", "CFLAGS", "CGO_ENABLED", "CI", "CMAKE_BUILD_TYPE",
@@ -381,9 +382,17 @@ class Host:
         return " ".join(parts)
 
     def remote(self, *words, tty=False):
+        """ssh command line that runs the helper with WORDS.
+
+        Every word uses only [A-Za-z0-9._/-]; the same line works in sh,
+        bash, zsh, fish and csh login shells. A missing helper exits 199."""
+        for w in words:
+            if not re.fullmatch(r"[A-Za-z0-9._/-]+", w):
+                raise ToolError(f"internal error: unsafe remote word {w!r}")
         cmd = self.ssh_base() + ["-e", "none", "-o", "LogLevel=ERROR"]
         cmd += ["-tt"] if tty else ["-T"]
-        cmd += [self.dest, "/bin/sh", self.helper_path] + list(words)
+        line = " ".join(["/bin/sh", self.helper_path, *words])
+        cmd += [self.dest, f"test -r {self.helper_path} && exec {line} || exit {NO_HELPER}"]
         return cmd
 
     def rsync_path(self, mkdir=None):
@@ -1276,9 +1285,9 @@ def do_run(args, argv):
                              path_prepend=host.e.get("path_prepend", []))
 
     status, interrupted = exec_remote(sess, request_for, args.tty)
-    if status in (127, STALE_TREE) and not interrupted:
+    if status in (NO_HELPER, STALE_TREE) and not interrupted:
         retry = False
-        if status == 127 and not sess.helper_present():
+        if status == NO_HELPER and not sess.helper_present():
             sess.ensure_helper(force=True)
             retry = True
         elif status == STALE_TREE and sess.remote_gen() != gen:

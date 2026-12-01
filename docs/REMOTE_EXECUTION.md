@@ -341,8 +341,9 @@ An interrupted upload leaves completed files in place and partial files in
 `.termios-remote-partial`; `--delay-updates` keeps the visible mirror
 consistent, and the next run resumes the transfer. Because the state file is
 only updated after a successful sync, an interrupted sync is always repeated.
-A missing helper (exit status 127 with the helper absent) is reinstalled and
-the command retried; a stale mirror (generation mismatch, helper exit status
+Each remote command line starts with `test -r HELPER && exec ... || exit 199`,
+so a missing helper is detected before anything runs; it is reinstalled and the
+command retried; a stale mirror (generation mismatch, helper exit status
 254 with a mismatching token) is resynced and retried. Neither retry happens
 after the command started. With piped input, the token is checked before the
 command starts, since a retry cannot replay data already sent.
