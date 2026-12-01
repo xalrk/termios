@@ -24,22 +24,26 @@ static char path[128];
 #define WORKERS 8
 #define ITERS 3000
 
-static int worker(void) {
+// Report at most a few failures per worker, then a per-worker summary.
+#define REPORT(w, ...) do { if (bad < 3) { printf("worker %d: ", w); printf(__VA_ARGS__); } } while (0)
+
+static int worker(int w) {
     int bad = 0, opened = 0;
     for (int i = 0; i < ITERS; i++) {
         int fd = open(PATH, O_RDONLY);
         if (fd < 0) {
             if (errno == ENOENT) continue;   // raced the unlink: legitimate
-            printf("worker: open failed: %s\n", strerror(errno)); bad++; continue;
+            REPORT(w, "open failed: %s\n", strerror(errno)); bad++; continue;
         }
         opened++;
         struct stat st;
-        if (fstat(fd, &st) < 0) { printf("DOOMED FD: fstat after successful open: %s\n", strerror(errno)); bad++; }
+        if (fstat(fd, &st) < 0) { REPORT(w, "DOOMED FD: fstat after successful open: %s\n", strerror(errno)); bad++; }
         char b;
-        if (read(fd, &b, 1) < 0) { printf("worker: read on open fd: %s\n", strerror(errno)); bad++; }
+        if (read(fd, &b, 1) < 0) { REPORT(w, "read on open fd: %s\n", strerror(errno)); bad++; }
         close(fd);
     }
-    if (opened == 0) { printf("worker: never opened the file (test not exercised)\n"); return 1; }
+    if (opened == 0) { printf("worker %d: never opened the file (test not exercised)\n", w); bad++; }
+    if (bad) printf("worker %d: %d bad of %d opened\n", w, bad, opened);
     return bad;
 }
 
@@ -53,7 +57,11 @@ int main(void) {
     pid_t pids[WORKERS];
     for (int w = 0; w < WORKERS; w++) {
         pids[w] = fork();
-        if (pids[w] == 0) _exit(worker() ? 1 : 0);
+        if (pids[w] == 0) {
+            int bad = worker(w);
+            fflush(stdout); // _exit() would discard the buffered reasons
+            _exit(bad ? 1 : 0);
+        }
     }
     for (int i = 0; i < ITERS; i++) {   // churn: the deletion side of the race
         unlink(PATH);
@@ -63,7 +71,10 @@ int main(void) {
     int fails = 0;
     for (int w = 0; w < WORKERS; w++) {
         int st; waitpid(pids[w], &st, 0);
-        if (!WIFEXITED(st) || WEXITSTATUS(st)) fails++;
+        if (!WIFEXITED(st) || WEXITSTATUS(st)) {
+            fails++;
+            if (WIFSIGNALED(st)) printf("worker %d: killed by signal %d\n", w, WTERMSIG(st));
+        }
     }
     unlink(PATH);
     rmdir(directory);
