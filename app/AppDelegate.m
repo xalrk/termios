@@ -37,6 +37,7 @@
 #include "kernel/native_offload.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestCommands.h"
+#import "GuestPolicy.h"
 #import "NativeProgram.h"
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
@@ -195,6 +196,7 @@ static int bootError;
     // frameworks, if any, before the offload registry is frozen by the first
     // guest thread.
     guest_commands_init();
+    guest_policy_init();
     native_programs_init();
 #endif
     
