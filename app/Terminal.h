@@ -14,6 +14,7 @@ struct tty;
 // screen, e.g. "iOS closed the app". Whatever records that can set this at
 // launch; nil, or a nil result, means unknown.
 extern NSString *(^TerminalPreviousRunEndDescription)(void);
+#define TERMINAL_PREVIOUS_RUN_END_HOOK 1
 
 // Posted (object: the Terminal) when its title, directory or progress change.
 extern NSString *const TerminalDidChangeNotification;

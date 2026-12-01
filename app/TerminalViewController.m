@@ -694,15 +694,20 @@ static NSString *const kSessionsWereRunningKey = @"Terminal Sessions Running";
 static NSString *const kRestoreHintDismissedKey = @"Restore Hint Dismissed";
 
 // Whether the previous run ended without the app being told it would
-// terminate (a kill or crash), read once per launch: from the shared hook
-// when another part of the app records that, otherwise from a flag that is
-// set while sessions run and cleared when the app is told it terminates.
+// terminate (a kill or crash), read once per launch. The session journal
+// knows best: when it has set TerminalPreviousRunEndDescription, a
+// description means an unclean end and nil a clean one (or no record).
+// Without it, a flag set while sessions run and cleared when the app is told
+// it terminates stands in.
 static BOOL previousRunEndedUncleanly(void) {
     static BOOL unclean;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
-        unclean = ending.length > 0 || [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        BOOL flag = [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        if (TerminalPreviousRunEndDescription != nil)
+            unclean = TerminalPreviousRunEndDescription().length > 0;
+        else
+            unclean = flag;
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:kSessionsWereRunningKey];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
                                                     usingBlock:^(NSNotification *notification) {
