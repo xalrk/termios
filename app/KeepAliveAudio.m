@@ -29,6 +29,9 @@
 
 #define HEALTH_SECONDS 15
 #define STALL_SECONDS 10
+// An interruption whose end never arrives (iOS does not promise one) is
+// retried after this long.
+#define INTERRUPTION_RETRY_SECONDS 60
 
 static _Atomic uint64_t last_render_ns;
 
@@ -45,6 +48,7 @@ static uint64_t now_ns(void) {
 @property (readwrite) NSUInteger interruptions;
 @property (readwrite) NSUInteger restarts;
 @property BOOL interrupted;
+@property NSDate *interruptedAt;
 // Uses of the session by other code in progress; while above 0 the category
 // belongs to them and is left alone here.
 @property NSUInteger borrowed;
@@ -113,14 +117,23 @@ static uint64_t now_ns(void) {
     return engine;
 }
 
+// Main thread. The old engine is released on a later turn of the run loop,
+// never inside a notification handler for it: Apple documents that tearing
+// an engine down from its configuration-change handler can deadlock.
 - (void)discardEngine {
-    if (self.engine == nil)
+    AVAudioEngine *old = self.engine;
+    AVAudioSourceNode *source = self.source;
+    if (old == nil)
         return;
     [NSNotificationCenter.defaultCenter removeObserver:self name:AVAudioEngineConfigurationChangeNotification
-            object:self.engine];
-    [self.engine stop];
+            object:old];
+    [old stop];
     self.engine = nil;
     self.source = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        (void) old;
+        (void) source;
+    });
 }
 
 // Configures and activates the session and starts the engine. Main thread.
@@ -189,8 +202,18 @@ static uint64_t now_ns(void) {
 // Health check: the engine stops without notice when another part of the app
 // deactivates the shared session or changes its category.
 - (void)check {
-    if (!self.wanted || self.interrupted)
+    if (!self.wanted)
         return;
+    if (self.interrupted) {
+        // The end of an interruption may never be posted: try again after a
+        // while, when no other app asks for the audio to be silenced.
+        if (self.interruptedAt.timeIntervalSinceNow > -INTERRUPTION_RETRY_SECONDS ||
+                AVAudioSession.sharedInstance.secondaryAudioShouldBeSilencedHint)
+            return;
+        self.interrupted = NO;
+        [self restart:@"interruption without an end"];
+        return;
+    }
     double age = self.lastRenderAge;
     if (!self.engine.isRunning)
         [self restart:@"engine stopped"];
@@ -201,21 +224,31 @@ static uint64_t now_ns(void) {
         [self restart:@"session no longer mixes"];
 }
 
+// Audio notifications can arrive on AVFoundation's own queues; each handler
+// hops to the main thread, where all of this object's state is changed.
 - (void)interruption:(NSNotification *)notification {
     NSUInteger type = [notification.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self interruptionOfType:type];
+    });
+}
+
+- (void)interruptionOfType:(NSUInteger)type {
     if (type == AVAudioSessionInterruptionTypeBegan) {
         self.interruptions++;
         if (!self.wanted)
             return;
         self.interrupted = YES;
+        self.interruptedAt = NSDate.date;
         self.state = @"interrupted (call, alarm or another app)";
         journal_event(@"audio-interrupted", @"");
     } else if (type == AVAudioSessionInterruptionTypeEnded) {
         if (!self.wanted)
             return;
         // Restart regardless of the resume hint: silence never competes with
-        // what interrupted it. A begin may have no matching end; the health
-        // check and returning to the foreground also restart.
+        // what interrupted it. A begin may have no matching end: the health
+        // check retries after INTERRUPTION_RETRY_SECONDS, and returning to
+        // the foreground restarts at once.
         self.interrupted = NO;
         [self restart:@"interruption ended"];
         journal_event(@"audio-resumed", self.running ? @"playing" : self.state);
@@ -223,14 +256,18 @@ static uint64_t now_ns(void) {
 }
 
 - (void)mediaServicesReset:(NSNotification *)notification {
-    // Every audio object must be created again.
-    self.engine = nil;
-    self.source = nil;
-    [self restart:@"media services reset"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Every audio object must be created again.
+        [self discardEngine];
+        [self restart:@"media services reset"];
+    });
 }
 
 - (void)configurationChange:(NSNotification *)notification {
-    [self restart:@"configuration changed"];
+    // Delivered on the engine's internal queue.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self restart:@"configuration changed"];
+    });
 }
 
 - (void)routeChange:(NSNotification *)notification {
@@ -261,6 +298,9 @@ bool keepalive_audio_session_begin_use(KeepAliveAudioUse use, NSString **error) 
     AVAudioSession *session = AVAudioSession.sharedInstance;
     NSError *failure = nil;
     BOOL ok;
+    // Marked as borrowed before the category changes: a restart that the
+    // change sets off must leave the new category alone.
+    audio.borrowed = session_users + 1;
     if (use == KeepAliveAudioUseRecording) {
         AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker;
         if (keeping)
@@ -278,6 +318,7 @@ bool keepalive_audio_session_begin_use(KeepAliveAudioUse use, NSString **error) 
     if (ok)
         ok = [session setActive:YES error:&failure];
     if (!ok) {
+        audio.borrowed = session_users;
         if (error != NULL)
             *error = failure.localizedDescription ?: @"audio session refused";
         if (keeping && session_users == 0)
