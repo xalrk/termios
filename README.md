@@ -8,12 +8,28 @@ Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), whi
 
 Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable and home-screen name are Termios; the default bundle identifier in `app/iSH.xcconfig` and the Xcode scheme and target names still carry the upstream names.
 
-The changes in this fork so far:
+What this fork adds to ios-linuxkit:
 
-- a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
-- the Termios display name, and the bundle identifier `dev.termios.app` for workflow builds;
-- [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
-- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview and a scriptable web view for testing web apps served from the guest (`termios preview`, `termios web`), handing a built app package to an installer app (`termios install-ipa`), a self-test that checks what works on a device (`termios selftest`), and Termux:API-compatible `termux-*` commands and `pkg` so scripts written for Termux run unchanged where iOS allows.
+- an [IPA build workflow](#on-github-actions) that builds and packages the app on a hosted macOS runner, so a Mac is not required;
+- [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands;
+- [guest commands](docs/GUEST_COMMANDS.md): one command, `termios`, gives Linux programs links, notifications, sharing, dialogs, Shortcuts, media, device information, a web view and more;
+- a [guest permission policy](docs/GUEST_POLICY.md): a native broker decides what Linux programs may do on the phone and asks in native consent prompts;
+- [files in and out](docs/FILES.md): folders mounted from the Files app, import, export and the Inbox;
+- [background work](docs/BACKGROUND.md): keep-alive, busy jobs and notifications that ask;
+- [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
+- [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
+- [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
+- [guest setup](docs/GUEST_SETUP.md): `termios-setup` and its profiles for language toolchains and tools;
+- [remote execution](docs/REMOTE_EXECUTION.md): `termios-remote` runs selected commands on a faster machine over SSH;
+- [termios-mcp](tools/termios-mcp/README.md): the guest commands as an MCP server for agent programs in the guest;
+- the [host bus](docs/HOST_BUS.md): the kernel side, the `termios-bus` client and an SSH key agent shim; the app does not use it yet;
+- the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios-jit` front end for `tsc` and esbuild; the app side is not built yet;
+- [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources;
+- a [self-test](docs/SELFTEST.md), `termios selftest`, that checks what works on a device;
+- runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
+- [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
+
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI does not launch the app, and nothing that needs iPhone hardware or iOS services has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
 
 ## How it works
 
@@ -55,7 +71,7 @@ CC=clang make build-arm64-linux
 
 ## Installing
 
-Termios is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
+Termios is not distributed through the App Store or TestFlight, and no release has been published yet. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
 [Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios-setup`.
 
@@ -77,6 +93,8 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
 | [Termux compatibility](docs/TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux. |
+| [Guest setup](docs/GUEST_SETUP.md) | Turning the minimal Alpine system into a development machine with `termios-setup`. |
+| [Tool compatibility](docs/TOOL_COMPATIBILITY.md) | Which tools work under the emulator, as measured in CI. |
 | [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 
@@ -89,6 +107,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Building iOS apps](docs/BUILDING_IOS_APPS.md) | Building iOS apps in the guest from Objective-C, C and C++ sources. |
 | [JIT lane](docs/JIT_LANE.md) | Running JavaScript tools such as `tsc` and esbuild in a web view with a JIT; the app side is not built yet. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
+| [Releases](docs/RELEASES.md) | Version numbers and the release workflow. |
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |
 
@@ -98,6 +117,8 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | Interpreter, memory, kernel and host boundaries. |
 | [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
+| [inotify](docs/FSNOTIFY.md) | File-change notification in the emulated kernel. |
+| [Host bus](docs/HOST_BUS.md) | The message channel between guest programs and host services. |
 
 ### Reports
 
@@ -111,4 +132,4 @@ Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxki
 
 ## Licence
 
-Termios contains work derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
