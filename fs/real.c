@@ -126,6 +126,12 @@ static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at
             int next = openat(at->dirfd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (next < 0) {
                 int err = errno_map();
+                // Linux reports a link here as ENOTDIR (O_DIRECTORY wins);
+                // report it as a link, as Darwin does.
+                struct stat info;
+                if (err == _ENOTDIR && fstatat(at->dirfd, component, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+                        S_ISLNK(info.st_mode))
+                    err = _ELOOP;
                 if (at->owned >= 0)
                     close(at->owned);
                 at->owned = -1;
