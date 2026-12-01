@@ -827,7 +827,10 @@ static BOOL previousRunEndedUncleanly(void) {
     }
     NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
     NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
-    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
+    // Screen contents: readable only while the phone is unlocked, and kept
+    // out of backups.
+    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
+    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
 
     UIApplication *application = UIApplication.sharedApplication;

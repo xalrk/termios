@@ -130,6 +130,15 @@ static const NSUInteger kHistoryEntryLimit = 16 * 1024;
             [weakSelf.textView becomeFirstResponder];
         }]];
     }
+    if (items.count > 0) {
+        UIAction *clear = [UIAction actionWithTitle:@"Clear Recent Prompts" image:[UIImage systemImageNamed:@"trash"]
+                                         identifier:nil handler:^(UIAction *action) {
+            [TerminalComposeView writeHistory:@[]];
+            [weakSelf updateHistoryMenu];
+        }];
+        clear.attributes = UIMenuElementAttributesDestructive;
+        [items addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[clear]]];
+    }
     self.historyButton.enabled = items.count > 0;
     self.historyButton.menu = [UIMenu menuWithTitle:@"Recent" children:items];
 }
@@ -177,9 +186,19 @@ static const NSUInteger kHistoryEntryLimit = 16 * 1024;
     [history insertObject:text atIndex:0];
     while (history.count > kHistoryLimit)
         [history removeLastObject];
+    [self writeHistory:history];
+}
+
+// Prompts can hold private text: kept out of backups and readable only while
+// the phone is unlocked.
++ (void)writeHistory:(NSArray<NSString *> *)history {
     NSURL *url = self.historyURL;
-    if (url != nil)
-        [history writeToURL:url atomically:YES];
+    if (url == nil)
+        return;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:history format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0 error:nil];
+    [data writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:nil];
+    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
 }
 
 @end
