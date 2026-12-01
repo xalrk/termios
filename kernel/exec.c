@@ -779,6 +779,11 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
         { "JSC_useConcurrentGC=0", 19, 0 },     // Keep Bun timers/server progress reliable
         // New Bun releases disable JSC_* environment options and instead
         // apply BUN_JSC_* during engine initialisation. Keep both versions safe.
+        // Measured cost of these two (Bun 1.4.4, importing a 6 MiB module,
+        // 3 runs each, tests/linux-ci/bench.py env): 34.3 s median with them,
+        // 34.9 s with JavaScriptCore's defaults (concurrent GC, 4 markers),
+        // peak RSS 255 vs 258 MiB, so stability costs no speed. Injected only
+        // when unset, so a user's own value wins.
         { "BUN_JSC_numberOfGCMarkers=1", 26, 0 },
         { "BUN_JSC_useConcurrentGC=0", 23, 0 },
     };

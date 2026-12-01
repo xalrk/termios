@@ -59,11 +59,12 @@ struct poll_fd {
     // poll_wakeup walks fd->poll_fds under fd->poll_lock, so the tty input
     // thread would race the free and crash. Written under poll->lock.
     bool oneshot_fired;
-    // The host poller cannot watch this host fd (see host_fd_unpollable in
-    // fs/poll.c). Only poll/select registrations get here; they report the
-    // fd ready for reading and writing, as Linux does for files without a
-    // poll operation. Set once at registration.
-    bool host_unpollable;
+    // A file without a poll operation (Linux DEFAULT_POLLMASK): a host fd
+    // the host poller cannot watch (see host_fd_unpollable_by_type in
+    // fs/poll.c), or an emulated fd whose ops have no poll (procfs, tmpfs).
+    // Only poll/select registrations get here; they report the fd ready for
+    // reading and writing. Set once at registration.
+    bool always_ready;
 
     // locked by containing struct fd
     struct poll *poll;

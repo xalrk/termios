@@ -14,10 +14,12 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -178,7 +180,7 @@ static void show_poll(const char *kind, const char *test, struct pollfd *p, int 
     printf("\n");
 }
 
-static void matrix_one(const char *kind, int fd) {
+static void matrix_kind(const char *kind, int fd, bool with_epoll) {
     struct pollfd p[4];
     int r;
 
@@ -233,7 +235,7 @@ static void matrix_one(const char *kind, int fd) {
     r = pselect(fd + 1, &rd, NULL, NULL, &zero, &mask);
     printf("%-12s %-10s ret=%d r=%d\n", kind, "pselect-r", r < 0 ? -errno : r, r > 0 && FD_ISSET(fd, &rd));
 
-    for (int with_events = 0; with_events < 2; with_events++) {
+    for (int with_events = 0; with_epoll && with_events < 2; with_events++) {
         int ep = epoll_create1(0);
         struct epoll_event ev = {.events = with_events ? EPOLLIN | EPOLLOUT : 0, .data.u32 = 7};
         r = epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
@@ -244,6 +246,10 @@ static void matrix_one(const char *kind, int fd) {
                add, n < 0 ? -errno : n, n > 0 ? out[0].events : 0);
         close(ep);
     }
+}
+
+static void matrix_one(const char *kind, int fd) {
+    matrix_kind(kind, fd, true);
 }
 
 static void matrix(void) {
@@ -281,6 +287,34 @@ static void matrix(void) {
     matrix_one("directory", dir);
     matrix_one("pty-master", master);
     matrix_one("pty-slave", slave);
+    // Files without a poll operation inside the guest kernel: procfs and
+    // tmpfs. /proc/ish/version exists only in the emulator; natively the same
+    // kind of file (a procfs regular file) stands in for it.
+    int up = open("/proc/uptime", O_RDONLY);
+    int status = open("/proc/self/status", O_RDONLY);
+    int ish = open("/proc/ish/version", O_RDONLY);
+    if (ish < 0)
+        ish = open("/proc/self/stat", O_RDONLY);
+    // Whether epoll accepts /proc/uptime depends on the kernel version (newer
+    // kernels give every proc_create file a default poll), so leave it out.
+    matrix_kind("proc-uptime", up, false);
+    matrix_one("proc-status", status);
+    matrix_one("proc-node", ish);
+    // tmpfs: mount one where allowed (the guest runs as root), otherwise use
+    // the host's /dev/shm, which is tmpfs on Linux.
+    char tdir[] = "/tmp/stdio-poll-tmpfs";
+    mkdir(tdir, 0700);
+    bool mounted = mount("tmpfs", tdir, "tmpfs", 0, NULL) == 0;
+    char tpath[64];
+    snprintf(tpath, sizeof(tpath), "%s/f", mounted ? tdir : "/dev/shm/stdio-poll");
+    int tmp = open(tpath, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    unlink(tpath);
+    matrix_one("tmpfs-file", tmp);
+    close(tmp);
+    // No umount: the emulator aborts on a tmpfs umount ("TODO: tmpfs
+    // umount"), and its mounts end with the emulator process anyway.
+    if (!mounted)
+        rmdir(tdir);
     matrix_one("stdin", 0);
     matrix_one("stdout", 1);
 

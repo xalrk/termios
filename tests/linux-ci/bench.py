@@ -152,7 +152,10 @@ def measure(argv_for, command, repeats, timeout, warmup, user=None, group=None):
             status, detail = "timeout", f"killed after {timeout}s: " + (text + errors).strip()[-400:]
             break
         if code != 0 or CRASH.search(text + errors):
-            status, detail = "fail", f"exit {code}: " + (text + errors).strip()[-800:]
+            # Leave out the emulator's own diagnostics so the program's error shows.
+            own = "\n".join(l for l in errors.splitlines()
+                            if not l.startswith(("GUEST_SHUTDOWN:", "realfs_getpath:", "NETDIAG")))
+            status, detail = "fail", f"exit {code}: " + (text + own).strip()[-800:]
             break
         if output is not None and text != output:
             status, detail = "unstable", "output changed between repeats"

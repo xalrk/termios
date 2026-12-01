@@ -48,5 +48,12 @@ for mode in null-file file-file pipe-file null-null matrix; do
     fi
     echo "$mode: $(tail -1 "$TMP/guest-$mode.out")"
 done
+# A shell `read` from procfs polls the file first (BusyBox ash).
+start=$(date +%s%N)
+timeout -k 3 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -c \
+    'i=0; while [ $i -lt 50 ]; do read u x </proc/uptime; i=$((i+1)); done; echo "$i reads"' \
+    >"$TMP/proc-read.log" 2>&1 || true
+echo "ash read </proc/uptime x50: $(( ($(date +%s%N) - start) / 1000000 )) ms, $(grep -o '[0-9]* reads' "$TMP/proc-read.log")"
+grep -qx '50 reads' "$TMP/proc-read.log" || { echo "procfs read loop did not finish"; status=1; }
 [ "$status" -eq 0 ] && echo stdio-poll-gate-ok
 exit "$status"
