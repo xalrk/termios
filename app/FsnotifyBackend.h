@@ -5,9 +5,10 @@
 // other apps make to mounted Files folders, so that guest watchers see them.
 //
 // Each watched host directory or file gets a dispatch vnode source on the
-// core's event-only descriptor. Folders in iCloud Drive or a file provider
-// also get an NSFilePresenter, because those providers do not always change
-// the local files (and so raise vnode events) when an item changes remotely.
+// core's event-only descriptor, and each watched directory an NSFilePresenter:
+// coordinated writers (the Files app, document-based editors, iCloud Drive and
+// file providers applying remote changes) notify presenters even when they
+// change a file in place and no vnode event reaches the directory.
 // All callbacks run on one private serial queue, never on the main thread.
 // While the app is in the background without a keep-alive, sources are
 // suspended and presenters removed; on return to the foreground the core

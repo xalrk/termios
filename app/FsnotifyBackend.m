@@ -17,8 +17,9 @@
 // the terminal or guest threads.
 static dispatch_queue_t backend_queue;
 static NSOperationQueue *presenter_queue;
-// Every live watch, touched only on backend_queue.
+// Every live watch, and the watches by resolved host path; backend_queue.
 static NSMutableSet *watches;
+static NSMutableDictionary<NSString *, NSMutableArray *> *watches_by_path;
 static bool backgrounded; // backend_queue
 
 static const unsigned long vnode_mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DELETE |
@@ -27,9 +28,11 @@ static const unsigned long vnode_mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DE
 
 @class FsnotifyWatch;
 
-// Reports coordinated changes inside a provider folder: presenters hear
-// about remote updates and saves by other apps even when no local vnode
-// changes. Only notification methods are implemented: methods that let
+// Reports coordinated changes in a watched folder: saves by the Files app
+// and document-based editors (including in-place writes to files inside the
+// folder, which change no directory entry and so raise no vnode event on it),
+// and the remote updates that iCloud Drive and file providers apply with file
+// coordination. Only notification methods are implemented: methods that let
 // writers wait for this app (relinquish, accommodate deletion, save) would
 // make other apps wait while this one is suspended.
 @interface FsnotifyPresenter : NSObject <NSFilePresenter>
@@ -45,6 +48,7 @@ static const unsigned long vnode_mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DE
 @property bool cancelled;
 @property FsnotifyPresenter *presenter;
 @property bool presenterAdded;
+@property (copy) NSString *path; // resolved host path
 - (void)report;
 @end
 
@@ -67,26 +71,32 @@ static const unsigned long vnode_mask = DISPATCH_VNODE_WRITE | DISPATCH_VNODE_DE
 }
 - (NSURL *)presentedItemURL { return _url; }
 - (NSOperationQueue *)presentedItemOperationQueue { return presenter_queue; }
+static void report_url(NSURL *url);
 - (void)presentedItemDidChange { [self.watch report]; }
 - (void)presentedItemDidMoveToURL:(NSURL *)newURL { [self.watch report]; }
-- (void)presentedSubitemDidChangeAtURL:(NSURL *)url { [self.watch report]; }
-- (void)presentedSubitemDidAppearAtURL:(NSURL *)url { [self.watch report]; }
-- (void)presentedSubitemAtURL:(NSURL *)oldURL didMoveToURL:(NSURL *)newURL { [self.watch report]; }
+- (void)presentedSubitemDidChangeAtURL:(NSURL *)url { report_url(url); }
+- (void)presentedSubitemDidAppearAtURL:(NSURL *)url { report_url(url); }
+- (void)presentedSubitemAtURL:(NSURL *)oldURL didMoveToURL:(NSURL *)newURL {
+    report_url(oldURL);
+    report_url(newURL);
+}
 - (void)presentedItemDidGainVersion:(NSFileVersion *)version { [self.watch report]; }
-- (void)presentedSubitemAtURL:(NSURL *)url didGainVersion:(NSFileVersion *)version { [self.watch report]; }
+- (void)presentedSubitemAtURL:(NSURL *)url didGainVersion:(NSFileVersion *)version { report_url(url); }
 @end
 
-// Whether a folder belongs to iCloud Drive or a file provider, where remote
-// changes may arrive without local vnode events. May consult the provider, so
-// it runs on backend_queue, never on a guest thread.
-static bool needs_presenter(NSURL *url) {
-    NSNumber *ubiquitous = nil;
-    if ([url getResourceValue:&ubiquitous forKey:NSURLIsUbiquitousItemKey error:nil] && ubiquitous.boolValue)
-        return true;
-    NSString *path = url.path;
-    return [path containsString:@"/File Provider Storage/"] ||
-        [path containsString:@"/Library/CloudStorage/"] ||
-        [path containsString:@"/Mobile Documents/"];
+static NSString *resolved(NSString *path) {
+    return path.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+}
+
+// A change at url concerns the watches of url itself and of its folder.
+// Presenters of ancestors hear about deeper items too; those map to nothing
+// or to a watch of their own folder. backend_queue.
+static void report_url(NSURL *url) {
+    NSString *path = resolved(url.path);
+    for (NSString *key in @[path, path.stringByDeletingLastPathComponent]) {
+        for (FsnotifyWatch *w in watches_by_path[key])
+            [w report];
+    }
 }
 
 static void add_presenter(FsnotifyWatch *w) {
@@ -131,13 +141,18 @@ static void *apple_watch(int host_fd, bool is_dir, struct fsnotify_host_target *
         } else {
             dispatch_resume(source);
         }
+        if (hostPath != nil) {
+            w.path = resolved(hostPath);
+            NSMutableArray *list = watches_by_path[w.path];
+            if (list == nil)
+                watches_by_path[w.path] = list = [NSMutableArray new];
+            [list addObject:w];
+        }
         if (is_dir && hostPath != nil) {
             NSURL *url = [NSURL fileURLWithPath:hostPath isDirectory:YES];
-            if (needs_presenter(url)) {
-                w.presenter = [[FsnotifyPresenter alloc] initWithURL:url watch:w];
-                if (!backgrounded)
-                    add_presenter(w);
-            }
+            w.presenter = [[FsnotifyPresenter alloc] initWithURL:url watch:w];
+            if (!backgrounded)
+                add_presenter(w);
         }
     });
     return (__bridge_retained void *) w;
@@ -157,6 +172,12 @@ static void apple_unwatch(void *handle) {
             dispatch_resume(w.source);
         }
         [watches removeObject:w];
+        if (w.path != nil) {
+            NSMutableArray *list = watches_by_path[w.path];
+            [list removeObject:w];
+            if (list.count == 0)
+                [watches_by_path removeObjectForKey:w.path];
+        }
     });
 }
 
@@ -204,6 +225,7 @@ void fsnotify_backend_install(void) {
         presenter_queue.underlyingQueue = backend_queue;
         presenter_queue.maxConcurrentOperationCount = 1;
         watches = [NSMutableSet new];
+        watches_by_path = [NSMutableDictionary new];
 
         // One descriptor per watched host object: keep them to a quarter of
         // the soft limit (the guest's own files use the same table), between
