@@ -36,7 +36,7 @@ jobs:
       - name: Style of the maintained documents
         run: |
           python3 tools/docs-check/docs_check.py style
-          python3 tools/docs-check/docs_check.py style docs/guest-commands/*.md
+          python3 tools/docs-check/docs_check.py style docs/guest-commands/*.md docs/manual/*.md
 
       - name: termios subcommands against app/GuestCommands.m
         run: python3 tools/docs-check/docs_check.py commands
