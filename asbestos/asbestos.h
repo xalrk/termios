@@ -11,7 +11,7 @@
 // Lock-free filter in front of the page hash: blocks starting or ending on
 // pages with the same low FIBER_PAGE_FILTER_BITS page-number bits. A zero
 // count proves the page has no translated blocks.
-#define FIBER_PAGE_FILTER_BITS 15
+#define FIBER_PAGE_FILTER_BITS 13
 #define FIBER_PAGE_FILTER(page) ((page) & ((1u << FIBER_PAGE_FILTER_BITS) - 1))
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
