@@ -58,7 +58,8 @@ static void expect_file(const char *path, const char *want) {
     struct fd *fd = generic_open(path, O_RDONLY_, 0);
     assert(!IS_ERR(fd));
     char buffer[64] = {0};
-    ssize_t n = fd->ops->read(fd, buffer, sizeof(buffer) - 1);
+    ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, buffer, sizeof(buffer) - 1) :
+            fd->ops->pread(fd, buffer, sizeof(buffer) - 1, 0);
     assert(n == (ssize_t) strlen(want) && strcmp(buffer, want) == 0);
     fd_close(fd);
 }
