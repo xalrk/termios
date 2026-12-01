@@ -126,12 +126,11 @@ jobs:
             minutes: 40
             known: ''
             note: >-
-              The unfiltered `test-arm64-cli-corner-smoke` passes without testing
-              anything: it detects the guest platform from the last output line,
-              which is now the emulator's `GUEST_SHUTDOWN:` line, so every package
-              is reported unavailable. Read the `~filtered` row.
+              The first row installs every package into the shared rootfs (about
+              14 minutes on the runner); the `~filtered` row reuses them and runs
+              faster.
             targets: |
-              test-arm64-cli-corner-smoke 600 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
+              test-arm64-cli-corner-smoke 1800 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
               test-arm64-cli-corner-smoke~filtered 1800 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
           # Interpreter versus native speed (tests/linux-ci/bench.py).
           - suite: bench
