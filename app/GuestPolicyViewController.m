@@ -1,0 +1,645 @@
+// Settings for guest permissions (see GuestPolicyViewController.h). Every
+// change goes through apply_change, which asks for device owner
+// authentication when the change grants something permanent or turns safe
+// mode off.
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+
+#import <UIKit/UIKit.h>
+#import "GuestPolicyViewController.h"
+#import "GuestPolicy.h"
+#import "GuestConsent.h"
+#import "GuestActivity.h"
+#include "LocationKeepAlive.h"
+
+#define SETTINGS_INERT 0.6
+
+// --- Policy changes ---
+
+static NSMutableData *policy_snapshot(void) {
+    NSMutableData *data = [NSMutableData dataWithLength:sizeof(struct guest_policy)];
+    guest_policy_copy(data.mutableBytes);
+    return data;
+}
+
+static void show_message(UIViewController *controller, NSString *title, NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [controller presentViewController:alert animated:YES completion:nil];
+}
+
+// Applies change to a copy of the policy. done gets YES when it was applied.
+static void apply_change(UIViewController *controller, NSString *reason, BOOL (^change)(struct guest_policy *policy),
+        void (^done)(BOOL applied)) {
+    NSMutableData *before = policy_snapshot();
+    NSMutableData *after = [before mutableCopy];
+    if (!change(after.mutableBytes)) {
+        show_message(controller, @"Not Changed", @"That value is not valid here.");
+        if (done != nil)
+            done(NO);
+        return;
+    }
+    void (^commit)(void) = ^{
+        if (!guest_policy_apply(after.bytes))
+            show_message(controller, @"Not Saved", @(guest_policy_storage_description()));
+        if (done != nil)
+            done(YES);
+    };
+    if (!guest_policy_change_needs_auth(before.bytes, after.bytes)) {
+        commit();
+        return;
+    }
+    guest_consent_authenticate(reason, ^(BOOL success, NSString *error) {
+        if (success) {
+            commit();
+            return;
+        }
+        show_message(controller, @"Not Changed", error ?: @"Authentication failed.");
+        if (done != nil)
+            done(NO);
+    });
+}
+
+static NSString *level_text(const struct guest_policy *policy, enum guest_capability capability) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    if (info->list_only)
+        return @"Listed only";
+    return @(guest_level_title(policy->levels[capability]));
+}
+
+static NSString *list_title(enum guest_capability capability) {
+    switch (capability) {
+        case GUEST_CAP_OPEN_WEB: return @"Web Hosts";
+        case GUEST_CAP_OPEN_SCHEME: return @"Other Apps' Link Types";
+        case GUEST_CAP_SHORTCUT: return @"Shortcuts";
+        case GUEST_CAP_PREVIEW_REMOTE: return @"Preview Hosts";
+        default: return @"";
+    }
+}
+
+static NSString *key_prompt(enum guest_capability capability) {
+    switch (guest_capability_get(capability)->key_kind) {
+        case GUEST_KEY_HOST: return @"Host name, such as github.com";
+        case GUEST_KEY_SCHEME: return @"URL scheme, such as mailto";
+        case GUEST_KEY_NAME: return @"Shortcut name, exactly as in Shortcuts";
+        case GUEST_KEY_NONE: break;
+    }
+    return @"";
+}
+
+// --- Level picker ---
+
+@interface GuestLevelViewController : UITableViewController
+- (instancetype)initWithCapability:(enum guest_capability)capability;
+@end
+
+@implementation GuestLevelViewController {
+    enum guest_capability _capability;
+    NSArray<NSNumber *> *_levels;
+}
+
+- (instancetype)initWithCapability:(enum guest_capability)capability {
+    if (self = [super initWithStyle:UITableViewStyleInsetGrouped]) {
+        _capability = capability;
+        const struct guest_capability_info *info = guest_capability_get(capability);
+        NSMutableArray *levels = [NSMutableArray array];
+        for (int level = 0; level < GUEST_LEVEL_COUNT; level++) {
+            if (info->levels & GUEST_LEVEL_BIT(level))
+                [levels addObject:@(level)];
+        }
+        _levels = levels;
+        self.title = @(info->title);
+    }
+    return self;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger) _levels.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    const struct guest_capability_info *info = guest_capability_get(_capability);
+    NSMutableString *text = [NSMutableString stringWithString:@(info->summary)];
+    if (info->list_only)
+        [text appendString:@" Add link types to the allow-list to allow them."];
+    if (info->auth_always)
+        [text appendString:@" Choosing Always needs Face ID, Touch ID or the passcode."];
+    if (info->auth_every_use)
+        [text appendString:@" Every grant needs Face ID, Touch ID or the passcode."];
+    return text;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSMutableData *policy = policy_snapshot();
+    const struct guest_policy *value = policy.bytes;
+    int level = _levels[(NSUInteger) indexPath.row].intValue;
+    cell.textLabel.text = @(guest_level_title(level));
+    cell.accessoryType = value->levels[_capability] == level ? UITableViewCellAccessoryCheckmark :
+            UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    int level = _levels[(NSUInteger) indexPath.row].intValue;
+    enum guest_capability capability = _capability;
+    apply_change(self, [@"Change what Linux programs may do: " stringByAppendingString:self.title],
+            ^BOOL(struct guest_policy *policy) {
+        return guest_policy_set_level(policy, capability, level);
+    }, ^(BOOL applied) {
+        [tableView reloadData];
+    });
+}
+
+@end
+
+// --- Allow-list ---
+
+@interface GuestListViewController : UITableViewController
+- (instancetype)initWithCapability:(enum guest_capability)capability;
+@end
+
+@implementation GuestListViewController {
+    enum guest_capability _capability;
+    NSArray<NSString *> *_keys;
+    NSArray<NSNumber *> *_entryLevels;
+}
+
+- (instancetype)initWithCapability:(enum guest_capability)capability {
+    if (self = [super initWithStyle:UITableViewStyleInsetGrouped]) {
+        _capability = capability;
+        self.title = list_title(capability);
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addEntry)];
+    [self reload];
+}
+
+- (void)reload {
+    NSMutableData *policy = policy_snapshot();
+    const struct guest_policy *value = policy.bytes;
+    const struct guest_policy_list *list = &value->lists[guest_policy_list_index(_capability)];
+    NSMutableArray *keys = [NSMutableArray array], *levels = [NSMutableArray array];
+    for (unsigned i = 0; i < list->count; i++) {
+        NSString *key = [NSString stringWithUTF8String:list->entries[i].key];
+        if (key == nil)
+            continue;
+        [keys addObject:key];
+        [levels addObject:@(list->entries[i].level)];
+    }
+    _keys = keys;
+    _entryLevels = levels;
+    [self.tableView reloadData];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger) _keys.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    NSMutableString *text = [NSMutableString stringWithString:
+            @"Always opens without asking and needs Face ID, Touch ID or the passcode to add; Off refuses."];
+    if (_capability == GUEST_CAP_OPEN_SCHEME) {
+        NSMutableArray *denied = [NSMutableArray array];
+        for (const char *const *scheme = guest_hard_denied_schemes(); *scheme != NULL; scheme++)
+            [denied addObject:@(*scheme)];
+        [text appendFormat:@" http and https are under Web Hosts. Never allowed: %@.",
+                [denied componentsJoinedByString:@", "]];
+    }
+    return text;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.textLabel.text = _keys[(NSUInteger) indexPath.row];
+    cell.textLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    cell.detailTextLabel.text = @(guest_level_title(_entryLevels[(NSUInteger) indexPath.row].intValue));
+    return cell;
+}
+
+- (void)chooseLevelForKey:(NSString *)key sourceView:(UIView *)source existing:(BOOL)existing {
+    const struct guest_capability_info *info = guest_capability_get(_capability);
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:key message:nil
+            preferredStyle:UIAlertControllerStyleActionSheet];
+    enum guest_capability capability = _capability;
+    for (int level = 0; level < GUEST_LEVEL_COUNT; level++) {
+        if (!(info->key_levels & GUEST_LEVEL_BIT(level)))
+            continue;
+        [sheet addAction:[UIAlertAction actionWithTitle:@(guest_level_title(level)) style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+            apply_change(self, [@"Allow Linux programs to use " stringByAppendingString:key],
+                    ^BOOL(struct guest_policy *policy) {
+                return guest_policy_set_entry(policy, capability, key.UTF8String, level);
+            }, ^(BOOL applied) {
+                [self reload];
+            });
+        }]];
+    }
+    if (existing) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *action) {
+            apply_change(self, @"", ^BOOL(struct guest_policy *policy) {
+                return guest_policy_remove_entry(policy, capability, key.UTF8String);
+            }, ^(BOOL applied) {
+                [self reload];
+            });
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = source;
+    sheet.popoverPresentationController.sourceRect = source.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    [self chooseLevelForKey:_keys[(NSUInteger) indexPath.row] sourceView:[tableView cellForRowAtIndexPath:indexPath]
+            existing:YES];
+}
+
+- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style
+        forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (style != UITableViewCellEditingStyleDelete)
+        return;
+    NSString *key = _keys[(NSUInteger) indexPath.row];
+    enum guest_capability capability = _capability;
+    apply_change(self, @"", ^BOOL(struct guest_policy *policy) {
+        return guest_policy_remove_entry(policy, capability, key.UTF8String);
+    }, ^(BOOL applied) {
+        [self reload];
+    });
+}
+
+- (void)addEntry {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Add" message:key_prompt(_capability)
+            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Next" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+        NSString *text = [weakAlert.textFields.firstObject.text
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        char key[GUEST_POLICY_KEY_MAX];
+        if (!guest_policy_canonical_key(self->_capability, text.UTF8String ?: "", key, sizeof(key))) {
+            show_message(self, @"Not Added", @"That is not a valid entry for this list.");
+            return;
+        }
+        [self chooseLevelForKey:@(key) sourceView:self.view existing:NO];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
+// --- Activity ---
+
+@interface GuestActivityViewController : UITableViewController
+@end
+
+@implementation GuestActivityViewController {
+    NSArray<GuestActivityEntry *> *_entries;
+    NSDateFormatter *_formatter;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Activity";
+    _formatter = [NSDateFormatter new];
+    _formatter.dateStyle = NSDateFormatterNoStyle;
+    _formatter.timeStyle = NSDateFormatterMediumStyle;
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Clear"
+            style:UIBarButtonItemStylePlain target:self action:@selector(clear)];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(reload)
+            name:GuestActivityChangedNotification object:nil];
+    [self reload];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)reload {
+    _entries = guest_activity_entries();
+    [self.tableView reloadData];
+}
+
+- (void)clear {
+    guest_activity_clear();
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger) _entries.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return [NSString stringWithFormat:@"The latest %d requests since TermiOS started, newest first. Process "
+            "names are given by the programs themselves.", GUEST_ACTIVITY_LIMIT];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    GuestActivityEntry *entry = _entries[(NSUInteger) indexPath.row];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.textLabel.numberOfLines = 0;
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  %@: %@", [_formatter stringFromDate:entry.date],
+            entry.capability, entry.decision];
+    cell.textLabel.textColor = entry.allowed ? UIColor.labelColor : UIColor.systemRedColor;
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.text = entry.target.length > 0 ?
+            [NSString stringWithFormat:@"%@\n%@", entry.target, entry.process] : entry.process;
+    return cell;
+}
+
+@end
+
+// --- Main screen ---
+
+enum {
+    SECTION_SAFE,
+    SECTION_CAPABILITIES,
+    SECTION_LISTS,
+    SECTION_ACTIVITY,
+    SECTION_SESSION,
+    SECTION_COUNT,
+};
+
+static const enum guest_capability listed_capabilities[] = {
+    GUEST_CAP_OPEN_WEB, GUEST_CAP_OPEN_SCHEME, GUEST_CAP_SHORTCUT, GUEST_CAP_PREVIEW_REMOTE,
+};
+#define LISTED_COUNT (sizeof(listed_capabilities) / sizeof(listed_capabilities[0]))
+
+@interface GuestPolicyViewController () <UIAdaptivePresentationControllerDelegate>
+@property (nonatomic) BOOL inertOnAppear;
+@property (nonatomic, copy) void (^closed)(void);
+@end
+
+@implementation GuestPolicyViewController {
+    NSMutableData *_policy;
+    UISwitch *_safeSwitch;
+    UISwitch *_testSwitch;
+}
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Permissions";
+    _safeSwitch = [UISwitch new];
+    [_safeSwitch addTarget:self action:@selector(safeModeChanged) forControlEvents:UIControlEventValueChanged];
+    _testSwitch = [UISwitch new];
+    [_testSwitch addTarget:self action:@selector(testChanged) forControlEvents:UIControlEventValueChanged];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(reload) name:GuestPolicyChangedNotification object:nil];
+    [center addObserver:self selector:@selector(reload) name:GuestActivityChangedNotification object:nil];
+    [self reload];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reload];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!self.inertOnAppear)
+        return;
+    self.inertOnAppear = NO;
+    UIView *view = self.navigationController.view ?: self.view;
+    view.userInteractionEnabled = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (SETTINGS_INERT * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        view.userInteractionEnabled = YES;
+    });
+}
+
+- (void)reload {
+    _policy = policy_snapshot();
+    const struct guest_policy *value = _policy.bytes;
+    _safeSwitch.on = value->safe_mode;
+    _testSwitch.on = guest_policy_test_requests_enabled();
+    [self.tableView reloadData];
+}
+
+- (void)done {
+    void (^closed)(void) = self.closed;
+    self.closed = nil;
+    [self dismissViewControllerAnimated:YES completion:closed];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    void (^closed)(void) = self.closed;
+    self.closed = nil;
+    if (closed != nil)
+        closed();
+}
+
+- (void)safeModeChanged {
+    BOOL on = _safeSwitch.on;
+    apply_change(self, @"Turn off safe mode for Linux programs", ^BOOL(struct guest_policy *policy) {
+        policy->safe_mode = on;
+        return YES;
+    }, ^(BOOL applied) {
+        if (applied && on) {
+            guest_policy_clear_session();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                location_keepalive_set(false);
+            });
+        }
+        [self reload];
+    });
+}
+
+- (void)testChanged {
+    guest_policy_set_test_requests_enabled(_testSwitch.on);
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return SECTION_COUNT;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    switch (section) {
+        case SECTION_SAFE: return 2;
+        case SECTION_CAPABILITIES: return GUEST_CAP_COUNT;
+        case SECTION_LISTS: return (NSInteger) LISTED_COUNT;
+        case SECTION_ACTIVITY: return 1;
+        case SECTION_SESSION: return 2;
+    }
+    return 0;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case SECTION_CAPABILITIES: return @"What Linux programs may do";
+        case SECTION_LISTS: return @"Allow-lists";
+        case SECTION_SESSION: return @"This session";
+    }
+    return nil;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    switch (section) {
+        case SECTION_SAFE:
+            return @"In safe mode Linux programs can only read device information and play haptics. Turning it "
+                    "off needs Face ID, Touch ID or the passcode. Settings are kept in the Keychain on this device.";
+        case SECTION_CAPABILITIES:
+            return @"Always needs Face ID, Touch ID or the passcode for features that reach outside TermiOS. "
+                    "Shortcuts, installer, settings, file, script and data links are never opened by link, "
+                    "whatever the settings.";
+        case SECTION_SESSION:
+            return @"Session permissions last until TermiOS quits. Test requests let termios-permissions test "
+                    "show a real prompt that grants nothing; they turn off when TermiOS quits.";
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    const struct guest_policy *value = _policy.bytes;
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    NSInteger row = indexPath.row;
+    switch (indexPath.section) {
+        case SECTION_SAFE:
+            if (row == 0) {
+                cell.textLabel.text = @"Safe Mode";
+                cell.accessoryView = _safeSwitch;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            } else {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = @(guest_policy_storage_description());
+                cell.textLabel.numberOfLines = 0;
+                cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                cell.textLabel.textColor = guest_policy_storage_state() == GUEST_POLICY_STORED ||
+                        guest_policy_storage_state() == GUEST_POLICY_DEFAULTS ? UIColor.secondaryLabelColor :
+                        UIColor.systemRedColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            }
+            break;
+        case SECTION_CAPABILITIES: {
+            const struct guest_capability_info *info = guest_capability_get((enum guest_capability) row);
+            cell.textLabel.text = @(info->title);
+            cell.detailTextLabel.text = value->safe_mode && !info->safe_mode ? @"Safe mode" :
+                    level_text(value, (enum guest_capability) row);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        }
+        case SECTION_LISTS: {
+            enum guest_capability capability = listed_capabilities[row];
+            cell.textLabel.text = list_title(capability);
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%u",
+                    value->lists[guest_policy_list_index(capability)].count];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        }
+        case SECTION_ACTIVITY:
+            cell.textLabel.text = @"Activity";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long) guest_activity_entries().count];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            break;
+        case SECTION_SESSION:
+            if (row == 0) {
+                cell.textLabel.text = @"Forget Session Permissions";
+                cell.textLabel.textColor = cell.tintColor;
+            } else {
+                cell.textLabel.text = @"Test Requests";
+                cell.accessoryView = _testSwitch;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            }
+            break;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    UIViewController *next = nil;
+    switch (indexPath.section) {
+        case SECTION_CAPABILITIES:
+            next = [[GuestLevelViewController alloc] initWithCapability:(enum guest_capability) indexPath.row];
+            break;
+        case SECTION_LISTS:
+            next = [[GuestListViewController alloc] initWithCapability:listed_capabilities[indexPath.row]];
+            break;
+        case SECTION_ACTIVITY:
+            next = [[GuestActivityViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            break;
+        case SECTION_SESSION:
+            if (indexPath.row == 0) {
+                guest_policy_clear_session();
+                show_message(self, @"Session Permissions Forgotten",
+                        @"Linux programs will be asked again where the settings say so.");
+            }
+            break;
+    }
+    if (next != nil)
+        [self.navigationController pushViewController:next animated:YES];
+}
+
+@end
+
+// --- Presentation ---
+
+static UIViewController *settings_presenter(void) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+        return nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive ||
+                ![scene isKindOfClass:UIWindowScene.class])
+            continue;
+        UIWindow *window = nil;
+        for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
+            if (guest_policy_owns_window(candidate))
+                continue;
+            if (candidate.isKeyWindow || window == nil)
+                window = candidate;
+        }
+        UIViewController *controller = window.rootViewController;
+        while (controller.presentedViewController != nil)
+            controller = controller.presentedViewController;
+        return controller;
+    }
+    return nil;
+}
+
+UIViewController *guest_policy_settings_controller(BOOL from_guest, BOOL activity, void (^closed)(void)) {
+    GuestPolicyViewController *settings = [GuestPolicyViewController new];
+    settings.inertOnAppear = from_guest;
+    settings.closed = closed;
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:settings];
+    navigation.presentationController.delegate = settings;
+    settings.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:settings action:@selector(done)];
+    if (activity)
+        [navigation pushViewController:[[GuestActivityViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]
+                animated:NO];
+    return navigation;
+}
+
+BOOL guest_policy_settings_present(BOOL from_guest, BOOL activity) {
+    if (guest_consent_showing())
+        return NO;
+    UIViewController *presenter = settings_presenter();
+    if (presenter == nil || presenter.isBeingPresented || presenter.isBeingDismissed)
+        return NO;
+    [presenter presentViewController:guest_policy_settings_controller(from_guest, activity, nil) animated:YES
+            completion:nil];
+    return YES;
+}
+
+#endif
