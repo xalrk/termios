@@ -461,8 +461,9 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         [self.scrollbarView setContentOffset:CGPointMake(0, newOffset) animated:NO];
         self.updatingTerminalScroll = NO;
     } else if ([message.name isEqualToString:@"openLink"]) {
+        // A tapped link: shown in full before anything opens.
         if ([message.body isKindOfClass:NSString.class])
-            [UIApplication openURL:message.body];
+            [self confirmOpenLink:message.body];
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
@@ -747,18 +748,7 @@ static BOOL consumeStickyKey(UIButton *key) {
             [weakSelf deliverPaste:oneLine];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    UIViewController *presenter = nil;
-    for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UIViewController.class]) {
-            presenter = (UIViewController *) responder;
-            break;
-        }
-    }
-    while (presenter.presentedViewController != nil)
-        presenter = presenter.presentedViewController;
-    if (presenter == nil)
-        return;
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [self presentAlert:alert];
 }
 
 - (void)deliverPaste:(NSString *)string {
@@ -881,13 +871,54 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     NSString *link = self.linkAtPress;
     if (link == nil)
         return [UIMenu menuWithChildren:items];
-    UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
+    UIAction *open = [UIAction actionWithTitle:@"Open Link…" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
         [view clearTerminalSelection];
-        if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
-            [UIApplication openURL:link];
+        [view confirmOpenLink:link];
     }];
     [items insertObject:open atIndex:0];
     return [UIMenu menuWithChildren:items];
+}
+
+// Terminal output chooses link text and targets (an OSC 8 link can show one
+// address and point to another), so the full address, with its host on a
+// line of its own, is shown before it opens; https links may open another
+// app (universal links), which happens only after this.
+- (void)confirmOpenLink:(NSString *)text {
+    NSURL *url = [NSURL URLWithString:text];
+    if (terminalLinkRefusal(url) != nil)
+        return;
+    NSString *address = url.absoluteString;
+    NSCharacterSet *controls = [NSCharacterSet controlCharacterSet];
+    address = [[address componentsSeparatedByCharactersInSet:controls] componentsJoinedByString:@""];
+    if (address.length > 600)
+        address = [[address substringToIndex:[address rangeOfComposedCharacterSequenceAtIndex:599].location] stringByAppendingString:@"…"];
+    NSString *host = [[url.host ?: @"" componentsSeparatedByCharactersInSet:controls] componentsJoinedByString:@""];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Open %@?", host]
+                                                                   message:[NSString stringWithFormat:@"%@%@\n\n%@",
+                                                                            [url.scheme.lowercaseString isEqualToString:@"http"] ? @"Not encrypted (http). " : @"",
+                                                                            @"A program printed this link:", address]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Open" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.URL = url;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentAlert:alert];
+}
+
+- (void)presentAlert:(UIAlertController *)alert {
+    UIViewController *presenter = nil;
+    for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            presenter = (UIViewController *) responder;
+            break;
+        }
+    }
+    while (presenter.presentedViewController != nil)
+        presenter = presenter.presentedViewController;
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)clearTerminalSelection {

@@ -918,13 +918,19 @@ if (typeof module === 'object' && module.exports)
             const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             const tap = TerminalBridgeHelpers.isTap(touchStart, end);
             touchStart = null;
+            let link = null;
             if (term.hasSelection())
                 term.clearSelection();
-            else if (tap)
-                clickAt(end.x, end.y);
+            else if (tap && !clickAt(end.x, end.y))
+                link = window.exports.linkAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();
-            native.focus();
+            // A tap on a link asks the app to confirm opening it; any other
+            // tap brings up the keyboard.
+            if (link)
+                native.openLink(link);
+            else
+                native.focus();
         }, {capture: true});
         terminalElement.addEventListener('touchcancel', () => {
             touchStart = null;

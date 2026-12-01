@@ -441,6 +441,29 @@ async function main() {
             expectEqual((await named('log')).filter((line) => /error|failed/i.test(line)), [], 'no errors');
         });
 
+        await check('a tap on a link asks the app to open it instead of focusing', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const tap = async (x, y) => {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            };
+            await write(`${ESC}c${ESC}[2J${ESC}[Hsee ${ESC}]8;;https://real.example/x\x07https://shown.example${ESC}]8;;\x07 now\r\n`);
+            await settle();
+            await clear();
+            const [x, y] = await cellPoint(8, 0);
+            await tap(x, y);
+            expectEqual(await named('openLink'), ['https://real.example/x'], 'the real target, not the text');
+            expectEqual((await named('focus')).length, 0, 'no keyboard for a link tap');
+            await clear();
+            const [x2, y2] = await cellPoint(1, 3);
+            await tap(x2, y2);
+            expectEqual(await named('openLink'), [], 'no link');
+            expectEqual((await named('focus')).length, 1, 'keyboard for another tap');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
