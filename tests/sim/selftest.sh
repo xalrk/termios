@@ -280,6 +280,8 @@ if command -v python3 >/dev/null 2>&1; then
     # columns as an error.
     ws=$(python3 -c 'import fcntl, struct, termios; print("rows %d cols %d" % struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2])' 2>&1)
     result INFO winsize "TIOCGWINSZ on the session terminal: $ws"
+    attrs=$(python3 -c 'import termios; a = termios.tcgetattr(0); print("iflag %#o oflag %#o cflag %#o lflag %#o ispeed %d ospeed %d" % tuple(a[:6]))' 2>&1)
+    result INFO tcgetattr "TCGETS on the session terminal: $attrs"
 fi
 
 # ---------------------------------------------------------------------------
@@ -350,7 +352,8 @@ check open-settings-refused 2 20 termios open -a prefs:root=General
 check dialog-usage 2 20 termios-dialog frobnicate
 timeout 30 termios-dialog confirm -T 6 "TermiOS self-test: this alert closes itself" </dev/null >"$LOGS/dialog-timeout.out" 2>&1 &
 dialog=$!
-shot dialog 3
+sleep 2
+shot dialog 2
 wait $dialog
 rc=$?
 if [ $rc = 4 ]; then
@@ -433,7 +436,8 @@ else
         timeout 90 termios-preview http://127.0.0.1:8000/ -s "$WORK/page.png" -e 'document.title' -c -w 4 -T 30 \
             </dev/null >"$LOGS/preview.out" 2>&1 &
         preview=$!
-        shot preview 4
+        sleep 3
+        shot preview 2
         wait $preview
         rc=$?
         if [ $rc = 0 ]; then
@@ -557,7 +561,8 @@ stage notify "notifications (permission cannot be granted from the command line)
 
 timeout 25 termios-notify -t "TermiOS self-test" "hello from the guest" </dev/null >"$LOGS/notify.out" 2>&1 &
 notify=$!
-shot notify 4
+sleep 2
+shot notify 2
 wait $notify
 rc=$?
 case $rc in
