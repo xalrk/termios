@@ -26,7 +26,7 @@ node_questions() {
 
 profile_plan() {
     node_questions
-    ts_info "~/.npmrc: global packages go to ~/.local (no root needed), no funding or update notices"
+    ts_info "~/.npmrc: global packages go to ~/.local (no root needed); no audit, funding, progress or update requests; cached packages first"
     if [ -n "$TS_NODE_EXTRA" ]; then
         if ts_have corepack; then
             ts_info "enable through corepack: $TS_NODE_EXTRA"
@@ -43,7 +43,10 @@ profile_apply() {
     ts_block "$TS_HOME/.npmrc" npm <<EOF
 prefix=$TS_HOME/.local
 fund=false
+audit=false
+progress=false
 update-notifier=false
+prefer-offline=true
 EOF
     [ "$TS_DRY" = 1 ] || ts_own "$TS_HOME/.npmrc"
     for _pm in $TS_NODE_EXTRA; do
