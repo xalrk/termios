@@ -1307,12 +1307,11 @@ static int kill_process(struct task *task, dword_t sig, int code) {
     return kill_task(sig == 0 ? task : process_signal_target(task, sig), sig, code);
 }
 
+// Called with pids_lock held; the caller releases it.
 static int kill_group(pid_t_ pgid, dword_t sig, int code) {
     struct pid *pid = pid_get(pgid);
-    if (pid == NULL) {
-        unlock(&pids_lock);
+    if (pid == NULL)
         return _ESRCH;
-    }
     struct tgroup *tgroup;
     int err = _EPERM;
     list_for_each_entry(&pid->pgroup, tgroup, pgroup) {

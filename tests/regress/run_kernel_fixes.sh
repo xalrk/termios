@@ -206,6 +206,8 @@ check regress_threads_glibc_static 'threads: 0 failure(s)'
 build_glibc regress_threads_glibc_dynamic regress_threads dynamic
 LANES='native guest-fakefs' check regress_threads_glibc_dynamic 'threads: 0 failure(s)'
 
+host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
+
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
     exit 1
