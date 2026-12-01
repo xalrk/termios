@@ -460,13 +460,14 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     } else if ([message.name isEqualToString:@"openLink"]) {
         if ([message.body isKindOfClass:NSString.class])
             [UIApplication openURL:message.body];
-    } else if ([message.name isEqualToString:@"searchResults"]) {
-        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
-        if (body.count == 2 && [body[0] isKindOfClass:NSNumber.class] && [body[1] isKindOfClass:NSNumber.class])
-            [self showFindIndex:[body[0] integerValue] count:[body[1] integerValue]];
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
+    }
+    if ([message.name isEqualToString:@"searchResults"]) {
+        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
+        if (body.count == 2 && [body[0] isKindOfClass:NSNumber.class] && [body[1] isKindOfClass:NSNumber.class])
+            [self showFindIndex:[body[0] integerValue] count:[body[1] integerValue]];
     }
 }
 
