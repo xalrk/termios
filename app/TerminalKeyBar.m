@@ -118,8 +118,41 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     return terminal_key_spec_parse(sends.UTF8String, &spec);
 }
 
+// "Key Bar" can be written by guest programs; "Key Bar Approved" only by the
+// app. The bar shows the approved layout, and a different "Key Bar" waits
+// for the user to accept it, since a key's label and what it sends are
+// independent (a key labelled ^C could type a command and Enter).
+static NSString *const kApprovedKeysKey = @"Key Bar Approved";
+
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)keys {
-    id stored = [NSUserDefaults.standardUserDefaults objectForKey:TerminalKeyBarDefaultsKey];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id approved = [defaults objectForKey:kApprovedKeysKey];
+    if (approved == nil && [defaults objectForKey:TerminalKeyBarDefaultsKey] != nil) {
+        // Before approval existed the app was the only writer in practice.
+        approved = [defaults objectForKey:TerminalKeyBarDefaultsKey];
+        [defaults setObject:approved forKey:kApprovedKeysKey];
+    }
+    return [self validKeys:approved];
+}
+
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)pendingGuestKeys {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id stored = [defaults objectForKey:TerminalKeyBarDefaultsKey];
+    id approved = [defaults objectForKey:kApprovedKeysKey];
+    if (stored == nil || [stored isEqual:approved])
+        return nil;
+    return [self validKeys:stored];
+}
+
++ (void)acceptGuestKeys:(BOOL)accept {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (accept)
+        [defaults setObject:[defaults objectForKey:TerminalKeyBarDefaultsKey] forKey:kApprovedKeysKey];
+    else
+        [defaults setObject:[defaults objectForKey:kApprovedKeysKey] ?: [self presetNamed:@"Agents"] forKey:TerminalKeyBarDefaultsKey];
+}
+
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)validKeys:(id)stored {
     if (![stored isKindOfClass:NSArray.class])
         return [self presetNamed:@"Agents"];
     // The guest can write this preference, so take only well-formed keys.
@@ -137,6 +170,7 @@ static NSDictionary *key(NSString *label, NSString *sends) {
 }
 
 + (void)setKeys:(NSArray<NSDictionary<NSString *, NSString *> *> *)keys {
+    [NSUserDefaults.standardUserDefaults setObject:keys forKey:kApprovedKeysKey];
     [NSUserDefaults.standardUserDefaults setObject:keys forKey:TerminalKeyBarDefaultsKey];
 }
 

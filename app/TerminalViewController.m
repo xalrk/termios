@@ -79,6 +79,7 @@
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
+@property NSArray *askedGuestKeys;
 @property NSArray *fixedBarButtons;
 @property unsigned arrowModifiers;
 @property BOOL arrowModifiersHeld;
@@ -193,6 +194,7 @@
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self askAboutGuestKeys];
 }
 
 #pragma mark Sessions
@@ -1241,7 +1243,38 @@ static BOOL previousRunEndedUncleanly(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![TerminalKeyBar.keys isEqualToArray:self.extraKeys])
             [self reloadExtraKeys];
+        [self askAboutGuestKeys];
     });
+}
+
+// A key bar written by a Linux program takes effect only once the user has
+// seen what its keys send. Asked once per different layout.
+- (void)askAboutGuestKeys {
+    NSArray<NSDictionary<NSString *, NSString *> *> *pending = TerminalKeyBar.pendingGuestKeys;
+    if (pending == nil || [pending isEqual:self.askedGuestKeys] || self.presentedViewController != nil ||
+        self.view.window == nil)
+        return;
+    self.askedGuestKeys = pending;
+    NSMutableArray<NSString *> *lines = [NSMutableArray new];
+    for (NSDictionary *entry in pending) {
+        if (lines.count == 12) {
+            [lines addObject:[NSString stringWithFormat:@"and %lu more", (unsigned long) (pending.count - 12)]];
+            break;
+        }
+        [lines addObject:[NSString stringWithFormat:@"%@  →  %@", entry[@"label"], entry[@"sends"]]];
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Key Bar Changed by a Linux Program"
+                                                                   message:[NSString stringWithFormat:@"Use these keys? Each shows its label and what it sends.\n\n%@",
+                                                                            [lines componentsJoinedByString:@"\n"]]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Keep Current Keys" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        [TerminalKeyBar acceptGuestKeys:NO];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Use New Keys" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [TerminalKeyBar acceptGuestKeys:YES];
+        [self reloadExtraKeys];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)reloadExtraKeys {
