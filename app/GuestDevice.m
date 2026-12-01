@@ -13,7 +13,7 @@
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
 
-// --- termios-info ---
+// --- termios info ---
 
 static NSString *sysctl_string(const char *name) {
     char value[256];
@@ -105,7 +105,7 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     return 0;
 }
 
-// --- termios-haptic ---
+// --- termios haptic ---
 
 int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
@@ -151,7 +151,7 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     return 0;
 }
 
-// --- termios-say ---
+// --- termios say ---
 
 // One synthesizer for all speech, so concurrent commands queue their text
 // instead of talking over each other. Main thread only.

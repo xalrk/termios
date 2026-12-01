@@ -1,4 +1,4 @@
-// termios-permissions: prints the permission policy as JSON, opens the
+// termios permissions: prints the permission policy as JSON, opens the
 // native settings, and with test requests turned on in settings, runs one
 // request through the broker as a test. It cannot change the policy.
 

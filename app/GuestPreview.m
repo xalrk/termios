@@ -1,4 +1,4 @@
-// termios-preview: shows a web page, typically one served from the guest, in a
+// termios preview: shows a web page, typically one served from the guest, in a
 // sheet with a WKWebView, and optionally reports its console output, evaluates
 // a script and saves a snapshot so a program can check what the page shows.
 //

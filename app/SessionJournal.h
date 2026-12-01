@@ -15,12 +15,12 @@
 //   gaps.log        each stretch of time the app was frozen
 //   memory.json     the app's memory budget and the latest pressure level
 //   memory.log      one line per memory warning
-//   keepalive.json  the keep-alive status, as termios-keepalive status --json
+//   keepalive.json  the keep-alive status, as termios keepalive status --json
 //   exit-counts.json  MetricKit termination counts
 //   metrickit.json  the latest MetricKit payloads, as a JSON array
 //
-// Questions and answers of termios-notify --ask stay private; guest programs
-// reach them only through termios-notify.
+// Questions and answers of termios notify --ask stay private; guest programs
+// reach them only through termios notify.
 //
 // The functions are declared in KeepAliveInternal.h.
 

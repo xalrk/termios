@@ -502,7 +502,7 @@ static const enum guest_capability listed_capabilities[] = {
         guest_policy_set_test_requests_enabled(false);
         return;
     }
-    confirm_and_authenticate(self, @"Let termios-permissions test show permission prompts", ^(BOOL success) {
+    confirm_and_authenticate(self, @"Let termios permissions test show permission prompts", ^(BOOL success) {
         guest_policy_set_test_requests_enabled(success);
         [self reload];
     });
@@ -542,7 +542,7 @@ static const enum guest_capability listed_capabilities[] = {
                     "Shortcuts, installer, settings, file, script and data links are never opened by link, "
                     "whatever the settings.";
         case SECTION_SESSION:
-            return @"Session permissions last until Termios quits. Test requests let termios-permissions test "
+            return @"Session permissions last until Termios quits. Test requests let termios permissions test "
                     "show a real prompt that grants nothing; they turn off when Termios quits.";
     }
     return nil;

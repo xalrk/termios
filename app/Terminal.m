@@ -158,8 +158,8 @@ BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail) {
 }
 
 void TerminalPostGuestNotification(NSString *title, NSString *body) {
-    // Same labelling as termios-notify. Terminal output never triggers the
-    // permission prompt; termios-notify asks for it.
+    // Same labelling as termios notify. Terminal output never triggers the
+    // permission prompt; termios notify asks for it.
     if (!TerminalOutputMayUse(TerminalCapabilityNotify, @"notification from terminal output"))
         return;
     static TerminalNotificationPresenter *presenter;

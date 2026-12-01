@@ -1,4 +1,4 @@
-// termios-dialog: native alerts for confirmation, text input and choices.
+// termios dialog: native alerts for confirmation, text input and choices.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 

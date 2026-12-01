@@ -1,4 +1,4 @@
-// termios-shortcut: runs one of the user's Shortcuts through the documented
+// termios shortcut: runs one of the user's Shortcuts through the documented
 // shortcuts://x-callback-url/run-shortcut URL. Shortcuts reports back by
 // opening termios://x-callback/shortcut/ID/OUTCOME, adding "result" (the
 // shortcut's text output) on success and "errorMessage" on error.

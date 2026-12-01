@@ -1,4 +1,4 @@
-// termios-share and termios-open-in: hand guest text and files to other apps.
+// termios share and termios open-in: hand guest text and files to other apps.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -20,7 +20,7 @@ static void anchor_popover(UIPopoverPresentationController *popover, UIViewContr
     popover.permittedArrowDirections = 0;
 }
 
-// --- termios-share ---
+// --- termios share ---
 
 @interface TermiosShareItem : NSObject <UIActivityItemSource>
 @property id item;
@@ -126,7 +126,7 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     }
 }
 
-// --- termios-open-in ---
+// --- termios open-in ---
 
 @interface TermiosOpenInSession : NSObject <UIDocumentInteractionControllerDelegate>
 @property UIDocumentInteractionController *controller;

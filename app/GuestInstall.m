@@ -1,4 +1,4 @@
-// termios-install-ipa: hands an app package (.ipa) to an installer app. By
+// termios install-ipa: hands an app package (.ipa) to an installer app. By
 // default through the system open-in menu, which is itself the user's choice.
 // With --via livecontainer or sidestore, through the installer's install link
 // (scheme://install?url=...): only after a native confirmation that shows the

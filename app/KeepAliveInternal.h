@@ -48,7 +48,7 @@ void journal_set(NSString *key, id value);
 // Writes JSON atomically to NAME in the private state directory and updates
 // the export of the same name.
 void journal_write_json(NSString *name, NSDictionary *object);
-// Appends "TIME EVENT DETAIL" to events.log and wakes `termios-keepalive
+// Appends "TIME EVENT DETAIL" to events.log and wakes `termios keepalive
 // wait-event` waiters. Any thread.
 void journal_event(NSString *event, NSString *detail);
 // Waits up to seconds (0: no limit) for an event with a sequence number above
@@ -111,7 +111,7 @@ void guest_notify_launch(void);
 // Posts a plain notification if permission was already given; never asks.
 // quiet: no sound, passive interruption level. from_guest: the text came from
 // a guest program (a job label), so the notification carries the subtitle
-// "From a Linux program", as termios-notify's do.
+// "From a Linux program", as termios notify's do.
 void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet, bool from_guest);
 // "authorized", "denied", "not determined", "provisional" or "unknown".
 NSString *guest_notify_authorization(void);

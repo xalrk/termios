@@ -1,4 +1,4 @@
-// Background keep-alive coordinator and the termios-keepalive command (see
+// Background keep-alive coordinator and the termios keepalive command (see
 // KeepAlive.h and docs/BACKGROUND.md). All coordinator state lives on the main
 // thread; command handlers run on guest threads and hop there.
 
@@ -664,7 +664,7 @@ static void did_enter_background(void) {
             unsigned long count = jobs.count;
             if (count > 0) {
                 NSString *advice = keepalive_disabled() ? @"Keep-alive is turned off in Termios." :
-                        @"termios-keepalive on keeps it running.";
+                        @"termios keepalive on keeps it running.";
                 guest_notify_post(@"termios-suspending", @"Termios is being suspended",
                         [NSString stringWithFormat:@"%lu busy job%s will pause until Termios is opened again. %@",
                         count, count == 1 ? "" : "s", advice], false, false);
@@ -1102,7 +1102,7 @@ static void keepalive_help(int fd, const char *name) {
     dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
     dprintf(fd, "Keeps Termios running in the background. MODE is auto (default), location, audio,\n"
             "continued, both, off, or a comma-separated list. \"off\" still holds the app while a\n"
-            "job is busy (termios-busy); \"mode off\" holds nothing. See docs/BACKGROUND.md.\n");
+            "job is busy (termios busy); \"mode off\" holds nothing. See docs/BACKGROUND.md.\n");
 }
 
 static int signal_number(const char *text) {
@@ -1566,17 +1566,17 @@ static int doctor_command(int stdout_fd) {
     if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_DISABLED))])
         [notes addObject:@"Termios has turned the keep-alive off (safe mode). Fix: turn safe mode off in Termios."];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
-        [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios-keepalive on"];
+        [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios keepalive on"];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))])
-        [notes addObject:@"Keep-alive is off and no job is busy. Fix: termios-keepalive on, or run long work as "
+        [notes addObject:@"Keep-alive is off and no job is busy. Fix: termios keepalive on, or run long work as "
                 "termios-busy run -- COMMAND, which holds the app only while COMMAND runs."];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_LOW_BATTERY))])
         [notes addObject:[NSString stringWithFormat:@"Released because the battery is at or below %@ percent and "
                 "not charging. It resumes when charging or 5 points higher. Fix: plug in, or lower the limit "
-                "with termios-keepalive set low-battery 10 (0 turns the limit off).", status[@"low_battery_percent"]]];
+                "with termios keepalive set low-battery 10 (0 turns the limit off).", status[@"low_battery_percent"]]];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_THERMAL))])
         [notes addObject:[NSString stringWithFormat:@"Released because the phone is hot (thermal state %@). It "
-                "resumes when the phone cools. termios-keepalive set thermal critical holds longer.",
+                "resumes when the phone cools. termios keepalive set thermal critical holds longer.",
                 status[@"thermal_state"]]];
     else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_UNAVAILABLE))])
         [notes addObject:@"No chosen mechanism can run now: continued processing alone holds only busy jobs. Fix: "
@@ -1594,12 +1594,12 @@ static int doctor_command(int stdout_fd) {
         id age = location[@"last_update_age"];
         if (age != NSNull.null && [age doubleValue] > 300)
             [notes addObject:[NSString stringWithFormat:@"No location update for %@. If the gap log shows "
-                    "suspensions, try termios-keepalive set location-accuracy 100m.",
+                    "suspensions, try termios keepalive set location-accuracy 100m.",
                     duration_text([age doubleValue])]];
     } else if ([status[@"mode"] isEqual:@"auto"] && ![location_permission isEqual:@"always"] &&
             ![location_permission isEqual:@"when in use"]) {
         [notes addObject:@"Mode auto uses audio alone because location permission was not given. A phone call "
-                "interrupts audio; termios-keepalive mode location adds location (and asks for permission)."];
+                "interrupts audio; termios keepalive mode location adds location (and asks for permission)."];
     }
     if ([audio[@"held"] boolValue] && ![audio[@"running"] boolValue])
         [notes addObject:[NSString stringWithFormat:@"The audio session is not playing: %@. It restarts when the "
@@ -1613,7 +1613,7 @@ static int doctor_command(int stdout_fd) {
                 "task identifiers in step with the bundle identifier (SideStore does, AltStore does not)."];
     if ([location[@"readers"] intValue] > 0)
         [notes addObject:[NSString stringWithFormat:@"%@ program(s) read /dev/location. That never keeps Termios "
-                "running in the background by itself; termios-keepalive location-data off withdraws it.",
+                "running in the background by itself; termios keepalive location-data off withdraws it.",
                 location[@"readers"]]];
     if ([status[@"low_power_mode"] boolValue])
         [notes addObject:@"Low Power Mode is on; iOS may cut background work shorter."];
@@ -1623,7 +1623,7 @@ static int doctor_command(int stdout_fd) {
     NSString *notifications = status[@"authorizations"][@"notifications"];
     if (![notifications isEqual:@"authorized"] && ![notifications isEqual:@"provisional"])
         [notes addObject:[NSString stringWithFormat:@"Notifications are %@, so finished jobs and questions cannot "
-                "reach the lock screen. Fix: run termios-notify once and allow them, or enable them in Settings.",
+                "reach the lock screen. Fix: run termios notify once and allow them, or enable them in Settings.",
                 notifications]];
     NSDictionary *schedule = status[@"schedule"];
     if (([schedule[@"refresh_minutes"] intValue] > 0 || [schedule[@"processing_minutes"] intValue] > 0) &&
@@ -1834,28 +1834,28 @@ static const char busy_script[] =
     "        esac\n"
     "    done\n"
     "    if [ $# -eq 0 ]; then\n"
-    "        echo 'usage: termios-busy run [--label LABEL] [--no-notify] -- COMMAND [ARGUMENT...]' >&2\n"
+    "        echo 'usage: termios busy run [--label LABEL] [--no-notify] -- COMMAND [ARGUMENT...]' >&2\n"
     "        exit 2\n"
     "    fi\n"
     "    [ -n \"$label\" ] || label=$*\n"
-    "    job=$(termios-keepalive job begin --pid $$ $notify -- \"$label\") || exit $?\n"
-    "    trap 'termios-keepalive job end \"$job\" --status 130 $notify >/dev/null 2>&1; exit 130' INT TERM HUP\n"
+    "    job=$(termios keepalive job begin --pid $$ $notify -- \"$label\") || exit $?\n"
+    "    trap 'termios keepalive job end \"$job\" --status 130 $notify >/dev/null 2>&1; exit 130' INT TERM HUP\n"
     "    \"$@\"\n"
     "    status=$?\n"
     "    trap - INT TERM HUP\n"
-    "    termios-keepalive job end \"$job\" --status \"$status\" $notify >/dev/null 2>&1\n"
+    "    termios keepalive job end \"$job\" --status \"$status\" $notify >/dev/null 2>&1\n"
     "    exit \"$status\"\n"
     "    ;;\n"
     "begin)\n"
     "    shift\n"
-    "    exec termios-keepalive job begin --pid \"$PPID\" -- \"$*\"\n"
+    "    exec termios keepalive job begin --pid \"$PPID\" -- \"$*\"\n"
     "    ;;\n"
     "end|progress|list)\n"
-    "    exec termios-keepalive job \"$@\"\n"
+    "    exec termios keepalive job \"$@\"\n"
     "    ;;\n"
     "*)\n"
-    "    echo 'usage: termios-busy begin [LABEL] | end [ID] [--status N] [--notify] | progress PERCENT [ID] | list' >&2\n"
-    "    echo '       termios-busy run [--label LABEL] [--no-notify] -- COMMAND [ARGUMENT...]' >&2\n"
+    "    echo 'usage: termios busy begin [LABEL] | end [ID] [--status N] [--notify] | progress PERCENT [ID] | list' >&2\n"
+    "    echo '       termios busy run [--label LABEL] [--no-notify] -- COMMAND [ARGUMENT...]' >&2\n"
     "    [ \"$1\" = -h ] || [ \"$1\" = --help ]\n"
     "    exit $(( $? == 0 ? 0 : 2 ))\n"
     "    ;;\n"
@@ -1864,13 +1864,13 @@ static const char busy_script[] =
 static const char wake_lock_script[] =
     "#!/bin/sh\n"
     "# termios-wake-lock: installed by Termios; replaced at each launch while this line is here.\n"
-    "# Like Termux's command: keeps Termios running until termios-wake-unlock.\n"
-    "exec termios-keepalive on \"$@\"\n";
+    "# Like Termux's command: keeps Termios running until termios wake-unlock.\n"
+    "exec termios keepalive on \"$@\"\n";
 
 static const char wake_unlock_script[] =
     "#!/bin/sh\n"
     "# termios-wake-unlock: installed by Termios; replaced at each launch while this line is here.\n"
-    "exec termios-keepalive off \"$@\"\n";
+    "exec termios keepalive off \"$@\"\n";
 
 // Writes /usr/local/bin/NAME unless a file there was not written by the app
 // (its second line differs), so a user's own script is never replaced. Runs

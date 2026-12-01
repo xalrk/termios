@@ -1,8 +1,8 @@
-// termios-notify: local notifications, with questions answered from the lock
+// termios notify: local notifications, with questions answered from the lock
 // screen. Without push, an answer reaches the app only while it runs (kept
 // alive) or when iOS launches it in the background to deliver the response;
 // both paths store the answer, where a waiting command or a later
-// `termios-notify --collect ID` finds it.
+// `termios notify --collect ID` finds it.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -207,7 +207,7 @@ void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bo
             return;
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = title;
-        // The same origin label as termios-notify: the title is guest text.
+        // The same origin label as termios notify: the title is guest text.
         if (from_guest)
             content.subtitle = @"From a Linux program";
         content.body = body;

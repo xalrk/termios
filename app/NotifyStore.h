@@ -1,7 +1,7 @@
 #ifndef NOTIFY_STORE_H
 #define NOTIFY_STORE_H
 
-// Questions asked with termios-notify --ask and the answers to them, kept as
+// Questions asked with termios notify --ask and the answers to them, kept as
 // small JSON files so an answer survives the app being terminated and
 // relaunched to receive it. The directory is in the app's private storage,
 // which guest programs cannot reach; records are still read as untrusted

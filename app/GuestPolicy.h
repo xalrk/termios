@@ -17,7 +17,7 @@
 #include "GuestPolicyCore.h"
 
 // Loads the policy, installs the realfs mount policy, the consent prompt and
-// the termios-permissions command. Call once at startup, after the root is
+// the termios permissions command. Call once at startup, after the root is
 // mounted and before the first guest thread starts.
 void guest_policy_init(void);
 
@@ -105,7 +105,7 @@ struct guest_prompt {
     bool needs_auth;         // allowing needs device owner authentication
     bool idn;                // the host is an international domain name
     bool insecure;           // plain http
-    bool test;               // from termios-permissions test; grants nothing
+    bool test;               // from termios permissions test; grants nothing
     bool rows;               // detail holds labelled rows separated by GUEST_POLICY_ROW
 };
 
@@ -140,7 +140,7 @@ enum guest_policy_storage guest_policy_storage_state(void);
 const char *guest_policy_storage_description(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
-// termios-permissions test is refused unless the user turned this on in
+// termios permissions test is refused unless the user turned this on in
 // settings; it is off at every launch.
 bool guest_policy_test_requests_enabled(void);
 void guest_policy_set_test_requests_enabled(bool enabled);
@@ -153,7 +153,7 @@ int guest_policy_test_request(enum guest_capability capability, const char *targ
 #ifdef __OBJC__
 // Posted on the main thread when the policy changes.
 extern NSNotificationName const GuestPolicyChangedNotification;
-// The policy as JSON-compatible objects, for termios-permissions.
+// The policy as JSON-compatible objects, for termios permissions.
 NSDictionary *guest_policy_status(void);
 // The Keychain item's format; exposed for tests.
 NSData *guest_policy_encode(const struct guest_policy *policy);

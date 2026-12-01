@@ -26,7 +26,7 @@ extern NSString *const TerminalBellNotification;
 
 // Shows a notification from a guest program through the app's notification
 // path ("From a Linux program"), if notifications are allowed. Stands in for
-// the shared function behind termios-notify; connect them at merge.
+// the shared function behind termios notify; connect them at merge.
 void TerminalPostGuestNotification(NSString *title, NSString *body);
 
 // Phone features terminal output can reach.

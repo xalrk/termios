@@ -40,7 +40,7 @@ int notify_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 bool keepalive_held(void);
 
 // Turns every keep-alive mechanism off and keeps it off, for safe mode, until
-// called with false. While disabled, `termios-keepalive on` fails, busy jobs
+// called with false. While disabled, `termios keepalive on` fails, busy jobs
 // hold nothing, and location data for programs is withdrawn (it stays off
 // after re-enabling). The user's settings are kept. Any thread.
 void keepalive_set_disabled(bool disabled);
