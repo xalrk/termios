@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
             char *with_scheme = malloc(strlen(buffer) + 16);
             if (with_scheme == NULL)
                 abort();
-            sprintf(with_scheme, "%s%s", below(2) ? "https://" : "http://", buffer);
+            snprintf(with_scheme, strlen(buffer) + 16, "%s%s", below(2) ? "https://" : "http://", buffer);
             snprintf(buffer, sizeof(buffer), "%s", with_scheme);
             free(with_scheme);
         }
