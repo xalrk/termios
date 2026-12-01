@@ -121,6 +121,8 @@ struct fd {
     ino_t fake_inode;
     struct statbuf stat; // for adhoc fs
     struct fd_sockrestart sockrestart; // argh
+    // FSNOTIFY_FD_* bits (kernel/fsnotify.h)
+    uint8_t fsnotify_flags;
 
     // these are used for a variety of things related to the fd
     lock_t lock;
