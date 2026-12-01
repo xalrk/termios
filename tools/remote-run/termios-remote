@@ -3,8 +3,9 @@
 
 The code lives in termios_remote.py next to this file's resolved path, so
 its bytecode can be cached; compiling it on every start costs about a second
-in the guest's interpreter. Python in the guest does not write the cache on
-import, so the launcher writes it when it is missing or older than the source.
+in the guest's interpreter. TermiOS sets PYTHONDONTWRITEBYTECODE=1 for guest
+programs, so the launcher writes the cache itself when it is missing or older
+than the source.
 """
 import os
 import sys
