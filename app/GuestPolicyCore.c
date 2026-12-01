@@ -109,6 +109,12 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     PROVISIONAL(GUEST_CAP_NETWORK, "network", "network", "Network information",
         "Programs read network interfaces and the current path.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
 #undef PROVISIONAL
+    [GUEST_CAP_SSH_SIGN] = {"ssh.sign", "ssh", "Sign with an SSH key",
+        "Programs sign in with a Secure Enclave key; each signature also needs Face ID, Touch ID or the passcode.",
+        GUEST_LEVEL_ASK, OFF_ASK, .flash = true},
+    [GUEST_CAP_SSH_KEY] = {"ssh.key", "ssh", "Manage SSH keys",
+        "Programs create or delete keys in the Secure Enclave.",
+        GUEST_LEVEL_ASK, OFF_ASK, .auth_every_use = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

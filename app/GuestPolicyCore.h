@@ -49,6 +49,9 @@ enum guest_capability {
     GUEST_CAP_AUDIO,
     GUEST_CAP_SENSOR,
     GUEST_CAP_NETWORK,
+    // Host bus SSH agent (docs/HOST_BUS.md): never session or always.
+    GUEST_CAP_SSH_SIGN,
+    GUEST_CAP_SSH_KEY,
     GUEST_CAP_COUNT,
 };
 
