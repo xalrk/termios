@@ -26,7 +26,7 @@ for line in open(sys.argv[1]):
     side, work, ns = line.split()[:3]
     runs[(work, side)].append(float(ns))
 order = ["native:none", "base:none", "cand:none", "cand:other", "cand:here"]
-for work in ["write", "open", "stat", "create"]:
+for work in ["write", "read", "open", "stat", "create"]:
     base = statistics.median(runs[(work, "base:none")])
     for side in order:
         if (work, side) in runs:
