@@ -21,6 +21,7 @@
 #include "fs/real.h"
 
 #define JOURNAL_VERSION 1
+#define EVENT_FORMAT_VERSION 1
 #define HEARTBEAT_SECONDS 60
 #define MEMORY_REFRESH_SECONDS 30
 #define LOG_LIMIT (256 * 1024)
@@ -145,31 +146,43 @@ static NSDictionary *classify_previous(NSDictionary *previous) {
     result[@"last_seen"] = iso_time(heartbeat);
     result[@"clean"] = previous[@"clean"] ?: @NO;
     NSString *state = previous[@"state"];
-    NSString *reason;
+    bool memory = [previous[@"memory_warnings"] integerValue] > 0;
+    // reason: precise, for last-exit.json; summary: a short phrase for people,
+    // such as the terminal's note about the previous session.
+    NSString *reason, *summary;
     if ([previous[@"clean"] boolValue]) {
         reason = [NSString stringWithFormat:@"exited (%@)", previous[@"exit"] ?: @"normal"];
+        summary = @"TermiOS was quit";
     } else if (boot_time() > heartbeat + 1) {
         reason = @"the device restarted or shut down";
+        summary = @"the phone restarted";
     } else if (![previous[@"version"] isEqual:app_version()]) {
         reason = @"the app was updated or reinstalled";
+        summary = @"TermiOS was updated";
     } else if ([state isEqualToString:@"background"]) {
         NSArray *held = previous[@"keepalive"][@"held"];
-        if ([previous[@"memory_warnings"] integerValue] > 0)
+        if (memory) {
             reason = @"terminated in the background, probably for memory";
-        else if (held.count > 0)
+            summary = @"iOS closed the app in the background to free memory";
+        } else if (held.count > 0) {
             reason = @"terminated in the background while kept alive (closed from the app switcher, "
                     "memory or the system)";
-        else
+            summary = @"the app was closed while it was kept running in the background";
+        } else {
             reason = @"terminated while suspended in the background (closed from the app switcher, or "
                     "the system reclaimed it)";
+            summary = @"iOS closed the app while it was in the background";
+        }
     } else if ([state isEqualToString:@"launching"]) {
         reason = @"terminated during startup";
+        summary = @"the app stopped while starting";
     } else {
-        reason = [previous[@"memory_warnings"] integerValue] > 0 ?
-                @"terminated in the foreground, probably for memory" :
+        reason = memory ? @"terminated in the foreground, probably for memory" :
                 @"terminated in the foreground (crash, watchdog or memory limit)";
+        summary = memory ? @"the app ran out of memory" : @"the app stopped unexpectedly";
     }
     result[@"reason"] = reason;
+    result[@"summary"] = summary;
     NSArray *busy = previous[@"busy_jobs"];
     if (busy.count > 0)
         result[@"interrupted_jobs"] = busy;
@@ -195,8 +208,10 @@ void journal_start(void) {
         previous = nil;
     last_exit = classify_previous(previous);
     journal_write_json(@"last-exit.json", last_exit);
+    launch_id = (long) NSDate.date.timeIntervalSince1970;
+    journal_event(@"launch", @"");
     if (previous != nil && ![previous[@"clean"] boolValue])
-        append_line(@"events.log", [NSString stringWithFormat:@"%@ previous-run %@", now_text(), last_exit[@"reason"]]);
+        journal_event(@"previous-run", last_exit[@"reason"]);
 
     journal = [@{
         @"journal_version": @JOURNAL_VERSION,
@@ -227,6 +242,13 @@ NSDictionary *journal_last_exit(void) {
     return last_exit ?: @{};
 }
 
+NSString *journal_previous_run_summary(void) {
+    NSDictionary *last = last_exit;
+    if (last == nil || last[@"summary"] == nil || [last[@"clean"] boolValue])
+        return nil;
+    return last[@"summary"];
+}
+
 void journal_clean_exit(void) {
     // From atexit on any thread, or the will-terminate notification on main.
     static atomic_bool done;
@@ -252,26 +274,55 @@ void journal_clean_exit(void) {
 }
 
 // --- Events ---
+//
+// events.log, format version 1: one line per event,
+//   VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
+// VERSION is 1; TIME is UTC ISO 8601; LAUNCH identifies the run of the app
+// (its start in seconds since the epoch); SEQUENCE counts from 1 in each run;
+// EVENT is one word of lowercase letters and hyphens; DETAIL is the rest of
+// the line, with newlines replaced by spaces. docs/BACKGROUND.md lists the
+// events.
 
+#define EVENT_HISTORY 256
+
+static long launch_id;
 static NSCondition *event_condition;
 static unsigned long event_sequence;
-static NSString *event_text;
+static NSMutableArray<NSDictionary *> *event_history;
 
 static NSCondition *events(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         event_condition = [NSCondition new];
+        event_history = [NSMutableArray array];
     });
     return event_condition;
 }
 
+NSString *journal_event_line(NSDictionary *event) {
+    NSString *detail = event[@"detail"];
+    return [NSString stringWithFormat:@"%@ %@ %@ %@ %@%@%@", event[@"version"], event[@"time"], event[@"launch"],
+            event[@"seq"], event[@"event"], detail.length > 0 ? @" " : @"", detail];
+}
+
 void journal_event(NSString *event, NSString *detail) {
-    NSString *text = detail.length > 0 ? [NSString stringWithFormat:@"%@ %@", event, detail] : event;
-    append_line(@"events.log", [NSString stringWithFormat:@"%@ %@", now_text(), text]);
+    NSString *flat = [[detail ?: @"" componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+            componentsJoinedByString:@" "];
     NSCondition *condition = events();
     [condition lock];
-    event_sequence++;
-    event_text = text;
+    NSDictionary *record = @{
+        @"version": @EVENT_FORMAT_VERSION,
+        @"time": now_text(),
+        @"launch": @(launch_id),
+        @"seq": @(++event_sequence),
+        @"event": event,
+        @"detail": flat,
+    };
+    [event_history addObject:record];
+    if (event_history.count > EVENT_HISTORY)
+        [event_history removeObjectAtIndex:0];
+    // Written under the lock, so the file's lines stay in sequence order.
+    append_line(@"events.log", journal_event_line(record));
     [condition broadcast];
     [condition unlock];
 }
@@ -284,8 +335,11 @@ unsigned long journal_event_sequence(void) {
     return sequence;
 }
 
-bool journal_wait_event(unsigned long after, double seconds, unsigned long *sequence, NSString **text,
-        bool (*cancelled)(void)) {
+long journal_launch_id(void) {
+    return launch_id;
+}
+
+bool journal_wait_event(unsigned long after, double seconds, NSDictionary **event, bool (*cancelled)(void)) {
     NSCondition *condition = events();
     NSDate *deadline = seconds > 0 ? [NSDate dateWithTimeIntervalSinceNow:seconds] : NSDate.distantFuture;
     [condition lock];
@@ -302,8 +356,16 @@ bool journal_wait_event(unsigned long after, double seconds, unsigned long *sequ
             return false;
         }
     }
-    *sequence = event_sequence;
-    *text = event_text;
+    // The first event after `after` that is still in the history, so a
+    // reader that passes the last sequence it saw misses nothing.
+    NSDictionary *found = event_history.lastObject;
+    for (NSDictionary *record in event_history) {
+        if ([record[@"seq"] unsignedLongValue] > after) {
+            found = record;
+            break;
+        }
+    }
+    *event = found;
     [condition unlock];
     return true;
 }
