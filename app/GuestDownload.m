@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 #import "GuestCommands.h"
 
 #define DOWNLOAD_SESSION_SUFFIX @".guest-downloads"
@@ -313,7 +314,12 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             output = value;
         return option != 'T' || guest_parse_timeout(value, &timeout);
     }, positional);
-    NSURL *url = count == 1 ? [NSURL URLWithString:guest_string(positional[0])] : nil;
+    // Asks for download by host; the canonical URL the consent showed is the
+    // one transferred.
+    NSURL *url = nil;
+    int denied = count == 1 ? guest_policy_check_download_url(stderr_fd, name, positional[0], &url) : 0;
+    if (denied)
+        return denied;
     NSString *scheme = url.scheme.lowercaseString;
     if (url == nil || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
         download_usage(stderr_fd, name);

@@ -46,6 +46,11 @@ int guest_policy_command_done(const char *command, int status);
 // it (web.local or web.remote by host). Pages without an http or https URL
 // need nothing. Returns 0 or GUEST_EXIT_DENIED.
 int guest_policy_request_web_page(const char *url);
+// For the web view's navigation delegate (main thread): whether a main-frame
+// navigation the page started (link, redirect, script) may go ahead without
+// asking. http and https need web.local or web.remote allowed now; about:
+// pages pass; anything else is refused. Asks nothing.
+bool guest_policy_web_navigation_allowed(const char *url);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);
@@ -71,6 +76,11 @@ int guest_policy_check_open_url(int fd, const char *name, const char *text, bool
 // termios preview: http and https only; preview.local for loopback hosts,
 // preview.remote (by host) for everything else.
 int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url);
+// termios web open and goto: web.local for loopback hosts, web.remote (by
+// host) for the rest. Navigate to *url, the canonical URL the prompt showed.
+int guest_policy_check_web_url(int fd, const char *name, const char *text, NSURL **url);
+// termios download: download (by host). Download *url, the canonical URL.
+int guest_policy_check_download_url(int fd, const char *name, const char *text, NSURL **url);
 // termios shortcut: the prompt shows the name and the first 200 characters
 // of the input.
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input);

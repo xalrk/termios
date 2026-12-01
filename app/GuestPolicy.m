@@ -635,7 +635,11 @@ int guest_policy_check_open_url(int fd, const char *name, const char *text, bool
     return status;
 }
 
-int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url) {
+// http and https URLs for a capability pair: local is used for loopback
+// hosts (with no target when local_keyed is false), remote for the rest,
+// keyed by host. On 0, *url is the canonical URL the prompt showed.
+static int check_web_url(int fd, const char *name, const char *text, enum guest_capability local,
+        bool local_keyed, enum guest_capability remote, const char *what, NSURL **url) {
     struct guest_url *parsed = malloc(sizeof(*parsed));
     if (parsed == NULL)
         return 1;
@@ -647,14 +651,14 @@ int guest_policy_check_preview_url(int fd, const char *name, const char *text, N
         if (result == nil) {
             status = 2;
         } else if (!guest_scheme_is_web(parsed->scheme)) {
-            dprintf(fd, "%s: only http and https pages can be previewed\n", name);
+            dprintf(fd, "%s: only http and https URLs can be %s\n", name, what);
             status = 2;
         } else {
-            bool local = parsed->host_class == GUEST_HOST_LOOPBACK;
+            bool is_local = parsed->host_class == GUEST_HOST_LOOPBACK;
             url_context.idn = parsed->idn;
-            url_context.insecure = strcmp(parsed->scheme, "http") == 0 && !local;
-            status = guest_policy_check(fd, name, local ? GUEST_CAP_PREVIEW_LOOPBACK : GUEST_CAP_PREVIEW_REMOTE,
-                    local ? "" : parsed->host, parsed->canonical);
+            url_context.insecure = strcmp(parsed->scheme, "http") == 0 && !is_local;
+            status = guest_policy_check(fd, name, is_local ? local : remote,
+                    is_local && !local_keyed ? "" : parsed->host, parsed->canonical);
             if (status == 0)
                 chosen = result;
         }
@@ -663,6 +667,33 @@ int guest_policy_check_preview_url(int fd, const char *name, const char *text, N
     if (status == 0 && url != NULL)
         *url = chosen;
     return status;
+}
+
+int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url) {
+    return check_web_url(fd, name, text, GUEST_CAP_PREVIEW_LOOPBACK, false, GUEST_CAP_PREVIEW_REMOTE, "previewed", url);
+}
+
+int guest_policy_check_web_url(int fd, const char *name, const char *text, NSURL **url) {
+    return check_web_url(fd, name, text, GUEST_CAP_WEB_LOCAL, false, GUEST_CAP_WEB_REMOTE, "loaded", url);
+}
+
+int guest_policy_check_download_url(int fd, const char *name, const char *text, NSURL **url) {
+    return check_web_url(fd, name, text, GUEST_CAP_DOWNLOAD, true, GUEST_CAP_DOWNLOAD, "downloaded", url);
+}
+
+bool guest_policy_web_navigation_allowed(const char *text) {
+    struct guest_url *url = malloc(sizeof(*url));
+    if (url == NULL)
+        return false;
+    bool allowed = true;
+    if (text != NULL && guest_url_parse(text, url, NULL) && guest_scheme_is_web(url->scheme)) {
+        bool local = url->host_class == GUEST_HOST_LOOPBACK;
+        allowed = guest_policy_allowed_now(local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE, local ? "" : url->host);
+    } else if (text == NULL || strncmp(text, "about:", 6) != 0) {
+        allowed = false; // only http, https and about: in the main frame
+    }
+    free(url);
+    return allowed;
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {

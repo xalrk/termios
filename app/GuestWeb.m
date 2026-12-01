@@ -144,6 +144,8 @@ API_AVAILABLE(ios(14.0))
 @property UILabel *hostLabel;
 @property BOOL persistent;
 @property BOOL localTarget;
+// The host of the latest navigation the permission broker approved.
+@property (copy) NSString *approvedHost;
 @property BOOL fixedViewport;
 @property CGSize viewport;
 @property NSInteger httpStatus;
@@ -547,6 +549,12 @@ static NSNumber *number_value(id value) {
             [url.absoluteString isEqualToString:@"about:srcdoc"] ||
             (!main_frame && ([scheme isEqualToString:@"data"] || [scheme isEqualToString:@"blob"]));
     if (allowed && main_frame && web && !self.localTarget && guest_local_host(url.host))
+        allowed = false;
+    // Links, redirects and scripts move the page by themselves: away from the
+    // host the guest's command was approved for, the broker must already
+    // allow the destination (it never prompts here).
+    if (allowed && main_frame && web && ![url.host.lowercaseString isEqualToString:self.approvedHost] &&
+            !guest_policy_web_navigation_allowed(url.absoluteString.UTF8String))
         allowed = false;
     if (!allowed && self.blocked.count < 20)
         [self.blocked addObject:string_value(url.absoluteString, 200)];
@@ -1061,7 +1069,12 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if ([sub isEqualToString:@"open"]) {
         if (positional.count != 1)
             return web_fail(stdout_fd, @"usage", @"open takes one URL", GUEST_EXIT_USAGE);
-        NSURL *url = [NSURL URLWithString:positional[0]];
+        // The canonical URL the consent showed is the one loaded.
+        NSURL *url = nil;
+        int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String, &url);
+        if (denied)
+            return web_fail(stdout_fd, denied == GUEST_EXIT_USAGE ? @"usage" : @"policy",
+                    denied == GUEST_EXIT_USAGE ? @"an http or https URL is required" : @(guest_policy_last_denial()), denied);
         NSString *scheme = url.scheme.lowercaseString;
         if (url == nil || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
             return web_fail(stdout_fd, @"usage", @"an http or https URL is required", GUEST_EXIT_USAGE);
@@ -1135,6 +1148,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         }
         return web_navigate(session, timeout > 0 ? timeout : WEB_LOAD_TIMEOUT, stdout_fd, ^(TermiosWebSession *s) {
             s.localTarget = guest_local_host(url.host);
+            s.approvedHost = url.host.lowercaseString;
             [s.webView loadRequest:[NSURLRequest requestWithURL:url]];
         });
     }
@@ -1216,7 +1230,13 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             [sub isEqualToString:@"reload"]) {
         NSURL *url = nil;
         if ([sub isEqualToString:@"goto"]) {
-            url = positional.count == 1 ? [NSURL URLWithString:positional[0]] : nil;
+            if (positional.count == 1) {
+                int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String, &url);
+                if (denied)
+                    return web_fail(stdout_fd, denied == GUEST_EXIT_USAGE ? @"usage" : @"policy",
+                            denied == GUEST_EXIT_USAGE ? @"goto takes one http or https URL" :
+                            @(guest_policy_last_denial()), denied);
+            }
             NSString *scheme = url.scheme.lowercaseString;
             if (url == nil || url.host.length == 0 ||
                     !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
@@ -1234,8 +1254,10 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         return web_navigate(session, timeout > 0 ? timeout : WEB_LOAD_TIMEOUT, stdout_fd, ^(TermiosWebSession *s) {
             // Each explicit navigation decides again whether the session is a
             // local one, so a public page reached by goto gets the rule.
-            if (url != nil)
+            if (url != nil) {
                 s.localTarget = guest_local_host(url.host);
+                s.approvedHost = url.host.lowercaseString;
+            }
             if (url != nil)
                 [s.webView loadRequest:[NSURLRequest requestWithURL:url]];
             else if ([sub isEqualToString:@"back"])
