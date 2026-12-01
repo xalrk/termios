@@ -15,7 +15,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
-#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
@@ -53,37 +52,6 @@ static NSString *const console_script =
      "    post('unhandledrejection', [e.reason && e.reason.stack ? e.reason.stack : String(e.reason)]);"
      "  });"
      "})();";
-
-// --- Addresses ---
-
-static bool private_ipv4(struct in_addr address) {
-    uint32_t a = ntohl(address.s_addr);
-    return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 || (a >> 16) == 0xc0a8 ||
-            (a >> 16) == 0xa9fe || a == 0;
-}
-
-// Loopback, private, link-local and local-only names. A public name that
-// resolves to such an address is not detected here.
-static bool local_host(NSString *host) {
-    NSString *name = host.lowercaseString;
-    if ([name hasPrefix:@"["] && [name hasSuffix:@"]"])
-        name = [name substringWithRange:NSMakeRange(1, name.length - 2)];
-    struct in_addr v4;
-    if (inet_pton(AF_INET, name.UTF8String, &v4) == 1)
-        return private_ipv4(v4);
-    struct in6_addr v6;
-    if (inet_pton(AF_INET6, name.UTF8String, &v6) == 1) {
-        const uint8_t *b = v6.s6_addr;
-        if (IN6_IS_ADDR_V4MAPPED(&v6)) {
-            struct in_addr mapped;
-            memcpy(&mapped, b + 12, 4);
-            return private_ipv4(mapped);
-        }
-        return IN6_IS_ADDR_LOOPBACK(&v6) || (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
-    }
-    return [name isEqualToString:@"localhost"] || [name hasSuffix:@".localhost"] || [name hasSuffix:@".local"] ||
-            ![name containsString:@"."];
-}
 
 // --- Run state ---
 
@@ -246,7 +214,7 @@ static bool local_host(NSString *host) {
             [url.absoluteString isEqualToString:@"about:blank"] || [url.absoluteString isEqualToString:@"about:srcdoc"] ||
             (!main_frame && ([scheme isEqualToString:@"data"] || [scheme isEqualToString:@"blob"]));
     if (allowed && main_frame && !self.run.localTarget && ([scheme isEqualToString:@"http"] ||
-            [scheme isEqualToString:@"https"]) && local_host(url.host))
+            [scheme isEqualToString:@"https"]) && guest_local_host(url.host))
         allowed = false;
     if (!allowed && self.run.blocked.count < 20)
         [self.run.blocked addObject:url.absoluteString.length > 200 ?
@@ -336,26 +304,11 @@ static bool local_host(NSString *host) {
         [self takeSnapshot];
         return;
     }
-    if (@available(iOS 14.0, *)) {
-        // Awaits a returned Promise; a script that is not an expression falls
-        // back to plain evaluation.
-        NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);", self.run.script];
-        [self.webView callAsyncJavaScript:body arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-                completionHandler:^(id result, NSError *error) {
-            NSString *message = error.userInfo[@"WKJavaScriptExceptionMessage"];
-            if (error != nil && [message containsString:@"SyntaxError"]) {
-                [self.webView evaluateJavaScript:self.run.script completionHandler:^(id plain, NSError *plainError) {
-                    [self scriptFinished:plain error:plainError];
-                }];
-                return;
-            }
-            [self scriptFinished:result error:error];
-        }];
-        return;
-    }
-    [self.webView evaluateJavaScript:self.run.script completionHandler:^(id result, NSError *error) {
+    // Awaits a returned Promise when the script is an expression; it runs
+    // exactly once either way.
+    guest_web_evaluate(self.webView, self.run.script, ^(id result, NSError *error) {
         [self scriptFinished:result error:error];
-    }];
+    });
 }
 
 - (void)takeSnapshot {
@@ -480,7 +433,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         run.snapshot = snapshot != NULL;
         run.console = console;
         run.persistent = persistent;
-        run.localTarget = local_host(url.host);
+        run.localTarget = guest_local_host(url.host);
         run.closeWhenDone = (snapshot != NULL || script != NULL || console) && !keep;
         run.ready = dispatch_semaphore_create(0);
         run.lines = [NSMutableArray array];

@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - dev
+      - integration
       - 'feature/**'
 
 permissions:
@@ -93,16 +94,21 @@ jobs:
       - name: Prepare entitlements
         run: |
           xcent=$(find "$DERIVED_DATA/Build/Intermediates.noindex" -name "$APP_NAME.xcent" -print -quit)
-          if [ -n "$xcent" ]; then
-            cp "$xcent" build/app.entitlements
-          else
-            python3 - build/app.entitlements <<'EOF'
+          # The two kernel entitlements raise the memory limit and the address
+          # space where the re-signing tool and account allow them; the app
+          # works without them.
+          python3 - build/app.entitlements "$xcent" <<'EOF'
           import os, plistlib, sys
-          ents = {"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}
+          ents = {}
+          if sys.argv[2]:
+              with open(sys.argv[2], "rb") as f:
+                  ents = plistlib.load(f)
+          ents.setdefault("com.apple.security.application-groups", [os.environ["APP_GROUP"]])
+          ents["com.apple.developer.kernel.increased-memory-limit"] = True
+          ents["com.apple.developer.kernel.extended-virtual-addressing"] = True
           with open(sys.argv[1], "wb") as f:
               plistlib.dump(ents, f)
           EOF
-          fi
           cat build/app.entitlements
 
       - name: Build probe framework

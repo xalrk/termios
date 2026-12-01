@@ -1,0 +1,59 @@
+name: Background tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - integration
+      - 'feature/**'
+    paths:
+      - 'app/GapDetector.*'
+      - 'app/KeepAlivePolicy.*'
+      - 'app/NotifyStore.*'
+      - 'tests/background/**'
+      - '.github/workflows/background-tests.yml'
+  pull_request:
+    paths:
+      - 'app/GapDetector.*'
+      - 'app/KeepAlivePolicy.*'
+      - 'app/NotifyStore.*'
+      - 'tests/background/**'
+      - '.github/workflows/background-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: background-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Gap detector and policy (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests with gcc
+        run: CC=gcc sh tests/background/run.sh
+
+      - name: Run tests with clang
+        run: CC=clang sh tests/background/run.sh
+
+  macos:
+    name: Gap detector, policy and notification store (macOS)
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests
+        run: CC=clang sh tests/background/run.sh

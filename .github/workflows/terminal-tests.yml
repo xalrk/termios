@@ -1,0 +1,46 @@
+name: Terminal tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - integration
+      - 'feature/**'
+    paths:
+      - 'app/TerminalKeys.h'
+      - 'app/TerminalGeometry.h'
+      - 'app/TerminalKeySpec.h'
+      - 'app/TerminalPaste.h'
+      - 'app/terminal/**'
+      - 'tests/terminal/**'
+      - 'tools/xterm-classic/**'
+      - 'app/RootfsPatch.bundle/files/usr/local/bin/**'
+      - '.github/workflows/terminal-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terminal-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Key sequences and terminal bridge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show tools
+        run: |
+          cc --version | head -1
+          node --version
+          google-chrome --version || true
+
+      - name: Run tests
+        run: tests/terminal/run.sh "$(command -v google-chrome || true)"

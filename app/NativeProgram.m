@@ -790,6 +790,44 @@ void native_command_install_stub(const char *name) {
     generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = 0755}, false);
 }
 
+// Files the app manages carry this marker; older placeholders are managed too.
+static bool managed_file(const char *path, bool *exists) {
+    struct fd *fd = generic_open(path, O_RDONLY_, 0);
+    *exists = !IS_ERR(fd);
+    if (IS_ERR(fd))
+        return true;
+    char head[512] = "";
+    ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, head, sizeof(head) - 1) : -1;
+    fd_close(fd);
+    if (n < 0)
+        return false;
+    head[n] = '\0';
+    return strstr(head, "TermiOS-managed") != NULL || strncmp(head, "# Placeholder for the command", 29) == 0;
+}
+
+void native_command_install_managed(const char *path, const void *content, size_t length, bool executable) {
+    bool exists;
+    if (!managed_file(path, &exists))
+        return;
+    // Parent directories, as for the placeholders.
+    char parent[MAX_PATH];
+    snprintf(parent, sizeof(parent), "%s", path);
+    for (char *slash = strchr(parent + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/')) {
+        *slash = '\0';
+        generic_mkdirat(AT_PWD, parent, 0755);
+        *slash = '/';
+    }
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, executable ? 0755 : 0644);
+    if (IS_ERR(fd)) {
+        NSLog(@"native command: cannot write %s: %ld", path, (long) PTR_ERR(fd));
+        return;
+    }
+    if (fd->ops->write != NULL)
+        fd->ops->write(fd, content, length);
+    fd_close(fd);
+    generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = executable ? 0755 : 0644}, false);
+}
+
 static bool valid_command_name(id object) {
     if (![object isKindOfClass:NSString.class])
         return false;

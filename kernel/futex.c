@@ -415,10 +415,15 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
         if (user_get(timeout_or_val2, timeout_))
             return _EFAULT;
         if (cmd == FUTEX_WAIT_BITSET_) {
-            // FUTEX_WAIT_BITSET uses absolute CLOCK_REALTIME timeout;
-            // convert to relative for our futex_wait implementation.
+            // FUTEX_WAIT_BITSET takes an absolute deadline; convert it to
+            // relative for our futex_wait implementation. As on Linux the
+            // deadline is on CLOCK_MONOTONIC unless FUTEX_CLOCK_REALTIME is
+            // set; reading a monotonic deadline against the wall clock made
+            // it look long past, so timed waits returned at once and callers
+            // waiting until a deadline spun. The guest's CLOCK_MONOTONIC is
+            // the host's (clockid_to_real in time.c).
             struct timespec now;
-            clock_gettime(CLOCK_REALTIME, &now);
+            clock_gettime((op & FUTEX_CLOCK_REALTIME_) ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);
             timeout.tv_sec = timeout_.sec - now.tv_sec;
             timeout.tv_nsec = timeout_.nsec - now.tv_nsec;
             if (timeout.tv_nsec < 0) {

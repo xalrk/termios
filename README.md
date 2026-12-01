@@ -13,7 +13,7 @@ The changes in this fork so far:
 - a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
 - the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
-- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview for pages served from the guest (`termios preview http://127.0.0.1:8000/`), and handing a built app package to an installer app (`termios install-ipa`).
+- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview and a scriptable web view for testing web apps served from the guest (`termios preview`, `termios web`), handing a built app package to an installer app (`termios install-ipa`), and a self-test that checks what works on a device (`termios selftest`).
 
 ## How it works
 
@@ -57,6 +57,8 @@ CC=clang make build-arm64-linux
 
 TermiOS is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
+[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published.
+
 ## Documentation
 
 | Document | Use it for |
@@ -66,8 +68,15 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 | [iOS application](docs/IOS_APPLICATION.md) | Xcode schemes, rootfs packaging and host integration. |
 | [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, fakefs creation, command-line use and diagnostics. |
 | [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
+| [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
+| [Building iOS apps](docs/BUILDING_IOS_APPS.md) | Building iOS apps in the guest from Objective-C, C and C++ sources. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
 | [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
+| [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
+| [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
+| [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
+| [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
+| [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |

@@ -10,6 +10,23 @@
 
 struct tty;
 
+// How the previous run of the app ended, for the line under a restored
+// screen, e.g. "iOS closed the app". Whatever records that can set this at
+// launch; nil, or a nil result, means unknown.
+extern NSString *(^TerminalPreviousRunEndDescription)(void);
+#define TERMINAL_PREVIOUS_RUN_END_HOOK 1
+
+// Posted (object: the Terminal) when its title, directory or progress change.
+extern NSString *const TerminalDidChangeNotification;
+// Posted (object: the Terminal, userInfo: title, body) when a program asks
+// for a desktop notification with OSC 9 or OSC 777.
+extern NSString *const TerminalNotificationRequestNotification;
+
+// Shows a notification from a guest program through the app's notification
+// path ("From a Linux program"), if notifications are allowed. Stands in for
+// the shared function behind termios-notify; connect them at merge.
+void TerminalPostGuestNotification(NSString *title, NSString *body);
+
 @interface Terminal : NSObject
 
 + (Terminal *)terminalWithType:(int)type number:(int)number;
@@ -25,8 +42,46 @@ struct tty;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
+// Gives the guest a window size before the web view can report one, so the
+// first program does not start with a 0x0 window. Ignored once a size is set.
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows;
+
+// The screen and up to maxLines of scrollback as escape sequences, or nil.
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *snapshot))completion;
+// The last line of text on screen, for a preview; nil if not loaded.
+- (void)lastLineWithCompletion:(void (^)(NSString *line))completion;
+// Shows a snapshot from serializeWithScrollback: and a note line under it,
+// before any output from the guest.
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note;
 
 - (NSString *)arrow:(char)direction;
+// Whether the program turned on application cursor keys (DECCKM)
+@property (readonly) BOOL applicationCursor;
+// Whether the program handles scrolling itself, because it turned on mouse
+// reporting or is on the alternate screen. Use KVO on this
+@property (readonly) BOOL applicationScroll;
+// Keyboard protocols the program asked for: kitty keyboard flags of the
+// active screen and xterm's modifyOtherKeys level
+@property (readonly) unsigned kittyKeyboardFlags;
+@property (readonly) int modifyOtherKeys;
+// Whether the program turned on bracketed paste (DECSET 2004)
+@property (readonly) BOOL bracketedPaste;
+// From the program: window title (OSC 0/2), current directory (OSC 7),
+// progress (OSC 9;4: state 0 none, 1 normal, 2 error, 3 indeterminate,
+// 4 paused; value 0-100), and whether the shell marks prompts (OSC 133).
+@property (readonly, copy) NSString *title;
+@property (readonly, copy) NSString *workingDirectory;
+@property (readonly) int progressState;
+@property (readonly) int progressValue;
+@property (readonly) BOOL hasPromptMarks;
+// Counts writes to the screen, to tell whether a saved screen is stale.
+@property (readonly) NSUInteger outputCount;
+
+// Scrolls to the previous (-1) or next (1) shell prompt.
+- (void)jumpToPrompt:(int)direction;
+// The last command's output, found with the shell's OSC 133 marks; nil
+// without them. Selecting also highlights it.
+- (void)lastCommandOutputSelecting:(BOOL)select completion:(void (^)(NSString *output))completion;
 
 // Make this terminal no longer be the singleton terminal with its type and number. Will happen eventually if all references go away, but sometimes you want it to happen now.
 - (void)destroy;

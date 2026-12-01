@@ -162,7 +162,17 @@ a function pointer stored in initialised data, is not rewritten.
 check, what an in-process program can do on a device: arguments and
 environment, terminal and PTY access, process creation, pipes and sockets, JIT
 and address-space reservations, memory and descriptor limits, the rebound image
-queries, file access, threads and the app-group container. The workflow
+queries, file access, threads, the app-group container and whether the app's
+signature carries the increased-memory-limit and extended-virtual-addressing
+entitlements. It also reports what arrives on stdin, whether a debugger is
+attached (`P_TRACED`), the page size and whether a file mapping at a 4 KiB
+offset works (iOS pages are 16 KiB), how many descriptors and threads the
+process can actually add, whether `kqueue` accepts process and user events,
+the longest Unix-socket path that binds in `TMPDIR` and whether the
+`BGContinuedProcessingTask` API exists (a trial needs an identifier the app
+registers at launch, so the probe only reports availability). The descriptor
+and thread checks briefly use up those resources in the app process, so run the
+probe while nothing else is busy. The workflow
 `.github/workflows/unsigned-ipa.yml` builds it as `NativeProbe.framework` with
 the command name `native-probe`, marks it `LKNativeRepeatable` and
 `LKNativeVerbose` (each run starts with the rebinding counts on stderr), and
@@ -177,3 +187,10 @@ packages a second IPA containing it.
 | `native-probe --symbols NAME...` | Reports whether `dlsym` finds each name, with or without a leading underscore. |
 | `native-probe --heartbeat SECONDS FILE` | Appends a timestamp to `FILE` every second for `SECONDS`, then prints the largest gap between lines. |
 | `native-probe --alloc MIB` | Allocates and touches memory in 64 MiB steps up to `MIB`, printing the available memory after each step. It stops early when less than 96 MiB would remain. |
+| `native-probe --alloc-file MIB` | The same through one `MAP_SHARED` mapping of an unlinked file in `TMPDIR`, to compare the ceiling of file-backed memory, whose dirty pages the system can write back, with anonymous memory. |
+| `native-probe --locked-io SECONDS FILE` | Appends a line to `FILE` and calls `fsync` every second, reporting the file's data-protection class and each failed write: lock the phone meanwhile to see whether files stay writable while it is locked. |
+| `native-probe --bench SECONDS` | A fixed integer workload, reported per second with the thermal state (0 nominal to 3 critical) and low-power mode. |
+
+`--json` before any of these prints each line as a JSON object,
+`{"check":"NAME","result":"TEXT"}`, which `termios selftest` collects into
+its report.

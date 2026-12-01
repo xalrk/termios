@@ -1,0 +1,128 @@
+#ifndef GUEST_POLICY_H
+#define GUEST_POLICY_H
+
+// The permission broker for guest requests that reach phone features. Every
+// handler asks it once, after parsing its arguments and before acting:
+//
+//     int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_SHORTCUT, shortcut, preview);
+//     if (denied)
+//         return denied;
+//
+// The policy lives in one Keychain item that guest programs cannot reach;
+// session grants, rate limits and the activity log live in memory. Prompts
+// are native and shown only while TermiOS is active in the foreground. See
+// docs/GUEST_POLICY.md.
+
+#include <stdbool.h>
+#include "GuestPolicyCore.h"
+
+// Loads the policy, installs the realfs mount policy, the consent prompt and
+// the termios-permissions command. Call once at startup, after the root is
+// mounted and before the first guest thread starts.
+void guest_policy_init(void);
+
+// The one entry point. capability names the feature; target is the request's
+// key in any spelling the capability accepts (host for URLs, scheme, Shortcut
+// name; "" or NULL for capabilities without targets); detail is shown in a
+// prompt (full URL, input preview, file size) and may be NULL. Blocks while a
+// prompt is open; call from a guest thread. Returns 0 when allowed and
+// GUEST_EXIT_DENIED otherwise. Prints nothing.
+int guest_policy_request(enum guest_capability capability, const char *target, const char *detail);
+// The same, printing "NAME: denied by policy (...)" on fd when denied.
+int guest_policy_check(int fd, const char *name, enum guest_capability capability, const char *target,
+        const char *detail);
+// Why the calling thread's latest request was denied.
+const char *guest_policy_last_denial(void);
+
+// Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
+int guest_policy_device_open(enum guest_capability capability);
+
+// Dialogs are allowed one at a time: begin returns 0 (allowed) or
+// GUEST_EXIT_DENIED after printing why; end must follow every successful
+// begin, with cancelled true when the user dismissed the dialog.
+int guest_policy_dialog_begin(int fd, const char *name);
+void guest_policy_dialog_end(bool cancelled);
+
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+
+// termios open and xdg-open. Canonicalises text, refuses it with
+// GUEST_EXIT_USAGE when it is not a URL that can be opened (other schemes
+// need allow_other_schemes, that is -a), and asks for open.web (by host) or
+// open.scheme (by scheme). On 0, *url is the canonical URL, which is the URL
+// shown in any prompt and the one to open.
+int guest_policy_check_open_url(int fd, const char *name, const char *text, bool allow_other_schemes, NSURL **url);
+// termios preview: http and https only; preview.local for loopback hosts,
+// preview.remote (by host) for everything else.
+int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url);
+// termios shortcut: the prompt shows the name and the first 200 characters
+// of the input.
+int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input);
+// Commands that hand over a file: the prompt shows its name and size.
+int guest_policy_check_file(int fd, const char *name, enum guest_capability capability, NSString *file,
+        unsigned long long size);
+#endif
+
+// --- For the prompt UI ---
+
+struct guest_prompt {
+    enum guest_capability capability;
+    const char *target;      // canonical target, "" when the capability has none
+    const char *detail;      // may be NULL
+    const char *process;     // command and parent as the guest names them
+    bool offer_session;
+    bool needs_auth;         // allowing needs device owner authentication
+    bool idn;                // the host is an international domain name
+    bool insecure;           // plain http
+    bool test;               // from termios-permissions test; grants nothing
+};
+
+// Runs on the requesting guest thread; shows the prompt on the main thread and
+// waits for an answer, a timeout or cancellation.
+typedef enum guest_answer (*guest_prompt_handler)(const struct guest_prompt *prompt);
+void guest_policy_set_prompt_handler(guest_prompt_handler handler, bool (*cancelled)(void));
+
+// --- For the settings screen ---
+
+enum guest_policy_storage {
+    GUEST_POLICY_STORED,     // read from the Keychain
+    GUEST_POLICY_DEFAULTS,   // nothing stored yet: the table defaults
+    GUEST_POLICY_UNREADABLE, // the Keychain item could not be read: safe mode
+    GUEST_POLICY_UNSAVED,    // the latest change could not be saved
+};
+
+// Copies the current policy.
+void guest_policy_copy(struct guest_policy *policy);
+// Whether safe mode is on; for code that skips work in safe mode, such as
+// restoring Files folder mounts at launch.
+bool guest_policy_safe_mode(void);
+// Replaces the policy and saves it. The caller authenticates first when
+// guest_policy_change_needs_auth says so. Returns false when saving failed;
+// the change then applies until TermiOS quits.
+bool guest_policy_apply(const struct guest_policy *policy);
+enum guest_policy_storage guest_policy_storage_state(void);
+// A sentence about where the policy is stored, for settings.
+const char *guest_policy_storage_description(void);
+// Forgets session grants, cooldowns and rate-limit state.
+void guest_policy_clear_session(void);
+// termios-permissions test is refused unless the user turned this on in
+// settings; it is off at every launch.
+bool guest_policy_test_requests_enabled(void);
+void guest_policy_set_test_requests_enabled(bool enabled);
+// Runs one request as a test: the real decision and prompt, but nothing is
+// granted or recorded except the activity entry. Returns the same as
+// guest_policy_request and sets *prompted.
+int guest_policy_test_request(enum guest_capability capability, const char *target, const char *detail,
+        bool *prompted);
+
+#ifdef __OBJC__
+// Posted on the main thread when the policy changes.
+extern NSNotificationName const GuestPolicyChangedNotification;
+// The policy as JSON-compatible objects, for termios-permissions.
+NSDictionary *guest_policy_status(void);
+// The Keychain item's format; exposed for tests.
+NSData *guest_policy_encode(const struct guest_policy *policy);
+bool guest_policy_decode(NSData *data, struct guest_policy *policy);
+#endif
+
+#endif

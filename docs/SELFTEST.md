@@ -1,0 +1,146 @@
+# Self-test
+
+`termios selftest` (also `termios doctor`) checks what works on the device it
+runs on and writes one report. It is meant for the first session on a new
+phone or a new build: run it, send the report back, and compare reports
+between builds with `diff`.
+
+```sh
+termios selftest                    # every check that needs no person, about two minutes
+termios selftest --interactive      # the guided checks that need a person
+termios selftest --resume           # continue the latest run where it stopped
+```
+
+| Option | Effect |
+|---|---|
+| `--interactive` | Walk through the checks that need a person, one at a time, adding the answers to the latest report (or starting one). |
+| `--resume` | Continue the latest run, skipping every check it already recorded. Combine with `--interactive` to continue the guided part. |
+| `--no-memory` | Leave out the two memory ceiling measurements at the end. |
+| `--quick` | Leave out the memory measurements and the benchmarks. |
+
+## How it runs
+
+The self-test is a shell script that TermiOS installs at
+`/usr/local/share/termios/selftest.sh` and rewrites at startup; the app's
+`termios` command hands `selftest` and `doctor` to it through the small
+dispatcher script at `/usr/local/bin/termios`, so it runs as an ordinary guest
+program and uses the other subcommands like any script would.
+
+Each check runs in its own process with a time limit. A check that hangs is
+stopped and recorded as failed (`timed out after N s`), and the next one runs.
+Before a check starts, an entry saying it did not finish is recorded, so if a
+check stops the whole app, the report says which one; `--resume` then carries
+on after it instead of running it again. Ctrl-C writes the report for what has
+run so far.
+
+The run's working files are kept in `~/.termios-selftest/`: `RUN.jsonl` and
+`RUN.tsv` hold the records, `RUN.facts.json` the output of `termios facts`,
+`RUN.probe-MODE.jsonl` the native probe's lines, and `RUN.work/` scratch
+files. `latest` names the run `--resume` and `--interactive` continue.
+
+## Report
+
+Two files in the home directory, rewritten whenever a run finishes or is
+interrupted:
+
+- `~/termios-selftest-RUN.txt`: a header (device, iOS, app), the summary, one
+  line per check, and the native probe's lines per mode;
+- `~/termios-selftest-RUN.json`: the same as data.
+
+`RUN` is the start time, `YYYYMMDD-HHMMSS`. The JSON format is
+`termios-selftest/1`:
+
+```json
+{"format":"termios-selftest/1","run":"20261201-101500","generated":"2026-12-01T10:17:42Z",
+ "summary":{"PASS":70,"FAIL":2,"WARN":0,"SKIP":4,"INFO":22},
+ "facts":{...},
+ "checks":[
+{"id":"app.version","status":"PASS","seconds":0.3,"detail":"exit 0, output has TermiOS"},
+{"id":"probe.default","status":"PASS","seconds":4.1,"detail":"exit 7, 61 lines, 3 calls failed","data":[{"check":"...","result":"..."}]}
+]}
+```
+
+- `facts` is the output of `termios facts` (below), or `null`.
+- Each check has a stable `id`, one `status`, the `seconds` it took and a
+  one-line `detail`; probe checks add `data`, the probe's lines in order.
+  Checks keep the order in which they first ran; a check run again (for
+  example by a second `--interactive`) keeps its place and shows the newest
+  result.
+- The JSON report has one check per line, so `diff` between two reports shows
+  changed checks directly. Seconds and the benchmark details differ between
+  any two runs; compare ids and statuses first.
+
+| Status | Meaning |
+|---|---|
+| `PASS` | The check did what it should. |
+| `FAIL` | It did not, timed out, or did not finish. |
+| `WARN` | A failure that does not mean TermiOS is broken, such as no network. |
+| `SKIP` | Not applicable or not possible here; the detail says why. |
+| `INFO` | A measurement or fact, not a verdict. |
+
+A new format version is used only when existing fields change meaning; new
+checks and new fields can appear within `termios-selftest/1`.
+
+## Checks without a person
+
+| Ids | What |
+|---|---|
+| `app.*` | `termios facts` works; device model, iOS, app version and bundle identifier as installed. |
+| `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves; the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups. |
+| `memory.now` | Available memory, footprint and the limit they imply. |
+| `state.*` | Data protection of the root filesystems and their databases (complete protection would make them unreadable while the phone is locked); debugger attached; thermal state and low-power mode; notification and location authorisation (read only, no prompt); the background download session identifier; keep-alive status. |
+| `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`, which would ask); `info` lists `features`; a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
+| `policy.*` | Usage errors and refusals that must happen before any UI: URLs `termios open` refuses, bad options and missing files, and `NO_OFFLOAD=1` reaching the placeholder. |
+| `io.*` | Output is byte-identical through a pipe and a file; a command writes to the terminal and runs with `/dev/null` as stdin; SIGTERM stops a running command at once. |
+| `probe.*` | With `TermiOS-probe.ipa` only: the probe's default run, `--return`, `--exit` and `--symbols` with their exit statuses and every line as data; stdin through a pipe and from `/dev/null`; SIGTERM ending a sleeping native program with status 143. |
+| `web.*` | `termios serve` serves a test page; a headless `termios web` session opens it, reads, queries, fills, clicks, waits, collects console output, writes a snapshot that must be a PNG, navigates to a second loopback page, reports a missing element and closes; a public page cannot send its own tab to the loopback page; `termios preview` evaluates a script and saves a snapshot. |
+| `net.*` | DNS and HTTPS to `example.com` (warnings only). |
+| `bench.*` | An emulated CPU loop, the probe's native CPU loop with thermal and low-power samples, 32 MiB written with fsync and read back, and 500 small files. |
+| `fs.*` | Rename over an existing file, hard links, relative symlinks, sparse files, fsync, inotify (through `inotifyd` when present) and case sensitivity. |
+| `memory.ceiling-*` | With the probe: how far anonymous and file-backed allocations get before less than 96 MiB would remain. These run last, after the report has been written once. |
+
+The clipboard check never reads text another app put there (that would show
+the paste prompt): with text on the clipboard it is skipped and done by
+`--interactive`, and with images or other content it is skipped.
+
+## Guided checks
+
+`--interactive` asks each question in a native dialog with Yes, No and Skip;
+the answers become `PASS`, `FAIL` and `SKIP` under `ask.*`. Steps: a dialog;
+notification permission and a banner; the share sheet and open-in sheet
+(close them); the photo picker, camera, contacts picker and document scanner
+(pick or cancel); speech; haptics; the torch; Face ID, Touch ID or passcode; a
+Shortcuts round trip; Safari and back; the web preview of a local page and its
+snapshot; the clipboard when it holds text (tap Allow Paste); keep-alive while
+the phone is locked; and, when attached, a hardware keyboard and the key bar.
+At the end it offers to share the report through the share sheet.
+
+The Shortcuts step needs a shortcut named `TermiOS Self-Test`: in the Shortcuts
+app tap +, add the action Text containing `ok`, then the action Stop and Output
+with that text, and save it under that name. Without one, answer "Not now" and
+the step is skipped.
+
+The keep-alive step switches `termios keepalive on`, writes a heartbeat every
+second for 90 seconds and asks you to lock the phone for about a minute. It
+passes when no gap between heartbeats exceeds 5 seconds. With the probe, it
+also runs `native-probe --locked-io` alongside to see whether files can be
+written while the phone is locked.
+
+## termios facts
+
+```sh
+termios facts
+```
+
+Prints, as one JSON object, what the app knows about itself: `device` (model
+identifier, iOS version, processors), `app` (bundle identifier, version,
+build), `signature` (whether there is a code signature, team identifier,
+application identifier, `get-task-allow`, app groups, keychain access groups,
+the two memory entitlements and every entitlement in the signature),
+`app_group_container`, `data_protection`, `memory` (physical, available,
+footprint, the limit they imply and, when the system reports it, the bytes left
+under the limit), `debugger_attached`, `thermal_state`, `low_power_mode`,
+`notifications` and `location` authorisation, `keepalive`,
+`background_sessions`, `clipboard` (whether it holds text and how many items,
+read without the paste prompt) and `commands` (the subcommand versions). It
+shows no prompt and changes nothing.

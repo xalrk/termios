@@ -1,0 +1,101 @@
+// System-call probes for bind-mounted directories, run inside the guest by
+// guest.sh. Each prints one line and exits 0 when the call succeeded.
+//
+//   mounts-probe rename SRC DST          rename(2), without the copy fallback of mv
+//   mounts-probe utimens FILE SEC NSEC   set atime and mtime with nanoseconds
+//   mounts-probe mtime FILE              print the mtime as SEC.NSEC
+//   mounts-probe fcntl-hold FILE SECONDS hold a POSIX write lock for a while
+//   mounts-probe fcntl-try FILE          print "locked" or "free"
+//   mounts-probe mmap-write FILE         write "mmap" at offset 0 through MAP_SHARED
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fail(const char *what) {
+    printf("%s: %s (errno %d)\n", what, strerror(errno), errno);
+    return 1;
+}
+
+static struct flock write_lock(short type) {
+    struct flock lock;
+    memset(&lock, 0, sizeof(lock));
+    lock.l_type = type;
+    lock.l_whence = SEEK_SET;
+    return lock;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4 && strcmp(argv[1], "rename") == 0) {
+        if (rename(argv[2], argv[3]) < 0)
+            return fail("rename");
+        printf("rename ok\n");
+        return 0;
+    }
+    if (argc == 5 && strcmp(argv[1], "utimens") == 0) {
+        struct timespec times[2];
+        times[0].tv_sec = times[1].tv_sec = atol(argv[3]);
+        times[0].tv_nsec = times[1].tv_nsec = atol(argv[4]);
+        if (utimensat(AT_FDCWD, argv[2], times, 0) < 0)
+            return fail("utimensat");
+        printf("utimensat ok\n");
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "mtime") == 0) {
+        struct stat st;
+        if (stat(argv[2], &st) < 0)
+            return fail("stat");
+        printf("%lld.%09ld\n", (long long) st.st_mtim.tv_sec, (long) st.st_mtim.tv_nsec);
+        return 0;
+    }
+    if (argc == 4 && strcmp(argv[1], "fcntl-hold") == 0) {
+        int fd = open(argv[2], O_RDWR);
+        struct flock lock = write_lock(F_WRLCK);
+        if (fd < 0)
+            return fail("open");
+        if (fcntl(fd, F_SETLKW, &lock) < 0)
+            return fail("F_SETLKW");
+        printf("held\n");
+        fflush(stdout);
+        sleep((unsigned) atoi(argv[3]));
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "fcntl-try") == 0) {
+        int fd = open(argv[2], O_RDWR);
+        struct flock lock = write_lock(F_WRLCK);
+        if (fd < 0)
+            return fail("open");
+        if (fcntl(fd, F_SETLK, &lock) < 0) {
+            if (errno == EAGAIN || errno == EACCES) {
+                printf("locked\n");
+                return 0;
+            }
+            return fail("F_SETLK");
+        }
+        printf("free\n");
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "mmap-write") == 0) {
+        int fd = open(argv[2], O_RDWR);
+        if (fd < 0)
+            return fail("open");
+        char *map = mmap(NULL, 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (map == MAP_FAILED)
+            return fail("mmap");
+        memcpy(map, "mmap", 4);
+        if (msync(map, 4, MS_SYNC) < 0)
+            return fail("msync");
+        munmap(map, 4);
+        close(fd);
+        printf("mmap-write ok\n");
+        return 0;
+    }
+    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write ...\n", argv[0]);
+    return 2;
+}

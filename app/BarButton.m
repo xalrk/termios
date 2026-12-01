@@ -16,6 +16,10 @@ extern UIAccessibilityTraits UIAccessibilityTraitToggle;
 
 - (void)awakeFromNib {
     [super awakeFromNib];
+    [self setUpKeyAppearance];
+}
+
+- (void)setUpKeyAppearance {
     self.layer.cornerRadius = 5;
     self.layer.shadowOffset = CGSizeMake(0, 1);
     self.layer.shadowOpacity = 0.4;

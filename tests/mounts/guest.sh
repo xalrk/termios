@@ -1,0 +1,242 @@
+#!/bin/sh
+# Checks that run inside the guest on bind-mounted host directories; started
+# by run-mounts.sh. Prints one "check NAME ok|no DETAIL" line per check.
+# Usage: guest.sh 1|2   (2 is a later session, after the host changed files)
+#
+#   /mnt/host    read-write, on the same host filesystem as the guest root
+#   /mnt/tmpfs   read-write, on another host filesystem
+#   /mnt/ro      read-only
+#   /mnt/one.txt a single bind-mounted file
+
+PHASE=$1
+export TZ=UTC
+M=/mnt/host
+T=/mnt/tmpfs
+R=/mnt/ro
+F=/mnt/one.txt
+G=/root/mounts-check
+P=/usr/local/bin/mounts-probe
+
+result() {
+    printf 'check %s %s %s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n' ' ' | cut -c1-160)"
+}
+
+# check NAME FUNCTION: FUNCTION's status decides ok or no; its last line of
+# output is the detail.
+check() {
+    name=$1
+    shift
+    out=$("$@" 2>&1)
+    status=$?
+    detail=$(printf '%s\n' "$out" | tail -n 1)
+    if [ "$status" -eq 0 ]; then
+        result "$name" ok "$detail"
+    else
+        result "$name" no "$detail"
+    fi
+}
+
+now() { date +%s; }
+
+make_tree() {
+    i=0
+    while [ "$i" -lt "$2" ]; do
+        mkdir -p "$1/dir$((i % 30))" || return 1
+        echo "file $i" > "$1/dir$((i % 30))/f$i.txt" || return 1
+        i=$((i + 1))
+    done
+}
+
+# --- Files and directories ---
+
+t_write_read() { echo hello > $M/a.txt && test "$(cat $M/a.txt)" = hello && echo "read back"; }
+t_many_files() {
+    mkdir $M/many || return 1
+    i=0
+    while [ "$i" -lt 500 ]; do echo $i > $M/many/f$i || return 1; i=$((i + 1)); done
+    n=$(ls $M/many | wc -l)
+    echo "$n entries"
+    test "$n" -eq 500
+}
+t_nested_dirs() { mkdir -p $M/d1/d2/d3/d4 && echo x > $M/d1/d2/d3/d4/f && rm -r $M/d1 && test ! -e $M/d1 && echo removed; }
+t_append() {
+    i=0
+    while [ "$i" -lt 200 ]; do echo $i >> $M/log || return 1; i=$((i + 1)); done
+    n=$(wc -l < $M/log)
+    echo "$n lines"
+    test "$n" -eq 200
+}
+t_exclusive_create() { : > $M/excl && if (set -C; echo x > $M/excl) 2>/dev/null; then echo "existing file overwritten"; return 1; fi; echo "refused"; }
+t_case() { echo 1 > $M/Case && echo 2 > $M/case && test "$(cat $M/Case)" = 1 && echo "distinct names"; }
+t_unicode() { echo u > "$M/é-ü.txt" && test "$(cat "$M/é-ü.txt")" = u && echo "created"; }
+t_large() {
+    dd if=/dev/urandom of=$M/big bs=1048576 count=64 2>/dev/null || return 1
+    sha256sum $M/big | cut -d' ' -f1 > $M/big.sha
+    s=$(stat -c %s $M/big)
+    echo "size $s"
+    test "$s" = 67108864
+}
+t_sparse() { truncate -s 3G $M/sparse && s=$(stat -c %s $M/sparse) && echo "size $s" && test "$s" = 3221225472; }
+t_mmap_write() { printf '........' > $M/mm && $P mmap-write $M/mm && test "$(cat $M/mm)" = "mmap...." && echo "visible to read"; }
+t_fsync() { echo s > $M/sync && sync && echo synced; }
+t_statfs() { df $M | tail -n 1; }
+
+# --- Renames ---
+
+t_rename_within() { echo x > $M/r1 && $P rename $M/r1 $M/r2 && test -f $M/r2 && test ! -e $M/r1; }
+t_rename_replace() { echo old > $M/target && echo new > $M/target.tmp && $P rename $M/target.tmp $M/target && test "$(cat $M/target)" = new; }
+t_rename_dir() { mkdir $M/rd && echo 1 > $M/rd/x && $P rename $M/rd $M/rd2 && test "$(cat $M/rd2/x)" = 1; }
+t_rename_to_guest() { echo c > $M/c1 && $P rename $M/c1 $G/c1 && test "$(cat $G/c1)" = c; }
+t_rename_from_guest() { echo d > $G/c2 && $P rename $G/c2 $M/c2 && test "$(cat $M/c2)" = d; }
+t_rename_other_fs_to_guest() { echo e > $T/c3 && $P rename $T/c3 $G/c3; }
+t_rename_between_mounts() { echo f > $M/c4 && $P rename $M/c4 $T/c4; }
+t_mv_between_mounts() { echo g > $M/c5 && mv $M/c5 $T/c5 && test "$(cat $T/c5)" = g && test ! -e $M/c5 && echo moved; }
+t_mv_other_fs_to_guest() { echo h > $T/c6 && mv $T/c6 $G/c6 && test "$(cat $G/c6)" = h && echo moved; }
+
+# --- Permissions and ownership ---
+
+t_chmod_exec() {
+    printf '#!/bin/sh\necho run\n' > $M/s.sh && chmod 755 $M/s.sh || return 1
+    m=$(stat -c %a $M/s.sh)
+    echo "mode $m"
+    test "$m" = 755 && test "$($M/s.sh)" = run
+}
+t_host_exec_bit() { m=$(stat -c %a $M/hostexec.sh); echo "mode $m"; test "$m" = 755 && $M/hostexec.sh > /dev/null; }
+t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
+t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
+t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
+t_prepare_later() { echo m > $M/meta.txt && chmod 600 $M/meta.txt && echo p > $M/persist && chmod 700 $M/persist && echo prepared; }
+
+# --- Links ---
+
+t_symlink() { ln -s a.txt $M/link && test "$(readlink $M/link)" = a.txt && test "$(cat $M/link)" = hello && echo "link works"; }
+t_symlink_dir() { ln -s many $M/manylink && n=$(ls $M/manylink/ | wc -l) && echo "$n entries" && test "$n" -eq 500; }
+t_symlink_outside() { ln -s /etc/alpine-release $M/outside && test "$(cat $M/outside)" = "$(cat /etc/alpine-release)" && echo "link works"; }
+t_host_symlink() { t=$(readlink $M/hostlink); echo "target '$t'"; test "$t" = a-host.txt && test "$(cat $M/hostlink)" = host; }
+t_hardlink() { ln $M/a.txt $M/a-hard && n=$(stat -c %h $M/a.txt) && echo "links $n" && test "$n" = 2; }
+
+# --- Timestamps ---
+
+t_mtime_set() { echo t > $M/ts && touch -d '2020-01-02 03:04:05' $M/ts && t=$(stat -c %Y $M/ts) && echo "mtime $t" && test "$t" = 1577934245; }
+t_mtime_ns() { echo n > $M/tsn && $P utimens $M/tsn 1600000000 123456789 > /dev/null && v=$($P mtime $M/tsn) && echo "mtime $v" && test "$v" = 1600000000.123456789; }
+t_mtime_advances() {
+    echo 1 > $M/adv && a=$($P mtime $M/adv) && sleep 2 && echo 2 >> $M/adv && b=$($P mtime $M/adv) || return 1
+    echo "$a then $b"
+    test "${b%.*}" -gt "${a%.*}"
+}
+t_mtime_matches_guest_fs() {
+    echo 1 > $M/cmp && echo 1 > $G/cmp && a=$(stat -c %Y $M/cmp) && b=$(stat -c %Y $G/cmp) || return 1
+    echo "mount $a guest $b"
+    test $((a - b)) -le 2 && test $((b - a)) -le 2
+}
+
+# --- Locks ---
+
+t_flock_guest() {
+    : > $M/lockf
+    flock $M/lockf sleep 4 &
+    sleep 1
+    if flock -n $M/lockf true; then wait; echo "second lock granted"; return 1; fi
+    wait
+    echo "second lock refused"
+}
+t_fcntl_guest() {
+    : > $M/fl
+    $P fcntl-hold $M/fl 4 > /dev/null &
+    sleep 1
+    r=$($P fcntl-try $M/fl)
+    wait
+    echo "$r"
+    test "$r" = locked
+}
+
+# --- Read-only mount and file mount ---
+
+t_ro_read() { test "$(cat $R/existing)" = ro && echo read; }
+t_ro_write_refused() { if (echo x > $R/new) 2> /tmp/ro.err; then echo "write allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_chmod_refused() { if chmod 777 $R/existing 2> /tmp/ro.err; then echo "chmod allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_touch_refused() { if touch -d '2000-01-01 00:00:00' $R/existing 2> /tmp/ro.err; then echo "touch allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo "link allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
+t_file_mount_read() { test "$(cat $F)" = one && echo read; }
+t_file_mount_append() { echo two >> $F && test "$(tail -n 1 $F)" = two && echo appended; }
+t_file_mount_replace() { echo replaced > $G/rep && $P rename $G/rep $F && c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(cat $F)" = replaced; }
+
+# --- Git ---
+
+t_git_init() {
+    command -v git > /dev/null || { echo "git missing"; return 1; }
+    cd $M && git init -q repo && cd repo && git config user.email ci@example.invalid && git config user.name ci || return 1
+    echo "filemode=$(git config core.filemode) symlinks=$(git config core.symlinks) ignorecase=$(git config core.ignorecase)"
+}
+t_git_commit() {
+    cd $M/repo && make_tree . 300 && printf '#!/bin/sh\n' > tool.sh && chmod +x tool.sh && ln -s dir0 link0 || return 1
+    a=$(now)
+    git add -A && git commit -qm init || return 1
+    b=$(now)
+    test -z "$(git status --porcelain)" && echo "$(git ls-files | wc -l) files in $((b - a)) s"
+}
+t_git_status_mount() { cd $M/repo && a=$(now) && s=$(git status --porcelain) && b=$(now) && test -z "$s" && echo "$((b - a)) s"; }
+t_git_modify() { cd $M/repo && echo change >> dir1/f1.txt && echo change >> dir2/f2.txt && n=$(git status --porcelain | wc -l) && echo "$n changed" && test "$n" -eq 2; }
+t_git_branch_merge() {
+    cd $M/repo && git checkout -q -b topic && git commit -qam change && git checkout -q - || return 1
+    test "$(cat dir1/f1.txt)" = "file 1" && git merge -q topic && test -z "$(git status --porcelain)" && echo merged
+}
+t_git_checkout_many() {
+    cd $M/repo && git checkout -q -b wide || return 1
+    i=0
+    while [ "$i" -lt 300 ]; do echo w >> "dir$((i % 30))/f$i.txt"; i=$((i + 1)); done
+    git commit -qam wide || return 1
+    a=$(now)
+    git checkout -q - || return 1
+    b=$(now)
+    test -z "$(git status --porcelain)" && test "$(cat dir3/f3.txt)" = "file 3" && echo "300 files in $((b - a)) s"
+}
+t_git_mode_kept() { cd $M/repo && m=$(stat -c %a tool.sh) && echo "tool.sh $m" && test "$m" = 755; }
+t_git_gc_fsck() { cd $M/repo && git gc -q && git fsck --strict > /dev/null 2>&1 && echo "gc and fsck passed"; }
+t_git_clone_to_guest() {
+    a=$(now)
+    git clone -q $M/repo $G/clone || return 1
+    b=$(now)
+    test -z "$(git -C $G/clone status --porcelain)" && echo "$((b - a)) s"
+}
+t_git_status_guest() { cd $G/clone && a=$(now) && s=$(git status --porcelain) && b=$(now) && test -z "$s" && echo "$((b - a)) s"; }
+t_git_clone_to_mount() {
+    a=$(now)
+    git clone -q $G/clone $M/clone2 || return 1
+    b=$(now)
+    test -z "$(git -C $M/clone2 status --porcelain)" && echo "$((b - a)) s"
+}
+t_git_clone_links() { m=$(stat -c %a $M/clone2/tool.sh) && l=$(readlink $M/clone2/link0) && echo "tool.sh $m link0 -> $l" && test "$m" = 755 && test "$l" = dir0; }
+
+# --- Second session ---
+
+t_mode_persists() { m=$(stat -c %a $M/persist) && echo "mode $m" && test "$m" = 700; }
+t_mode_after_host_rename() { m=$(stat -c %a $M/s2.sh) && echo "mode $m" && test "$m" = 755; }
+t_mode_after_host_recreate() { m=$(stat -c %a $M/meta.txt) && echo "mode $m" && test "$m" = 644; }
+t_host_edit_visible() { c=$(cat $M/a.txt) && echo "reads '$c'" && test "$c" = host-edit; }
+t_host_mtime_visible() { t=$(stat -c %Y $M/hostts) && e=$(cat $M/hostts.expected) && echo "mtime $t expected $e" && test "$t" = "$e"; }
+t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; return 1; fi; echo "lock refused"; }
+t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
+t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
+
+if [ "$PHASE" = 1 ]; then
+    rm -rf $G && mkdir -p $G
+    for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
+            fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
+            rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
+            chmod_exec host_exec_bit new_file_mode umask chown prepare_later symlink symlink_dir \
+            symlink_outside host_symlink hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
+            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
+            file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
+            git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
+            git_status_guest git_clone_to_mount git_clone_links file_mount_replace; do
+        check "$t" "t_$t"
+    done
+else
+    for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound; do
+        check "$t" "t_$t"
+    done
+fi
+echo "guest phase $PHASE done"

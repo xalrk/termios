@@ -1,0 +1,61 @@
+name: MCP server tests
+
+on:
+  push:
+    paths:
+      - 'tools/termios-mcp/**'
+      - '.github/workflows/mcp-tests.yml'
+  pull_request:
+    paths:
+      - 'tools/termios-mcp/**'
+      - '.github/workflows/mcp-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: termios-mcp
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests
+        run: |
+          python3 --version
+          python3 -I -m unittest discover -s tools/termios-mcp/tests -v
+
+      - name: Smoke run under -X dev -W error
+        run: |
+          set -euo pipefail
+          meta='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{'"$meta"'}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{'"$meta"'}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"phone_device_info",'"$meta"'}}' \
+            '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"phone_web_preview","arguments":{"url":"http://127.0.0.1:8000/"},'"$meta"'}}' \
+            > requests.jsonl
+          PATH="$PWD/tools/termios-mcp/tests/fake-bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
+            python3 -X dev -W error tools/termios-mcp/termios-mcp --verbose < requests.jsonl > responses.jsonl 2> stderr.log
+          cat stderr.log
+          python3 -I - responses.jsonl stderr.log <<'EOF'
+          import json, sys
+          responses = {item["id"]: item for item in map(json.loads, open(sys.argv[1]))}
+          assert sorted(responses) == [1, 2, 3, 4], responses
+          assert all("result" in item for item in responses.values()), responses
+          assert len(responses[2]["result"]["tools"]) == 14, responses[2]
+          assert not responses[3]["result"]["isError"]
+          assert any(block["type"] == "image" for block in responses[4]["result"]["content"])
+          log = open(sys.argv[2]).read()
+          assert "Traceback" not in log and "Warning" not in log, log
+          print("smoke run passed")
+          EOF

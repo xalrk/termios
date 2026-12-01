@@ -7,6 +7,9 @@
 
 #import "ScrollbarView.h"
 #import "TerminalView.h"
+#import "TerminalKeys.h"
+#import "TerminalGeometry.h"
+#import <CoreText/CoreText.h>
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
@@ -40,9 +43,21 @@ struct rowcol {
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
+@property UIPanGestureRecognizer *applicationScrollRecognizer;
+@property CADisplayLink *momentumLink;
+@property double momentumVelocity;
+@property CGPoint momentumLocation;
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
+@property (nullable) NSString *linkAtPress;
+@property BOOL capsLockHeld;
+@property UIView *findBar;
+@property UITextField *findField;
+@property UILabel *findCount;
+@property UIButton *findCase;
+@property CGFloat pinchStartFontSize;
+@property (copy) NSString *appliedTerminalSettings;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -53,6 +68,27 @@ struct rowcol {
 @property CGSize floatingCursorSensitivity;
 @property CGSize actualFloatingCursorSensitivity;
 
+@end
+
+// Closes on Escape and moves between matches with Command+G.
+@interface TerminalFindBar : UIView
+@end
+@implementation TerminalFindBar
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    UIKeyCommand *close = [UIKeyCommand commandWithTitle:@"Close Find" image:nil action:@selector(closeFind:)
+                                                   input:UIKeyInputEscape modifierFlags:0 propertyList:nil];
+    if (@available(iOS 15, *))
+        close.wantsPriorityOverSystemBehavior = YES;
+    return @[close];
+}
+- (void)closeFind:(id)sender {
+    for (UIView *view = self.superview; view != nil; view = view.superview) {
+        if ([view isKindOfClass:TerminalView.class]) {
+            [(TerminalView *) view hideFindBar];
+            return;
+        }
+    }
+}
 @end
 
 @implementation TerminalView
@@ -72,9 +108,19 @@ struct rowcol {
     scrollbarView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.clipsToBounds = YES;
     [self addSubview:scrollbarView];
+
+    // Takes over from the scroll view's pan when the program handles
+    // scrolling itself. Touch only: pointer and trackpad scrolling already
+    // reach xterm.js as wheel events.
+    UIPanGestureRecognizer *applicationScrollRecognizer = self.applicationScrollRecognizer =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleApplicationScroll:)];
+    applicationScrollRecognizer.enabled = NO;
+    [scrollbarView addGestureRecognizer:applicationScrollRecognizer];
 #if USE_XTERM_RENDERER
     UILongPressGestureRecognizer *selectionGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
     [self addGestureRecognizer:selectionGesture];
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(pinchFontSize:)];
+    [self addGestureRecognizer:pinch];
     if (@available(iOS 16.0, *)) {
         self.terminalEditMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
         [self addInteraction:self.terminalEditMenu];
@@ -94,6 +140,11 @@ struct rowcol {
             [self _updateStyle];
         });
     }];
+
+    // Terminal settings that live outside UserPreferences.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDefaultsChanged:)
+                                               name:NSUserDefaultsDidChangeNotification object:nil];
+    self.appliedTerminalSettings = [self terminalSettingsSignature];
 
     self.markedRange = [UITextRange new];
     self.selectedRange = [UITextRange new];
@@ -115,7 +166,9 @@ struct rowcol {
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
-    if (object == _terminal) {
+    if (object == _terminal && [keyPath isEqualToString:@"applicationScroll"]) {
+        [self updateApplicationScroll];
+    } else if (object == _terminal) {
         if (_terminal.loaded) {
             [self installTerminalView];
             [self _updateStyle];
@@ -123,20 +176,24 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"searchResults"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         [_terminal removeObserver:self forKeyPath:@"loaded"];
+        [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
     }
 
     _terminal = terminal;
     self.selectedText = nil;
-    if (_terminal == nil)
+    if (_terminal == nil) {
+        [self updateApplicationScroll];
         return;
+    }
     [self _updateStyle];
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
+    [_terminal addObserver:self forKeyPath:@"applicationScroll" options:NSKeyValueObservingOptionInitial context:nil];
     [self installTerminalView];
 }
 
@@ -205,6 +262,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         @"cursorColor": palette.cursorColor ?: palette.foregroundColor,
         @"blinkCursor": @(prefs.blinkCursor),
         @"cursorShape": prefs.htermCursorShape,
+        @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
+        @"inlineImages": @([NSUserDefaults.standardUserDefaults boolForKey:@"Show Inline Images"]),
     } mutableCopy];
     if (palette.colorPaletteOverrides) {
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
@@ -216,6 +275,35 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.updateStyle(%@)", json] completionHandler:^(id result, NSError *error){
         [self updateFloatingCursorSensitivity];
     }];
+}
+
+// Pinch to change the font size for this window, in whole points so the
+// terminal is refitted only a few times per pinch. Command+0 resets it.
+- (void)pinchFontSize:(UIPinchGestureRecognizer *)pinch {
+    if (pinch.state == UIGestureRecognizerStateBegan) {
+        self.pinchStartFontSize = self.effectiveFontSize;
+        return;
+    }
+    if (pinch.state != UIGestureRecognizerStateChanged || self.pinchStartFontSize <= 0)
+        return;
+    CGFloat size = round(MIN(36, MAX(6, self.pinchStartFontSize * pinch.scale)));
+    if (size != round(self.effectiveFontSize))
+        self.overrideFontSize = size;
+}
+
+- (NSString *)terminalSettingsSignature {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    return [NSString stringWithFormat:@"%d%d", [defaults boolForKey:@"Use WebGL Renderer"], [defaults boolForKey:@"Show Inline Images"]];
+}
+
+- (void)terminalDefaultsChanged:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *signature = [self terminalSettingsSignature];
+        if (![signature isEqualToString:self.appliedTerminalSettings]) {
+            self.appliedTerminalSettings = signature;
+            [self _updateStyle];
+        }
+    });
 }
 
 - (void)setOverrideFontSize:(CGFloat)overrideFontSize {
@@ -232,6 +320,48 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     if (self.overrideFontSize != 0)
         return self.overrideFontSize;
     return UserPreferences.shared.fontSize.doubleValue;
+}
+
+#pragma mark Grid estimate
+
+// The first family in the CSS font list, as a CoreText font. The bundled
+// web fonts are loaded from their files; they are not registered with UIKit.
+static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
+    NSString *family = [familyList componentsSeparatedByString:@","].firstObject ?: @"";
+    family = [family stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \"'"]];
+    NSDictionary<NSString *, NSString *> *bundled = @{
+        @"JetBrainsMono Nerd Font Mono": @"JetBrainsMonoNerdFontMono-Regular",
+        @"FiraCode Nerd Font Mono": @"FiraCodeNerdFontMono-Regular",
+    };
+    NSURL *url = bundled[family] ? [NSBundle.mainBundle URLForResource:bundled[family] withExtension:@"ttf"] : nil;
+    if (url != nil) {
+        CGDataProviderRef provider = CGDataProviderCreateWithURL((__bridge CFURLRef) url);
+        CGFontRef graphicsFont = provider ? CGFontCreateWithDataProvider(provider) : NULL;
+        CTFontRef font = graphicsFont ? CTFontCreateWithGraphicsFont(graphicsFont, size, NULL, NULL) : NULL;
+        if (graphicsFont)
+            CGFontRelease(graphicsFont);
+        if (provider)
+            CGDataProviderRelease(provider);
+        if (font)
+            return font;
+    }
+    UIFont *font = [UIFont fontWithName:family size:size] ?: [UIFont monospacedSystemFontOfSize:size weight:UIFontWeightRegular];
+    return CTFontCreateWithName((__bridge CFStringRef) font.fontName, size, NULL);
+}
+
++ (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
+                    columns:(int *)columns rows:(int *)rows {
+    CTFontRef font = createTerminalFont(UserPreferences.shared.fontFamily, fontSize);
+    if (font == NULL)
+        return NO;
+    UniChar character = 'W';
+    CGGlyph glyph = 0;
+    double advance = 0;
+    if (CTFontGetGlyphsForCharacters(font, &character, &glyph, 1))
+        advance = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+    double height = CTFontGetAscent(font) + CTFontGetDescent(font);
+    CFRelease(font);
+    return terminal_grid_size(size.width, size.height, advance, height, scale, columns, rows);
 }
 
 #pragma mark Focus and scrolling
@@ -343,6 +473,11 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
     }
+    if ([message.name isEqualToString:@"searchResults"]) {
+        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
+        if (body.count == 2 && [body[0] isKindOfClass:NSNumber.class] && [body[1] isKindOfClass:NSNumber.class])
+            [self showFindIndex:[body[0] integerValue] count:[body[1] integerValue]];
+    }
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -350,6 +485,71 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     if (self.updatingTerminalScroll)
         return;
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
+}
+
+- (void)updateApplicationScroll {
+    BOOL applicationScroll = self.terminal.applicationScroll;
+    self.scrollbarView.scrollEnabled = !applicationScroll;
+    self.applicationScrollRecognizer.enabled = applicationScroll;
+    if (!applicationScroll)
+        [self stopMomentum];
+}
+
+- (void)handleApplicationScroll:(UIPanGestureRecognizer *)recognizer {
+    WKWebView *webView = self.terminal.webView;
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan:
+            [self stopMomentum];
+            return;
+        case UIGestureRecognizerStateChanged:
+            break;
+        case UIGestureRecognizerStateEnded:
+            // Dragging the content up scrolls down, as in the scroll view.
+            [self startMomentumWithVelocity:-[recognizer velocityInView:webView].y
+                                   location:[recognizer locationInView:webView]];
+            return;
+        default:
+            [self stopMomentum];
+            return;
+    }
+    CGPoint translation = [recognizer translationInView:webView];
+    [recognizer setTranslation:CGPointZero inView:webView];
+    [self sendApplicationScroll:-translation.y location:[recognizer locationInView:webView]];
+}
+
+- (void)sendApplicationScroll:(double)deltaY location:(CGPoint)location {
+    if (!self.terminal.loaded)
+        return;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.applicationScroll?.(%f, %f, %f)",
+                                               deltaY, location.x, location.y]
+                            completionHandler:nil];
+}
+
+// Keeps scrolling after a flick, slowing down like a scroll view.
+- (void)startMomentumWithVelocity:(double)velocity location:(CGPoint)location {
+    [self stopMomentum];
+    self.momentumVelocity = velocity;
+    self.momentumLocation = location;
+    if (fabs(velocity) < 100)
+        return;
+    self.momentumLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(momentumFrame:)];
+    [self.momentumLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)momentumFrame:(CADisplayLink *)link {
+    double velocity = self.momentumVelocity;
+    double distance = terminal_momentum_step(&velocity, link.targetTimestamp - link.timestamp);
+    self.momentumVelocity = velocity;
+    if (distance != 0)
+        [self sendApplicationScroll:distance location:self.momentumLocation];
+    if (velocity == 0)
+        [self stopMomentum];
+}
+
+- (void)stopMomentum {
+    [self.momentumLink invalidate];
+    self.momentumLink = nil;
+    self.momentumVelocity = 0;
 }
 
 - (void)setKeyboardAppearance:(UIKeyboardAppearance)keyboardAppearance {
@@ -372,32 +572,86 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 // implementing these makes a keyboard pop up when this view is first responder
 
+static BOOL consumeStickyKey(UIButton *key) {
+    if (key == nil)
+        return NO;
+    if (key.highlighted)
+        key.selected = YES;
+    if (!key.selected)
+        return NO;
+    if (!key.highlighted)
+        key.selected = NO;
+    return YES;
+}
+
+- (unsigned)consumeStickyModifiers {
+    unsigned modifiers = 0;
+    if (consumeStickyKey(self.controlKey))
+        modifiers |= TerminalModControl;
+    if (consumeStickyKey(self.altKey))
+        modifiers |= TerminalModAlt;
+    return modifiers;
+}
+
+- (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    NSString *sequence = [self sequenceForKey:key modifiers:modifiers];
+    if (sequence != nil)
+        [self sendString:sequence];
+}
+
 - (void)insertText:(NSString *)text {
     self.markedText = nil;
+    if (text.length == 0)
+        return;
 
-    if (self.controlKey.highlighted)
-        self.controlKey.selected = YES;
-    if (self.controlKey.selected) {
-        if (!self.controlKey.highlighted)
-            self.controlKey.selected = NO;
-        if (text.length == 1)
-            return [self insertControlChar:[text characterAtIndex:0]];
-    }
+    unsigned modifiers = [self consumeStickyModifiers];
+    if ((modifiers & (TerminalModControl | TerminalModAlt)) && [self sendCharacter:text modifiers:modifiers])
+        return;
 
     text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
+    if (modifiers & TerminalModAlt)
+        text = [@"\x1b" stringByAppendingString:text];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     [self.terminal sendInput:data];
 }
 
-- (void)insertControlChar:(char)ch {
-    if (strchr(controlKeys, ch) != NULL) {
-        if (ch == ' ') ch = '\0';
-        if (ch == '2') ch = '@';
-        if (ch == '6') ch = '^';
-        if (ch != '\0')
-            ch = toupper(ch) ^ 0x40;
-        [self.terminal sendInput:[NSData dataWithBytes:&ch length:1]];
+// Sends one character typed with modifiers, encoded for the keyboard
+// protocol the program asked for. Returns NO if text is not one character.
+- (BOOL)sendCharacter:(NSString *)text modifiers:(unsigned)modifiers {
+    NSData *utf32 = [text dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+    if (utf32.length != 4)
+        return NO;
+    uint32_t character;
+    memcpy(&character, utf32.bytes, sizeof(character));
+    switch (character) {
+        case '\r': case '\n': [self sendKey:TerminalKeyEnter modifiers:modifiers]; return YES;
+        case '\t': [self sendKey:TerminalKeyTab modifiers:modifiers]; return YES;
+        case 0x7f: [self sendKey:TerminalKeyBackspace modifiers:modifiers]; return YES;
+        case 0x1b: [self sendKey:TerminalKeyEscape modifiers:modifiers]; return YES;
     }
+    uint32_t base = character, shifted = 0;
+    if (character >= 'A' && character <= 'Z') {
+        base = character - 'A' + 'a';
+        shifted = character;
+        modifiers |= TerminalModShift;
+    } else if (character >= 'a' && character <= 'z') {
+        shifted = character - 'a' + 'A';
+    }
+    TerminalKeyMode mode = [self keyMode];
+    char bytes[TERMINAL_KEY_BUFFER];
+    size_t length = terminal_encode_text_key(base, shifted, modifiers, &mode, bytes, sizeof(bytes));
+    if (length > 0)
+        [self.terminal sendInput:[NSData dataWithBytes:bytes length:length]];
+    return YES;
+}
+
+- (TerminalKeyMode)keyMode {
+    TerminalKeyMode mode = {
+        .applicationCursor = self.terminal.applicationCursor,
+        .kittyFlags = self.terminal.kittyKeyboardFlags,
+        .modifyOtherKeys = self.terminal.modifyOtherKeys,
+    };
+    return mode;
 }
 
 - (void)deleteBackward {
@@ -448,9 +702,26 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
-    if (string) {
-        [self insertText:string];
+    if (string.length == 0)
+        return;
+    // The web view knows whether the program asked for bracketed paste.
+    NSData *json = self.terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string] options:0 error:nil] : nil;
+    if (json == nil) {
+        [self sendPastedText:string];
+        return;
     }
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    __weak TerminalView *weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.paste.apply(null, %@)", args]
+                            completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSNumber.class] || ![result boolValue])
+            [weakSelf sendPastedText:string];
+    }];
+}
+
+- (void)sendPastedText:(NSString *)string {
+    string = [string stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\r"];
+    [self sendString:[string stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"]];
 }
 
 - (void)copy:(id)sender {
@@ -480,11 +751,15 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
+        if (gesture.state == UIGestureRecognizerStateBegan) {
+            [self stopMomentum];
+            [self findLinkAtPoint:point];
+        }
         NSString *method = gesture.state == UIGestureRecognizerStateBegan ? @"beginSelection" : @"extendSelection";
         NSString *script = [NSString stringWithFormat:@"exports.%@(%f,%f)", method, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else if (gesture.state == UIGestureRecognizerStateEnded) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
         [self becomeFirstResponder];
         CGPoint anchor = [gesture locationInView:self];
         if (@available(iOS 16.0, *)) {
@@ -493,19 +768,215 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
             [UIMenuController.sharedMenuController showMenuFromView:self rect:CGRectMake(anchor.x, anchor.y, 1, 1)];
         }
     } else if (gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
     }
+}
+
+// Whether a link from terminal output may be opened; nil if so, otherwise
+// the reason. Uses the app's shared URL policy for guest URLs where it is
+// built (the guest-command targets); elsewhere the same rule: http and https
+// with a host only.
+static NSString *terminalLinkRefusal(NSURL *url) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    return guest_url_refusal(url, false);
+#else
+    NSString *scheme = url.scheme.lowercaseString;
+    if (url == nil || scheme.length == 0)
+        return @"not a URL";
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+        return url.host.length > 0 ? nil : @"no host in the URL";
+    return @"only http and https URLs can be opened";
+#endif
+}
+
+- (void)findLinkAtPoint:(CGPoint)point {
+    self.linkAtPress = nil;
+    __weak TerminalView *weakSelf = self;
+    NSString *script = [NSString stringWithFormat:@"exports.linkAt?.(%f,%f) ?? null", point.x, point.y];
+    [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSString.class])
+            return;
+        if (terminalLinkRefusal([NSURL URLWithString:result]) == nil)
+            weakSelf.linkAtPress = result;
+    }];
 }
 
 - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction menuForConfiguration:(UIEditMenuConfiguration *)configuration suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0)) {
     __weak TerminalView *view = self;
     UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
     UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
-    return [UIMenu menuWithChildren:@[copy, selectAll]];
+    UIAction *find = [UIAction actionWithTitle:@"Find" image:[UIImage systemImageNamed:@"magnifyingglass"] identifier:nil handler:^(UIAction *action) {
+        [view showFindBar];
+    }];
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObjects:copy, selectAll, find, nil];
+    if (self.terminal.hasPromptMarks) {
+        Terminal *terminal = self.terminal;
+        [items addObject:[UIAction actionWithTitle:@"Copy Last Output" image:[UIImage systemImageNamed:@"text.append"] identifier:nil handler:^(UIAction *action) {
+            [terminal lastCommandOutputSelecting:YES completion:^(NSString *output) {
+                if (output.length > 0)
+                    UIPasteboard.generalPasteboard.string = output;
+            }];
+        }]];
+        [items addObject:[UIAction actionWithTitle:@"Previous Prompt" image:[UIImage systemImageNamed:@"arrow.up.to.line"] identifier:nil handler:^(UIAction *action) {
+            [terminal jumpToPrompt:-1];
+        }]];
+        [items addObject:[UIAction actionWithTitle:@"Next Prompt" image:[UIImage systemImageNamed:@"arrow.down.to.line"] identifier:nil handler:^(UIAction *action) {
+            [terminal jumpToPrompt:1];
+        }]];
+    }
+    NSString *link = self.linkAtPress;
+    if (link == nil)
+        return [UIMenu menuWithChildren:items];
+    UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
+        [view clearTerminalSelection];
+        if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
+            [UIApplication openURL:link];
+    }];
+    [items insertObject:open atIndex:0];
+    return [UIMenu menuWithChildren:items];
+}
+
+- (void)clearTerminalSelection {
+    [self.terminal.webView evaluateJavaScript:@"exports.clearSelection?.()" completionHandler:nil];
 }
 
 - (void)clearScrollback:(UIKeyCommand *)command {
     [self.terminal.webView evaluateJavaScript:@"exports.clearScrollback()" completionHandler:nil];
+}
+
+#pragma mark Find
+
+- (UIButton *)findButtonWithSymbol:(NSString *)symbol label:(NSString *)label action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.accessibilityLabel = label;
+    [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
+    [button.widthAnchor constraintEqualToConstant:32].active = YES;
+    return button;
+}
+
+- (void)showFindBar {
+    if (self.findBar == nil) {
+        UIView *bar = self.findBar = [TerminalFindBar new];
+        bar.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        bar.translatesAutoresizingMaskIntoConstraints = NO;
+        UITextField *field = self.findField = [UITextField new];
+        field.placeholder = @"Find";
+        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.spellCheckingType = UITextSpellCheckingTypeNo;
+        field.returnKeyType = UIReturnKeySearch;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        [field addTarget:self action:@selector(findQueryChanged:) forControlEvents:UIControlEventEditingChanged];
+        [field addTarget:self action:@selector(findNextFromField:) forControlEvents:UIControlEventEditingDidEndOnExit];
+        UILabel *count = self.findCount = [UILabel new];
+        count.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
+        count.textColor = UIColor.secondaryLabelColor;
+        [count setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        UIButton *matchCase = self.findCase = [UIButton buttonWithType:UIButtonTypeSystem];
+        [matchCase setTitle:@"Aa" forState:UIControlStateNormal];
+        matchCase.accessibilityLabel = @"Match Case";
+        [matchCase addTarget:self action:@selector(toggleFindCase:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        [matchCase.widthAnchor constraintEqualToConstant:32].active = YES;
+        [self updateFindCaseButton];
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[
+            matchCase, field, count,
+            [self findButtonWithSymbol:@"chevron.up" label:@"Previous Match" action:@selector(findPreviousMatch:)],
+            [self findButtonWithSymbol:@"chevron.down" label:@"Next Match" action:@selector(findNextMatch:)],
+            [self findButtonWithSymbol:@"xmark" label:@"Close Find" action:@selector(hideFindBar)],
+        ]];
+        row.spacing = 6;
+        row.alignment = UIStackViewAlignmentCenter;
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [bar addSubview:row];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.leadingAnchor constraintEqualToAnchor:bar.safeAreaLayoutGuide.leadingAnchor constant:8],
+            [row.trailingAnchor constraintEqualToAnchor:bar.safeAreaLayoutGuide.trailingAnchor constant:-8],
+            [row.topAnchor constraintEqualToAnchor:bar.topAnchor constant:6],
+            [row.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-6],
+        ]];
+    }
+    if (self.findBar.superview == nil) {
+        [self addSubview:self.findBar];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.findBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [self.findBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [self.findBar.topAnchor constraintEqualToAnchor:self.topAnchor],
+        ]];
+    }
+    self.findCount.text = @"";
+    [self.findField becomeFirstResponder];
+    [self.findField selectAll:nil];
+}
+
+- (void)hideFindBar {
+    [self.findBar removeFromSuperview];
+    [self.terminal.webView evaluateJavaScript:@"exports.clearSearch?.()" completionHandler:nil];
+    [self becomeFirstResponder];
+}
+
+- (BOOL)findCaseSensitive {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"Find Matches Case"];
+}
+
+- (void)updateFindCaseButton {
+    self.findCase.alpha = self.findCaseSensitive ? 1 : 0.4;
+    self.findCase.accessibilityValue = self.findCaseSensitive ? @"On" : @"Off";
+}
+
+- (void)toggleFindCase:(id)sender {
+    [NSUserDefaults.standardUserDefaults setBool:!self.findCaseSensitive forKey:@"Find Matches Case"];
+    [self updateFindCaseButton];
+    [self findNext:YES];
+}
+
+- (void)findQueryChanged:(id)sender {
+    [self findNext:YES];
+}
+
+- (void)findNextFromField:(id)sender {
+    [self findNext:YES];
+    [self.findField becomeFirstResponder];
+}
+
+- (void)findNextMatch:(id)sender {
+    [self findNext:YES];
+}
+
+- (void)findPreviousMatch:(id)sender {
+    [self findNext:NO];
+}
+
+- (void)findNext:(BOOL)forward {
+    NSString *query = self.findField.text;
+    if (self.findBar.superview == nil || query.length == 0) {
+        self.findCount.text = @"";
+        [self.terminal.webView evaluateJavaScript:@"exports.clearSearch?.()" completionHandler:nil];
+        return;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[query] options:0 error:nil];
+    if (json == nil)
+        return;
+    NSString *argument = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d) ?? false", argument,
+                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1];
+    __weak TerminalView *weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (![result boolValue])
+            weakSelf.findCount.text = @"No results";
+    }];
+}
+
+- (void)showFindIndex:(NSInteger)index count:(NSInteger)count {
+    if (self.findBar.superview == nil)
+        return;
+    if (count <= 0)
+        self.findCount.text = @"No results";
+    else if (index < 0)
+        self.findCount.text = [NSString stringWithFormat:@"%ld", (long) count];
+    else
+        self.findCount.text = [NSString stringWithFormat:@"%ld of %ld", (long) index + 1, (long) count];
 }
 
 #pragma mark Floating cursor
@@ -583,43 +1054,94 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 #pragma mark Hardware Keyboard
 
+static TerminalKey terminalKeyForInput(NSString *input) {
+    static NSDictionary<NSString *, NSNumber *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @{
+            UIKeyInputUpArrow: @(TerminalKeyUp),
+            UIKeyInputDownArrow: @(TerminalKeyDown),
+            UIKeyInputRightArrow: @(TerminalKeyRight),
+            UIKeyInputLeftArrow: @(TerminalKeyLeft),
+            UIKeyInputHome: @(TerminalKeyHome),
+            UIKeyInputEnd: @(TerminalKeyEnd),
+            UIKeyInputPageUp: @(TerminalKeyPageUp),
+            UIKeyInputPageDown: @(TerminalKeyPageDown),
+            UIKeyInputF1: @(TerminalKeyF1),
+            UIKeyInputF2: @(TerminalKeyF2),
+            UIKeyInputF3: @(TerminalKeyF3),
+            UIKeyInputF4: @(TerminalKeyF4),
+            UIKeyInputF5: @(TerminalKeyF5),
+            UIKeyInputF6: @(TerminalKeyF6),
+            UIKeyInputF7: @(TerminalKeyF7),
+            UIKeyInputF8: @(TerminalKeyF8),
+            UIKeyInputF9: @(TerminalKeyF9),
+            UIKeyInputF10: @(TerminalKeyF10),
+            UIKeyInputF11: @(TerminalKeyF11),
+            UIKeyInputF12: @(TerminalKeyF12),
+            @"\t": @(TerminalKeyTab),
+            @"\r": @(TerminalKeyEnter),
+            @"\b": @(TerminalKeyBackspace),
+            UIKeyInputEscape: @(TerminalKeyEscape),
+        };
+    });
+    if (input == nil)
+        return TerminalKeyNone;
+    return (TerminalKey) keys[input].intValue;
+}
+
+static unsigned terminalModifiers(UIKeyModifierFlags flags) {
+    unsigned mods = 0;
+    if (flags & UIKeyModifierShift)
+        mods |= TerminalModShift;
+    if (flags & UIKeyModifierAlternate)
+        mods |= TerminalModAlt;
+    if (flags & UIKeyModifierControl)
+        mods |= TerminalModControl;
+    return mods;
+}
+
+- (NSString *)sequenceForKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    TerminalKeyMode mode = [self keyMode];
+    char sequence[TERMINAL_KEY_BUFFER];
+    size_t length = terminal_encode_key(key, modifiers, &mode, sequence, sizeof(sequence));
+    if (length == 0)
+        return nil;
+    return [[NSString alloc] initWithBytes:sequence length:length encoding:NSASCIIStringEncoding];
+}
+
+// Sends bytes as they are, without the sticky modifiers and newline
+// translation insertText: applies to typed text.
+- (void)sendString:(NSString *)string {
+    self.markedText = nil;
+    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 0)
+        [self.terminal sendInput:data];
+}
+
 - (void)handleKeyCommand:(UIKeyCommand *)command {
     NSString *key = command.input;
-    if (command.modifierFlags == 0) {
-        if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
-            key = UIKeyInputEscape;
-        if ([key isEqualToString:UIKeyInputEscape])
-            key = @"\x1b";
-        else if ([key isEqualToString:UIKeyInputUpArrow])
-            key = [self.terminal arrow:'A'];
-        else if ([key isEqualToString:UIKeyInputDownArrow])
-            key = [self.terminal arrow:'B'];
-        else if ([key isEqualToString:UIKeyInputLeftArrow])
-            key = [self.terminal arrow:'D'];
-        else if ([key isEqualToString:UIKeyInputRightArrow])
-            key = [self.terminal arrow:'C'];
-        [self insertText:key];
-    } else if (command.modifierFlags & UIKeyModifierShift) {
-        [self insertText:[key uppercaseString]];
-    } else if (command.modifierFlags & UIKeyModifierAlternate) {
-        [self insertText:[@"\x1b" stringByAppendingString:key]];
-    } else if (command.modifierFlags & UIKeyModifierAlphaShift) {
-        [self handleCapsLockWithCommand:command];
-    } else if (command.modifierFlags & UIKeyModifierControl || command.modifierFlags & UIKeyModifierAlphaShift) {
-        if (key.length == 0)
-            return;
-        if ([key isEqualToString:@"2"])
-            key = @"@";
-        else if ([key isEqualToString:@"6"])
-            key = @"^";
-        else if ([key isEqualToString:@"-"])
-            key = @"_";
-        [self insertControlChar:[key characterAtIndex:0]];
+    unsigned modifiers = terminalModifiers(command.modifierFlags);
+    TerminalKey special = terminalKeyForInput(key);
+    if (modifiers == 0 && [key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
+        special = TerminalKeyEscape;
+    if (special != TerminalKeyNone) {
+        // The bar's sticky keys still apply to a plain hardware Tab or Esc.
+        if (modifiers == 0 && (special == TerminalKeyTab || special == TerminalKeyEscape))
+            modifiers = [self consumeStickyModifiers];
+        [self sendKey:special modifiers:modifiers];
+        return;
     }
+    if (key.length == 0)
+        return;
+    if (modifiers & (TerminalModControl | TerminalModAlt))
+        [self sendCharacter:key modifiers:modifiers];
+    else
+        [self insertText:key];
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
-static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-=[]\\ ";
+static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {
@@ -627,16 +1149,44 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
     [self addKeys:controlKeys withModifiers:UIKeyModifierControl];
-    for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow,
-                                   UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
+    [self addKeys:alphabet withModifiers:UIKeyModifierControl | UIKeyModifierShift];
+    for (NSString *specialKey in @[UIKeyInputEscape, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
     }
-    if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
-        if (@available(iOS 13, *)); else {
-            [self addKeys:controlKeys withModifiers:UIKeyModifierAlphaShift];
-            [self addKeys:alphabet withModifiers:0];
-            [self addKeys:alphabet withModifiers:UIKeyModifierShift];
-            [self addKey:@"" withModifiers:UIKeyModifierAlphaShift]; // otherwise tap of caps lock can switch layouts
+    // Escape, Tab, Return and Backspace with modifiers. Plain Return and
+    // Backspace keep going through insertText: and deleteBackward.
+    for (NSString *specialKey in @[UIKeyInputEscape, @"\t", @"\r", @"\b"]) {
+        for (unsigned combination = 1; combination < 8; combination++) {
+            UIKeyModifierFlags flags = 0;
+            if (combination & 1)
+                flags |= UIKeyModifierShift;
+            if (combination & 2)
+                flags |= UIKeyModifierAlternate;
+            if (combination & 4)
+                flags |= UIKeyModifierControl;
+            [self addKey:specialKey withModifiers:flags];
+        }
+    }
+    // Navigation and function keys with every Shift/Alt/Control combination,
+    // so that e.g. Control+Right reaches the program as CSI 1;5C instead of
+    // being taken by the system. UIKeyInputDelete is left out on purpose: it
+    // matches Backspace, which must keep going through deleteBackward.
+    NSArray<NSString *> *navigationKeys = @[
+        UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow,
+        UIKeyInputHome, UIKeyInputEnd, UIKeyInputPageUp, UIKeyInputPageDown,
+        UIKeyInputF1, UIKeyInputF2, UIKeyInputF3, UIKeyInputF4, UIKeyInputF5, UIKeyInputF6,
+        UIKeyInputF7, UIKeyInputF8, UIKeyInputF9, UIKeyInputF10, UIKeyInputF11, UIKeyInputF12,
+    ];
+    for (NSString *navigationKey in navigationKeys) {
+        for (unsigned combination = 0; combination < 8; combination++) {
+            UIKeyModifierFlags flags = 0;
+            if (combination & 1)
+                flags |= UIKeyModifierShift;
+            if (combination & 2)
+                flags |= UIKeyModifierAlternate;
+            if (combination & 4)
+                flags |= UIKeyModifierControl;
+            [self addKey:navigationKey withModifiers:flags];
         }
     }
     if (UserPreferences.shared.optionMapping == OptionMapEsc) {
@@ -645,10 +1195,8 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     if (UserPreferences.shared.backtickMapEscape) {
         [self addKey:@"`" withModifiers:0];
     }
-    [_keyCommands addObject:[UIKeyCommand keyCommandWithInput:@"k"
-                                                modifierFlags:UIKeyModifierCommand|UIKeyModifierShift
-                                                       action:@selector(clearScrollback:)
-                                         discoverabilityTitle:@"Clear Scrollback"]];
+    [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+    [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand|UIKeyModifierShift propertyList:nil]];
     return _keyCommands;
 }
 
@@ -668,44 +1216,88 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     [_keyCommands addObject:command];
 }
 
-- (void)keyCommandTriggered:(UIKeyCommand *)sender {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self handleKeyCommand:sender];
-    });
-}
-
-- (void)handleCapsLockWithCommand:(UIKeyCommand *)command {
-    CapsLockMapping target = UserPreferences.shared.capsLockMapping;
-    NSString *newInput = command.input ? command.input : @"";
-    UIKeyModifierFlags flags = command.modifierFlags;
-    flags ^= UIKeyModifierAlphaShift;
-    if(target == CapsLockMapEscape) {
-        newInput = UIKeyInputEscape;
-    } else if(target == CapsLockMapControl) {
-        if([newInput length] == 0) {
-            return;
-        }
-        flags |= UIKeyModifierControl;
-    } else {
-        return;
+// Keys no UIKeyCommand can match: Forward Delete, Control+Space when the
+// preference asks for it, and Caps Lock remapped to Escape or Control.
+- (BOOL)handlePress:(UIPress *)press API_AVAILABLE(ios(13.4)) {
+    UIKey *key = press.key;
+    if (key == nil)
+        return NO;
+    UIKeyModifierFlags flags = key.modifierFlags;
+    unsigned modifiers = terminalModifiers(flags);
+    if (flags & UIKeyModifierCommand)
+        return NO;
+    if (UserPreferences.shared.overrideControlSpace &&
+        key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar && (flags & UIKeyModifierControl)) {
+        [self sendCharacter:@" " modifiers:modifiers];
+        return YES;
+    }
+    if (key.keyCode == UIKeyboardHIDUsageKeyboardDeleteForward) {
+        [self sendKey:TerminalKeyDelete modifiers:modifiers];
+        return YES;
     }
 
-    UIKeyCommand *newCommand = [UIKeyCommand keyCommandWithInput:newInput
-                                                   modifierFlags:flags
-                                                          action:@selector(keyCommandTriggered:)];
-    [self handleKeyCommand:newCommand];
+    CapsLockMapping mapping = UserPreferences.shared.capsLockMapping;
+    if (mapping == CapsLockMapNone)
+        return NO;
+    if (key.keyCode == UIKeyboardHIDUsageKeyboardCapsLock) {
+        if (mapping == CapsLockMapEscape)
+            [self sendKey:TerminalKeyEscape modifiers:modifiers];
+        else
+            self.capsLockHeld = YES;
+        return YES;
+    }
+    NSString *characters = key.charactersIgnoringModifiers.lowercaseString;
+    if (characters.length == 0)
+        return NO;
+    if (self.capsLockHeld) {
+        TerminalKey special = terminalKeyForInput(characters);
+        if (special != TerminalKeyNone)
+            [self sendKey:special modifiers:modifiers | TerminalModControl];
+        else
+            [self sendCharacter:characters modifiers:modifiers | TerminalModControl];
+        return YES;
+    }
+    // The system may still toggle the Caps Lock state; with Caps Lock
+    // remapped, letters ignore it.
+    if ((flags & UIKeyModifierAlphaShift) && !(modifiers & (TerminalModControl | TerminalModAlt)) &&
+        characters.length == 1 && [characters characterAtIndex:0] >= 'a' && [characters characterAtIndex:0] <= 'z') {
+        [self insertText:(modifiers & TerminalModShift) ? characters.uppercaseString : characters];
+        return YES;
+    }
+    return NO;
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     if (@available(iOS 13.4, *)) {
-        UIKey *key = presses.anyObject.key;
-        if (UserPreferences.shared.overrideControlSpace &&
-            key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar &&
-            key.modifierFlags & UIKeyModifierControl) {
-            return [self insertControlChar:' '];
+        NSMutableSet<UIPress *> *unhandled = [NSMutableSet new];
+        for (UIPress *press in presses) {
+            if (![self handlePress:press])
+                [unhandled addObject:press];
+        }
+        if (unhandled.count == 0)
+            return;
+        presses = unhandled;
+    }
+    [super pressesBegan:presses withEvent:event];
+}
+
+- (void)releaseCapsLockInPresses:(NSSet<UIPress *> *)presses {
+    if (@available(iOS 13.4, *)) {
+        for (UIPress *press in presses) {
+            if (press.key.keyCode == UIKeyboardHIDUsageKeyboardCapsLock)
+                self.capsLockHeld = NO;
         }
     }
-    return [super pressesBegan:presses withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self releaseCapsLockInPresses:presses];
+    [super pressesEnded:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self releaseCapsLockInPresses:presses];
+    [super pressesCancelled:presses withEvent:event];
 }
 
 #pragma mark UITextInput stubs

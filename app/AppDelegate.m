@@ -37,6 +37,8 @@
 #include "kernel/native_offload.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestCommands.h"
+#import "KeepAlive.h"
+#import "GuestPolicy.h"
 #import "NativeProgram.h"
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
@@ -193,8 +195,11 @@ static int bootError;
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
     // Register the app's guest commands and native programs bundled as
     // frameworks, if any, before the offload registry is frozen by the first
-    // guest thread.
+    // guest thread. The keep-alive registers first: its termios-keepalive and
+    // termios-notify replace the handlers of the same names.
+    keepalive_boot();
     guest_commands_init();
+    guest_policy_init();
     native_programs_init();
 #endif
     
@@ -365,6 +370,15 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     [self configureDns];
 }
 
+- (void)application:(UIApplication *)application handleEventsForBackgroundURLSession:(NSString *)identifier
+  completionHandler:(void (^)(void))completionHandler {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    if (guest_downloads_handle_events(identifier, completionHandler))
+        return;
+#endif
+    completionHandler();
+}
+
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     // get the network permissions popup to appear on chinese devices
     [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:@"http://captive.apple.com"]] resume];
@@ -426,6 +440,12 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     };
     SCNetworkReachabilitySetCallback(self.reachability, NetworkReachabilityCallback, &context);
     SCNetworkReachabilityScheduleWithRunLoop(self.reachability, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // Before returning: the notification delegate and background task
+    // handlers must be in place when launching finishes.
+    keepalive_did_finish_launching(launchOptions);
+#endif
 
     if (self.window != nil) {
         // For iOS <13, where the app delegate owns the window instead of the scene

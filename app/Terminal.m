@@ -6,6 +6,7 @@
 //
 
 #import "Terminal.h"
+#import <UserNotifications/UserNotifications.h>
 #import "DelayedUITask.h"
 #import "UserPreferences.h"
 #include "LinuxInterop.h"
@@ -20,7 +21,7 @@ typedef struct tty *tty_t;
 typedef struct linux_tty *tty_t;
 #endif
 
-@interface Terminal () <WKScriptMessageHandler> {
+@interface Terminal () <WKScriptMessageHandler, WKNavigationDelegate> {
 #if !ISH_LINUX
     lock_t _dataLock;
     cond_t _dataConsumed;
@@ -36,7 +37,31 @@ typedef struct linux_tty *tty_t;
 
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
+@property BOOL applicationScroll;
+@property unsigned kittyKeyboardFlags;
+@property int modifyOtherKeys;
+@property BOOL bracketedPaste;
+@property (copy) NSString *title;
+@property (copy) NSString *workingDirectory;
+@property int progressState;
+@property int progressValue;
+@property BOOL hasPromptMarks;
+@property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
+// Input the tty could not take yet; main thread only
+@property (nonatomic) NSMutableData *pendingInput;
+@property (nonatomic) NSUInteger pendingInputOffset;
+@property (nonatomic) BOOL inputRetryScheduled;
+// Recent output, replayed if the web content process has to be restarted;
+// main thread only
+@property (nonatomic) NSMutableData *replayData;
+@property (nonatomic) BOOL replayTrimmed;
+@property (nonatomic) BOOL needsReplay;
+@property (nonatomic, copy) NSString *pendingSnapshot;
+@property (nonatomic, copy) NSString *pendingSnapshotNote;
+// Bumped when the web content process restarts, so a write still in flight
+// to the old page does not release the next one early
+@property (nonatomic) NSUInteger outputGeneration;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -63,10 +88,48 @@ typedef struct linux_tty *tty_t;
 }
 @end
 
+NSString *(^TerminalPreviousRunEndDescription)(void) = nil;
+NSString *const TerminalDidChangeNotification = @"TerminalDidChangeNotification";
+NSString *const TerminalNotificationRequestNotification = @"TerminalNotificationRequestNotification";
+
+@interface TerminalNotificationPresenter : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation TerminalNotificationPresenter
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
+                      UNNotificationPresentationOptionSound);
+}
+@end
+
+void TerminalPostGuestNotification(NSString *title, NSString *body) {
+    // Same labelling as termios-notify. Terminal output never triggers the
+    // permission prompt; termios-notify asks for it.
+    static TerminalNotificationPresenter *presenter;
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    if (center.delegate == nil) {
+        presenter = [TerminalNotificationPresenter new];
+        center.delegate = presenter;
+    }
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        if (settings.authorizationStatus != UNAuthorizationStatusAuthorized)
+            return;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = title.length > 0 ? title : @"TermiOS";
+        content.subtitle = @"From a Linux program";
+        content.body = body ?: @"";
+        content.sound = UNNotificationSound.defaultSound;
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString content:content trigger:nil]
+                 withCompletionHandler:nil];
+    }];
+}
+
 @implementation Terminal
 @synthesize webView = _webView;
 
-static const int BUF_SIZE = 1<<14;
+static const int BUF_SIZE = 1<<16;
+static const NSUInteger REPLAY_SIZE = 256 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
 static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
@@ -118,8 +181,12 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"load"];
         [config.userContentController addScriptMessageHandler:self name:@"log"];
         [config.userContentController addScriptMessageHandler:self name:@"sendInput"];
+        [config.userContentController addScriptMessageHandler:self name:@"sendBinary"];
         [config.userContentController addScriptMessageHandler:self name:@"resize"];
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
+        [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
+        [config.userContentController addScriptMessageHandler:self name:@"notify"];
+        [config.userContentController addScriptMessageHandler:self name:@"clipboardRead"];
         // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
         CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
         _webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
@@ -130,16 +197,77 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
         _webView.layer.drawsAsynchronously = YES;
         _webView.scrollView.scrollEnabled = NO;
-#if USE_XTERM_RENDERER
-        NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
-#else
-        NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"term" withExtension:@"html"];
-#endif
-        // Give WebKit access to the containing bundle directory so the
-        // terminal frontend can load adjacent classic scripts and assets.
-        [_webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
+        _webView.navigationDelegate = self;
+        [self loadTerminalPage];
     }
     return _webView;
+}
+
+- (void)loadTerminalPage {
+#if USE_XTERM_RENDERER
+    NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
+#else
+    NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"term" withExtension:@"html"];
+#endif
+    // Give WebKit access to the containing bundle directory so the
+    // terminal frontend can load adjacent classic scripts and assets.
+    [_webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
+}
+
+// iOS ends the web content process under memory pressure, most often while
+// the app is in the background, which leaves the terminal blank. Load the
+// page again and replay recent output into it.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    NSLog(@"terminal web content process terminated, reloading");
+    self.loaded = NO;
+    self.needsReplay = YES;
+    self.outputGeneration++;
+#if !ISH_LINUX
+    lock(&_dataLock);
+    _outputInProgress = NO;
+    unlock(&_dataLock);
+#else
+    @synchronized (self) {
+        _outputInProgress = NO;
+    }
+#endif
+    [self loadTerminalPage];
+}
+
+- (void)rememberOutput:(NSData *)data {
+    if (self.replayData == nil)
+        self.replayData = [NSMutableData new];
+    [self.replayData appendData:data];
+    if (self.replayData.length > 2 * REPLAY_SIZE) {
+        NSUInteger drop = self.replayData.length - REPLAY_SIZE;
+        [self.replayData replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
+        self.replayTrimmed = YES;
+    }
+}
+
+- (void)replayOutput {
+    NSData *data = self.replayData;
+    NSUInteger start = 0;
+    if (self.replayTrimmed) {
+        // Start on a new line, not partway through a character or an
+        // escape sequence.
+        const char *bytes = data.bytes;
+        const char *newline = memchr(bytes, '\n', data.length);
+        if (newline == NULL)
+            return;
+        start = (NSUInteger) (newline - bytes) + 1;
+    }
+    if (data.length <= start)
+        return;
+    NSString *string = [[NSString alloc] initWithBytes:(const char *) data.bytes + start
+                                                length:data.length - start
+                                              encoding:NSISOLatin1StringEncoding];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @""] options:0 error:nil];
+    if (json == nil)
+        return;
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.replay?.apply(null, %@)", args]
+                   completionHandler:nil];
 }
 
 - (NSString *)bootstrapStyleJSONForNewWebView {
@@ -156,6 +284,8 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         @"cursorColor": palette.cursorColor ?: palette.foregroundColor,
         @"blinkCursor": @(prefs.blinkCursor),
         @"cursorShape": prefs.htermCursorShape,
+        @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
+        @"inlineImages": @([NSUserDefaults.standardUserDefaults boolForKey:@"Show Inline Images"]),
     } mutableCopy];
     if (palette.colorPaletteOverrides)
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
@@ -182,6 +312,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         _windowSizeRequestID++;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self discardPendingInput];
         [self syncWindowSize];
     });
 }
@@ -190,6 +321,18 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     if ([message.name isEqualToString:@"load"]) {
         NSLog(@"terminal frontend loaded");
         self.loaded = YES;
+        [self flushPendingSnapshot];
+        if (self.needsReplay) {
+            self.needsReplay = NO;
+            [self replayOutput];
+            // The size is likely unchanged, but setting it still sends
+            // SIGWINCH, which makes full-screen programs redraw.
+            @synchronized (self) {
+                _lastWindowCols = 0;
+                _lastWindowRows = 0;
+            }
+            [self syncWindowSize];
+        }
         [self.refreshTask schedule];
         // make sure this setting works if it's set before loading
         self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce;
@@ -202,8 +345,37 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         if (data == nil)
             return;
         [self sendInput:data];
+    } else if ([message.name isEqualToString:@"sendBinary"]) {
+        // One byte per character, as xterm.js sends default-encoding mouse reports
+        if (![message.body isKindOfClass:NSString.class])
+            return;
+        NSData *data = [message.body dataUsingEncoding:NSISOLatin1StringEncoding];
+        if (data != nil)
+            [self sendInput:data];
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
+    } else if ([message.name isEqualToString:@"clipboardWrite"]) {
+        // OSC 52 from a program, such as a copy in tmux or an editor
+        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
+            UIPasteboard.generalPasteboard.string = message.body;
+    } else if ([message.name isEqualToString:@"clipboardRead"]) {
+        // OSC 52 read: off unless the user allowed it, and only while the
+        // app is in front, so a program cannot read the clipboard unseen.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return;
+        NSString *text = UIPasteboard.generalPasteboard.string ?: @"";
+        NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (utf8.length > 1024 * 1024)
+            return;
+        NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
+        [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if ([message.name isEqualToString:@"notify"]) {
+        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
+        if (body.count != 2 || ![body[0] isKindOfClass:NSString.class] || ![body[1] isKindOfClass:NSString.class])
+            return;
+        [NSNotificationCenter.defaultCenter postNotificationName:TerminalNotificationRequestNotification object:self
+                                                        userInfo:@{@"title": body[0], @"body": body[1]}];
     } else if ([message.name isEqualToString:@"propUpdate"]) {
         if (![message.body isKindOfClass:NSArray.class])
             return;
@@ -213,6 +385,25 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         NSString *property = body[0];
         if ([property isEqualToString:@"applicationCursor"] && [body[1] isKindOfClass:NSNumber.class])
             self.applicationCursor = [body[1] boolValue];
+        else if ([property isEqualToString:@"kittyKeyboardFlags"] && [body[1] isKindOfClass:NSNumber.class])
+            self.kittyKeyboardFlags = [body[1] unsignedIntValue];
+        else if ([property isEqualToString:@"title"] && [body[1] isKindOfClass:NSString.class])
+            [self changeProperty:^{ self.title = body[1]; }];
+        else if ([property isEqualToString:@"workingDirectory"] && [body[1] isKindOfClass:NSString.class])
+            [self changeProperty:^{ self.workingDirectory = body[1]; }];
+        else if ([property isEqualToString:@"progressState"] && [body[1] isKindOfClass:NSNumber.class])
+            [self changeProperty:^{ self.progressState = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"progressValue"] && [body[1] isKindOfClass:NSNumber.class])
+            [self changeProperty:^{ self.progressValue = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"hasPromptMarks"] && [body[1] isKindOfClass:NSNumber.class])
+            self.hasPromptMarks = [body[1] boolValue];
+        else if ([property isEqualToString:@"bracketedPaste"] && [body[1] isKindOfClass:NSNumber.class])
+            self.bracketedPaste = [body[1] boolValue];
+        else if ([property isEqualToString:@"modifyOtherKeys"] && [body[1] isKindOfClass:NSNumber.class])
+            self.modifyOtherKeys = [body[1] intValue];
+        else if ([property isEqualToString:@"applicationScroll"] && [body[1] isKindOfClass:NSNumber.class] &&
+                 self.applicationScroll != [body[1] boolValue])
+            self.applicationScroll = [body[1] boolValue];
     }
 }
 
@@ -253,6 +444,85 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         });
 #endif
     }];
+}
+
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows {
+#if !ISH_LINUX
+    tty_t tty;
+    @synchronized (self) {
+        tty = _tty;
+        if (tty == NULL || _lastWindowCols != 0 || columns <= 0 || rows <= 0)
+            return;
+        _lastWindowCols = columns;
+        _lastWindowRows = rows;
+    }
+    lock(&tty->lock);
+    tty_set_winsize(tty, (struct winsize_) {.col = columns, .row = rows});
+    unlock(&tty->lock);
+#endif
+}
+
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.serialize?.(%d) ?? null", maxLines]
+                   completionHandler:^(id result, NSError *error) {
+        completion(error == nil && [result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)changeProperty:(void (^)(void))change {
+    change();
+    [NSNotificationCenter.defaultCenter postNotificationName:TerminalDidChangeNotification object:self];
+}
+
+- (void)jumpToPrompt:(int)direction {
+    if (self.loaded)
+        [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.jumpToPrompt?.(%d)", direction < 0 ? -1 : 1]
+                       completionHandler:nil];
+}
+
+- (void)lastCommandOutputSelecting:(BOOL)select completion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    NSString *script = select ? @"exports.selectLastCommandOutput?.() ?? null" : @"exports.lastCommandOutput?.() ?? null";
+    [self.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        completion([result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)lastLineWithCompletion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:@"exports.lastLine?.() ?? null" completionHandler:^(id result, NSError *error) {
+        completion([result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
+    self.pendingSnapshot = snapshot;
+    self.pendingSnapshotNote = note;
+    if (self.loaded)
+        [self flushPendingSnapshot];
+}
+
+// Runs before the first output is sent to a newly loaded page.
+- (void)flushPendingSnapshot {
+    if (self.pendingSnapshot == nil)
+        return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.pendingSnapshot, self.pendingSnapshotNote ?: @""] options:0 error:nil];
+    self.pendingSnapshot = nil;
+    self.pendingSnapshotNote = nil;
+    if (json == nil)
+        return;
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.restore?.apply(null, %@)", args] completionHandler:nil];
 }
 
 - (void)setEnableVoiceOverAnnounce:(BOOL)enableVoiceOverAnnounce {
@@ -299,15 +569,33 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
 
 - (void)sendInput:(NSData *)input {
+    if (input == nil || input.length == 0)
+        return;
+#if !ISH_LINUX
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self sendInput:input];
+        });
+        return;
+    }
+    // An interrupt, quit or suspend key cancels a paste that is still waiting
+    // for the program to read it, instead of queueing behind it.
+    if (input.length == 1 && self.pendingInput.length > self.pendingInputOffset) {
+        char ch = ((const char *) input.bytes)[0];
+        if (ch == '\x03' || ch == '\x1a' || ch == '\x1c')
+            [self discardPendingInput];
+    }
+    if (self.pendingInput == nil)
+        self.pendingInput = [NSMutableData new];
+    [self.pendingInput appendData:input];
+    [self drainPendingInput];
+#else
     tty_t tty;
     @synchronized (self) {
         tty = self->_tty;
     }
-    if (tty == NULL || input == nil)
+    if (tty == NULL)
         return;
-#if !ISH_LINUX
-    tty_input(tty, input.bytes, input.length, 0);
-#else
     async_do_in_workqueue(^{
         NSData *inputRef = input;
         @synchronized (self) {
@@ -317,6 +605,50 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         }
     });
 #endif
+}
+
+#if !ISH_LINUX
+// tty_input takes only what fits in the tty's input buffer (4 KiB) and says
+// how much that was. Keep the rest and offer it again once the program has
+// read some, so that large pastes are not cut short.
+- (void)drainPendingInput {
+    tty_t tty;
+    @synchronized (self) {
+        tty = self->_tty;
+    }
+    if (tty == NULL) {
+        [self discardPendingInput];
+        return;
+    }
+    NSMutableData *pending = self.pendingInput;
+    while (pending.length > self.pendingInputOffset) {
+        ssize_t written = tty_input(tty, (const char *) pending.bytes + self.pendingInputOffset,
+                                    pending.length - self.pendingInputOffset, 0);
+        if (written <= 0)
+            break;
+        self.pendingInputOffset += (NSUInteger) written;
+    }
+    if (self.pendingInputOffset >= pending.length) {
+        [self discardPendingInput];
+        return;
+    }
+    if (self.pendingInputOffset > 64 * 1024) {
+        [pending replaceBytesInRange:NSMakeRange(0, self.pendingInputOffset) withBytes:NULL length:0];
+        self.pendingInputOffset = 0;
+    }
+    if (!self.inputRetryScheduled) {
+        self.inputRetryScheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            self.inputRetryScheduled = NO;
+            [self drainPendingInput];
+        });
+    }
+}
+#endif
+
+- (void)discardPendingInput {
+    self.pendingInput = nil;
+    self.pendingInputOffset = 0;
 }
 
 - (NSString *)arrow:(char)direction {
@@ -364,11 +696,20 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }
 #endif
 
+    [self rememberOutput:data];
+    self.outputCount++;
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:@[dataString ?: @""] options:0 error:nil];
-    NSString *jsonArgs = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
-    NSString *jsToEvaluate = [NSString stringWithFormat:@"exports.write.apply(null, %@)", jsonArgs ?: @"[\"\"]"];
-    [self.webView evaluateJavaScript:jsToEvaluate completionHandler:^(id result, NSError *error) {
+    NSUInteger generation = self.outputGeneration;
+    // The xterm.js bridge returns a promise that settles when the data has
+    // been parsed; waiting for it is the flow control between the guest and
+    // the web view.
+    [self.webView callAsyncJavaScript:@"return await exports.write(data);"
+                            arguments:@{@"data": dataString ?: @""}
+                              inFrame:nil
+                       inContentWorld:WKContentWorld.pageWorld
+                    completionHandler:^(id result, NSError *error) {
+        if (generation != self.outputGeneration)
+            return;
         BOOL needsRefresh = NO;
 #if !ISH_LINUX
         lock(&self->_dataLock);
