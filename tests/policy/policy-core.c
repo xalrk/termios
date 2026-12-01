@@ -46,10 +46,10 @@ static void test_table(void) {
         {"location", "location", GUEST_LEVEL_OFF}, {"keepalive", "keepalive", GUEST_LEVEL_SESSION},
         {"preview.local", "preview", GUEST_LEVEL_ALWAYS}, {"preview.remote", "preview", GUEST_LEVEL_SESSION},
         {"install.link", "install-ipa", GUEST_LEVEL_ASK}, {"automation", "automation", GUEST_LEVEL_OFF},
-        {"web", "web", GUEST_LEVEL_ASK}, {"auth", "auth", GUEST_LEVEL_ASK}, {"secret", "secret", GUEST_LEVEL_ASK},
-        {"photos", "pick", GUEST_LEVEL_ASK}, {"camera", "camera", GUEST_LEVEL_ASK},
-        {"contacts", "contacts", GUEST_LEVEL_ASK}, {"speech", "listen", GUEST_LEVEL_ASK},
-        {"record", "record", GUEST_LEVEL_ASK}, {"download", "download", GUEST_LEVEL_ASK},
+        {"auth", "auth", GUEST_LEVEL_ASK}, {"secret", "secret", GUEST_LEVEL_ASK},
+        {"photos", "pick", GUEST_LEVEL_ALWAYS}, {"camera", "camera", GUEST_LEVEL_ALWAYS},
+        {"contacts", "contacts", GUEST_LEVEL_ALWAYS}, {"speech", "listen", GUEST_LEVEL_ASK},
+        {"record", "record", GUEST_LEVEL_ASK}, {"download", "download", GUEST_LEVEL_SESSION},
         {"vision", "vision", GUEST_LEVEL_ALWAYS}, {"torch", "torch", GUEST_LEVEL_ALWAYS},
         {"brightness", "brightness", GUEST_LEVEL_ALWAYS}, {"audio", "audio", GUEST_LEVEL_ALWAYS},
         {"sensor", "sensor", GUEST_LEVEL_SESSION}, {"network", "network", GUEST_LEVEL_ALWAYS},
@@ -434,7 +434,7 @@ static void test_urls(void) {
         {"http://[::1/", NULL},
         {"http://[::1]x/", NULL},
         {"http://localhost./", "http://localhost/", "localhost", GUEST_HOST_LOOPBACK},
-        {"http://app.localhost:3000/", "http://app.localhost:3000/", "app.localhost", GUEST_HOST_LOOPBACK},
+        {"http://app.localhost:3000/", "http://app.localhost:3000/", "app.localhost", GUEST_HOST_PUBLIC},
         {"http://printer.local/", "http://printer.local/", "printer.local", GUEST_HOST_PRIVATE},
         {"http://nas/", "http://nas/", "nas", GUEST_HOST_PRIVATE},
         // Controls are refused rather than encoded.
@@ -496,6 +496,62 @@ static void test_urls(void) {
     }
 }
 
+// Review findings 8, 10, 12 and 16: label lengths at the buffer edge, case
+// folding, the session offer, and the retry time of rate limits.
+static void test_review_findings(void) {
+    struct guest_url url;
+    char text[600], label[300];
+    static const size_t lengths[] = {62, 63, 64, 255, 256, 257, 300};
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        for (int non_ascii = 0; non_ascii < 2; non_ascii++) {
+            size_t used = 0;
+            for (size_t j = 0; j < lengths[i] && used + 3 < sizeof(label); j++) {
+                if (non_ascii && j == 0) {
+                    label[used++] = (char) 0xc3;
+                    label[used++] = (char) 0xbc;
+                } else {
+                    label[used++] = 'a';
+                }
+            }
+            label[used] = '\0';
+            snprintf(text, sizeof(text), "https://%s.com/", label);
+            bool ok = guest_url_parse(text, &url, NULL);
+            // ASCII labels pass up to 63 characters; the encoded form of the
+            // non-ASCII ones has to fit 63 as well.
+            CHECK(ok == (lengths[i] <= 63 && (!non_ascii || lengths[i] <= 55)));
+        }
+    }
+    CHECK(guest_url_parse("https://B\xc3\x9c" "CHER.de/", &url, NULL) && strcmp(url.host, "xn--bcher-kva.de") == 0);
+    CHECK(guest_url_parse("https://\xef\xbd\x85xample.com/", &url, NULL) && strcmp(url.host, "example.com") == 0);
+    CHECK(guest_url_parse("https://\xd0\x9f\xd0\xa0\xd0\x98\xd0\x9c\xd0\x95\xd0\xa0.com/", &url, NULL) &&
+            strcmp(url.host, "xn--e1afmkfd.com") == 0);
+    CHECK(!guest_url_parse("https://bu\xcc\x88" "cher.de/", &url, NULL));      // decomposed
+    CHECK(!guest_url_parse("https://\xc4\xb0stanbul.example/", &url, NULL));   // dotted capital I
+    CHECK(!guest_url_parse("https://exa\xef\xb8\x8fmple.com/", &url, NULL));  // variation selector
+    CHECK(guest_host_classify("localhost") == GUEST_HOST_LOOPBACK);
+    CHECK(guest_host_classify("evil.localhost") == GUEST_HOST_PUBLIC);
+    static const char *const installers[] = {"apple-magnifier", "itms-beta", "esign", "scarlet", "feather", "ksign",
+        "gbox", "altstore-classic"};
+    for (size_t i = 0; i < sizeof(installers) / sizeof(installers[0]); i++)
+        CHECK(guest_scheme_hard_denied(installers[i]));
+
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SPEECH, GUEST_LEVEL_ASK));
+    CHECK(!decide(GUEST_CAP_SPEECH, "", 0).offer_session);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SPEECH, GUEST_LEVEL_SESSION));
+    CHECK(decide(GUEST_CAP_SPEECH, "", 0).offer_session);
+    guest_session_record(&session, GUEST_CAP_SPEECH, "", true, true, GUEST_ANSWER_SESSION, 0);
+    expect(GUEST_CAP_SPEECH, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, "a.example", GUEST_LEVEL_ALWAYS));
+    guest_session_record(&session, GUEST_CAP_OPEN_WEB, "a.example", true, false, GUEST_ANSWER_ONCE, 10);
+    struct guest_decision limited = decide(GUEST_CAP_OPEN_WEB, "a.example", 11);
+    CHECK(limited.reason == GUEST_REASON_RATE_LIMITED && limited.retry_after > 1.9 && limited.retry_after < 2.1);
+    for (int i = 0; i < 3; i++)
+        guest_session_record(&session, GUEST_CAP_SHORTCUT, "x", false, true, GUEST_ANSWER_ONCE, 20);
+    limited = decide(GUEST_CAP_SHORTCUT, "y", 20);
+    CHECK(limited.reason == GUEST_REASON_PROMPT_LIMIT && limited.retry_after > 9.9 && limited.retry_after < 10.1);
+}
+
 static void expect_escape(const char *input, size_t max, const char *want) {
     char *got = guest_display_escape(input, max);
     if (got == NULL || strcmp(got, want) != 0) {
@@ -532,8 +588,12 @@ static void test_escape(void) {
     expect_escape("abcdef", 6, "abcdef");
     expect_escape("abcdefg", 6, "ab\xe2\x80\xa6" "efg");
     // Truncation never splits an escape or a multi-byte character.
-    expect_escape("\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae", 5,
-            "\\u{202E}\\u{202E}\xe2\x80\xa6\\u{202E}\\u{202E}");
+    // Escapes count with their width, so a cut never shows more than asked.
+    expect_escape("\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae", 21,
+            "\\u{202E}\xe2\x80\xa6\\u{202E}");
+    // Unusual spaces are escaped and runs of spaces shown as one.
+    expect_escape("a\xc2\xa0" "b\xe3\x80\x80" "c\xe2\xa0\x80" "d", 100, "a\\u{00A0}b\\u{3000}c\\u{2800}d");
+    expect_escape("Verified          by TermiOS", 100, "Verified by TermiOS");
     expect_escape("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", 3, "\xc3\xa9\xe2\x80\xa6\xc3\xa9");
 }
 
@@ -548,6 +608,7 @@ int main(void) {
     test_auth();
     test_urls();
     test_escape();
+    test_review_findings();
     printf("policy-core-ok %u checks\n", checks);
     return 0;
 }

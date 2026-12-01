@@ -34,7 +34,6 @@ enum guest_capability {
     GUEST_CAP_INSTALL,
     GUEST_CAP_AUTOMATION,
     // Newer subcommands; their defaults are provisional (docs/GUEST_POLICY.md).
-    GUEST_CAP_WEB,
     GUEST_CAP_AUTH,
     GUEST_CAP_SECRET,
     GUEST_CAP_PHOTOS,
@@ -109,7 +108,7 @@ int guest_level_from_id(const char *id);
 
 #define GUEST_POLICY_KEY_MAX 256
 #define GUEST_POLICY_LIST_MAX 64
-#define GUEST_POLICY_LISTS 5
+#define GUEST_POLICY_LISTS 6
 
 struct guest_policy_entry {
     char key[GUEST_POLICY_KEY_MAX];
@@ -236,6 +235,7 @@ struct guest_decision {
     enum guest_reason reason;
     bool offer_session; // with GUEST_VERDICT_PROMPT
     bool needs_auth;    // allowing needs device owner authentication
+    double retry_after; // with GUEST_REASON_RATE_LIMITED or PROMPT_LIMIT: seconds until it would pass
 };
 
 // Decides without changing any state. key must already be canonical for the

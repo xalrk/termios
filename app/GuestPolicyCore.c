@@ -77,24 +77,26 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
 #define PROVISIONAL(cap, name, group, label, text, level, levels) [cap] = {name, group, label, text, level, levels, \
         .offer_session = ((levels) & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION)) != 0, \
         .auth_always = (level) != GUEST_LEVEL_ALWAYS, .flash = true}
-    PROVISIONAL(GUEST_CAP_WEB, "web", "web", "Web automation", "Programs drive a web view inside TermiOS.",
-        GUEST_LEVEL_ASK, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_AUTH, "auth", "auth", "Authentication requests",
         "Programs ask the device owner to authenticate.", GUEST_LEVEL_ASK, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_SECRET, "secret", "secret", "Stored secrets",
         "Programs store and read secrets that TermiOS keeps for them.", GUEST_LEVEL_ASK, ALL_LEVELS),
+    // The system picker, or the shutter the user presses, is the consent.
     PROVISIONAL(GUEST_CAP_PHOTOS, "photos", "pick", "Photos", "Programs receive photos or videos the user picks.",
-        GUEST_LEVEL_ASK, ALL_LEVELS),
-    PROVISIONAL(GUEST_CAP_CAMERA, "camera", "camera", "Camera", "Programs take pictures or scan documents.",
-        GUEST_LEVEL_ASK, ALL_LEVELS),
+        GUEST_LEVEL_ALWAYS, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_CAMERA, "camera", "camera", "Camera",
+        "Programs show the camera; a picture is taken when the user presses the shutter.",
+        GUEST_LEVEL_ALWAYS, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_CONTACTS, "contacts", "contacts", "Contacts", "Programs receive contacts the user picks.",
-        GUEST_LEVEL_ASK, ALL_LEVELS),
+        GUEST_LEVEL_ALWAYS, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_SPEECH, "speech", "listen", "Speech recognition", "Programs turn speech into text.",
         GUEST_LEVEL_ASK, ALL_LEVELS),
     PROVISIONAL(GUEST_CAP_RECORD, "record", "record", "Recording", "Programs record from the microphone.",
         GUEST_LEVEL_ASK, ALL_LEVELS),
-    PROVISIONAL(GUEST_CAP_DOWNLOAD, "download", "download", "Downloads",
-        "Programs download URLs with iOS, also while TermiOS is suspended.", GUEST_LEVEL_ASK, ALL_LEVELS),
+    [GUEST_CAP_DOWNLOAD] = {"download", "download", "Downloads",
+        "Programs download URLs with iOS, also while TermiOS is suspended; remembered hosts download without asking.",
+        GUEST_LEVEL_SESSION, OFF_ASK_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
+        .offer_session = true, .auth_always = true, .flash = true},
     PROVISIONAL(GUEST_CAP_VISION, "vision", "vision", "Image recognition",
         "Programs recognise text and barcodes in their own image files, on the device.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
@@ -146,7 +148,8 @@ static const char *const level_titles[GUEST_LEVEL_COUNT] = {
 static const char *const hard_denied[] = {
     "shortcuts", "workflow", "livecontainer", "livecontainer2", "livecontainer3", "sidestore",
     "altstore", "itms-services", "itms-beta", "prefs", "app-prefs", "termios", "ictrl",
-    "file", "javascript", "data", "blob", "about", NULL,
+    "file", "javascript", "data", "blob", "about", "apple-magnifier", "esign", "scarlet", "feather", "ksign",
+    "gbox", "altstore-classic", NULL,
 };
 
 static const char *const reason_texts[GUEST_REASON_COUNT] = {
@@ -232,6 +235,7 @@ int guest_policy_list_index(enum guest_capability capability) {
         case GUEST_CAP_SHORTCUT: return 2;
         case GUEST_CAP_PREVIEW_REMOTE: return 3;
         case GUEST_CAP_WEB_REMOTE: return 4;
+        case GUEST_CAP_DOWNLOAD: return 5;
         default: return -1;
     }
 }
@@ -499,8 +503,14 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
         if (now < session->dialog_blocked_until)
             return verdict(GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BACKOFF);
     }
-    if (info->rate > 0 && bucket_tokens(&session->buckets[capability], info->rate, info->burst, now) < 1)
-        return verdict(GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    if (info->rate > 0) {
+        double tokens = bucket_tokens(&session->buckets[capability], info->rate, info->burst, now);
+        if (tokens < 1) {
+            struct guest_decision limited = verdict(GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+            limited.retry_after = (1 - tokens) / info->rate;
+            return limited;
+        }
+    }
 
     struct guest_decision decision = {.needs_auth = info->auth_every_use};
     if (level == GUEST_LEVEL_ALWAYS && !info->auth_every_use) {
@@ -516,11 +526,17 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
     }
     if (cooling_down(session, capability, key, now))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
-    if (bucket_tokens(&session->prompts, PROMPT_RATE, PROMPT_BURST, now) < 1)
-        return verdict(GUEST_VERDICT_DENY, GUEST_REASON_PROMPT_LIMIT);
+    double prompt_tokens = bucket_tokens(&session->prompts, PROMPT_RATE, PROMPT_BURST, now);
+    if (prompt_tokens < 1) {
+        struct guest_decision limited = verdict(GUEST_VERDICT_DENY, GUEST_REASON_PROMPT_LIMIT);
+        limited.retry_after = (1 - prompt_tokens) / PROMPT_RATE;
+        return limited;
+    }
     decision.verdict = GUEST_VERDICT_PROMPT;
     decision.reason = level == GUEST_LEVEL_SESSION ? GUEST_REASON_ASK_SESSION : GUEST_REASON_ASK;
-    decision.offer_session = info->offer_session;
+    // A session grant is only honoured at the session level, so only then
+    // is it offered.
+    decision.offer_session = info->offer_session && level == GUEST_LEVEL_SESSION;
     return decision;
 }
 
@@ -629,6 +645,36 @@ static bool hidden_code_point(uint32_t c) {
             (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe007f);
 }
 
+// Lowercases the letters people type in host names (fullwidth ASCII, Latin-1,
+// Latin Extended-A, Greek, Cyrillic) so the same name gives the same
+// punycode. 0 for a character with no simple lowercase (dotted capital I).
+static uint32_t fold_host_case(uint32_t c) {
+    if (c >= 0xff01 && c <= 0xff5e) // fullwidth ASCII
+        c = c - 0xff01 + 0x21;
+    if (c < 0x80)
+        return (uint32_t) tolower((int) c);
+    if ((c >= 0xc0 && c <= 0xde && c != 0xd7) || (c >= 0x391 && c <= 0x3a9 && c != 0x3a2) ||
+            (c >= 0x410 && c <= 0x42f))
+        return c + 0x20;
+    if (c >= 0x400 && c <= 0x40f)
+        return c + 0x50;
+    if (c == 0x130)
+        return 0;
+    if (c == 0x178)
+        return 0xff;
+    if (((c >= 0x100 && c <= 0x137) || (c >= 0x14a && c <= 0x177)) && c % 2 == 0)
+        return c + 1;
+    if (((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) && c % 2 == 1)
+        return c + 1;
+    switch (c) {
+        case 0x386: return 0x3ac;
+        case 0x388: case 0x389: case 0x38a: return c + 0x25;
+        case 0x38c: return 0x3cc;
+        case 0x38e: case 0x38f: return c + 0x3f;
+    }
+    return c;
+}
+
 // Characters that never belong in a host name.
 static bool space_code_point(uint32_t c) {
     return c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f || c == 0x205f ||
@@ -663,6 +709,11 @@ static void text_append(struct text *text, const char *data, size_t length) {
     text->data[text->length] = '\0';
 }
 
+// Characters a unit shows: 1 for a character, the length of an escape.
+static size_t unit_width(const char *unit, size_t length) {
+    return unit[0] == '\\' ? length : 1;
+}
+
 char *guest_display_escape(const char *input, size_t max_chars) {
     const unsigned char *s = (const unsigned char *) (input != NULL ? input : "");
     size_t remaining = strlen((const char *) s);
@@ -684,9 +735,11 @@ char *guest_display_escape(const char *input, size_t max_chars) {
             length = 1;
         } else if (c == '\\') {
             text_append(&out, "\\\\", 2);
-        } else if (hidden_code_point(c)) {
+        } else if (hidden_code_point(c) || space_code_point(c) || c == 0x2800) {
             snprintf(escaped, sizeof(escaped), "\\u{%04X}", c);
             text_append(&out, escaped, strlen(escaped));
+        } else if (c == ' ' && unit_count >= 2 && out.length > 0 && out.data[out.length - 1] == ' ') {
+            unit_count--; // runs of spaces show as one
         } else {
             text_append(&out, (const char *) s, length);
         }
@@ -699,14 +752,23 @@ char *guest_display_escape(const char *input, size_t max_chars) {
         free(out.data);
         return NULL;
     }
-    if (max_chars >= 3 && unit_count > max_chars) {
-        size_t head = (max_chars - 1) / 2;
-        size_t tail = max_chars - 1 - head;
+    // Width counts what is shown: an escape is as wide as its text.
+    size_t width = 0;
+    for (size_t i = 0; i < unit_count; i++)
+        width += unit_width(out.data + units[i], units[i + 1] - units[i]);
+    if (max_chars >= 3 && width > max_chars) {
+        size_t budget = (max_chars - 1) / 2, head = 0, used = 0;
+        while (head < unit_count && used + unit_width(out.data + units[head], units[head + 1] - units[head]) <= budget)
+            used += unit_width(out.data + units[head], units[head + 1] - units[head]), head++;
+        budget = max_chars - 1 - used;
+        size_t tail = unit_count;
+        used = 0;
+        while (tail > head && used + unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]) <= budget)
+            used += unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]), tail--;
         struct text cut = {0};
         text_append(&cut, out.data, units[head]);
         text_append(&cut, "\xe2\x80\xa6", 3);
-        size_t from = units[unit_count - tail];
-        text_append(&cut, out.data + from, out.length - from);
+        text_append(&cut, out.data + units[tail], out.length - units[tail]);
         free(out.data);
         out = cut;
     }
@@ -955,8 +1017,14 @@ static bool canonical_host(const char *raw, size_t raw_length, char *out, size_t
         for (size_t i = 0; i < label_length;) {
             uint32_t c;
             size_t step = utf8_decode((const unsigned char *) label + i, label_length - i, &c);
-            if (step == 0 || point_count >= GUEST_HOST_MAX)
+            // A label is at most 63 characters, so point_count stays below
+            // the size of encoded[] below.
+            if (step == 0 || point_count >= 63)
                 return false;
+            c = fold_host_case(c);
+            if (c == 0 || (c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f) ||
+                    (c >= 0xe0100 && c <= 0xe01ef))
+                return false; // not mapped, or combining marks and variation selectors
             if (c < 0x80) {
                 c = (uint32_t) tolower((int) c);
                 if (!host_label_char((unsigned char) c))
@@ -1064,8 +1132,8 @@ enum guest_host_class guest_host_classify(const char *host) {
         return GUEST_HOST_PUBLIC;
     }
     size_t length = strlen(host);
-    if (strcmp(host, "localhost") == 0 ||
-            (length > 10 && strcmp(host + length - 10, ".localhost") == 0))
+    // Only the name itself: a subdomain of localhost may go to a DNS server.
+    if (strcmp(host, "localhost") == 0)
         return GUEST_HOST_LOOPBACK;
     if (strchr(host, '.') == NULL || (length > 6 && strcmp(host + length - 6, ".local") == 0) ||
             (length > 7 && strcmp(host + length - 7, ".ts.net") == 0))
