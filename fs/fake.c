@@ -908,9 +908,55 @@ int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_o
     return err;
 }
 
+/* Forgets the guest metadata of a mount point and everything below it, so a
+ * later mount there starts from the host's files. */
+static void bind_mount_forget_metadata(const char *linux_path) {
+    struct fakefs_db *fs = &g_fakefs_mount->fakefs;
+    char prefix[PATH_MAX + 1];
+    snprintf(prefix, sizeof(prefix), "%s/", linux_path);
+    static const char *const sql[2] = {
+        "select inode from paths where path = ?1 or substr(path, 1, ?3) = ?2",
+        "delete from paths where path = ?1 or substr(path, 1, ?3) = ?2",
+    };
+    inode_t *inodes = NULL;
+    size_t count = 0, capacity = 0;
+    db_begin_write(fs);
+    for (int i = 0; i < 2; i++) {
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(fs->db, sql[i], -1, &stmt, NULL) != SQLITE_OK) {
+            sqlite3_finalize(stmt);
+            break;
+        }
+        sqlite3_bind_blob(stmt, 1, linux_path, (int) strlen(linux_path), SQLITE_TRANSIENT);
+        sqlite3_bind_blob(stmt, 2, prefix, (int) strlen(prefix), SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 3, (int) strlen(prefix));
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (count == capacity) {
+                size_t grown = capacity ? capacity * 2 : 64;
+                inode_t *more = realloc(inodes, grown * sizeof(*inodes));
+                if (more == NULL)
+                    break;
+                inodes = more;
+                capacity = grown;
+            }
+            inodes[count++] = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    db_commit(fs);
+    for (size_t i = 0; i < count; i++)
+        inode_check_orphaned(g_fakefs_mount, inodes[i]);
+    free(inodes);
+}
+
+/* Removes the mount, its link in the root filesystem, also when it was not
+ * mounted in this session, and its guest metadata. Returns _ENOENT when it
+ * was not mounted. */
 int fakefs_bind_unmount(const char *linux_path) {
     if (g_fakefs_mount == NULL)
         return _ENODEV;
+    if (linux_path[0] != '/')
+        return _EINVAL;
 
     pthread_mutex_lock(&g_bind_change_lock);
     pthread_rwlock_wrlock(&g_bind_lock);
@@ -922,8 +968,14 @@ int fakefs_bind_unmount(const char *linux_path) {
         }
     }
     pthread_rwlock_unlock(&g_bind_lock);
-    if (slot >= 0)
-        unlinkat(g_fakefs_mount->root_fd, fix_path(linux_path), 0);
+    /* Only bind mounts make host symbolic links in the root filesystem. */
+    struct stat st;
+    const char *host_link = fix_path(linux_path);
+    bool linked = fstatat(g_fakefs_mount->root_fd, host_link, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+    if (linked)
+        unlinkat(g_fakefs_mount->root_fd, host_link, 0);
+    if (slot >= 0 || linked)
+        bind_mount_forget_metadata(linux_path);
     pthread_mutex_unlock(&g_bind_change_lock);
     return slot >= 0 ? 0 : _ENOENT;
 }
