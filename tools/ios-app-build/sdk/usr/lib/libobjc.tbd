@@ -1,0 +1,17 @@
+--- !tapi-tbd
+# ios-app-build mini-SDK: hand-written linker stub (text-based dylib, TAPI v4).
+# Lists only the symbols the samples link against; no content from Apple's SDK.
+# Add a symbol (C names take a leading underscore) or an Objective-C class
+# name when the linker reports it as undefined.
+tbd-version:     4
+targets:         [ arm64-ios, arm64-ios-simulator ]
+install-name:    '/usr/lib/libobjc.A.dylib'
+exports:
+  - targets:         [ arm64-ios, arm64-ios-simulator ]
+    symbols:         [ _objc_alloc, _objc_alloc_init, _objc_autoreleasePoolPop,
+                       _objc_autoreleasePoolPush, _objc_autoreleaseReturnValue,
+                       __objc_empty_cache, _objc_msgSend, _objc_msgSendSuper2,
+                       _objc_release, _objc_retain,
+                       _objc_retainAutoreleasedReturnValue, _objc_storeStrong ]
+    objc-classes:    [ NSObject ]
+...

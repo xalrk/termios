@@ -1,0 +1,16 @@
+--- !tapi-tbd
+# ios-app-build mini-SDK: hand-written linker stub (text-based dylib, TAPI v4).
+# Lists only the symbols the samples link against; no content from Apple's SDK.
+# Add a symbol (C names take a leading underscore) or an Objective-C class
+# name when the linker reports it as undefined.
+tbd-version:     4
+targets:         [ arm64-ios, arm64-ios-simulator ]
+install-name:    '/System/Library/Frameworks/UIKit.framework/UIKit'
+exports:
+  - targets:         [ arm64-ios, arm64-ios-simulator ]
+    symbols:         [ _UIApplicationMain ]
+    objc-classes:    [ UIBarButtonItem, UIBezierPath, UIButton, UIColor, UIFont,
+                       UIGraphicsImageRenderer, UIImageView, UILabel,
+                       UINavigationController, UIResponder, UIScreen, UITableView,
+                       UITableViewCell, UIView, UIViewController, UIWindow ]
+...
