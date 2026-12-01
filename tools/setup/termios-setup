@@ -502,6 +502,7 @@ cmd_show() {
 
 cmd_status() {
     if [ "$#" = 0 ]; then
+        # shellcheck disable=SC2046
         set -- $(ts_all_profiles)
     fi
     _rc=0
