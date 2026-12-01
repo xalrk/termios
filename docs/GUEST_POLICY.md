@@ -26,21 +26,24 @@ The command dispatcher looks the command up in `app/GuestCommandPolicy.c`
 before it runs the handler:
 
 - **No capability:** `termios version`, `help` and `permissions`.
-- **Checked by the dispatcher:** most commands. The dispatcher asks for the
-  row's capability with the command line as the prompt's detail. Commands
-  with actions (`keepalive`, `web`) are looked up per action; for
-  `web open` and `web goto` the destination URL's host is the target, on
-  every navigation.
-- **Checked by the handler:** `open`, `preview`, `shortcut`, `install-ipa` and
-  `dialog`, which know a target the dispatcher cannot see (host, scheme,
-  Shortcut name, the bundle identifier parsed from the package).
+- **Checked by the dispatcher:** commands with one capability whatever their
+  arguments. The dispatcher asks for the row's capability with the command
+  line as the prompt's detail. It reads no other argument, except the usage
+  test the handlers use themselves (`-h` or `--help` as the first argument),
+  so it cannot disagree with the handler about what the command does.
+- **Checked by the handler:** `open`, `preview`, `shortcut`, `install-ipa`,
+  `dialog`, `clipboard`, `auth`, `secret`, `download` and the actions of
+  `keepalive` and `web`, whose capability or target depends on their
+  arguments (host, scheme, Shortcut name, the bundle identifier parsed from the
+  package). The handler checks the value it acts on, after parsing.
 
-A command or action without a row is refused with status 5, so a new command
-cannot run unchecked. The unit test `tests/policy/command-coverage.c` reads
-every command table and registration in `app/`, fails for a command without a
-row, and fails while any `// Permission check point:` note remains in a
-handler. A handler-checked command that succeeds without asking the broker is
-logged in the activity list as an unchecked command.
+A command without a row is refused with status 5, so a new command cannot run
+unchecked. The unit test `tests/policy/command-coverage.c` reads every command
+table and registration in `app/`, fails for a command without a row or for an
+action a handler offers that its row does not list, and fails while any
+"permission check point" note remains in the sources. A handler-checked
+command that runs every time and ends without asking the broker is logged in
+the activity list as an unchecked command.
 
 Handlers that check themselves call one function after parsing their
 arguments and before they act:
@@ -55,28 +58,37 @@ The capability names the feature. The target is the part of the request that
 allow-lists and session grants are keyed on: the host for web links, the
 scheme for other apps' links, the Shortcut name. The detail is shown in a
 prompt: the full URL, an input preview, a file name and size. Helpers build
-these for URLs (`guest_policy_check_open_url`, `guest_policy_check_preview_url`),
-Shortcuts and files. The URL helpers return the canonical URL, which is the URL
-the prompt showed and the one to open.
+these for URLs (`guest_policy_check_open_url`, `guest_policy_check_preview_url`,
+`guest_policy_check_web_url`, `guest_policy_check_download_url`), Shortcuts
+and files. The URL helpers return the canonical URL, which is the URL the
+prompt showed and the one to open, load or download. A detail made of several
+fields goes through `guest_policy_check_rows`, which shows one labelled row per
+field, so one long field cannot imitate the next.
 
-On this revision the handlers do not call the broker yet: each marks where
-the call belongs with a `Permission check point` comment, so the levels below
-are stored and shown in settings but no command is refused by them, and status
-5 is reserved. The settings screen, safe mode switch, `termios-permissions`,
-test requests, the mount policy and the preference restrictions described in
-[Host folders and preferences](#host-folders-and-preferences) are active.
+Exit statuses of a request that did not go through:
 
-A denied request makes the command exit with status 5 ("denied by policy")
-and print `NAME: denied by policy (CAPABILITY TARGET: REASON)` on stderr.
-Programs should not retry a status 5 in a loop: the broker answers repeated
-requests from its cooldown and rate limits without asking again.
+| Status | Meaning | What a program does |
+|---|---|---|
+| 5 | Denied by policy or by the user (`NAME: denied by policy (CAPABILITY TARGET: REASON)`). | Stop; do not retry in a loop. |
+| 3 | TermiOS could not ask: not in the foreground, or no prompt was possible. | Retry when the user is back. |
+| 4 | Nobody answered the prompt within 60 seconds. | Retry later or tell the user. |
+| 6 | Busy: another prompt stayed open, or another dialog is open. | Retry shortly. |
+| 7 | Rate limit or prompt limit; stderr names the wait (`try again in N s`). | Retry after the wait. |
+| 1 | Cancelled with Ctrl-C or a signal. | |
+
+Waits of up to 10 seconds for a rate or prompt token are waited out inside the
+request, so two quick `termios open` calls both succeed. A system alert (a
+permission request from iOS, Control Center, a call banner) leaves TermiOS
+inactive for a moment; a prompt waits up to 5 seconds for it to become active
+again before it answers 3.
 
 The clipboard and location are device nodes, so a denial cannot be an exit
 status there: opening `/dev/clipboard` for reading or writing, or
 `/dev/location`, fails with `EACCES`. `termios clipboard get|set` asks for the
 same capabilities and exits 5 when denied. OSC 52 clipboard writes from terminal output need
 `clipboard.write`, and links tapped in the terminal follow `open.web` with the
-real target in the prompt. `termios keepalive location-data on` asks for
+real target in the prompt. Every open of `/dev/clipboard` that can read asks
+for `clipboard.read`, whatever its other flags. `termios keepalive location-data on` asks for
 `location`; the keep-alive status then reports what the policy allows.
 
 ## Capabilities
@@ -91,7 +103,7 @@ targets) and `always`.
 | `haptic` | `haptic` | always | off | | 10 per second. Stays on in safe mode. |
 | `say` | `say` | always | off | | |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
-| `dialog` | `dialog` | always | off | | One at a time; after 3 cancelled dialogs within a minute, none for 60 seconds. |
+| `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). |
 | `share` | `share` | always | off | | The system sheet is the consent. |
 | `open-in` | `open-in` | always | off | | The system menu is the consent. |
 | `open.web` | `open` | session | ask, off | hosts: always, off | One open every 3 seconds. |
@@ -106,27 +118,27 @@ targets) and `always`.
 | `install.link` | `install-ipa` | ask | off | | Every install needs Face ID, Touch ID or the passcode; `always` does not exist. |
 | `automation` | `automation` | off | session | | Each session needs authentication. |
 
-`always` for `open.web` hosts, `open.scheme` schemes, `shortcut` names,
-`clipboard.read`, `location`, `keepalive` and `preview.remote` hosts needs
-Face ID, Touch ID or the device passcode when it is set. The prompt offers
-"Allow for this session" for `open.web`, `clipboard.read`, `location`,
-`keepalive`, `preview.remote` and `automation`; for the others it offers only
-"Allow once".
+Any settings change that allows more than before needs a confirmation and
+then Face ID, Touch ID or the device passcode: a level raised (back from `off`
+included), an allow-list entry added or raised, a blocked entry removed, safe
+mode turned off, Test Requests turned on. Lowering or blocking needs neither.
+The prompt offers "Allow for This Session" only where the level is `session`,
+the level at which a session grant is honoured; at `ask` it offers only
+"Allow Once".
 
 The newer subcommands have rows with provisional defaults, until each
 subcommand's review settles them:
 
 | Capability | Coarse name | Default | Other levels | Subcommands |
 |---|---|---|---|---|
-| `web` | `web` | ask | session, always, off | `termios web` |
-| `auth` | `auth` | ask | session, always, off | `termios auth` |
-| `secret` | `secret` | ask | session, always, off | `termios secret` |
-| `photos` | `pick` | ask | session, always, off | `termios pick` |
-| `camera` | `camera` | ask | session, always, off | `termios camera`, `termios scan` |
-| `contacts` | `contacts` | ask | session, always, off | `termios contacts` |
+| `auth` | `auth` | ask | off | `termios auth` (every request asks, then Face ID) |
+| `secret` | `secret` | ask | off | `termios secret` (every request asks; reads then need Face ID) |
+| `photos` | `pick` | always | ask, session, off | `termios pick`; the system picker is the consent |
+| `camera` | `camera` | always | ask, session, off | `termios camera`, `termios scan`; the user presses the shutter |
+| `contacts` | `contacts` | always | ask, session, off | `termios contacts`; the system picker is the consent |
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` |
-| `download` | `download` | ask | session, always, off | `termios download` |
+| `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |
 | `vision` | `vision` | always | off | `termios ocr`, `termios barcode` |
 | `torch` | `torch` | always | off | `termios torch` |
 | `brightness` | `brightness` | always | off | `termios brightness` |
@@ -153,9 +165,14 @@ and newer actions:
 | `serve` | `serve` | always | off | `termios serve`; guest programs can listen on sockets themselves |
 
 `termios facts` uses `info`, and `termios clipboard get` and `set` use
-`clipboard.read` and `clipboard.write`. The other `termios web` actions use
-`web`, and each also checks the page the session shows at that moment like a
-navigation to it, since pages navigate by themselves. `termios keepalive on`, `mode`,
+`clipboard.read` and `clipboard.write`. `termios web open` and `goto` check
+`web.local` or `web.remote` for the host of the URL they load, and load
+exactly the canonical URL the prompt showed. The other `termios web` actions
+ask nothing themselves: every main-frame navigation of a session, including
+the ones a page starts by itself, passes `decidePolicyForNavigationAction`,
+which lets it through only when the destination host is already allowed
+(`always`, a session grant, or a loopback host) and never shows a prompt.
+`termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do
 itself. `termios listen` from the microphone also needs `record`. Files
@@ -170,10 +187,12 @@ folders (see [Host folders and preferences](#host-folders-and-preferences)).
 
 No setting opens these schemes by link: `shortcuts`, `workflow`,
 `livecontainer`, `livecontainer2`, `livecontainer3`, `sidestore`, `altstore`,
-`itms-services`, `itms-beta`, `prefs`, `app-prefs`, `termios`, `ictrl`,
-`file`, `javascript`, `data`, `blob`, `about`. Shortcuts and installs go only
-through `termios shortcut` and `termios install-ipa`, which have their own
-capabilities.
+`altstore-classic`, `itms-services`, `itms-beta`, `apple-magnifier`, `esign`,
+`scarlet`, `feather`, `ksign`, `gbox`, `prefs`, `app-prefs`, `termios`,
+`ictrl`, `file`, `javascript`, `data`, `blob`, `about`. The list lives in the
+permission core (`guest_scheme_hard_denied`), and `termios open` asks the same
+function. Shortcuts and installs go only through `termios shortcut` and
+`termios install-ipa`, which have their own capabilities.
 
 ### URL canonicalisation
 
@@ -185,7 +204,10 @@ unambiguous form and refuses what it cannot make unambiguous:
   anywhere;
 - host names are lowercased, percent-decoded and converted to ASCII, with
   international names in punycode (`xn--…`); the prompt marks them as
-  international domain names;
+  international domain names; labels are at most 63 characters, and labels
+  with combining marks or variation selectors are refused;
+- only `localhost` itself, 127.0.0.0/8, `::1` and 0.0.0.0 count as this
+  device; `name.localhost` is an ordinary host;
 - bidirectional, zero-width and other invisible characters in a host are
   refused; elsewhere in the URL they are percent-encoded;
 - numeric IPv4 forms (`2130706433`, `0x7f.1`, `0177.0.0.1`, `127.1`) become
@@ -201,45 +223,62 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
 - **Own window.** The prompt is a custom view controller in its own
   `UIWindow` above the app's windows, at alert level plus 100. Guest sheets
   and alerts are presented from the main window, below it.
-- **Native fields only.** It shows the capability and its description, the
-  target in large bold type (the host for links), the detail in monospace,
-  notes for international names, plain http, authentication and test
-  requests, and the requesting process as the program names itself. Guest
-  text is escaped (controls and bidirectional or invisible characters appear
-  as `\u{202E}`) and long text is cut in the middle.
-- **Buttons.** Deny, Allow Once and, where offered, Allow for This Session.
-  Return and Escape mean Deny; Return never means Allow.
-- **Inert Allow.** The Allow buttons accept taps only after the prompt has
-  been visible for 600 ms with the app active, and again 600 ms after the app
-  becomes active.
+- **Native fields only.** It shows, from the top: the test mark for test
+  requests, the capability, the target whole in large bold type (the host for
+  links, wrapped, never cut), notes for international names, plain http and
+  authentication, the detail under the caption "Details, as the program gives
+  them" in a tinted monospaced block (Dynamic Type), the description, and the
+  requesting process as the program names itself. Guest text is escaped
+  (controls, bidirectional, invisible and unusual space characters appear as
+  `\u{202E}`; runs of spaces show as one) and long text is cut in the middle.
+- **Opaque.** The backdrop hides the terminal, so nothing a program prints can
+  sit next to the card and read as part of it.
+- **Buttons.** Deny, Allow Once and, where offered, Allow for This Session;
+  side by side in compact height, so they never push the target out of view.
+  Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
+  that was under way does not deny by accident; Return never means Allow.
+- **Inert Allow.** The Allow buttons accept taps only after 600 ms in which
+  the prompt was visible, the app active, the card unmoved and no other touch
+  began. Every touch that begins anywhere but on a live Allow button, any
+  change of the card's frame or size class, a keyboard frame change, the
+  prompt losing key status and the app becoming active restart the 600 ms.
 - **Foreground only.** No prompt is shown while TermiOS is not active in the
-  foreground, and a prompt is withdrawn (denied) when the app moves to the
-  background. A prompt waits at most 60 seconds; Ctrl-C on the requesting
-  command withdraws it.
+  foreground, and a prompt is withdrawn (status 3) when the app moves to the
+  background. A prompt waits at most 60 seconds, not counting the time spent
+  confirming and authenticating after Allow (up to 3 minutes in all); Ctrl-C
+  on the requesting command withdraws it, and so does a fatal signal (INT,
+  TERM, HUP, QUIT, KILL) to a program whose request came from opening a
+  device node.
 - **Above the terminal's own UI.** The window level is above the main
   window and everything presented in it, including the compose box, the find
   bar, the key bar and its editor. The prompt's window becomes the key window
   and its controller the first responder, which takes the software keyboard
-  and anything attached to it off the screen; the card is also laid out above
-  the keyboard layout guide in case a keyboard stays. Only the prompt's own
+  and anything attached to it off the screen. The card is pinned to the safe
+  area and does not follow the keyboard, so first-responder changes underneath
+  cannot move it; if another window takes key status, the prompt takes it back
+  (a few times) and restarts the inert period. Only the prompt's own
   buttons, a timeout, cancellation of the command or the app leaving the
   foreground close it; when it closes, the previous key window becomes key
   again. Windows that other code adds above the main window must stay below
   alert level plus 100.
 - **One at a time.** Prompts are shown one after another. At most three
   prompts can open in a burst, then one per 10 seconds; a request beyond that
-  is denied without a prompt. After the user denies a target, or does not
-  answer, the same target is denied without a prompt for 30 seconds.
-- **Authentication.** Persistent grants made in settings, turning safe mode
-  off, every install and every automation session need device owner
+  waits for its turn up to 10 seconds, then gets status 7. Test requests take
+  part in this limit. After the user denies a target, or does not answer, the
+  same target is denied without a prompt for 30 seconds; a denied test request
+  starts the same cooldown.
+- **Authentication.** Changes in settings that allow more, every install,
+  every automation session, `auth` and `secret` reads need device owner
   authentication (`LAPolicyDeviceOwnerAuthentication`). A device without a
   passcode cannot make them. Face ID shows no text and needs no deliberate
-  act, so authentication always follows the tap on Allow in this prompt and
-  never stands in for it; its reason names the capability and target for
-  Touch ID and the passcode screen.
+  act, so two deliberate taps in different places always come first: Allow in
+  this prompt (or the switch or row in settings), then Confirm in a
+  confirmation alert. The reason names the capability and target for Touch ID
+  and the passcode screen.
 
 Guest UI is shown one sheet or alert at a time (exit status 6 for a second
-one). A consent prompt does not take part in that order: it may appear while
+one, and while a consent prompt is open). A consent prompt does not take part
+in that order: it may appear while
 a guest sheet is open, above it, and a guest sheet requested while a prompt
 is open goes to the main window, below the prompt: the window lookups for
 guest UI (`app/GuestSupport.m`) and for the inbound-files notice skip the
@@ -265,7 +304,11 @@ stored in `NSUserDefaults` or in any file.
 - A change that cannot be saved applies until TermiOS quits, and settings say
   so.
 - Re-signing TermiOS under another team changes its access group, so the
-  policy returns to the defaults.
+  policy returns to the defaults, safe mode included; settings show the
+  storage state.
+- When the signed app has no usable access group (error -34018), the item is
+  kept in the app's default group and settings warn about it: some signers
+  make that group shared by every app of the team.
 - TermiOS has to run as a standalone app. Inside LiveContainer it would share
   a keychain and a container with other apps.
 
@@ -282,14 +325,18 @@ mounted at launch. Safe mode disables the keep-alive through its coordinator
 continued-processing hold is released and location data for programs is
 withdrawn; leaving safe mode restores the user's keep-alive settings. Turning
 safe mode on also forgets session grants, and turning it off needs device
-owner authentication. It is deliberately absent from the Settings app, whose values
-live in `NSUserDefaults`.
+owner authentication after a confirmation. `termios-permissions open` does
+not open the settings while safe mode is on; they open from TermiOS itself.
+Safe mode is deliberately absent from the Settings app, whose values live in
+`NSUserDefaults`.
 
 ## Activity and the indicator
 
-The broker records the latest 200 requests with time, capability, target,
-decision and the requesting process. Settings, Permissions, Activity lists
-them. Allowed requests that reach outside TermiOS flash a short strip at the
+The broker records requests with time, capability, target, decision and the
+requesting process: the latest 200 denials and answers to prompts, and apart
+from them the latest 200 routine allowed requests, so a flood of allowed
+requests cannot push a denial out. Allowed `info` and `haptic` requests are
+not recorded. Settings, Permissions, Activity lists them. Allowed requests that reach outside TermiOS flash a short strip at the
 top of the screen, outside the terminal; tapping it opens the activity list.
 Other code shows the same strip with `guest_activity_flash()`.
 
@@ -302,13 +349,16 @@ termios-permissions test CAPABILITY [TARGET [DETAIL]]
 ```
 
 The command cannot change the policy. `open` presents the native settings,
-which ignore taps for 600 ms so a program cannot time them under the user's
-finger, and follows the guest UI rules (status 3 in the background, 6 while
-another sheet is open). `test` sends one request through the broker with the
-real decision and the real prompt, marked as a test; it grants and records
-nothing except an activity entry, and works only while Test Requests is on in
-settings (off at every launch). It prints
-`{"capability", "target", "allowed", "prompted", "reason"}` and exits 0 or 5.
+which ignore taps for 600 ms on every screen shown, so a program cannot time
+them under the user's finger, and follows the guest UI rules (status 3 in the
+background, 6 while another sheet or a prompt is open); in safe mode it is
+refused with status 5. `test` sends one request through the broker with the
+real decision and the real prompt, marked as a test at the top of the card; it
+grants nothing, takes a prompt token and starts a cooldown when denied like a
+real request, and works only while Test Requests is on in settings (off at
+every launch; turning it on needs authentication). It prints
+`{"capability", "target", "allowed", "prompted", "reason"}` and exits with the
+request's status.
 
 ### JSON interface (schema 1)
 
@@ -325,8 +375,8 @@ phone features to offer:
   "capabilities": {
     "open": "session",
     "open.web": {"level": "session", "setting": "session", "levels": ["off", "ask", "session"],
-                 "title": "Open web links", "allow": {"github.com": "always"}},
-    "open.scheme": {"level": "off", "setting": "off", "levels": ["off"], "title": "...", "allow": {}},
+                 "title": "Open web links", "listed": 1},
+    "open.scheme": {"level": "off", "setting": "off", "levels": ["off"], "title": "...", "listed": 0},
     "clipboard": "session",
     "info": {"level": "always", "setting": "always", "levels": ["off", "always"], "title": "..."}
   }
@@ -339,7 +389,9 @@ phone features to offer:
 - Every capability in the table appears under its own name with an object.
   `level` is what a request meets before its target is known: `off` in safe
   mode; for `open.scheme`, the most permissive listed scheme. `setting` is the
-  stored level. `allow` holds the allow-list where the capability has one.
+  stored level. `listed` counts the allow-list entries where the capability
+  has a list; the entries themselves are shown only in settings, so a program
+  cannot learn which Shortcut names or hosts run without asking.
 - Coarse names (`open`, `clipboard`, `preview`, `install-ipa`, `pick`,
   `listen`, `files`, `export`) appear as level strings: the most restrictive
   level among their capabilities that are not `off`, or `off` when all of
@@ -427,14 +479,17 @@ Other ways a guest program names host paths:
   that names the right host can still serve a phishing flow, such as a
   device-code sign-in started by someone else.
 - Process names in prompts and the log are chosen by the programs.
-- Inside a mounted Files folder, a program that swaps a
-  directory for a symbolic link while TermiOS opens a path below it can reach
-  a file outside the folder, such as the copy `termios install-ipa` serves from
-  the app's `tmp`: the host follows symbolic links in path
-  components, and iOS 15 has no `O_RESOLVE_BENEATH`.
-- A page in `termios web` can navigate by itself (links, redirects, scripts)
-  without a prompt; the next command on that session asks for the new host.
-  `termios download` follows redirects without asking.
+- On realfs mounts (`/run/termios`, folders picked with `mount -t ios`) the
+  host never follows a symbolic link: every path is opened one directory at a
+  time with `O_NOFOLLOW`, so a link swapped in after the guest resolved the
+  path fails with `ELOOP` (tested in
+  `tests/arm64/upstream/guest-policy-fs.c`). Files folders mounted through
+  fakefs bind mounts (`termios files --in-place`) do not have this yet: the
+  host follows links inside the picked folder, and the read-only switch is
+  tied to the guest path of the mount.
+- A page in `termios web` can navigate by itself (links, redirects, scripts);
+  the navigation goes through only to hosts already allowed. `termios
+  download` follows redirects without asking.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
 
