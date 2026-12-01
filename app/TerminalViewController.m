@@ -650,6 +650,8 @@ static BOOL restoreScreensEnabled(void) {
         NSMutableDictionary *entry = [@{@"id": session.identifier, @"title": session.displayTitle} mutableCopy];
         if (session.customTitle != nil)
             entry[@"custom"] = @YES;
+        if (session.terminal.workingDirectory.length > 0)
+            entry[@"cwd"] = session.terminal.workingDirectory;
         [entries addObject:entry];
     }
     NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
