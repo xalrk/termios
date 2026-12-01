@@ -147,7 +147,7 @@ build regress_init_thread_exit
 MAX_MS=2000 check regress_init_thread_exit 'init-thread-exit-ok'
 
 build regress_posix_timer
-for c in normal fork signo ids thread_id stale exit; do
+for c in normal fork signo ids thread_id stale exit thread_tid; do
     check regress_posix_timer "$c: 0 failure(s)" "$c"
 done
 

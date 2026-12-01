@@ -440,12 +440,13 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         return _EINVAL;
 
     if (sigev.method == SIGEV_THREAD_ID_) {
+        // As Linux's good_sigevent(): the thread must be in this process.
         lock(&pids_lock);
-        if (pid_get_task(sigev.tid) == NULL) {
-            unlock(&pids_lock);
-            return _EINVAL;
-        }
+        struct task *target = pid_get_task(sigev.tid);
+        bool ours = target != NULL && target->group == current->group;
         unlock(&pids_lock);
+        if (!ours)
+            return _EINVAL;
     }
 
     struct tgroup *group = current->group;
@@ -481,7 +482,7 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         timer->thread_pid = group->leader->pid;
     } else if (sigev.method == SIGEV_THREAD_ID_) {
         timer->tgroup = group;
-        timer->thread_pid = group->leader->pid;
+        timer->thread_pid = sigev.tid;
     }
     unlock(&group->lock);
     return 0;

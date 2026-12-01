@@ -5,6 +5,7 @@
 // so no libc timer emulation sits in between.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,9 +56,10 @@ static int einval(long r) { return r == -1 && errno == EINVAL; }
 
 static const struct itimerspec in_50ms = { .it_value = { 0, 50 * 1000 * 1000 } };
 
-static volatile sig_atomic_t got_sig, got_code, got_value;
+static volatile sig_atomic_t got_sig, got_code, got_value, got_tid;
 static void on_alrm(int sig, siginfo_t *si, void *uc) {
     (void) uc;
+    got_tid = (sig_atomic_t) syscall(SYS_gettid);
     got_sig = sig;
     got_code = si->si_code;
     got_value = si->si_value.sival_int;
@@ -314,6 +316,48 @@ static void case_exit(void) {
     check(got_sig == 0, "no SIGALRM reached the parent");
 }
 
+// SIGEV_THREAD_ID sends the signal to the named thread of this process.
+// iSH accepted any existing tid and then signalled the group leader.
+static volatile int idle_stop;
+static volatile sig_atomic_t idle_tid;
+static void *idle_thread(void *arg) {
+    (void) arg;
+    idle_tid = (sig_atomic_t) syscall(SYS_gettid);
+    while (!idle_stop) {
+        struct timespec ts = {0, 5 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+    return NULL;
+}
+static void case_thread_tid(void) {
+    puts("SIGEV_THREAD_ID names a thread of this process");
+    catch_alrm();
+    pthread_t t;
+    pthread_create(&t, NULL, idle_thread, NULL);
+    for (int i = 0; i < 200 && idle_tid == 0; i++)
+        usleep(5 * 1000);
+    struct ksigevent sev = { .notify = SIGEV_THREAD_ID_, .signo = SIGALRM, .tid = idle_tid };
+    int id = -1;
+    check(k_timer_create(CLOCK_MONOTONIC, &sev, &id) == 0, "timer_create for the other thread");
+    check(k_timer_settime(id, 0, &in_50ms, NULL) == 0, "timer_settime 50 ms");
+    check(wait_alrm(), "SIGALRM delivered");
+    check(got_tid == idle_tid, "the handler ran on the named thread");
+    k_timer_delete(id);
+    idle_stop = 1;
+    pthread_join(t, NULL);
+
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) {
+        pause();
+        _exit(0);
+    }
+    sev.tid = child;
+    check(einval(k_timer_create(CLOCK_MONOTONIC, &sev, &id)), "a thread of another process: EINVAL");
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+}
+
 int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     if (!strcmp(which, "normal")) case_normal();
@@ -323,8 +367,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "thread_id")) case_thread_id();
     else if (!strcmp(which, "stale")) case_stale();
     else if (!strcmp(which, "exit")) case_exit();
+    else if (!strcmp(which, "thread_tid")) case_thread_tid();
     else {
-        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id|stale|exit\n", argv[0]);
+        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id|stale|exit|thread_tid\n", argv[0]);
         return 2;
     }
     printf("%s: %d failure(s)\n", which, failures);
