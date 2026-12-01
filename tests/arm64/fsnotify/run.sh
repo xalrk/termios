@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # inotify gates. Each mode prints one "...-ok" marker on success.
-#   unit   native unit test linked against the built libish archives
+#   unit   native unit tests linked against the built libish archives: the
+#          queue (queue.c) and the host-change logic with a fake backend
+#          (host-core.c)
 #   guest  guest-watch.c natively (the Linux oracle) and under the emulator on
 #          fakefs, tmpfs, a fakefs bind mount and a realfs root; outputs must
 #          match byte for byte. Also the multi-process stress mode.
@@ -64,8 +66,12 @@ mode_unit() {
         -Wl,--end-group -lrt -lm -ldl -lsqlite3)
     "$CC" -O2 -g -Wall -Wextra -Werror "${defs[@]}" -I"$PROJECT" -I"$build_dir" -pthread \
         "$HERE/queue.c" "${libs[@]}" -o "$TMP/queue"
+    "$CC" -O2 -g -Wall -Wextra -Werror "${defs[@]}" -I"$PROJECT" -I"$build_dir" -pthread \
+        "$HERE/host-core.c" "${libs[@]}" -o "$TMP/host-core"
     timeout 120 "$TMP/queue" | tee "$TMP/unit.log"
     grep -qx 'fsnotify-queue-ok' "$TMP/unit.log"
+    timeout 120 "$TMP/host-core" | tee "$TMP/host-core.log"
+    grep -qx 'fsnotify-host-core-ok' "$TMP/host-core.log"
     echo fsnotify-unit-ok
 }
 
