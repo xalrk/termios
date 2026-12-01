@@ -410,6 +410,10 @@ extern void gadget_scvtf_fixpt_scalar(void);  // SCVTF Dd/Sd, Dn/Sn, #fbits (sig
 extern void gadget_ucvtf_fixpt_scalar(void);  // UCVTF Dd/Sd, Dn/Sn, #fbits (unsigned int to FP fixed-point)
 extern void gadget_fcvtzs_fixpt_scalar(void); // FCVTZS Dd/Sd, Dn/Sn, #fbits (FP to signed int fixed-point, SIMD)
 extern void gadget_fcvtzu_fixpt_scalar(void); // FCVTZU Dd/Sd, Dn/Sn, #fbits (FP to unsigned int fixed-point, SIMD)
+extern void gadget_scvtf_fixpt_vec(void);    // SCVTF Vd.2S/4S/2D, Vn, #fbits (vector, fixed-point)
+extern void gadget_ucvtf_fixpt_vec(void);    // UCVTF Vd.2S/4S/2D, Vn, #fbits (vector, fixed-point)
+extern void gadget_fcvtzs_fixpt_vec(void);   // FCVTZS Vd.2S/4S/2D, Vn, #fbits (vector, fixed-point)
+extern void gadget_fcvtzu_fixpt_vec(void);   // FCVTZU Vd.2S/4S/2D, Vn, #fbits (vector, fixed-point)
 extern void gadget_fcvtzs_fixpt_gpr(void);    // FCVTZS Wd/Xd, Sn/Dn, #fbits (FP to signed int fixed-point, GPR)
 extern void gadget_fcvtzu_fixpt_gpr(void);    // FCVTZU Wd/Xd, Sn/Dn, #fbits (FP to unsigned int fixed-point, GPR)
 extern void gadget_scvtf_fixpt_gpr(void);     // SCVTF Sd/Dd, Wn/Xn, #fbits (signed int to FP fixed-point, GPR)
@@ -5129,6 +5133,37 @@ static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
         }
     }
 
+    // SCVTF/UCVTF (vector, fixed-point):   0 Q U 011110 immh immb 11100 1 Rn Rd
+    // FCVTZS/FCVTZU (vector, fixed-point): 0 Q U 011110 immh immb 11111 1 Rn Rd
+    // immh=1xxx selects 2D (Q=0 is reserved), immh=01xx selects 2S/4S, and
+    // fbits = 2*esize - immh:immb. immh=001x is the FP16 form, which the
+    // interpreter does not implement, so it falls through to the undefined
+    // path like the other unhandled encodings; immh=0000 is modified immediate.
+    {
+        uint32_t masked = insn & 0xbf80fc00;
+        uint32_t immh = (insn >> 19) & 0xf;
+        void *fixpt_gadget = NULL;
+        if      (masked == 0x0f00e400) fixpt_gadget = gadget_scvtf_fixpt_vec;
+        else if (masked == 0x2f00e400) fixpt_gadget = gadget_ucvtf_fixpt_vec;
+        else if (masked == 0x0f00fc00) fixpt_gadget = gadget_fcvtzs_fixpt_vec;
+        else if (masked == 0x2f00fc00) fixpt_gadget = gadget_fcvtzu_fixpt_vec;
+        if (fixpt_gadget != NULL && (immh & 0xc) != 0) {
+            uint32_t Q = (insn >> 30) & 1;
+            uint32_t immb = (insn >> 16) & 0x7;
+            uint32_t rd = insn & 0x1f;
+            uint32_t rn = (insn >> 5) & 0x1f;
+            uint32_t sz = (immh >> 3) & 1;  // 1 = double (2D), 0 = single (2S/4S)
+            if (sz == 1 && Q == 0) {
+                gen_interrupt(state, INT_UNDEFINED);
+                return 0;
+            }
+            uint32_t fbits = (sz ? 128 : 64) - ((immh << 3) | immb);
+            gen(state, (unsigned long) fixpt_gadget);
+            gen(state, rd | (rn << 8) | (fbits << 16) | (sz << 24) | (Q << 28));
+            return 1;
+        }
+    }
+
     // SSHLL/USHLL/SSHLL2/USHLL2 (vector, immediate) - signed/unsigned shift left long
     // Encoding: 0 Q U 011110 immh immb 10100 1 Rn Rd
     // Mask 0x8f80fc00 checks bit31=0,bits[28:23]=011110,opcode=10100,bit10=1
@@ -7428,7 +7463,10 @@ skip_three_different:
             shift = immhb - 8;
         }
 
-        if (esize < 0) {
+        // Fixed-point conversions exist only for S and D here (immh=01xx or
+        // 1xxx); immh=001x is the FP16 form, which is not implemented, and
+        // immh=0001 is reserved.
+        if (esize < 0 || ((opcode == 0x1c || opcode == 0x1f) && esize < 2)) {
             gen_interrupt(state, INT_UNDEFINED);
             return 0;
         }

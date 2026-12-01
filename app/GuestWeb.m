@@ -889,6 +889,15 @@ static int web_navigate(TermiosWebSession *session, double timeout, int fd, void
     }
     NSMutableDictionary *output = [summary mutableCopy];
     bool failed = [error isKindOfClass:NSString.class];
+    // WKWebView's title property can still be empty right after the load
+    // (seen in the simulator); then the document is asked through the
+    // driver, for at most two seconds.
+    NSString *title = [output[@"title"] isKindOfClass:NSString.class] ? output[@"title"] : nil;
+    if (!failed && title.length == 0) {
+        NSDictionary *state = web_driver_call(session, @"return __termios.state();", @{}, 2);
+        if ([state[@"title"] isKindOfClass:NSString.class])
+            output[@"title"] = state[@"title"];
+    }
     NSInteger status = [output[@"status"] isKindOfClass:NSNumber.class] ? [output[@"status"] integerValue] : 0;
     output[@"ok"] = @(!failed && status < 400);
     if (failed)
