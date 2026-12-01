@@ -119,6 +119,9 @@ struct pt_entry {
 #define P_GROWSDOWN (1 << 3)
 #define P_COW (1 << 4)
 #define P_WRITABLE(flags) (flags & P_WRITE && !(flags & P_COW))
+// Anonymous page counted in anon_page_count: written since it was mapped, or
+// a shared anonymous page (charged when mapped). Kept across mprotect.
+#define P_CHARGED (1 << 5)
 
 // mapping was created with pt_map_nothing
 #define P_ANONYMOUS (1 << 6)
@@ -149,9 +152,16 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages);
 int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags);
 // Copy pages from src memory to dst memory using copy-on-write
 int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t pages);
+// MADV_DONTNEED: written private anonymous pages become zero and uncharged.
+// Call with mem write-locked.
+int mem_discard_pages(struct mem *mem, page_t start, pages_t pages);
 
 // Must call with mem read-locked.
 void *mem_ptr(struct mem *mem, addr_t addr, int type);
+// True if the last mem_ptr call on this thread returned NULL because the
+// first write to an anonymous page was refused by the anonymous page cap or
+// memory admission. Clears the indication.
+bool mem_take_charge_refusal(void);
 int mem_segv_reason(struct mem *mem, addr_t addr);
 
 extern size_t real_page_size;

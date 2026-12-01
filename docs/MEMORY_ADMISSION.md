@@ -7,9 +7,12 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
 
 ## Shared contracts
 
-- `anon_page_count` counts logical committed anonymous 4KiB guest pages.
-  PROT_NONE/lazy address reservations do not count. Fork duplicates logical
-  charges; CoW replaces a charged mapping rather than charging it twice.
+- `anon_page_count` counts charged anonymous 4KiB guest pages (`P_CHARGED`
+  page-table entries): private pages once written, shared ones once mapped
+  accessible. Untouched mappings and lazy address reservations do not count.
+  Fork duplicates the charges of written pages; CoW replaces a charged
+  mapping rather than charging it twice. See
+  [when anonymous pages are charged](#when-anonymous-pages-are-charged).
 - Host allocation cost is separately rounded to `real_page_size`. Anonymous
   maps, materialized lazy/stack pages, CoW/ptrace copies and anonymous protection
   upgrades acquire a caller-owned ticket **before** allocation/protection.
@@ -60,6 +63,55 @@ AOT/JIT mappings, file-backed memory, runtime/host libraries and unrelated
 process allocations are outside its admission scope. Existing `pt_map` callers
 and fork accounting retain their contracts. No reservation prevents siblings or
 the host from consuming headroom after a sample.
+
+## When anonymous pages are charged
+
+`ANON_MMAP_LIMIT_PAGES` (4 GiB of 4 KiB pages) bounds the anonymous pages the
+guest has written, across all processes. A private anonymous page is charged
+on its first write, whatever mapped it: `mmap`, `brk`, `mremap`, a grown
+stack or a lazy `MAP_NORESERVE` reservation. Reading a page that was never
+written returns zeros and charges nothing, as Linux maps its shared zero page
+for such reads. Runtimes that reserve large address ranges and use little of
+them (JavaScriptCore's gigacage and heaps, Go's arenas) therefore count only
+what they write. `/proc/meminfo` reports the counter as `AnonPages`, and
+`MemFree` is `MemTotal` minus it.
+
+| Operation | Effect on the counter |
+|---|---|
+| `mmap` private anonymous, any protection, with or without `MAP_NORESERVE` | none |
+| `mmap` `MAP_SHARED \| MAP_ANONYMOUS` with access | every page at once (Linux accounts shared memory when it is mapped; any alias may write it) |
+| first write to an uncharged page (store, system call, `ptrace`, CoW copy) | +1 |
+| `mprotect`, either direction | none: a written page keeps its contents and its charge |
+| `munmap`, `MAP_FIXED` replacement, `brk` shrink, `mremap` shrink | -1 per charged page removed |
+| `mremap` move | charges move with the contents |
+| `madvise(MADV_DONTNEED)` | written private pages become zero and are uncharged |
+| `madvise(MADV_FREE)` | none (pages stay until reclaimed, as on Linux before memory pressure) |
+| `fork` | +1 per charged page; reservations and unwritten pages are inherited without a charge |
+| `exec`, exit | all charges of the old address space are released |
+
+Two refusals keep the cap meaningful:
+
+- **At map time**, a single private writable request larger than the whole
+  cap fails with `ENOMEM` (`mmap` without `MAP_NORESERVE`, `brk`, growing
+  `mremap`). Linux's default heuristic overcommit (`vm.overcommit_memory=0`)
+  refuses exactly such requests, larger than RAM plus swap, and exempts
+  `MAP_NORESERVE`. A shared anonymous mapping fails with `ENOMEM` when its
+  pages do not fit.
+- **At the first write**, a page that does not fit makes the write fault with
+  `SIGBUS` (`si_code` `BUS_ADRERR`, `si_addr` the written address). Linux
+  delivers `SIGBUS` when a fault cannot be backed (`VM_FAULT_SIGBUS`, as for
+  shared memory or hugetlb pages); for private memory it runs the OOM killer
+  instead, which ends a process with an uncatchable `SIGKILL`. `SIGBUS` keeps
+  the outcome of Linux (a program that does not handle it ends, and its
+  parent sees the signal) while a handler can still report the cause. A
+  system call that writes to such a page returns `EFAULT`. A write that loses
+  a race for the last page can also see `SIGBUS`, since each racing thread
+  reserves its page before one of them keeps it.
+
+When the counter frees up again, later writes succeed. Opt-in pressure
+admission still covers host backing: it admits the bytes of an accessible
+anonymous mapping when it is mapped, and of a `PROT_NONE` one when it first
+becomes accessible.
 
 ## Linux adapter
 

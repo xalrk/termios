@@ -58,7 +58,13 @@ static void run_delivery(volatile int kind) {
         receive_signals();
         assert(!kind && current->cpu.pc == 0x500000 && current->cpu.sp < initial_sp);
         long new_pages = STACK_INIT_PAGE - (current->cpu.sp >> PAGE_BITS);
-        assert(new_pages > 0 && atomic_load(&anon_page_count) == initial_pages + new_pages);
+        // Every page the frame was written to is charged: the new stack
+        // pages, and the first one if the frame reaches up into it.
+        long written = 0;
+        for (page_t p = current->cpu.sp >> PAGE_BITS; p <= STACK_INIT_PAGE; p++)
+            written += mem_pt(current->mem, p) && (mem_pt(current->mem, p)->flags & P_CHARGED);
+        assert(written >= new_pages && written <= new_pages + 1);
+        assert(new_pages > 0 && atomic_load(&anon_page_count) == initial_pages + written);
         assert(!failures);
         puts("signal-frame-recovery-ok");
     } else {

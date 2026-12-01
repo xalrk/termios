@@ -189,8 +189,8 @@ int main(void) {
         assert(!ish_memory_policy_budget().retained_bytes);
         assert(!atomic_load(&anon_page_count));
     }
-    // Independent address spaces charge logical aliases separately, but one
-    // shared host backing acquires its maximum debt only once.
+    // Making aliases accessible charges no logical page (that waits for a
+    // write), and one shared host backing acquires its maximum debt only once.
     assert(pt_map_nothing(current->mem, 0x200, 1, 0) == 0);
     struct mem children[8];
     for (unsigned i = 0; i < 8; i++) {
@@ -199,7 +199,7 @@ int main(void) {
     }
     for (unsigned i = 0; i < 8; i++) assert(!pthread_create(&threads[i], NULL, protect_shared, &children[i]));
     for (unsigned i = 0; i < 8; i++) assert(!pthread_join(threads[i], NULL));
-    assert(atomic_load(&anon_page_count) == 8);
+    assert(atomic_load(&anon_page_count) == 0);
     assert(ish_memory_policy_budget().retained_bytes == real_page_size);
     for (unsigned i = 0; i < 8; i++) mem_destroy(&children[i]);
     assert(!atomic_load(&anon_page_count));
