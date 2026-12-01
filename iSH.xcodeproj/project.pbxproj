@@ -351,6 +351,7 @@
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
 		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
+		5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -899,6 +900,8 @@
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
 		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
+		5E1F7E50B7C3D2E1F0A9B801 /* SelfTest.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SelfTest.h; sourceTree = "<group>"; };
+		5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SelfTest.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1491,6 +1494,8 @@
 				BBCED896255BB65A00CA0701 /* NSObject+SaneKVO.m */,
 				BB149E7E256DC97C00F57815 /* PassthroughView.h */,
 				BB149E7F256DC97C00F57815 /* PassthroughView.m */,
+				5E1F7E50B7C3D2E1F0A9B801 /* SelfTest.h */,
+				5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */,
 				BBFB557A215878C600DFE6DE /* UIApplication+OpenURL.h */,
 				BBFB557B215878C600DFE6DE /* UIApplication+OpenURL.m */,
 				BBFB556F21586C4800DFE6DE /* UIViewController+Extras.h */,
@@ -2597,6 +2602,7 @@
 				A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */,
 				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
+				5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
