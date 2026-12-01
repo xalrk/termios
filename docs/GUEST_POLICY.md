@@ -45,9 +45,8 @@ requests from its cooldown and rate limits without asking again.
 
 The clipboard and location are device nodes, so a denial cannot be an exit
 status there: opening `/dev/clipboard` for reading or writing, or
-`/dev/location`, fails with `EACCES`. A `termios clipboard get|set`
-subcommand would give programs a proper exit status 5 and is proposed for the
-command set.
+`/dev/location`, fails with `EACCES`. Programs that need an exit status use
+the `termios clipboard get|set` subcommand, which exits 5 for a denial.
 
 ## Capabilities
 
