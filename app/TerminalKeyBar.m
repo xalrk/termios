@@ -50,6 +50,56 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     ] arrayByAddingObjectsFromArray:navigation];
 }
 
++ (NSString *)accessibilityLabelForLabel:(NSString *)label sends:(NSString *)sends {
+    TerminalKeySpec spec;
+    if (!terminal_key_spec_parse(sends.UTF8String, &spec))
+        return label;
+    NSMutableArray<NSString *> *words = [NSMutableArray new];
+    if (spec.modifiers & TerminalModControl)
+        [words addObject:@"Control"];
+    if (spec.modifiers & TerminalModAlt)
+        [words addObject:@"Option"];
+    if (spec.modifiers & TerminalModShift)
+        [words addObject:@"Shift"];
+    switch (spec.kind) {
+        case TerminalKeySpecKey: {
+            static NSDictionary<NSNumber *, NSString *> *names;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                names = @{@(TerminalKeyUp): @"Up Arrow", @(TerminalKeyDown): @"Down Arrow", @(TerminalKeyLeft): @"Left Arrow",
+                          @(TerminalKeyRight): @"Right Arrow", @(TerminalKeyHome): @"Home", @(TerminalKeyEnd): @"End",
+                          @(TerminalKeyPageUp): @"Page Up", @(TerminalKeyPageDown): @"Page Down", @(TerminalKeyInsert): @"Insert",
+                          @(TerminalKeyDelete): @"Delete", @(TerminalKeyTab): @"Tab", @(TerminalKeyEnter): @"Return",
+                          @(TerminalKeyEscape): @"Escape", @(TerminalKeyBackspace): @"Backspace"};
+            });
+            NSString *name = names[@(spec.key)];
+            if (name == nil && spec.key >= TerminalKeyF1 && spec.key <= TerminalKeyF12)
+                name = [NSString stringWithFormat:@"F%d", (int) (spec.key - TerminalKeyF1) + 1];
+            if (spec.key == TerminalKeyEnter && spec.modifiers == TerminalModShift)
+                return @"Newline";
+            [words addObject:name ?: label];
+            return [words componentsJoinedByString:@" "];
+        }
+        case TerminalKeySpecCharacter: {
+            uint32_t character = spec.character;
+            NSString *text = [[NSString alloc] initWithBytes:&character length:4 encoding:NSUTF32LittleEndianStringEncoding];
+            [words addObject:text.uppercaseString ?: label];
+            return [words componentsJoinedByString:@" "];
+        }
+        case TerminalKeySpecModifier:
+            return spec.modifiers == TerminalModControl ? @"Control" : @"Option";
+        case TerminalKeySpecPaste: return @"Paste";
+        case TerminalKeySpecCompose: return @"Compose";
+        case TerminalKeySpecSessions: return @"Sessions";
+        case TerminalKeySpecFind: return @"Find";
+        case TerminalKeySpecPreviousPrompt: return @"Previous Prompt";
+        case TerminalKeySpecNextPrompt: return @"Next Prompt";
+        case TerminalKeySpecText:
+        default:
+            return label;
+    }
+}
+
 + (BOOL)isValidLabel:(NSString *)label sends:(NSString *)sends {
     if (![label isKindOfClass:NSString.class] || ![sends isKindOfClass:NSString.class])
         return NO;

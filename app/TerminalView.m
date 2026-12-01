@@ -523,7 +523,8 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     [self stopMomentum];
     self.momentumVelocity = velocity;
     self.momentumLocation = location;
-    if (fabs(velocity) < 100)
+    // No gliding when the user asked for less motion.
+    if (fabs(velocity) < 100 || UIAccessibilityIsReduceMotionEnabled())
         return;
     self.momentumLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(momentumFrame:)];
     [self.momentumLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -851,6 +852,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
         bar.translatesAutoresizingMaskIntoConstraints = NO;
         UITextField *field = self.findField = [UITextField new];
         field.placeholder = @"Find";
+        field.accessibilityLabel = @"Find in Scrollback";
+        field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        field.adjustsFontForContentSizeCategory = YES;
         field.borderStyle = UITextBorderStyleRoundedRect;
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -860,7 +864,9 @@ static NSString *terminalLinkRefusal(NSURL *url) {
         [field addTarget:self action:@selector(findQueryChanged:) forControlEvents:UIControlEventEditingChanged];
         [field addTarget:self action:@selector(findNextFromField:) forControlEvents:UIControlEventEditingDidEndOnExit];
         UILabel *count = self.findCount = [UILabel new];
-        count.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
+        count.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote]
+                      scaledFontForFont:[UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular]];
+        count.adjustsFontForContentSizeCategory = YES;
         count.textColor = UIColor.secondaryLabelColor;
         [count setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         UIButton *matchCase = self.findCase = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -966,6 +972,8 @@ static NSString *terminalLinkRefusal(NSURL *url) {
         self.findCount.text = [NSString stringWithFormat:@"%ld", (long) count];
     else
         self.findCount.text = [NSString stringWithFormat:@"%ld of %ld", (long) index + 1, (long) count];
+    if (UIAccessibilityIsVoiceOverRunning())
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.findCount.text);
 }
 
 #pragma mark Floating cursor

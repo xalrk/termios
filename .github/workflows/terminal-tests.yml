@@ -12,6 +12,7 @@ on:
       - 'app/TerminalKeySpec.h'
       - 'app/TerminalPaste.h'
       - 'app/TerminalOutputBuffer.h'
+      - 'app/TerminalBarLayout.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
       - 'tools/xterm-classic/**'

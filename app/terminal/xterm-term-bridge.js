@@ -797,7 +797,8 @@ if (typeof module === 'object' && module.exports)
         restore(snapshot, note) {
             replaying++;
             const line = String(note || 'Restored from the previous session').replace(/[\x00-\x1f\x7f]/g, ' ');
-            term.write(`${String(snapshot || '')}\x1b[0m\r\n\x1b[2m-- ${line} --\x1b[0m\r\n`, () => {
+            // Italic rather than dim, which is hard to read on some themes.
+            term.write(`${String(snapshot || '')}\x1b[0m\r\n\x1b[3m-- ${line} --\x1b[0m\r\n`, () => {
                 replaying--;
                 afterWrite();
             });

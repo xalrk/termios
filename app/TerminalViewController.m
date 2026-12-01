@@ -19,6 +19,7 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "TerminalBarLayout.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -461,7 +462,9 @@ static const NSUInteger kMaximumSessions = 9;
     if (!self.isViewLoaded)
         return;
     BOOL several = self.sessions.count > 1;
-    self.sessionStripHeight.constant = several ? 32 : 0;
+    // Taller with larger text sizes, within reason.
+    CGFloat height = MIN(48, [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledValueForValue:32]);
+    self.sessionStripHeight.constant = several ? height : 0;
     self.sessionStrip.hidden = !several;
     [self.sessionStrip showSessions:self.sessions active:self.activeSession];
     self.view.window.windowScene.title = self.sessions.count > 0 ? self.activeSession.displayTitle : nil;
@@ -1112,7 +1115,7 @@ static BOOL previousRunEndedUncleanly(void) {
     // numbers stolen from iVim and modified somewhat
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         // phone
-        [self setBarHorizontalPadding:6 verticalPadding:6 buttonWidth:32];
+        [self setBarHorizontalPadding:TERMINAL_BAR_PHONE_PADDING verticalPadding:6 buttonWidth:TERMINAL_BAR_PHONE_KEY_WIDTH];
     } else if (bar.width >= 450) {
         // wide ipad
         [self setBarHorizontalPadding:15 verticalPadding:8 buttonWidth:43];
@@ -1254,7 +1257,9 @@ static BOOL previousRunEndedUncleanly(void) {
         UIFont *font = [UIFont systemFontOfSize:title.length > 2 ? 14 : 18];
         button.titleLabel.font = font;
         [button setTitle:title forState:UIControlStateNormal];
-        button.accessibilityLabel = title;
+        button.accessibilityLabel = [TerminalKeyBar accessibilityLabelForLabel:title sends:self.extraKeys[i][@"sends"]];
+        if (spec.kind == TerminalKeySpecModifier)
+            button.accessibilityHint = @"Applies to the next key";
         [button setUpKeyAppearance];
         button.keyAppearance = UserPreferences.shared.keyboardAppearance;
         [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];

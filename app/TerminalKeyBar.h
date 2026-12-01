@@ -22,6 +22,10 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 + (NSArray<NSString *> *)presetNames;
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)presetNamed:(NSString *)name;
 
+// What VoiceOver says for a key: its meaning from the spec ("Shift Tab",
+// "Control C", "Previous Prompt") rather than a symbol on its label.
++ (NSString *)accessibilityLabelForLabel:(NSString *)label sends:(NSString *)sends;
+
 // Whether a label and spec make a valid key.
 + (BOOL)isValidLabel:(nullable NSString *)label sends:(nullable NSString *)sends;
 

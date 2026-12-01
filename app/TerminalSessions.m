@@ -3,6 +3,7 @@
 //
 
 #import "TerminalSessions.h"
+#import "TerminalBarLayout.h"
 
 @implementation TerminalSession
 
@@ -109,7 +110,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         scroll.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *tabs = self.tabs = [UIStackView new];
         tabs.axis = UILayoutConstraintAxisHorizontal;
-        tabs.spacing = 4;
+        tabs.spacing = TERMINAL_TABS_SPACING;
         tabs.translatesAutoresizingMaskIntoConstraints = NO;
         [scroll addSubview:tabs];
 
@@ -128,12 +129,12 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         UIButton *list = [self toolButtonWithSymbol:@"square.on.square" label:@"All Sessions" action:@selector(list:)];
         UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[scroll, add, list]];
         row.axis = UILayoutConstraintAxisHorizontal;
-        row.spacing = 4;
+        row.spacing = TERMINAL_TABS_SPACING;
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:row];
         [NSLayoutConstraint activateConstraints:@[
-            [row.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:4],
-            [row.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-4],
+            [row.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:TERMINAL_TABS_PADDING],
+            [row.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-TERMINAL_TABS_PADDING],
             [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:2],
             [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-2],
             [tabs.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
@@ -151,7 +152,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
     button.accessibilityLabel = label;
     [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
-    [button.widthAnchor constraintEqualToConstant:30].active = YES;
+    [button.widthAnchor constraintEqualToConstant:TERMINAL_TABS_TOOL_WIDTH].active = YES;
     [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     return button;
 }
@@ -170,10 +171,14 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         if (title.length > 18)
             title = [[title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:17].location] stringByAppendingString:@"…"];
         [tab setTitle:title forState:UIControlStateNormal];
-        tab.titleLabel.font = [UIFont systemFontOfSize:13 weight:session == active ? UIFontWeightSemibold : UIFontWeightRegular];
+        UIFont *font = [UIFont systemFontOfSize:13 weight:session == active ? UIFontWeightSemibold : UIFontWeightRegular];
+        tab.titleLabel.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:font maximumPointSize:20];
+        tab.titleLabel.adjustsFontForContentSizeCategory = YES;
         tab.layer.cornerRadius = 6;
-        tab.backgroundColor = session == active ? [UIColor.tintColor colorWithAlphaComponent:0.2] : UIColor.clearColor;
-        tab.accessibilityTraits |= session == active ? UIAccessibilityTraitSelected : 0;
+        // The strip's tint is black or white to match the keyboard, so this
+        // keeps contrast on light and dark themes.
+        tab.backgroundColor = session == active ? [self.tintColor colorWithAlphaComponent:0.22] : UIColor.clearColor;
+        tab.accessibilityTraits = UIAccessibilityTraitButton | (session == active ? UIAccessibilityTraitSelected : 0);
         tab.accessibilityHint = @"Touch and hold for more";
         [tab addTarget:self action:@selector(select:) forControlEvents:UIControlEventPrimaryActionTriggered];
         __weak TerminalSessionStrip *weakSelf = self;
@@ -185,7 +190,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
                 [weakSelf.delegate closeSession:session];
             }],
         ]];
-        [tab.widthAnchor constraintGreaterThanOrEqualToConstant:56].active = YES;
+        [tab.widthAnchor constraintGreaterThanOrEqualToConstant:TERMINAL_TABS_MIN_TAB_WIDTH].active = YES;
         [self.tabs addArrangedSubview:tab];
         [self decorateTab:tab forSession:session];
     }
@@ -218,7 +223,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     track.userInteractionEnabled = NO;
     UIView *bar = [UIView new];
     bar.translatesAutoresizingMaskIntoConstraints = NO;
-    bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : UIColor.tintColor;
+    bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : self.tintColor;
     [track addSubview:bar];
     [tab addSubview:track];
     CGFloat fraction = state == 3 ? 1 : MAX(0.02, MIN(1, session.terminal.progressValue / 100.0));

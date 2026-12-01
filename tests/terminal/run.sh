@@ -16,6 +16,8 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/paste_te
 "$out"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/output_test.c
 "$out"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/layout_test.c -lm
+"$out"
 
 node tools/xterm-classic/build.js --check
 sh tests/terminal/clipboard_test.sh
