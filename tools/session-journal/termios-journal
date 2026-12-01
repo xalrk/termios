@@ -111,7 +111,6 @@ boot_marker() {
     if [ -z "$bt" ] && [ -r /proc/uptime ]; then
         read -r up _ </proc/uptime
         bt=$(($(now) - ${up%.*}))
-        bt=$((bt / 10 * 10))
     fi
     echo "${bt:-0}"
 }
@@ -129,7 +128,10 @@ proc_start() {
 
 session_alive() {
     # $1 pid, $2 boot marker, $3 process start
-    [ "$2" = "$(boot_marker)" ] || return 1
+    # The guest computes btime as now minus whole seconds of uptime, so it
+    # moves by a second between reads: allow two.
+    bm=$(boot_marker)
+    [ "$(( $2 - bm ))" -le 2 ] && [ "$(( bm - $2 ))" -le 2 ] || return 1
     # With /proc, a process is the same one only if its start time matches:
     # process IDs are reused. Without it, kill -0 is all there is.
     if [ "$3" != 0 ]; then
