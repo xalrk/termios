@@ -222,6 +222,8 @@
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
     const char *envp = "TERM=xterm-256color\0"
         "COLORTERM=truecolor\0"
+        "TERM_PROGRAM=TermiOS\0"
+        "LANG=C.UTF-8\0"
 #if defined(GUEST_ARM64)
         "PYTHONMALLOC=malloc\0"
 #endif
@@ -246,6 +248,8 @@
     const char *envp_arr[] = {
         "TERM=xterm-256color",
         "COLORTERM=truecolor",
+        "TERM_PROGRAM=TermiOS",
+        "LANG=C.UTF-8",
         NULL,
     };
     const char *const *argv = argv_arr;
