@@ -75,8 +75,8 @@ make_fakefs() {
 }
 
 # guest NAME TIMEOUT SCRIPT: run SCRIPT with /bin/sh in the guest fakefs $FS.
-# Output goes to $LOGS/NAME.out, emulator diagnostics (fd 666) to
-# $LOGS/NAME.klog, elapsed seconds to $LOGS/NAME.time. Returns the exit status;
+# Output and emulator diagnostics (the CLI sends its kernel log, fd 666, to
+# stderr) go to $LOGS/NAME.out, elapsed seconds to $LOGS/NAME.time. Returns the exit status;
 # 124 means the timeout fired.
 guest() {
     local name="$1" t="$2" script="$3" start end rc
@@ -84,7 +84,7 @@ guest() {
     ISH_BIND_MOUNTS="/mnt/host=$SHARE:rw${EXTRA_BINDS:+,$EXTRA_BINDS}" \
         timeout -k 15 "$t" "$ISH" -f "$FS" /bin/sh -c \
         "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root; $script" \
-        </dev/null >"$LOGS/$name.out" 2>&1 666>"$LOGS/$name.klog"
+        </dev/null >"$LOGS/$name.out" 2>&1
     rc=$?
     end=$(date +%s.%N)
     awk -v a="$start" -v b="$end" 'BEGIN{printf "%.2f\n", b-a}' >"$LOGS/$name.time"
@@ -96,12 +96,13 @@ elapsed() { cat "$LOGS/$1.time" 2>/dev/null || echo "?"; }
 # kernel_notes NAME: one line summarising missing/stub syscalls, illegal
 # instructions and unsupported futex ops reported by the emulator.
 kernel_notes() {
-    python3 -I "$REPO/tests/distro/klog-summary.py" "$REPO/kernel/arch/arm64/calls.c" "$LOGS/$1.klog" 2>/dev/null
+    python3 -I "$REPO/tests/distro/klog-summary.py" "$REPO/kernel/arch/arm64/calls.c" "$LOGS/$1.out" 2>/dev/null
 }
 
 # tail_out NAME [N]: last N lines of a guest run's output, one line.
 tail_out() {
-    grep -v '^[[:space:]]*$' "$LOGS/$1.out" 2>/dev/null | tail -n "${2:-3}" | tr '\n' ' '
+    grep -vE '^[[:space:]]*$|^(fakefs_bind_mount|create_relative_symlink|GUEST_SHUTDOWN)|(missing|stub) syscall [0-9]+$' "$LOGS/$1.out" 2>/dev/null |
+        tail -n "${2:-3}" | tr '\n' ' '
 }
 
 # check NAME AREA ITEM TIMEOUT SCRIPT [EXPECT_REGEX]: run and record.

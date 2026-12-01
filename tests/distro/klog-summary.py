@@ -74,6 +74,9 @@ def main():
         if "SYS_FUTEX: unsupported" in line:
             m = re.search(r"op=(\d+).*comm=(\S+)", line)
             other["futex op %s by %s" % (m.group(1), m.group(2)) if m else "futex op"] += 1
+        elif line.startswith("GUEST_FATAL"):
+            m = re.search(r"sig=(\d+)", line)
+            other["guest killed by signal " + (m.group(1) if m else "?")] += 1
         elif line.startswith("FIXME") or "SAFETY-VALVE" in line:
             other[line[:80]] += 1
     if want_json:
