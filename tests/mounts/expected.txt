@@ -84,8 +84,8 @@ host_git_profile_clean ok git status on the host is clean for the repository wit
 host_git_status_clean no git status on the host finds the guest's checkout clean
 host_sees_guest_flock ok The host cannot take a flock the guest holds
 mode_persists ok A mode set in the guest survives to the next session
-mode_after_host_rename no A mode set in the guest follows a rename made on the host
-mode_after_host_recreate no A file deleted and recreated on the host gets a fresh mode
+mode_after_host_rename ok A mode set in the guest follows a rename made on the host
+mode_after_host_recreate ok A file deleted and recreated on the host gets a fresh mode
 host_edit_visible ok The guest reads a change made on the host
 host_mtime_visible ok The guest sees a modification time set on the host
 host_lock_seen ok The guest cannot take a flock the host holds
