@@ -45,6 +45,11 @@ check() {
 build regress_futex_abs_clock
 check regress_futex_abs_clock '0 failed'
 
+build regress_posix_timer
+for c in normal fork; do
+    check regress_posix_timer "$c: 0 failure(s)" "$c"
+done
+
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
     exit 1
