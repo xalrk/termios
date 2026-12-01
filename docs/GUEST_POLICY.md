@@ -73,9 +73,8 @@ requests from its cooldown and rate limits without asking again.
 
 The clipboard and location are device nodes, so a denial cannot be an exit
 status there: opening `/dev/clipboard` for reading or writing, or
-`/dev/location`, fails with `EACCES`. A `termios clipboard get|set`
-subcommand would give programs a proper exit status 5 and is proposed for the
-command set. OSC 52 clipboard writes from terminal output need
+`/dev/location`, fails with `EACCES`. `termios clipboard get|set` asks for the
+same capabilities and exits 5 when denied. OSC 52 clipboard writes from terminal output need
 `clipboard.write`, and links tapped in the terminal follow `open.web` with the
 real target in the prompt. `termios keepalive location-data on` asks for
 `location`; the keep-alive status then reports what the policy allows.
@@ -151,8 +150,12 @@ and newer actions:
 | `notify.ask` | `notify` | always | off | `termios notify --ask` |
 | `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
 | `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
+| `serve` | `serve` | always | off | `termios serve`; guest programs can listen on sockets themselves |
 
-The other `termios web` actions use `web`. `termios keepalive on`, `mode`,
+`termios facts` uses `info`, and `termios clipboard get` and `set` use
+`clipboard.read` and `clipboard.write`. The other `termios web` actions use
+`web`, and each also checks the page the session shows at that moment like a
+navigation to it, since pages navigate by themselves. `termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do
 itself. `termios listen` from the microphone also needs `record`. Files
@@ -272,11 +275,14 @@ memory and end when TermiOS quits.
 ## Safe mode
 
 A switch in settings, stored in the Keychain item. While it is on, every
-request except `info` and `haptic` is denied (`termios permissions`,
-`version` and `help` need no capability and keep working), Files folders are
-not mounted at launch, a keep-alive kept from the previous run is turned off
-at launch, turning it on stops the keep-alive (busy jobs hold the app until
-they end, and new ones are refused) and forgets session grants, and turning it off needs device owner authentication. It is deliberately absent from the Settings app, whose values
+request except `info` and `haptic` is denied (`termios info`, `facts`,
+`permissions`, `version` and `help` keep working), and Files folders are not
+mounted at launch. Safe mode disables the keep-alive through its coordinator
+(`keepalive_set_disabled`), at launch too: every location, audio and
+continued-processing hold is released and location data for programs is
+withdrawn; leaving safe mode restores the user's keep-alive settings. Turning
+safe mode on also forgets session grants, and turning it off needs device
+owner authentication. It is deliberately absent from the Settings app, whose values
 live in `NSUserDefaults`.
 
 ## Activity and the indicator
@@ -408,6 +414,9 @@ Other ways a guest program names host paths:
   a file outside the folder, such as the copy `termios install-ipa` serves from
   the app's `tmp`: the host follows symbolic links in path
   components, and iOS 15 has no `O_RESOLVE_BENEATH`.
+- A page in `termios web` can navigate by itself (links, redirects, scripts)
+  without a prompt; the next command on that session asks for the new host.
+  `termios download` follows redirects without asking.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
 
