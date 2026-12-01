@@ -81,6 +81,8 @@ stage_proto() {
     record proto threads-native info "exit $? $(tr '\n' ' ' < "$OUT/threads-native.log")"
     GUEST_TIMEOUT=300 guest /tmp/fusetest threads /mnt/fusetest-t > "$OUT/threads-guest.log" 2>&1
     record proto threads-guest-fuse info "exit $? $(tail -n 3 "$OUT/threads-guest.log" | tr '\n' ' ')"
+    GUEST_TIMEOUT=120 guest /tmp/fusetest pthread-min > "$OUT/pthread-min.log" 2>&1
+    record proto pthread-min-guest info "exit $? $(tr '\n' ' ' < "$OUT/pthread-min.log")"
     GUEST_TIMEOUT=300 guest /tmp/fusetest threads-plain /tmp/threads-plain > "$OUT/threads-plain.log" 2>&1
     record proto threads-guest-plain info "exit $? $(tail -n 3 "$OUT/threads-plain.log" | tr '\n' ' ')"
     echo "--- native (exit $native_rc)"; cat "$OUT/proto-native.log"
@@ -97,10 +99,17 @@ stage_proto() {
     done < "$OUT/proto-guest.set"
     grep '^info ' "$OUT/proto-native.log" | sed 's/^info /native /' | while read -r l; do record proto "${l%%:*}" info "${l#*: }"; done
     grep '^info ' "$OUT/proto-guest.log" | sed 's/^info /guest /' | while read -r l; do record proto "${l%%:*}" info "${l#*: }"; done
+    # request timeout (emulator only: Linux configures it differently)
+    ISH_FUSE_REQUEST_TIMEOUT=2 guest /tmp/fusetest abort-timeout /mnt/fusetest-timeout > "$OUT/timeout-guest.log" 2>&1
+    local timeout_rc=$?
+    cat "$OUT/timeout-guest.log"
+    grep -E '^(ok|FAIL) ' "$OUT/timeout-guest.log" | while read -r st name rest; do
+        record proto "$name" "$([ "$st" = ok ] && echo ok || echo fail)" "guest only ${rest#: }"
+    done
     if ! diff "$OUT/proto-native.set" "$OUT/proto-guest.set"; then
         echo "native and guest results differ"
     fi
-    [ "$native_rc" = 0 ] && [ "$guest_rc" = 0 ]
+    [ "$native_rc" = 0 ] && [ "$guest_rc" = 0 ] && [ "$timeout_rc" = 0 ]
 }
 
 stage_bench() {
@@ -180,6 +189,15 @@ native_sshfs_perf() {
     fusermount3 -u "$m"
     rm -f "$OUT/export/native-w.bin"
     record sshfs native-perf info "$(tr '\n' ' ' < "$OUT/sshfs-native-perf.log")"
+    # the same without the Linux page cache, closer to this kernel's model
+    sshfs -o "direct_io,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,IdentityFile=$OUT/sshd/client_key,port=$SSH_PORT" \
+        "$(id -un)@127.0.0.1:$OUT/export" "$m" || return
+    "$OUT/fusetest" seqw "$m/native-w.bin" 8 > "$OUT/sshfs-native-direct.log" 2>&1
+    "$OUT/fusetest" seq "$m/native-w.bin" >> "$OUT/sshfs-native-direct.log" 2>&1
+    "$OUT/fusetest" opbench "$m/hello.txt" 200 >> "$OUT/sshfs-native-direct.log" 2>&1
+    fusermount3 -u "$m"
+    rm -f "$OUT/export/native-w.bin"
+    record sshfs native-perf-direct-io info "$(tr '\n' ' ' < "$OUT/sshfs-native-direct.log")"
 }
 
 stage_sshfs() {

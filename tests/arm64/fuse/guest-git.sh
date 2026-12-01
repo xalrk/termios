@@ -5,6 +5,8 @@ OPTS="StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,BatchMode=yes,Identi
 mkdir -p $M
 sshfs -o "$OPTS" "$U@127.0.0.1:$E" $M > /tmp/sshfs.err 2>&1 && wait_mounted $M 60 || { res mount fail "$(cat /tmp/sshfs.err)"; exit 1; }
 res mount ok
+# the bare repository belongs to the runner account, the guest runs as root
+git config --global --add safe.directory '*'
 t0=$(date +%s)
 git clone -q $M/repo.git $M/work > /tmp/git.log 2>&1 && res clone ok "$(( $(date +%s) - t0 ))s" || res clone fail "$(cat /tmp/git.log)"
 cd $M/work || exit 1

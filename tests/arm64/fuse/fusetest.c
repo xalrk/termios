@@ -1036,6 +1036,9 @@ static void t_write(void) {
     CHECK("ftruncate-grow", ftruncate(fd, 100) == 0 && fstat(fd, &st) == 0 && st.st_size == 100, "size %lld", (long long) st.st_size);
     CHECK("ftruncate-shrink", ftruncate(fd, 3) == 0 && fstat(fd, &st) == 0 && st.st_size == 3, "size %lld", (long long) st.st_size);
     CHECK("fsync", fsync(fd) == 0, "errno %d", errno);
+    int dfd = open(A, O_RDONLY | O_DIRECTORY);
+    CHECK("fsyncdir", dfd >= 0 && fsync(dfd) == 0, "errno %d", errno);
+    close(dfd);
     CHECK("fdatasync", fdatasync(fd) == 0, "errno %d", errno);
     CHECK("close-after-write", close(fd) == 0, "errno %d", errno);
     fd = open(f, O_WRONLY | O_APPEND);
@@ -1428,6 +1431,50 @@ static double now_s(void) {
     return (double) t.tv_sec + (double) t.tv_nsec / 1e9;
 }
 
+// With ISH_FUSE_REQUEST_TIMEOUT=2 in the emulator's environment: a request
+// the daemon never answers aborts the connection.
+static int run_abort_timeout(const char *mnt) {
+    A = mnt;
+    mkdir(mnt, 0755);
+    int fd = do_mount(mnt);
+    if (fd < 0)
+        return 2;
+    pid_t d = start_daemon(fd, 2, false);
+    close(fd);
+    int f = open(pth(mnt, "slow"), O_RDONLY);
+    char buf[8];
+    double t0 = now_s();
+    errno = 0;
+    ssize_t n = read(f, buf, sizeof(buf));
+    int e = errno;
+    double t1 = now_s();
+    CHECK("timeout-aborts", n < 0 && e == ECONNABORTED && t1 - t0 < 8, "n=%zd errno %d after %.1fs", n, e, t1 - t0);
+    struct stat st;
+    errno = 0;
+    CHECK("timeout-then-enotconn", stat(pth(mnt, "hello"), &st) < 0 && errno == ENOTCONN, "errno %d", errno);
+    close(f);
+    CHECK("timeout-umount", umount(mnt) == 0, "errno %d", errno);
+    int status = 0;
+    waitpid(d, &status, 0);
+    CHECK("timeout-daemon-exit", WIFEXITED(status), "status %#x", status);
+    return failed != 0;
+}
+
+static void *noop_thread(void *p) {
+    return p;
+}
+
+static int run_pthread_min(void) {
+    pthread_t t;
+    printf("pthread-min: creating\n");
+    int r = pthread_create(&t, NULL, noop_thread, NULL);
+    printf("pthread-min: create=%d\n", r);
+    if (r == 0)
+        pthread_join(t, NULL);
+    printf("pthread-min: joined\n");
+    return r != 0;
+}
+
 static int run_bench(const char *mnt, int iters) {
     A = mnt;
     mkdir(mnt, 0755);
@@ -1539,6 +1586,10 @@ int main(int argc, char **argv) {
         return run_all(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "bench"))
         return run_bench(argv[2], argc >= 4 ? atoi(argv[3]) : 2000);
+    if (argc >= 3 && !strcmp(argv[1], "abort-timeout"))
+        return run_abort_timeout(argv[2]);
+    if (argc >= 2 && !strcmp(argv[1], "pthread-min"))
+        return run_pthread_min();
     if (argc >= 3 && !strcmp(argv[1], "threads"))
         return run_threads_mounted(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "threads-plain"))

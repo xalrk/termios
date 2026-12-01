@@ -60,15 +60,20 @@ else
     res passthrough-mount fail "$(cat /tmp/pt.log)"
 fi
 
-# passthrough_ll (low-level API with its own inode table)
+# passthrough_ll (low-level API with its own inode table), in the foreground
+# with its debug trace so that failures can be read
 mkdir -p /mnt/pll
-if ./passthrough_ll -o source=/tmp /mnt/pll > /tmp/pll.log 2>&1 && wait_mounted /mnt/pll 30; then
+./passthrough_ll -d -o source=/tmp /mnt/pll > /tmp/pll.log 2>&1 &
+if wait_mounted /mnt/pll 30; then
     res passthrough_ll-mount ok
-    echo "via ll" > /mnt/pll/pt/ll.txt && [ "$(cat /tmp/pt/ll.txt)" = "via ll" ] && res passthrough_ll-write ok || res passthrough_ll-write fail
-    [ "$(cat /mnt/pll/pt/ll.txt)" = "via ll" ] && res passthrough_ll-read ok || res passthrough_ll-read fail
-    rm /mnt/pll/pt/ll.txt && res passthrough_ll-unlink ok || res passthrough_ll-unlink fail
+    ls /mnt/pll > /tmp/pll-ls.log 2>&1 && res passthrough_ll-list ok || res passthrough_ll-list fail "$(cat /tmp/pll-ls.log)"
+    (echo "via ll" > /mnt/pll/pt/ll.txt) 2> /tmp/e.log && [ "$(cat /tmp/pt/ll.txt)" = "via ll" ] && res passthrough_ll-write ok || \
+        res passthrough_ll-write fail "$(cat /tmp/e.log)"
+    v=$(cat /mnt/pll/pt/ll.txt 2>&1); [ "$v" = "via ll" ] && res passthrough_ll-read ok || res passthrough_ll-read fail "$v"
+    rm /mnt/pll/pt/ll.txt 2> /tmp/e.log && res passthrough_ll-unlink ok || res passthrough_ll-unlink fail "$(cat /tmp/e.log)"
     unmount_check passthrough_ll /mnt/pll
     daemon_gone passthrough_ll
+    grep -iE "error|unique: [0-9]+, error: -" /tmp/pll.log | head -n 12 | sed 's/^/pll-trace: /'
 else
-    res passthrough_ll-mount fail "$(cat /tmp/pll.log)"
+    res passthrough_ll-mount fail "$(tail -n 5 /tmp/pll.log)"
 fi
