@@ -133,15 +133,17 @@ A `tmux` or `screen` server is itself a guest process, so it ends with the app; 
 |---|---|---|---|---|
 | `bash` | first `DEBUG` trap after a prompt; text from `history 1` | first command of `PROMPT_COMMAND` | `$EPOCHREALTIME` | none in bash 5.3 (`${ history 1; }`); none in older versions either (the history line goes through a file in the journal directory) |
 | `zsh` | `preexec` hook | `precmd` hook | `$EPOCHREALTIME` (`zsh/datetime`) | none |
-| BusyBox `ash` | none: ash has no hook before a command | a command substitution at the start of `PS1` | `/proc/uptime`, converted with the session's start record | one fork for the prompt; one `tail` of the history file unless `TERMIOS_JOURNAL_ASH_TEXT=none` |
+| BusyBox `ash` | none: ash has no hook before a command | a command substitution at the start of `PS1` | `/proc/uptime`, converted with the session's start record | one fork for the prompt; with `TERMIOS_JOURNAL_ASH_TEXT=tail`, also one `tail` of the history file |
 
 `bash` keeps an existing `PROMPT_COMMAND` (the hook is put in front of it). If a `DEBUG` trap or an `EXIT` trap is already set, the journal's replaces the `DEBUG` trap and leaves the `EXIT` trap alone. `zsh` uses `add-zsh-hook` and leaves other hooks in place. In `ash` the hook prepends itself to `PS1`, so the line that sources `journal.sh` must come after any `PS1` assignment.
 
 ### Limits of the ash integration
 
 - The start time of an `ash` command is the time of the previous prompt, so its duration includes the time spent typing it.
-- The text is the last line of `$HISTFILE` (default `~/.ash_history`), which BusyBox writes before it runs each line. Concurrent `ash` sessions share that file, so a line typed in one can be attributed to another. A command repeated verbatim within the same second as the prompt that preceded it, with the same status and directory, is counted once: the history file's time has a resolution of one second.
-- With `TERMIOS_JOURNAL_ASH_TEXT=none`, the hook skips the history file: records keep time, directory and status, and the text is `(command text not recorded)`. The report after a cut-off session then takes the running command from the last line of the history file.
+- By default `ash` records keep time, directory and status, and the text is `(command text not recorded)`: reading the text costs a `tail` process per prompt, about 4 ms under the interpreter (see [Cost per prompt](#cost-per-prompt)), above the budget. The report after a cut-off session still names the running command, from the last line of `$HISTFILE` (default `~/.ash_history`), which BusyBox writes before it runs each line.
+- `TERMIOS_JOURNAL_ASH_TEXT=tail` records the text of each command from that last line. Concurrent `ash` sessions share the history file, so a line typed in one can be attributed to another. A command repeated verbatim within the same second as the prompt that preceded it, with the same status and directory, is counted once: the history file's time has a resolution of one second.
+- A BusyBox built without history saving (Ubuntu's, for example) writes no history file; then no text is available in either mode.
+- Without command text, consecutive commands with the same status and directory and no new history line are counted as one. Users who need every command recorded use `bash` or `zsh`.
 
 ## Cost per prompt
 
