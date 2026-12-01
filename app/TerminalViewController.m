@@ -206,6 +206,7 @@
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
     const char *envp = "TERM=xterm-256color\0"
+        "COLORTERM=truecolor\0"
 #if defined(GUEST_ARM64)
         "PYTHONMALLOC=malloc\0"
 #endif
@@ -229,6 +230,7 @@
     argv_arr[command.count] = NULL;
     const char *envp_arr[] = {
         "TERM=xterm-256color",
+        "COLORTERM=truecolor",
         NULL,
     };
     const char *const *argv = argv_arr;
