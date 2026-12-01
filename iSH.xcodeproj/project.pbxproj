@@ -351,6 +351,7 @@
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
 		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
+		A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000010B7C3D2E1F0A9B801 /* GuestPure.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -899,6 +900,8 @@
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
 		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
+		A100000FB7C3D2E1F0A9B801 /* GuestPure.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestPure.h; sourceTree = "<group>"; };
+		A1000010B7C3D2E1F0A9B801 /* GuestPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPure.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1472,6 +1475,8 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A100000FB7C3D2E1F0A9B801 /* GuestPure.h */,
+				A1000010B7C3D2E1F0A9B801 /* GuestPure.m */,
 				A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
@@ -2590,6 +2595,7 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */,
 				A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
