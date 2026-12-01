@@ -1803,9 +1803,17 @@ static int command_entry(void *context, const char *guest_file, int argc, char *
         int stderr_fd) {
     (void) guest_file;
     const struct keepalive_command *command = context;
-    int denied = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
-    return denied ? denied : guest_policy_command_done(command->name,
-            guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
+    // termios-NAME says "termios NAME" in its messages, like the subcommand.
+    char name[64];
+    char *saved = argv[0];
+    snprintf(name, sizeof(name), "termios %s", command->name + strlen("termios-"));
+    argv[0] = name;
+    int status = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
+    if (status == 0)
+        status = guest_policy_command_done(command->name,
+                guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
+    argv[0] = saved;
+    return status;
 }
 
 static const char busy_script[] =

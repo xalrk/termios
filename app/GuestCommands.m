@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "GuestCommands.h"
+#include "TermiosDispatch.h"
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
 #import "GuestFiles.h"
@@ -19,7 +20,7 @@
 
 #define OPEN_TIMEOUT_SECONDS 10
 
-// --- termios-open, xdg-open ---
+// --- termios open, xdg-open ---
 
 static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
@@ -77,7 +78,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 // a feature a caller may need to detect.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
-        @"termios": @1, @"version": @1, @"info": @3, @"open": @2, @"notify": @2, @"keepalive": @2,
+        @"termios": @2, @"version": @1, @"info": @3, @"open": @2, @"notify": @2, @"keepalive": @2,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
@@ -205,21 +206,10 @@ static const struct {
     {"permissions", guest_permissions_main, "print what programs may do, or open the permission settings"},
 };
 
-static void termios_usage(int fd) {
-    dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
-    for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
-        dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
-    dprintf(fd, "  %-12s %s\n", "selftest", "check what works on this device and write a report (also doctor)");
-    dprintf(fd, "  %-12s %s\n\n", "help", "print this list");
-    dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
-}
-
+// Reached only for the app's own subcommands: termios_accept declines every
+// other invocation, which then runs the guest script from TermiosDispatch.h.
 static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *subcommand = argc >= 2 ? argv[1] : "";
-    if (strcmp(subcommand, "help") == 0 || strcmp(subcommand, "-h") == 0 || strcmp(subcommand, "--help") == 0) {
-        termios_usage(stdout_fd);
-        return 0;
-    }
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
         if (strcmp(subcommand, subcommands[i].name) != 0)
             continue;
@@ -235,9 +225,7 @@ static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         argv[1] = saved;
         return status;
     }
-    if (subcommand[0] != '\0')
-        dprintf(stderr_fd, "termios: unknown subcommand '%s'\n", subcommand);
-    termios_usage(stderr_fd);
+    dprintf(stderr_fd, "termios: unknown subcommand '%s'; termios help lists them\n", subcommand);
     return GUEST_EXIT_USAGE;
 }
 
@@ -273,33 +261,53 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
         dprintf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
         return GUEST_EXIT_USAGE;
     }
-    int denied = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
-    return denied ? denied : guest_policy_command_done(command->name,
-            guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
+    // termios-NAME is the same command as "termios NAME" and says so in its
+    // messages; xdg-open keeps its own name.
+    char name[64];
+    char *saved = argv[0];
+    if (strncmp(command->name, "termios-", 8) == 0) {
+        snprintf(name, sizeof(name), "termios %s", command->name + 8);
+        argv[0] = name;
+    }
+    int status = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
+    if (status == 0)
+        status = guest_policy_command_done(command->name,
+                guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
+    argv[0] = saved;
+    return status;
 }
 
 // Output is forwarded byte for byte (JSON and files written to stdout stay
 // intact), only /usr/local/bin/NAME runs the command, so a guest program of
 // the same name elsewhere is never shadowed, and argv arrives exactly as the
 // guest gave it, without host-path rewriting or a process-wide chdir.
-// "termios selftest" and "termios doctor" run the self-test script in the
-// guest: the native dispatcher declines them, so the exec falls back to the
-// guest file /usr/local/bin/termios, which the app installs as a small
-// dispatcher script.
+// The native termios takes only its own subcommands. Everything else (no
+// subcommand, help, selftest and doctor, and any other name) is declined, so
+// the exec falls back to the guest file /usr/local/bin/termios, the script
+// from TermiosDispatch.h, which runs as an ordinary guest process.
 static bool termios_accept(void *context, const char *first) {
     (void) context;
-    return first == NULL || (strcmp(first, "selftest") != 0 && strcmp(first, "doctor") != 0);
+    if (first == NULL)
+        return false;
+    for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
+        if (strcmp(first, subcommands[i].name) == 0)
+            return true;
+    }
+    return false;
 }
 
-static const char termios_script[] =
-    "#!/bin/sh\n"
-    "# Termios-managed: the termios command. The app runs every subcommand itself\n"
-    "# except the self-test; Termios rewrites this file at startup.\n"
-    "case \"$1\" in\n"
-    "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
-    "esac\n"
-    "echo 'termios: the command provided by the app is unavailable' >&2\n"
-    "exit 127\n";
+static void install_termios_script(void) {
+    struct termios_dispatch_entry entries[sizeof(subcommands) / sizeof(subcommands[0])];
+    size_t count = sizeof(entries) / sizeof(entries[0]);
+    for (size_t i = 0; i < count; i++)
+        entries[i] = (struct termios_dispatch_entry) {subcommands[i].name, subcommands[i].summary};
+    size_t length = 0;
+    char *script = termios_dispatch_script(entries, count, &length);
+    if (script == NULL)
+        return;
+    native_command_install_managed("/usr/local/bin/termios", script, length, true);
+    free(script);
+}
 
 // The Termux:API compatibility commands (docs/TERMUX_COMPAT.md): one shared
 // script and a small termux-NAME launcher for each. termux-clipboard-get/-set
@@ -324,7 +332,7 @@ static void install_launcher(const char *path, const char *command) {
 }
 
 static void install_guest_files(void) {
-    native_command_install_managed("/usr/local/bin/termios", termios_script, sizeof(termios_script) - 1, true);
+    install_termios_script();
     NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script != nil)

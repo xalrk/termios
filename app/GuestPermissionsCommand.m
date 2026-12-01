@@ -92,8 +92,15 @@ static int permissions_command(void *context, const char *guest_file, int argc, 
         int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) context;
     (void) guest_file;
-    int denied = guest_policy_command_gate("termios-permissions", argc, argv, stderr_fd);
-    return denied ? denied : guest_run_cancellable(guest_permissions_main, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    // termios-permissions says "termios permissions" in its messages.
+    char name[] = "termios permissions";
+    char *saved = argv[0];
+    argv[0] = name;
+    int status = guest_policy_command_gate("termios-permissions", argc, argv, stderr_fd);
+    if (status == 0)
+        status = guest_run_cancellable(guest_permissions_main, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    argv[0] = saved;
+    return status;
 }
 
 void guest_permissions_command_init(void);

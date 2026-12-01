@@ -1,0 +1,142 @@
+// The guest file /usr/local/bin/termios. The app runs its own subcommands
+// natively (termios_accept in GuestCommands.m); every other invocation runs
+// this script as an ordinary guest process: help, the self-test, and,
+// git-style, "termios SUB ARGS..." as the program termios-SUB from PATH.
+// That program gets no native privilege: it is the same exec a user typing
+// termios-SUB would make.
+//
+// Plain C with no app dependencies, so tests/selftest-script can build the
+// script on Linux and run it under busybox.
+
+#ifndef TERMIOS_DISPATCH_H
+#define TERMIOS_DISPATCH_H
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct termios_dispatch_entry {
+    const char *name;     // letters, digits and '-' only
+    const char *summary;  // one line
+};
+
+static const char termios_dispatch_head[] =
+    "#!/bin/sh\n"
+    "# Termios-managed: the termios command. The app runs its own subcommands\n"
+    "# itself; this script lists them, starts the self-test and runs any other\n"
+    "# subcommand SUB as the program termios-SUB from PATH. Termios rewrites\n"
+    "# this file at startup.\n";
+
+static const char termios_dispatch_body[] =
+    "\n"
+    "# The programs termios-SUB on PATH that are not app subcommands.\n"
+    "external() {\n"
+    "    saved_ifs=$IFS\n"
+    "    seen=\" $native selftest doctor help \"\n"
+    "    set -f\n"
+    "    IFS=:\n"
+    "    for dir in ${PATH:-/usr/local/bin:/usr/bin:/bin}; do\n"
+    "        IFS=$saved_ifs\n"
+    "        set +f\n"
+    "        for file in \"${dir:-.}\"/termios-*; do\n"
+    "            [ -f \"$file\" ] && [ -x \"$file\" ] || continue\n"
+    "            sub=${file##*/termios-}\n"
+    "            case $sub in ''|-*|*[!A-Za-z0-9._-]*) continue ;; esac\n"
+    "            case $seen in *\" $sub \"*) continue ;; esac\n"
+    "            seen=\"$seen$sub \"\n"
+    "            printf '  %-12s %s\\n' \"$sub\" \"$file\"\n"
+    "        done\n"
+    "    done\n"
+    "    IFS=$saved_ifs\n"
+    "    set +f\n"
+    "}\n"
+    "\n"
+    "usage() {\n"
+    "    echo 'usage: termios SUBCOMMAND [ARGUMENTS]'\n"
+    "    echo\n"
+    "    native_help\n"
+    "    printf '  %-12s %s\\n' selftest 'check what works on this device and write a report (also doctor)'\n"
+    "    printf '  %-12s %s\\n' help 'print this list'\n"
+    "    installed=$(external)\n"
+    "    if [ -n \"$installed\" ]; then\n"
+    "        echo\n"
+    "        echo 'Installed programs, run as termios SUBCOMMAND:'\n"
+    "        printf '%s\\n' \"$installed\"\n"
+    "    fi\n"
+    "    echo\n"
+    "    echo 'termios SUBCOMMAND -h shows the options of a subcommand.'\n"
+    "}\n"
+    "\n"
+    "case ${1-} in\n"
+    "'') usage >&2; exit 2 ;;\n"
+    "help|-h|--help) usage; exit 0 ;;\n"
+    "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
+    "-*|*/*) printf \"termios: '%s' is not a subcommand name\\n\" \"$1\" >&2; exit 2 ;;\n"
+    "esac\n"
+    "# An app subcommand reaches this script only when the app cannot run it.\n"
+    "case \" $native \" in\n"
+    "*\" $1 \"*) echo 'termios: the command provided by the app is unavailable' >&2; exit 127 ;;\n"
+    "esac\n"
+    "sub=$1\n"
+    "shift\n"
+    "if command -v \"termios-$sub\" > /dev/null 2>&1; then\n"
+    "    exec \"termios-$sub\" \"$@\"\n"
+    "fi\n"
+    "printf \"termios: unknown subcommand '%s'; termios help lists them\\n\" \"$sub\" >&2\n"
+    "exit 2\n";
+
+// Appends to out (which may be NULL when only measuring) and returns the new
+// length, which may exceed size.
+static size_t termios_dispatch_put(char *out, size_t size, size_t used, const char *text) {
+    size_t length = strlen(text);
+    if (out != NULL && used < size)
+        memcpy(out + used, text, length < size - used ? length : size - used);
+    return used + length;
+}
+
+// The text in single quotes for the shell.
+static size_t termios_dispatch_quote(char *out, size_t size, size_t used, const char *text) {
+    used = termios_dispatch_put(out, size, used, "'");
+    for (const char *p = text; *p != '\0'; p++) {
+        char one[2] = {*p, '\0'};
+        used = termios_dispatch_put(out, size, used, *p == '\'' ? "'\\''" : one);
+    }
+    return termios_dispatch_put(out, size, used, "'");
+}
+
+static size_t termios_dispatch_build(char *out, size_t size, const struct termios_dispatch_entry *entries,
+        size_t count) {
+    size_t used = termios_dispatch_put(out, size, 0, termios_dispatch_head);
+    used = termios_dispatch_put(out, size, used, "native='");
+    for (size_t i = 0; i < count; i++) {
+        if (i > 0)
+            used = termios_dispatch_put(out, size, used, " ");
+        used = termios_dispatch_put(out, size, used, entries[i].name);
+    }
+    used = termios_dispatch_put(out, size, used, "'\n\nnative_help() {\n");
+    for (size_t i = 0; i < count; i++) {
+        used = termios_dispatch_put(out, size, used, "    printf '  %-12s %s\\n' ");
+        used = termios_dispatch_quote(out, size, used, entries[i].name);
+        used = termios_dispatch_put(out, size, used, " ");
+        used = termios_dispatch_quote(out, size, used, entries[i].summary);
+        used = termios_dispatch_put(out, size, used, "\n");
+    }
+    used = termios_dispatch_put(out, size, used, "}\n");
+    return termios_dispatch_put(out, size, used, termios_dispatch_body);
+}
+
+// The script for these app subcommands, NUL-terminated, or NULL when out of
+// memory. The caller frees it.
+static char *termios_dispatch_script(const struct termios_dispatch_entry *entries, size_t count, size_t *length) {
+    size_t needed = termios_dispatch_build(NULL, 0, entries, count);
+    char *script = malloc(needed + 1);
+    if (script == NULL)
+        return NULL;
+    termios_dispatch_build(script, needed, entries, count);
+    script[needed] = '\0';
+    if (length != NULL)
+        *length = needed;
+    return script;
+}
+
+#endif
