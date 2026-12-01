@@ -188,7 +188,9 @@ and a mode chosen (the initial state), the app is held while any job is busy
 and released when the last one ends. A job ends when `end` is called, or when
 the process that began it exits: `run` uses its own shell, and `begin` the
 shell it was called from. `termios-notify --ask --wait` counts as a busy job
-while it waits.
+while it waits. Completion notifications appear only once notifications are
+allowed; the first `termios-notify` asks for that permission, `termios-busy`
+never does.
 
 `termios-wake-lock` and `termios-wake-unlock` behave like the Termux commands
 of the same names: they run `termios-keepalive on` and `off`.
