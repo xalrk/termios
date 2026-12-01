@@ -16,6 +16,8 @@
 #import "LinuxInterop.h"
 #import "TerminalKeyBar.h"
 #import "TerminalKeySpec.h"
+#import "TerminalPaste.h"
+#import "TerminalCompose.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -30,7 +32,9 @@
 }
 @end
 
-@interface TerminalViewController () <UIGestureRecognizerDelegate>
+@interface TerminalViewController () <UIGestureRecognizerDelegate, TerminalComposeDelegate>
+@property NSLayoutConstraint *terminalAboveKeyboard;
+@property TerminalComposeView *composeView;
 
 @property UITapGestureRecognizer *tapRecognizer;
 @property (weak, nonatomic) IBOutlet TerminalView *termView;
@@ -76,7 +80,8 @@
 
     if (@available(iOS 15.0, *)) {
         self.bottomConstraint.active = NO;
-        [self.termView.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor].active = YES;
+        self.terminalAboveKeyboard = [self.termView.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor];
+        self.terminalAboveKeyboard.active = YES;
     }
 
 #if !ISH_LINUX
@@ -653,9 +658,63 @@
         case TerminalKeySpecPaste:
             [self.termView paste:nil];
             break;
+        case TerminalKeySpecCompose:
+            [self toggleCompose:nil];
+            break;
         default:
             break;
     }
+}
+
+#pragma mark Compose
+
+// The compose box sits between the terminal and the keyboard, so the
+// terminal shrinks instead of being covered.
+- (void)toggleCompose:(id)sender {
+    if (self.composeView.superview != nil) {
+        [self closeCompose];
+        return;
+    }
+    if (self.terminalAboveKeyboard == nil)
+        return;
+    if (self.composeView == nil) {
+        self.composeView = [TerminalComposeView new];
+        self.composeView.delegate = self;
+        self.composeView.translatesAutoresizingMaskIntoConstraints = NO;
+    }
+    TerminalComposeView *compose = self.composeView;
+    [self.view addSubview:compose];
+    self.terminalAboveKeyboard.active = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [compose.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor],
+        [compose.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
+        [compose.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+        [self.termView.bottomAnchor constraintEqualToAnchor:compose.topAnchor],
+    ]];
+    [compose beginEditing];
+}
+
+- (void)closeCompose {
+    [self.composeView removeFromSuperview]; // drops its constraints
+    self.terminalAboveKeyboard.active = YES;
+    [self.termView becomeFirstResponder];
+}
+
+- (void)composeShouldClose:(TerminalComposeView *)compose {
+    [self closeCompose];
+}
+
+// Sent as one paste, bracketed when the program asked for it, with Enter
+// after it in the same write so the two cannot arrive out of order.
+- (void)compose:(TerminalComposeView *)compose sendText:(NSString *)text pressEnter:(BOOL)pressEnter {
+    NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *data = [NSMutableData dataWithLength:utf8.length + 2 * TERMINAL_PASTE_MARKER_LENGTH + 1];
+    size_t length = terminal_prepare_paste(utf8.bytes, utf8.length, self.terminal.bracketedPaste, data.mutableBytes);
+    data.length = length;
+    if (pressEnter)
+        [data appendBytes:"\r" length:1];
+    [self.terminal sendInput:data];
+    [self closeCompose];
 }
 
 - (void)editExtraKeys:(UILongPressGestureRecognizer *)gesture {
@@ -716,6 +775,8 @@
          [UIKeyCommand commandWithTitle:@"Reset Font Size" image:nil action:@selector(resetFontSize:) input:@"0" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Compose" image:nil action:@selector(toggleCompose:) input:@"e" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         // Each window has its own session, so new and close window stand in
         // for tabs where the system supports several windows (iPad).
         if (UIApplication.sharedApplication.supportsMultipleScenes) {

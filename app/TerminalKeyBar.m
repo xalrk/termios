@@ -39,7 +39,8 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     }
     // Agents: full-screen chat and coding programs.
     return [@[
-        key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"), key(@"^C", @"ctrl+c"),
+        key(@"✎", @"compose"), key(@"⇤", @"shift+tab"), key(@"⌥", @"modifier:alt"), key(@"⇧↵", @"shift+enter"),
+        key(@"^C", @"ctrl+c"),
         key(@"~", @"~"), key(@"|", @"|"), key(@"/", @"/"), key(@"\\", @"\\"), key(@"`", @"`"), key(@"-", @"-"),
     ] arrayByAddingObjectsFromArray:navigation];
 }

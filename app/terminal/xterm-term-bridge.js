@@ -776,6 +776,7 @@ if (typeof module === 'object' && module.exports)
     function syncModes() {
         const modes = term.modes;
         syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
+        syncProp('bracketedPaste', !!modes?.bracketedPasteMode);
         syncProp('applicationScroll',
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
         syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));

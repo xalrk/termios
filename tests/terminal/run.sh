@@ -12,6 +12,8 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/geometry
 "$out"
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/keyspec_test.c
 "$out"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/paste_test.c
+"$out"
 
 node tools/xterm-classic/build.js --check
 node --test tests/terminal/bridge.test.js
