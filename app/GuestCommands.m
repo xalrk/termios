@@ -48,8 +48,9 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             dprintf(stderr_fd, "%s: %s: %s\n", name, refusal.UTF8String, address);
             return GUEST_EXIT_USAGE;
         }
-        // Permission check point: capability "open", target the URL (scheme and
-        // host), after the scheme checks above and before anything is opened.
+        int denied = guest_policy_check_open_url(stderr_fd, name, address, any_scheme, &url);
+        if (denied)
+            return denied;
         if (!guest_foreground(3)) {
             dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;

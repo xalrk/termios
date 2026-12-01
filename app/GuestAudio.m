@@ -13,6 +13,7 @@
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
+#import "GuestPolicy.h"
 
 #define AUDIO_DEFAULT_SECONDS 10
 #define AUDIO_MAX_SECONDS 600
@@ -277,9 +278,10 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return GUEST_EXIT_USAGE;
     }
     bool from_file = count == 1;
-    // Permission check point: capability "speech" (and "microphone" without a
-    // file), target the file or duration and whether audio may leave the
-    // device (-n), after parsing and before any audio.
+    // The dispatcher asked for speech; the microphone needs record as well.
+    int denied = from_file ? 0 : guest_policy_check(stderr_fd, name, GUEST_CAP_RECORD, "", "microphone for listen");
+    if (denied)
+        return denied;
     SFSpeechRecognizer *recognizer = language != nil ?
             [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] :
             [SFSpeechRecognizer new];

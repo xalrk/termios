@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 #include <CommonCrypto/CommonDigest.h>
 
 #define INSTALL_LIFETIME 60
@@ -551,11 +552,15 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
             @"version": [version isKindOfClass:NSString.class] ? guest_clean_line(version, 50) : [NSNull null],
             @"size": @(size), @"sha256": digest, @"via": method, @"installers": installed_handlers(),
         } mutableCopy];
-        // Permission check point: capability "install-ipa", target the bundle
-        // identifier, route (method) and whether --launch will run the app
-        // afterwards, after the package is checked and before anything is
-        // shown or served. The share route then hands over this same copy
-        // without passing the open-in check point again.
+        int denied = guest_policy_check(stderr_fd, name, [method isEqualToString:@"share"] ? GUEST_CAP_OPEN_IN :
+                GUEST_CAP_INSTALL, "", [NSString stringWithFormat:@"%@ %@ %@, %lld bytes, SHA-256 %@..., via %@%@", bundle,
+                summary[@"name"], summary[@"version"], size, [digest substringToIndex:12], method,
+                launch ? @", then starts it" : @""].UTF8String);
+        if (denied) {
+            close(package);
+            guest_remove_temporary(copy);
+            return denied;
+        }
 
         if ([method isEqualToString:@"share"]) {
             close(package);

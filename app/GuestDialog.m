@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 static void dialog_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s confirm [-T SECONDS] MESSAGE...\n"
@@ -39,8 +40,9 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dialog_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "dialog", target the dialog kind,
-    // after parsing and before anything is shown.
+    int denied = guest_policy_dialog_begin(stderr_fd, name);
+    if (denied)
+        return denied;
     @autoreleasepool {
         NSString *message;
         NSMutableArray<NSString *> *options = [NSMutableArray array];
@@ -101,6 +103,7 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             [presenter presentViewController:alert animated:YES completion:nil];
             return alert;
         }, NULL);
+        guest_policy_dialog_end((status == 1 && !confirm) || status == GUEST_EXIT_TIMEOUT);
         if (status == 0 && answer != nil)
             dprintf(stdout_fd, "%s\n", answer.UTF8String);
         return status;

@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define PREVIEW_LOAD_TIMEOUT 30
 #define PREVIEW_READY_MARGIN 60
@@ -423,8 +424,9 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             preview_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
         }
-        // Permission check point: capability "preview", target the URL's host
-        // (url.host), after parsing and before anything is shown.
+        int denied = guest_policy_check_preview_url(stderr_fd, name, address, &url);
+        if (denied)
+            return denied;
         TermiosPreviewRun *run = [TermiosPreviewRun new];
         run.url = url;
         run.wait = wait;

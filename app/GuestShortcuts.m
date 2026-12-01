@@ -11,6 +11,7 @@
 #include <string.h>
 #include "GuestCommands.h"
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define SHORTCUT_DEFAULT_WAIT 120
 // Input travels percent-encoded inside the URL; larger input goes through the
@@ -104,8 +105,11 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             dprintf(stderr_fd, "%s: input larger than 64 KiB; write it to /dev/clipboard and use -p\n", name);
             return GUEST_EXIT_USAGE;
         }
-        // Permission check point: capability "shortcut", target the shortcut
-        // name, after parsing and input checks and before Shortcuts is opened.
+        int denied = guest_policy_check_shortcut(stderr_fd, name, guest_string(shortcut), input);
+        if (!denied && clipboard)
+            denied = guest_policy_check(stderr_fd, name, GUEST_CAP_CLIPBOARD_READ, "", "input for a Shortcut");
+        if (denied)
+            return denied;
         NSString *identifier = NSUUID.UUID.UUIDString;
         NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
         NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(guest_string(shortcut))];
