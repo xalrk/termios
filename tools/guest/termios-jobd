@@ -295,17 +295,35 @@ def proc_start_time(pid):
         return None
 
 
-def same_process(pid, start_ticks, cmd_hex):
+def proc_stat_ids(pid):
+    """(ppid, pgrp, session) from /proc/PID/stat, or None."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            data = f.read()
+        fields = data[data.rindex(b")") + 2:].split()
+        return int(fields[1]), int(fields[2]), int(fields[3])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def same_process(pid, start_ticks, cmd_hex, orphan=False):
     """Whether pid is still the process recorded earlier. Uses the start time
     when it is known (non-zero), otherwise the command line. The TermiOS
-    emulator reports a start time of 0 for every process."""
+    emulator reports a start time of 0 for every process, and a job that
+    execs changes its command line, so for an orphaned job (orphan=True) a
+    process that still leads its own session and process group and whose
+    parent is init also counts: a reused process ID matches that only if it
+    is a session leader started by init."""
     if not is_int(pid) or pid <= 1 or not pid_alive(pid):
         return False
     now = proc_start_time(pid)
     if start_ticks and now:
         return now == start_ticks
-    if cmd_hex:
-        return proc_cmdline(pid)[:512].hex() == cmd_hex
+    if cmd_hex and proc_cmdline(pid)[:512].hex() == cmd_hex:
+        return True
+    if orphan:
+        ids = proc_stat_ids(pid)
+        return ids is not None and ids[0] == 1 and ids[1] == pid and ids[2] == pid
     return False
 
 
@@ -2418,7 +2436,7 @@ class Daemon:
 
     def interrupted(self, jid, owner, fd):
         pgid = owner.get("pgid")
-        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline")):
+        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
             self.log("killing leftover process group %d of %s" % (pgid, jid))
             kill_group(pgid, signal.SIGKILL)
         with self.spool.locked():
