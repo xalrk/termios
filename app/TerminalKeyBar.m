@@ -10,6 +10,7 @@ NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
+NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -47,6 +48,56 @@ static NSDictionary *key(NSString *label, NSString *sends) {
         key(@"^C", @"ctrl+c"),
         key(@"~", @"~"), key(@"|", @"|"), key(@"/", @"/"), key(@"\\", @"\\"), key(@"`", @"`"), key(@"-", @"-"),
     ] arrayByAddingObjectsFromArray:navigation];
+}
+
++ (NSString *)accessibilityLabelForLabel:(NSString *)label sends:(NSString *)sends {
+    TerminalKeySpec spec;
+    if (!terminal_key_spec_parse(sends.UTF8String, &spec))
+        return label;
+    NSMutableArray<NSString *> *words = [NSMutableArray new];
+    if (spec.modifiers & TerminalModControl)
+        [words addObject:@"Control"];
+    if (spec.modifiers & TerminalModAlt)
+        [words addObject:@"Option"];
+    if (spec.modifiers & TerminalModShift)
+        [words addObject:@"Shift"];
+    switch (spec.kind) {
+        case TerminalKeySpecKey: {
+            static NSDictionary<NSNumber *, NSString *> *names;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                names = @{@(TerminalKeyUp): @"Up Arrow", @(TerminalKeyDown): @"Down Arrow", @(TerminalKeyLeft): @"Left Arrow",
+                          @(TerminalKeyRight): @"Right Arrow", @(TerminalKeyHome): @"Home", @(TerminalKeyEnd): @"End",
+                          @(TerminalKeyPageUp): @"Page Up", @(TerminalKeyPageDown): @"Page Down", @(TerminalKeyInsert): @"Insert",
+                          @(TerminalKeyDelete): @"Delete", @(TerminalKeyTab): @"Tab", @(TerminalKeyEnter): @"Return",
+                          @(TerminalKeyEscape): @"Escape", @(TerminalKeyBackspace): @"Backspace"};
+            });
+            NSString *name = names[@(spec.key)];
+            if (name == nil && spec.key >= TerminalKeyF1 && spec.key <= TerminalKeyF12)
+                name = [NSString stringWithFormat:@"F%d", (int) (spec.key - TerminalKeyF1) + 1];
+            if (spec.key == TerminalKeyEnter && spec.modifiers == TerminalModShift)
+                return @"Newline";
+            [words addObject:name ?: label];
+            return [words componentsJoinedByString:@" "];
+        }
+        case TerminalKeySpecCharacter: {
+            uint32_t character = spec.character;
+            NSString *text = [[NSString alloc] initWithBytes:&character length:4 encoding:NSUTF32LittleEndianStringEncoding];
+            [words addObject:text.uppercaseString ?: label];
+            return [words componentsJoinedByString:@" "];
+        }
+        case TerminalKeySpecModifier:
+            return spec.modifiers == TerminalModControl ? @"Control" : @"Option";
+        case TerminalKeySpecPaste: return @"Paste";
+        case TerminalKeySpecCompose: return @"Compose";
+        case TerminalKeySpecSessions: return @"Sessions";
+        case TerminalKeySpecFind: return @"Find";
+        case TerminalKeySpecPreviousPrompt: return @"Previous Prompt";
+        case TerminalKeySpecNextPrompt: return @"Next Prompt";
+        case TerminalKeySpecText:
+        default:
+            return label;
+    }
 }
 
 + (BOOL)isValidLabel:(NSString *)label sends:(NSString *)sends {
@@ -107,8 +158,8 @@ static NSDictionary *key(NSString *label, NSString *sends) {
     // key, title, footer, default
     self.switches = @[
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
-          @"footer": @"Saves each session's screen and recent scrollback in the app's storage and shows it again after the app is closed. Programs do not keep running.",
-          @"default": @YES},
+          @"footer": @"Keeps each session's screen in the app's storage and shows it again after the app is closed; programs do not keep running.",
+          @"default": @NO},
         @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
           @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
           @"default": @NO},
@@ -117,6 +168,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
           @"default": @NO},
         @{@"key": TerminalInlineImagesKey, @"title": @"Inline Images",
           @"footer": @"Shows images that programs print with sixel or the iTerm2 image protocol, up to 4 megapixels each and 32 MB in all per session.",
+          @"default": @NO},
+        @{@"key": TerminalBellNotificationsKey, @"title": @"Notify on Bell",
+          @"footer": @"Posts a notification when a session that is not on screen rings the bell, at most one per session every 30 seconds.",
           @"default": @NO},
     ];
 }
@@ -214,7 +268,7 @@ enum { SectionKeys, SectionPresets, SectionCount };
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == SectionKeys)
         return @"A key sends text (text:ls\\n, with \\e \\n \\t \\xHH escapes), a key with modifiers (shift+tab, ctrl+c, alt+enter, f5, pgup), "
-               @"a single character (~), a sticky modifier (modifier:alt), paste, compose or sessions. "
+               @"a single character (~), a sticky modifier (modifier:alt), paste, compose, sessions, find, prompt-prev or prompt-next. "
                @"From the terminal the list is JSON in /proc/ish/defaults/key_bar: copy it out to save it, write it back to load it.";
     return @"A preset replaces the keys above.";
 }

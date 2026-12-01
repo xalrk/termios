@@ -22,6 +22,10 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 + (NSArray<NSString *> *)presetNames;
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)presetNamed:(NSString *)name;
 
+// What VoiceOver says for a key: its meaning from the spec ("Shift Tab",
+// "Control C", "Previous Prompt") rather than a symbol on its label.
++ (NSString *)accessibilityLabelForLabel:(NSString *)label sends:(NSString *)sends;
+
 // Whether a label and spec make a valid key.
 + (BOOL)isValidLabel:(nullable NSString *)label sends:(nullable NSString *)sends;
 
@@ -32,10 +36,11 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 @end
 
 // Preference keys of the terminal settings screen.
-extern NSString *const TerminalRestoreScreensKey;      // BOOL, default YES
+extern NSString *const TerminalRestoreScreensKey;      // BOOL, default NO
 extern NSString *const TerminalAllowClipboardReadsKey; // BOOL, default NO
 extern NSString *const TerminalWebGLRendererKey;       // BOOL, default NO
 extern NSString *const TerminalInlineImagesKey;        // BOOL, default NO
+extern NSString *const TerminalBellNotificationsKey;   // BOOL, default NO
 
 // Settings > Terminal: the key bar and the terminal's own switches.
 @interface TerminalSettingsViewController : UITableViewController

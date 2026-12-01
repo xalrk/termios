@@ -19,10 +19,12 @@
 #import "TerminalPaste.h"
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
+#import "TerminalBarLayout.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
 #include "fs/devices.h"
+#include "fs/path.h"
 
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
@@ -71,6 +73,9 @@
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
 @property NSTimer *saveTimer;
+@property UIView *restoreHint;
+// Where the next session's login shell should start (OSC 7 of another one).
+@property (copy) NSString *pendingStartDirectory;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -121,10 +126,13 @@
     [self installExtraKeys];
     [self installSessionStrip];
     [self startPeriodicSaves];
+    [self showRestoreHintIfNeeded];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
                                                name:TerminalDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
                                                name:TerminalNotificationRequestNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRangBell:)
+                                               name:TerminalBellNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(sceneDidEnterBackground:)
                                                name:UISceneDidEnterBackgroundNotification
@@ -301,6 +309,36 @@ static const NSUInteger kMaximumSessions = 9;
     return environment;
 }
 
+#if !ISH_LINUX
+// login keeps only TERM from the environment above, so values a login shell
+// should still get go in a file that /etc/profile.d/termios-terminal.sh
+// reads and deletes: /run/termios/session-<pid>, one NAME=value per line.
+// The shell keeps the session's pid because busybox login execs it.
+- (void)writeSessionStartFileForPid:(int)pid {
+    NSMutableString *contents = [NSMutableString new];
+    for (NSString *variable in self.sessionEnvironment) {
+        if ([variable hasPrefix:@"TZ="] || [variable hasPrefix:@"TERM_PROGRAM_VERSION="])
+            [contents appendFormat:@"%@\n", variable];
+    }
+    NSString *directory = self.pendingStartDirectory;
+    self.pendingStartDirectory = nil;
+    if ([directory hasPrefix:@"/"] && directory.length < 4096 &&
+        [directory rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound)
+        [contents appendFormat:@"TERMIOS_START_DIR=%@\n", directory];
+    if (contents.length == 0)
+        return;
+    generic_mkdirat(AT_PWD, "/run", 0755);
+    generic_mkdirat(AT_PWD, "/run/termios", 0700);
+    NSString *path = [NSString stringWithFormat:@"/run/termios/session-%d", pid];
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
+    if (IS_ERR(fd))
+        return;
+    NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
+    fd->ops->write(fd, data.bytes, data.length);
+    fd_close(fd);
+}
+#endif
+
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
     if (command.count == 0) {
@@ -339,6 +377,7 @@ static const NSUInteger kMaximumSessions = 9;
     if (err < 0)
         return err;
     int pid = current->pid;
+    [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
     if (prepare)
         prepare(session);
@@ -424,7 +463,9 @@ static const NSUInteger kMaximumSessions = 9;
     if (!self.isViewLoaded)
         return;
     BOOL several = self.sessions.count > 1;
-    self.sessionStripHeight.constant = several ? 32 : 0;
+    // Taller with larger text sizes, within reason.
+    CGFloat height = MIN(48, [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledValueForValue:32]);
+    self.sessionStripHeight.constant = several ? height : 0;
     self.sessionStrip.hidden = !several;
     [self.sessionStrip showSessions:self.sessions active:self.activeSession];
     self.view.window.windowScene.title = self.sessions.count > 0 ? self.activeSession.displayTitle : nil;
@@ -434,9 +475,21 @@ static const NSUInteger kMaximumSessions = 9;
     if ([self.sessions indexOfObjectIdenticalTo:session] == NSNotFound)
         return;
     _activeSession = nil; // show it even if a console terminal was on screen
+    session.attentionReason = nil;
     self.terminal = session.terminal;
     [self activateSession:session];
     [self.termView becomeFirstResponder];
+}
+
+// A new session in the directory the active session's shell last reported.
+- (void)addSessionHere {
+    self.pendingStartDirectory = self.activeSession.terminal.workingDirectory;
+    [self addSession];
+    self.pendingStartDirectory = nil;
+}
+
+- (void)newSessionHereCommand:(UIKeyCommand *)command {
+    [self addSessionHere];
 }
 
 - (void)addSession {
@@ -514,16 +567,39 @@ static const NSUInteger kMaximumSessions = 9;
 
 // Notifications from programs show only when their session is not on
 // screen: another session is, or the app is in the background.
+- (BOOL)sessionIsOnScreen:(TerminalSession *)session {
+    return self.terminal == session.terminal && self.view.window.windowScene != nil &&
+        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+}
+
 - (void)terminalRequestedNotification:(NSNotification *)notification {
     TerminalSession *session = [self sessionForTerminal:notification.object];
-    if (session == nil)
+    if (session == nil || [self sessionIsOnScreen:session])
         return;
-    BOOL onScreen = self.terminal == session.terminal && self.view.window.windowScene != nil &&
-        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
-    if (onScreen)
-        return;
+    [self markSession:session needsAttention:@"posted a notification"];
     NSString *title = notification.userInfo[@"title"];
     TerminalPostGuestNotification(title.length > 0 ? title : session.displayTitle, notification.userInfo[@"body"]);
+}
+
+// A bell from a session that is not on screen marks it, and with the
+// setting on posts a notification, at most one per session every 30 s.
+- (void)terminalRangBell:(NSNotification *)notification {
+    TerminalSession *session = [self sessionForTerminal:notification.object];
+    if (session == nil || [self sessionIsOnScreen:session])
+        return;
+    [self markSession:session needsAttention:@"rang the bell"];
+    if (![NSUserDefaults.standardUserDefaults boolForKey:TerminalBellNotificationsKey])
+        return;
+    NSDate *now = NSDate.date;
+    if (session.lastBellNotification != nil && [now timeIntervalSinceDate:session.lastBellNotification] < 30)
+        return;
+    session.lastBellNotification = now;
+    TerminalPostGuestNotification(session.displayTitle, @"Rang the bell");
+}
+
+- (void)markSession:(TerminalSession *)session needsAttention:(NSString *)reason {
+    session.attentionReason = reason;
+    [self reloadSessionStrip];
 }
 
 - (void)findCommand:(UIKeyCommand *)command {
@@ -609,9 +685,92 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
     return [self.snapshotDirectory URLByAppendingPathComponent:[session.identifier stringByAppendingPathExtension:@"txt"]];
 }
 
+// Off unless the user turns it on: it writes screen contents to storage.
 static BOOL restoreScreensEnabled(void) {
-    id value = [NSUserDefaults.standardUserDefaults objectForKey:TerminalRestoreScreensKey];
-    return value == nil ? YES : [value boolValue];
+    return [NSUserDefaults.standardUserDefaults boolForKey:TerminalRestoreScreensKey];
+}
+
+static NSString *const kSessionsWereRunningKey = @"Terminal Sessions Running";
+static NSString *const kRestoreHintDismissedKey = @"Restore Hint Dismissed";
+
+// Whether the previous run ended without the app being told it would
+// terminate (a kill or crash), read once per launch: from the shared hook
+// when another part of the app records that, otherwise from a flag that is
+// set while sessions run and cleared when the app is told it terminates.
+static BOOL previousRunEndedUncleanly(void) {
+    static BOOL unclean;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
+        unclean = ending.length > 0 || [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:kSessionsWereRunningKey];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:kSessionsWereRunningKey];
+        }];
+    });
+    return unclean;
+}
+
+// After an unclean end with restore off: one line saying restore exists and
+// where to turn it on, until the user closes it or turns restore on.
+- (void)showRestoreHintIfNeeded {
+    if (!previousRunEndedUncleanly() || restoreScreensEnabled() ||
+        [NSUserDefaults.standardUserDefaults boolForKey:kRestoreHintDismissedKey] || self.restoreHint != nil || !self.isViewLoaded)
+        return;
+    UIView *hint = self.restoreHint = [UIView new];
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    hint.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    UILabel *label = [UILabel new];
+    label.text = @"Screens from the last run were not kept. Settings › Terminal › Restore Screens can keep them.";
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.numberOfLines = 0;
+    label.textColor = UIColor.labelColor;
+    UIButton *open = [UIButton buttonWithType:UIButtonTypeSystem];
+    [open setTitle:@"Settings" forState:UIControlStateNormal];
+    open.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    open.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [open addTarget:self action:@selector(openTerminalSettings:) forControlEvents:UIControlEventPrimaryActionTriggered];
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    close.accessibilityLabel = @"Dismiss";
+    [close addTarget:self action:@selector(dismissRestoreHint:) forControlEvents:UIControlEventPrimaryActionTriggered];
+    [open setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [close.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, open, close]];
+    row.spacing = 8;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [hint addSubview:row];
+    [self.view addSubview:hint];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:hint.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [row.trailingAnchor constraintEqualToAnchor:hint.safeAreaLayoutGuide.trailingAnchor constant:-4],
+        [row.topAnchor constraintEqualToAnchor:hint.topAnchor constant:6],
+        [row.bottomAnchor constraintEqualToAnchor:hint.bottomAnchor constant:-6],
+        [hint.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [hint.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [hint.topAnchor constraintEqualToAnchor:self.termView.topAnchor],
+    ]];
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, label);
+}
+
+- (void)dismissRestoreHint:(id)sender {
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:kRestoreHintDismissedKey];
+    [self.restoreHint removeFromSuperview];
+    self.restoreHint = nil;
+}
+
+- (void)openTerminalSettings:(id)sender {
+    [self.restoreHint removeFromSuperview];
+    self.restoreHint = nil;
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:[TerminalSettingsViewController new]];
+    navigation.topViewController.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissKeyEditor:)];
+    [self presentViewController:navigation animated:YES completion:nil];
+    [self.termView resignFirstResponder];
 }
 
 - (void)sceneDidEnterBackground:(NSNotification *)notification {
@@ -630,7 +789,8 @@ static BOOL restoreScreensEnabled(void) {
             [timer invalidate];
             return;
         }
-        if (strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
+        if (restoreScreensEnabled() &&
+            strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
             [strongSelf saveSessionsChangedOnly:YES];
     }];
     self.saveTimer.tolerance = 10;
@@ -700,6 +860,7 @@ static BOOL restoreScreensEnabled(void) {
     if (directory == nil || [restored containsObject:directory.path])
         return NO;
     [restored addObject:directory.path];
+    previousRunEndedUncleanly();
     if (!restoreScreensEnabled()) {
         [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
         [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathExtension:@"txt"] error:nil];
@@ -834,6 +995,7 @@ static BOOL restoreScreensEnabled(void) {
             control.tintColor = tintColor;
         }
         self.sessionStrip.tintColor = tintColor;
+        [self reloadSessionStrip];
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
     if (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard) {
@@ -955,7 +1117,7 @@ static BOOL restoreScreensEnabled(void) {
     // numbers stolen from iVim and modified somewhat
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         // phone
-        [self setBarHorizontalPadding:6 verticalPadding:6 buttonWidth:32];
+        [self setBarHorizontalPadding:TERMINAL_BAR_PHONE_PADDING verticalPadding:6 buttonWidth:TERMINAL_BAR_PHONE_KEY_WIDTH];
     } else if (bar.width >= 450) {
         // wide ipad
         [self setBarHorizontalPadding:15 verticalPadding:8 buttonWidth:43];
@@ -1097,7 +1259,9 @@ static BOOL restoreScreensEnabled(void) {
         UIFont *font = [UIFont systemFontOfSize:title.length > 2 ? 14 : 18];
         button.titleLabel.font = font;
         [button setTitle:title forState:UIControlStateNormal];
-        button.accessibilityLabel = title;
+        button.accessibilityLabel = [TerminalKeyBar accessibilityLabelForLabel:title sends:self.extraKeys[i][@"sends"]];
+        if (spec.kind == TerminalKeySpecModifier)
+            button.accessibilityHint = @"Applies to the next key";
         [button setUpKeyAppearance];
         button.keyAppearance = UserPreferences.shared.keyboardAppearance;
         [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -1155,6 +1319,15 @@ static BOOL restoreScreensEnabled(void) {
             break;
         case TerminalKeySpecSessions:
             [self showSessionList];
+            break;
+        case TerminalKeySpecPreviousPrompt:
+            [self.terminal jumpToPrompt:-1];
+            break;
+        case TerminalKeySpecNextPrompt:
+            [self.terminal jumpToPrompt:1];
+            break;
+        case TerminalKeySpecFind:
+            [self.termView showFindBar];
             break;
         default:
             break;
@@ -1286,6 +1459,8 @@ static BOOL restoreScreensEnabled(void) {
          [UIKeyCommand commandWithTitle:@"Copy Last Output" image:nil action:@selector(copyLastOutputCommand:) input:@"c" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"New Session" image:nil action:@selector(newSessionCommand:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"New Session Here" image:nil action:@selector(newSessionHereCommand:) input:@"t" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Close Session" image:nil action:@selector(closeSessionCommand:) input:@"w" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         for (unsigned i = 1; i <= 9; i++) {

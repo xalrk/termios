@@ -3,6 +3,7 @@
 //
 
 #import "TerminalSessions.h"
+#import "TerminalBarLayout.h"
 
 @implementation TerminalSession
 
@@ -14,6 +15,37 @@
         _number = number;
     }
     return self;
+}
+
+- (NSString *)statusLine {
+    NSMutableArray<NSString *> *parts = [NSMutableArray new];
+    Terminal *terminal = self.terminal;
+    switch (terminal.progressState) {
+        case 1: [parts addObject:[NSString stringWithFormat:@"%d%%", terminal.progressValue]]; break;
+        case 2: [parts addObject:[NSString stringWithFormat:@"error at %d%%", terminal.progressValue]]; break;
+        case 3: [parts addObject:@"working"]; break;
+        case 4: [parts addObject:[NSString stringWithFormat:@"paused at %d%%", terminal.progressValue]]; break;
+    }
+    NSString *state = terminal.shellState;
+    if ([state isEqualToString:@"A"] || [state isEqualToString:@"B"])
+        [parts addObject:@"waiting at the prompt"];
+    else if ([state isEqualToString:@"C"])
+        [parts addObject:@"running a command"];
+    if (self.attentionReason.length > 0)
+        [parts addObject:self.attentionReason];
+    NSDate *last = terminal.lastOutputDate;
+    if (last != nil) {
+        NSTimeInterval age = MAX(0, -last.timeIntervalSinceNow);
+        if (age < 5)
+            [parts addObject:@"output now"];
+        else if (age < 60)
+            [parts addObject:[NSString stringWithFormat:@"output %d s ago", (int) age]];
+        else if (age < 3600)
+            [parts addObject:[NSString stringWithFormat:@"output %d min ago", (int) (age / 60)]];
+        else
+            [parts addObject:[NSString stringWithFormat:@"output %d h ago", (int) (age / 3600)]];
+    }
+    return [parts componentsJoinedByString:@" · "];
 }
 
 - (NSString *)displayTitle {
@@ -65,6 +97,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
 @interface TerminalSessionStrip ()
 @property UIStackView *tabs;
 @property NSArray<TerminalSession *> *sessions;
+@property UIButton *addButton;
 @end
 
 @implementation TerminalSessionStrip
@@ -77,20 +110,31 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         scroll.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *tabs = self.tabs = [UIStackView new];
         tabs.axis = UILayoutConstraintAxisHorizontal;
-        tabs.spacing = 4;
+        tabs.spacing = TERMINAL_TABS_SPACING;
         tabs.translatesAutoresizingMaskIntoConstraints = NO;
         [scroll addSubview:tabs];
 
-        UIButton *add = [self toolButtonWithSymbol:@"plus" label:@"New Session" action:@selector(add:)];
+        UIButton *add = self.addButton = [self toolButtonWithSymbol:@"plus" label:@"New Session" action:@selector(add:)];
+        add.accessibilityHint = @"Touch and hold to start it in the current directory";
+        __weak TerminalSessionStrip *weakSelf = self;
+        // Touch and hold for the menu; a tap still adds a session.
+        add.menu = [UIMenu menuWithChildren:@[
+            [UIAction actionWithTitle:@"New Session" image:[UIImage systemImageNamed:@"plus"] identifier:nil handler:^(UIAction *action) {
+                [weakSelf.delegate addSession];
+            }],
+            [UIAction actionWithTitle:@"New Session Here" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *action) {
+                [weakSelf.delegate addSessionHere];
+            }],
+        ]];
         UIButton *list = [self toolButtonWithSymbol:@"square.on.square" label:@"All Sessions" action:@selector(list:)];
         UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[scroll, add, list]];
         row.axis = UILayoutConstraintAxisHorizontal;
-        row.spacing = 4;
+        row.spacing = TERMINAL_TABS_SPACING;
         row.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:row];
         [NSLayoutConstraint activateConstraints:@[
-            [row.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:4],
-            [row.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-4],
+            [row.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:TERMINAL_TABS_PADDING],
+            [row.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-TERMINAL_TABS_PADDING],
             [row.topAnchor constraintEqualToAnchor:self.topAnchor constant:2],
             [row.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-2],
             [tabs.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
@@ -108,7 +152,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
     button.accessibilityLabel = label;
     [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
-    [button.widthAnchor constraintEqualToConstant:30].active = YES;
+    [button.widthAnchor constraintEqualToConstant:TERMINAL_TABS_TOOL_WIDTH].active = YES;
     [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     return button;
 }
@@ -127,10 +171,14 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         if (title.length > 18)
             title = [[title substringToIndex:[title rangeOfComposedCharacterSequenceAtIndex:17].location] stringByAppendingString:@"…"];
         [tab setTitle:title forState:UIControlStateNormal];
-        tab.titleLabel.font = [UIFont systemFontOfSize:13 weight:session == active ? UIFontWeightSemibold : UIFontWeightRegular];
+        UIFont *font = [UIFont systemFontOfSize:13 weight:session == active ? UIFontWeightSemibold : UIFontWeightRegular];
+        tab.titleLabel.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:font maximumPointSize:20];
+        tab.titleLabel.adjustsFontForContentSizeCategory = YES;
         tab.layer.cornerRadius = 6;
-        tab.backgroundColor = session == active ? [UIColor.tintColor colorWithAlphaComponent:0.2] : UIColor.clearColor;
-        tab.accessibilityTraits |= session == active ? UIAccessibilityTraitSelected : 0;
+        // The strip's tint is black or white to match the keyboard, so this
+        // keeps contrast on light and dark themes.
+        tab.backgroundColor = session == active ? [self.tintColor colorWithAlphaComponent:0.22] : UIColor.clearColor;
+        tab.accessibilityTraits = UIAccessibilityTraitButton | (session == active ? UIAccessibilityTraitSelected : 0);
         tab.accessibilityHint = @"Touch and hold for more";
         [tab addTarget:self action:@selector(select:) forControlEvents:UIControlEventPrimaryActionTriggered];
         __weak TerminalSessionStrip *weakSelf = self;
@@ -142,14 +190,31 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
                 [weakSelf.delegate closeSession:session];
             }],
         ]];
-        [tab.widthAnchor constraintGreaterThanOrEqualToConstant:56].active = YES;
+        [tab.widthAnchor constraintGreaterThanOrEqualToConstant:TERMINAL_TABS_MIN_TAB_WIDTH].active = YES;
         [self.tabs addArrangedSubview:tab];
         [self decorateTab:tab forSession:session];
     }
 }
 
-// A thin bar along the tab's bottom edge for OSC 9;4 progress.
+// A dot when the session wants attention, and a thin bar along the tab's
+// bottom edge for OSC 9;4 progress.
 - (void)decorateTab:(UIButton *)tab forSession:(TerminalSession *)session {
+    tab.accessibilityLabel = session.displayTitle;
+    tab.accessibilityValue = session.attentionReason.length ? [NSString stringWithFormat:@"Needs attention, %@", session.attentionReason] : nil;
+    if (session.attentionReason.length > 0) {
+        UIView *dot = [UIView new];
+        dot.translatesAutoresizingMaskIntoConstraints = NO;
+        dot.userInteractionEnabled = NO;
+        dot.backgroundColor = UIColor.systemOrangeColor;
+        dot.layer.cornerRadius = 3.5;
+        [tab addSubview:dot];
+        [NSLayoutConstraint activateConstraints:@[
+            [dot.widthAnchor constraintEqualToConstant:7],
+            [dot.heightAnchor constraintEqualToConstant:7],
+            [dot.topAnchor constraintEqualToAnchor:tab.topAnchor constant:3],
+            [dot.trailingAnchor constraintEqualToAnchor:tab.trailingAnchor constant:-3],
+        ]];
+    }
     int state = session.terminal.progressState;
     if (state == 0)
         return;
@@ -158,7 +223,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     track.userInteractionEnabled = NO;
     UIView *bar = [UIView new];
     bar.translatesAutoresizingMaskIntoConstraints = NO;
-    bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : UIColor.tintColor;
+    bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : self.tintColor;
     [track addSubview:bar];
     [tab addSubview:track];
     CGFloat fraction = state == 3 ? 1 : MAX(0.02, MIN(1, session.terminal.progressValue / 100.0));
@@ -174,8 +239,9 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         [bar.bottomAnchor constraintEqualToAnchor:track.bottomAnchor],
         [bar.widthAnchor constraintEqualToAnchor:track.widthAnchor multiplier:fraction],
     ]];
-    tab.accessibilityValue = state == 3 ? @"In progress" : [NSString stringWithFormat:@"%d percent%@", session.terminal.progressValue,
-                                                            state == 2 ? @", error" : state == 4 ? @", paused" : @""];
+    NSString *progress = state == 3 ? @"In progress" : [NSString stringWithFormat:@"%d percent%@", session.terminal.progressValue,
+                                                         state == 2 ? @", error" : state == 4 ? @", paused" : @""];
+    tab.accessibilityValue = tab.accessibilityValue ? [NSString stringWithFormat:@"%@, %@", progress, tab.accessibilityValue] : progress;
 }
 
 - (void)select:(UIButton *)tab {
@@ -253,10 +319,35 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"Session"];
     TerminalSession *session = self.sessions[(NSUInteger) indexPath.row];
     cell.textLabel.text = session.displayTitle;
-    cell.detailTextLabel.text = self.previews[session.identifier] ?: @" ";
-    cell.detailTextLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    NSString *status = session.statusLine;
+    NSString *preview = self.previews[session.identifier];
+    NSMutableAttributedString *detail = [NSMutableAttributedString new];
+    UIFont *statusFont = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    UIFont *previewFont = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote]
+                           scaledFontForFont:[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]];
+    if (status.length > 0)
+        [detail appendAttributedString:[[NSAttributedString alloc] initWithString:status attributes:@{NSFontAttributeName: statusFont}]];
+    if (preview.length > 0)
+        [detail appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@%@", detail.length ? @"\n" : @"", preview]
+                                                                       attributes:@{NSFontAttributeName: previewFont}]];
+    cell.detailTextLabel.attributedText = detail.length ? detail : [[NSAttributedString alloc] initWithString:@" "];
+    cell.detailTextLabel.numberOfLines = 2;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     cell.accessoryType = session == self.active ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    if (session.attentionReason.length > 0 && session != self.active) {
+        UIImageView *badge = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"bell.badge.fill"]];
+        badge.tintColor = UIColor.systemOrangeColor;
+        cell.accessoryView = badge;
+    } else {
+        cell.accessoryView = nil;
+    }
+    cell.accessibilityLabel = [NSString stringWithFormat:@"%@%@", session.displayTitle,
+                               session.attentionReason.length ? @", needs attention" : @""];
+    cell.accessibilityValue = [@[status ?: @"", preview ?: @""] componentsJoinedByString:@", "];
+    cell.accessibilityTraits = session == self.active ? UIAccessibilityTraitSelected : UIAccessibilityTraitNone;
     return cell;
 }
 
