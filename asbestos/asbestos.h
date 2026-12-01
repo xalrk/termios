@@ -9,10 +9,13 @@
 #define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
 // Lock-free filter in front of the page hash: counts of blocks starting or
 // ending on pages that hash to the same slot, in two tables with independent
-// hashes. A zero count in either table proves the page has no translated
-// blocks; a data page is mistaken for a code page only when both of its slots
-// are shared with code pages. Hashing rather than masking keeps regularly
-// spaced heap and code regions from sharing slots.
+// hashes. A zero count in either table means that no inserted block starts
+// or ends on the page and that every invalidation which lowered the count is
+// complete (fiber_finish_invalidate); a block still being compiled is not
+// counted yet, which asbestos_invalidate_page handles through `compiling`. A
+// data page is mistaken for a code page only when both of its slots are
+// shared with code pages. Hashing rather than masking keeps regularly spaced
+// heap and code regions from sharing slots.
 #define FIBER_PAGE_FILTER_BITS 15
 // Page numbers as the page tables see them: 36 bits, without the address
 // bits 48-63 that a tagged pointer may carry (kernel/memory.h).
