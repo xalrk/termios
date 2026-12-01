@@ -131,7 +131,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"serve": @[@"-p", @"-a", @"--"],
         @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],
         @"clipboard": @[@"get", @"set", @"--", @"stdin"],
-        @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"-T"],
+        @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"--git", @"-T"],
         @"mounts": @[@"list", @"remove", @"refresh"],
         @"export": @[@"--to-files", @"-T", @"--"],
         @"quicklook": @[@"-T", @"--"],
