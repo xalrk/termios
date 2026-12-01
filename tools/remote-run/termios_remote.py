@@ -538,9 +538,23 @@ class Connection:
 # ---------------------------------------------------------------- locking
 
 class ProjectLock:
+    """Per-project locks.
+
+    The main lock is exclusive while the mirror is updated and shared while
+    commands run and their outputs come back, so a sync never deletes the
+    output of a command that is still running or not yet copied back. The
+    back lock serialises copy-backs among concurrent runs."""
+
     def __init__(self, pid):
         d = private_dir(os.path.join(state_dir(), "projects", pid))
         self.fd = os.open(os.path.join(d, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.back_fd = os.open(os.path.join(d, "back.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+
+    def back(self):
+        fcntl.flock(self.back_fd, fcntl.LOCK_EX)
+
+    def back_release(self):
+        fcntl.flock(self.back_fd, fcntl.LOCK_UN)
 
     def exclusive(self):
         fcntl.flock(self.fd, fcntl.LOCK_EX)
@@ -921,6 +935,11 @@ class Session:
     def exclusive(self):
         """Take the project lock and reload state another run may have saved."""
         self.lock.exclusive()
+        self.state = load_json(self.spath, {})
+
+    def back_locked(self):
+        """Take the copy-back lock (under a shared project lock) and reload state."""
+        self.lock.back()
         self.state = load_json(self.spath, {})
 
     def ensure_helper(self, force=False):
@@ -1324,19 +1343,22 @@ def do_run(args, argv):
             if stdin_is_pipe():
                 warn("retrying with piped input; data already sent was lost")
             status, interrupted = exec_remote(sess, request_for, args.tty)
-    sess.lock.release()
     if status == EXIT_CONN and not conn.socket_alive():
+        sess.lock.release()
         warn(f"lost the connection to {host.name}; the command may not have finished")
         conn.cache["ok_at"] = 0
         conn.save()
         return status
     if args.sync != "never" and not args.no_back:
-        sess.exclusive()
+        # Still holding the shared lock: no sync can replace the mirror
+        # before this run's outputs are back.
+        sess.back_locked()
         try:
             sess.sync_back(back=args.back, max_bytes=args.back_max, report_only=args.back_report,
                            since_ns=run_start)
         finally:
-            sess.lock.release()
+            sess.lock.back_release()
+    sess.lock.release()
     if interrupted and status == 128 + interrupted:
         signal.signal(interrupted, signal.SIG_DFL)
         print_timings(args)

@@ -340,11 +340,13 @@ from a quiet tree or use a separate checkout.
 
 ## Concurrency, interruption and recovery
 
-Each project has a lock file in the state directory. Syncing to the host and
-copying back take it exclusively; running the command takes it shared, so
-several commands of one project can run on the build host at the same time, as
-they could locally. State written by one run is reloaded by the next lock
-holder.
+Each project has a lock file in the state directory. Syncing to the host takes
+it exclusively; running the command and copying its outputs back take it
+shared, so several commands of one project can run on the build host at the
+same time, as they could locally, and a sync waits until every running command's
+outputs are back (otherwise `--delete` could remove them from the mirror first).
+A second lock serialises the copy-backs. State written by one run is reloaded
+by the next lock holder.
 
 An interrupted upload leaves completed files in place and partial files in
 `.termios-remote-partial`; `--delay-updates` keeps the visible mirror
