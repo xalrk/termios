@@ -382,14 +382,11 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 }
 
 - (void)insertControlChar:(char)ch {
-    if (strchr(controlKeys, ch) != NULL) {
-        if (ch == ' ') ch = '\0';
-        if (ch == '2') ch = '@';
-        if (ch == '6') ch = '^';
-        if (ch != '\0')
-            ch = toupper(ch) ^ 0x40;
-        [self.terminal sendInput:[NSData dataWithBytes:&ch length:1]];
-    }
+    int byte = terminal_control_byte((unsigned char) ch);
+    if (byte < 0)
+        return;
+    char control = (char) byte;
+    [self.terminal sendInput:[NSData dataWithBytes:&control length:1]];
 }
 
 - (void)deleteBackward {
@@ -675,7 +672,7 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
-static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-=[]\\ ";
+static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {
