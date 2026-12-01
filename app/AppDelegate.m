@@ -36,6 +36,7 @@
 #endif
 #include "kernel/native_offload.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+#import "GuestCommands.h"
 #import "NativeProgram.h"
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
@@ -190,8 +191,10 @@ static int bootError;
     generic_setattrat(AT_PWD, "/", (struct attr) {.type = attr_mode, .mode = 0755}, false);
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
-    // Register native programs bundled as frameworks, if any, before the
-    // offload registry is frozen by the first guest thread.
+    // Register the app's guest commands and native programs bundled as
+    // frameworks, if any, before the offload registry is frozen by the first
+    // guest thread.
+    guest_commands_init();
     native_programs_init();
 #endif
     

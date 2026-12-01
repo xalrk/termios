@@ -550,7 +550,7 @@ static int native_program_main(int argc, char **argv,
 
 // The placeholder has no "#!" line on purpose: exec treats a shebang script
 // at a system path as the user's own program and would not offload it.
-static void install_stub(const char *name) {
+void native_command_install_stub(const char *name) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s/%s", NATIVE_STUB_DIR, name);
     struct statbuf existing;
@@ -563,14 +563,14 @@ static void install_stub(const char *name) {
     }
     struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0755);
     if (IS_ERR(fd)) {
-        NSLog(@"native program: cannot create %s: %ld", path, (long) PTR_ERR(fd));
+        NSLog(@"native command: cannot create %s: %ld", path, (long) PTR_ERR(fd));
         return;
     }
     char script[512];
     int length = snprintf(script, sizeof(script),
-            "# Placeholder for the native program '%s' provided by the app.\n"
-            "# Reaching this script means the native program could not start.\n"
-            "echo '%s: native program unavailable' >&2\n"
+            "# Placeholder for the command '%s' provided by the app.\n"
+            "# Reaching this script means the app could not run the command.\n"
+            "echo '%s: command provided by the app is unavailable' >&2\n"
             "exit 127\n", name, name);
     if (length > 0 && (size_t) length < sizeof(script))
         fd->ops->write(fd, script, (size_t) length);
@@ -676,7 +676,7 @@ void native_programs_init(void) {
                 commands[command_count++] = (struct native_command) {
                     .name = command, .program = program,
                 };
-                install_stub(command);
+                native_command_install_stub(command);
                 registered++;
             }
             if (registered == 0) {

@@ -8,4 +8,8 @@
 // starts. Does nothing when no framework declares commands.
 void native_programs_init(void);
 
+// Creates /usr/local/bin/NAME as a placeholder for a command the app handles,
+// unless a file already exists there. Call at startup with the root mounted.
+void native_command_install_stub(const char *name);
+
 #endif

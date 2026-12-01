@@ -1,0 +1,10 @@
+#ifndef GUEST_COMMANDS_H
+#define GUEST_COMMANDS_H
+
+// Registers the app's built-in guest commands (termios-open, xdg-open,
+// termios-notify) as native offload handlers and creates their placeholders in
+// /usr/local/bin when no file exists there. Call once at startup with the root
+// mounted, before the first guest thread starts.
+void guest_commands_init(void);
+
+#endif

@@ -343,6 +343,7 @@
 		BBFB55662158644C00DFE6DE /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = BBFB55652158644C00DFE6DE /* libresolv.tbd */; };
 		4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A1B7C3D2E1F0A9B801 /* NativeProgram.m */; };
 		4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A3B7C3D2E1F0A9B801 /* NativeRebind.c */; };
+		4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -881,6 +882,8 @@
 		4E5A11A1B7C3D2E1F0A9B801 /* NativeProgram.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NativeProgram.m; sourceTree = "<group>"; };
 		4E5A11A2B7C3D2E1F0A9B801 /* NativeRebind.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NativeRebind.h; sourceTree = "<group>"; };
 		4E5A11A3B7C3D2E1F0A9B801 /* NativeRebind.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = NativeRebind.c; sourceTree = "<group>"; };
+		4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestCommands.h; sourceTree = "<group>"; };
+		4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestCommands.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1452,6 +1455,8 @@
 				BB455E101FB37F6600AFB48B /* DelayedUITask.m */,
 				49FF844C2A0624AF00850B7A /* ExceptionExfiltrator.h */,
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
+				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
+				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
 				49087C14295DF0490058075B /* hook.c */,
 				49087C13295DF0490058075B /* hook.h */,
 				49087C26295DF1350058075B /* mach_exc.defs */,
@@ -2561,6 +2566,7 @@
 				AA000130AF96D90D00FFB7A4 /* DebugServer.c in Sources */,
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
+				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

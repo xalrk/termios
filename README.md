@@ -13,6 +13,7 @@ The changes in this fork so far:
 - a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
 - the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
+- [guest commands](docs/GUEST_COMMANDS.md) for opening web links and posting notifications from the Linux guest.
 
 ## How it works
 
@@ -65,6 +66,8 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 | [iOS application](docs/IOS_APPLICATION.md) | Xcode schemes, rootfs packaging and host integration. |
 | [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, fakefs creation, command-line use and diagnostics. |
 | [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
+| [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
+| [Guest commands](docs/GUEST_COMMANDS.md) | Commands for links, notifications, clipboard and location. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |
