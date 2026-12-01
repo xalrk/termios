@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "KeepAlive.h"
 
 #define AUDIO_DEFAULT_SECONDS 10
 #define AUDIO_MAX_SECONDS 600
@@ -33,21 +34,43 @@ static bool microphone_allowed(void) {
     return guest_wait(answered, 120) && granted;
 }
 
+// The audio session is shared with the keep-alive through its helpers, which
+// run on the main thread; these are called on guest threads. A use that
+// begins only after the guest thread stopped waiting is ended at once, so
+// begins and ends stay balanced.
 static bool activate_recording(NSString **error) {
-    NSError *failure = nil;
-    AVAudioSession *session = AVAudioSession.sharedInstance;
-    if (![session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeDefault
-                      options:AVAudioSessionCategoryOptionDefaultToSpeaker error:&failure] ||
-            ![session setActive:YES error:&failure]) {
-        *error = failure.localizedDescription ?: @"audio session refused";
+    NSMutableDictionary *state = [NSMutableDictionary dictionary];
+    bool returned = guest_on_main(10, ^{
+        NSString *failure = nil;
+        bool ok = keepalive_audio_session_begin_use(KeepAliveAudioUseRecording, &failure);
+        @synchronized (state) {
+            if (state[@"abandoned"] != nil) {
+                if (ok)
+                    keepalive_audio_session_end_use();
+                return;
+            }
+            state[@"ok"] = @(ok);
+            if (failure != nil)
+                state[@"failure"] = failure;
+        }
+    });
+    @synchronized (state) {
+        if (!returned && state[@"ok"] == nil) {
+            state[@"abandoned"] = @YES;
+            *error = @"the audio session did not respond";
+            return false;
+        }
+        if ([state[@"ok"] boolValue])
+            return true;
+        *error = state[@"failure"] ?: @"audio session refused";
         return false;
     }
-    return true;
 }
 
 static void deactivate_recording(void) {
-    [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                       error:nil];
+    guest_on_main(10, ^{
+        keepalive_audio_session_end_use();
+    });
 }
 
 static bool parse_duration(const char *text, double limit, double *seconds) {
