@@ -46,9 +46,10 @@ static bool never_cancelled(void) {
 // Prompts need a thread other than the main thread.
 static int on_thread(int (^block)(void)) {
     __block int result = -1;
+    int (^body)(void) = [block copy];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [NSThread detachNewThreadWithBlock:^{
-        result = block();
+        result = body();
         dispatch_semaphore_signal(done);
     }];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);

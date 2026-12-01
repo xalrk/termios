@@ -205,11 +205,14 @@ static void test_defaults(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    setvbuf(stdout, NULL, _IONBF, 0);
     char root[PATH_MAX];
     host_path(root, argv[1], "root");
     assert(mount_root(&realfs, root) == 0 && become_first_process() == 0);
     assert(pt_map_nothing(current->mem, GUEST_STRINGS_PAGE, GUEST_STRINGS_PAGES, P_READ | P_WRITE) == 0);
+    puts("guest-policy-fs: mounts");
     test_mounts(argv[1]);
+    puts("guest-policy-fs: defaults");
     test_defaults();
     puts("guest-policy-fs-ok mount-policy/defaults-allow-list");
     return 0;

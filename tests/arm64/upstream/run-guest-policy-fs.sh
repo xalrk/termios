@@ -21,6 +21,10 @@ if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DIS
     "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 \
     -o "$TMP/guest-policy-fs"
 timeout -k 3 60 "$TMP/guest-policy-fs" "$WORK" > "$TMP/guest-policy-fs.log" 2>&1 || {
-    cat "$TMP/guest-policy-fs.log"; exit 1; }
+    cat "$TMP/guest-policy-fs.log"
+    if command -v gdb > /dev/null; then
+        timeout -k 3 120 gdb -q -batch -ex run -ex bt --args "$TMP/guest-policy-fs" "$WORK" 2>&1 | tail -40
+    fi
+    exit 1; }
 grep -q '^guest-policy-fs-ok ' "$TMP/guest-policy-fs.log" || { cat "$TMP/guest-policy-fs.log"; exit 1; }
 cat "$TMP/guest-policy-fs.log"

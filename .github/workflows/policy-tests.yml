@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            clang gcc make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
+            clang gcc gdb make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
 
       - name: Policy core
         run: CC=gcc bash tests/policy/run.sh
