@@ -8,7 +8,12 @@ TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 if [[ -z ${EVIDENCE_DIR:-} ]]; then trap 'rm -rf "$TMP"' EXIT; fi
 # Avoid host/guest path rewriting: these files are only fixture construction.
-bun -e 'const fs=require("node:fs"),p=process.argv[1];fs.mkdirSync(p+"/a",{recursive:true});fs.mkdirSync(p+"/mounted",{recursive:true});for(const [name,size] of [["input",17011],["empty",0],["max",1048576],["oversize",1048577],["denied",17011]]){const b=Buffer.alloc(size);for(let i=0;i<size;i++)b[i]=(i*37+11)&255;fs.writeFileSync(p+"/a/"+name,b);}fs.writeFileSync(p+"/a/existing","original");' "$TMP/seed"
+if command -v bun >/dev/null; then bun -e 'const fs=require("node:fs"),p=process.argv[1];fs.mkdirSync(p+"/a",{recursive:true});fs.mkdirSync(p+"/mounted",{recursive:true});for(const [name,size] of [["input",17011],["empty",0],["max",1048576],["oversize",1048577],["denied",17011]]){const b=Buffer.alloc(size);for(let i=0;i<size;i++)b[i]=(i*37+11)&255;fs.writeFileSync(p+"/a/"+name,b);}fs.writeFileSync(p+"/a/existing","original");' "$TMP/seed"
+else python3 -c 'import os,sys
+p=sys.argv[1]; os.makedirs(p+"/a",exist_ok=True); os.makedirs(p+"/mounted",exist_ok=True)
+for name,size in (("input",17011),("empty",0),("max",1048576),("oversize",1048577),("denied",17011)):
+    open(p+"/a/"+name,"wb").write(bytes((i*37+11)&255 for i in range(size)))
+open(p+"/a/existing","w").write("original")' "$TMP/seed"; fi
 chmod 755 "$TMP/seed" "$TMP/seed/a" "$TMP/seed/mounted"
 chmod 600 "$TMP/seed/a/denied"
 cp "$TMP/seed/a/input" "$TMP/seed/mounted/input"

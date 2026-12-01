@@ -66,7 +66,7 @@ jobs:
 
       - name: Report warnings in TermiOS sources
         run: |
-          grep -E '/app/(Native(Program|Rebind)|GuestCommands|LocationDevice|LocationKeepAlive)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
+          grep -E '/(app/(Native(Program|Rebind)|Guest[A-Za-z]*|LocationDevice|LocationKeepAlive|PasteboardDevice)|kernel/native_offload)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
 
       - name: Locate app
         run: |
@@ -93,16 +93,21 @@ jobs:
       - name: Prepare entitlements
         run: |
           xcent=$(find "$DERIVED_DATA/Build/Intermediates.noindex" -name "$APP_NAME.xcent" -print -quit)
-          if [ -n "$xcent" ]; then
-            cp "$xcent" build/app.entitlements
-          else
-            python3 - build/app.entitlements <<'EOF'
+          # The two kernel entitlements raise the memory limit and the address
+          # space where the re-signing tool and account allow them; the app
+          # works without them.
+          python3 - build/app.entitlements "$xcent" <<'EOF'
           import os, plistlib, sys
-          ents = {"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}
+          ents = {}
+          if sys.argv[2]:
+              with open(sys.argv[2], "rb") as f:
+                  ents = plistlib.load(f)
+          ents.setdefault("com.apple.security.application-groups", [os.environ["APP_GROUP"]])
+          ents["com.apple.developer.kernel.increased-memory-limit"] = True
+          ents["com.apple.developer.kernel.extended-virtual-addressing"] = True
           with open(sys.argv[1], "wb") as f:
               plistlib.dump(ents, f)
           EOF
-          fi
           cat build/app.entitlements
 
       - name: Build probe framework

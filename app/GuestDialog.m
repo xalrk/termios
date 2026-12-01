@@ -20,64 +20,58 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (guest_wants_help(argc, argv)) {
         dialog_usage(stdout_fd, name);
         dprintf(stdout_fd, "Shows a native alert. Exit 0 for yes or a choice, 1 for no or cancel,\n"
-                "3 when TermiOS is not in the foreground, 4 on timeout.\n");
+                "3 when TermiOS is not in the foreground, 4 on timeout (default %d s),\n"
+                "6 when another command is showing a sheet or alert.\n", GUEST_UI_DEFAULT_TIMEOUT);
         return 0;
     }
-    if (argc < 2) {
-        dialog_usage(stderr_fd, name);
-        return GUEST_EXIT_USAGE;
-    }
-    const char *kind = argv[1];
+    __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
+    __block const char *initial = NULL;
+    char *words[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "T:d:", ^bool(char option, const char *value) {
+        if (option == 'd')
+            initial = value;
+        return option != 'T' || guest_parse_timeout(value, &timeout);
+    }, words);
+    const char *kind = count > 0 ? words[0] : "";
     bool confirm = strcmp(kind, "confirm") == 0, input = strcmp(kind, "input") == 0;
     bool choose = strcmp(kind, "choose") == 0;
-    double timeout = 0;
-    const char *initial = NULL;
-    int first = 2;
-    while (first < argc && argv[first][0] == '-') {
-        if (strcmp(argv[first], "--") == 0) {
-            first++;
-            break;
-        }
-        if (strcmp(argv[first], "-T") == 0 && first + 1 < argc && guest_parse_seconds(argv[first + 1], &timeout)) {
-            first += 2;
-        } else if (input && strcmp(argv[first], "-d") == 0 && first + 1 < argc) {
-            initial = argv[first + 1];
-            first += 2;
-        } else {
-            dialog_usage(stderr_fd, name);
-            return GUEST_EXIT_USAGE;
-        }
-    }
-    if (!(confirm || input || choose) || first >= argc || (choose && first + 1 >= argc)) {
+    if (count < 2 || !(confirm || input || choose) || (choose && count < 3) || (initial != NULL && !input)) {
         dialog_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "dialog", target the dialog kind,
+    // after parsing and before anything is shown.
     @autoreleasepool {
         NSString *message;
         NSMutableArray<NSString *> *options = [NSMutableArray array];
         if (choose) {
-            message = guest_string(argv[first]);
-            for (int i = first + 1; i < argc; i++)
-                [options addObject:guest_string(argv[i])];
+            message = guest_string(words[1]);
+            for (int i = 2; i < count; i++)
+                [options addObject:guest_string(words[i])];
         } else {
-            NSMutableArray<NSString *> *words = [NSMutableArray array];
-            for (int i = first; i < argc; i++)
-                [words addObject:guest_string(argv[i])];
-            message = [words componentsJoinedByString:@" "];
+            NSMutableArray<NSString *> *parts = [NSMutableArray array];
+            for (int i = 1; i < count; i++)
+                [parts addObject:guest_string(words[i])];
+            message = [parts componentsJoinedByString:@" "];
         }
         NSString *defaultText = initial != NULL ? guest_string(initial) : nil;
         __block NSString *answer = nil;
 
-        int status = guest_run_ui(timeout, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:nil
+        int status = guest_run_ui(timeout, stderr_fd, name,
+                ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+            // A fixed title marks the alert as coming from a guest program; the
+            // guest's text goes in the body, shortened and without control or
+            // bidirectional formatting characters.
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"A Linux program asks"
+                                                                           message:guest_clean_text(message, true, 500)
                                                                     preferredStyle:UIAlertControllerStyleAlert];
             if (confirm) {
                 [alert addAction:[UIAlertAction actionWithTitle:@"No" style:UIAlertActionStyleCancel
                                                         handler:^(UIAlertAction *action) { finish(1); }]];
                 UIAlertAction *yes = [UIAlertAction actionWithTitle:@"Yes" style:UIAlertActionStyleDefault
                                                             handler:^(UIAlertAction *action) { finish(0); }];
+                // No preferred action: Return must not answer Yes.
                 [alert addAction:yes];
-                alert.preferredAction = yes;
             } else if (input) {
                 [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
                     field.text = defaultText;
@@ -94,7 +88,8 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 alert.preferredAction = ok;
             } else {
                 for (NSString *option in options) {
-                    [alert addAction:[UIAlertAction actionWithTitle:option style:UIAlertActionStyleDefault
+                    [alert addAction:[UIAlertAction actionWithTitle:guest_clean_text(option, true, 100)
+                                                              style:UIAlertActionStyleDefault
                                                             handler:^(UIAlertAction *action) {
                         answer = option;
                         finish(0);
@@ -105,12 +100,8 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             }
             [presenter presentViewController:alert animated:YES completion:nil];
             return alert;
-        });
-        if (status == GUEST_EXIT_BACKGROUND)
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
-        else if (status == GUEST_EXIT_TIMEOUT)
-            dprintf(stderr_fd, "%s: no answer within %g s\n", name, timeout);
-        else if (status == 0 && answer != nil)
+        }, NULL);
+        if (status == 0 && answer != nil)
             dprintf(stdout_fd, "%s\n", answer.UTF8String);
         return status;
     }

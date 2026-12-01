@@ -45,8 +45,9 @@ static const char *get_data(clip_fd *fd, size_t *len) {
         return NULL;
     }
 
-    NSString __autoreleasing *contents = UIPasteboard.generalPasteboard.string;
-    *len = contents.length;
+    NSString __autoreleasing *contents = UIPasteboard.generalPasteboard.string ?: @"";
+    // A byte count: the UTF-16 length truncates non-ASCII text.
+    *len = [contents lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     return contents.UTF8String;
 }
 
@@ -78,7 +79,10 @@ static int realloc_to_fit(clip_fd* fd, size_t fit_len) {
 
 // buffer => UIPasteboard
 static int clipboard_write_sync(clip_fd *fd) {
-    if (fd_priv(fd).buffer == NULL) {
+    // Only data the guest wrote goes back: storing what was merely read would
+    // replace the owner's item (dropping its expiry, local-only and rich
+    // content) with a plain-text copy owned by TermiOS.
+    if (fd_priv(fd).buffer == NULL || !fd_priv(fd).dirty) {
         return 0;
     }
 
@@ -95,6 +99,7 @@ static int clipboard_write_sync(clip_fd *fd) {
     // Reset generation since we've just updated UIPasteboard
     // note: offset doesn't change
     fd_priv(fd).generation = 0;
+    fd_priv(fd).dirty = false;
 
     return 0;
 }
@@ -174,6 +179,7 @@ static ssize_t clipboard_write(clip_fd *fd, const void *buf, size_t bufsize) {
     memcpy(fd_priv(fd).buffer + fd->offset, buf, bufsize);
     fd->offset += bufsize;
     fd_priv(fd).buffer_len = new_len;
+    fd_priv(fd).dirty = true;
 
     return bufsize;
 }

@@ -10,7 +10,7 @@
 
 #define SHARE_TEXT_LIMIT ((size_t) 16 << 20)
 #define SHEET_CHECK_SECONDS 0.5
-#define OPEN_IN_SEND_GRACE_SECONDS 10
+#define OPEN_IN_DECIDE_SECONDS 1.0
 #define OPEN_IN_CLEANUP_SECONDS 60
 
 static void anchor_popover(UIPopoverPresentationController *popover, UIViewController *presenter) {
@@ -46,26 +46,28 @@ static void anchor_popover(UIPopoverPresentationController *popover, UIViewContr
 int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-t TITLE] [FILE...]\n"
+        dprintf(stdout_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n"
                 "Shares the files, or text read from stdin, with the system share sheet.\n", name);
         return 0;
     }
-    NSString *title = nil;
-    int first = 1;
-    if (first < argc && strcmp(argv[first], "-t") == 0) {
-        if (first + 1 >= argc) {
-            dprintf(stderr_fd, "usage: %s [-t TITLE] [FILE...]\n", name);
-            return GUEST_EXIT_USAGE;
-        }
-        title = guest_string(argv[first + 1]);
-        first += 2;
+    __block NSString *title = nil;
+    __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
+    char *files[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "t:T:", ^bool(char option, const char *value) {
+        if (option == 't')
+            title = guest_string(value);
+        return option != 'T' || guest_parse_timeout(value, &timeout);
+    }, files);
+    if (count < 0) {
+        dprintf(stderr_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n", name);
+        return GUEST_EXIT_USAGE;
     }
-    if (first < argc && strcmp(argv[first], "--") == 0)
-        first++;
+    // Permission check point: capability "share", target the file names (or
+    // "stdin"), after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray *items = [NSMutableArray array];
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
-        if (first >= argc) {
+        if (count == 0) {
             if (stdin_fd < 0) {
                 dprintf(stderr_fd, "%s: no FILE given and stdin is not readable; pipe text into it\n", name);
                 return GUEST_EXIT_USAGE;
@@ -82,9 +84,9 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             item.subject = title;
             [items addObject:item];
         }
-        for (int i = first; i < argc; i++) {
+        for (int i = 0; i < count; i++) {
             NSString *error = nil;
-            NSURL *copy = guest_copy_to_temporary(argv[i], &error);
+            NSURL *copy = guest_copy_to_temporary(files[i], &error);
             if (copy == nil) {
                 dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
                 for (NSURL *done in copies)
@@ -98,7 +100,8 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             [items addObject:item];
         }
 
-        int status = guest_run_ui(0, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        int status = guest_run_ui(timeout, stderr_fd, name,
+                ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
             UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:items
                                                                                 applicationActivities:nil];
             __weak UIActivityViewController *weakSheet = sheet;
@@ -118,11 +121,9 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             anchor_popover(sheet.popoverPresentationController, presenter);
             [presenter presentViewController:sheet animated:YES completion:nil];
             return sheet;
-        });
+        }, NULL);
         for (NSURL *copy in copies)
             guest_remove_temporary(copy);
-        if (status == GUEST_EXIT_BACKGROUND)
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return status;
     }
 }
@@ -161,17 +162,13 @@ static NSMutableSet<TermiosOpenInSession *> *open_in_sessions;
     [self end];
 }
 
+// The menu may close before the sending callbacks arrive, and actions such as
+// saving to Files never "send to an application"; so the result is decided a
+// moment later, and the copy is kept long enough for any receiver to read it.
 - (void)documentInteractionControllerDidDismissOpenInMenu:(UIDocumentInteractionController *)controller {
-    if (!self.sending) {
-        self.finish(1);
-        [self end];
-        return;
-    }
-    // Sending has started; report success even if the end is never signalled,
-    // and keep the copy long enough for the receiving app to read it.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, OPEN_IN_SEND_GRACE_SECONDS * NSEC_PER_SEC),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (OPEN_IN_DECIDE_SECONDS * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
-        self.finish(0);
+        self.finish(self.sending ? 0 : 1);
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, OPEN_IN_CLEANUP_SECONDS * NSEC_PER_SEC),
             dispatch_get_main_queue(), ^{
@@ -185,22 +182,37 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s FILE\nOffers to open the file in another app.\n", name);
+        dprintf(stdout_fd, "usage: %s [-T SECONDS] FILE\nOffers to open the file in another app.\n", name);
         return 0;
     }
-    if (argc != 2) {
-        dprintf(stderr_fd, "usage: %s FILE\n", name);
+    __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
+    char *files[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "T:", ^bool(char option, const char *value) {
+        return guest_parse_timeout(value, &timeout);
+    }, files);
+    if (count != 1) {
+        dprintf(stderr_fd, "usage: %s [-T SECONDS] FILE\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "open-in", target the file name,
+    // after parsing and before the file is read.
     @autoreleasepool {
         NSString *error = nil;
-        NSURL *copy = guest_copy_to_temporary(argv[1], &error);
+        NSURL *copy = guest_copy_to_temporary(files[0], &error);
         if (copy == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
-        __block BOOL presented = YES;
-        int status = guest_run_ui(0, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        return guest_open_in_copy(copy, timeout, stderr_fd, name);
+    }
+}
+
+int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name) {
+    @autoreleasepool {
+        __block BOOL presented = NO;
+        __block TermiosOpenInSession *current_session = nil;
+        int status = guest_run_ui(timeout, stderr_fd, name,
+                ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
             TermiosOpenInSession *session = [TermiosOpenInSession new];
             session.file = copy;
             session.finish = finish;
@@ -209,20 +221,26 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             if (open_in_sessions == nil)
                 open_in_sessions = [NSMutableSet set];
             [open_in_sessions addObject:session];
+            current_session = session;
             CGRect anchor = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 0, 0);
-            if (![session.controller presentOpenInMenuFromRect:anchor inView:presenter.view animated:YES]) {
-                presented = NO;
+            presented = [session.controller presentOpenInMenuFromRect:anchor inView:presenter.view animated:YES];
+            if (!presented) {
                 finish(1);
                 [session end];
             }
             return nil;
-        });
-        if (status == GUEST_EXIT_BACKGROUND) {
-            guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
-        } else if (!presented) {
-            dprintf(stderr_fd, "%s: no installed app can open this file\n", name);
+        }, NULL);
+        if (status == GUEST_EXIT_TIMEOUT || guest_cancelled()) {
+            // The menu is not a view controller guest_run_ui can dismiss.
+            guest_on_main(2, ^{
+                [current_session.controller dismissMenuAnimated:YES];
+                [current_session end];
+            });
         }
+        if (current_session == nil)
+            guest_remove_temporary(copy);
+        else if (!presented)
+            dprintf(stderr_fd, "%s: no installed app can open this file\n", name);
         return status;
     }
 }

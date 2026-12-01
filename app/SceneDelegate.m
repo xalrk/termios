@@ -32,6 +32,12 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         return;
     }
 
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // A callback can arrive while the scene is being (re)connected.
+    for (UIOpenURLContext *context in connectionOptions.URLContexts)
+        guest_commands_handle_url(context.URL);
+#endif
+
     TerminalViewController *vc = (TerminalViewController *) self.window.rootViewController;
     vc.sceneSession = session;
     if (session.stateRestorationActivity == nil) {

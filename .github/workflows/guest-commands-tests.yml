@@ -1,0 +1,33 @@
+name: Guest command tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - 'feature/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guest-commands-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Pure helper unit tests (macOS)
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and run the unit tests
+        run: |
+          mkdir -p build
+          clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -DGUEST_ARM64=1 -Iapp \
+            -framework Foundation app/GuestPure.m tests/guest-commands/unit.m -o build/guest-unit
+          build/guest-unit

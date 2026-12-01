@@ -350,6 +350,19 @@
 		A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */; };
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
+		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
+		A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000010B7C3D2E1F0A9B801 /* GuestPure.m */; };
+		A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */; };
+		A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */; };
+		A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */; };
+		A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */ = {isa = PBXBuildFile; fileRef = A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */; };
+		A1000031B7C3D2E1F0A9B801 /* GuestMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */; };
+		A1000041B7C3D2E1F0A9B801 /* GuestSystem.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */; };
+		A1000043B7C3D2E1F0A9B801 /* GuestAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */; };
+		A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */; };
+		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
+		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
+		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -897,6 +910,20 @@
 		A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDialog.m; sourceTree = "<group>"; };
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
+		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
+		A100000FB7C3D2E1F0A9B801 /* GuestPure.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestPure.h; sourceTree = "<group>"; };
+		A1000010B7C3D2E1F0A9B801 /* GuestPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPure.m; sourceTree = "<group>"; };
+		A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestWeb.m; sourceTree = "<group>"; };
+		A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebDriver.js; sourceTree = "<group>"; };
+		A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebPage.js; sourceTree = "<group>"; };
+		A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = "termios-selftest.sh"; sourceTree = "<group>"; };
+		A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestMedia.m; sourceTree = "<group>"; };
+		A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSystem.m; sourceTree = "<group>"; };
+		A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestAudio.m; sourceTree = "<group>"; };
+		A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDownload.m; sourceTree = "<group>"; };
+		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
+		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
+		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1470,6 +1497,20 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */,
+				A1000052B7C3D2E1F0A9B801 /* GuestServe.m */,
+				A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */,
+				A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */,
+				A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */,
+				A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */,
+				A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */,
+				A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */,
+				A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */,
+				A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */,
+				A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */,
+				A100000FB7C3D2E1F0A9B801 /* GuestPure.h */,
+				A1000010B7C3D2E1F0A9B801 /* GuestPure.m */,
+				A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -2024,6 +2065,9 @@
 				FC000001AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-Regular.ttf in Resources */,
 				FC000002AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-Bold.ttf in Resources */,
 				FC000003AF96D90D00FFB7A4 /* FiraCodeNerdFontMono-VENDORED.txt in Resources */,
+				A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */,
+				A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */,
+				A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2587,6 +2631,16 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */,
+				A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */,
+				A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */,
+				A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */,
+				A1000041B7C3D2E1F0A9B801 /* GuestSystem.m in Sources */,
+				A1000043B7C3D2E1F0A9B801 /* GuestAudio.m in Sources */,
+				A1000031B7C3D2E1F0A9B801 /* GuestMedia.m in Sources */,
+				A1000013B7C3D2E1F0A9B801 /* GuestWeb.m in Sources */,
+				A1000011B7C3D2E1F0A9B801 /* GuestPure.m in Sources */,
+				A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,

@@ -1,25 +1,55 @@
 # Guest commands
 
-TermiOS provides a few commands that let programs in the Linux guest reach iOS
-services. They are registered at startup as in-process
+TermiOS provides commands that let programs in the Linux guest reach iOS
+services. They are subcommands of one command, `termios`:
+
+```sh
+termios help                  # list the subcommands
+termios version               # print the TermiOS version and build (also termios-version)
+termios info | jq .battery_level
+termios open https://example.com
+termios notify -t build "finished"
+termios web open --headless http://127.0.0.1:8000/ && termios web text h1
+termios SUBCOMMAND -h         # options of a subcommand
+```
+
+An unknown subcommand prints the list and exits 2. The older subcommands are
+also available as hyphenated commands: `termios-version`, `termios-info`,
+`termios-open`, `termios-notify`, `termios-keepalive`, `termios-share`,
+`termios-open-in`, `termios-dialog`, `termios-say`, `termios-haptic`,
+`termios-shortcut`, `termios-preview` and `termios-install-ipa`, and
+`xdg-open` reaches `termios open`. These take the same options and give the
+same exit statuses; the newer subcommands exist only in the subcommand form,
+which is the preferred one everywhere. A command given more than 1,024
+arguments exits 2. No package in the Alpine repositories installs an
+executable named `termios`; the name otherwise belongs to the C header
+`<termios.h>` and its manual page, termios(3), which `man termios` still
+shows.
+
+The commands are registered at startup as in-process
 [native offload](NATIVE_OFFLOAD.md) handlers in the `iSH-ARM64` reference apps.
 For each command the app creates a placeholder file in `/usr/local/bin` when no
 file exists there, so the shell finds it through `PATH`; an existing file is
-never changed. Only running exactly `/usr/local/bin/NAME` reaches the app's
+never changed, except that `/usr/local/bin/termios` itself is a small script
+the app keeps up to date as long as it carries the `TermiOS-managed` marker
+(it starts the self-test, which runs as a guest script). Only running exactly `/usr/local/bin/NAME` reaches the app's
 command, so a program of the same name elsewhere in the guest is unaffected,
 and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
 only runs if the app could not handle the command, and then exits with status
 127. Output is passed to the guest byte for byte.
 
-The commands run on the calling guest task with the legacy handler contract.
-Arguments that begin with `/` arrive as host paths. Ctrl-C, `SIGTERM`,
+The commands run on the calling guest task. They receive their arguments
+exactly as typed: text that begins with `/` stays text, and a file name is a
+guest path, absolute or relative to the current directory. Ctrl-C, `SIGTERM`,
 `SIGHUP`, `SIGQUIT` and `SIGKILL` cancel a waiting command within about 0.1
 seconds: it closes any sheet or alert it showed and exits with 128 plus the
-signal number. Commands that take file names read and write
-those files through the guest filesystem, so symbolic links and ownership
-behave as they do for Linux programs, and a file a command creates, such as
-the `termios-preview -s` snapshot, is visible to the guest at once in any
-directory.
+signal number. A text or barcode recognition request and a file being copied
+finish their current step first. Commands that take file names read and write
+those files only through the guest filesystem, including folders mounted from
+the Files app, so symbolic links and ownership behave as they do for Linux
+programs, error messages name the guest path, and a file a command creates,
+such as the `termios preview -s` snapshot, is visible to the guest at once in
+any directory.
 
 Every command prints its usage on stdout and exits 0 when given `-h`. Commands
 that report data print one JSON object on stdout. Exit statuses shared by the
@@ -32,261 +62,168 @@ commands:
 | 2 | Usage error or invalid argument. |
 | 3 | The command needs TermiOS in the foreground and it is not. |
 | 4 | Timed out. |
+| 5 | Reserved for a request denied by policy. |
+| 6 | Another command is showing a sheet or alert. |
 
-## termios-info
+Commands that show a sheet or alert do so one at a time; a second one exits 6
+at once. If TermiOS is briefly inactive, for example under a system permission
+prompt or Control Center, or another sheet is still animating away, a command
+waits up to three seconds before giving up with status 3. Sheets and alerts
+have a default limit of 600 seconds, changed with `-T SECONDS`; when it
+passes, the command closes its sheet and exits 4. Options may come before or
+after the other arguments, and `--` ends the options.
 
-```sh
-termios-info
-```
+The subcommands are described on one page per area:
 
-Prints device and app facts as one JSON object:
-
-| Key | Value |
+| Page | Subcommands |
 |---|---|
-| `model` | Model identifier, such as `iPhone15,2`. |
-| `system_name`, `system_version` | Operating system name and version. |
-| `app_version`, `app_build` | TermiOS version and build number. |
-| `physical_memory` | Device memory in bytes. |
-| `available_memory` | Memory the app can still allocate before iOS terminates it, in bytes. |
-| `processor_count`, `active_processor_count` | Processor cores. |
-| `thermal_state` | `nominal`, `fair`, `serious` or `critical`. |
-| `low_power_mode` | Whether Low Power Mode is on. |
-| `battery_level` | 0.0 to 1.0, or `null` when unknown. |
-| `battery_state` | `unplugged`, `charging`, `full` or `unknown`. |
-| `disk_free`, `disk_total` | Bytes free and total on the app's volume. |
-| `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
-| `keepalive` | Whether `termios-keepalive` is on. |
+| [Links, sharing and other apps](guest-commands/links.md) | `open`, `xdg-open`, `share`, `open-in`, `shortcut`, `install-ipa` |
+| [Notifications, keep-alive and downloads](guest-commands/notifications.md) | `notify`, `keepalive`, `download` |
+| [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
+| [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
+| [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
+| [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` |
+| [Self-test](SELFTEST.md) | `selftest`, `doctor`, `facts` |
+| [Clipboard](#clipboard) | `clipboard` |
 
-## termios-open, xdg-open
+The sections below link each subcommand to its page.
 
-```sh
-termios-open [-a] URL
-xdg-open [-a] URL
-```
+## termios info
 
-Opens an `http` or `https` URL in the system browser. Programs that open a
-sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
-another app's scheme, such as `mailto:` or `shortcuts:`, is opened as well, in
-the app registered for it; `file:` and `javascript:` URLs are always refused.
-Other schemes without `-a`, file paths and malformed URLs are refused with exit
-status 2. The command returns 0 when the system opens the URL, 1 when it
-declines (for example when no app handles the scheme), and 0 with a message
-when the system gives no answer within 10 seconds.
+Print device and app facts as JSON. See [the termios info section](guest-commands/device.md#termios-info).
 
-## termios-notify
+## termios open, xdg-open
 
-```sh
-termios-notify [-t TITLE] MESSAGE...
-```
+Open a URL in the browser or, with -a, in another app (`xdg-open` is the same command). See [the termios open section](guest-commands/links.md#termios-open-xdg-open).
 
-Posts a local notification with the words of `MESSAGE` as its body and
-`TITLE` as its title (default `TermiOS`). The first use asks for permission to
-show notifications. Notifications appear while TermiOS is in the foreground as
-well. The command returns 0 once the notification is scheduled, 1 when
-notifications are not allowed or the system reports an error, and 2 for a
-usage error.
+## termios notify
 
-```sh
-make && termios-notify -t build "finished with status $?"
-```
+Post a notification. See [the termios notify section](guest-commands/notifications.md#termios-notify).
 
-## termios-keepalive
+## termios keepalive
 
-```sh
-termios-keepalive on
-termios-keepalive off
-termios-keepalive status
-```
+Keep TermiOS running in the background (`on`, `off`, `status`). See [the termios keepalive section](guest-commands/notifications.md#termios-keepalive).
 
-iOS suspends an app shortly after it leaves the foreground, which stops every
-guest process. `termios-keepalive on` keeps TermiOS running in the background
-by keeping location updates active, the only background mode the app declares.
-It asks for location permission if none has been given. While it is on, iOS
-shows the location indicator in the status bar, and the battery drains faster.
-`termios-keepalive off` releases it. Each action prints the state:
+## termios share
 
-```text
-keep-alive: on
-location permission: always
-background activity session: held
-latest location update: 3 s ago
-```
+Share files or stdin with the share sheet. See [the termios share section](guest-commands/links.md#termios-share).
 
-On iOS 17 and later the app also holds a `CLBackgroundActivitySession` while
-location updates are active, which Apple documents as the way an app keeps
-receiving location updates in the background. Without it, updates have been
-reported to stop about a minute after the app moves to the background on
-recent iOS versions. The keep-alive ends when the app quits or iOS terminates
-it, and is not restored at the next launch.
+## termios open-in
 
-Holding `/dev/location` open has the same effect, for as long as the reading
-process runs:
+Offer a file to another app. See [the termios open-in section](guest-commands/links.md#termios-open-in).
 
-```sh
-cat /dev/location > /dev/null &
-```
+## termios dialog
 
-## termios-share
+Ask with an alert (confirm|input|choose). See [the termios dialog section](guest-commands/dialogs.md#termios-dialog).
 
-```sh
-termios-share [-t TITLE] [FILE...]
-some-command | termios-share
-```
+## termios say
 
-Presents the system share sheet for the named files, or for the text read from
-stdin when no file is given. `TITLE` becomes the subject where the receiving
-app uses one, such as Mail. Each file is copied through the guest filesystem to
-a temporary file that is removed when the sheet closes. Text from stdin is
-limited to 16 MiB, and the terminal itself cannot be read as stdin, so text has
-to come from a pipe or a redirection.
+Speak text. See [the termios say section](guest-commands/dialogs.md#termios-say).
 
-The command returns 0 when the user completed a share action and 1 when the
-sheet was cancelled. A missing or unreadable file is a usage error (2), and 3
-means TermiOS was not in the foreground.
+## termios haptic
 
-## termios-open-in
+Play a haptic pattern. See [the termios haptic section](guest-commands/dialogs.md#termios-haptic).
 
-```sh
-termios-open-in FILE
-```
+## termios shortcut
 
-Presents the system menu of apps that can open the file, and hands a copy of
-it to the app the user picks. The command returns 0 once the file is being
-sent, 1 when the menu was dismissed or no installed app can open the file, 2
-for a missing file and 3 when TermiOS was not in the foreground. The temporary
-copy is kept for up to a minute so the receiving app can read it.
+Run a Shortcut and print its result. See [the termios shortcut section](guest-commands/links.md#termios-shortcut).
 
-## termios-dialog
+## termios preview
 
-```sh
-termios-dialog confirm [-T SECONDS] MESSAGE...
-termios-dialog input [-T SECONDS] [-d DEFAULT] MESSAGE...
-termios-dialog choose [-T SECONDS] MESSAGE OPTION...
-```
+Show a web page, with snapshot, script and console capture. See [the termios preview section](guest-commands/web.md#termios-preview).
 
-Shows a native alert and waits for the answer.
+## termios web
 
-| Form | Result |
-|---|---|
-| `confirm` | Exit 0 for Yes, 1 for No. |
-| `input` | Prints the entered text and exits 0; exits 1 on Cancel. `-d` fills in a default. |
-| `choose` | Prints the chosen option and exits 0; exits 1 on Cancel. |
+Drive a web page for testing: open, click, type, wait, query, snapshot. See [the termios web section](guest-commands/web.md#termios-web).
 
-The command exits 3 at once when TermiOS is not in the foreground. With
-`-T SECONDS` it dismisses the alert and exits 4 when no answer arrives in time;
-without it, it waits until the user answers.
+## termios pick
 
-```sh
-if termios-dialog confirm "Delete build output?"; then rm -rf build; fi
-name=$(termios-dialog input -d world "Name to greet") && echo "hello $name"
-```
+Copy photos or videos the user picks into a directory. See [the termios pick section](guest-commands/media.md#termios-pick).
 
-## termios-say
+## termios camera
 
-```sh
-termios-say [-n] [-r RATE] [-l LANGUAGE] [TEXT...]
-```
+Take a photo; -c also reads barcodes and QR codes. See [the termios camera section](guest-commands/media.md#termios-camera).
 
-Speaks the text, or the text read from stdin when no `TEXT` is given, with the
-system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
-`LANGUAGE` is a code such as `en-US` or `fr-FR`; an unknown code is a usage
-error. Speech plays even with the silent switch on, and lowers other audio
-while it lasts. The command waits until speech ends and exits 0, or 1 when the
-speech was interrupted; `-n` returns at once. Speech stops when TermiOS is
-suspended in the background.
+## termios contacts
 
-## termios-haptic
+Print the contacts the user picks. See [the termios contacts section](guest-commands/media.md#termios-contacts).
 
-```sh
-termios-haptic [light|medium|heavy|success|warning|error]
-```
+## termios scan
 
-Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
-(`success`, `warning`, `error`) haptic pattern. Haptics play only while
-TermiOS is in the foreground; otherwise the command exits 3.
+Scan a document with the camera into a PDF. See [the termios scan section](guest-commands/media.md#termios-scan).
 
-## termios-shortcut
+## termios ocr, termios barcode
 
-```sh
-termios-shortcut NAME [-i TEXT | -f FILE] [-w SECONDS]
-```
+`ocr`: recognise text in an image file, on the device; `barcode`: read barcodes and QR codes in an image file. See [the termios ocr section](guest-commands/media.md#termios-ocr-termios-barcode).
 
-Runs the shortcut called `NAME` in the Shortcuts app with the documented
-`shortcuts://x-callback-url/run-shortcut` URL, passing `TEXT`, or the contents
-of `FILE` (up to 1 MiB), as text input. Shortcuts switches to the foreground
-while it runs and returns to TermiOS through the app's `termios://` URL scheme
-when it finishes. The command then prints the shortcut's text output, which
-Shortcuts returns as the `result` parameter of its success callback.
+## termios record, termios listen, termios voices
 
-| Status | Meaning |
-|---|---|
-| 0 | The shortcut finished; its text output, if any, is printed. |
-| 1 | The user cancelled the shortcut. |
-| 2 | The shortcut reported an error (printed on stderr), Shortcuts could not be opened, or a usage error. |
-| 3 | TermiOS was not in the foreground. |
-| 4 | No callback within `SECONDS` (default 120). |
+`record`: record from the microphone to a file; `listen`: transcribe speech from the microphone or an audio file; `voices`: list the speech voices. See [the termios record section](guest-commands/media.md#termios-record-termios-listen-termios-voices).
 
-Only text output comes back. A shortcut that should return a result has to end
-with an action that outputs text, such as Stop and Output. While Shortcuts is
-in front, TermiOS keeps running only if `termios-keepalive` is on; otherwise
-the waiting command resumes when TermiOS returns.
+## termios torch, termios brightness, termios audio
 
-## termios-preview
+`torch`: switch the torch on or off; `brightness`: print or set the screen brightness; `audio`: print the output volume and audio route. See [the termios torch section](guest-commands/device.md#termios-torch-termios-brightness-termios-audio).
 
-```sh
-termios-preview URL [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k]
-```
+## termios sensor, termios network
 
-Shows an `http` or `https` page in a sheet with a web view, a Close button and
-the page title and address. It lets a program running in the guest see what a
-page it serves looks like, for example `termios-preview http://127.0.0.1:8000/`.
-The app allows plain HTTP to local addresses (`NSAllowsLocalNetworking`) and to
-nothing else.
+`sensor`: print a motion, attitude, pressure and proximity reading; `network`: print network interfaces and the current path. See [the termios sensor section](guest-commands/device.md#termios-sensor-termios-network).
 
-| Option | Effect |
-|---|---|
-| `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
-| `-e JAVASCRIPT` | Evaluate a script after the load and report its result. The result has to be JSON-compatible; a Promise is not awaited. |
-| `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
-| `-T SECONDS` | Give up on the load after this long (default 30). |
-| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"..."}`. |
-| `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
+## termios auth
 
-With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
-work is done, so the command can run in scripts. Otherwise the command prints
-its summary when the page has loaded and returns when Close is tapped.
+Ask the device owner to authenticate. See [the termios auth section](guest-commands/device.md#termios-auth).
 
-The summary is one JSON object:
+## termios secret
 
-| Key | Value |
-|---|---|
-| `url`, `final_url` | Requested address and the address after redirects. |
-| `title` | Page title. |
-| `status` | HTTP status of the main document, or `null`. |
-| `load_ms` | Time until the load finished or failed. |
-| `error` | Why the load failed, or `null`. |
-| `result`, `result_error` | With `-e`: the script's result and any exception message. |
-| `snapshot`, `snapshot_error` | With `-s`: the file written, or why there is none. |
+Store and read secrets in the Keychain. See [the termios secret section](guest-commands/device.md#termios-secret).
 
-The command exits 0 when the page loaded with a status below 400 and every
-requested step succeeded, 1 when the load failed, the status was 400 or higher,
-a step failed or the sheet was closed before the load finished, 3 when TermiOS
-was not in the foreground and 4 when the load timed out.
+## termios download
 
-```sh
-python3 -m http.server 8000 &
-termios-preview http://127.0.0.1:8000/ -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png
-```
+Download a URL in the background, even while suspended. See [the termios download section](guest-commands/notifications.md#termios-download).
+
+## termios install-ipa
+
+Hand an app package to an installer app. See [the termios install-ipa section](guest-commands/links.md#termios-install-ipa).
+
+## termios serve
+
+Serve a guest directory over HTTP on 127.0.0.1. See [the termios serve section](guest-commands/web.md#termios-serve).
+
+## termios facts, termios selftest
+
+`facts`: print the app's signature, entitlements, memory and permission states; `selftest`: check what works on this device and write a report. See [the termios facts section](guest-commands/device.md#termios-facts-termios-selftest).
 
 ## Clipboard
 
-The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,
-so TermiOS adds no clipboard commands:
+The terminal exposes the iOS clipboard as the device `/dev/clipboard`, and
+`termios clipboard` does the same as a command:
 
 ```sh
 echo hello > /dev/clipboard   # copy
 cat /dev/clipboard            # paste
+
+termios clipboard set [--] [TEXT...]
+termios clipboard get
 ```
+
+`set` replaces the clipboard with the words of `TEXT` joined by spaces, or,
+without `TEXT`, with stdin exactly as read (a trailing newline included). The
+text must be UTF-8 and at most 8 MiB, the device's limit. `get` prints the
+text on the clipboard exactly, with no newline added, and nothing when it
+holds no text; when stdout is a terminal, control characters other than
+newline and tab are removed. iOS may ask whether TermiOS may paste text that
+another app copied.
+
+| Status | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | `get`: pasting was not allowed. |
+| 2 | Usage error; `set`: stdin unreadable, not UTF-8 or more than 8 MiB. |
+| 5 | Reserved for a request denied by policy. |
+
+The command form exists so that a refusal is reported as an exit status:
+reading or writing the device can only fail with an I/O error. Only text is
+supported; images on the clipboard are left alone by `get` and replaced by
+`set`.
 
 ## Location
 

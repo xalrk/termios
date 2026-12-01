@@ -89,6 +89,8 @@ struct fd {
             size_t buffer_cap;
             // length of actual data stored in the buffer
             size_t buffer_len;
+            // set by writes; only then is the buffer stored on close or fsync
+            bool dirty;
         } clipboard;
 
         // can fit anything in here

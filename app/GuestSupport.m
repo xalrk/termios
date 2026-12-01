@@ -2,6 +2,7 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
+#include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/stat.h"
+#include "fs/path.h"
 #include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
@@ -21,30 +23,11 @@
 // The calling guest task's cancellation token while a command runs.
 static __thread struct native_cancel *cancel_token;
 
-extern struct mount *g_fakefs_mount;
 
-const char *guest_command_name(char **argv) {
-    const char *name = strrchr(argv[0], '/');
-    return name != NULL ? name + 1 : argv[0];
-}
 
-bool guest_wants_help(int argc, char **argv) {
-    return argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0);
-}
 
-NSString *guest_string(const char *argument) {
-    NSString *string = [NSString stringWithUTF8String:argument];
-    return string != nil ? string : [NSString stringWithCString:argument encoding:NSISOLatin1StringEncoding];
-}
 
-bool guest_parse_seconds(const char *text, double *seconds) {
-    char *end = NULL;
-    double value = strtod(text, &end);
-    if (end == text || *end != '\0' || !(value >= 0) || value > 86400)
-        return false;
-    *seconds = value;
-    return true;
-}
+
 
 bool guest_cancelled(void) {
     return cancel_token != NULL && native_cancel_signal(cancel_token) != 0;
@@ -73,17 +56,41 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
     }
 }
 
+
+int guest_open_url(NSURL *url, double seconds) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL opened = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+            opened = success;
+            dispatch_semaphore_signal(done);
+        }];
+    });
+    if (!guest_wait(done, seconds))
+        return GUEST_EXIT_TIMEOUT;
+    return opened ? 0 : 1;
+}
+
+
+bool guest_stdout_is_terminal(void) {
+    lock(&current->files->lock);
+    struct fd *fd = fdtable_get(current->files, 1);
+    if (fd != NULL)
+        fd_retain(fd);
+    unlock(&current->files->lock);
+    if (fd == NULL)
+        return false;
+    struct statbuf stat;
+    bool terminal = fd->mount != NULL && fd->mount->fs->fstat != NULL && fd->mount->fs->fstat(fd, &stat) == 0 &&
+            (stat.mode & S_IFMT) == S_IFCHR;
+    fd_close(fd);
+    return terminal;
+}
+
+
 void guest_print_json(int fd, NSDictionary *object) {
-    NSJSONWritingOptions options = NSJSONWritingSortedKeys;
-    if (@available(iOS 13.0, *))
-        options |= NSJSONWritingWithoutEscapingSlashes;
-    NSData *data = [NSJSONSerialization isValidJSONObject:object] ?
-            [NSJSONSerialization dataWithJSONObject:object options:options error:nil] : nil;
-    if (data == nil)
-        data = [@"{\"error\":\"output is not valid JSON\"}" dataUsingEncoding:NSUTF8StringEncoding];
     // One write per line, so lines from different threads do not interleave.
-    NSMutableData *line = [data mutableCopy];
-    [line appendBytes:"\n" length:1];
+    NSData *line = guest_json_line(object);
     const char *bytes = line.bytes;
     size_t remaining = line.length;
     while (remaining > 0) {
@@ -97,11 +104,37 @@ void guest_print_json(int fd, NSDictionary *object) {
     }
 }
 
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_users;
+static bool audio_recording;
+
+bool guest_audio_claim(bool recording) {
+    pthread_mutex_lock(&audio_lock);
+    bool ok = audio_users == 0 || (!recording && !audio_recording);
+    if (ok) {
+        audio_users++;
+        audio_recording = recording;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    return ok;
+}
+
+void guest_audio_release(void) {
+    pthread_mutex_lock(&audio_lock);
+    if (audio_users > 0 && --audio_users == 0)
+        audio_recording = false;
+    pthread_mutex_unlock(&audio_lock);
+}
+
 NSData *guest_read_fd(int fd, size_t limit) {
     NSMutableData *data = [NSMutableData data];
     char buffer[GUEST_IO_CHUNK];
     for (;;) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
+        // A guest signal interrupts the read; give up when it cancelled the
+        // command, so a never-closed pipe cannot hold it.
+        if (n < 0 && errno == EINTR && guest_cancelled())
+            return nil;
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0)
@@ -116,31 +149,107 @@ NSData *guest_read_fd(int fd, size_t limit) {
 
 // --- UI ---
 
-UIViewController *guest_presenter(void) {
+#define GUEST_UI_SETTLE 3.0
+#define GUEST_UI_POLL 0.1
+#define GUEST_UI_VERIFY 1.0
+#define GUEST_UI_DISMISS_LIMIT 10.0
+
+bool guest_on_main(double seconds, void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+        return true;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        block();
+        dispatch_semaphore_signal(done);
+    });
+    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (seconds * NSEC_PER_SEC))) == 0;
+}
+
+static UIWindow *foreground_window(bool *inactive) {
     UIApplication *application = UIApplication.sharedApplication;
+    *inactive = application.applicationState == UIApplicationStateInactive;
     if (application.applicationState != UIApplicationStateActive)
         return nil;
     UIWindow *window = nil;
     for (UIScene *scene in application.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundInactive)
+            *inactive = true;
         if (scene.activationState != UISceneActivationStateForegroundActive ||
                 ![scene isKindOfClass:UIWindowScene.class])
             continue;
+        // Windows below the normal level (the headless web sessions) never
+        // present anything.
         for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
+            if (candidate.windowLevel < UIWindowLevelNormal)
+                continue;
             if (candidate.isKeyWindow || window == nil)
                 window = candidate;
         }
     }
+    return window;
+}
+
+static UIViewController *top_controller(UIWindow *window) {
     UIViewController *controller = window.rootViewController;
-    while (controller.presentedViewController != nil && !controller.presentedViewController.isBeingDismissed)
+    while (controller.presentedViewController != nil)
         controller = controller.presentedViewController;
     return controller;
 }
 
-int guest_run_ui(double seconds, guest_ui_start start) {
+UIViewController *guest_presenter(void) {
+    bool inactive;
+    return top_controller(foreground_window(&inactive));
+}
+
+// Main thread. Calls ready with a controller that can present now, waiting up
+// to settle seconds while the app is briefly inactive (a system prompt, Control
+// Center) or while another presentation or dismissal is still animating.
+// ready gets nil when the app is not in the foreground or never settles.
+static void when_presentable(double settle, void (^ready)(UIViewController *presenter)) {
+    bool inactive = false;
+    UIViewController *top = top_controller(foreground_window(&inactive));
+    bool moving = top != nil && (top.isBeingPresented || top.isBeingDismissed || top.transitionCoordinator != nil);
+    if (top != nil && !moving) {
+        ready(top);
+        return;
+    }
+    if (settle <= 0 || (top == nil && !inactive && UIApplication.sharedApplication.applicationState ==
+            UIApplicationStateBackground)) {
+        ready(nil);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        when_presentable(settle - GUEST_UI_POLL, ready);
+    });
+}
+
+bool guest_foreground(double settle) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL active = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        when_presentable(settle, ^(UIViewController *presenter) {
+            active = presenter != nil;
+            dispatch_semaphore_signal(done);
+        });
+    });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t) ((settle + GUEST_UI_SETTLE) * NSEC_PER_SEC))) != 0)
+        return false;
+    return active;
+}
+
+// Main thread: true while a guest command shows UI. Guest UI is shown one at
+// a time, so a timeout or Close never tears down another command's sheet.
+static BOOL ui_in_use;
+
+int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start start, void (^tick)(void)) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // Main-thread state: the first of finish and the timeout wins.
     __block int status = 0;
-    __block BOOL finished = NO;
+    __block BOOL finished = NO, owner = NO, verified = NO;
     __block UIViewController *shown = nil;
     void (^finish)(int) = ^(int result) {
         if (finished)
@@ -148,72 +257,155 @@ int guest_run_ui(double seconds, guest_ui_start start) {
         finished = YES;
         status = result;
         shown = nil;
+        if (owner)
+            ui_in_use = NO;
         dispatch_semaphore_signal(done);
     };
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *presenter = guest_presenter();
-        if (presenter == nil) {
-            finish(GUEST_EXIT_BACKGROUND);
+        if (ui_in_use) {
+            finish(GUEST_EXIT_BUSY);
             return;
         }
-        UIViewController *presented = start(presenter, finish);
-        if (!finished)
+        ui_in_use = owner = YES;
+        when_presentable(GUEST_UI_SETTLE, ^(UIViewController *presenter) {
+            if (finished)
+                return;
+            if (presenter == nil) {
+                finish(GUEST_EXIT_BACKGROUND);
+                return;
+            }
+            UIViewController *presented = start(presenter, finish);
+            if (finished || presented == nil)
+                return;
             shown = presented;
+            // UIKit refuses a presentation silently (no completion, no
+            // callbacks) when the presenter is busy; do not wait forever.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_VERIFY * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                if (!finished && shown == presented && presented.presentingViewController == nil) {
+                    finish(GUEST_EXIT_UI_FAILED);
+                    return;
+                }
+                verified = YES;
+            });
+        });
     });
-    if (!guest_wait(done, seconds)) {
+    double waited = 0;
+    bool timed_out = false;
+    for (;;) {
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC))) == 0)
+            break;
+        waited += GUEST_UI_POLL;
+        // An alert torn down from outside (another command dismissing what
+        // it was presented on) never calls its handlers; end the command
+        // instead of waiting for its timeout. Only alerts: other sheets may
+        // legitimately finish some time after they are dismissed.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!finished && verified && [shown isKindOfClass:UIAlertController.class] &&
+                    shown.presentingViewController == nil)
+                finish(GUEST_EXIT_UI_LOST);
+        });
+        if (tick != NULL)
+            tick();
+        if (guest_cancelled() || (seconds > 0 && waited >= seconds)) {
+            timed_out = true;
+            break;
+        }
+    }
+    if (timed_out) {
+        // Dismiss the command's own UI and report once it is gone, so the next
+        // command does not meet a presentation still animating away.
         dispatch_async(dispatch_get_main_queue(), ^{
             if (finished)
                 return;
             UIViewController *visible = shown;
-            finish(GUEST_EXIT_TIMEOUT);
-            [visible.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+            UIViewController *presenting = visible.presentingViewController;
+            if (presenting == nil) {
+                finish(GUEST_EXIT_TIMEOUT);
+                return;
+            }
+            [presenting dismissViewControllerAnimated:YES completion:^{
+                finish(GUEST_EXIT_TIMEOUT);
+            }];
         });
-        // Not cancellable: the dismissal above always finishes promptly.
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t) (GUEST_UI_DISMISS_LIMIT * NSEC_PER_SEC))) != 0)
+            return GUEST_EXIT_TIMEOUT;
+    }
+    if (tick != NULL)
+        tick();
+    if (guest_cancelled())
+        return status;
+    switch (status) {
+        case GUEST_EXIT_BACKGROUND:
+            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            break;
+        case GUEST_EXIT_BUSY:
+            dprintf(stderr_fd, "%s: another command is showing a sheet or alert; try again when it is closed\n", name);
+            break;
+        case GUEST_EXIT_TIMEOUT:
+            dprintf(stderr_fd, "%s: no answer within %g s\n", name, seconds);
+            break;
+        case GUEST_EXIT_UI_FAILED:
+            dprintf(stderr_fd, "%s: the system did not show the sheet\n", name);
+            status = 1;
+            break;
+        case GUEST_EXIT_UI_LOST:
+            dprintf(stderr_fd, "%s: the sheet was closed without an answer\n", name);
+            status = 1;
+            break;
     }
     return status;
 }
 
 // --- Files ---
 
-// The guest path for an argument, or NULL when the argument names a host file
-// outside the root filesystem (a bind mount), which is used directly.
-static const char *guest_path(const char *argument) {
-    if (argument[0] != '/')
-        return argument;
-    const char *source = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    size_t length = source != NULL ? strlen(source) : 0;
-    if (length > 0 && strncmp(argument, source, length) == 0 && argument[length] == '/')
-        return argument + length;
-    return NULL;
-}
-
-static NSString *guest_error(const char *argument, long err) {
-    return [NSString stringWithFormat:@"%@: %s", guest_string(argument), strerror((int) -err)];
-}
-
-NSData *guest_read_file(const char *argument, size_t limit, NSString **error) {
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        NSError *readError = nil;
-        NSData *data = [NSData dataWithContentsOfFile:guest_string(argument) options:0 error:&readError];
-        if (data == nil)
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), readError.localizedDescription];
-        else if (data.length > limit)
-            *error = [NSString stringWithFormat:@"%@: file is too large", guest_string(argument)];
-        return data.length > limit ? nil : data;
+// Built-in commands receive argv untranslated, so a file argument is always a
+// guest path, absolute or relative to the guest working directory. It is only
+// ever opened through the guest VFS, which also resolves bind mounts; there is
+// no host-path fallback, and messages show the guest path.
+static NSString *guest_errno_text(long err) {
+    switch (-err) {
+        case 1: case 13: return @"Permission denied";
+        case 2: return @"No such file or directory";
+        case 5: return @"Input/output error";
+        case 12: return @"Out of memory";
+        case 17: return @"File exists";
+        case 20: return @"Not a directory";
+        case 21: return @"Is a directory";
+        case 27: return @"File too large";
+        case 28: return @"No space left on device";
+        case 30: return @"Read-only file system";
+        case 36: return @"File name too long";
+        case 40: return @"Too many levels of symbolic links";
     }
+    return [NSString stringWithFormat:@"error %ld", -err];
+}
+
+static NSString *guest_error(const char *path, long err) {
+    return [NSString stringWithFormat:@"%@: %@", guest_string(path), guest_errno_text(err)];
+}
+
+// Opens a regular file for reading, or sets *error.
+static struct fd *open_regular(const char *path, NSString **error) {
     struct fd *fd = generic_open(path, O_RDONLY_, 0);
     if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
-        return nil;
+        *error = guest_error(path, PTR_ERR(fd));
+        return NULL;
     }
     struct statbuf stat;
     if (fd->mount->fs->fstat(fd, &stat) < 0 || (stat.mode & S_IFMT) != S_IFREG || fd->ops->read == NULL) {
         fd_close(fd);
-        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(argument)];
-        return nil;
+        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(path)];
+        return NULL;
     }
+    return fd;
+}
+
+NSData *guest_read_file(const char *path, size_t limit, NSString **error) {
+    struct fd *fd = open_regular(path, error);
+    if (fd == NULL)
+        return nil;
     NSMutableData *data = [NSMutableData data];
     char *buffer = malloc(GUEST_IO_CHUNK);
     ssize_t n = 0;
@@ -227,26 +419,17 @@ NSData *guest_read_file(const char *argument, size_t limit, NSString **error) {
     free(buffer);
     fd_close(fd);
     if (buffer == NULL || n < 0) {
-        *error = n == _EFBIG ? [NSString stringWithFormat:@"%@: file is too large", guest_string(argument)] :
-                guest_error(argument, buffer == NULL ? _ENOMEM : n);
+        *error = n == _EFBIG ? [NSString stringWithFormat:@"%@: file is too large", guest_string(path)] :
+                guest_error(path, buffer == NULL ? _ENOMEM : n);
         return nil;
     }
     return data;
 }
 
-bool guest_write_file(const char *argument, NSData *data, NSString **error) {
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        NSError *writeError = nil;
-        if (![data writeToFile:guest_string(argument) options:NSDataWritingAtomic error:&writeError]) {
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), writeError.localizedDescription];
-            return false;
-        }
-        return true;
-    }
+bool guest_write_file(const char *path, NSData *data, NSString **error) {
     struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
     if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
+        *error = guest_error(path, PTR_ERR(fd));
         return false;
     }
     const char *bytes = data.bytes;
@@ -259,50 +442,79 @@ bool guest_write_file(const char *argument, NSData *data, NSString **error) {
     }
     fd_close(fd);
     if (remaining > 0) {
-        *error = guest_error(argument, n < 0 ? n : _EIO);
+        *error = guest_error(path, n < 0 ? n : _EIO);
         return false;
     }
     return true;
 }
 
-NSURL *guest_copy_to_temporary(const char *argument, NSString **error) {
+bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error) {
+    FILE *in = fopen(source.fileSystemRepresentation, "rb");
+    if (in == NULL) {
+        *error = [NSString stringWithFormat:@"cannot read %@", source.lastPathComponent];
+        return false;
+    }
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
+    if (IS_ERR(fd)) {
+        fclose(in);
+        *error = guest_error(path, PTR_ERR(fd));
+        return false;
+    }
+    char *buffer = malloc(GUEST_IO_CHUNK);
+    long err = buffer == NULL ? _ENOMEM : 0;
+    size_t got;
+    while (err == 0 && (got = fread(buffer, 1, GUEST_IO_CHUNK, in)) > 0) {
+        size_t done = 0;
+        while (done < got) {
+            ssize_t n = fd->ops->write != NULL ? fd->ops->write(fd, buffer + done, got - done) : _EIO;
+            if (n <= 0) {
+                err = n < 0 ? n : _EIO;
+                break;
+            }
+            done += (size_t) n;
+        }
+    }
+    if (err == 0 && ferror(in))
+        err = _EIO;
+    free(buffer);
+    fclose(in);
+    fd_close(fd);
+    if (err != 0) {
+        *error = guest_error(path, err);
+        return false;
+    }
+    return true;
+}
+
+bool guest_exists(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, false) == 0;
+}
+
+bool guest_is_directory(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, true) == 0 && (stat.mode & S_IFMT) == S_IFDIR;
+}
+
+NSURL *guest_copy_to_temporary(const char *path, NSString **error) {
+    struct fd *fd = open_regular(path, error);
+    if (fd == NULL)
+        return nil;
     NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:
             [@"termios-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-    NSString *name = guest_string(argument).lastPathComponent;
+    NSString *name = guest_string(path).lastPathComponent;
     if (name.length == 0 || [name isEqualToString:@"/"] || [name isEqualToString:@".."])
         name = @"file";
     NSError *fileError = nil;
     if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES
             attributes:nil error:&fileError]) {
+        fd_close(fd);
         *error = fileError.localizedDescription;
         return nil;
     }
     NSURL *url = [NSURL fileURLWithPath:[directory stringByAppendingPathComponent:name]];
-    const char *path = guest_path(argument);
-    if (path == NULL) {
-        if (![NSFileManager.defaultManager copyItemAtURL:[NSURL fileURLWithPath:guest_string(argument)]
-                toURL:url error:&fileError]) {
-            *error = [NSString stringWithFormat:@"%@: %@", guest_string(argument), fileError.localizedDescription];
-            guest_remove_temporary(url);
-            return nil;
-        }
-        return url;
-    }
     // Guest symlinks and metadata live in the fakefs database, so the backing
     // file on disk is not always the content; read through the guest VFS.
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
-    if (IS_ERR(fd)) {
-        *error = guest_error(argument, PTR_ERR(fd));
-        guest_remove_temporary(url);
-        return nil;
-    }
-    struct statbuf stat;
-    if (fd->mount->fs->fstat(fd, &stat) < 0 || (stat.mode & S_IFMT) != S_IFREG || fd->ops->read == NULL) {
-        fd_close(fd);
-        *error = [NSString stringWithFormat:@"%@: not a regular file", guest_string(argument)];
-        guest_remove_temporary(url);
-        return nil;
-    }
     FILE *out = fopen(url.fileSystemRepresentation, "wx");
     char *buffer = malloc(GUEST_IO_CHUNK);
     ssize_t n = out != NULL && buffer != NULL ? 0 : _EIO;
@@ -313,7 +525,7 @@ NSURL *guest_copy_to_temporary(const char *argument, NSString **error) {
     if (out != NULL && fclose(out) != 0 && n == 0)
         n = _EIO;
     if (n < 0) {
-        *error = guest_error(argument, n);
+        *error = guest_error(path, n);
         guest_remove_temporary(url);
         return nil;
     }
