@@ -8,7 +8,27 @@
         return;
 
     const LIMIT = 500;
+    const TEXT_LIMIT = 4 * 1024 * 1024;
+    const TYPE_LIMIT = 10000;
+
+    // A page can shadow document.querySelectorAll, title, body and the rest
+    // with named elements (<form name="querySelectorAll">), so the driver
+    // keeps its own copies of the Document methods and getters.
+    const DOC = Document.prototype;
+    const getter = name => Object.getOwnPropertyDescriptor(DOC, name).get;
+    const qsa = DOC.querySelectorAll, fromPoint = DOC.elementFromPoint, exec = DOC.execCommand;
+    const docTitle = getter('title'), docBody = getter('body'), docRoot = getter('documentElement'),
+        docActive = getter('activeElement'), docReady = getter('readyState');
+    const all = selector => qsa.call(document, selector);
+    const root = () => docRoot.call(document);
+    const body = () => docBody.call(document);
+
+    // Element references count from a random base for each document, so a
+    // reference from an earlier page is reported as stale instead of
+    // silently naming a different element.
+    const base = 1000 + Math.floor(Math.random() * 900000) * 1000;
     const refs = [];
+    const refIds = new Map();
 
     function clip(text, limit) {
         text = text == null ? '' : String(text);
@@ -19,15 +39,14 @@
         return {error: code, message: message};
     }
 
-    // Element references are small integers, stable until the page is
-    // replaced by a navigation (each document has its own list).
     function refOf(el) {
-        let index = refs.indexOf(el);
-        if (index < 0) {
+        let id = refIds.get(el);
+        if (id === undefined) {
             refs.push(el);
-            index = refs.length - 1;
+            id = base + refs.length - 1;
+            refIds.set(el, id);
         }
-        return index + 1;
+        return id;
     }
 
     function visible(el) {
@@ -76,12 +95,21 @@
     // target: {ref: N} | {selector: CSS} | {text: STRING}
     function resolve(target) {
         if (target.ref) {
-            const el = refs[target.ref - 1];
+            if (target.ref < base || target.ref >= base + refs.length)
+                return 'stale';
+            const el = refs[target.ref - base];
             return el && el.isConnected ? [el] : [];
         }
         if (target.text != null) {
             const wanted = String(target.text).trim();
-            const candidates = Array.from(document.querySelectorAll(TEXT_CANDIDATES));
+            // textContent needs no layout, so it narrows the candidates before
+            // innerText is read (compared without case or spacing, which CSS
+            // can change).
+            const fold = text => String(text || '').replace(/\s+/g, ' ').toLowerCase();
+            const folded = fold(wanted);
+            const candidates = Array.from(all(TEXT_CANDIDATES)).filter(el =>
+                fold(el.textContent).includes(folded) || fold(el.value).includes(folded) ||
+                fold(el.getAttribute('aria-label')).includes(folded));
             const label = el => ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim();
             let matches = candidates.filter(el => label(el) === wanted);
             if (matches.length === 0)
@@ -90,14 +118,20 @@
             return matches.filter(el => !matches.some(other => other !== el && el.contains(other)));
         }
         try {
-            return Array.from(document.querySelectorAll(target.selector));
+            return Array.from(all(target.selector));
         } catch (e) {
             return null;
         }
     }
 
+    function stale(target) {
+        return failure('stale-reference', '@' + target.ref + ' belongs to an earlier page; query again');
+    }
+
     function one(target, needVisible) {
         const els = resolve(target);
+        if (els === 'stale')
+            return stale(target);
         if (els === null)
             return failure('bad-selector', 'not a valid CSS selector: ' + target.selector);
         if (els.length === 0)
@@ -122,15 +156,22 @@
     }
 
     function activate(el) {
+        if (el.disabled === true || el.getAttribute('aria-disabled') === 'true')
+            return failure('disabled', 'the element is disabled');
         el.scrollIntoView({block: 'center', inline: 'center'});
         const rect = el.getBoundingClientRect();
         const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        // Another element on top would receive a real tap.
+        const hit = fromPoint.call(document, x, y);
+        const obscured = !!hit && hit !== el && !el.contains(hit);
         for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
             mouse(el, type, x, y);
         if (typeof el.focus === 'function')
             el.focus();
         el.click();
-        return describe(el);
+        const result = describe(el);
+        result.obscured = obscured;
+        return result;
     }
 
     // Sets value through the prototype setter, so frameworks that track the
@@ -145,8 +186,9 @@
             el.value = value;
     }
 
+    // Returns false when a listener cancelled the event.
     function key(el, info, type) {
-        el.dispatchEvent(new KeyboardEvent(type, {key: info.key, code: info.code, keyCode: info.keyCode,
+        return el.dispatchEvent(new KeyboardEvent(type, {key: info.key, code: info.code, keyCode: info.keyCode,
             which: info.keyCode, bubbles: true, cancelable: true, composed: true}));
     }
 
@@ -164,6 +206,8 @@
     window.__termios = {
         query: function (target, limit) {
             const els = resolve(target);
+            if (els === 'stale')
+                return stale(target);
             if (els === null)
                 return failure('bad-selector', 'not a valid CSS selector: ' + target.selector);
             return {count: els.length, elements: els.slice(0, limit || 50).map(describe)};
@@ -175,7 +219,7 @@
         },
 
         clickAt: function (x, y) {
-            const el = document.elementFromPoint(x, y);
+            const el = fromPoint.call(document, x, y);
             if (!el)
                 return failure('no-such-element', 'nothing at ' + x + ',' + y);
             for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
@@ -189,12 +233,14 @@
             if (found.error)
                 return found;
             const el = found.element;
+            if (text.length > TYPE_LIMIT)
+                return failure('too-long', 'type takes at most ' + TYPE_LIMIT + ' characters; use fill for more');
             el.focus();
             for (const ch of Array.from(text)) {
                 const info = {key: ch, code: '', keyCode: ch.charCodeAt(0)};
                 key(el, info, 'keydown');
                 // insertText fires beforeinput and input like real typing.
-                if (!document.execCommand('insertText', false, ch)) {
+                if (!exec.call(document, 'insertText', false, ch)) {
                     setValue(el, (el.value || '') + ch);
                     el.dispatchEvent(new InputEvent('input', {bubbles: true, data: ch, inputType: 'insertText'}));
                 }
@@ -264,33 +310,48 @@
                 window.scrollBy(dx || 0, dy || 0);
             }
             return {scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY),
-                width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight};
+                width: root().scrollWidth, height: root().scrollHeight};
         },
 
+        // Only Enter in an input has a default action here (submitting its
+        // form, unless a keydown listener cancelled it); other keys are
+        // events only.
         press: function (info) {
-            const el = document.activeElement || document.body;
-            key(el, info, 'keydown');
+            const el = docActive.call(document) || body();
+            const allowed = key(el, info, 'keydown');
             if (info.key.length === 1)
                 key(el, info, 'keypress');
             let submitted = false;
-            if (info.key === 'Enter' && el && el.tagName === 'INPUT')
+            if (allowed && info.key === 'Enter' && el && el.tagName === 'INPUT')
                 submitted = submitFrom(el);
             key(el, info, 'keyup');
-            return {target: el === document.body ? 'body' : describe(el), submitted: submitted};
+            return {target: el === body() ? 'body' : describe(el), submitted: submitted, cancelled: !allowed};
         },
 
         text: function (target) {
-            if (!target)
-                return {text: document.body ? document.body.innerText : ''};
-            const found = one(target, false);
-            return found.error ? found : {text: found.element.innerText || found.element.textContent || ''};
+            let text;
+            if (!target) {
+                text = body() ? body().innerText : '';
+            } else {
+                const found = one(target, false);
+                if (found.error)
+                    return found;
+                text = found.element.innerText || found.element.textContent || '';
+            }
+            return text.length > TEXT_LIMIT ? {text: text.slice(0, TEXT_LIMIT), truncated: true} : {text: text};
         },
 
         html: function (target) {
-            if (!target)
-                return {html: document.documentElement.outerHTML};
-            const found = one(target, false);
-            return found.error ? found : {html: found.element.outerHTML};
+            let html;
+            if (!target) {
+                html = root().outerHTML;
+            } else {
+                const found = one(target, false);
+                if (found.error)
+                    return found;
+                html = found.element.outerHTML;
+            }
+            return html.length > TEXT_LIMIT ? {html: html.slice(0, TEXT_LIMIT), truncated: true} : {html: html};
         },
 
         // Resolves once a visible element matches, or after timeoutMs.
@@ -299,6 +360,8 @@
                 const started = Date.now();
                 (function poll() {
                     const els = resolve(target);
+                    if (els === 'stale')
+                        return resolveWait(stale(target));
                     if (els === null)
                         return resolveWait(failure('bad-selector', 'not a valid CSS selector: ' + target.selector));
                     const el = els.find(visible);
@@ -313,8 +376,9 @@
         },
 
         state: function () {
-            return {readyState: document.readyState, url: location.href, title: document.title,
-                width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight,
+            const element = root();
+            return {readyState: docReady.call(document), url: location.href, title: docTitle.call(document),
+                width: element ? element.scrollWidth : 0, height: element ? element.scrollHeight : 0,
                 viewportWidth: window.innerWidth, viewportHeight: window.innerHeight};
         },
 
@@ -322,6 +386,9 @@
             const found = one(target, true);
             if (found.error)
                 return found;
+            // In view before measuring; the app clips the rectangle to the
+            // view.
+            found.element.scrollIntoView({block: 'center', inline: 'center'});
             const rect = found.element.getBoundingClientRect();
             return {x: rect.left, y: rect.top, width: rect.width, height: rect.height};
         },
