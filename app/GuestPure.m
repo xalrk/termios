@@ -74,10 +74,13 @@ NSString *guest_url_refusal(NSURL *url, bool other_apps) {
         // Shortcuts, the settings, this app, and every installer's
         // install link (TrollStore's apple-magnifier, TestFlight and the
         // sideloading apps): installing goes through termios install-ipa.
+        // The single source of truth is hard_denied in GuestPolicyCore.c
+        // (the permission core); keep this list identical to it until the
+        // handlers ask the core directly.
         denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
                 @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
                 @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
-                @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
+                @"termios", @"ictrl", @"file", @"javascript", @"data", @"blob", @"about"]];
     });
     NSString *scheme = url.scheme.lowercaseString;
     if (url == nil || scheme.length == 0)

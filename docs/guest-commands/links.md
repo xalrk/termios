@@ -19,7 +19,8 @@ itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
 `livecontainer3`, `sidestore`, `altstore`, `altstore-classic`,
 `itms-services`, `itms-beta`, `apple-magnifier` (TrollStore), `esign`,
 `scarlet`, `feather`, `ksign`, `gbox`, `prefs`, `app-prefs`, `termios`,
-`file`, `javascript`, `data`, `blob` and `about`. The list of installers is
+`ictrl`, `file`, `javascript`, `data`, `blob` and `about`, the same list the
+permission core refuses. The list of installers is
 necessarily incomplete; a permission policy that allows only chosen schemes
 is the complete answer.
 Shortcuts and installers are reached only through `termios shortcut` and
