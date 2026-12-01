@@ -121,7 +121,7 @@ static void finish_run(struct native_run *run, int status, bool from_entry) {
     pthread_mutex_unlock(&run_lock);
 }
 
-static void park_thread(void) __attribute__((noreturn));
+static void park_thread(void) __attribute__((__noreturn__));
 static void park_thread(void) {
     for (;;)
         pause();
@@ -129,7 +129,7 @@ static void park_thread(void) {
 
 // --- Replacements for the program's imports ---
 
-static void native_exit_common(int status, const void *caller) __attribute__((noreturn));
+static void native_exit_common(int status, const void *caller) __attribute__((__noreturn__));
 static void native_exit_common(int status, const void *caller) {
     // stdio buffers are shared with the app and descriptors 0-2 are restored
     // when the run completes, so flush now while they still reach the guest.
@@ -148,17 +148,17 @@ static void native_exit_common(int status, const void *caller) {
     park_thread();
 }
 
-static void native_exit(int status) __attribute__((noreturn));
+static void native_exit(int status) __attribute__((__noreturn__));
 static void native_exit(int status) {
     native_exit_common(status, __builtin_return_address(0));
 }
 
-static void native__exit(int status) __attribute__((noreturn));
+static void native__exit(int status) __attribute__((__noreturn__));
 static void native__exit(int status) {
     native_exit_common(status, __builtin_return_address(0));
 }
 
-static void native__Exit(int status) __attribute__((noreturn));
+static void native__Exit(int status) __attribute__((__noreturn__));
 static void native__Exit(int status) {
     native_exit_common(status, __builtin_return_address(0));
 }
