@@ -1,0 +1,14 @@
+{
+  "name": "termios-setup-npm-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Small pure-JavaScript project used by the guest compatibility checks",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ms": "2.1.3",
+    "semver": "7.7.2"
+  }
+}
