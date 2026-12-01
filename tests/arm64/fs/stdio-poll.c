@@ -291,7 +291,11 @@ static void matrix(void) {
     // tmpfs. /proc/ish/version exists only in the emulator; natively the same
     // kind of file (a procfs regular file) stands in for it.
     int up = open("/proc/uptime", O_RDONLY);
+    // The emulator has no /proc/self/status yet; /proc/meminfo is the same
+    // kind of file there.
     int status = open("/proc/self/status", O_RDONLY);
+    if (status < 0)
+        status = open("/proc/meminfo", O_RDONLY);
     int ish = open("/proc/ish/version", O_RDONLY);
     if (ish < 0)
         ish = open("/proc/self/stat", O_RDONLY);
@@ -306,7 +310,7 @@ static void matrix(void) {
     mkdir(tdir, 0700);
     bool mounted = mount("tmpfs", tdir, "tmpfs", 0, NULL) == 0;
     char tpath[64];
-    snprintf(tpath, sizeof(tpath), "%s/f", mounted ? tdir : "/dev/shm/stdio-poll");
+    snprintf(tpath, sizeof(tpath), "%s/stdio-poll-f", mounted ? tdir : "/dev/shm");
     int tmp = open(tpath, O_RDWR | O_CREAT | O_TRUNC, 0600);
     unlink(tpath);
     matrix_one("tmpfs-file", tmp);

@@ -139,8 +139,15 @@ static ssize_t mqfd_write(struct fd *fd, const void *buf, size_t bufsize);
 static int mqfd_close(struct fd *fd);
 static int mqfd_getflags(struct fd *fd);
 static int mqfd_setflags(struct fd *fd, dword_t flags);
+// Message-queue readiness is not modelled; never ready keeps poll/select
+// from spinning (fds without a poll operation are always ready in fs/poll.c).
+static int mqfd_poll(struct fd *fd) {
+    (void) fd;
+    return 0;
+}
 static const struct fd_ops mqfd_ops = {
     .read = mqfd_read,
+    .poll = mqfd_poll,
     .write = mqfd_write,
     .close = mqfd_close,
     .getflags = mqfd_getflags,
