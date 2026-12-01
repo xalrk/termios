@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: lua
 # summary: Lua 5.4 and LuaRocks
 # packages: lua5.4 luarocks5.4

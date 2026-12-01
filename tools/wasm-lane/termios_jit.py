@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""termios-jit: run a supported tool in the JIT lane, or the guest's own copy
+"""termios jit: run a supported tool in the JIT lane, or the guest's own copy
 when the lane is unavailable.
 
-  termios-jit tsc [TSC ARGS...]        e.g. termios-jit tsc --noEmit -p .
-  termios-jit esbuild [ESBUILD ARGS...]
+  termios jit tsc [TSC ARGS...]        e.g. termios jit tsc --noEmit -p .
+  termios jit esbuild [ESBUILD ARGS...]
 
 The front end collects the project's files, sends them to the lane through a
 transport, prints the tool's output and exits with the tool's status. Files
@@ -326,7 +326,7 @@ def exchange(transport, request_bytes, timeout):
                 return None
             with open(response_path, "rb") as f:
                 return f.read()
-    raise SystemExit("termios-jit: unknown transport " + transport)
+    raise SystemExit("termios jit: unknown transport " + transport)
 
 
 # --- Main flow ---
@@ -389,15 +389,15 @@ def run_lane(tool, args, cwd, transport, stats):
 
 def fallback(tool, args, cwd, reason):
     if os.environ.get("TERMIOS_JIT_FALLBACK") == "0":
-        print("termios-jit: lane unavailable (%s)" % reason, file=sys.stderr)
+        print("termios jit: lane unavailable (%s)" % reason, file=sys.stderr)
         return EX_UNAVAILABLE
     local = find_up(cwd, "node_modules/.bin/" + TOOLS[tool]["bin"])
     program = local or shutil.which(TOOLS[tool]["bin"])
     if not program:
-        print("termios-jit: lane unavailable (%s) and no local %s" % (reason, tool), file=sys.stderr)
+        print("termios jit: lane unavailable (%s) and no local %s" % (reason, tool), file=sys.stderr)
         return 127
     if os.environ.get("TERMIOS_JIT_STATS") == "1":
-        print("termios-jit: running %s locally (%s)" % (program, reason), file=sys.stderr)
+        print("termios jit: running %s locally (%s)" % (program, reason), file=sys.stderr)
     sys.stdout.flush()
     os.execv(program, [program] + args)
 
@@ -408,7 +408,7 @@ def main(argv):
         return 0 if len(argv) >= 2 else 2
     tool, args = argv[1], argv[2:]
     if tool not in TOOLS:
-        print("termios-jit: unsupported tool %r (supported: %s)" % (tool, ", ".join(sorted(TOOLS))), file=sys.stderr)
+        print("termios jit: unsupported tool %r (supported: %s)" % (tool, ", ".join(sorted(TOOLS))), file=sys.stderr)
         return 2
     cwd = os.getcwd()
     if os.environ.get("TERMIOS_JIT") == "off":
@@ -428,7 +428,7 @@ def main(argv):
         with open(os.environ["TERMIOS_JIT_RESULT"], "w") as f:
             json.dump(dict(response, front_end=timing), f, indent=1)
     if response.get("status") == "cancelled":
-        print("termios-jit: cancelled", file=sys.stderr)
+        print("termios jit: cancelled", file=sys.stderr)
         return 130
     if response.get("status") != "ok":
         error = response.get("error") or {}
@@ -436,14 +436,14 @@ def main(argv):
     try:
         write_outputs(response, blobs, root)
     except LaneRefused as e:
-        print("termios-jit: %s" % e, file=sys.stderr)
+        print("termios jit: %s" % e, file=sys.stderr)
         return 1
     sys.stdout.write(response.get("stdout") or "")
     sys.stdout.flush()
     sys.stderr.write(response.get("stderr") or "")
     if stats:
         lane = response.get("timing") or {}
-        print("termios-jit: %s in lane: run %.0f ms, lane total %.0f ms, front end collect %.0f ms, "
+        print("termios jit: %s in lane: run %.0f ms, lane total %.0f ms, front end collect %.0f ms, "
               "%d files, %d bytes sent, %d round(s)" % (
                   tool, lane.get("run_ms", 0), lane.get("total_ms", 0), timing.get("collect_ms", 0),
                   timing.get("files", 0), timing.get("request_bytes", 0), timing.get("rounds", 0)),

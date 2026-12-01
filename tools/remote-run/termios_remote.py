@@ -1,4 +1,4 @@
-"""termios-remote: run heavy commands on a faster machine over ssh.
+"""termios remote: run heavy commands on a faster machine over ssh.
 
 The project tree is mirrored to the build host with rsync, the command runs
 there in the mirrored working directory, and declared outputs come back.
@@ -25,7 +25,7 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 VERSION = "0.1.0"
-PROG = "termios-remote"
+PROG = "termios remote"
 POLICY_FILE = ".termios-remote.toml"
 IGNORE_FILE = ".termios-remote-ignore"
 PARTIAL_DIR = ".termios-remote-partial"
@@ -160,7 +160,7 @@ def helper_source():
         if os.path.isfile(cand):
             with open(cand, "rb") as f:
                 return f.read()
-    raise ToolError("remote-helper.sh not found next to the termios-remote script")
+    raise ToolError("remote-helper.sh not found next to the termios remote script")
 
 
 def helper_id(data):
@@ -235,7 +235,7 @@ def load_hosts():
 
 
 def save_hosts(default, hosts):
-    lines = ["# termios-remote build hosts; written by `termios-remote setup`.", ""]
+    lines = ["# termios remote build hosts; written by `termios remote setup`.", ""]
     if default:
         lines.append(f"default = {toml_value(default)}")
         lines.append("")
@@ -1468,7 +1468,7 @@ Key-based login to {dest} is not set up. Run these commands yourself:
   ssh-copy-id -i ~/.ssh/id_ed25519.pub {dest}
 
 If ssh-copy-id is missing, append ~/.ssh/id_ed25519.pub to ~/.ssh/authorized_keys
-on the build host. Then run `{prog} setup {dest}` again. termios-remote never
+on the build host. Then run `{prog} setup {dest}` again. termios remote never
 asks for or stores passwords."""
 
 HOSTKEY_HELP = """\
@@ -1548,7 +1548,7 @@ def do_setup(args):
 
 SHIM_TEMPLATE = """#!/bin/sh
 {marker} for {name}
-# Runs {name} through termios-remote unless TERMIOS_REMOTE_DEPTH or
+# Runs {name} through termios remote unless TERMIOS_REMOTE_DEPTH or
 # TERMIOS_REMOTE_OFF is set, in which case the next {name} on PATH runs.
 if [ -z "${{TERMIOS_REMOTE_DEPTH:-}}" ] && [ -z "${{TERMIOS_REMOTE_OFF:-}}" ]; then
     TERMIOS_REMOTE_SHIM_DIR={qdir}
@@ -1581,7 +1581,7 @@ def do_wrap(args):
         if os.path.exists(path):
             with open(path, errors="replace") as f:
                 if SHIM_MARKER not in f.read(200):
-                    raise ToolError(f"{path} exists and is not a termios-remote shim")
+                    raise ToolError(f"{path} exists and is not a termios remote shim")
         text = SHIM_TEMPLATE.format(marker=SHIM_MARKER, name=name, qname=shq(name).decode(),
                                     qdir=shq(d).decode(), prog=shq(prog).decode())
         write_atomic(path, text)

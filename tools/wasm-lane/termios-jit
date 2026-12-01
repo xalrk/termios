@@ -1,5 +1,5 @@
 #!/bin/sh
-# termios-jit TOOL [ARGS...]: run TOOL in the JIT lane when it is available,
+# termios jit TOOL [ARGS...]: run TOOL in the JIT lane when it is available,
 # otherwise the guest's own copy. The work is done by termios_jit.py; without
 # python3 this wrapper runs the guest tool directly.
 self=$0
@@ -15,7 +15,7 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$here/termios_jit.py" ]; then
     exec python3 "$here/termios_jit.py" "$@"
 fi
 if [ $# -lt 1 ]; then
-    echo "usage: termios-jit TOOL [ARGS...]" >&2
+    echo "usage: termios jit TOOL [ARGS...]" >&2
     exit 2
 fi
 tool=$1

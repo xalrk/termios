@@ -10,7 +10,7 @@
 #     Node (flags injected by kernel/exec.c);
 #   - the TypeScript 7 native linux-arm64 binary in the guest;
 #   - esbuild (Alpine's native package) bundling the project;
-#   - the termios-jit front end collecting and hashing the file set.
+#   - the termios jit front end collecting and hashing the file set.
 # Writes JSON to $1 (default guest-bench.json) and a Markdown table to $2.
 set -euo pipefail
 
@@ -122,7 +122,7 @@ labels = {
     "guest_tsgo": "Guest: TypeScript 7.0.2 native linux-arm64 binary (interpreted)",
     "guest_tsgo_single": "Guest: TypeScript 7.0.2, --singleThreaded",
     "guest_esbuild": "Guest: Alpine esbuild bundling the project",
-    "guest_frontend_collect": "Guest: termios-jit collecting and hashing the file set",
+    "guest_frontend_collect": "Guest: termios jit collecting and hashing the file set",
 }
 lines = ["## Termios guest timing (interpreter, this runner)", "",
          "Guest Node runs with: `%s`. Guest versions: %s. tsc 6 diagnostics equal the host run: %s." % (

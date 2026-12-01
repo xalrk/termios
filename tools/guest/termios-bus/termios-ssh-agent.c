@@ -1,8 +1,8 @@
-// termios-ssh-agent: serves SSH_AUTH_SOCK in the guest and forwards each
+// termios ssh-agent: serves SSH_AUTH_SOCK in the guest and forwards each
 // agent message to the host bus service "ssh-agent". Keys stay on the host;
 // every signature passes the host's policy (docs/HOST_BUS.md).
 //
-//   termios-ssh-agent [-D] [-a SOCKET] [-s SERVICE] [-t SECONDS]
+//   termios ssh-agent [-D] [-a SOCKET] [-s SERVICE] [-t SECONDS]
 //
 // Without -D the agent detaches and prints shell commands that set
 // SSH_AUTH_SOCK and SSH_AGENT_PID, like ssh-agent(1). A refused or failed
@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
             case 's': service = optarg; break;
             case 't': timeout_s = (unsigned) atoi(optarg); break;
             default:
-                fprintf(stderr, "usage: termios-ssh-agent [-D] [-a SOCKET] [-s SERVICE] [-t SECONDS]\n");
+                fprintf(stderr, "usage: termios ssh-agent [-D] [-a SOCKET] [-s SERVICE] [-t SECONDS]\n");
                 return 2;
         }
     }
@@ -142,13 +142,13 @@ int main(int argc, char **argv) {
         const char *tmp = getenv("TMPDIR");
         snprintf(sock_dir, sizeof(sock_dir), "%s/termios-ssh-XXXXXX", tmp && *tmp ? tmp : "/tmp");
         if (mkdtemp(sock_dir) == NULL) {
-            perror("termios-ssh-agent: mkdtemp");
+            perror("termios ssh-agent: mkdtemp");
             return 1;
         }
         snprintf(sock_path, sizeof(sock_path), "%s/agent.%d", sock_dir, (int) getpid());
     } else {
         if (strlen(path) >= sizeof(sock_path)) {
-            fprintf(stderr, "termios-ssh-agent: socket path too long\n");
+            fprintf(stderr, "termios ssh-agent: socket path too long\n");
             return 2;
         }
         snprintf(sock_path, sizeof(sock_path), "%s", path);
@@ -157,14 +157,14 @@ int main(int argc, char **argv) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
     if (lfd < 0 || bind(lfd, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(lfd, 16) < 0) {
-        perror("termios-ssh-agent: socket");
+        perror("termios ssh-agent: socket");
         cleanup();
         return 1;
     }
     if (!foreground) {
         pid_t pid = fork();
         if (pid < 0) {
-            perror("termios-ssh-agent: fork");
+            perror("termios ssh-agent: fork");
             return 1;
         }
         if (pid > 0) {
@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
         if (client < 0) {
             if (errno == EINTR)
                 continue;
-            perror("termios-ssh-agent: accept");
+            perror("termios ssh-agent: accept");
             break;
         }
         pid_t pid = fork();

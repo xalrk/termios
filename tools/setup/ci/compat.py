@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run termios-setup profiles and everyday-command checks under the emulator
+"""Run termios setup profiles and everyday-command checks under the emulator
 and natively, and record the results as JSON.
 
   compat.py prepare --ish ISH --work DIR --repo REPO
@@ -470,9 +470,9 @@ def cmd_run(args):
 
     def install_and_checks(profile, snapshot_ready):
         row_i = {'id': f'install:{profile}', 'kind': 'install', 'profile': profile,
-                 'title': f'termios-setup apply {profile} --yes', 'slow': args.install_slow}
+                 'title': f'termios setup apply {profile} --yes', 'slow': args.install_slow}
         row_t = {'id': f'test:{profile}', 'kind': 'test', 'profile': profile,
-                 'title': f'termios-setup test {profile}', 'slow': 300}
+                 'title': f'termios setup test {profile}', 'slow': 300}
         check_rows = {cid: {'id': cid, 'kind': 'check', 'profile': profile, 'title': all_checks[cid]['title'],
                             'slow': all_checks[cid]['slow']}
                       for cid in wanted if all_checks[cid]['profile'] == profile}

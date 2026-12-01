@@ -4,7 +4,7 @@ runs jobs through the page's message protocol. Python standard library only.
 
   lane_host.py serve [--browser chromium|chrome-webdriver|safari] [--bridge-port N]
       Start the page in a browser and accept TLP1 job requests on
-      http://127.0.0.1:N/job (the test transport for termios-jit). Prints
+      http://127.0.0.1:N/job (the test transport for termios jit). Prints
       the bridge URL on its first line.
   lane_host.py client URL REQUEST RESPONSE
       Send one TLP1 request file to a running bridge and write the response

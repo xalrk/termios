@@ -1,5 +1,5 @@
 #!/bin/sh
-# Remote side of termios-remote. The client installs this file as
+# Remote side of termios remote. The client installs this file as
 # BASE/lib/helper-ID.sh on the build host and invokes it through ssh as
 #
 #   /bin/sh BASE/lib/helper-ID.sh SUBCOMMAND [ARG...]
@@ -22,7 +22,7 @@ trr_base=$(dirname "$trr_lib")
 trr_self=$trr_lib/$(basename "$0")
 
 trr_die() {
-    printf 'termios-remote (remote): %s\n' "$*" >&2
+    printf 'termios remote (remote): %s\n' "$*" >&2
     exit 125
 }
 
@@ -148,7 +148,7 @@ cmd_run() {
     if [ "$trr_genmode" = expect ]; then
         trr_have=$(cat "$trr_genfile" 2>/dev/null) || trr_have=''
         if [ "$trr_have" != "$trr_gen" ]; then
-            printf 'termios-remote (remote): tree generation mismatch\n' >&2
+            printf 'termios remote (remote): tree generation mismatch\n' >&2
             exit 254
         fi
     fi

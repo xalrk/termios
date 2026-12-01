@@ -1,9 +1,9 @@
-// termios-bus: guest client for the host bus (docs/HOST_BUS.md).
+// termios bus: guest client for the host bus (docs/HOST_BUS.md).
 //
-//   termios-bus [-t SECONDS] list
-//   termios-bus [-t SECONDS] call [-b] SERVICE METHOD [PARAMS]
-//   termios-bus [-t SECONDS] stream SERVICE METHOD [PARAMS]
-//   termios-bus [-t SECONDS] listen [-n COUNT] SERVICE METHOD [PARAMS]
+//   termios bus [-t SECONDS] list
+//   termios bus [-t SECONDS] call [-b] SERVICE METHOD [PARAMS]
+//   termios bus [-t SECONDS] stream SERVICE METHOD [PARAMS]
+//   termios bus [-t SECONDS] listen [-n COUNT] SERVICE METHOD [PARAMS]
 //
 // call prints the reply; with -b the params are read raw from standard input
 // and the raw reply is written to standard output. stream copies standard
@@ -36,10 +36,10 @@ static void on_signal(int sig) {
 }
 
 static void usage(void) {
-    fputs("usage: termios-bus [-t SECONDS] list\n"
-          "       termios-bus [-t SECONDS] call [-b] SERVICE METHOD [PARAMS]\n"
-          "       termios-bus [-t SECONDS] stream SERVICE METHOD [PARAMS]\n"
-          "       termios-bus [-t SECONDS] listen [-n COUNT] SERVICE METHOD [PARAMS]\n", stderr);
+    fputs("usage: termios bus [-t SECONDS] list\n"
+          "       termios bus [-t SECONDS] call [-b] SERVICE METHOD [PARAMS]\n"
+          "       termios bus [-t SECONDS] stream SERVICE METHOD [PARAMS]\n"
+          "       termios bus [-t SECONDS] listen [-n COUNT] SERVICE METHOD [PARAMS]\n", stderr);
     exit(EXIT_USAGE);
 }
 
@@ -58,13 +58,13 @@ static int exit_interrupted(void) {
 }
 
 static void print_error_frame(const struct tb_frame *f) {
-    fprintf(stderr, "termios-bus: %s\n", f->payload ? (const char *) f->payload : "error");
+    fprintf(stderr, "termios bus: %s\n", f->payload ? (const char *) f->payload : "error");
 }
 
 static int open_bus(struct tb_conn *c) {
     int err = tb_open(c);
     if (err < 0) {
-        fprintf(stderr, "termios-bus: cannot open %s: %s\n",
+        fprintf(stderr, "termios bus: cannot open %s: %s\n",
                 getenv("TERMIOS_BUS") ? getenv("TERMIOS_BUS") : TB_DEVICE, strerror(-err));
         exit(EXIT_UNAVAILABLE);
     }
@@ -121,7 +121,7 @@ static int cmd_call(int timeout_s, bool binary, const char *svc, const char *met
     if (binary) {
         raw = read_stdin_all(&len);
         if (raw == NULL || len > TB_MAX_PAYLOAD) {
-            fprintf(stderr, "termios-bus: params too large or unreadable\n");
+            fprintf(stderr, "termios bus: params too large or unreadable\n");
             return EXIT_USAGE;
         }
     }
@@ -132,11 +132,11 @@ static int cmd_call(int timeout_s, bool binary, const char *svc, const char *met
     if (err == -EINTR && interrupted)
         return exit_interrupted();
     if (err == -EINVAL && reply.payload == NULL) {
-        fprintf(stderr, "termios-bus: invalid service or method name\n");
+        fprintf(stderr, "termios bus: invalid service or method name\n");
         return EXIT_USAGE;
     }
     if (err < 0 && reply.payload == NULL) {
-        fprintf(stderr, "termios-bus: %s\n", strerror(-err));
+        fprintf(stderr, "termios bus: %s\n", strerror(-err));
         return exit_for_errno(-err);
     }
     if (err < 0) {
@@ -180,7 +180,7 @@ static int cmd_stream(int timeout_s, bool listen_only, long count, const char *s
     open_bus(&c);
     int64_t chan = tb_open_chan(&c, svc, method, params, params ? strlen(params) : 0, 0, 0);
     if (chan < 0) {
-        fprintf(stderr, "termios-bus: %s\n", chan == -EINVAL ? "invalid service or method name" : strerror((int) -chan));
+        fprintf(stderr, "termios bus: %s\n", chan == -EINVAL ? "invalid service or method name" : strerror((int) -chan));
         return chan == -EINVAL ? EXIT_USAGE : EXIT_UNAVAILABLE;
     }
     int64_t deadline = timeout_s ? tb_now_ms() + (int64_t) timeout_s * 1000 : -1;
@@ -198,7 +198,7 @@ static int cmd_stream(int timeout_s, bool listen_only, long count, const char *s
         if (deadline >= 0 && tb_now_ms() >= deadline) {
             tb_send(&c, TB_CLOSE, 0, (uint32_t) chan, 0, NULL, 0);
             finish(&c, (uint32_t) chan, tb_now_ms() + 2000);
-            fprintf(stderr, "termios-bus: timed out\n");
+            fprintf(stderr, "termios bus: timed out\n");
             return EXIT_TIMEOUT;
         }
         if (!listen_only && host_eof && in_eof) {

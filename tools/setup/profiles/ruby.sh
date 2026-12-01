@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: ruby
 # summary: Ruby and Bundler from Alpine; gems install into the home directory
 # packages: ruby ruby-bundler

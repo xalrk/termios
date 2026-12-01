@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""termios-mcp: a Model Context Protocol server for the Termios guest commands.
+"""termios mcp: a Model Context Protocol server for the Termios guest commands.
 
 The server speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and exposes
 the Termios guest commands (termios notify, termios dialog, termios preview
@@ -1429,24 +1429,24 @@ def default_config_path():
 def load_config(path, explicit):
     if not os.path.exists(path):
         if explicit:
-            raise SystemExit("termios-mcp: configuration file not found: %s" % path)
+            raise SystemExit("termios mcp: configuration file not found: %s" % path)
         return {}
     try:
         with open(path, encoding="utf-8") as handle:
             config = json.load(handle)
     except (OSError, ValueError) as error:
-        raise SystemExit("termios-mcp: cannot read configuration %s: %s" % (path, error))
+        raise SystemExit("termios mcp: cannot read configuration %s: %s" % (path, error))
     if not isinstance(config, dict):
-        raise SystemExit("termios-mcp: configuration %s must be a JSON object" % path)
+        raise SystemExit("termios mcp: configuration %s must be a JSON object" % path)
     for key in config:
         if key not in ("disabled_tools", "max_command_seconds"):
-            raise SystemExit("termios-mcp: unknown configuration key %r in %s" % (key, path))
+            raise SystemExit("termios mcp: unknown configuration key %r in %s" % (key, path))
     disabled = config.get("disabled_tools", [])
     if not isinstance(disabled, list) or not all(isinstance(name, str) for name in disabled):
-        raise SystemExit("termios-mcp: disabled_tools in %s must be a list of tool names" % path)
+        raise SystemExit("termios mcp: disabled_tools in %s must be a list of tool names" % path)
     seconds = config.get("max_command_seconds")
     if seconds is not None and (not _type_ok("number", seconds) or seconds <= 0):
-        raise SystemExit("termios-mcp: max_command_seconds in %s must be a positive number" % path)
+        raise SystemExit("termios mcp: max_command_seconds in %s must be a positive number" % path)
     return config
 
 
@@ -1456,12 +1456,12 @@ def tool_name(name, known):
         return name
     if "phone_" + name in known:
         return "phone_" + name
-    raise SystemExit("termios-mcp: unknown tool %r; known tools: %s" % (name, ", ".join(sorted(known))))
+    raise SystemExit("termios mcp: unknown tool %r; known tools: %s" % (name, ", ".join(sorted(known))))
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        prog="termios-mcp",
+        prog="termios mcp",
         description="MCP server (stdio) exposing the Termios guest commands as tools.",
         epilog="Environment: TERMIOS_MCP_DISABLE (comma-separated tools to disable), TERMIOS_MCP_CONFIG "
                "(configuration file), TERMIOS_MCP_MAX_COMMAND_SECONDS (upper bound for any command run), "
@@ -1480,7 +1480,7 @@ def parse_args(argv):
 def main(argv=None):
     options = parse_args(sys.argv[1:] if argv is None else argv)
     logging.basicConfig(stream=sys.stderr, level=logging.DEBUG if options.verbose else logging.WARNING,
-                        format="termios-mcp: %(levelname)s: %(message)s")
+                        format="termios mcp: %(levelname)s: %(message)s")
 
     explicit = options.config or os.environ.get("TERMIOS_MCP_CONFIG")
     config_path = explicit or default_config_path()
@@ -1494,7 +1494,7 @@ def main(argv=None):
         except ValueError:
             max_seconds = -1
         if not max_seconds > 0:
-            raise SystemExit("termios-mcp: TERMIOS_MCP_MAX_COMMAND_SECONDS must be a positive number")
+            raise SystemExit("termios mcp: TERMIOS_MCP_MAX_COMMAND_SECONDS must be a positive number")
 
     invocations, app_version = detect_commands(max_seconds)
     runner = Runner(invocations, max_seconds, app_version)

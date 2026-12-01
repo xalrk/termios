@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: zig
 # summary: Zig compiler from Alpine (includes its LLVM libraries)
 # packages: zig

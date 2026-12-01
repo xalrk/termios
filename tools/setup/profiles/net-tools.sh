@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: net-tools
 # summary: drill, mtr, nmap, socat and websocat
 # packages: drill mtr nmap socat

@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: python
 # summary: Python 3, pip inside a virtual environment, and uv from Alpine
 # packages: python3 py3-pip

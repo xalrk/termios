@@ -1,5 +1,5 @@
-# termios-setup doctor: read-only checks with suggested fixes.
-# Sourced by termios-setup; uses its ts_* helpers.
+# termios setup doctor: read-only checks with suggested fixes.
+# Sourced by termios setup; uses its ts_* helpers.
 
 TS_DOC_FAILS=0
 TS_DOC_WARNS=0
@@ -30,7 +30,7 @@ doc_disk() {
         _bytes=$(/usr/local/bin/termios-info 2>/dev/null | sed -n 's/.*"disk_free"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
         if [ -n "$_bytes" ]; then
             _free_kib=$((_bytes / 1024))
-            _source="device storage (termios-info)"
+            _source="device storage (termios info)"
         fi
     fi
     if [ -z "$_free_kib" ]; then
@@ -116,7 +116,7 @@ doc_repos() {
     _file=/etc/apk/repositories
     if [ ! -s "$_file" ]; then
         doc_fail "apk: $_file is empty"
-        doc_fix "termios-setup base"
+        doc_fix "termios setup base"
         return
     fi
     _release=$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null)
@@ -126,7 +126,7 @@ doc_repos() {
     for _r in $_repos; do
         case $_r in
             @*) continue ;;
-            http://*) doc_warn "apk: $_r uses plain HTTP"; doc_fix "termios-setup base (rewrites the list with HTTPS)" ;;
+            http://*) doc_warn "apk: $_r uses plain HTTP"; doc_fix "termios setup base (rewrites the list with HTTPS)" ;;
         esac
         case $_r in
             */v"$_release"/*) ;;
@@ -160,7 +160,7 @@ doc_path() {
     done
     if [ -n "$_missing" ]; then
         doc_fail "PATH: missing$_missing"
-        doc_fix "termios-setup base (sets PATH in ~/.profile), then start a new login shell"
+        doc_fix "termios setup base (sets PATH in ~/.profile), then start a new login shell"
     else
         doc_ok "PATH: $PATH"
     fi
@@ -175,7 +175,7 @@ doc_path() {
 doc_terminal() {
     if [ -z "${TERM-}" ] || [ "$TERM" = dumb ]; then
         doc_warn "terminal: TERM is '${TERM-}'; full-screen programs need a terminal type"
-        doc_fix "export TERM=xterm-256color (termios-setup base adds it to ~/.profile)"
+        doc_fix "export TERM=xterm-256color (termios setup base adds it to ~/.profile)"
     else
         _first=$(printf '%s' "$TERM" | cut -c1)
         _found=
@@ -192,7 +192,7 @@ doc_terminal() {
     case "${LC_ALL:-${LC_CTYPE:-${LANG-}}}" in
         *UTF-8*|*utf8*|*UTF8*|*utf-8*) doc_ok "locale: ${LC_ALL:-${LC_CTYPE:-$LANG}}" ;;
         *) doc_warn "locale: LANG is '${LANG-}'; programs may print non-ASCII text incorrectly"
-           doc_fix "export LANG=C.UTF-8 (termios-setup base adds it to ~/.profile)" ;;
+           doc_fix "export LANG=C.UTF-8 (termios setup base adds it to ~/.profile)" ;;
     esac
     if [ -n "${NO_COLOR-}" ]; then
         doc_note "NO_COLOR=$NO_COLOR is set (the runtime adds it to every program it starts unless NO_COLOR is already in the environment); programs print without colour"
@@ -212,7 +212,7 @@ doc_memory() {
     [ -n "$_avail" ] && doc_ok "memory: about $_avail MiB available to the guest"
     if [ -x /usr/local/bin/termios-keepalive ]; then
         _ka=$(/usr/local/bin/termios-keepalive status 2>/dev/null | sed -n 's/^keep-alive: //p')
-        doc_note "keep-alive: ${_ka:-unknown} (termios-keepalive on keeps long installs running in the background)"
+        doc_note "keep-alive: ${_ka:-unknown} (termios keepalive on keeps long installs running in the background)"
     fi
 }
 

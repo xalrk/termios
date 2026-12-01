@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: c-cpp
 # summary: GCC, Clang, make, CMake, Ninja (samurai), pkg-config and gdb; LLDB optional
 # packages: build-base clang cmake samurai pkgconf gdb

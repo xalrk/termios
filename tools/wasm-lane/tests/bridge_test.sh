@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of the front end's command transport, the interface the
-# app's `termios jit-exec REQUEST RESPONSE` provides: termios-jit runs
+# app's `termios jit-exec REQUEST RESPONSE` provides: termios jit runs
 # `lane_host.py client URL REQUEST RESPONSE` against a running test bridge.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Pure-shell host bus client for systems without the C termios-bus.
+# Pure-shell host bus client for systems without the C termios bus.
 # Supports JSON calls only (docs/HOST_BUS.md):
 #   termios-bus.sh list
 #   termios-bus.sh call SERVICE METHOD [JSON]
-# Needs printf, dd and od (BusyBox has them). Exit status as termios-bus:
+# Needs printf, dd and od (BusyBox has them). Exit status as termios bus:
 # 0 success, 1 service error, 2 usage, 69 unavailable, 77 denied.
 set -u
 dev=${TERMIOS_BUS:-/dev/termios-bus}

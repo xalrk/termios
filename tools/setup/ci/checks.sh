@@ -32,8 +32,8 @@ zstd|base|1800|300|zstd -3 of the 256 MiB tar, then zstd -d
 stdout-guest-file|base|120|10|Rust programs (rg, fd) with stdout redirected to a file in the guest
 cli-stdout-file|base|120|10|the same with the ish process's own stdout redirected to a host file (Linux CLI)
 tmux|base|300|30|tmux: start a server, run a command in a pane, read the pane
-setup-rerun|base|900|300|termios-setup base --yes again (nothing to change)
-doctor|base|300|60|termios-setup doctor
+setup-rerun|base|900|300|termios setup base --yes again (nothing to change)
+doctor|base|300|60|termios setup doctor
 ssh-localhost|git-ssh|600|60|sshd on 127.0.0.1 and ssh to it with the new key
 gh-api|github-cli|300|60|gh api (authenticated HTTPS request from a Go program)
 sqlite-queries|sqlite|600|60|sqlite3: 200k-row insert, index, group-by and join
