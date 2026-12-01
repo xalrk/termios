@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -243,6 +244,38 @@ static void check_self(void) {
     close(100);
 }
 
+static long vm_field(const char *name) {
+    char *text = read_file("/proc/self/status");
+    char value[256];
+    unsigned long kb = 0;
+    bool ok = text && field(text, name, value, sizeof value) && sscanf(value, "%lu kB", &kb) == 1;
+    free(text);
+    return ok ? (long) kb : -1;
+}
+
+// A lazily committed 1 GiB mapping counts in VmSize and VmData whole, as on
+// Linux, before and after some of it is written.
+static void check_vm_reservation(void) {
+    long size0 = vm_field("VmSize"), data0 = vm_field("VmData");
+    size_t len = 1ul << 30;
+    char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    CHECK(p != MAP_FAILED, "mmap 1 GiB");
+    if (p == MAP_FAILED)
+        return;
+    long size1 = vm_field("VmSize"), data1 = vm_field("VmData");
+    for (size_t off = 0; off < (16ul << 20); off += 4096)
+        p[off] = 1;
+    long size2 = vm_field("VmSize"), data2 = vm_field("VmData");
+    printf("vm: VmSize +%ld kB, VmData +%ld kB for 1 GiB; after writing 16 MiB +%ld, +%ld\n",
+            size1 - size0, data1 - data0, size2 - size0, data2 - data0);
+    CHECK(size1 - size0 >= 1048576 && size1 - size0 < 1048576 + 65536, "VmSize grew %ld kB for 1 GiB", size1 - size0);
+    CHECK(data1 - data0 >= 1048576 && data1 - data0 < 1048576 + 65536, "VmData grew %ld kB for 1 GiB", data1 - data0);
+    CHECK(size2 - size1 < 65536 && size2 >= size1 - 65536, "VmSize changed by %ld kB when pages were written", size2 - size1);
+    munmap(p, len);
+    long size3 = vm_field("VmSize");
+    CHECK(size3 - size0 < 65536, "VmSize %ld kB above the start after munmap", size3 - size0);
+}
+
 // Another process's status, stopped and sleeping, and after it is gone.
 static void check_child(void) {
     pid_t child = fork();
@@ -405,6 +438,7 @@ static void check_mounts(void) {
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     check_self();
+    check_vm_reservation();
     check_child();
     check_exit_race();
     check_mounts();
