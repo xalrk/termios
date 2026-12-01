@@ -364,18 +364,31 @@ bool guest_policy_remove_entry(struct guest_policy *policy, enum guest_capabilit
     return false;
 }
 
+// What a list allows a target: its entry, or for targets not listed the
+// capability's level (nothing for list-only capabilities).
+static int listed_level(const struct guest_policy *policy, enum guest_capability capability, const char *key) {
+    int entry = guest_policy_entry_level(policy, capability, key);
+    if (entry >= 0)
+        return entry;
+    return capabilities[capability].list_only ? GUEST_LEVEL_OFF : policy->levels[capability];
+}
 bool guest_policy_change_needs_auth(const struct guest_policy *from, const struct guest_policy *to) {
     if (from->safe_mode && !to->safe_mode)
         return true;
     for (int i = 0; i < GUEST_CAP_COUNT; i++) {
-        if (!capabilities[i].auth_always)
-            continue;
-        if (to->levels[i] == GUEST_LEVEL_ALWAYS && from->levels[i] != GUEST_LEVEL_ALWAYS)
+        enum guest_capability capability = (enum guest_capability) i;
+        // Any level raised, back from Off included.
+        if (to->levels[i] > from->levels[i])
             return true;
-        const struct guest_policy_list *list = policy_list(to, (enum guest_capability) i);
+        // Any entry that allows more than before, or a blocked one removed.
+        const struct guest_policy_list *list = policy_list(to, capability);
         for (unsigned j = 0; list != NULL && j < list->count; j++) {
-            if (list->entries[j].level == GUEST_LEVEL_ALWAYS &&
-                    guest_policy_entry_level(from, (enum guest_capability) i, list->entries[j].key) != GUEST_LEVEL_ALWAYS)
+            if (list->entries[j].level > listed_level(from, capability, list->entries[j].key))
+                return true;
+        }
+        list = policy_list(from, capability);
+        for (unsigned j = 0; list != NULL && j < list->count; j++) {
+            if (listed_level(to, capability, list->entries[j].key) > list->entries[j].level)
                 return true;
         }
     }

@@ -321,10 +321,21 @@ static void test_auth(void) {
     CHECK(guest_policy_change_needs_auth(before, after));
     CHECK(!guest_policy_change_needs_auth(after, before));
     *after = *before;
+    // Every raise needs authentication, back from Off included; lowering never.
     CHECK(guest_policy_set_level(after, GUEST_CAP_LOCATION, GUEST_LEVEL_SESSION));
-    CHECK(!guest_policy_change_needs_auth(before, after));
-    CHECK(guest_policy_set_level(after, GUEST_CAP_INFO, GUEST_LEVEL_OFF));
+    CHECK(guest_policy_change_needs_auth(before, after));
     CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_INFO, GUEST_LEVEL_OFF));
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_entry(after, GUEST_CAP_OPEN_SCHEME, "mailto", GUEST_LEVEL_ASK));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    *after = *before;
+    CHECK(guest_policy_set_entry(after, GUEST_CAP_OPEN_WEB, "blocked.example", GUEST_LEVEL_OFF));
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_change_needs_auth(after, before)); // removing a block
     *after = *before;
     CHECK(guest_policy_set_entry(after, GUEST_CAP_OPEN_WEB, "example.com", GUEST_LEVEL_ALWAYS));
     CHECK(guest_policy_change_needs_auth(before, after));

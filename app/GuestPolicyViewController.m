@@ -29,6 +29,26 @@ static void show_message(UIViewController *controller, NSString *title, NSString
     [controller presentViewController:alert animated:YES completion:nil];
 }
 
+// Face ID is passive, so a second deliberate tap, in another place, comes
+// before it: a confirmation alert, then device owner authentication.
+static void confirm_and_authenticate(UIViewController *controller, NSString *reason, void (^done)(BOOL success)) {
+    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"Confirm Change" message:reason
+            preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+            handler:^(UIAlertAction *action) {
+        done(NO);
+    }]];
+    [confirm addAction:[UIAlertAction actionWithTitle:@"Confirm" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+        guest_consent_authenticate(reason, ^(BOOL success, NSString *error) {
+            if (!success)
+                show_message(controller, @"Not Changed", error ?: @"Authentication failed.");
+            done(success);
+        });
+    }]];
+    [controller presentViewController:confirm animated:YES completion:nil];
+}
+
 // Applies change to a copy of the policy. done gets YES when it was applied.
 static void apply_change(UIViewController *controller, NSString *reason, BOOL (^change)(struct guest_policy *policy),
         void (^done)(BOOL applied)) {
@@ -50,13 +70,10 @@ static void apply_change(UIViewController *controller, NSString *reason, BOOL (^
         commit();
         return;
     }
-    guest_consent_authenticate(reason, ^(BOOL success, NSString *error) {
-        if (success) {
+    confirm_and_authenticate(controller, reason, ^(BOOL success) {
+        if (success)
             commit();
-            return;
-        }
-        show_message(controller, @"Not Changed", error ?: @"Authentication failed.");
-        if (done != nil)
+        else if (done != nil)
             done(NO);
     });
 }
@@ -468,7 +485,14 @@ static const enum guest_capability listed_capabilities[] = {
 }
 
 - (void)testChanged {
-    guest_policy_set_test_requests_enabled(_testSwitch.on);
+    if (!_testSwitch.on) {
+        guest_policy_set_test_requests_enabled(false);
+        return;
+    }
+    confirm_and_authenticate(self, @"Let termios-permissions test show permission prompts", ^(BOOL success) {
+        guest_policy_set_test_requests_enabled(success);
+        [self reload];
+    });
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
