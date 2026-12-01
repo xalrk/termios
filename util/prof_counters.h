@@ -60,6 +60,10 @@ static inline uint64_t prof_now_ns(void) {
 
 void prof_syscall(unsigned num, uint64_t ns);
 void prof_lock_wait(const char *file, int line, int kind, uint64_t ns);
+// Census of what the guest asked for and did not get: kind is "syscall"
+// (returned ENOSYS), "ioctl" (ENOTTY or EINVAL; code is the request) or
+// "insn" (undefined-instruction trap; code is the instruction word).
+void prof_census(const char *kind, uint64_t code, const char *comm);
 
 #define PROF_ADD(counter, value) prof_add(counter, value)
 #define PROF_NOW() prof_now_ns()

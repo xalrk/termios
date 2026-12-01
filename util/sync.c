@@ -133,6 +133,7 @@ void sigusr1_handler() {
 #ifdef ISH_PROFILE_COUNTERS
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 _Atomic uint64_t prof_counters[PROF_COUNT];
@@ -230,6 +231,38 @@ void prof_lock_wait(const char *file, int line, int kind, uint64_t ns) {
     atomic_fetch_add_explicit(&prof_lock_sites_dropped, 1, memory_order_relaxed);
 }
 
+#define PROF_CENSUS 512
+static pthread_mutex_t prof_census_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    const char *kind;
+    uint64_t code;
+    char comm[16];
+    uint64_t count;
+} prof_census_table[PROF_CENSUS];
+static uint64_t prof_census_dropped;
+
+void prof_census(const char *kind, uint64_t code, const char *comm) {
+    char name[16] = {0};
+    if (comm != NULL)
+        strncpy(name, comm, sizeof(name) - 1);
+    pthread_mutex_lock(&prof_census_lock);
+    for (unsigned i = 0; i < PROF_CENSUS; i++) {
+        if (prof_census_table[i].kind == NULL) {
+            prof_census_table[i].kind = kind;
+            prof_census_table[i].code = code;
+            memcpy(prof_census_table[i].comm, name, sizeof(name));
+        }
+        if (prof_census_table[i].kind == kind && prof_census_table[i].code == code &&
+                strcmp(prof_census_table[i].comm, name) == 0) {
+            prof_census_table[i].count++;
+            pthread_mutex_unlock(&prof_census_lock);
+            return;
+        }
+    }
+    prof_census_dropped++;
+    pthread_mutex_unlock(&prof_census_lock);
+}
+
 static void prof_dump(void) {
     FILE *out = stderr;
     const char *base = getenv("ISH_PROFILE_COUNTERS_FILE");
@@ -258,6 +291,17 @@ static void prof_dump(void) {
                 (unsigned long long) atomic_load(&prof_lock_sites[i].count),
                 (unsigned long long) atomic_load(&prof_lock_sites[i].ns));
     }
+    pthread_mutex_lock(&prof_census_lock);
+    for (unsigned i = 0; i < PROF_CENSUS && prof_census_table[i].kind != NULL; i++) {
+        const char *comm = prof_census_table[i].comm[0] ? prof_census_table[i].comm : "?";
+        for (char *c = prof_census_table[i].comm; *c; c++)
+            if (*c == ' ') *c = '_';
+        fprintf(out, "census %s %#llx %s %llu\n", prof_census_table[i].kind,
+                (unsigned long long) prof_census_table[i].code, comm,
+                (unsigned long long) prof_census_table[i].count);
+    }
+    fprintf(out, "counter census_dropped %llu\n", (unsigned long long) prof_census_dropped);
+    pthread_mutex_unlock(&prof_census_lock);
     fprintf(out, "counter lock_sites_dropped %llu\n",
             (unsigned long long) atomic_load(&prof_lock_sites_dropped));
     if (out != stderr)

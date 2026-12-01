@@ -203,6 +203,10 @@ void handle_interrupt(int interrupt) {
         }
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
+        if ((int64_t) cpu->regs[0] == _ENOSYS || (int32_t) cpu->regs[0] == _ENOSYS)
+            prof_census("syscall", syscall_num, current->comm);
+        else if (syscall_num == 29 && ((int32_t) cpu->regs[0] == _ENOTTY || (int32_t) cpu->regs[0] == _EINVAL))
+            prof_census("ioctl", (uint32_t) cpu->regs[1], current->comm);
 #endif
         // [T-ish-group-null-post-syscall-crash] The syscall we just ran may have
         // left this thread orphaned: a blocking syscall (futex/poll/wait) can
@@ -687,6 +691,9 @@ void handle_interrupt(int interrupt) {
                 ill_insn |= (uint32_t)b << (i * 8);
             }
             printk("%d illegal instruction at 0x%llx: insn=0x%08x\n", current->pid, (unsigned long long)cpu->pc, ill_insn);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_census("insn", ill_insn, current->comm);
+#endif
         }
         printk("\n");
         dump_stack(8);
