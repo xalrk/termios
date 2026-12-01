@@ -144,3 +144,23 @@ under the limit), `debugger_attached`, `thermal_state`, `low_power_mode`,
 `background_sessions`, `clipboard` (whether it holds text and how many items,
 read without the paste prompt) and `commands` (the subcommand versions). It
 shows no prompt and changes nothing.
+
+## Testing the script
+
+`.github/workflows/selftest-script.yml` runs `app/termios-selftest.sh` under
+busybox `ash` in the official Alpine image, with no network, against stub
+`termios` and `native-probe` commands (`tests/selftest-script/bin/`) that
+answer like the real ones. `tests/selftest-script/run.sh` makes the stub
+probe end the script in the middle of `probe.default`, as an app crash would,
+then runs `--resume` and a guided `--interactive` run whose dialogs the stub
+answers; `tests/selftest-script/check_report.py` validates the report: its
+format, that the crashed check is recorded as unfinished and not run again,
+and the expected result of every group. It guards against shell-dialect
+mistakes only; the real commands are exercised on a simulator or device.
+
+Two environment variables exist for such runs: `TERMIOS_SELFTEST_CLIPBOARD`
+names the clipboard device (default `/dev/clipboard`) and
+`TERMIOS_SELFTEST_HEARTBEAT` the length of the keep-alive heartbeat in
+seconds (default 90). `TERMIOS_SELFTEST_STATE`, `TERMIOS_SELFTEST_OUT` and
+`TERMIOS_SELFTEST_PORT` move the working files, the report and the test
+server's port.

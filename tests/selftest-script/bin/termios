@@ -1,0 +1,104 @@
+#!/bin/sh
+# Stand-in for the app's termios command, for running the self-test script
+# outside TermiOS. Answers like the real subcommands do, with fixed data.
+STUB=${STUB_STATE:-/tmp/termios-stub}
+mkdir -p "$STUB"
+[ "${NO_OFFLOAD:-}" = 1 ] && { echo 'termios: the command provided by the app is unavailable' >&2; exit 127; }
+sub=$1
+[ $# -gt 0 ] && shift
+case $sub in
+facts)
+    has=false items=0
+    [ -s "$STUB/clipboard" ] && has=true items=1
+    printf '%s\n' '{"app":{"app_build":"42","app_version":"1.0","bundle_id":"dev.termios.app.ABCDE12345","executable":"TermiOS"},"app_group_container":{"group":"group.dev.termios.app.ABCDE12345","path":"/private/var/mobile/Containers/Shared/AppGroup/X","resolves":true},"background_sessions":["dev.termios.app.ABCDE12345.guest-downloads"],"clipboard":{"has_text":'"$has"',"items":'"$items"'},"commands":{"version":1,"info":3},"data_protection":{"documents":"NSFileProtectionCompleteUntilFirstUserAuthentication","roots":[{"data":"NSFileProtectionCompleteUntilFirstUserAuthentication","database":"NSFileProtectionCompleteUntilFirstUserAuthentication","name":"default"}]},"debugger_attached":false,"device":{"model":"iPhone17,5","os":"Version 26.1 (Build 23B85)","processors":6},"format":"termios-facts/1","keepalive":{"enabled":false,"session":false},"location":"not determined","low_power_mode":false,"memory":{"available":3145728000,"footprint":209715200,"limit_bytes_remaining":3145728000,"limit_estimate":3355443200,"physical":8589934592},"notifications":"authorized","signature":{"app_groups":["group.dev.termios.app.ABCDE12345"],"application_identifier":"ABCDE12345.dev.termios.app.ABCDE12345","entitlements":{},"extended_virtual_addressing":true,"get_task_allow":true,"increased_memory_limit":true,"keychain_access_groups":["ABCDE12345.dev.termios.app.ABCDE12345"],"signed":true,"team_id":"ABCDE12345"},"thermal_state":0}' ;;
+version) echo 'TermiOS 1.0 (42)' ;;
+help|-h|--help)
+    printf 'usage: termios SUBCOMMAND [ARGUMENTS]\n\nSubcommands:\n'
+    for name in version info open notify keepalive share open-in dialog say haptic shortcut preview install-ipa \
+            serve clipboard facts web pick camera contacts scan ocr barcode record listen voices torch brightness \
+            audio sensor network auth secret download; do
+        printf '  %-12s %s\n' "$name" "does what $name does"
+    done
+    printf '  %-12s %s\n' selftest 'check what works on this device and write a report (also doctor)'
+    printf '  %-12s %s\n\n' help 'print this list'
+    echo 'termios SUBCOMMAND -h shows the options of a subcommand.' ;;
+info) echo '{"app_version":"1.0","commands":{"clipboard":1},"features":{"clipboard":["get","set","--","stdin"]},"features_version":1}' ;;
+network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
+audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
+voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
+brightness) [ $# -eq 0 ] && echo '{"brightness":0.5}' ;;
+sensor) echo '{"device_motion_available":true,"heading":12.5}' ;;
+keepalive)
+    case $1 in status) echo 'keep-alive: off' ;; on|off) echo "keep-alive: $1" ;; *) exit 2 ;; esac ;;
+clipboard)
+    [ "$1" = -- ] && shift
+    case $1 in
+    get) cat "$STUB/clipboard" 2>/dev/null ;;
+    set) shift; [ "$1" = -- ] && shift
+        if [ $# -gt 0 ]; then printf '%s' "$*" > "$STUB/clipboard"; else cat > "$STUB/clipboard"; fi ;;
+    *) exit 2 ;;
+    esac ;;
+open)
+    [ $# -eq 0 ] && exit 2
+    [ "$1" = -a ] && shift
+    case $1 in http://*|https://*) exit 0 ;; *) exit 2 ;; esac ;;
+dialog)
+    case $1 in
+    confirm) case " $* " in *' -T 0 '*) exit 2 ;; esac; exit 0 ;;
+    choose) echo "${STUB_ANSWER:-Yes}" ;;
+    *) exit 2 ;;
+    esac ;;
+share|open-in|ocr|preview|say|secret)
+    case $sub:$1 in
+    share:no-such-file|ocr:no-such-image.png|secret:get|preview:|preview:file:*) exit 2 ;;
+    say:*) case $1 in ''|' '*) exit 2 ;; esac; exit 0 ;;
+    preview:*)
+        while [ $# -gt 1 ]; do
+            case $1 in -s) printf '\211PNG\r\n\032\n' > "$2"; shift ;; esac
+            shift
+        done
+        echo '{"title":"TermiOS self-test page","result":"TermiOS self-test page"}' ;;
+    *) exit 0 ;;
+    esac ;;
+serve)
+    port=8000 dir=.
+    while [ $# -gt 0 ]; do
+        case $1 in -p) port=$2; shift ;; -a) ;; *) dir=$1 ;; esac
+        shift
+    done
+    [ "$port" -ge 1 ] 2>/dev/null || exit 2
+    echo "{\"all_interfaces\":false,\"serving\":\"$dir\",\"url\":\"http://127.0.0.1:$port/\"}"
+    exec busybox httpd -f -p "127.0.0.1:$port" -h "$dir" ;;
+web)
+    previous=
+    # --session may come before or after the action, as in the real command.
+    session=default action=
+    for argument in "$@"; do
+        [ "$previous" = --session ] && session=$argument
+        previous=$argument
+    done
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --session) shift 2 ;;
+        --headless|--persistent) shift ;;
+        *) if [ -z "$action" ]; then action=$1; shift; else break; fi ;;
+        esac
+    done
+    case $session:$action in
+    no-such-session:*) echo '{"ok":false,"error":"no-such-session"}'; exit 1 ;;
+    *-public:open) echo '{"ok":false,"error":"navigation-failed","message":"no network in the test container"}'; exit 1 ;;
+    *:open) echo '{"ok":true,"title":"TermiOS self-test page","persistent":false}' ;;
+    *:text) echo '{"ok":true,"text":"Self-test page"}' ;;
+    *:query) echo '{"ok":true,"count":1,"elements":[{"ref":512000,"tag":"input"}]}' ;;
+    *:console) echo '{"ok":true,"entries":[{"level":"log","message":"greeted Ada"}],"last":1}' ;;
+    *:goto) echo '{"ok":true,"title":"Second page","url":"'"$1"'"}' ;;
+    *:snapshot) printf '\211PNG\r\n\032\n' > "$1"; echo '{"ok":true,"width":1170,"height":2532}' ;;
+    *:click) case $1 in '#no-such'*) echo '{"ok":false,"error":"no-such-element"}'; exit 1 ;; esac
+        echo '{"ok":true,"obscured":false}' ;;
+    *) echo '{"ok":true}' ;;
+    esac ;;
+notify|haptic|torch|auth|shortcut|pick|camera|contacts|scan|share|record|listen|barcode|download|install-ipa)
+    [ "$sub" = shortcut ] && { echo ok; exit 0; }
+    exit 0 ;;
+*) echo "termios: unknown subcommand '$sub'" >&2; exit 2 ;;
+esac
