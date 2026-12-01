@@ -544,12 +544,47 @@ else
         result FAIL probe-heartbeat-file "hb.txt written by the program is not visible in the guest"
     fi
     check probe-no-offload 127 0 sh -c "NO_OFFLOAD=1 /usr/local/bin/native-probe"
-    # Cancelling abandons the run; the program is then refused until restart.
-    check probe-sigterm "143 124" 4 native-probe --sleep 20
-    case $elapsed in
-        [3-5].*) result PASS probe-sigterm-time "returned ${elapsed}s after start (timeout 4 s)" ;;
-        *) result FAIL probe-sigterm-time "returned ${elapsed}s after start (timeout 4 s)" ;;
-    esac
+fi
+
+# ---------------------------------------------------------------------------
+stage doctor "termios selftest --quick, the app's own device self-test"
+
+if termios help 2>/dev/null | grep -q selftest; then
+    rm -f /root/termios-selftest-*.txt
+    run doctor 900 termios selftest --quick
+    report=$(ls -t /root/termios-selftest-*.txt 2>/dev/null | head -n 1)
+    if [ -n "$report" ]; then
+        result INFO doctor-exit "exit $rc in ${elapsed}s; $(grep '^summary' "$report")"
+        awk '$1 ~ /^(PASS|FAIL|WARN|SKIP|INFO)$/ { s = $1; id = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); print s "\t" id "\t" $0 }' \
+            "$report" >"$LOGS/doctor-checks.tsv"
+        while IFS='	' read -r verdict id detail; do
+            result "$verdict" "$id" "$detail"
+        done <"$LOGS/doctor-checks.tsv"
+        echo "--- $report"
+        cat "$report"
+        echo "---"
+    else
+        result FAIL doctor "exit $rc after ${elapsed}s and no report in /root"
+        show doctor 40
+    fi
+else
+    result SKIP doctor "this build has no termios selftest"
+fi
+
+# ---------------------------------------------------------------------------
+stage cancel "cancelling a native program (it is then refused until restart)"
+
+if [ -f /usr/local/bin/native-probe ]; then
+    # The doctor stage may already have cancelled the probe once.
+    check probe-sigterm "143 124 125" 4 native-probe --sleep 20
+    if [ $rc = 125 ]; then
+        result INFO probe-sigterm-refused "already refused: an earlier stage cancelled the probe"
+    else
+        case $elapsed in
+            [3-5].*) result PASS probe-sigterm-time "returned ${elapsed}s after start (timeout 4 s)" ;;
+            *) result FAIL probe-sigterm-time "returned ${elapsed}s after start (timeout 4 s)" ;;
+        esac
+    fi
     show probe-sigterm 8
     check probe-refused-after-cancel 125 30 native-probe --return
 fi
