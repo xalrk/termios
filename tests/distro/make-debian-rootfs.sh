@@ -12,7 +12,7 @@ SUITE="${SUITE:-trixie}"
 MIRROR="${MIRROR:-http://deb.debian.org/debian}"
 KEYRING="${KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}"
 # Packages beyond minbase that the chroot tests exercise.
-INCLUDE="${INCLUDE:-bash,ca-certificates,curl,git,python3,perl,gcc,libc6-dev,make,locales,procps,cron,bubblewrap,util-linux,strace,xz-utils,file,less}"
+INCLUDE="${INCLUDE:-bash,ca-certificates,curl,git,python3,perl,gcc,libc6-dev,make,locales,procps,bubblewrap,util-linux,strace,xz-utils,file,less}"
 
 # Debian's own debootstrap from the trixie archive (pinned digest from the
 # signed Packages index); the copy in Ubuntu's archive is older.

@@ -145,8 +145,8 @@ gcc -O2 -pthread t.c -o t && ./t' 'sum=28'
         'curl -fsS -o /dev/null -w "%{http_code} verify=%{ssl_verify_result} %{time_total}s\n" https://deb.debian.org/debian/dists/stable/Release' '^200 verify=0'
     dc locale-gen debian "locale-gen en_US.UTF-8" 1200 \
         'sed -i "s/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/" /etc/locale.gen && locale-gen && LANG=en_US.UTF-8 locale 2>&1 | head -3 && locale -a' 'en_US.utf8'
-    dc service-cron debian "service cron start (no systemd)" 300 \
-        'service cron start; sleep 2; pgrep -a cron; service cron status; service cron stop' 'cron'
+    dc service-cron debian "apt-get install cron, then service cron start (no systemd)" 1500 \
+        'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cron systemd-standalone-sysusers 2>&1 | tail -n 2; rm -f /usr/sbin/policy-rc.d; service cron start; sleep 2; pgrep -a cron; service cron status; service cron stop' 'cron'
     dc daemon-direct debian "start-stop-daemon background daemon" 120 \
         'start-stop-daemon --start --background --make-pidfile --pidfile /run/sl.pid --exec /usr/bin/sleep -- 300 && sleep 1 && kill -0 "$(cat /run/sl.pid)" && echo daemon-running && start-stop-daemon --stop --pidfile /run/sl.pid' 'daemon-running'
     dc useradd-su debian "non-root user with su" 300 \
