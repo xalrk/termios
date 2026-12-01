@@ -122,13 +122,15 @@ compiled=$(now)
 #    comes from -platform_version. The header padding leaves room for load
 #    commands that installers and signers add. -adhoc_codesign gives the
 #    executable a linker ad-hoc signature, which installers replace.
+#    -fixup_chains selects chained fixups (iOS 13.4 and later) for simulator
+#    builds too, as Xcode's linker does; lld uses them for devices by default.
 link_libs="-lSystem -lobjc"
 for l in $libs; do link_libs="$link_libs -l$l"; done
 for f in $frameworks; do link_libs="$link_libs -framework $f"; done
 # shellcheck disable=SC2086
 "$ld64" -arch arm64 -platform_version "$platform" "$min_ios" "$sdk_version" \
     -syslibroot "$sdk" -execute -pie -dead_strip -headerpad_max_install_names \
-    -adhoc_codesign -o "$app/$name" $objects $link_libs
+    -adhoc_codesign -fixup_chains -o "$app/$name" $objects $link_libs
 linked=$(now)
 
 # 3. Bundle: Info.plist, PkgInfo and resources, then structural checks and .ipa.
