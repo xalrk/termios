@@ -71,6 +71,7 @@
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
 @property NSTimer *saveTimer;
+@property UIView *restoreHint;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -121,6 +122,7 @@
     [self installExtraKeys];
     [self installSessionStrip];
     [self startPeriodicSaves];
+    [self showRestoreHintIfNeeded];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
                                                name:TerminalDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
@@ -609,9 +611,92 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
     return [self.snapshotDirectory URLByAppendingPathComponent:[session.identifier stringByAppendingPathExtension:@"txt"]];
 }
 
+// Off unless the user turns it on: it writes screen contents to storage.
 static BOOL restoreScreensEnabled(void) {
-    id value = [NSUserDefaults.standardUserDefaults objectForKey:TerminalRestoreScreensKey];
-    return value == nil ? YES : [value boolValue];
+    return [NSUserDefaults.standardUserDefaults boolForKey:TerminalRestoreScreensKey];
+}
+
+static NSString *const kSessionsWereRunningKey = @"Terminal Sessions Running";
+static NSString *const kRestoreHintDismissedKey = @"Restore Hint Dismissed";
+
+// Whether the previous run ended without the app being told it would
+// terminate (a kill or crash), read once per launch: from the shared hook
+// when another part of the app records that, otherwise from a flag that is
+// set while sessions run and cleared when the app is told it terminates.
+static BOOL previousRunEndedUncleanly(void) {
+    static BOOL unclean;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
+        unclean = ending.length > 0 || [NSUserDefaults.standardUserDefaults boolForKey:kSessionsWereRunningKey];
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:kSessionsWereRunningKey];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification *notification) {
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:kSessionsWereRunningKey];
+        }];
+    });
+    return unclean;
+}
+
+// After an unclean end with restore off: one line saying restore exists and
+// where to turn it on, until the user closes it or turns restore on.
+- (void)showRestoreHintIfNeeded {
+    if (!previousRunEndedUncleanly() || restoreScreensEnabled() ||
+        [NSUserDefaults.standardUserDefaults boolForKey:kRestoreHintDismissedKey] || self.restoreHint != nil || !self.isViewLoaded)
+        return;
+    UIView *hint = self.restoreHint = [UIView new];
+    hint.translatesAutoresizingMaskIntoConstraints = NO;
+    hint.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    UILabel *label = [UILabel new];
+    label.text = @"Screens from the last run were not kept. Settings › Terminal › Restore Screens can keep them.";
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.numberOfLines = 0;
+    label.textColor = UIColor.labelColor;
+    UIButton *open = [UIButton buttonWithType:UIButtonTypeSystem];
+    [open setTitle:@"Settings" forState:UIControlStateNormal];
+    open.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    open.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [open addTarget:self action:@selector(openTerminalSettings:) forControlEvents:UIControlEventPrimaryActionTriggered];
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
+    close.accessibilityLabel = @"Dismiss";
+    [close addTarget:self action:@selector(dismissRestoreHint:) forControlEvents:UIControlEventPrimaryActionTriggered];
+    [open setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [close setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [close.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, open, close]];
+    row.spacing = 8;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [hint addSubview:row];
+    [self.view addSubview:hint];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:hint.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [row.trailingAnchor constraintEqualToAnchor:hint.safeAreaLayoutGuide.trailingAnchor constant:-4],
+        [row.topAnchor constraintEqualToAnchor:hint.topAnchor constant:6],
+        [row.bottomAnchor constraintEqualToAnchor:hint.bottomAnchor constant:-6],
+        [hint.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [hint.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [hint.topAnchor constraintEqualToAnchor:self.termView.topAnchor],
+    ]];
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, label);
+}
+
+- (void)dismissRestoreHint:(id)sender {
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:kRestoreHintDismissedKey];
+    [self.restoreHint removeFromSuperview];
+    self.restoreHint = nil;
+}
+
+- (void)openTerminalSettings:(id)sender {
+    [self.restoreHint removeFromSuperview];
+    self.restoreHint = nil;
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:[TerminalSettingsViewController new]];
+    navigation.topViewController.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissKeyEditor:)];
+    [self presentViewController:navigation animated:YES completion:nil];
+    [self.termView resignFirstResponder];
 }
 
 - (void)sceneDidEnterBackground:(NSNotification *)notification {
@@ -630,7 +715,8 @@ static BOOL restoreScreensEnabled(void) {
             [timer invalidate];
             return;
         }
-        if (strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
+        if (restoreScreensEnabled() &&
+            strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
             [strongSelf saveSessionsChangedOnly:YES];
     }];
     self.saveTimer.tolerance = 10;
@@ -700,6 +786,7 @@ static BOOL restoreScreensEnabled(void) {
     if (directory == nil || [restored containsObject:directory.path])
         return NO;
     [restored addObject:directory.path];
+    previousRunEndedUncleanly();
     if (!restoreScreensEnabled()) {
         [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
         [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathExtension:@"txt"] error:nil];
