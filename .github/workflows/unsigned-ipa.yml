@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - ci/unsigned-ipa
-      - feature/native-program
+      - dev
+      - 'feature/**'
 
 permissions:
   contents: read
