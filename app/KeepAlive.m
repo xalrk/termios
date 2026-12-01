@@ -1403,10 +1403,12 @@ void keepalive_boot(void) {
     journal_start_gap_monitor();
     // Registered before guest_commands_init, so these replace the older
     // handlers of the same names: the registry refuses a second registration.
+    // Arguments arrive as the guest wrote them: a message such as "/tmp is
+    // full" is text, not a path.
     for (size_t i = 0; i < sizeof(keepalive_commands) / sizeof(keepalive_commands[0]); i++) {
         const struct keepalive_command *command = &keepalive_commands[i];
         if (native_offload_add_context_handler(command->name, command_entry, (void *) command,
-                NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN) != 0) {
+                NATIVE_HANDLER_EXACT_OUTPUT | NATIVE_HANDLER_LOCAL_BIN | NATIVE_HANDLER_GUEST_ARGS) != 0) {
             NSLog(@"keep-alive: cannot register %s", command->name);
             continue;
         }
