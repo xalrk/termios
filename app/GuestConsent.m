@@ -1,11 +1,11 @@
 // The native consent prompt (see GuestConsent.h).
 //
 // Grants come only from the button handlers below. The prompt has its own
-// window above the app's windows, shows only text the app renders itself
-// (guest-supplied parts are escaped and labelled), makes Deny the default for
-// Return and Escape, keeps the Allow buttons inert for 600 ms after it appears
-// or the app becomes active, and is withdrawn when the app leaves the
-// foreground.
+// opaque window above the app's windows, shows only text the app renders
+// itself (guest-supplied parts are escaped and labelled), makes Deny the
+// default for Return and Escape, keeps the Allow buttons inert for 600 ms after
+// any touch, move, focus change or activation, and is withdrawn when the app
+// leaves the foreground.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -16,8 +16,11 @@
 #import "GuestPolicy.h"
 #import "GuestActivity.h"
 #import "GuestCommandsSupport.h"
+#include "kernel/task.h"
 
 #define CONSENT_TIMEOUT 60.0
+#define CONSENT_HARD_LIMIT 180.0
+#define CONSENT_SETTLE 5.0
 #define CONSENT_POLL 0.1
 #define CONSENT_DISMISS_LIMIT 5.0
 #define CONSENT_INERT 0.6
@@ -38,6 +41,8 @@ static NSString *escaped(const char *text, size_t limit) {
 @property (nonatomic) enum guest_capability capability;
 @property (nonatomic) NSString *target, *detail, *process;
 @property (nonatomic) BOOL offerSession, needsAuth, idn, insecure, test;
+// Set while the user authenticates after Allow, so the timeout waits.
+@property (atomic) BOOL authenticating;
 @end
 
 @implementation GuestConsentRequest
@@ -48,6 +53,35 @@ static NSString *escaped(const char *text, size_t limit) {
 @interface GuestConsentViewController : UIViewController
 - (instancetype)initWithRequest:(GuestConsentRequest *)request completion:(void (^)(enum guest_answer))completion;
 - (void)finish:(enum guest_answer)answer;
+// Restarts the inert period of the Allow buttons.
+- (void)arm;
+- (BOOL)isAllowButton:(UIView *)view;
+@end
+
+// Every touch that begins anywhere but on an Allow button that is already
+// live restarts the inert period, so taps already in progress (a game drawn
+// by a program, typing) cannot land on Allow.
+@interface GuestConsentWindow : UIWindow
+@end
+
+@implementation GuestConsentWindow
+
+- (void)sendEvent:(UIEvent *)event {
+    GuestConsentViewController *controller = (GuestConsentViewController *) self.rootViewController;
+    if (event.type == UIEventTypeTouches && [controller isKindOfClass:GuestConsentViewController.class]) {
+        for (UITouch *touch in [event touchesForWindow:self]) {
+            if (touch.phase != UITouchPhaseBegan)
+                continue;
+            UIView *view = touch.view;
+            while (view != nil && ![view isKindOfClass:UIButton.class])
+                view = view.superview;
+            if (!([controller isAllowButton:view] && ((UIButton *) view).enabled))
+                [controller arm];
+        }
+    }
+    [super sendEvent:event];
+}
+
 @end
 
 @implementation GuestConsentViewController {
@@ -55,8 +89,13 @@ static NSString *escaped(const char *text, size_t limit) {
     void (^_completion)(enum guest_answer);
     NSArray<UIButton *> *_allowButtons;
     UIButton *_denyButton;
+    UIView *_card;
+    UIScrollView *_scroll;
+    UIStackView *_buttons;
+    CGRect _cardFrame;
     NSUInteger _armGeneration;
-    BOOL _authenticating;
+    NSTimeInterval _keysLiveAt;
+    NSUInteger _keyRetakes;
     BOOL _done;
 }
 
@@ -78,6 +117,7 @@ static UILabel *make_label(NSString *text, UIFont *font, UIColor *color) {
     label.font = font;
     label.textColor = color;
     label.numberOfLines = 0;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
     label.adjustsFontForContentSizeCategory = YES;
     return label;
 }
@@ -110,43 +150,42 @@ static NSString *target_kind(enum guest_capability capability) {
     return button;
 }
 
+- (BOOL)isAllowButton:(UIView *)view {
+    return view != nil && [_allowButtons containsObject:(UIButton *) view];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     const struct guest_capability_info *info = guest_capability_get(_request.capability);
-    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+    // Opaque: nothing a program draws in the terminal shows around the card,
+    // so nothing can be read as part of it.
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityViewIsModal = YES;
 
     UIView *card = [UIView new];
     card.translatesAutoresizingMaskIntoConstraints = NO;
-    card.backgroundColor = UIColor.systemBackgroundColor;
+    card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     card.layer.cornerRadius = 14;
     card.clipsToBounds = YES;
     [self.view addSubview:card];
+    _card = card;
 
     UIStackView *content = [UIStackView new];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 8;
     content.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addArrangedSubview:make_label(@"TermiOS permission",
-            [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
+    if (_request.test)
+        [content addArrangedSubview:make_label(@"TEST REQUEST: allowing grants nothing",
+                bold_font(UIFontTextStyleHeadline), UIColor.systemRedColor)];
     [content addArrangedSubview:make_label([@"A Linux program asks to use: " stringByAppendingString:@(info->title)],
             bold_font(UIFontTextStyleTitle3), UIColor.labelColor)];
-    [content addArrangedSubview:make_label(@(info->summary),
-            [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline], UIColor.secondaryLabelColor)];
+    // The target first, whole: the end of a host decides who it is.
     if (_request.target.length > 0) {
-        [content setCustomSpacing:14 afterView:content.arrangedSubviews.lastObject];
         [content addArrangedSubview:make_label(target_kind(_request.capability),
                 [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1], UIColor.secondaryLabelColor)];
         UILabel *target = make_label(_request.target, bold_font(UIFontTextStyleTitle2), UIColor.labelColor);
-        target.numberOfLines = 2;
-        target.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        target.lineBreakMode = NSLineBreakByCharWrapping;
         [content addArrangedSubview:target];
-    }
-    if (_request.detail.length > 0) {
-        UILabel *detail = make_label(_request.detail, [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular],
-                UIColor.labelColor);
-        detail.lineBreakMode = NSLineBreakByCharWrapping;
-        [content addArrangedSubview:detail];
     }
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
     if (_request.idn)
@@ -154,22 +193,34 @@ static NSString *target_kind(enum guest_capability capability) {
     if (_request.insecure)
         [notes addObject:@"Not encrypted (http)."];
     if (_request.needsAuth)
-        [notes addObject:@"Allowing asks for Face ID, Touch ID or the device passcode."];
-    if (_request.test)
-        [notes addObject:@"Test request from termios-permissions: allowing grants nothing."];
+        [notes addObject:@"Allowing asks you to confirm, then for Face ID, Touch ID or the device passcode."];
     for (NSString *note in notes)
-        [content addArrangedSubview:make_label(note, bold_font(UIFontTextStyleFootnote), UIColor.systemOrangeColor)];
-    [content addArrangedSubview:make_label([@"Requested by, as the program names itself: " stringByAppendingString:
+        [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:note],
+                bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
+    if (_request.detail.length > 0) {
+        [content addArrangedSubview:make_label(@"Details, as the program gives them:",
+                [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1], UIColor.secondaryLabelColor)];
+        UIFont *mono = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote]
+                scaledFontForFont:[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular]];
+        UILabel *detail = make_label(_request.detail, mono, UIColor.labelColor);
+        detail.lineBreakMode = NSLineBreakByCharWrapping;
+        detail.backgroundColor = UIColor.tertiarySystemFillColor;
+        [content addArrangedSubview:detail];
+    }
+    [content addArrangedSubview:make_label(@(info->summary),
+            [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
+    [content addArrangedSubview:make_label([@"Program (name it gives itself): " stringByAppendingString:
             _request.process], [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote], UIColor.secondaryLabelColor)];
-    [content addArrangedSubview:make_label(@"TermiOS asks only in this form, never in the terminal or in an alert "
-            "from a Linux program.", [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2],
-            UIColor.tertiaryLabelColor)];
+    [content addArrangedSubview:make_label(@"TermiOS asks only on this screen, never in the terminal or in an "
+            "alert from a Linux program.", [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2],
+            UIColor.secondaryLabelColor)];
 
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     scroll.alwaysBounceVertical = NO;
     [scroll addSubview:content];
     [card addSubview:scroll];
+    _scroll = scroll;
 
     _denyButton = [self buttonWithTitle:@"Deny" action:@selector(denyTapped) bold:YES];
     NSMutableArray<UIButton *> *allow = [NSMutableArray array];
@@ -178,56 +229,99 @@ static NSString *target_kind(enum guest_capability capability) {
         [allow addObject:[self buttonWithTitle:@"Allow for This Session" action:@selector(allowSessionTapped) bold:NO]];
     _allowButtons = allow;
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:[@[_denyButton] arrayByAddingObjectsFromArray:allow]];
-    buttons.axis = UILayoutConstraintAxisVertical;
     buttons.spacing = 4;
+    buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:buttons];
+    _buttons = buttons;
+    [self layoutButtons];
 
+    // Pinned to the safe area only: the keyboard, which programs can raise
+    // and lower, never moves the card (the prompt takes the keyboard away).
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
-    NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:400];
+    NSLayoutConstraint *preferredWidth = [card.widthAnchor constraintEqualToConstant:420];
     preferredWidth.priority = UILayoutPriorityDefaultHigh;
-    // Centred when there is room; always above the keyboard and anything
-    // attached to it, should a keyboard still be on screen.
-    NSLayoutConstraint *centered = [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor];
-    centered.priority = UILayoutPriorityDefaultHigh - 50;
     NSLayoutConstraint *contentHeight = [scroll.heightAnchor constraintEqualToAnchor:content.heightAnchor];
     contentHeight.priority = UILayoutPriorityDefaultLow;
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
-        centered,
+        [card.centerYAnchor constraintEqualToAnchor:safe.centerYAnchor],
         preferredWidth,
-        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:16],
-        [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-16],
-        [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:16],
-        [card.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-16],
-        [card.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor constant:-16],
-        [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:20],
-        [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
-        [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:12],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-12],
+        [card.topAnchor constraintGreaterThanOrEqualToAnchor:safe.topAnchor constant:12],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-12],
+        [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+        [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
         contentHeight,
         [content.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
         [content.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
         [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
         [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
         [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
-        [buttons.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:12],
-        [buttons.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20],
-        [buttons.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20],
-        [buttons.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+        [buttons.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:10],
+        [buttons.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [buttons.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [buttons.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
     ]];
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(willResignActive) name:UIApplicationWillResignActiveNotification object:nil];
-    [center addObserver:self selector:@selector(didBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(arm) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(didEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(arm) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [center addObserver:self selector:@selector(windowResignedKey:) name:UIWindowDidResignKeyNotification object:nil];
     [self setAllowEnabled:NO];
+}
+
+// Side by side when the screen is short (landscape phones), stacked otherwise.
+- (void)layoutButtons {
+    _buttons.axis = self.traitCollection.verticalSizeClass == UIUserInterfaceSizeClassCompact ?
+            UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    [self layoutButtons];
+    [self arm];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self becomeFirstResponder];
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _denyButton);
+    [_scroll flashScrollIndicators];
+    // Someone typing when the prompt appears must not deny by accident.
+    _keysLiveAt = NSProcessInfo.processInfo.systemUptime + CONSENT_INERT;
     [self arm];
+}
+
+// Any move of the card moves the buttons: the inert period starts again.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!CGRectEqualToRect(_card.frame, _cardFrame)) {
+        _cardFrame = _card.frame;
+        [self arm];
+    }
+}
+
+// The prompt keeps the keyboard focus: Return and Escape must reach it. A
+// window that keeps taking focus back gets it after a few rounds; the buttons
+// stay inert while that goes on.
+- (void)windowResignedKey:(NSNotification *)notification {
+    UIWindow *window = self.view.window;
+    if (notification.object != window || _done || window == nil || window.hidden)
+        return;
+    [self arm];
+    if (++_keyRetakes > 5)
+        return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_done && !window.hidden) {
+            [window makeKeyWindow];
+            [self becomeFirstResponder];
+        }
+    });
 }
 
 - (BOOL)canBecomeFirstResponder {
@@ -236,8 +330,8 @@ static NSString *target_kind(enum guest_capability capability) {
 
 // Return and Escape mean Deny; Return never means Allow.
 - (NSArray<UIKeyCommand *> *)keyCommands {
-    UIKeyCommand *enter = [UIKeyCommand keyCommandWithInput:@"\r" modifierFlags:0 action:@selector(denyTapped)];
-    UIKeyCommand *escape = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(denyTapped)];
+    UIKeyCommand *enter = [UIKeyCommand keyCommandWithInput:@"\r" modifierFlags:0 action:@selector(denyKey)];
+    UIKeyCommand *escape = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(denyKey)];
     enter.wantsPriorityOverSystemBehavior = YES;
     escape.wantsPriorityOverSystemBehavior = YES;
     return @[enter, escape];
@@ -248,14 +342,14 @@ static NSString *target_kind(enum guest_capability capability) {
         button.enabled = enabled;
 }
 
-// The Allow buttons take taps only after the prompt has been visible, with
-// the app active, for CONSENT_INERT seconds.
+// The Allow buttons take taps only after CONSENT_INERT seconds in which the
+// prompt was visible, the app active, the card still and no other touch began.
 - (void)arm {
     NSUInteger generation = ++_armGeneration;
     [self setAllowEnabled:NO];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_INERT * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
-        if (generation == self->_armGeneration && !self->_authenticating && !self->_done &&
+        if (generation == self->_armGeneration && !self->_request.authenticating && !self->_done &&
                 UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
             [self setAllowEnabled:YES];
     });
@@ -264,11 +358,6 @@ static NSString *target_kind(enum guest_capability capability) {
 - (void)willResignActive {
     _armGeneration++;
     [self setAllowEnabled:NO];
-}
-
-- (void)didBecomeActive {
-    if (!_authenticating)
-        [self arm];
 }
 
 - (void)didEnterBackground {
@@ -290,31 +379,51 @@ static NSString *target_kind(enum guest_capability capability) {
         completion(answer);
 }
 
+// Keys pressed in the first moments after the prompt appears are ignored.
+- (void)denyKey {
+    if (_keysLiveAt > 0 && NSProcessInfo.processInfo.systemUptime >= _keysLiveAt)
+        [self denyTapped];
+}
+
 - (void)denyTapped {
-    if (!_authenticating)
+    if (!_request.authenticating)
         [self finish:GUEST_ANSWER_DENY];
 }
 
 - (void)allow:(enum guest_answer)answer {
-    if (_done || _authenticating)
+    if (_done || _request.authenticating)
         return;
     if (!_request.needsAuth) {
         [self finish:answer];
         return;
     }
-    _authenticating = YES;
+    // Face ID is passive, so a second deliberate tap in another place comes
+    // before it; the timeout waits while this goes on.
+    _request.authenticating = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
-    // Face ID shows no text, so the tap on Allow above is the informed step;
-    // the reason still names the capability and target for Touch ID and the
-    // passcode screen.
-    NSString *reason = [@"Allow a Linux program to use " stringByAppendingString:@(guest_capability_get(_request.capability)->title)];
+    NSString *what = @(guest_capability_get(_request.capability)->title);
     if (_request.target.length > 0)
-        reason = [reason stringByAppendingFormat:@": %@", _request.target];
-    guest_consent_authenticate(reason, ^(BOOL success, NSString *error) {
-        self->_authenticating = NO;
-        [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
-    });
+        what = [what stringByAppendingFormat:@": %@", _request.target];
+    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"Confirm"
+            message:[@"Allow a Linux program to use " stringByAppendingString:what]
+            preferredStyle:UIAlertControllerStyleAlert];
+    [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+            handler:^(UIAlertAction *action) {
+        self->_request.authenticating = NO;
+        [self finish:GUEST_ANSWER_DENY];
+    }]];
+    [confirm addAction:[UIAlertAction actionWithTitle:@"Confirm" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+        // The reason names the capability and target for Touch ID and the
+        // passcode screen.
+        guest_consent_authenticate([@"Allow a Linux program to use " stringByAppendingString:what],
+                ^(BOOL success, NSString *error) {
+            self->_request.authenticating = NO;
+            [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
+        });
+    }]];
+    [self presentViewController:confirm animated:YES completion:nil];
 }
 
 - (void)allowOnceTapped {
@@ -348,7 +457,7 @@ static void show_window(UIViewController *controller, UIWindowScene *scene) {
         if (window.isKeyWindow)
             previous_key_window = window;
     }
-    consent_window = [[UIWindow alloc] initWithWindowScene:scene];
+    consent_window = [[GuestConsentWindow alloc] initWithWindowScene:scene];
     consent_window.windowLevel = UIWindowLevelAlert + 100;
     consent_window.rootViewController = controller;
     [consent_window makeKeyAndVisible];
@@ -390,11 +499,36 @@ void guest_consent_authenticate(NSString *reason, void (^done)(BOOL success, NSS
 
 // --- Prompt handler (guest thread) ---
 
+// The detail as shown: escaped, and for labelled rows one escaped line per row.
+static NSString *detail_text(const struct guest_prompt *prompt) {
+    if (prompt->detail == NULL)
+        return @"";
+    if (!prompt->rows)
+        return escaped(prompt->detail, CONSENT_DETAIL_CHARS);
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *row in [@(prompt->detail) componentsSeparatedByString:@GUEST_POLICY_ROW])
+        [lines addObject:escaped(row.UTF8String, CONSENT_DETAIL_CHARS)];
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+// Also cancelled by a fatal signal to a process whose request came from a
+// device open (open(2) has no cancellation token).
+static bool request_cancelled(void) {
+    if (guest_cancelled())
+        return true;
+    struct task *task = current;
+    if (task == NULL)
+        return false;
+    sigset_t_ fatal = sig_mask(SIGINT_) | sig_mask(SIGTERM_) | sig_mask(SIGHUP_) | sig_mask(SIGQUIT_) |
+            sig_mask(SIGKILL_);
+    return (task->pending & fatal) != 0;
+}
+
 static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     GuestConsentRequest *request = [GuestConsentRequest new];
     request.capability = prompt->capability;
     request.target = escaped(prompt->target, CONSENT_TARGET_CHARS);
-    request.detail = escaped(prompt->detail, CONSENT_DETAIL_CHARS);
+    request.detail = detail_text(prompt);
     request.process = escaped(prompt->process, CONSENT_PROCESS_CHARS);
     request.offerSession = prompt->offer_session;
     request.needsAuth = prompt->needs_auth;
@@ -417,22 +551,40 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
         showing = NO;
         dispatch_semaphore_signal(done);
     };
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Under a system alert, Control Center or a call banner the app is only
+    // briefly inactive: wait for it to come back before giving up.
+    __block double settle = CONSENT_SETTLE;
+    __block void (^present)(void);
+    void (^attempt)(void) = ^{
+        if (finished)
+            return;
         UIWindowScene *scene = active_scene();
-        if (scene == nil || consent_window != nil) {
+        if (scene != nil && consent_window == nil) {
+            GuestConsentViewController *controller = [[GuestConsentViewController alloc] initWithRequest:request
+                    completion:finish];
+            show_window(controller, scene);
+            showing = YES;
+            return;
+        }
+        if (settle <= 0 || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
             finish(GUEST_ANSWER_UNAVAILABLE);
             return;
         }
-        GuestConsentViewController *controller = [[GuestConsentViewController alloc] initWithRequest:request
-                completion:finish];
-        show_window(controller, scene);
-        showing = YES;
-    });
-    double waited = 0;
+        settle -= CONSENT_POLL;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_POLL * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), present);
+    };
+    present = attempt;
+    dispatch_async(dispatch_get_main_queue(), attempt);
+    double waited = 0, total = 0;
     while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (CONSENT_POLL * NSEC_PER_SEC))) != 0) {
-        waited += CONSENT_POLL;
-        bool cancelled = guest_cancelled();
-        if (!cancelled && waited < CONSENT_TIMEOUT)
+        // Confirming and authenticating after Allow do not count against the
+        // timeout, up to a hard limit for the whole prompt.
+        total += CONSENT_POLL;
+        if (!request.authenticating)
+            waited += CONSENT_POLL;
+        bool cancelled = request_cancelled();
+        if (!cancelled && waited < CONSENT_TIMEOUT && total < CONSENT_HARD_LIMIT)
             continue;
         enum guest_answer reason = cancelled ? GUEST_ANSWER_CANCELLED : GUEST_ANSWER_TIMEOUT;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -444,6 +596,7 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
             return reason;
         break;
     }
+    present = nil;
     return answer;
 }
 
@@ -460,7 +613,7 @@ void guest_policy_open_link(NSString *link) {
 }
 
 void guest_consent_install(void) {
-    guest_policy_set_prompt_handler(consent_prompt, guest_cancelled);
+    guest_policy_set_prompt_handler(consent_prompt, request_cancelled);
 }
 
 #endif
