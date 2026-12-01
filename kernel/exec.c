@@ -754,7 +754,8 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
     STRACE("})");
 
     // Force-inject environment variables into every execve'd process.
-    // mode=0: inject only if not present, mode=1: replace existing value
+    // mode=0: inject only if not present, mode=1: replace existing value,
+    // mode=2: inject only if neither FTL variable (JSC_ or BUN_JSC_) is present
     static const struct { const char *kv; size_t prefix_len; int mode; } inject_envs[] = {
         { "PYTHONMALLOC=malloc", 13, 1 },      // FORCE bypass pymalloc arenas (mode=1: always replace)
         { "PIP_PROGRESS_BAR=off", 17, 0 },     // Disable pip progress bar
@@ -791,11 +792,19 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
         // run lengths seen here: with it off a CPU-bound script took 3.2 s
         // instead of 3.7-5.0 s and four worker threads 8.5 s instead of
         // 12.9 s (Linux profile workflow, Bun 1.4.4); the lower JIT tiers stay
-        // on. Injected only when unset.
-        { "JSC_useFTLJIT=0", 14, 0 },
-        { "BUN_JSC_useFTLJIT=0", 18, 0 },
+        // on. Neither is injected when the user set either, so that one
+        // setting turns FTL back on for every Bun version.
+        { "JSC_useFTLJIT=0", 14, 2 },
+        { "BUN_JSC_useFTLJIT=0", 18, 2 },
     };
+    bool ftl_set = false;
+    for (char *e = envp; *e != '\0'; e += strlen(e) + 1) {
+        if (strncmp(e, "JSC_useFTLJIT=", 14) == 0 || strncmp(e, "BUN_JSC_useFTLJIT=", 18) == 0)
+            ftl_set = true;
+    }
     for (size_t vi = 0; vi < sizeof(inject_envs)/sizeof(inject_envs[0]); vi++) {
+        if (inject_envs[vi].mode == 2 && ftl_set)
+            continue;
         char *e = envp;
         char *found_at = NULL;
         while (*e != '\0') {
