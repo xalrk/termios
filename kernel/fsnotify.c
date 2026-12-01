@@ -27,9 +27,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "debug.h"
 #include "kernel/errno.h"
@@ -942,6 +944,8 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
             mask | isdir_bit(S_ISDIR(fd->type)), 0, true);
 }
 
+static const char *host_backend_name(void);
+
 // ---------------------------------------------------------------------------
 // /proc/sys/fs/inotify. The tables live here while inotify is the only
 // /proc/sys user; fs/proc/root.c links them in as "sys".
@@ -952,7 +956,29 @@ static atomic_uint *limit_for(struct proc_entry *entry) {
         return &fsnotify_max_queued_events;
     if (strcmp(name, "max_user_instances") == 0)
         return &fsnotify_max_user_instances;
+    if (strcmp(name, "max_host_watches") == 0)
+        return &fsnotify_max_host_watches;
+    if (strcmp(name, "host_poll_ms") == 0)
+        return &fsnotify_host_poll_ms;
     return &fsnotify_max_user_watches;
+}
+
+// TermiOS-specific: what watching costs.
+static int stats_show(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct fsnotify_stats *s = &fsnotify_stats;
+    proc_printf(buf, "watches %u\n", atomic_load(&fsnotify_watch_count));
+    proc_printf(buf, "instances %u\n", atomic_load(&group_count));
+    proc_printf(buf, "host_backend %s\n", host_backend_name());
+    proc_printf(buf, "host_suspended %d\n", fsnotify_host_suspended());
+    proc_printf(buf, "host_watched %lu\n", atomic_load(&s->host_watched));
+    proc_printf(buf, "host_polled %lu\n", atomic_load(&s->host_polled));
+    proc_printf(buf, "host_reports %lu\n", atomic_load(&s->host_reports));
+    proc_printf(buf, "host_comparisons %lu\n", atomic_load(&s->host_comparisons));
+    proc_printf(buf, "host_wakeups %lu\n", atomic_load(&s->host_wakeups));
+    proc_printf(buf, "host_events %lu\n", atomic_load(&s->host_events));
+    proc_printf(buf, "overflows %lu\n", atomic_load(&s->overflows));
+    proc_printf(buf, "resyncs %lu\n", atomic_load(&s->resyncs));
+    return 0;
 }
 
 static int limit_show(struct proc_entry *entry, struct proc_data *buf) {
@@ -980,6 +1006,10 @@ static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
     {"max_queued_events", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_instances", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
     {"max_user_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+    // TermiOS-specific, not in Linux.
+    {"max_host_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+    {"host_poll_ms", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+    {"stats", .show = stats_show},
 });
 
 static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
@@ -991,7 +1021,25 @@ struct proc_children proc_sys_children = PROC_CHILDREN({
 });
 
 // ---------------------------------------------------------------------------
-// Host-watch targets: directory/file snapshots compared on backend reports.
+// Host changes: snapshots of host-backed directories and files, compared when
+// a backend reports that something may have changed.
+//
+// Everything that does not depend on the host API lives here, so every
+// backend gets the same behaviour and the unit tests can drive it with a fake
+// backend:
+//  - Coalescing. Reports only mark a target dirty. A worker thread compares
+//    a target once the reports for it have been quiet for the settle time,
+//    and at the latest the maximum delay after the first report.
+//  - A cap on host watches. Each watched host object costs a descriptor; past
+//    fsnotify_max_host_watches (or when the backend refuses) a target is
+//    compared on a timer instead, by path, without a descriptor, and its
+//    watchers get IN_Q_OVERFLOW so that they rescan.
+//  - Suspension. While suspended, reports are only counted; on resume every
+//    target is compared once.
+//  - Counters for /proc/sys/fs/inotify/stats.
+//
+// Lock order: host_target->lock, then host_lock (the worker's list and
+// times); registry_lock may be taken under either, never the other way.
 
 struct snap_entry {
     char *name;
@@ -1004,32 +1052,49 @@ struct snap_entry {
 
 struct fsnotify_host_target {
     atomic_uint refcount;
-    lock_t lock;
+    lock_t lock; // snapshot, handle, stopped
     const struct fsnotify_host_backend *backend;
-    void *handle;
-    int host_fd;
+    void *handle;          // backend handle; NULL when polled
+    int host_fd;           // -1 when polled
+    char *host_path;
     bool isdir;
     bool stopped;
-    struct mount *mount; // identity only; the fsn_inode holds the reference
+    struct mount *mount;   // identity only; the fsn_inode holds the reference
     ino_t ino;
     struct snap_entry *entries; // sorted by name (directories)
     size_t nentries;
     struct snap_entry self;
+
+    // host_lock
+    struct list link;
+    bool polled;
+    bool dirty;
+    uint64_t first_dirty_ms, last_dirty_ms, next_poll_ms;
 };
+
+atomic_uint fsnotify_max_host_watches = FSNOTIFY_DEFAULT_MAX_HOST_WATCHES;
+atomic_uint fsnotify_host_settle_ms = FSNOTIFY_DEFAULT_HOST_SETTLE_MS;
+atomic_uint fsnotify_host_max_delay_ms = FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS;
+atomic_uint fsnotify_host_poll_ms = FSNOTIFY_DEFAULT_HOST_POLL_MS;
+struct fsnotify_stats fsnotify_stats;
 
 static const struct fsnotify_host_backend *host_backend;
 static bool host_backend_checked;
-static lock_t host_backend_lock = LOCK_INITIALIZER;
+static lock_t host_lock = LOCK_INITIALIZER;
+static cond_t host_cond;
+static struct list host_targets = {&host_targets, &host_targets};
+static bool host_worker_started;
+static bool host_suspended;
 
 void fsnotify_set_host_backend(const struct fsnotify_host_backend *backend) {
-    lock(&host_backend_lock);
+    lock(&host_lock);
     host_backend = backend;
     host_backend_checked = true;
-    unlock(&host_backend_lock);
+    unlock(&host_lock);
 }
 
 static const struct fsnotify_host_backend *get_host_backend(void) {
-    lock(&host_backend_lock);
+    lock(&host_lock);
     if (!host_backend_checked) {
         host_backend_checked = true;
 #if defined(__linux__)
@@ -1039,8 +1104,21 @@ static const struct fsnotify_host_backend *get_host_backend(void) {
 #endif
     }
     const struct fsnotify_host_backend *b = host_backend;
-    unlock(&host_backend_lock);
+    unlock(&host_lock);
     return b;
+}
+
+static const char *host_backend_name(void) {
+    lock(&host_lock);
+    const char *name = host_backend != NULL ? host_backend->name : "none";
+    unlock(&host_lock);
+    return name;
+}
+
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static struct timespec stat_mtime(const struct stat *st) {
@@ -1126,20 +1204,59 @@ static struct snap_entry *snap_find(struct fsnotify_host_target *t, const char *
     return bsearch(&key, t->entries, t->nentries, sizeof(key), snap_cmp);
 }
 
-static void host_target_retain(struct fsnotify_host_target *t) {
+void fsnotify_host_target_retain(struct fsnotify_host_target *t) {
     atomic_fetch_add(&t->refcount, 1);
 }
+
+void fsnotify_host_target_release(struct fsnotify_host_target *t) {
+    if (atomic_fetch_sub(&t->refcount, 1) != 1)
+        return;
+    if (t->host_fd >= 0)
+        close(t->host_fd);
+    snap_free(t->entries, t->nentries);
+    free(t->host_path);
+    free(t);
+}
+
+static void host_target_retain(struct fsnotify_host_target *t) {
+    fsnotify_host_target_retain(t);
+}
+
+static void host_target_release(struct fsnotify_host_target *t) {
+    fsnotify_host_target_release(t);
+}
+
+const char *fsnotify_host_target_path(struct fsnotify_host_target *t) {
+    return t->host_path;
+}
+
+// Opens the watched object: for events only where the host allows that, so
+// that the descriptor does not keep a removable volume busy.
+static int host_open(const char *path, bool isdir) {
+    int flags = O_CLOEXEC | (isdir ? O_DIRECTORY : 0);
+#if defined(O_EVTONLY)
+    flags |= O_EVTONLY;
+#else
+    flags |= O_RDONLY;
+#endif
+    return open(path, flags);
+}
+
+static void *host_worker_main(void *arg);
 
 static struct fsnotify_host_target *host_target_new(const char *host_path, bool isdir,
         struct mount *mount, ino_t ino) {
     const struct fsnotify_host_backend *backend = get_host_backend();
     if (backend == NULL)
         return NULL;
-    int fd = open(host_path, O_RDONLY | O_CLOEXEC | (isdir ? O_DIRECTORY : 0));
+    int fd = host_open(host_path, isdir);
     if (fd < 0)
         return NULL;
     struct fsnotify_host_target *t = calloc(1, sizeof(*t));
-    if (t == NULL) {
+    char *path = strdup(host_path);
+    if (t == NULL || path == NULL) {
+        free(t);
+        free(path);
         close(fd);
         return NULL;
     }
@@ -1147,9 +1264,11 @@ static struct fsnotify_host_target *host_target_new(const char *host_path, bool 
     lock_init(&t->lock);
     t->backend = backend;
     t->host_fd = fd;
+    t->host_path = path;
     t->isdir = isdir;
     t->mount = mount;
     t->ino = ino;
+    list_init(&t->link);
     struct stat st;
     if (fstat(fd, &st) == 0)
         snap_fill(&t->self, &st);
@@ -1160,63 +1279,182 @@ static struct fsnotify_host_target *host_target_new(const char *host_path, bool 
     return t;
 }
 
-static void host_target_start(struct fsnotify_host_target *t) {
-    t->handle = t->backend->watch(t->host_fd, t->isdir, t);
+// Every group watching (mount, ino) gets IN_Q_OVERFLOW: precision was lost
+// and the watcher should rescan.
+static void overflow_watchers(struct mount *mount, ino_t ino) {
+    struct fsn_after a;
+    after_init(&a);
+    lock(&registry_lock);
+    struct fsn_inode *in = inode_find(mount, ino);
+    if (in != NULL) {
+        struct fsn_watch *w;
+        list_for_each_entry(&in->watches, w, inode_link) {
+            lock(&w->group->lock);
+            bool was = w->group->overflow_queued || w->group->dead;
+            if (!was)
+                queue_overflow_locked(w->group);
+            unlock(&w->group->lock);
+            if (!was)
+                after_wake(&a, w->group);
+        }
+    }
+    unlock(&registry_lock);
+    if (a.groups.n > 0)
+        atomic_fetch_add(&fsnotify_stats.overflows, 1);
+    after_run(&a);
 }
 
-// Stops backend reports. Called by the owner before it drops its reference;
-// reports already in progress hold their own reference.
+// Hands the target to the backend, or to the poll timer when the cap is
+// reached or the backend refuses it.
+static void host_target_start(struct fsnotify_host_target *t) {
+    bool poll = atomic_load(&fsnotify_stats.host_watched) >= atomic_load(&fsnotify_max_host_watches);
+    void *handle = poll ? NULL : t->backend->watch(t->host_fd, t->isdir, t);
+    lock(&host_lock);
+    if (!host_worker_started) {
+        cond_init(&host_cond);
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, host_worker_main, NULL) == 0) {
+            pthread_detach(thread);
+            host_worker_started = true;
+        }
+    }
+    t->handle = handle;
+    t->polled = handle == NULL;
+    if (t->polled) {
+        t->next_poll_ms = now_ms() + atomic_load(&fsnotify_host_poll_ms);
+        atomic_fetch_add(&fsnotify_stats.host_polled, 1);
+        notify(&host_cond);
+    } else {
+        atomic_fetch_add(&fsnotify_stats.host_watched, 1);
+    }
+    host_target_retain(t);
+    list_add_tail(&host_targets, &t->link);
+    unlock(&host_lock);
+    if (t->polled) {
+        // A polled target needs no descriptor between comparisons.
+        lock(&t->lock);
+        close(t->host_fd);
+        t->host_fd = -1;
+        unlock(&t->lock);
+        overflow_watchers(t->mount, t->ino);
+    }
+}
+
+// Stops backend reports and timer comparisons. Called by the owner before it
+// drops its reference; a report or comparison in progress holds its own.
 static void host_target_stop(struct fsnotify_host_target *t) {
     lock(&t->lock);
     void *handle = t->stopped ? NULL : t->handle;
+    bool was_stopped = t->stopped;
     t->stopped = true;
     t->handle = NULL;
     unlock(&t->lock);
     if (handle != NULL)
         t->backend->unwatch(handle);
+    if (was_stopped)
+        return;
+    lock(&host_lock);
+    bool listed = !list_null(&t->link) && !list_empty(&t->link);
+    if (listed) {
+        list_remove(&t->link);
+        list_init(&t->link);
+        atomic_fetch_sub(t->polled ? &fsnotify_stats.host_polled : &fsnotify_stats.host_watched, 1);
+    }
+    unlock(&host_lock);
+    if (listed)
+        host_target_release(t);
 }
 
-static void host_target_release(struct fsnotify_host_target *t) {
-    if (atomic_fetch_sub(&t->refcount, 1) != 1)
-        return;
-    close(t->host_fd);
-    snap_free(t->entries, t->nentries);
-    free(t);
+void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name)) {
+    atomic_fetch_add(&fsnotify_stats.host_reports, 1);
+    lock(&host_lock);
+    if (!list_null(&t->link) && !list_empty(&t->link)) {
+        uint64_t now = now_ms();
+        if (!t->dirty) {
+            t->dirty = true;
+            t->first_dirty_ms = now;
+            notify(&host_cond);
+        }
+        t->last_dirty_ms = now;
+    }
+    unlock(&host_lock);
+}
+
+void fsnotify_host_overflow(struct fsnotify_host_target *t) {
+    fsnotify_host_event(t, NULL);
+    overflow_watchers(t->mount, t->ino);
+}
+
+void fsnotify_host_set_suspended(bool suspended) {
+    lock(&host_lock);
+    bool resumed = host_suspended && !suspended;
+    host_suspended = suspended;
+    if (resumed) {
+        // Changes made while suspended were not reported: compare everything.
+        uint64_t now = now_ms();
+        struct fsnotify_host_target *t;
+        list_for_each_entry(&host_targets, t, link) {
+            if (!t->dirty)
+                t->first_dirty_ms = now;
+            t->dirty = true;
+            t->last_dirty_ms = now;
+        }
+        atomic_fetch_add(&fsnotify_stats.resyncs, 1);
+    }
+    notify(&host_cond);
+    unlock(&host_lock);
+}
+
+bool fsnotify_host_suspended(void) {
+    lock(&host_lock);
+    bool s = host_suspended;
+    unlock(&host_lock);
+    return s;
 }
 
 // Records a change made by the guest so that a later backend report for the
 // same change does not produce a second event.
 static void host_refresh(struct fsnotify_host_target *t, const char *name) {
     lock(&t->lock);
-    if (name[0] == '\0' || !t->isdir) {
-        struct stat st;
-        if (fstat(t->host_fd, &st) == 0)
-            snap_fill(&t->self, &st);
+    int fd = t->host_fd;
+    bool own = false;
+    if (fd < 0 && t->host_path != NULL) {
+        fd = host_open(t->host_path, t->isdir);
+        own = true;
+    }
+    if (fd < 0) {
         unlock(&t->lock);
         return;
     }
     struct stat st;
-    bool exists = fstatat(t->host_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
-    struct snap_entry *e = snap_find(t, name);
-    if (e != NULL && exists) {
-        snap_fill(e, &st);
-    } else if (e != NULL) {
-        size_t i = e - t->entries;
-        free(e->name);
-        memmove(&t->entries[i], &t->entries[i + 1], (t->nentries - i - 1) * sizeof(*e));
-        t->nentries--;
-    } else if (exists) {
-        struct snap_entry *ne = realloc(t->entries, (t->nentries + 1) * sizeof(*ne));
-        if (ne != NULL)
-            t->entries = ne;
-        char *copy = ne != NULL ? strdup(name) : NULL;
-        if (copy != NULL) {
-            ne[t->nentries].name = copy;
-            snap_fill(&ne[t->nentries], &st);
-            t->nentries++;
-            qsort(t->entries, t->nentries, sizeof(*ne), snap_cmp);
+    if (name[0] == '\0' || !t->isdir) {
+        if (fstat(fd, &st) == 0)
+            snap_fill(&t->self, &st);
+    } else {
+        bool exists = fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        struct snap_entry *e = snap_find(t, name);
+        if (e != NULL && exists) {
+            snap_fill(e, &st);
+        } else if (e != NULL) {
+            size_t i = e - t->entries;
+            free(e->name);
+            memmove(&t->entries[i], &t->entries[i + 1], (t->nentries - i - 1) * sizeof(*e));
+            t->nentries--;
+        } else if (exists) {
+            struct snap_entry *ne = realloc(t->entries, (t->nentries + 1) * sizeof(*ne));
+            if (ne != NULL)
+                t->entries = ne;
+            char *copy = ne != NULL ? strdup(name) : NULL;
+            if (copy != NULL) {
+                ne[t->nentries].name = copy;
+                snap_fill(&ne[t->nentries], &st);
+                t->nentries++;
+                qsort(t->entries, t->nentries, sizeof(*ne), snap_cmp);
+            }
         }
     }
+    if (own)
+        close(fd);
     unlock(&t->lock);
 }
 
@@ -1266,12 +1504,13 @@ static void host_compare_dir(struct fsnotify_host_target *t, struct snap_entry *
         } else {
             struct snap_entry *o = &t->entries[i], *x = &now[j];
             uint32_t isdir = S_ISDIR(x->mode) ? IN_ISDIR_ : 0;
-            if (o->ino != x->ino) {
+            if (o->ino != x->ino || (o->mode & S_IFMT) != (x->mode & S_IFMT)) {
                 gone[i] = true;
                 added[j] = true;
-            } else if (o->size != x->size || !snap_same_time(o->mtime, x->mtime)) {
+            } else if (!S_ISDIR(x->mode) && (o->size != x->size || !snap_same_time(o->mtime, x->mtime))) {
                 report_add(tail, x->name, IN_MODIFY_ | isdir, 0);
-            } else if (o->mode != x->mode || o->nlink != x->nlink || !snap_same_time(o->ctime, x->ctime)) {
+            } else if (o->mode != x->mode || (!S_ISDIR(x->mode) && o->nlink != x->nlink) ||
+                    (!S_ISDIR(x->mode) && !snap_same_time(o->ctime, x->ctime))) {
                 report_add(tail, x->name, IN_ATTRIB_ | isdir, 0);
             }
             i++;
@@ -1284,7 +1523,8 @@ static void host_compare_dir(struct fsnotify_host_target *t, struct snap_entry *
         if (!gone[i])
             continue;
         for (j = 0; j < n_now; j++) {
-            if (added[j] && now[j].ino == t->entries[i].ino) {
+            if (added[j] && now[j].ino == t->entries[i].ino &&
+                    (now[j].mode & S_IFMT) == (t->entries[i].mode & S_IFMT)) {
                 uint32_t isdir = S_ISDIR(now[j].mode) ? IN_ISDIR_ : 0;
                 uint32_t cookie = fsnotify_next_cookie();
                 report_add(tail, t->entries[i].name, IN_MOVED_FROM_ | isdir, cookie);
@@ -1305,7 +1545,8 @@ static void host_compare_dir(struct fsnotify_host_target *t, struct snap_entry *
     free(added);
 }
 
-void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name)) {
+// One comparison of a target with the host (worker thread).
+static void host_compare(struct fsnotify_host_target *t) {
     struct host_report *reports = NULL, **tail = &reports;
     bool dead = false;
     lock(&t->lock);
@@ -1313,28 +1554,47 @@ void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name
         unlock(&t->lock);
         return;
     }
+    atomic_fetch_add(&fsnotify_stats.host_comparisons, 1);
+    int fd = t->host_fd;
+    bool own = false;
+    if (fd < 0) {
+        fd = host_open(t->host_path, t->isdir);
+        own = fd >= 0;
+    }
     struct stat st;
-    bool self_ok = fstat(t->host_fd, &st) == 0 && st.st_nlink > 0;
+    bool self_ok = fd >= 0 && fstat(fd, &st) == 0 && st.st_nlink > 0;
+    // A polled target is found by path: a different object there now means
+    // the watched one is gone.
+    if (self_ok && own && st.st_ino != t->self.ino)
+        self_ok = false;
     if (!self_ok) {
+        // Gone: so is everything it held (Linux reports each removal).
         dead = true;
+        for (size_t i = 0; i < t->nentries; i++)
+            report_add(&tail, t->entries[i].name,
+                    IN_DELETE_ | (S_ISDIR(t->entries[i].mode) ? IN_ISDIR_ : 0), 0);
+        snap_free(t->entries, t->nentries);
+        t->entries = NULL;
+        t->nentries = 0;
     } else {
         struct snap_entry self;
         snap_fill(&self, &st);
-        uint32_t isdir = t->isdir ? IN_ISDIR_ : 0;
         if (!t->isdir && (self.size != t->self.size || !snap_same_time(self.mtime, t->self.mtime)))
             report_add(&tail, NULL, IN_MODIFY_, 0);
         else if (self.mode != t->self.mode || (!t->isdir && self.nlink != t->self.nlink))
-            report_add(&tail, NULL, IN_ATTRIB_ | isdir, 0);
+            report_add(&tail, NULL, IN_ATTRIB_ | (t->isdir ? IN_ISDIR_ : 0), 0);
         t->self = self;
         struct snap_entry *now = NULL;
         size_t n_now = 0;
-        if (t->isdir && snap_scan(t->host_fd, &now, &n_now)) {
+        if (t->isdir && snap_scan(fd, &now, &n_now)) {
             host_compare_dir(t, now, n_now, &tail);
             snap_free(t->entries, t->nentries);
             t->entries = now;
             t->nentries = n_now;
         }
     }
+    if (own)
+        close(fd);
     unlock(&t->lock);
 
     if (reports != NULL || dead)
@@ -1342,6 +1602,7 @@ void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name
     while (reports != NULL) {
         struct host_report *r = reports;
         reports = r->next;
+        atomic_fetch_add(&fsnotify_stats.host_events, 1);
         if (r->self)
             deliver_common(t->mount, false, 0, NULL, true, t->ino, r->mask, r->cookie, false);
         else
@@ -1352,95 +1613,108 @@ void fsnotify_host_event(struct fsnotify_host_target *t, const char *UNUSED(name
         inode_dead(t->mount, t->ino);
 }
 
+// The worker: compares dirty targets once they settle, and polled targets on
+// their timer. It sleeps without a timeout while nothing is pending, so an
+// idle set of watches costs no wake-ups.
+static void *host_worker_main(void *UNUSED(arg)) {
+    lock(&host_lock);
+    for (;;) {
+        uint64_t now = now_ms();
+        uint64_t settle = atomic_load(&fsnotify_host_settle_ms);
+        uint64_t max_delay = atomic_load(&fsnotify_host_max_delay_ms);
+        uint64_t poll = atomic_load(&fsnotify_host_poll_ms);
+        uint64_t next = UINT64_MAX;
+        struct fsnotify_host_target *due = NULL, *t;
+        if (!host_suspended) {
+            list_for_each_entry(&host_targets, t, link) {
+                uint64_t at = UINT64_MAX;
+                if (t->dirty) {
+                    uint64_t quiet = t->last_dirty_ms + settle;
+                    uint64_t latest = t->first_dirty_ms + max_delay;
+                    at = quiet < latest ? quiet : latest;
+                }
+                if (t->polled && t->next_poll_ms < at)
+                    at = t->next_poll_ms;
+                if (at <= now) {
+                    due = t;
+                    break;
+                }
+                if (at < next)
+                    next = at;
+            }
+        }
+        if (due != NULL) {
+            due->dirty = false;
+            if (due->polled)
+                due->next_poll_ms = now + poll;
+            host_target_retain(due);
+            unlock(&host_lock);
+            host_compare(due);
+            host_target_release(due);
+            lock(&host_lock);
+            continue;
+        }
+        struct timespec wait = {0};
+        if (next != UINT64_MAX) {
+            uint64_t ms = next - now;
+            wait.tv_sec = ms / 1000;
+            wait.tv_nsec = (ms % 1000) * 1000000;
+        }
+        int err = wait_for_ignore_signals(&host_cond, &host_lock, next == UINT64_MAX ? NULL : &wait);
+        (void) err;
+        atomic_fetch_add(&fsnotify_stats.host_wakeups, 1);
+    }
+    return NULL;
+}
+
 // ---------------------------------------------------------------------------
-// Linux host backend: one host inotify instance and a reader thread.
+// Linux host backend: one host inotify instance and a reader thread that
+// passes every report to the core, which coalesces them.
 
 #if defined(__linux__)
 #include <poll.h>
-#include <pthread.h>
-#include <time.h>
 #include <sys/inotify.h>
 
 struct linux_watch {
     struct list link;
     int host_wd;
     struct fsnotify_host_target *target;
-    bool dirty;
 };
 
 static lock_t linux_lock = LOCK_INITIALIZER;
 static int linux_ifd = -1;
 static struct list linux_watches = {&linux_watches, &linux_watches};
-static pthread_t linux_thread;
-
-// Batches reports: waits until the host has been quiet for a short time (at
-// most LINUX_MAX_DELAY_MS after the first change), so that the echo of a
-// guest operation is compared after the guest's own snapshot update.
-#define LINUX_SETTLE_MS 50
-#define LINUX_MAX_DELAY_MS 250
-
-static uint64_t linux_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
-static void linux_flush(void) {
-    for (;;) {
-        struct fsnotify_host_target *t = NULL;
-        struct linux_watch *w;
-        lock(&linux_lock);
-        list_for_each_entry(&linux_watches, w, link) {
-            if (w->dirty) {
-                w->dirty = false;
-                t = w->target;
-                host_target_retain(t);
-                break;
-            }
-        }
-        unlock(&linux_lock);
-        if (t == NULL)
-            return;
-        fsnotify_host_event(t, NULL);
-        host_target_release(t);
-    }
-}
 
 static void *linux_thread_main(void *UNUSED(arg)) {
     char buf[16384] __attribute__((aligned(__alignof__(struct inotify_event))));
-    uint64_t first_dirty = 0;
     for (;;) {
-        int timeout = -1;
-        if (first_dirty != 0) {
-            uint64_t waited = linux_now_ms() - first_dirty;
-            timeout = waited >= LINUX_MAX_DELAY_MS ? 0 : LINUX_SETTLE_MS;
-        }
-        struct pollfd pfd = {.fd = linux_ifd, .events = POLLIN};
-        int r = timeout == 0 ? 0 : poll(&pfd, 1, timeout);
-        if (r < 0 && errno != EINTR)
+        ssize_t len = read(linux_ifd, buf, sizeof(buf));
+        if (len < 0 && errno == EINTR)
+            continue;
+        if (len <= 0)
             return NULL;
-        if (r > 0) {
-            ssize_t len = read(linux_ifd, buf, sizeof(buf));
-            if (len <= 0)
-                continue;
+        for (char *p = buf; p < buf + len;) {
+            struct inotify_event *ev = (struct inotify_event *) p;
+            p += sizeof(*ev) + ev->len;
+            // Retain under the lock; report outside it.
+            struct fsnotify_host_target *targets[16];
+            int n = 0;
             lock(&linux_lock);
-            for (char *p = buf; p < buf + len;) {
-                struct inotify_event *ev = (struct inotify_event *) p;
-                struct linux_watch *w;
-                list_for_each_entry(&linux_watches, w, link) {
-                    if (w->host_wd == ev->wd || (ev->mask & IN_Q_OVERFLOW))
-                        w->dirty = true;
+            struct linux_watch *w;
+            list_for_each_entry(&linux_watches, w, link) {
+                if ((w->host_wd == ev->wd || (ev->mask & IN_Q_OVERFLOW)) && n < 16) {
+                    fsnotify_host_target_retain(w->target);
+                    targets[n++] = w->target;
                 }
-                p += sizeof(*ev) + ev->len;
             }
             unlock(&linux_lock);
-            if (first_dirty == 0)
-                first_dirty = linux_now_ms();
-            continue;
-        }
-        if (r == 0 && first_dirty != 0) {
-            first_dirty = 0;
-            linux_flush();
+            for (int i = 0; i < n; i++) {
+                if (ev->mask & IN_Q_OVERFLOW)
+                    fsnotify_host_overflow(targets[i]);
+                else
+                    fsnotify_host_event(targets[i], ev->len ? ev->name : NULL);
+                fsnotify_host_target_release(targets[i]);
+            }
         }
     }
 }
@@ -1449,14 +1723,15 @@ static void *linux_watch(int host_fd, bool UNUSED(is_dir), struct fsnotify_host_
     lock(&linux_lock);
     if (linux_ifd < 0) {
         linux_ifd = inotify_init1(IN_CLOEXEC);
-        if (linux_ifd < 0 || pthread_create(&linux_thread, NULL, linux_thread_main, NULL) != 0) {
+        pthread_t thread;
+        if (linux_ifd < 0 || pthread_create(&thread, NULL, linux_thread_main, NULL) != 0) {
             if (linux_ifd >= 0)
                 close(linux_ifd);
             linux_ifd = -1;
             unlock(&linux_lock);
             return NULL;
         }
-        pthread_detach(linux_thread);
+        pthread_detach(thread);
     }
     char proc_path[64];
     snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", host_fd);
@@ -1467,6 +1742,7 @@ static void *linux_watch(int host_fd, bool UNUSED(is_dir), struct fsnotify_host_
     if (wd >= 0 && (w = calloc(1, sizeof(*w))) != NULL) {
         w->host_wd = wd;
         w->target = target;
+        fsnotify_host_target_retain(target);
         list_add_tail(&linux_watches, &w->link);
     }
     unlock(&linux_lock);
@@ -1486,6 +1762,7 @@ static void linux_unwatch(void *handle) {
     if (!shared)
         inotify_rm_watch(linux_ifd, w->host_wd);
     unlock(&linux_lock);
+    fsnotify_host_target_release(w->target);
     free(w);
 }
 

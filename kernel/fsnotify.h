@@ -107,26 +107,33 @@ void fsnotify_inode_released(struct mount *mount, ino_t ino);
 //
 // Guest operations are always reported by the hooks above. A backend adds
 // reports of changes made by other host processes (on iOS: other apps or the
-// Files app editing a bind-mounted folder; on Linux: anything editing a realfs
-// or bind-mounted host path).
+// Files app editing a mounted folder; on Linux: anything editing a realfs or
+// bind-mounted host path).
+//
+// A backend only says "something may have changed here". The core does the
+// rest for every backend alike: it waits until reports for a target have been
+// quiet for fsnotify_host_settle_ms (at most fsnotify_host_max_delay_ms after
+// the first one), compares a snapshot of the directory (names, host inode,
+// type, size, times) and reports the differences. Extra, merged, late or
+// reordered reports are therefore harmless; a lost report delays the change
+// until the next report for that target.
 //
 // Contract:
-//  - watch() receives a host file descriptor for the watched directory or
-//    file (opened O_RDONLY by the core, valid until unwatch() returns) and an
-//    opaque target. It returns a non-NULL handle or NULL when the object
-//    cannot be watched. It must not block for long and must not call back into
-//    fsnotify synchronously.
-//  - The backend calls fsnotify_host_event(target, name) from any thread, with
-//    no emulator locks held, whenever something may have changed. `name` is the
-//    entry inside a watched directory if the host API reports it, else NULL.
-//    Spurious or coalesced calls are harmless: the core compares a snapshot of
-//    the directory (names, host inode, type, size, times) and reports only
-//    real differences, so a backend that only knows "this directory changed"
-//    (kqueue EVFILT_VNODE NOTE_WRITE, a dispatch source) is sufficient.
-//  - unwatch() stops delivery; once it returns, the backend must not call
-//    fsnotify_host_event() for that target again.
-//  - Changes made by the guest itself are filtered by the core (the snapshot is
-//    updated as guest events are generated), with a short settle delay.
+//  - watch(host_fd, is_dir, target) starts observing the object open as
+//    host_fd. The descriptor belongs to the core and stays open until the
+//    backend's last reference to the target is released. A backend that
+//    keeps using the target or the descriptor after watch() returns takes a
+//    reference with fsnotify_host_target_retain() and drops it with
+//    fsnotify_host_target_release() when it is done (for a dispatch source:
+//    in its cancel handler). Returns a non-NULL handle, or NULL when the
+//    object cannot be observed; the core then compares the target on a timer.
+//    watch() must not block and must not call back into fsnotify.
+//  - unwatch(handle) stops observing. It must not wait for reports in
+//    progress; reports that arrive after it are ignored.
+//  - From any thread except a guest thread holding VFS locks, the backend
+//    calls fsnotify_host_event(target, name) when the object may have changed
+//    (`name`, the changed entry, may be NULL), and fsnotify_host_overflow()
+//    when it knows it lost reports. Both return at once.
 // The default is no backend: only guest-initiated changes are reported.
 struct fsnotify_host_target;
 struct fsnotify_host_backend {
@@ -138,11 +145,43 @@ struct fsnotify_host_backend {
 // watches created afterwards.
 void fsnotify_set_host_backend(const struct fsnotify_host_backend *backend);
 void fsnotify_host_event(struct fsnotify_host_target *target, const char *name);
+void fsnotify_host_overflow(struct fsnotify_host_target *target);
+void fsnotify_host_target_retain(struct fsnotify_host_target *target);
+void fsnotify_host_target_release(struct fsnotify_host_target *target);
+// The host path the target was opened from (for presenter-style APIs).
+const char *fsnotify_host_target_path(struct fsnotify_host_target *target);
+// While suspended (the app is in the background without a keep-alive),
+// reports are ignored and no comparison runs; on resume every target is
+// compared once, so changes made meanwhile are still reported.
+void fsnotify_host_set_suspended(bool suspended);
+bool fsnotify_host_suspended(void);
 #if defined(__linux__)
 // Host inotify backend for Linux builds. It is used when no backend was set
 // and ISH_FSNOTIFY_HOST=1 is in the emulator's environment.
 extern const struct fsnotify_host_backend fsnotify_linux_backend;
 #endif
+
+#define FSNOTIFY_DEFAULT_MAX_HOST_WATCHES 256
+#define FSNOTIFY_DEFAULT_HOST_SETTLE_MS 50
+#define FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS 250
+#define FSNOTIFY_DEFAULT_HOST_POLL_MS 30000
+extern atomic_uint fsnotify_max_host_watches;
+extern atomic_uint fsnotify_host_settle_ms;
+extern atomic_uint fsnotify_host_max_delay_ms;
+extern atomic_uint fsnotify_host_poll_ms;
+
+// What watching costs, shown in /proc/sys/fs/inotify/stats.
+struct fsnotify_stats {
+    atomic_ulong host_watched;     // host targets observed by the backend
+    atomic_ulong host_polled;      // host targets compared on a timer
+    atomic_ulong host_reports;     // backend reports received
+    atomic_ulong host_comparisons; // snapshot comparisons
+    atomic_ulong host_wakeups;     // wake-ups of the comparison worker
+    atomic_ulong host_events;      // events found by comparisons
+    atomic_ulong overflows;        // IN_Q_OVERFLOW sent for lost precision
+    atomic_ulong resyncs;          // resumptions after a suspension
+};
+extern struct fsnotify_stats fsnotify_stats;
 
 // ---------------------------------------------------------------------------
 // Limits (shared by all guest users of this emulator instance).
