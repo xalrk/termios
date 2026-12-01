@@ -820,6 +820,8 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     // compiling_page is published before compiling is raised, so a non-zero
     // compiling read here comes with the page of that compile (or with a
     // later one, whose bytes are read after this guest store).
+    // This fence pairs with the one after compiling is raised in
+    // cpu_step_to_interrupt; both are required.
     atomic_thread_fence(memory_order_seq_cst);
     if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0) {
         uint64_t cp = atomic_load_explicit(&asbestos->compiling_page, memory_order_seq_cst);
@@ -1265,6 +1267,15 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             if (block == NULL) {
                 atomic_store_explicit(&asbestos->compiling_page, FIBER_PAGE(PAGE(ip)) + 1, memory_order_seq_cst);
                 atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                // Store-buffering handshake with asbestos_invalidate_page: a
+                // patching thread stores code, fences, then loads compiling;
+                // this thread raises compiling, fences, then loads the code.
+                // Both fences are needed: the seq_cst read-modify-write above
+                // does not order the plain loads of guest code after it, so
+                // without this one both sides could read the old values (the
+                // writer sees compiling == 0, this thread the old bytes) and
+                // the stale block would stay inserted.
+                atomic_thread_fence(memory_order_seq_cst);
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
                 block = fiber_block_compile(ip, tlb);
