@@ -1,4 +1,4 @@
-name: Unsigned IPA
+name: IPA build
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build unsigned IPA (iSH-ARM64)
+    name: Build IPA (iSH-ARM64)
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -23,7 +23,7 @@ jobs:
       CONFIGURATION: Release
       BUNDLE_ID: dev.linuxkit.ci
       DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
-      IPA_NAME: LinuxKit-unsigned.ipa
+      IPA_NAME: LinuxKit.ipa
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +82,29 @@ jobs:
           print(f'APP_PATH={s["TARGET_BUILD_DIR"]}/{s["FULL_PRODUCT_NAME"]}')
           print(f'APP_NAME={s["FULL_PRODUCT_NAME"]}')
           print(f'APP_EXECUTABLE={s["EXECUTABLE_NAME"]}')
+          print(f'APP_GROUP={s["PRODUCT_APP_GROUP_IDENTIFIER"]}')
           EOF
+
+      - name: Sign app (ad hoc, with entitlements)
+        run: |
+          xcent=$(find "$DERIVED_DATA/Build/Intermediates.noindex" -name "$APP_NAME.xcent" -print -quit)
+          if [ -n "$xcent" ]; then
+            cp "$xcent" build/app.entitlements
+          else
+            python3 - build/app.entitlements <<'EOF'
+          import os, plistlib, sys
+          ents = {"com.apple.security.application-groups": [os.environ["APP_GROUP"]]}
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(ents, f)
+          EOF
+          fi
+          cat build/app.entitlements
+          find "$APP_PATH" -depth -mindepth 1 \( -name '*.framework' -o -name '*.appex' -o -name '*.dylib' \) \
+            -exec codesign --force --sign - --timestamp=none {} \;
+          codesign --force --sign - --timestamp=none --entitlements build/app.entitlements "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -d --entitlements - --xml "$APP_PATH"
+          echo
 
       - name: Inspect app
         run: |
