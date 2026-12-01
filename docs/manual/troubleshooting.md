@@ -97,12 +97,13 @@ is the full checklist for a new phone or build.
 - The permission checks are not yet connected to the commands
   ([Permissions and safe mode](permissions.md#what-is-in-place-on-this-version)).
 - Links open only from the long-press menu, not with a tap.
-- The terminal has no bell, and Caps Lock can be remapped only system-wide
-  in the iOS Settings app.
+- Caps Lock can be remapped only system-wide, in the iOS Settings app.
+- Programs print without colour unless told otherwise: `NO_COLOR=1` is set
+  for every program. `export NO_COLOR=` in `~/.profile` brings colour back
+  for programs that follow the `NO_COLOR` convention
+  ([The Linux system](linux.md#what-is-slow)).
 - Restoring sessions restores their screens, not the programs or the working
   directory.
-- The welcome message, some Settings screens and the version line still say
-  ios-linuxkit.
 - The security boundary is the iOS app sandbox, not TermiOS: a Linux
   program that exploits a bug in the interpreter runs with the app's rights
   ([SECURITY.md](../../SECURITY.md)).
