@@ -153,7 +153,7 @@ class Timeouts(SpoolTest):
         os.kill(p.pid, signal.SIGCONT)
         res = self.wait_finished(jid)
         self.assertEqual(res["state"], "succeeded", res)
-        self.assertGreaterEqual(res["attempts"][0]["suspended_s"], scaled(4))
+        self.assertGreaterEqual(res["attempts"][0]["suspended_s"], scaled(4), self.daemon_output(p))
 
     def test_app_gap_log_is_attached(self):
         self.start_daemon()
@@ -175,17 +175,20 @@ class Retries(SpoolTest):
         counter = os.path.join(self.dir, "count")
         script = 'n=$(cat %s 2>/dev/null || echo 0); n=$((n+1)); echo $n > %s; date +%%s >> %s.times; [ $n -ge 3 ]' % (
             counter, counter, counter)
-        jid = self.add("--retry", "5", "--retry-delay", "1", "--retry-factor", "2", "--", "sh", "-c", script)
+        # Delays of 300 s and 600 s, crossed with clock jumps, so the test does
+        # not depend on how fast the interpreter runs.
+        jid = self.add("--retry", "5", "--retry-delay", "300", "--retry-factor", "2", "--", "sh", "-c", script)
         self.once()
         self.assertEqual(self.place(jid), "incoming")
         self.assertEqual(self.status(jid)["state"], "waiting")
-        self.jump(1.5)
+        self.jump(400)
         self.once()
         self.assertEqual(self.place(jid), "incoming")
-        self.jump(1.5)
+        self.jump(400)
         self.once()
-        self.assertEqual(self.place(jid), "incoming", "second retry waits 2 s, not 1")
-        self.jump(1)
+        self.assertEqual(self.place(jid), "incoming", "the second retry waits 600 s, not 300")
+        self.assertEqual(self.status(jid)["state"], "waiting")
+        self.jump(250)
         self.once()
         res = self.result(jid)
         self.assertEqual(res["state"], "succeeded")

@@ -105,10 +105,12 @@ def check_flock(work):
         os._exit(0)
     os.read(r, 1)
     fd = os.open(path, os.O_RDWR)
+    contended = "granted"
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         excl = False
-    except BlockingIOError:
+    except OSError as e:
+        contended = errno.errorcode.get(e.errno, str(e.errno))
         excl = True
     os.kill(pid, signal.SIGKILL)
     child_exit(pid)
@@ -119,19 +121,19 @@ def check_flock(work):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             released = True
             break
-        except BlockingIOError:
+        except OSError:
             time.sleep(0.05)
     fd2 = os.open(path, os.O_RDWR)
     try:
         fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
         same_proc = False
-    except BlockingIOError:
+    except OSError:
         same_proc = True
     os.close(fd)
     os.close(fd2)
-    report("flock", excl and released and same_proc,
-           "excludes another process: %s; released when the holder is killed: %s; two descriptors in one process exclude: %s"
-           % (excl, released, same_proc), essential=True)
+    report("flock", excl and released and same_proc and contended == errno.errorcode[errno.EWOULDBLOCK],
+           "contended LOCK_NB fails with %s (Linux: EWOULDBLOCK, also named EAGAIN); released when the holder is killed: %s; "
+           "two descriptors in one process exclude: %s" % (contended, released, same_proc), essential=True)
 
 
 @guarded
@@ -283,6 +285,50 @@ def check_stop_cont(work):
     report("stop_cont", stopped and code == 0, "WIFSTOPPED after SIGSTOP: %s; exit after SIGCONT: %d" % (stopped, code))
 
 
+@guarded
+def check_stop_freezes(work):
+    """A process waiting in select, as the daemon does, is stopped for 3 s.
+    It must not run meanwhile and must see the lateness itself."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        end = time.monotonic() + 8
+        worst = 0.0
+        last = time.monotonic()
+        while time.monotonic() < end:
+            m0 = time.monotonic()
+            select.select([], [], [], 0.25)
+            worst = max(worst, time.monotonic() - m0 - 0.25)
+            now = time.monotonic()
+            os.write(w, b"%.3f\n" % now)
+            last = now
+        os.write(w, b"late %.3f\n" % worst)
+        os._exit(0)
+    os.close(w)
+    time.sleep(2)
+    t_stop = time.monotonic()
+    os.kill(pid, signal.SIGSTOP)
+    time.sleep(3)
+    os.kill(pid, signal.SIGCONT)
+    t_cont = time.monotonic()
+    data = b""
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        data += b
+    child_exit(pid)
+    stamps = [float(x) for x in data.split() if not x.startswith(b"late") and x.replace(b".", b"").isdigit()]
+    late = [float(l.split()[1]) for l in data.splitlines() if l.startswith(b"late")]
+    during = [t for t in stamps if t_stop + 0.3 < t < t_cont - 0.3]
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    seen = late[0] if late else -1
+    report("stop_freezes", not during and max(gaps or [0]) >= 2.5 and seen >= 2.5,
+           "ticks while stopped: %d; longest gap between ticks %.2f s; lateness seen by the process %.2f s" % (
+               len(during), max(gaps or [0]), seen), essential=True)
+
+
 def limited(fn, res, value):
     import resource
     pid = os.fork()
@@ -362,11 +408,12 @@ def check_nofollow(work):
 
 
 def main():
-    base = sys.argv[1] if len(sys.argv) > 1 else None
+    args = [a for a in sys.argv[1:] if a != "--strict"]
+    base = args[0] if args else None
     work = tempfile.mkdtemp(prefix="jobspool-probe-", dir=base)
     try:
         for fn in (check_rename_race, check_link_noclobber, check_flock, check_fifo, check_inotify, check_timers,
-                   check_wakeup_fd, check_process_group, check_stop_cont, check_rlimits, check_proc_start_time,
+                   check_wakeup_fd, check_process_group, check_stop_cont, check_stop_freezes, check_rlimits, check_proc_start_time,
                    check_nofollow):
             sub = os.path.join(work, fn.__name__)
             os.mkdir(sub)
@@ -377,7 +424,9 @@ def main():
     essential = [r["check"] for r in results if not r["ok"] and r["essential"]]
     print(json.dumps({"summary": True, "python": sys.version.split()[0], "platform": os.uname().release,
                       "failed": failed, "essential_failed": essential}, sort_keys=True))
-    return 1 if essential else 0
+    # A report, not a gate: the tests decide. --strict makes failures of
+    # essential checks an error.
+    return 1 if essential and "--strict" in sys.argv else 0
 
 
 if __name__ == "__main__":

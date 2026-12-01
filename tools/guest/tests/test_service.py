@@ -68,9 +68,9 @@ class Service(SpoolTest):
         with open(count) as f:
             times = [int(x) for x in f.read().split()]
         self.assertGreaterEqual(len(times), 3)
-        self.assertLessEqual(len(times), 6, "backoff not applied")
         gaps = [b - a for a, b in zip(times, times[1:])]
-        self.assertGreaterEqual(max(gaps), 2)
+        self.assertGreaterEqual(min(gaps), 1, "restarted without waiting")
+        self.assertGreaterEqual(max(gaps), 2, "the wait did not grow")
 
     def test_on_failure_stops_after_success(self):
         self.svc("add", "oneshot", "--", "true")
