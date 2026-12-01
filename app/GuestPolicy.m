@@ -497,27 +497,38 @@ int guest_policy_command_gate(const char *command, int argc, char **argv, int fd
     const char *slash = strrchr(name, '/');
     name = slash != NULL ? slash + 1 : name;
     thread_requests = 0;
-    if (rule == NULL) {
+    struct guest_command_plan *plan = malloc(sizeof(*plan));
+    if (plan == NULL)
+        return GUEST_EXIT_DENIED;
+    guest_command_plan(rule, argc, argv, plan);
+    int status = 0;
+    if (!plan->mapped) {
+        const char *action = rule != NULL && argc >= 2 ? argv[1] : "";
+        snprintf(last_denial, sizeof(last_denial), "%.60s%s%.60s: no permission rule for this %s", subcommand,
+                action[0] != '\0' ? " " : "", action, rule == NULL ? "command" : "use");
         @autoreleasepool {
-            guest_activity_record(@"Unknown command", display(subcommand, DISPLAY_TARGET_CHARS),
+            guest_activity_record(@"Unknown command", display(last_denial, DISPLAY_TARGET_CHARS),
                     @"denied: no permission rule", claimed_process(), NO);
         }
-        snprintf(last_denial, sizeof(last_denial), "%.100s: no permission rule for this command", subcommand);
         if (fd >= 0)
             dprintf(fd, "%s: denied by policy (%s)\n", name, last_denial);
-        return GUEST_EXIT_DENIED;
+        status = GUEST_EXIT_DENIED;
+    } else if (plan->capability < GUEST_CAP_COUNT) {
+        char detail[COMMAND_DETAIL_LIMIT + 1] = "";
+        size_t used = 0;
+        struct guest_url *url = plan->url[0] != '\0' ? malloc(sizeof(*url)) : NULL;
+        if (url != NULL && guest_url_parse(plan->url, url, NULL)) {
+            snprintf(detail, sizeof(detail), "%s", url->canonical);
+            url_context.idn = url->idn;
+            url_context.insecure = strcmp(url->scheme, "http") == 0 && url->host_class != GUEST_HOST_LOOPBACK;
+        }
+        free(url);
+        for (int i = 0; plan->url[0] == '\0' && i < argc && argv[i] != NULL && used < COMMAND_DETAIL_LIMIT; i++)
+            used += (size_t) snprintf(detail + used, sizeof(detail) - used, "%s%s", i > 0 ? " " : "",
+                    i == 0 ? name : argv[i]);
+        status = guest_policy_check(fd, name, plan->capability, plan->target, detail);
     }
-    if (rule->check != GUEST_CHECK_DISPATCH || guest_command_wants_help(argc, argv))
-        return 0;
-    enum guest_capability capability = guest_command_capability(rule, argc, argv);
-    if (capability >= GUEST_CAP_COUNT)
-        return 0;
-    char detail[COMMAND_DETAIL_LIMIT + 1] = "";
-    size_t used = 0;
-    for (int i = 0; i < argc && argv[i] != NULL && used < COMMAND_DETAIL_LIMIT; i++)
-        used += (size_t) snprintf(detail + used, sizeof(detail) - used, "%s%s", i > 0 ? " " : "",
-                i == 0 ? name : argv[i]);
-    int status = guest_policy_check(fd, name, capability, "", detail);
+    free(plan);
     thread_requests = 0;
     return status;
 }

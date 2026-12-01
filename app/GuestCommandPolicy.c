@@ -1,13 +1,23 @@
 // Which capability each guest command needs (see GuestCommandPolicy.h).
 
-#include <string.h>
 #include <stdio.h>
+#include <string.h>
 #include "GuestCommandPolicy.h"
 
-#define NONE(name) {name, GUEST_CHECK_NONE, GUEST_CAP_COUNT}
-#define DISPATCH(name, capability) {name, GUEST_CHECK_DISPATCH, capability}
-#define HANDLER(name) {name, GUEST_CHECK_HANDLER, GUEST_CAP_COUNT}
-#define ACTIONS(name) {name, GUEST_CHECK_ACTIONS, GUEST_CAP_COUNT}
+#define NONE(name) {name, GUEST_CHECK_NONE, GUEST_CAP_COUNT, NULL}
+#define DISPATCH(name, capability) {name, GUEST_CHECK_DISPATCH, capability, NULL}
+#define ACTIONS(name, list) {name, GUEST_CHECK_DISPATCH, GUEST_CAP_COUNT, list}
+#define HANDLER(name) {name, GUEST_CHECK_HANDLER, GUEST_CAP_COUNT, NULL}
+
+static const char *const keepalive_actions[] = {
+    "on", "off", "mode", "status", "doctor", "set", "job", "gaps", "last-exit", "wait-event", "memory",
+    "schedule", "location-data", NULL,
+};
+static const char *const web_actions[] = {
+    "open", "goto", "back", "forward", "reload", "wait", "click", "type", "fill", "select", "scroll", "press",
+    "eval", "text", "html", "query", "snapshot", "console", "network", "viewport", "cookies", "storage", "show",
+    "hide", "close", "sessions", NULL,
+};
 
 static const struct guest_command_rule rules[] = {
     NONE("termios"),
@@ -17,8 +27,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("info", GUEST_CAP_INFO),
     HANDLER("open"),
     DISPATCH("notify", GUEST_CAP_NOTIFY),
-    ACTIONS("keepalive"),
-    DISPATCH("busy", GUEST_CAP_BUSY),
+    ACTIONS("keepalive", keepalive_actions),
     DISPATCH("share", GUEST_CAP_SHARE),
     DISPATCH("open-in", GUEST_CAP_OPEN_IN),
     HANDLER("dialog"),
@@ -28,7 +37,7 @@ static const struct guest_command_rule rules[] = {
     HANDLER("shortcut"),
     HANDLER("preview"),
     HANDLER("install-ipa"),
-    DISPATCH("web", GUEST_CAP_WEB),
+    ACTIONS("web", web_actions),
     DISPATCH("pick", GUEST_CAP_PHOTOS),
     DISPATCH("camera", GUEST_CAP_CAMERA),
     DISPATCH("scan", GUEST_CAP_CAMERA),
@@ -49,7 +58,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("mounts", GUEST_CAP_FILES_MOUNT),
     DISPATCH("export", GUEST_CAP_FILES_EXPORT),
     DISPATCH("quicklook", GUEST_CAP_QUICKLOOK),
-    {NULL, GUEST_CHECK_NONE, GUEST_CAP_COUNT},
+    {NULL, GUEST_CHECK_NONE, GUEST_CAP_COUNT, NULL},
 };
 
 const struct guest_command_rule *guest_command_rules(void) {
@@ -90,15 +99,81 @@ bool guest_command_wants_help(int argc, char **argv) {
     return has_argument(argc, argv, "-h") || has_argument(argc, argv, "--help");
 }
 
-enum guest_capability guest_command_capability(const struct guest_command_rule *rule, int argc, char **argv) {
-    if (rule == NULL || rule->check != GUEST_CHECK_DISPATCH)
-        return GUEST_CAP_COUNT;
-    switch (rule->capability) {
-        case GUEST_CAP_NOTIFY:
-            return has_argument(argc, argv, "--ask") ? GUEST_CAP_NOTIFY_ASK : GUEST_CAP_NOTIFY;
-        case GUEST_CAP_FILES_PICK:
-            return has_argument(argc, argv, "--in-place") ? GUEST_CAP_FILES_MOUNT : GUEST_CAP_FILES_PICK;
-        default:
-            return rule->capability;
+static bool listed(const char *const *list, const char *word) {
+    for (; *list != NULL; list++) {
+        if (strcmp(*list, word) == 0)
+            return true;
     }
+    return false;
+}
+
+static void ask(struct guest_command_plan *plan, enum guest_capability capability) {
+    plan->mapped = true;
+    plan->capability = capability;
+}
+
+// web open and web goto: the destination's host decides, on every navigation.
+static void plan_navigation(int argc, char **argv, struct guest_command_plan *plan) {
+    for (int i = 2; i < argc; i++) {
+        struct guest_url url;
+        if (strstr(argv[i], "://") == NULL || !guest_url_parse(argv[i], &url, NULL))
+            continue;
+        if (!guest_scheme_is_web(url.scheme))
+            return;
+        bool local = url.host_class == GUEST_HOST_LOOPBACK;
+        ask(plan, local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE);
+        snprintf(plan->target, sizeof(plan->target), "%s", local ? "" : url.host);
+        snprintf(plan->url, sizeof(plan->url), "%s", url.canonical);
+        return;
+    }
+}
+
+static void plan_keepalive(const char *action, int argc, char **argv, struct guest_command_plan *plan) {
+    const char *second = argc >= 3 ? argv[2] : "";
+    if (strcmp(action, "on") == 0 || strcmp(action, "mode") == 0 || strcmp(action, "set") == 0 ||
+            (strcmp(action, "schedule") == 0 && argc >= 4))
+        ask(plan, GUEST_CAP_KEEPALIVE);
+    else if (strcmp(action, "job") == 0 && strcmp(second, "begin") == 0)
+        ask(plan, GUEST_CAP_BUSY);
+    else if (strcmp(action, "location-data") == 0 && strcmp(second, "on") == 0)
+        ask(plan, GUEST_CAP_LOCATION);
+    else
+        // off, status and the other reports; memory watch signals a guest
+        // process, which the guest could do itself.
+        ask(plan, GUEST_CAP_COUNT);
+}
+
+void guest_command_plan(const struct guest_command_rule *rule, int argc, char **argv,
+        struct guest_command_plan *plan) {
+    memset(plan, 0, sizeof(*plan));
+    plan->capability = GUEST_CAP_COUNT;
+    if (rule == NULL)
+        return;
+    if (rule->check != GUEST_CHECK_DISPATCH || guest_command_wants_help(argc, argv)) {
+        plan->mapped = true;
+        return;
+    }
+    if (rule->actions == NULL) {
+        enum guest_capability capability = rule->capability;
+        if (capability == GUEST_CAP_NOTIFY && has_argument(argc, argv, "--ask"))
+            capability = GUEST_CAP_NOTIFY_ASK;
+        else if (capability == GUEST_CAP_FILES_PICK && has_argument(argc, argv, "--in-place"))
+            capability = GUEST_CAP_FILES_MOUNT;
+        ask(plan, capability);
+        return;
+    }
+    const char *action = argc >= 2 ? argv[1] : "";
+    if (!listed(rule->actions, action)) {
+        // No action means status or a usage error; the handler decides.
+        // Any other action needs a row.
+        if (action[0] == '\0')
+            ask(plan, GUEST_CAP_COUNT);
+        return;
+    }
+    if (rule->actions == keepalive_actions)
+        plan_keepalive(action, argc, argv, plan);
+    else if (strcmp(action, "open") == 0 || strcmp(action, "goto") == 0)
+        plan_navigation(argc, argv, plan);
+    else
+        ask(plan, GUEST_CAP_WEB);
 }
