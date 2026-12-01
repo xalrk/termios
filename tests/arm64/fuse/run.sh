@@ -36,10 +36,17 @@ collect() {
     done
 }
 
+# Native runs use a static glibc build; the guest gets a static musl build,
+# like the Alpine programs it runs (static glibc pthread_create fails in the
+# guest, see "pthread-min").
 fusetest_bin() {
     if [ ! -x "$OUT/fusetest" ]; then
         "${CC:-clang}" -O2 -static -pthread -Wall -Wextra -o "$OUT/fusetest" "$HERE/fusetest.c" || return 1
-        put "$OUT/fusetest" /tmp || return 1
+        mkdir -p "$OUT/musl"
+        musl-gcc -O2 -static -pthread -Wall -Wextra -o "$OUT/musl/fusetest" "$HERE/fusetest.c" || return 1
+        put "$OUT/musl/fusetest" /tmp || return 1
+        cp "$OUT/fusetest" "$OUT/fusetest-glibc"
+        put "$OUT/fusetest-glibc" /tmp || return 1
     fi
 }
 
@@ -81,8 +88,8 @@ stage_proto() {
     record proto threads-native info "exit $? $(tr '\n' ' ' < "$OUT/threads-native.log")"
     GUEST_TIMEOUT=300 guest /tmp/fusetest threads /mnt/fusetest-t > "$OUT/threads-guest.log" 2>&1
     record proto threads-guest-fuse info "exit $? $(tail -n 3 "$OUT/threads-guest.log" | tr '\n' ' ')"
-    GUEST_TIMEOUT=120 guest /tmp/fusetest pthread-min > "$OUT/pthread-min.log" 2>&1
-    record proto pthread-min-guest info "exit $? $(tr '\n' ' ' < "$OUT/pthread-min.log")"
+    GUEST_TIMEOUT=120 guest /tmp/fusetest-glibc pthread-min > "$OUT/pthread-min.log" 2>&1
+    record proto pthread-min-guest-glibc info "exit $? $(tr '\n' ' ' < "$OUT/pthread-min.log")"
     GUEST_TIMEOUT=300 guest /tmp/fusetest threads-plain /tmp/threads-plain > "$OUT/threads-plain.log" 2>&1
     record proto threads-guest-plain info "exit $? $(tail -n 3 "$OUT/threads-plain.log" | tr '\n' ' ')"
     echo "--- native (exit $native_rc)"; cat "$OUT/proto-native.log"
@@ -243,6 +250,20 @@ stage_git() {
     guest /bin/sh /root/guest-git.sh "$(id -un)" "$SSH_PORT" "$OUT/export" > "$OUT/git.log" 2>&1
     cat "$OUT/git.log"
     collect git "$OUT/git.log"
+    # the same clone on the runner's own kernel and sshfs
+    local m=/tmp/native-gitfs
+    mkdir -p "$m"
+    if sshfs -o "StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,IdentityFile=$OUT/sshd/client_key,port=$SSH_PORT" \
+            "$(id -un)@127.0.0.1:$OUT/export" "$m"; then
+        rm -rf "$m/native-work"
+        if git clone -q "$m/repo.git" "$m/native-work" > "$OUT/git-native.log" 2>&1; then
+            record git native-clone-hardlinks ok
+        else
+            record git native-clone-hardlinks info "$(tr '\n' ' ' < "$OUT/git-native.log")"
+        fi
+        rm -rf "$m/native-work"
+        fusermount3 -u "$m"
+    fi
 }
 
 stage_rclone() {

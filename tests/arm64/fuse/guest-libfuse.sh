@@ -73,7 +73,7 @@ if wait_mounted /mnt/pll 30; then
     rm /mnt/pll/pt/ll.txt 2> /tmp/e.log && res passthrough_ll-unlink ok || res passthrough_ll-unlink fail "$(cat /tmp/e.log)"
     unmount_check passthrough_ll /mnt/pll
     daemon_gone passthrough_ll
-    grep -iE "error|unique: [0-9]+, error: -" /tmp/pll.log | head -n 12 | sed 's/^/pll-trace: /'
+    head -n 80 /tmp/pll.log | sed 's/^/pll-trace: /'
 else
     res passthrough_ll-mount fail "$(tail -n 5 /tmp/pll.log)"
 fi

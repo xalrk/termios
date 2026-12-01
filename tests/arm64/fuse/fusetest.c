@@ -781,7 +781,8 @@ static pid_t start_daemon(int fd, int threads, bool poll_mode) {
     pthread_create(&t, NULL, watchdog, NULL);
     pthread_t workers[8];
     for (int i = 1; i < threads; i++)
-        pthread_create(&workers[i], NULL, worker, NULL);
+        if (pthread_create(&workers[i], NULL, worker, NULL) != 0)
+            fprintf(stderr, "fusetest daemon: pthread_create failed\n");
     worker((void *) 1);
     _exit(0);
 }
@@ -983,16 +984,21 @@ static int run_threads(const char *mnt) {
     A = mnt;
     pthread_t t[6];
     struct conc_arg a[6];
+    bool ok_t[6];
     for (int i = 0; i < 6; i++) {
         a[i] = (struct conc_arg) {i + 1, 0};
-        pthread_create(&t[i], NULL, conc_reader, &a[i]);
+        ok_t[i] = pthread_create(&t[i], NULL, conc_reader, &a[i]) == 0;
     }
-    int bad = 0;
+    int bad = 0, created = 0;
     for (int i = 0; i < 6; i++) {
+        if (!ok_t[i])
+            continue;
+        created++;
         pthread_join(t[i], NULL);
         bad += a[i].bad;
     }
-    printf("threads-done bad=%d\n", bad);
+    printf("threads-done created=%d bad=%d\n", created, bad);
+    bad += 6 - created;
     return bad != 0;
 }
 

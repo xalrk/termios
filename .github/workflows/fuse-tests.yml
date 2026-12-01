@@ -34,7 +34,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang make meson ninja-build pkg-config git curl file tar \
-            libsqlite3-dev libarchive-dev openssh-server openssh-client sshfs fuse3
+            libsqlite3-dev libarchive-dev openssh-server openssh-client sshfs fuse3 musl-tools
           ls -l /dev/fuse
           uname -r
 
