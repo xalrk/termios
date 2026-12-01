@@ -44,7 +44,7 @@ TUNING = [
      '`base` sets it when unset'),
     ('npm: no audit, funding, progress or update check', 'npm-ci-default', 'npm-ci-tuned', '`node` writes them to `~/.npmrc`'),
     ('npm: second install from the cache (`prefer-offline`)', 'npm-ci-tuned', 'npm-ci-warm', '`node` writes it to `~/.npmrc`'),
-    ('pip `--no-compile` (install plus two imports)', 'pip-compile', 'pip-nocompile', '@@PIP@@'),
+    ('pip `--no-compile` (install plus two imports)', 'pip-compile', 'pip-nocompile', 'not set: compiling costs about 31 s once and saves about 2 s at every later start, since the runtime sets `PYTHONDONTWRITEBYTECODE=1`'),
     ('make `-j2` instead of `-j1`', 'c-lua-build-j1', 'c-lua-build', ''),
     ('make `-j4` instead of `-j1`', 'c-lua-build-j1', 'c-lua-build-j4', '`c-cpp` sets `MAKEFLAGS=-jN`, N = CPUs'),
 ]
