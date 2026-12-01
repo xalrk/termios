@@ -10,6 +10,8 @@
 //    modifier:ctrl|alt     a sticky modifier for the next key
 //    paste, compose        the paste button, the compose box
 //    sessions              the list of sessions
+//    prompt-prev, prompt-next  the previous or next shell prompt (OSC 133)
+//    find                  the find bar
 //
 //  mods are shift, alt (or option, meta) and ctrl (or control), joined by +.
 //  Plain C so it can be tested off device (tests/terminal).
@@ -34,6 +36,9 @@ typedef enum {
     TerminalKeySpecPaste,
     TerminalKeySpecCompose,
     TerminalKeySpecSessions,
+    TerminalKeySpecPreviousPrompt,
+    TerminalKeySpecNextPrompt,
+    TerminalKeySpecFind,
 } TerminalKeySpecKind;
 
 typedef struct {
@@ -232,6 +237,18 @@ static inline bool terminal_key_spec_parse(const char *s, TerminalKeySpec *spec)
     }
     if (terminal_key_spec_equal(s, length, "sessions")) {
         spec->kind = TerminalKeySpecSessions;
+        return true;
+    }
+    if (terminal_key_spec_equal(s, length, "prompt-prev")) {
+        spec->kind = TerminalKeySpecPreviousPrompt;
+        return true;
+    }
+    if (terminal_key_spec_equal(s, length, "prompt-next")) {
+        spec->kind = TerminalKeySpecNextPrompt;
+        return true;
+    }
+    if (terminal_key_spec_equal(s, length, "find")) {
+        spec->kind = TerminalKeySpecFind;
         return true;
     }
 

@@ -21,6 +21,8 @@ extern NSString *const TerminalDidChangeNotification;
 // Posted (object: the Terminal, userInfo: title, body) when a program asks
 // for a desktop notification with OSC 9 or OSC 777.
 extern NSString *const TerminalNotificationRequestNotification;
+// Posted (object: the Terminal) when a program rings the bell.
+extern NSString *const TerminalBellNotification;
 
 // Shows a notification from a guest program through the app's notification
 // path ("From a Linux program"), if notifications are allowed. Stands in for
@@ -36,6 +38,9 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 #endif
 
 + (Terminal *)terminalWithUUID:(NSUUID *)uuid;
+// Starts loading a terminal page before any session exists; the first
+// Terminal that needs a web view takes it.
++ (void)prewarmWebView;
 @property (readonly) NSUUID *uuid;
 
 + (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;
@@ -74,6 +79,11 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 @property (readonly) int progressState;
 @property (readonly) int progressValue;
 @property (readonly) BOOL hasPromptMarks;
+// The last OSC 133 mark: "A" or "B" while the shell waits for a command,
+// "C" while one runs, "D" when it finished; nil without marks.
+@property (readonly, copy) NSString *shellState;
+// When the program last wrote output; nil before any.
+@property (readonly) NSDate *lastOutputDate;
 // Counts writes to the screen, to tell whether a saved screen is stale.
 @property (readonly) NSUInteger outputCount;
 
@@ -87,6 +97,10 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 - (void)destroy;
 
 @property (readonly) WKWebView *webView;
+// Whether a view shows this terminal. While not, the web view may be
+// throttled or frozen by the system, so output never makes the program wait:
+// it is kept up to a limit and then dropped from the middle with a note.
+@property BOOL onScreen;
 @property (nonatomic, copy) NSString *bootstrapStyleJSON;
 @property (nonatomic) BOOL enableVoiceOverAnnounce;
 // Use KVO on this

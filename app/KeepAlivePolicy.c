@@ -46,6 +46,10 @@ void keepalive_policy_update(struct keepalive_policy *policy, const struct keepa
     update_trips(policy, conditions);
     const struct keepalive_settings *settings = &policy->settings;
     *decision = (struct keepalive_decision) {.hold = 0, .reason = KEEPALIVE_ACTIVE};
+    if (conditions->disabled) {
+        decision->reason = KEEPALIVE_DISABLED;
+        return;
+    }
     if (settings->mechanisms == 0) {
         decision->reason = KEEPALIVE_MODE_OFF;
         return;
@@ -158,6 +162,7 @@ const char *keepalive_reason_name(enum keepalive_reason reason) {
         case KEEPALIVE_LOW_BATTERY: return "released: low battery";
         case KEEPALIVE_THERMAL: return "released: device too hot";
         case KEEPALIVE_UNAVAILABLE: return "no mechanism can run";
+        case KEEPALIVE_DISABLED: return "disabled by the app";
     }
     return "unknown";
 }

@@ -70,11 +70,23 @@ termios download --forget ID
 ```
 
 Downloads an `http` or `https` URL with a background transfer, which iOS
-continues while TermiOS is suspended or even after it has been closed. The
-command waits for the transfer and copies the result to `FILE` (by default the
-last part of the URL, in the current directory), then prints its id, path and
-size. With `-T SECONDS` it stops waiting after that long and prints the id;
-the transfer continues. A transfer that finishes with no command waiting stays
-in the app's storage for up to seven days and posts a notification; copy it
-into the guest with `--collect ID FILE`, list transfers with `--list`, and
-delete one with `--forget ID`. A status of 400 or more counts as a failure.
+continues while TermiOS is suspended, and after iOS ends TermiOS to reclaim
+memory; a force quit from the app switcher cancels it (`--list` then shows it
+as failed). The command waits for the transfer and copies the result to
+`FILE` (by default the last part of the URL, in the current directory; that
+default never replaces an existing file, so name the output with `-o`
+instead), then prints its id, path, size, HTTP status and `final_url`, the
+URL that answered after any redirects, which iOS follows without asking.
+With `-T SECONDS`, or when Ctrl-C is pressed, it stops waiting and prints the
+id; the transfer continues. A transfer that finishes with no command waiting
+stays in the app's storage (excluded from backups) for up to seven days and
+posts a notification, if notifications were allowed earlier, for example by
+`termios notify`; copy it into the guest with `--collect ID FILE`, list
+transfers with `--list`, and cancel and delete one with `--forget ID`. A
+status of 400 or more counts as a failure.
+
+Limits: a transfer stops when it passes 2 GiB, and at most eight run at once.
+No cookies, credentials or cache are kept between downloads. Plain `http://`
+works only for local addresses; App Transport Security refuses it for public
+hosts (error -1022). Ids are random UUIDs, and any guest program can list,
+collect or forget any download.

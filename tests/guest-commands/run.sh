@@ -71,6 +71,10 @@ check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url
 check "serve rejects port 0" 2 termios serve -p 0
 check "clipboard needs get or set" 2 termios clipboard
+check "files rejects an unknown option" 2 termios files --no-such-option
+check "mounts remove needs a name" 2 termios mounts remove
+check "export needs a file" 2 termios export
+check "quicklook needs a file" 2 termios quicklook
 check "info lists features" 0 termios info
 contains "info features name clipboard" '"clipboard":\["get"'
 check "facts exits 0" 0 termios facts
@@ -99,10 +103,32 @@ f.onsubmit = function (e) {
 HTML
 
 server=""
+cleanup() {
+    termios web --session t close > /dev/null 2>&1
+    termios web --session p close > /dev/null 2>&1
+    [ -n "$server" ] && kill "$server" 2>/dev/null
+}
+trap 'cleanup; exit 130' INT TERM
+
+# Polls until the server answers (up to 10 s), since a slow start would
+# otherwise fail every web check.
+wait_for_server() {
+    tries=0
+    while [ $tries -lt 20 ]; do
+        if command -v wget > /dev/null 2>&1; then
+            wget -q -O /dev/null "http://127.0.0.1:$PORT/index.html" 2>/dev/null && return 0
+        elif grep -q '"url"' "$WORK/serve.out" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
+        tries=$((tries + 1))
+    done
+    return 1
+}
+
 termios serve -p "$PORT" "$WORK" > "$WORK/serve.out" 2>&1 &
 server=$!
-sleep 1
-if ! grep -q '"url"' "$WORK/serve.out"; then
+if ! wait_for_server; then
     kill "$server" 2>/dev/null
     server=""
 fi
@@ -119,7 +145,7 @@ fi
 if [ -z "$server" ]; then
     skip "web driver" "no server for the test page"
 else
-    sleep 1
+    wait_for_server || sleep 2
     URL="http://127.0.0.1:$PORT/index.html"
     check "web open" 0 termios web open --headless --session t "$URL"
     contains "web open reports the title" "TermiOS test page"
@@ -138,6 +164,39 @@ else
     check "web snapshot" 0 termios web --session t snapshot page.png
     if [ -s page.png ]; then pass "web snapshot file exists"; else fail "web snapshot file exists"; fi
     check "web full-page snapshot" 0 termios web --session t snapshot full.png --full-page
+    # A page taller than the largest surface: the snapshot must come back
+    # scaled to at most 16,384 pixels high, and the view restored.
+    termios web --session t eval 'document.body.style.height = "20000px"; 1' > /dev/null 2>&1
+    check "web tall full-page snapshot" 0 termios web --session t snapshot tall.png --full-page
+    height=$(sed -n 's/.*"height":\([0-9]*\).*/\1/p' "$WORK/out")
+    if [ -n "$height" ] && [ "$height" -le 16384 ]; then pass "web tall snapshot is bounded ($height px)"
+    else fail "web tall snapshot is bounded" "height ${height:-missing}"; fi
+    check "web view restored after the snapshot" 0 termios web --session t eval 'innerHeight < 5000'
+    contains "web view height is back" '"result":true'
+    termios web --session t eval 'document.body.style.height = ""; 1' > /dev/null 2>&1
+    check "web same-document goto finishes" 0 termios web --session t goto "$URL#part" -T 5
+    termios web --session t eval 'history.pushState({}, "", "/pushed"); 1' > /dev/null 2>&1
+    check "web back across pushState finishes" 0 termios web --session t back -T 5
+    check "web query for a reference" 0 termios web --session t query h1
+    ref=$(sed -n 's/.*"ref":\([0-9]*\).*/\1/p' "$WORK/out" | head -n 1)
+    termios web --session t reload > /dev/null 2>&1
+    check "web stale reference refused" 1 termios web --session t click "@$ref"
+    contains "web stale reference code" 'stale-reference'
+    check "web type" 0 termios web --session t type '#name' Bo
+    check "web html" 0 termios web --session t html h1
+    contains "web html has the heading" '<h1>'
+    termios web --session t eval 'document.getElementById("name").addEventListener("keydown", e => e.preventDefault()); document.getElementById("name").focus(); 1' > /dev/null 2>&1
+    check "web press Enter respects a cancelled keydown" 0 termios web --session t press Enter
+    contains "web press reports the cancel" '"submitted":false'
+    check "web eval of a dash expression" 0 termios web --session t eval '-1+2'
+    contains "web dash expression result" '"result":1'
+    check "web eval runs once" 1 termios web --session t eval '(window.n = (window.n || 0) + 1, JSON.parse("{"))'
+    check "web eval counter" 0 termios web --session t eval 'window.n'
+    contains "web eval ran the script once" '"result":1'
+    check "web console since" 0 termios web --session t console --since 1
+    check "web viewport" 0 termios web --session t viewport 800x600
+    check "web viewport too large refused" 2 termios web --session t viewport 4096x4096
+    check "web bad session name refused" 2 termios web --session 'bad name' text
     check "web wait idle" 0 termios web --session t wait --idle -T 10
     check "web console" 0 termios web --session t console
     contains "web console has the log" 'greeted'
@@ -150,12 +209,28 @@ else
     contains "web sessions lists t" '"t"'
     check "web http error" 1 termios web --session t goto "http://127.0.0.1:$PORT/no-such-page"
     contains "web http error code" 'http-error'
-    check "web close" 0 termios web --session t close
+    check "web open a second session" 0 termios web open --headless --session u "$URL"
+    check "web close --all without a default session" 0 termios web --session t close --all
+    contains "web close --all closed them" '"count":2' 
     check "preview with script and snapshot" 0 termios preview -e 'document.title' -s preview.png "$URL"
     contains "preview result" 'TermiOS test page'
-    check "termios ocr on the snapshot" 0 termios ocr page.png
-    contains "ocr reads the heading" 'Test page'
+    termios ocr page.png > "$WORK/out" 2> "$WORK/err"
+    status=$?
+    if [ "$status" -ne 0 ] && grep -qi 'vision\|request\|not available' "$WORK/err"; then
+        skip "termios ocr on the snapshot" "recognition unavailable here"
+    elif [ "$status" -eq 0 ]; then
+        pass "termios ocr on the snapshot"
+        contains "ocr reads the heading" 'Test page'
+    else
+        fail "termios ocr on the snapshot" "status $status"
+    fi
+    check "download from the local server" 0 termios download -o downloaded.html "$URL"
+    if cmp -s downloaded.html index.html; then pass "download is byte-identical"; else fail "download is byte-identical"; fi
+    check "download keeps an existing file" 2 termios download "$URL"
+    printf 'not a zip' > broken.ipa
+    check "install-ipa refuses a malformed package" 2 termios install-ipa broken.ipa
     kill "$server" 2>/dev/null
+    server=""
 fi
 
 echo "$passed passed, $failed failed, $skipped skipped"

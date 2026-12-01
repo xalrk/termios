@@ -1,0 +1,133 @@
+# Files in and out
+
+Part of the [TermiOS manual](README.md). [Files](../FILES.md) is the
+reference for the commands below. The mount behaviour is tested on Linux with
+the same filesystem code; the pickers, the Inbox and the Files app side are
+not yet verified on a device.
+
+The guest filesystem is private to TermiOS: other apps cannot see it, and it
+is not shown in the Files app. Files cross that boundary in these ways:
+
+| To do this | Use |
+|---|---|
+| Work on a folder that other apps also use | Mount it from the Files app. |
+| Bring in a copy of a file | `termios files`, or send it to TermiOS from another app (it lands in `~/Inbox`). |
+| Bring in photos or videos | `termios pick`. |
+| Save a copy of a file outside TermiOS | `termios export`, or write it into a mounted folder. |
+| Give a file to another app | `termios share` or `termios open-in`. |
+| Look at a file | `termios quicklook`. |
+| Move text | The clipboard. |
+
+## Folders from the Files app
+
+Any folder the Files app can reach can be mounted into the guest: On My
+iPhone, iCloud Drive, a USB or SD drive, an SMB server or another provider's
+folder. Either open Settings > Mounts and tap **+**, or run:
+
+```sh
+termios files -d
+```
+
+Pick the folder; it appears at `/mnt/NAME`, where `NAME` is the folder's name
+with unusual characters replaced by `-`, and the command prints where it is.
+`termios files -d --at ~/src` mounts it at another, empty or new, directory;
+`--ro` mounts it read-only.
+
+The folder itself is mounted, not a copy: what a program writes there is in
+the Files app at once, and changes made by other apps are visible in the
+guest. TermiOS mounts every folder again at each launch, also after an app
+update. A folder that cannot be reached, such as one on a drive that is not
+connected, stays in the list with the reason.
+
+```sh
+termios mounts                # list the mounts, with any errors
+termios mounts refresh        # try again, for example after reconnecting a drive
+termios mounts remove NAME    # unmount; the folder's files are not touched
+```
+
+Swiping a row in Settings > Mounts also removes a mount. Up to 32 folders and
+files can be mounted at once.
+
+Things to know:
+
+- **iCloud Drive.** Files that are not downloaded to the phone may be missing
+  or fail to read. In the Files app, choose **Download** or **Keep
+  Downloaded** for the folder first.
+- **External drives.** FAT32 and exFAT drives store no symbolic links or
+  Unix permissions, and ignore the case of names.
+- **Other providers.** Some providers deliver files only when an app asks iOS
+  in a particular way; their files may look empty in the guest. Copy such
+  files in with `termios files` instead.
+- **Permissions and links.** `chmod`, `chown` and symbolic links made in the
+  guest work for Linux programs but are not seen by other apps; files created
+  by other apps appear with mode `644`.
+- **Git.** Git works in a mounted folder. If another Git app uses the same
+  repository, set `git config core.fileMode false` and avoid symbolic links,
+  or that app reports every file as changed.
+
+### Working in a mounted folder
+
+Every file operation on a mounted folder goes through iOS, so commands that
+touch many small files (`git status` in a large repository, `npm install`, a
+build) are slower there, and much slower on iCloud Drive or a network share.
+Keep the source in the mounted folder and the build output, `node_modules`,
+virtual environments and caches in the guest filesystem, such as `~/build`.
+
+## Copying files in
+
+```sh
+termios files                          # pick one file, copied to the current directory
+termios files -m -t pdf --to ~/papers  # several PDF files into ~/papers
+termios pick -n 5 ~/photos             # up to five photos from the photo library
+```
+
+`termios files` shows the Files app's picker and prints the guest paths of
+the copies as JSON. A name that already exists gets `-2`, `-3` and so on.
+`--in-place` mounts a single picked file instead of copying it; mount the
+folder instead for programs that save by replacing the file.
+
+## The Inbox
+
+TermiOS appears in the **Open in** menu and as **Copy to TermiOS** in the
+share sheet of other apps, and accepts files and folders dragged onto the
+terminal (on iPad, or with drag and drop between apps on iPhone). Each file
+is copied into `~/Inbox` of the user the terminal logs in as, keeping its name
+or adding `-2`, `-3` and so on. A notice at the top of the screen shows where
+it went; tapping the notice copies the path. Nothing is typed into the
+running program. Dropped text is not inserted: paste it instead.
+
+## Copying files out
+
+```sh
+termios export report.pdf                      # save a copy where you choose in Files
+tar czf /tmp/site.tgz site && termios export /tmp/site.tgz
+termios share -t "Build log" build.log         # the share sheet: Mail, Messages, AirDrop...
+termios open-in app.ipa                        # hand a copy to one app
+termios quicklook diagram.png notes.md         # preview without moving anything
+```
+
+`termios export` shows the Files app's picker in save mode, so the copy can
+go anywhere the Files app reaches. `termios share` with no file name shares
+text from a pipe: `git diff | termios share`. `termios quicklook` shows
+images, PDFs, text, audio, video, Office documents and 3D models.
+
+The app's Documents folder is not in the Files app either; it is visible
+through file sharing in Finder or the Apple Devices app on a computer
+connected to the phone. **Export container** in the advanced settings copies
+the guest filesystems there.
+
+## The clipboard
+
+```sh
+echo hello > /dev/clipboard     # copy
+cat /dev/clipboard              # paste
+termios clipboard set "some text"
+termios clipboard get
+```
+
+`/dev/clipboard` and `termios clipboard` work on text only. The command form
+reports a refusal as an exit status, which the device cannot. The usual
+clipboard commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`,
+`wl-copy`, `wl-paste`, `termux-clipboard-get` and `termux-clipboard-set`, are
+installed in `/usr/local/bin` and use the same clipboard. iOS may ask whether
+TermiOS may paste text that another app copied.

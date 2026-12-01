@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#import "TerminalView.h"
 #import "TerminalViewController.h"
 #import "UserPreferences.h"
 #include "kernel/calls.h"
@@ -494,6 +495,30 @@ static NSString *file_type_for_provider(NSItemProvider *provider) {
     return nil;
 }
 
+#define DROP_TEXT_LIMIT ((NSUInteger) 1 << 20)
+
+// The one place dropped text reaches the terminal: as a paste through the
+// terminal view, which uses bracketed paste mode when the program asked for
+// it and applies the same checks as a paste from the clipboard, never as
+// keystrokes. The drop target is the terminal's web view, inside the
+// TerminalView.
+static void paste_dropped_text(UIView *web_view, NSString *text) {
+    if (text.length == 0 || text.length > DROP_TEXT_LIMIT)
+        return;
+    dispatch_block_t paste = ^{
+        for (UIView *view = web_view; view != nil; view = view.superview) {
+            if ([view isKindOfClass:TerminalView.class]) {
+                [(TerminalView *) view pasteText:text];
+                return;
+            }
+        }
+    };
+    if (NSThread.isMainThread)
+        paste();
+    else
+        dispatch_async(dispatch_get_main_queue(), paste);
+}
+
 @interface TermiosDropTarget : NSObject <UIDropInteractionDelegate>
 @end
 
@@ -504,7 +529,7 @@ static NSString *file_type_for_provider(NSItemProvider *provider) {
         if (file_type_for_provider(item.itemProvider) != nil)
             return YES;
     }
-    return NO;
+    return [session canLoadObjectsOfClass:NSString.class];
 }
 
 - (UIDropProposal *)dropInteraction:(UIDropInteraction *)interaction sessionDidUpdate:(id<UIDropSession>)session {
@@ -512,6 +537,17 @@ static NSString *file_type_for_provider(NSItemProvider *provider) {
 }
 
 - (void)dropInteraction:(UIDropInteraction *)interaction performDrop:(id<UIDropSession>)session {
+    BOOL files = NO;
+    for (UIDragItem *item in session.items)
+        files = files || file_type_for_provider(item.itemProvider) != nil;
+    if (!files) {
+        // Text alone is pasted; the completion runs on the main queue.
+        UIView *view = interaction.view;
+        [session loadObjectsOfClass:NSString.class completion:^(NSArray<__kindof id<NSItemProviderReading>> *objects) {
+            paste_dropped_text(view, [objects componentsJoinedByString:@"\n"]);
+        }];
+        return;
+    }
     NSURL *staging = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
             [@"termios-drop-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:nil])

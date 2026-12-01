@@ -20,18 +20,21 @@ rename_between_mounts no rename(2) between mounts on different host filesystems 
 mv_between_mounts ok mv between mounts on different host filesystems copies
 mv_other_fs_to_guest ok mv from a mount on another host filesystem into the guest copies
 chmod_exec ok chmod 755 and run a script on the mount
-host_exec_bit no A file made executable on the host is executable in the guest
+host_exec_bit ok A file made executable on the host is executable in the guest
 new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount
 prepare_later ok Set modes checked in the second session
+prepare_occupied ok Put a file in /root/occupied for the second session
 symlink ok Create a symbolic link on the mount and follow it
 symlink_dir ok Symbolic link to a directory
 symlink_outside ok Symbolic link from the mount to a guest file
-host_symlink no A symbolic link made on the host is a link in the guest
+host_symlink ok A symbolic link made on the host is a link in the guest
+host_symlink_escape ok Host links pointing out of the folder, absolute or with .., do not reach host files
+see_swap ok Read a host file that the host later replaces with a link
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
-mtime_ns no Nanoseconds of the modification time survive
+mtime_ns ok Nanoseconds of the modification time survive
 mtime_advances ok A later write moves the modification time forward
 mtime_matches_guest_fs ok Modification times on the mount and in the guest filesystem agree
 flock_guest ok flock between two guest processes
@@ -39,12 +42,16 @@ fcntl_guest ok POSIX record lock between two guest processes
 ro_read ok Read a file on a read-only mount
 ro_write_refused ok Creating a file on a read-only mount fails
 ro_chmod_refused ok chmod on a read-only mount fails
-ro_touch_refused no Changing times on a read-only mount fails
-ro_hardlink_refused no A hard link from the guest filesystem to a file on a read-only mount fails
-ro_file_mode no Files on a read-only mount show mode 444
+ro_touch_refused ok Changing times on a read-only mount fails
+ro_hardlink_refused ok A hard link from the guest filesystem to a file on a read-only mount fails
+ro_file_mode ok Files on a read-only mount show mode 444
 file_mount_read ok Read a single bind-mounted file
 file_mount_append ok Append to a single bind-mounted file
-file_mount_replace no rename(2) over a single bind-mounted file updates the host file
+file_mount_replace ok rename(2) over a single bind-mounted file fails with EBUSY
+mount_point_unlink ok Removing a bind-mounted file fails
+mount_point_rmdir ok Removing a bind-mounted folder fails
+mount_point_rename ok rename(2) of a mount point fails with EBUSY
+mount_parent_rename ok rename(2) of a directory that contains a mount point fails with EBUSY
 git_init ok git init on the mount; detail shows the probed core settings
 git_commit ok Commit 302 files, a script and a symbolic link
 git_status_mount ok git status on the mount; detail is the time taken
@@ -57,6 +64,7 @@ git_clone_to_guest ok Clone from the mount into the guest filesystem
 git_status_guest ok git status in the guest filesystem; detail is the time taken
 git_clone_to_mount ok Clone from the guest filesystem into the mount
 git_clone_links ok A clone on the mount keeps the executable bit and symbolic link
+git_profile ok Commit and edit in a repository with the settings of termios files -d --git
 host_sees_content ok The host reads what the guest wrote
 host_sees_many_files ok The host lists the 500 files
 host_large_file_intact ok The host's checksum of the 64 MiB file matches
@@ -68,9 +76,10 @@ host_sees_mtime ok The host sees the time set with touch -d
 host_sees_mtime_ns ok The host sees the nanoseconds set with utimensat
 host_sees_unicode_name ok The host sees the non-ASCII name
 host_sees_mmap_write ok The host sees the write through the mapping
-host_ro_file_unchanged no The file on the read-only mount keeps its content and time
-host_file_mount_content no The host file has the content renamed over the file mount
+host_ro_file_unchanged ok The file on the read-only mount keeps its content and time
+host_file_mount_content ok The host file keeps its content after the refused rename
 host_git_fsck ok git fsck on the host accepts the repository written by the guest
+host_git_profile_clean ok git status on the host is clean for the repository with the git settings
 host_git_status_clean no git status on the host finds the guest's checkout clean
 host_sees_guest_flock ok The host cannot take a flock the guest holds
 mode_persists ok A mode set in the guest survives to the next session
@@ -81,3 +90,5 @@ host_mtime_visible ok The guest sees a modification time set on the host
 host_lock_seen ok The guest cannot take a flock the host holds
 git_status_new_session ok git status is clean in a new session
 file_mount_rebound ok A new session binds the file mount to the host file again
+busy_mount_point_kept ok A mount on a directory that holds guest files is refused and the files stay
+stale_link_contained ok A file replaced by a link on the host shows as a link and does not reach host files

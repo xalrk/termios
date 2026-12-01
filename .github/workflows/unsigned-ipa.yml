@@ -67,7 +67,7 @@ jobs:
 
       - name: Report warnings in TermiOS sources
         run: |
-          grep -E '/app/(Native(Program|Rebind)|GuestCommands|LocationDevice|LocationKeepAlive)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
+          grep -E '/(app/(Native(Program|Rebind)|Guest[A-Za-z]*|LocationDevice|LocationKeepAlive|PasteboardDevice)|kernel/native_offload)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
 
       - name: Locate app
         run: |

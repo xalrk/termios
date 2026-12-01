@@ -71,8 +71,12 @@ NSString *guest_url_refusal(NSURL *url, bool other_apps) {
     static NSSet<NSString *> *denied;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Shortcuts, the settings, this app, and every installer's
+        // install link (TrollStore's apple-magnifier, TestFlight and the
+        // sideloading apps): installing goes through termios install-ipa.
         denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
+                @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
+                @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
                 @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
     });
     NSString *scheme = url.scheme.lowercaseString;
@@ -145,8 +149,9 @@ static bool json_escaped(unichar c) {
 }
 
 NSString *guest_clean_line(NSString *text, NSUInteger limit) {
-    NSString *flat = [[text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:
-            @"\n\t\r\u2028\u2029\u0085"]] componentsJoinedByString:@" "];
+    NSMutableCharacterSet *breaks = [NSMutableCharacterSet characterSetWithCharactersInString:@"\n\t\r\u2028\u2029"];
+    [breaks addCharactersInRange:NSMakeRange(0x85, 1)];
+    NSString *flat = [[text componentsSeparatedByCharactersInSet:breaks] componentsJoinedByString:@" "];
     NSString *clean = guest_clean_text(flat, true, 0);
     NSArray *words = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     clean = [[words filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]]
@@ -203,7 +208,7 @@ bool guest_local_host(NSString *host) {
     // "localhost." and "printer.local." name the same hosts as without the dot.
     while ([name hasSuffix:@"."] && name.length > 1)
         name = [name substringToIndex:name.length - 1];
-    struct in_addr v4;
+    struct in_addr v4 = {0};
     // inet_aton also reads the short and hexadecimal forms (127.1,
     // 0x7f.0.0.1) that WebKit canonicalises to dotted addresses.
     if ([name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefx."]

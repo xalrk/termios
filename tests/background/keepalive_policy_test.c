@@ -194,6 +194,31 @@ static void test_thermal(void) {
     CHECK(strcmp(keepalive_thermal_name(KEEPALIVE_THERMAL_SERIOUS), "serious") == 0);
 }
 
+static void test_disabled(void) {
+    struct keepalive_decision decision;
+    struct keepalive_conditions conditions = normal();
+    struct keepalive_policy policy = policy_with("auto", true);
+    conditions.busy_jobs = 2;
+    conditions.disabled = true;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == 0);
+    CHECK(decision.reason == KEEPALIVE_DISABLED);
+    CHECK(!decision.ask_location);
+    // Disabled wins over the battery and the explicit location prompt.
+    policy = policy_with("location", true);
+    conditions.battery_level = 0.05;
+    conditions.location_authorized = false;
+    conditions.location_undetermined = true;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_DISABLED);
+    CHECK(!decision.ask_location);
+    conditions.disabled = false;
+    conditions.battery_level = 0.8;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == KEEPALIVE_LOCATION);
+    CHECK(strcmp(keepalive_reason_name(KEEPALIVE_DISABLED), "disabled by the app") == 0);
+}
+
 static void test_battery_before_thermal(void) {
     struct keepalive_decision decision;
     struct keepalive_conditions conditions = normal();
@@ -277,6 +302,7 @@ int main(void) {
     test_battery();
     test_thermal();
     test_battery_before_thermal();
+    test_disabled();
     test_mode_text();
     test_identifiers();
     if (failures != 0) {

@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/wasm-lane
+      - integration
     paths:
       - 'tools/wasm-lane/**'
       - 'app/GuestJit*'

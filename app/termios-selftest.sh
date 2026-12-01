@@ -16,6 +16,8 @@ FORMAT=termios-selftest/1
 STATE=${TERMIOS_SELFTEST_STATE:-$HOME/.termios-selftest}
 OUT=${TERMIOS_SELFTEST_OUT:-$HOME}
 PORT=${TERMIOS_SELFTEST_PORT:-8765}
+CLIPBOARD=${TERMIOS_SELFTEST_CLIPBOARD:-/dev/clipboard}
+HEARTBEAT=${TERMIOS_SELFTEST_HEARTBEAT:-90}
 
 interactive=0
 resume=0
@@ -344,14 +346,14 @@ c_clipboard() {
     clip_round_trip
 }
 clip_round_trip() {
-    cat /dev/clipboard > "$W/clip.saved" 2>/dev/null
+    cat "$CLIPBOARD" > "$W/clip.saved" 2>/dev/null
     marker="termios selftest $RUN é"
-    printf '%s' "$marker" > /dev/clipboard || { fail "device write failed"; return; }
-    back=$(cat /dev/clipboard)
+    printf '%s' "$marker" > "$CLIPBOARD" || { fail "device write failed"; return; }
+    back=$(cat "$CLIPBOARD")
     termios clipboard set -- "$marker command" 2> "$W/cmd.err"
     set_status=$?
     command_back=$(termios clipboard get 2>> "$W/cmd.err")
-    cat "$W/clip.saved" > /dev/clipboard
+    cat "$W/clip.saved" > "$CLIPBOARD"
     if [ "$back" != "$marker" ]; then fail "the device read back '$back'"
     elif [ "$set_status" -ne 0 ] || [ "$command_back" != "$marker command" ]; then
         fail "termios clipboard: set exited $set_status, get printed '$command_back': $(head -c 120 "$W/cmd.err")"
@@ -816,7 +818,7 @@ i_clipboard() {
         skip "the clipboard holds no text; the automatic check covers it"; return
     fi
     step "The clipboard is read and restored. If iOS asks whether TermiOS may paste, tap Allow Paste."
-    cat /dev/clipboard > "$W/clip.saved"
+    cat "$CLIPBOARD" > "$W/clip.saved"
     if [ ! -s "$W/clip.saved" ]; then skip "pasting was not allowed; the clipboard was left alone"; return; fi
     clip_round_trip
 }
@@ -825,10 +827,10 @@ i_keepalive() {
     termios keepalive on > "$W/cmd.out" 2>&1
     rm -f "$W/heartbeat" "$W/locked-io"
     if have_probe; then
-        native-probe --json --locked-io 90 "$W/locked-io" > "$STATE/$RUN.probe-locked-io.jsonl" 2>&1 &
+        native-probe --json --locked-io "$HEARTBEAT" "$W/locked-io" > "$STATE/$RUN.probe-locked-io.jsonl" 2>&1 &
         locked=$!
     fi
-    end=$(( $(date +%s) + 90 ))
+    end=$(( $(date +%s) + HEARTBEAT ))
     while [ "$(date +%s)" -lt "$end" ]; do date +%s >> "$W/heartbeat"; sleep 1; done
     [ -n "$locked" ] && wait "$locked"
     gap=$(awk 'NR > 1 && $1 - p > g { g = $1 - p } { p = $1 } END { print g + 0 }' "$W/heartbeat")

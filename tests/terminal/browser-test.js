@@ -413,6 +413,20 @@ async function main() {
             await settle();
         });
 
+        await check('the bell and the shell state reach the app', async () => {
+            await write('\x07');
+            await waitFor('bell', async () => (await named('bell')).length === 1);
+            await write(`${ESC}]133;A\x07$ ${ESC}]133;B\x07`);
+            await waitFor('prompt state', async () => (await props('shellState')).pop() === 'B');
+            await write(`ls\r\n${ESC}]133;C\x07`);
+            await waitFor('running state', async () => (await props('shellState')).pop() === 'C');
+            await devtools.evaluate(`exports.replay('\x07')`);
+            await settle();
+            expectEqual((await named('bell')).length, 1, 'replayed bells are quiet');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

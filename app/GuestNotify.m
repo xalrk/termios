@@ -181,7 +181,7 @@ NSString *guest_notify_authorization(void) {
     }
 }
 
-void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet) {
+void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet, bool from_guest) {
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
         if (settings.authorizationStatus != UNAuthorizationStatusAuthorized &&
@@ -189,6 +189,9 @@ void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bo
             return;
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = title;
+        // The same origin label as termios-notify: the title is guest text.
+        if (from_guest)
+            content.subtitle = @"From a Linux program";
         content.body = body;
         if (!quiet)
             content.sound = UNNotificationSound.defaultSound;

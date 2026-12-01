@@ -92,8 +92,10 @@ void journal_clean_exit(void);
 // before application:didFinishLaunchingWithOptions: returns.
 void guest_notify_launch(void);
 // Posts a plain notification if permission was already given; never asks.
-// quiet: no sound, passive interruption level.
-void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet);
+// quiet: no sound, passive interruption level. from_guest: the text came from
+// a guest program (a job label), so the notification carries the subtitle
+// "From a Linux program", as termios-notify's do.
+void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet, bool from_guest);
 // "authorized", "denied", "not determined", "provisional" or "unknown".
 NSString *guest_notify_authorization(void);
 

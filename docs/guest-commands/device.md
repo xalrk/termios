@@ -61,10 +61,14 @@ termios sensor [-p]
 termios network
 ```
 
-`sensor` prints one reading of the device's attitude, gravity, acceleration,
-rotation rate, calibrated magnetic field and heading where available, and the
-proximity sensor; `-p` adds the barometric pressure in kilopascals, which asks
-for motion access the first time. `network` prints each network interface with
+`sensor` prints one reading of the device's attitude (relative to magnetic
+north where the device supports that), gravity, acceleration, rotation rate,
+the magnetic field and heading once the compass is calibrated (it waits up to
+a second for that; both are omitted or `null` otherwise), and the proximity
+sensor, read a moment after it is switched on; `-p` adds the barometric
+pressure in kilopascals, which asks for motion access the first time. The
+motion readings need no permission and show no indicator, and work while
+TermiOS is in the background, so any guest program can take them. `network` prints each network interface with
 its addresses and the current path: whether it is satisfied and uses Wi-Fi,
 cellular or a wired link, and whether it is expensive or constrained. The
 Wi-Fi network name needs an entitlement a free developer account does not
@@ -76,11 +80,22 @@ have, so it is not reported.
 termios auth [-b] REASON...
 ```
 
-Asks the device owner to authenticate with Face ID, Touch ID or the device
-passcode (`-b`: biometrics only), showing "A Linux program asks:" followed by
-the reason. Exits 0 only when the owner authenticated, 1 when they cancelled
-or failed, and 3 when TermiOS is not in the foreground. A script can use it to
-confirm a step with the person holding the phone:
+First shows an alert of TermiOS's own, "Confirm with your identity?", with
+the reason on one line (line breaks and control characters removed, at most
+200 characters) and a Continue button that becomes enabled after a moment;
+then asks the device owner to authenticate with Face ID, Touch ID or the
+device passcode (`-b`: biometrics only). Exits 0 only when the owner tapped
+Continue and authenticated, 1 when they cancelled or failed, 3 when TermiOS
+is not in the foreground, 4 without an answer and 6 while another sheet or
+alert is shown.
+
+The alert matters: Face ID succeeds as soon as the owner looks at the phone,
+which they do while using the terminal, and shows no reason text on success,
+so authentication alone proves only that the owner was present. Together
+they show the owner read the reason and agreed. What the status proves, and
+to whom: it tells the process that ran exactly `/usr/local/bin/termios auth`
+and read its exit status. It protects nothing against guest code, which can
+change `PATH`, the script or the check itself.
 
 ```sh
 termios auth "Deploy to production?" && ./deploy.sh
@@ -89,25 +104,40 @@ termios auth "Deploy to production?" && ./deploy.sh
 ## termios secret
 
 ```sh
-termios secret set NAME        # value from stdin, or a secure prompt
+termios secret set [-p] NAME   # value from stdin; -p (or no readable stdin): a secure prompt
 termios secret get NAME
 termios secret delete NAME
 termios secret list
 ```
 
 Stores small secrets (up to 64 KiB) in the iOS Keychain of this device, for
-example tokens a guest program should not keep in a file. `get` prints the
-value only after the device owner authenticates, every time; `list` prints
-names, never values. Names are letters, digits, `.`, `_` and `-`.
+example tokens a guest program should not keep in a file. `get` first shows
+TermiOS's own alert naming the secret, with a Continue button enabled after a
+moment, and prints the value only after the owner tapped it and then
+authenticated with Face ID, Touch ID or the passcode, every time; `list`
+prints names, never values. Names are letters, digits, `.`, `_` and `-`.
+
+`set` reads the value from stdin; with `-p`, or when stdin cannot be read
+(a terminal), it asks in a secure text field instead. More than 64 KiB on
+stdin is an error, not a reason to prompt. It needs a device passcode and an
+unlocked phone, and checks both before replacing an existing value. Errors
+name the cause where known, for example a signature without the keychain
+entitlement (-34018).
 
 What it protects against: other apps, device backups and transfers to another
-phone (items are kept on this device only), and someone who has the unlocked
-phone but not the owner's face, finger or passcode, since every `get` asks.
+phone (items are kept on this device only, as generic passwords readable
+when unlocked, after user presence), and someone who has the unlocked phone
+but not the owner's face, finger or passcode, since every `get` asks.
 What it does not protect against: any guest program can run `termios secret
-get`, so a malicious program can ask for a secret and receive it if the owner
-approves the prompt without thinking; once printed, the value is in the
-guest's memory, pipes and possibly its files; and any guest program can
-replace or delete a secret, or read the list of names.
+get`, and receives the value if the owner continues and authenticates; once
+printed, the value is in the guest's memory, pipes and possibly its files;
+`set` and `delete` need no authentication, so any guest program can replace
+or delete a secret, and `list` shows every name to every guest program.
+
+Items stay in the Keychain when TermiOS is deleted, and an app re-signed
+under another team or bundle identifier cannot see the old ones. A changed
+Face ID or Touch ID enrolment does not invalidate them. Ctrl-C ends a waiting
+`get`, closing the system prompt.
 
 ## termios facts, termios selftest
 

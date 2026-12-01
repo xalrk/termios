@@ -95,7 +95,9 @@ static void test_url_policy(void) {
             @"LiveContainer2://x", @"livecontainer3://x", @"sidestore://install?url=x", @"altstore://x",
             @"itms-services://?action=download-manifest", @"prefs:root=General", @"App-Prefs:root",
             @"termios://x-callback/shortcut/1/success", @"file:///etc/passwd", @"javascript:alert(1)",
-            @"data:text/html,x", @"blob:https://x/y", @"about:blank"];
+            @"data:text/html,x", @"blob:https://x/y", @"about:blank",
+            @"apple-magnifier://install?url=https://h/x.ipa", @"itms-beta://x", @"esign://x", @"scarlet://x",
+            @"feather://x", @"ksign://x", @"altstore-classic://x"];
     bool all = true;
     for (NSString *url in denied)
         all = all && !allowed(url, true);

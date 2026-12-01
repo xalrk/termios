@@ -1,0 +1,149 @@
+name: Host bus tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/hostbus
+      - integration
+    paths:
+      - 'kernel/hostbus.*'
+      - 'tools/guest/termios-bus/**'
+      - 'tests/arm64/hostbus/**'
+      - '.github/workflows/hostbus-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostbus-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Unit, fuzz and client tests with sanitizers
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          clang --version
+
+      - name: Address and undefined-behaviour sanitizers
+        run: |
+          CC=clang SANITIZE=address,undefined FUZZ_ITERATIONS=50000 \
+            EVIDENCE_DIR="$RUNNER_TEMP/evidence/asan" tests/arm64/hostbus/run.sh native
+
+      - name: Thread sanitizer
+        run: |
+          CC=clang SANITIZE=thread FUZZ_ITERATIONS=5000 TSAN_OPTIONS=halt_on_error=1 \
+            EVIDENCE_DIR="$RUNNER_TEMP/evidence/tsan" tests/arm64/hostbus/run.sh native
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hostbus-native-logs
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+
+  guest:
+    name: Guest tests and SSH agent under the emulator (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev libssl-dev openssh-server openssh-client
+          clang --version
+
+      - name: Build the command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Unit tests linked against libish
+        run: CC=clang WORK="$RUNNER_TEMP/hostbus" tests/arm64/hostbus/run.sh linked
+
+      - name: Prepare the Alpine guest
+        run: CC=clang WORK="$RUNNER_TEMP/hostbus" tests/arm64/hostbus/run.sh prepare
+
+      - name: Guest tests, CLI and SSH agent acceptance
+        run: CC=clang WORK="$RUNNER_TEMP/hostbus" HOSTBUS_SSHD=1 tests/arm64/hostbus/run.sh guest
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hostbus-guest-logs
+          path: ${{ runner.temp }}/hostbus/evidence
+          if-no-files-found: ignore
+
+  regress:
+    name: Existing regression targets (${{ matrix.side }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select the base for the before run
+        if: matrix.side == 'before'
+        run: |
+          base=$(git merge-base HEAD origin/dev)
+          echo "base $base"
+          git checkout --quiet "$base"
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+
+      - name: Build the command-line runtime
+        run: |
+          git log --oneline -1
+          CC=clang make build-arm64-linux
+
+      - name: Host-linked regression targets
+        run: |
+          CC=clang make test-arm64-poll-fixes test-arm64-socket-ownership \
+            test-arm64-offload-setup test-arm64-native-fs test-arm64-offload-context \
+            test-arm64-offload-io test-arm64-offload-local-copy
+
+      - name: Guest regression targets
+        run: |
+          curl -fsSL --retry 3 -o alpine.tar.gz \
+            https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
+          echo '9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773  alpine.tar.gz' | sha256sum -c -
+          build-arm64-linux/tools/fakefsify alpine.tar.gz alpine-arm64-fakefs
+          timeout 60 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+            'echo guest-ok; ls /dev; echo hi | sed s/hi/sed-ok/' | tee smoke.log
+          grep -q sed-ok smoke.log

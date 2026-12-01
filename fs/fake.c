@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -99,90 +100,92 @@ struct fakefs_bind_mount {
     bool read_only;           /* Reject write syscalls with EROFS at fakefs layer. */
 };
 
+/* The bind table is read by every fakefs operation and changed by
+ * fakefs_bind_mount and fakefs_bind_unmount from any thread. g_bind_lock
+ * protects it and is the innermost lock: it may be taken while the fakefs
+ * database lock, inode locks or other VFS locks are held, and nothing else is
+ * acquired while it is held. Readers copy what they need out of the table. */
+static pthread_rwlock_t g_bind_lock = PTHREAD_RWLOCK_INITIALIZER;
+/* Serializes fakefs_bind_mount and fakefs_bind_unmount, which change both
+ * the table and the root filesystem. Lock order: g_bind_change_lock, then the
+ * fakefs database lock, then g_bind_lock. */
+static pthread_mutex_t g_bind_change_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fakefs_bind_mount g_bind_mounts[FAKEFS_MAX_BIND_MOUNTS];
 struct mount *g_fakefs_mount = NULL;
+
+/* Table paths always begin with '/'; fakefs paths may not. */
+static const char *bind_compare_path(const char *path, char *buf, size_t size) {
+    if (path[0] == '/')
+        return path;
+    snprintf(buf, size, "/%s", path);
+    return buf;
+}
+
+/* Index of an active mount at or above path, or -1; with read_only, only
+ * read-only mounts count. Call with g_bind_lock held. */
+static int bind_find_locked(const char *path, bool read_only) {
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
+        if (!g_bind_mounts[i].active || (read_only && !g_bind_mounts[i].read_only))
+            continue;
+        int len = g_bind_mounts[i].path_len;
+        if (strncmp(g_bind_mounts[i].path, path, len) == 0 && (path[len] == '/' || path[len] == '\0'))
+            return i;
+    }
+    return -1;
+}
 
 /* Translate a resolved host path back to a Linux path for bind mounts.
  * e.g. "/Users/.../MinisChat/minis/<sid>/attachments/file.mp4"
  *   -> "/var/minis/attachments/file.mp4"
  * Returns true and writes to out_path if a match was found. */
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++) {
         if (!g_bind_mounts[i].active)
             continue;
         int hlen = g_bind_mounts[i].host_path_len;
-        /* Try matching as-is first */
-        if (strncmp(resolved, g_bind_mounts[i].host_path, hlen) == 0 &&
-            (resolved[hlen] == '/' || resolved[hlen] == '\0')) {
-            snprintf(out_path, out_size, "%s%s",
-                     g_bind_mounts[i].path, resolved + hlen);
-            return true;
-        }
-        /* F_GETPATH resolves /var -> /private/var on iOS.
-         * If host_path starts with /var/ but resolved starts with /private/var/,
-         * try matching with the /private prefix stripped from resolved. */
-        if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 &&
-            strncmp(resolved, "/private/var/", 13) == 0) {
-            const char *resolved_no_private = resolved + 8; /* skip "/private" */
-            if (strncmp(resolved_no_private, g_bind_mounts[i].host_path, hlen) == 0 &&
-                (resolved_no_private[hlen] == '/' || resolved_no_private[hlen] == '\0')) {
-                snprintf(out_path, out_size, "%s%s",
-                         g_bind_mounts[i].path, resolved_no_private + hlen);
-                return true;
+        /* F_GETPATH resolves /var -> /private/var on iOS, so also try the
+         * resolved path without its /private prefix. */
+        const char *candidates[2] = {resolved, NULL};
+        if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0)
+            candidates[1] = resolved + 8;
+        for (int c = 0; c < 2 && !found; c++) {
+            const char *candidate = candidates[c];
+            if (candidate != NULL && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
+                    (candidate[hlen] == '/' || candidate[hlen] == '\0')) {
+                snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].path, candidate + hlen);
+                found = true;
             }
         }
     }
-    return false;
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
 }
 
 /* Translate a Linux path to a host absolute path if under a bind mount.
  * E.g. "/var/minis/skills/foo" -> "/var/mobile/.../Library/MinisChat/skills/foo"
  * Handles both "/var/minis/..." (with leading /) and "var/minis/..." (without).
  * Returns true and writes to out_path if the path is under a bind mount. */
-/* Public wrapper for native offload handlers. See fake.h. */
-bool fakefs_bind_mount_translate_path(const char *path, char *out_path, size_t out_size);
-
 static bool bind_mount_translate_path(const char *path, char *out_path, size_t out_size) {
-    /* Normalize: if path lacks leading /, prepend it for comparison.
-     * Bind mount table always stores paths with leading /. */
     char normalized[MAX_PATH];
-    const char *cmp_path = path;
-    if (path[0] != '/') {
-        snprintf(normalized, sizeof(normalized), "/%s", path);
-        cmp_path = normalized;
-    }
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (!g_bind_mounts[i].active)
-            continue;
-        int len = g_bind_mounts[i].path_len;
-        if (strncmp(g_bind_mounts[i].path, cmp_path, len) == 0 &&
-            (cmp_path[len] == '/' || cmp_path[len] == '\0')) {
-            snprintf(out_path, out_size, "%s%s",
-                     g_bind_mounts[i].host_path, cmp_path + len);
-            return true;
-        }
-    }
-    return false;
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, false);
+    if (i >= 0)
+        snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].host_path, cmp_path + g_bind_mounts[i].path_len);
+    pthread_rwlock_unlock(&g_bind_lock);
+    return i >= 0;
 }
 
-/* Check if a path is at or under a bind mount prefix.
- * Handles both "/var/minis/..." and "var/minis/..." (without leading /). */
+/* Check if a path is at or under a bind mount prefix. */
 static bool is_under_bind_mount(const char *path) {
     char normalized[MAX_PATH];
-    const char *cmp_path = path;
-    if (path[0] != '/') {
-        snprintf(normalized, sizeof(normalized), "/%s", path);
-        cmp_path = normalized;
-    }
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (!g_bind_mounts[i].active)
-            continue;
-        int len = g_bind_mounts[i].path_len;
-        if (strncmp(g_bind_mounts[i].path, cmp_path, len) == 0 &&
-            (cmp_path[len] == '/' || cmp_path[len] == '\0'))
-            return true;
-    }
-    return false;
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, false);
+    pthread_rwlock_unlock(&g_bind_lock);
+    return i >= 0;
 }
 
 /* Return true if `path` is at or under a bind mount that was registered
@@ -192,20 +195,35 @@ static bool is_under_bind_mount(const char *path) {
  * it here instead. */
 static bool is_under_readonly_bind_mount(const char *path) {
     char normalized[MAX_PATH];
-    const char *cmp_path = path;
-    if (path[0] != '/') {
-        snprintf(normalized, sizeof(normalized), "/%s", path);
-        cmp_path = normalized;
-    }
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (!g_bind_mounts[i].active || !g_bind_mounts[i].read_only)
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, true);
+    pthread_rwlock_unlock(&g_bind_lock);
+    return i >= 0;
+}
+
+/* True when path is a bind mount point or, with ancestors, a directory that
+ * contains one. Such paths cannot be renamed or removed (EBUSY): the table is
+ * keyed by path and would point at the wrong place. */
+static bool is_bind_mount_point(const char *path, bool ancestors) {
+    char normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    size_t len = strlen(cmp_path);
+    while (len > 1 && cmp_path[len - 1] == '/')
+        len--;
+    bool found = false;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++) {
+        if (!g_bind_mounts[i].active)
             continue;
-        int len = g_bind_mounts[i].path_len;
-        if (strncmp(g_bind_mounts[i].path, cmp_path, len) == 0 &&
-            (cmp_path[len] == '/' || cmp_path[len] == '\0'))
-            return true;
+        const char *point = g_bind_mounts[i].path;
+        if (strncmp(point, cmp_path, len) == 0 && point[len] == '\0')
+            found = true;
+        else if (ancestors && (len == 1 || (strncmp(point, cmp_path, len) == 0 && point[len] == '/')))
+            found = true;
     }
-    return false;
+    pthread_rwlock_unlock(&g_bind_lock);
+    return found;
 }
 
 /* Auto-create a meta.db entry for a path under a bind mount.
@@ -222,7 +240,7 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     struct stat host_stat;
     char host_abs[PATH_MAX];
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
-        if (stat(host_abs, &host_stat) < 0)
+        if (lstat(host_abs, &host_stat) < 0)
             return 0;
     } else if (fstatat(mount->root_fd, fix_path(path), &host_stat, AT_SYMLINK_NOFOLLOW) < 0) {
         if (fstatat(mount->root_fd, fix_path(path), &host_stat, 0) < 0)
@@ -235,13 +253,43 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     else if (S_ISLNK(host_stat.st_mode))
         mode = S_IFLNK | 0777;
     else
-        mode = S_IFREG | 0644;
+        mode = S_IFREG | ((host_stat.st_mode & 0111) ? 0755 : 0644);
+    /* Files and folders on a read-only mount show no write permission. */
+    if (!S_ISLNK(mode) && is_under_readonly_bind_mount(path))
+        mode &= ~(uint32_t) 0222;
 
     struct ish_stat ishstat = {.mode = mode, .uid = 0, .gid = 0, .rdev = 0};
     db_begin_write(fs);
     ino = path_create(fs, path, &ishstat);
     db_commit(fs);
     return ino;
+}
+
+/* Host symbolic links inside a bind mount are guest symbolic links: the guest
+ * reads their target and resolves it in the guest's own namespace, so a link
+ * cannot lead outside the guest to an arbitrary host path, and host opens
+ * below never follow a link at the last component. When the host has a link
+ * where meta.db records something else (an entry made before links were
+ * recognised, or a file another app replaced with a link), the entry is
+ * corrected here. Returns true when path is a host link. */
+static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
+    char host_abs[PATH_MAX];
+    struct stat host_stat;
+    if (!bind_mount_translate_path(path, host_abs, sizeof(host_abs)) ||
+            lstat(host_abs, &host_stat) < 0 || !S_ISLNK(host_stat.st_mode))
+        return false;
+    struct ish_stat ishstat;
+    ino_t inode;
+    db_begin_write(fs);
+    if (!path_read_stat(fs, path, &ishstat, &inode)) {
+        struct ish_stat link = {.mode = S_IFLNK | 0777, .uid = 0, .gid = 0, .rdev = 0};
+        path_create(fs, path, &link);
+    } else if (!S_ISLNK(ishstat.mode)) {
+        ishstat.mode = S_IFLNK | 0777;
+        inode_write_stat(fs, inode, &ishstat);
+    }
+    db_commit(fs);
+    return true;
 }
 
 // this exists only to override readdir to fix the returned inode numbers
@@ -272,7 +320,9 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         if (flags & O_TRUNC_) real_flags |= O_TRUNC;
         if (flags & O_APPEND_) real_flags |= O_APPEND;
         if (flags & O_NONBLOCK_) real_flags |= O_NONBLOCK;
-        if (flags & O_NOFOLLOW_) real_flags |= O_NOFOLLOW;
+        /* The guest has resolved its links already; a host link here is
+         * one meta.db does not know about, and must not be followed. */
+        real_flags |= O_NOFOLLOW;
         // Reserve the descriptor before a create/truncate can have effects.
         fd = fd_create(&realfs_fdops);
         if (fd == NULL)
@@ -356,7 +406,8 @@ step:
 
 static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     struct fakefs_db *fs = &mount->fakefs;
-    if (is_under_readonly_bind_mount(dst))
+    /* A link to a file on a read-only mount would let it be written. */
+    if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);
     int err = realfs.link(mount, src, dst);
@@ -371,6 +422,8 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
 
 static int fakefs_unlink(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(path, false))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     /* Auto-create entry if under bind mount so path_unlink won't die */
@@ -390,6 +443,8 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
 
 static int fakefs_rmdir(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(path, false))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(path))
         return _EROFS;
     /* Auto-create entry if under bind mount so path_unlink won't die */
@@ -409,6 +464,8 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
 
 static int fakefs_rename(struct mount *mount, const char *src, const char *dst) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_bind_mount_point(src, true) || is_bind_mount_point(dst, true))
+        return _EBUSY;
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);
@@ -516,15 +573,18 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         return _ENOENT;
     }
     int err;
+    bool stale_link = false;
     char host_stat_path[PATH_MAX];
     if (bind_mount_translate_path(path, host_stat_path, sizeof(host_stat_path))) {
-        /* For bind-mounted paths, stat the host path directly to avoid
-         * AT_SYMLINK_NOFOLLOW returning symlink stats instead of dir stats. */
+        /* For bind-mounted paths, stat the host path directly: the mount
+         * point itself is a link in data/. The last component is not
+         * followed, so host links show as links. */
         struct stat real_stat;
-        if (stat(host_stat_path, &real_stat) < 0) {
+        if (lstat(host_stat_path, &real_stat) < 0) {
             db_commit(fs);
             return errno_map();
         }
+        stale_link = S_ISLNK(real_stat.st_mode) && !S_ISLNK(ishstat.mode);
         /* Match fstat's host identity and block metadata (OpenMinis 359a268d).
          * Guest ownership/mode/inode are overlaid from fakefs below. */
         memset(fake_stat, 0, sizeof(*fake_stat));
@@ -536,6 +596,9 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         fake_stat->atime = platform_stat_atime_sec(&real_stat);
         fake_stat->mtime = platform_stat_mtime_sec(&real_stat);
         fake_stat->ctime = platform_stat_ctime_sec(&real_stat);
+        fake_stat->atime_nsec = platform_stat_atime_nsec(&real_stat);
+        fake_stat->mtime_nsec = platform_stat_mtime_nsec(&real_stat);
+        fake_stat->ctime_nsec = platform_stat_ctime_nsec(&real_stat);
         err = 0;
     } else {
         err = realfs.stat(mount, path, fake_stat);
@@ -543,6 +606,8 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
     db_commit(fs);
     if (err < 0)
         return err;
+    if (stale_link && bind_mount_note_symlink(fs, path))
+        ishstat.mode = S_IFLNK | 0777;
     fake_stat->inode = inode;
     fake_stat->mode = ishstat.mode;
     fake_stat->uid = ishstat.uid;
@@ -631,6 +696,12 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     return 0;
 }
 
+static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    if (is_under_readonly_bind_mount(path))
+        return _EROFS;
+    return realfs_utime(mount, path, atime, mtime);
+}
+
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
     struct fakefs_db *fs = &mount->fakefs;
     if (is_under_readonly_bind_mount(path))
@@ -665,6 +736,8 @@ static ssize_t file_readlink(struct mount *mount, const char *path, char *buf, s
 
 static ssize_t fakefs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
     struct fakefs_db *fs = &mount->fakefs;
+    if (is_under_bind_mount(path))
+        bind_mount_note_symlink(fs, path);
     db_begin_read(fs);
     struct ish_stat ishstat;
     if (!path_read_stat(fs, path, &ishstat, NULL)) {
@@ -693,10 +766,6 @@ retry:
     // this is annoying
     char entry_path[MAX_PATH + 1];
     realfs_getpath(fd, entry_path);
-
-    /* Debug: log readdir for bind-mounted paths */
-    if (strstr(entry_path, "minis") != NULL || strstr(entry_path, "Library/MinisChat") != NULL)
-        fprintf(stderr, "fakefs_readdir: getpath=\"%s\" entry=\"%s\"\n", entry_path, entry->name);
 
     if (strcmp(entry->name, "..") == 0) {
         if (strcmp(entry_path, "") != 0) {
@@ -742,7 +811,6 @@ static int create_relative_symlink(int root_fd, const char *host_link,
      * (F_GETPATH on Apple platforms, /proc/self/fd on Linux). */
     char root_abs[PATH_MAX];
     if (platform_fd_get_path(root_fd, root_abs, sizeof(root_abs)) < 0) {
-        fprintf(stderr, "create_relative_symlink: root fd path lookup failed\n");
         /* Fall back to absolute symlink */
         return symlinkat(host_path, root_fd, host_link);
     }
@@ -751,7 +819,6 @@ static int create_relative_symlink(int root_fd, const char *host_link,
      * (e.g. both /private/var/... instead of mixing /var/... and /private/var/...) */
     char host_real[PATH_MAX];
     if (realpath(host_path, host_real) == NULL) {
-        fprintf(stderr, "create_relative_symlink: realpath(%s) failed, falling back\n", host_path);
         return symlinkat(host_path, root_fd, host_link);
     }
 
@@ -766,77 +833,57 @@ static int create_relative_symlink(int root_fd, const char *host_link,
     char rel_target[PATH_MAX];
     compute_relative_path(link_abs, host_real, rel_target, sizeof(rel_target));
 
-    fprintf(stderr, "create_relative_symlink: \"%s\" -> \"%s\" (relative: \"%s\")\n",
-            host_link, host_path, rel_target);
 
     return symlinkat(rel_target, root_fd, host_link);
 }
 
-/* Recursively remove a directory tree relative to dir_fd.
- * Handles non-empty directories that unlinkat(AT_REMOVEDIR) can't delete. */
-static void remove_tree_at(int dir_fd, const char *path) {
-    int fd = openat(dir_fd, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    if (fd < 0) {
-        /* Not a directory or doesn't exist — try plain unlink */
-        unlinkat(dir_fd, path, 0);
-        return;
-    }
-    DIR *dir = fdopendir(fd);
-    if (!dir) {
-        close(fd);
-        unlinkat(dir_fd, path, 0);
-        return;
-    }
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-            continue;
-        if (ent->d_type == DT_DIR) {
-            remove_tree_at(dirfd(dir), ent->d_name);
-        } else {
-            unlinkat(dirfd(dir), ent->d_name, 0);
-        }
-    }
-    closedir(dir); /* also closes fd */
-    unlinkat(dir_fd, path, AT_REMOVEDIR);
+/* Makes room for a mount's link at path: a link left by an earlier mount or
+ * an empty directory is removed. Anything else stays, and the mount is
+ * refused, so mounting never deletes guest files. */
+static int clear_mount_point(int dir_fd, const char *path) {
+    struct stat st;
+    if (fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW) < 0)
+        return errno == ENOENT ? 0 : errno_map();
+    if (S_ISLNK(st.st_mode))
+        return unlinkat(dir_fd, path, 0) < 0 ? errno_map() : 0;
+    if (!S_ISDIR(st.st_mode))
+        return _EEXIST;
+    if (unlinkat(dir_fd, path, AT_REMOVEDIR) < 0)
+        return errno == ENOTEMPTY || errno == EEXIST ? _ENOTEMPTY : errno_map();
+    return 0;
 }
 
-int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only) {
-    fprintf(stderr, "fakefs_bind_mount: ENTER linux_path=\"%s\" (len=%zu) host_path=\"%s\" (len=%zu) read_only=%d\n",
-            linux_path, strlen(linux_path), host_path, strlen(host_path), read_only ? 1 : 0);
-
-    if (g_fakefs_mount == NULL) {
-        fprintf(stderr, "fakefs_bind_mount: FAIL g_fakefs_mount is NULL\n");
-        return _ENODEV;
-    }
-
-    const char *fixed = fix_path(linux_path);
-    fprintf(stderr, "fakefs_bind_mount: fix_path(\"%s\") => \"%s\" (len=%zu)\n",
-            linux_path, fixed, strlen(fixed));
-
-    /* Log root_fd info for context */
-    {
-        char fd_path[PATH_MAX];
-        if (platform_fd_get_path(g_fakefs_mount->root_fd, fd_path, sizeof(fd_path)) == 0) {
-            fprintf(stderr, "fakefs_bind_mount: root_fd=%d path=\"%s\"\n",
-                    g_fakefs_mount->root_fd, fd_path);
-        } else {
-            fprintf(stderr, "fakefs_bind_mount: root_fd=%d (fd path lookup failed)\n",
-                    g_fakefs_mount->root_fd);
+/* Sets the meta.db mode of the mount point, creating the entry if needed. */
+static void bind_mount_set_top_mode(const char *linux_path, uint32_t top_mode) {
+    struct fakefs_db *fs = &g_fakefs_mount->fakefs;
+    db_begin_write(fs);
+    inode_t ino = path_get_inode(fs, linux_path);
+    if (ino == 0) {
+        struct ish_stat ishstat = {.mode = top_mode, .uid = 0, .gid = 0, .rdev = 0};
+        path_create(fs, linux_path, &ishstat);
+    } else {
+        struct ish_stat prev;
+        if (inode_read_stat_if_exist(fs, ino, &prev)) {
+            prev.mode = top_mode;
+            inode_write_stat(fs, ino, &prev);
         }
     }
+    db_commit(fs);
+}
+
+static int bind_mount_locked(const char *linux_path, const char *host_path, bool read_only) {
+    if (g_fakefs_mount == NULL)
+        return _ENODEV;
+    if (linux_path[0] != '/' || strlen(linux_path) >= PATH_MAX)
+        return _EINVAL;
 
     /* Verify host path exists (directory or regular file) */
     struct stat st;
-    if (stat(host_path, &st) < 0) {
-        fprintf(stderr, "fakefs_bind_mount: FAIL host_path does not exist\n");
+    if (stat(host_path, &st) < 0)
         return _ENOENT;
-    }
     bool is_file_mount = S_ISREG(st.st_mode);
-    if (!S_ISDIR(st.st_mode) && !is_file_mount) {
-        fprintf(stderr, "fakefs_bind_mount: FAIL host_path is neither a dir nor a regular file\n");
+    if (!S_ISDIR(st.st_mode) && !is_file_mount)
         return _ENOENT;
-    }
 
     /* Resolve symlinks in host_path so it matches what F_GETPATH returns.
      * e.g. ~/Library/GroupContainersAlias/... -> ~/Library/Group Containers/... */
@@ -844,168 +891,135 @@ int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_o
     if (realpath(host_path, resolved_host) != NULL)
         host_path = resolved_host;
 
-    /* Compute the meta.db mode for the top-level mount point based on whether
-     * the mount is read-only and whether it's a file or directory. */
+    /* The meta.db mode of the mount point follows the read-only flag, which
+     * may have changed even when the host path did not. */
     uint32_t dir_mode = read_only ? 0555 : 0755;
     uint32_t file_mode = read_only ? 0444 : 0644;
     uint32_t top_mode = is_file_mount ? (S_IFREG | file_mode) : (S_IFDIR | dir_mode);
 
-    /* Check if already mounted at this path — update if host_path or mode changed */
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int slot = -1, free_slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (g_bind_mounts[i].active &&
-            strcmp(g_bind_mounts[i].path, linux_path) == 0) {
-            bool host_changed = strcmp(g_bind_mounts[i].host_path, host_path) != 0;
-            /* Always refresh the read-only flag — the user may have flipped
-             * writability in Settings without changing anything else. */
-            g_bind_mounts[i].read_only = read_only;
+        if (g_bind_mounts[i].active && strcmp(g_bind_mounts[i].path, linux_path) == 0)
+            slot = i;
+        else if (!g_bind_mounts[i].active && free_slot < 0)
+            free_slot = i;
+    }
+    bool same_host = slot >= 0 && strcmp(g_bind_mounts[slot].host_path, host_path) == 0;
+    pthread_rwlock_unlock(&g_bind_lock);
+    if (slot < 0 && free_slot < 0)
+        return _ENOMEM;
 
-            /* Always refresh the meta.db mode — the read-only flag may have
-             * flipped even if host_path is unchanged (e.g. user toggled
-             * writability in Settings). */
-            {
-                struct fakefs_db *fs = &g_fakefs_mount->fakefs;
-                db_begin_write(fs);
-                inode_t existing = path_get_inode(fs, linux_path);
-                if (existing != 0) {
-                    struct ish_stat prev;
-                    if (inode_read_stat_if_exist(fs, existing, &prev)) {
-                        prev.mode = top_mode;
-                        inode_write_stat(fs, existing, &prev);
-                        fprintf(stderr, "fakefs_bind_mount: slot[%d] updated meta.db mode to 0%o\n",
-                                i, top_mode & 07777);
-                    }
-                } else {
-                    struct ish_stat ishstat = {
-                        .mode = top_mode, .uid = 0, .gid = 0, .rdev = 0
-                    };
-                    path_create(fs, linux_path, &ishstat);
-                    fprintf(stderr, "fakefs_bind_mount: slot[%d] created meta.db entry with mode 0%o\n",
-                            i, top_mode & 07777);
-                }
-                db_commit(fs);
+    if (!same_host) {
+        /* Create the symlink data/<linux_path> -> <host_path>, relative so
+         * it can be followed inside the iOS sandbox. */
+        const char *host_link = fix_path(linux_path);
+        int err = clear_mount_point(g_fakefs_mount->root_fd, host_link);
+        if (err < 0)
+            return err;
+        if (create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
+            if (slot >= 0) {
+                pthread_rwlock_wrlock(&g_bind_lock);
+                g_bind_mounts[slot].active = false;
+                pthread_rwlock_unlock(&g_bind_lock);
             }
-
-            if (!host_changed) {
-                fprintf(stderr, "fakefs_bind_mount: slot[%d] already mounted with same host_path, mode refreshed\n", i);
-                return 0;
-            }
-            /* host_path changed (e.g. session switch) — update slot and symlink */
-            fprintf(stderr, "fakefs_bind_mount: slot[%d] host_path changed from \"%s\" to \"%s\"\n",
-                    i, g_bind_mounts[i].host_path, host_path);
-            strlcpy(g_bind_mounts[i].host_path, host_path,
-                    sizeof(g_bind_mounts[i].host_path));
-            g_bind_mounts[i].host_path_len = strlen(host_path);
-
-            char host_link[PATH_MAX];
-            snprintf(host_link, sizeof(host_link), "%s", fix_path(linux_path));
-            fprintf(stderr, "fakefs_bind_mount: slot[%d] UPDATE symlink: host_link=\"%s\" -> host_path=\"%s\" (root_fd=%d)\n",
-                    i, host_link, host_path, g_fakefs_mount->root_fd);
-            /* Remove whatever is at the path (file, symlink, or directory tree) */
-            remove_tree_at(g_fakefs_mount->root_fd, host_link);
-            int err = create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path);
-            fprintf(stderr, "fakefs_bind_mount: slot[%d] symlinkat returned %d (errno=%d)\n", i, err, err < 0 ? errno : 0);
-            if (err < 0) {
-                g_bind_mounts[i].active = false;
-                return _EINVAL;
-            }
-            return 0;
+            return _EINVAL;
         }
     }
 
-    /* Find a free slot */
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (!g_bind_mounts[i].active) {
-            fprintf(stderr, "fakefs_bind_mount: using free slot[%d]\n", i);
-            strlcpy(g_bind_mounts[i].path, linux_path,
-                    sizeof(g_bind_mounts[i].path));
-            g_bind_mounts[i].path_len = strlen(linux_path);
-            strlcpy(g_bind_mounts[i].host_path, host_path,
-                    sizeof(g_bind_mounts[i].host_path));
-            g_bind_mounts[i].host_path_len = strlen(host_path);
-            g_bind_mounts[i].active = true;
-            g_bind_mounts[i].read_only = read_only;
-
-            /* Create symlink on host: data/<linux_path> -> <host_path>
-             * First remove any existing file/dir at the path (may be non-empty) */
-            char host_link[PATH_MAX];
-            snprintf(host_link, sizeof(host_link), "%s", fix_path(linux_path));
-
-            fprintf(stderr, "fakefs_bind_mount: slot[%d] NEW symlink: host_link=\"%s\" -> host_path=\"%s\" (root_fd=%d)\n",
-                    i, host_link, host_path, g_fakefs_mount->root_fd);
-
-            /* Remove whatever is at the path (file, symlink, or directory tree) */
-            remove_tree_at(g_fakefs_mount->root_fd, host_link);
-
-            /* Create the symlink (relative path to avoid iOS sandbox issues) */
-            int err = create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path);
-            fprintf(stderr, "fakefs_bind_mount: slot[%d] symlinkat returned %d (errno=%d)\n", i, err, err < 0 ? errno : 0);
-            if (err < 0) {
-                g_bind_mounts[i].active = false;
-                return _EINVAL;
-            }
-
-            /* Verify the symlink was created correctly */
-            char readbuf[PATH_MAX];
-            ssize_t rlen = readlinkat(g_fakefs_mount->root_fd, host_link, readbuf, sizeof(readbuf) - 1);
-            if (rlen > 0) {
-                readbuf[rlen] = '\0';
-                fprintf(stderr, "fakefs_bind_mount: slot[%d] VERIFY readlinkat(\"%s\") => \"%s\"\n", i, host_link, readbuf);
-            } else {
-                fprintf(stderr, "fakefs_bind_mount: slot[%d] VERIFY readlinkat(\"%s\") FAILED (errno=%d)\n", i, host_link, errno);
-            }
-
-            /* Ensure the mount point exists in meta.db (dir or file), with the
-             * correct mode based on the read_only flag. If an entry already
-             * exists from a previous run we rewrite the mode so the read-only
-             * state always matches what Settings says. */
-            struct fakefs_db *fs = &g_fakefs_mount->fakefs;
-            db_begin_write(fs);
-            inode_t ino = path_get_inode(fs, linux_path);
-            if (ino == 0) {
-                struct ish_stat ishstat = {
-                    .mode = top_mode, .uid = 0, .gid = 0, .rdev = 0
-                };
-                path_create(fs, linux_path, &ishstat);
-                fprintf(stderr, "fakefs_bind_mount: slot[%d] created meta.db entry for \"%s\" mode=0%o\n",
-                        i, linux_path, top_mode & 07777);
-            } else {
-                struct ish_stat prev;
-                if (inode_read_stat_if_exist(fs, ino, &prev)) {
-                    prev.mode = top_mode;
-                    inode_write_stat(fs, ino, &prev);
-                }
-                fprintf(stderr, "fakefs_bind_mount: slot[%d] meta.db entry refreshed for \"%s\" (inode=%lld) mode=0%o\n",
-                        i, linux_path, (long long)ino, top_mode & 07777);
-            }
-            db_commit(fs);
-
-            return 0;
-        }
+    pthread_rwlock_wrlock(&g_bind_lock);
+    struct fakefs_bind_mount *entry = &g_bind_mounts[slot >= 0 ? slot : free_slot];
+    if (slot < 0) {
+        strlcpy(entry->path, linux_path, sizeof(entry->path));
+        entry->path_len = (int) strlen(linux_path);
     }
+    strlcpy(entry->host_path, host_path, sizeof(entry->host_path));
+    entry->host_path_len = (int) strlen(host_path);
+    entry->read_only = read_only;
+    entry->active = true;
+    pthread_rwlock_unlock(&g_bind_lock);
 
-    fprintf(stderr, "fakefs_bind_mount: FAIL no free slots (max=%d)\n", FAKEFS_MAX_BIND_MOUNTS);
-    return _ENOMEM; /* no free slots */
+    bind_mount_set_top_mode(linux_path, top_mode);
+    return 0;
 }
 
+int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only) {
+    pthread_mutex_lock(&g_bind_change_lock);
+    int err = bind_mount_locked(linux_path, host_path, read_only);
+    pthread_mutex_unlock(&g_bind_change_lock);
+    return err;
+}
+
+/* Forgets the guest metadata of a mount point and everything below it, so a
+ * later mount there starts from the host's files. */
+static void bind_mount_forget_metadata(const char *linux_path) {
+    struct fakefs_db *fs = &g_fakefs_mount->fakefs;
+    char prefix[PATH_MAX + 1];
+    snprintf(prefix, sizeof(prefix), "%s/", linux_path);
+    static const char *const sql[2] = {
+        "select inode from paths where path = ?1 or substr(path, 1, ?3) = ?2",
+        "delete from paths where path = ?1 or substr(path, 1, ?3) = ?2",
+    };
+    inode_t *inodes = NULL;
+    size_t count = 0, capacity = 0;
+    db_begin_write(fs);
+    for (int i = 0; i < 2; i++) {
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(fs->db, sql[i], -1, &stmt, NULL) != SQLITE_OK) {
+            sqlite3_finalize(stmt);
+            break;
+        }
+        sqlite3_bind_blob(stmt, 1, linux_path, (int) strlen(linux_path), SQLITE_TRANSIENT);
+        sqlite3_bind_blob(stmt, 2, prefix, (int) strlen(prefix), SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 3, (int) strlen(prefix));
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (count == capacity) {
+                size_t grown = capacity ? capacity * 2 : 64;
+                inode_t *more = realloc(inodes, grown * sizeof(*inodes));
+                if (more == NULL)
+                    break;
+                inodes = more;
+                capacity = grown;
+            }
+            inodes[count++] = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    db_commit(fs);
+    for (size_t i = 0; i < count; i++)
+        inode_check_orphaned(g_fakefs_mount, inodes[i]);
+    free(inodes);
+}
+
+/* Removes the mount, its link in the root filesystem, also when it was not
+ * mounted in this session, and its guest metadata. Returns _ENOENT when it
+ * was not mounted. */
 int fakefs_bind_unmount(const char *linux_path) {
     if (g_fakefs_mount == NULL)
         return _ENODEV;
+    if (linux_path[0] != '/')
+        return _EINVAL;
 
+    pthread_mutex_lock(&g_bind_change_lock);
+    pthread_rwlock_wrlock(&g_bind_lock);
+    int slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
-        if (g_bind_mounts[i].active &&
-            strcmp(g_bind_mounts[i].path, linux_path) == 0) {
+        if (g_bind_mounts[i].active && strcmp(g_bind_mounts[i].path, linux_path) == 0) {
             g_bind_mounts[i].active = false;
-
-            /* Remove the symlink */
-            char host_link[PATH_MAX];
-            snprintf(host_link, sizeof(host_link), "%s", fix_path(linux_path));
-            unlinkat(g_fakefs_mount->root_fd, host_link, 0);
-
-            return 0;
+            slot = i;
         }
     }
-
-    return _ENOENT;
+    pthread_rwlock_unlock(&g_bind_lock);
+    /* Only bind mounts make host symbolic links in the root filesystem. */
+    struct stat st;
+    const char *host_link = fix_path(linux_path);
+    bool linked = fstatat(g_fakefs_mount->root_fd, host_link, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode);
+    if (linked)
+        unlinkat(g_fakefs_mount->root_fd, host_link, 0);
+    if (slot >= 0 || linked)
+        bind_mount_forget_metadata(linux_path);
+    pthread_mutex_unlock(&g_bind_change_lock);
+    return slot >= 0 ? 0 : _ENOENT;
 }
 
 static int fakefs_mount(struct mount *mount) {
@@ -1026,7 +1040,9 @@ static int fakefs_mount(struct mount *mount) {
 
     /* Store global reference for bind mount API */
     g_fakefs_mount = mount;
+    pthread_rwlock_wrlock(&g_bind_lock);
     memset(g_bind_mounts, 0, sizeof(g_bind_mounts));
+    pthread_rwlock_unlock(&g_bind_lock);
 
     return 0;
 }
@@ -1068,7 +1084,7 @@ const struct fs_ops fakefs = {
     .setattr = fakefs_setattr,
     .fsetattr = fakefs_fsetattr,
     .getpath = realfs_getpath,
-    .utime = realfs_utime,
+    .utime = fakefs_utime,
 
     .mkdir = fakefs_mkdir,
     .rmdir = fakefs_rmdir,

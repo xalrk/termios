@@ -451,8 +451,8 @@ RESPONSE` behaves like `termios jit-exec` against it.
 
 ## termios jit-exec
 
-```sh
-termios jit-exec [-T SECONDS] REQUEST RESPONSE
+```text
+jit-exec [-T SECONDS] REQUEST RESPONSE
 ```
 
 A guest command (see [Guest commands](GUEST_COMMANDS.md)) in

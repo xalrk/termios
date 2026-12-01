@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Host bus tests (docs/HOST_BUS.md).
+#
+#   run.sh native    unit, agent framing, fuzz and client tests with the
+#                    native stubs; any Linux host. SANITIZE=address,undefined
+#                    or SANITIZE=thread adds sanitizers. FUZZ_ITERATIONS sets
+#                    the fuzz length.
+#   run.sh linked    the same unit tests linked against BUILD_DIR's libish.a
+#   run.sh prepare   AArch64 Linux with sudo and network: Alpine rootfs with
+#                    OpenSSH, static guest tools built in an Alpine chroot,
+#                    converted to a fakefs under WORK
+#   run.sh guest     test CLI (fake providers compiled in) and the guest
+#                    tests under the emulator; HOSTBUS_SSHD=1 also runs an
+#                    sshd on 127.0.0.1 for the agent login check
+#
+# BUILD_DIR defaults to build-arm64-linux, WORK to a temporary directory,
+# EVIDENCE_DIR (logs) to WORK/evidence.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PROJECT=$(cd "$HERE/../../.." && pwd)
+CC=${CC:-clang}
+BUILD_DIR=$(cd "$PROJECT" && realpath -m "${BUILD_DIR:-build-arm64-linux}")
+WORK=${WORK:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(realpath "$WORK")
+EV=${EVIDENCE_DIR:-$WORK/evidence}
+mkdir -p "$EV"
+EV=$(realpath "$EV")
+ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
+ALPINE_SHA256=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+DEFS=(-D_GNU_SOURCE -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
+CFLAGS=(-O1 -g -Wall -Wextra -Werror -pthread -I"$PROJECT")
+
+native() {
+    local out=$WORK/native stubs=$WORK/native/stubinc
+    mkdir -p "$out" "$stubs"
+    # fs/fake-db.h names SQLite types; the bus never calls SQLite.
+    printf 'typedef struct sqlite3 sqlite3;\ntypedef struct sqlite3_stmt sqlite3_stmt;\ntypedef struct sqlite3_mutex sqlite3_mutex;\n' >"$stubs/sqlite3.h"
+    local san=()
+    if [[ -n ${SANITIZE:-} ]]; then san=(-fsanitize="$SANITIZE" -fno-omit-frame-pointer); fi
+    local core=("$PROJECT/kernel/hostbus.c" "$PROJECT/util/sync.c" "$HERE/native-stubs.c" "$HERE/test-providers.c")
+    for t in unit fuzz; do
+        "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/$t.c" -o "$out/$t"
+    done
+    "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/agent-proto.c" \
+        "$HERE/agent-unit.c" -o "$out/agent-unit"
+    timeout -k 5 120 "$out/unit" | tee "$EV/native-unit.log"
+    grep -q '^hostbus-unit-ok' "$EV/native-unit.log"
+    timeout -k 5 60 "$out/agent-unit" | tee "$EV/native-agent-unit.log"
+    grep -q '^hostbus-agent-unit-ok' "$EV/native-agent-unit.log"
+    local iters=${FUZZ_ITERATIONS:-50000}
+    for seed in 1 2 3 4; do
+        timeout -k 5 600 "$out/fuzz" "$iters" "$seed" | tee -a "$EV/native-fuzz.log"
+    done
+    [[ $(grep -c '^hostbus-fuzz-ok' "$EV/native-fuzz.log") -eq 4 ]]
+    # Client tools against the bus through a pseudo-terminal bridge.
+    if [[ -z ${SANITIZE:-} || $SANITIZE != thread ]]; then
+        "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/pty-bridge.c" \
+            -lutil -o "$out/pty-bridge"
+        "$CC" -O2 -Wall -Wextra -Werror "${san[@]}" "$PROJECT/tools/guest/termios-bus/termios-bus.c" -o "$out/termios-bus"
+        client_checks "$out/pty-bridge" "$out/termios-bus" | tee "$EV/native-client.log"
+        grep -q '^client-ok' "$EV/native-client.log"
+    fi
+}
+
+client_checks() {
+    local bridge=$1 tool=$2 got
+    got=$(timeout 20 "$bridge" "$tool" call test.echo ping '{"q":1}')
+    [[ $got == '{"q":1}' ]] || { echo "call: $got"; return 1; }
+    timeout 20 "$bridge" "$tool" list | grep -q '"name":"test.echo"'
+    set +e
+    timeout 20 "$bridge" "$tool" call no.such x 2>/dev/null; [[ $? -eq 69 ]] || { echo "unknown status"; return 1; }
+    timeout 20 "$bridge" "$tool" -t 1 call test.echo hang 2>/dev/null; [[ $? -eq 124 ]] || { echo "timeout status"; return 1; }
+    HOSTBUS_TEST_DENY=test.echo/ping timeout 20 "$bridge" "$tool" call test.echo ping 2>/dev/null
+    [[ $? -eq 77 ]] || { echo "denied status"; return 1; }
+    set -e
+    head -c 2000000 /dev/urandom >"$WORK/native/in.bin"
+    timeout 60 "$bridge" "$tool" stream test.echo stream <"$WORK/native/in.bin" >"$WORK/native/out.bin"
+    cmp "$WORK/native/in.bin" "$WORK/native/out.bin"
+    [[ $(timeout 20 "$bridge" "$tool" listen -n 5 test.echo tick '{"interval_ms":2,"count":50}' | wc -l) -eq 5 ]]
+    got=$(timeout 20 "$bridge" sh "$PROJECT/tools/guest/termios-bus/termios-bus.sh" call test.echo ping '{"sh":1}')
+    [[ $got == '{"sh":1}' ]] || { echo "shell call: $got"; return 1; }
+    echo client-ok
+}
+
+linked() {
+    local out=$WORK/linked
+    mkdir -p "$out"
+    local libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a"
+        -Wl,--end-group -lrt -lm -ldl -lsqlite3)
+    local defs=("${DEFS[@]}")
+    if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then defs+=(-DISH_JIT=1); fi
+    for t in unit fuzz; do
+        "$CC" "${CFLAGS[@]}" "${defs[@]}" -I"$BUILD_DIR" "$HERE/test-providers.c" "$HERE/$t.c" \
+            "${libs[@]}" -o "$out/$t"
+    done
+    timeout -k 5 120 "$out/unit" | tee "$EV/linked-unit.log"
+    grep -q '^hostbus-unit-ok' "$EV/linked-unit.log"
+    timeout -k 5 300 "$out/fuzz" "${FUZZ_ITERATIONS:-50000}" 7 | tee "$EV/linked-fuzz.log"
+    grep -q '^hostbus-fuzz-ok' "$EV/linked-fuzz.log"
+}
+
+chroot_run() {
+    local root=$1
+    shift
+    sudo mount --bind /dev "$root/dev"
+    sudo mount -t proc proc "$root/proc"
+    sudo cp -L /etc/resolv.conf "$root/etc/resolv.conf"
+    local rc=0
+    sudo chroot "$root" /bin/sh -ec "$*" || rc=$?
+    sudo umount "$root/proc" "$root/dev"
+    return $rc
+}
+
+prepare() {
+    local tarball=$WORK/alpine-minirootfs.tar.gz
+    if [[ ! -f $tarball ]]; then
+        curl -fsSL --retry 3 -o "$tarball.part" "$ALPINE_URL"
+        echo "$ALPINE_SHA256  $tarball.part" | sha256sum -c -
+        mv "$tarball.part" "$tarball"
+    fi
+    # Build the static guest programs in an Alpine (musl) chroot.
+    local build=$WORK/build-root
+    sudo rm -rf "$build"
+    mkdir -p "$build"
+    sudo tar -xzf "$tarball" -C "$build"
+    sudo mkdir -p "$build/src/termios-bus" "$build/out"
+    sudo cp "$PROJECT"/tools/guest/termios-bus/*.c "$PROJECT"/tools/guest/termios-bus/termios_bus.h \
+        "$HERE/guest-tests.c" "$build/src/termios-bus/"
+    chroot_run "$build" 'apk add --no-cache build-base >/dev/null
+        cd /src/termios-bus
+        for p in termios-bus termios-ssh-agent; do cc -static -O2 -Wall -Wextra -Werror -o /out/$p $p.c; done
+        cc -static -O2 -Wall -Wextra -o /out/hostbus-guest-tests guest-tests.c
+        file /out/termios-bus 2>/dev/null || true'
+    # The guest root: Alpine with the OpenSSH client and the tools.
+    local root=$WORK/guest-root
+    sudo rm -rf "$root"
+    mkdir -p "$root"
+    sudo tar -xzf "$tarball" -C "$root"
+    chroot_run "$root" 'apk add --no-cache openssh-client-default openssh-keygen >/dev/null
+        command -v ssh ssh-add ssh-keygen'
+    sudo install -m 0755 "$build/out/termios-bus" "$build/out/termios-ssh-agent" \
+        "$PROJECT/tools/guest/termios-bus/termios-bus.sh" "$root/usr/local/bin/"
+    sudo mkdir -p "$root/usr/local/libexec/hostbus"
+    sudo install -m 0755 "$build/out/hostbus-guest-tests" "$HERE/guest.sh" "$root/usr/local/libexec/hostbus/"
+    sudo rm -f "$root/etc/resolv.conf"
+    sudo tar -C "$root" -czf "$WORK/guest-root.tar.gz" .
+    sudo chown "$(id -u):$(id -g)" "$WORK/guest-root.tar.gz"
+    rm -rf "$WORK/guest-fakefs"
+    "$BUILD_DIR/tools/fakefsify" "$WORK/guest-root.tar.gz" "$WORK/guest-fakefs"
+    echo "prepared $WORK/guest-fakefs"
+}
+
+build_test_cli() {
+    local out=$WORK/testcli
+    mkdir -p "$out"
+    # Compile main.c exactly as Meson does, plus the test-provider switch.
+    python3 - "$BUILD_DIR" "$out/main.o" <<'PY'
+import json, shlex, subprocess, sys
+build, out = sys.argv[1], sys.argv[2]
+for e in json.load(open(build + "/compile_commands.json")):
+    if e["file"].endswith("main.c") and "/tools/" not in e["file"] and "ish.p" in e.get("output", e["command"]):
+        args = shlex.split(e["command"])
+        i = args.index("-o")
+        args[i + 1] = out
+        args.insert(1, "-DISH_HOSTBUS_TEST_PROVIDERS=1")
+        subprocess.check_call(args, cwd=e["directory"])
+        break
+else:
+    sys.exit("main.c not found in compile_commands.json")
+PY
+    local defs=("${DEFS[@]}" -DHOSTBUS_TEST_AGENT=1)
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/test-providers.c" -o "$out/test-providers.o"
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/agent-proto.c" -o "$out/agent-proto.o"
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/agent-openssl.c" -o "$out/agent-openssl.o"
+    "$CC" -pthread -o "$out/ish-hostbus-test" "$out/main.o" "$out/test-providers.o" "$out/agent-proto.o" \
+        "$out/agent-openssl.o" -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
+        "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lcrypto -lsqlite3 -lrt -lm -ldl
+    echo "$out/ish-hostbus-test"
+}
+
+start_sshd() {
+    local d=$WORK/sshd
+    mkdir -p "$d"
+    rm -f "$d/ssh_host_ed25519_key"*
+    ssh-keygen -q -t ed25519 -N '' -f "$d/ssh_host_ed25519_key"
+    : >"$d/authorized_keys"
+    cat >"$d/sshd_config" <<EOF
+Port 2222
+ListenAddress 127.0.0.1
+HostKey $d/ssh_host_ed25519_key
+AuthorizedKeysFile $d/authorized_keys
+StrictModes no
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes
+PidFile $d/sshd.pid
+LogLevel VERBOSE
+EOF
+    sudo mkdir -p /run/sshd
+    sudo /usr/sbin/sshd -f "$d/sshd_config" -E "$EV/sshd.log"
+    echo "$d/authorized_keys"
+}
+
+stop_sshd() {
+    if [[ -f $WORK/sshd/sshd.pid ]]; then sudo kill "$(cat "$WORK/sshd/sshd.pid")" || true; fi
+    sudo chown -R "$(id -u):$(id -g)" "$EV" || true
+}
+
+guest() {
+    local ish root=$WORK/guest-fakefs
+    [[ -d $root ]] || { echo "run.sh prepare first" >&2; return 1; }
+    ish=$(build_test_cli | tail -1)
+    export HOSTBUS_TEST_POLICY_LOG=$EV/policy.log HOSTBUS_TEST_AUDIT_LOG=$EV/audit.log
+    : >"$HOSTBUS_TEST_POLICY_LOG"
+    : >"$HOSTBUS_TEST_AUDIT_LOG"
+    local rc=0
+
+    timeout -k 5 900 "$ish" -f "$root" /usr/local/libexec/hostbus/hostbus-guest-tests all \
+        >"$EV/guest-tests.log" 2>&1 || rc=$?
+    cat "$EV/guest-tests.log"
+    grep -q '^HOSTBUS_GUEST_PASS' "$EV/guest-tests.log" || { echo "guest tests failed ($rc)"; return 1; }
+    local child
+    child=$(sed -n 's/^INFO fork-child-pid \([0-9]*\)/\1/p' "$EV/guest-tests.log")
+    grep -q "policy allow test.echo ping call - pid=$child " "$HOSTBUS_TEST_POLICY_LOG" ||
+        { echo "policy did not see the forked child pid $child"; return 1; }
+
+    timeout -k 5 600 "$ish" -f "$root" /bin/sh /usr/local/libexec/hostbus/guest.sh cli \
+        >"$EV/guest-cli.log" 2>&1 || true
+    cat "$EV/guest-cli.log"
+    grep -q '^HOSTBUS_SH_PASS' "$EV/guest-cli.log" || { echo "guest CLI checks failed"; return 1; }
+
+    # SSH agent acceptance.
+    local keys=$WORK/agent-pubkeys login=()
+    if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
+        keys=$(start_sshd)
+        trap stop_sshd EXIT
+        login=(2222 "$(id -un)")
+    fi
+    local before
+    before=$(grep -c ' ssh-agent sign ' "$HOSTBUS_TEST_POLICY_LOG" || true)
+    HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
+        /bin/sh /usr/local/libexec/hostbus/guest.sh agent "${login[@]}" >"$EV/guest-agent.log" 2>&1 || true
+    cat "$EV/guest-agent.log"
+    grep -q '^HOSTBUS_SH_PASS' "$EV/guest-agent.log" || { echo "agent acceptance failed"; return 1; }
+    local signs
+    signs=$(grep -c 'policy allow ssh-agent sign call - pid=[0-9]* uid=[0-9]* exe=/usr/local/bin/termios-ssh-agent' \
+        "$HOSTBUS_TEST_POLICY_LOG" || true)
+    local want=2
+    [[ ${HOSTBUS_SSHD:-0} == 1 ]] && want=3
+    if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
+        grep -q '^PASS ssh login' "$EV/guest-agent.log" || { echo "ssh login did not run"; return 1; }
+    fi
+    (( signs - before >= want )) || { echo "policy saw $((signs - before)) signatures, expected $want"; return 1; }
+    echo "policy-checked-signatures $((signs - before))"
+
+    HOSTBUS_TEST_DENY=ssh-agent/sign timeout -k 5 300 "$ish" -f "$root" \
+        /bin/sh /usr/local/libexec/hostbus/guest.sh agent-denied >"$EV/guest-agent-denied.log" 2>&1 || true
+    cat "$EV/guest-agent-denied.log"
+    grep -q '^HOSTBUS_SH_PASS' "$EV/guest-agent-denied.log" || { echo "denial check failed"; return 1; }
+    grep -q 'policy deny ssh-agent sign call' "$HOSTBUS_TEST_POLICY_LOG" || { echo "no denial logged"; return 1; }
+
+    # No private key material reached the guest filesystem.
+    if grep -rlI -e '-----BEGIN .*PRIVATE KEY-----' "$root/data" 2>/dev/null | grep -q .; then
+        echo "private key found in the guest filesystem"
+        return 1
+    fi
+    grep '^INFO' "$EV/guest-tests.log" | tee "$EV/perf.txt"
+    echo hostbus-guest-ok
+}
+
+case "${1:-}" in
+    native) native ;;
+    linked) linked ;;
+    prepare) prepare ;;
+    guest) guest ;;
+    *) echo "usage: $0 native|linked|prepare|guest" >&2; exit 2 ;;
+esac

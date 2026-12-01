@@ -35,7 +35,8 @@ characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
 `/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios files -d --at
 PATH` mounts the folder at another path instead, such as `~/src`; that path
 must not exist yet or must be an empty directory, its parent must exist, and it
-must not be inside another mount or contain one. `--ro` mounts the folder
+must not be inside another mount or contain one. A mount is never placed over
+guest files: a mount point that holds files is refused. `--ro` mounts the folder
 read-only: creating, writing, deleting, renaming and `chmod` through the mount
 fail with `EROFS`, for root as well (see the table below for the exceptions).
 
@@ -48,8 +49,13 @@ cannot be reached at launch, such as one on a drive that is not connected,
 stays in the list with the reason, in the Mounts screen and in
 `termios mounts list`; `termios mounts refresh` tries again without a restart.
 
-`termios mounts remove NAME`, or swiping the row in the Mounts screen, removes
-a mount and its mount point. Settings > Reset ios mounts removes all of them.
+Selecting a mount in the Mounts screen shows its Linux path, the folder, its
+location on the device and whether it is available, and offers a read-only
+switch that takes effect at once, Refresh, Copy Linux Path and Remove.
+`termios mounts remove NAME`, Remove, or swiping the row removes a mount and
+its mount point, and forgets the modes and owners set in the guest for files
+in it. Reset ios mounts, in the advanced section of Settings that appears after
+holding the gear button for five seconds, removes all of them.
 The files in the folder are never changed by removing a mount.
 
 At most 32 folders and files can be mounted at once.
@@ -88,15 +94,15 @@ filesystem's metadata database, keyed by path:
 | Property | Behaviour |
 |---|---|
 | Owner and group | Files appear as owned by root. `chown` works in the guest and is not visible to other apps. |
-| Permission bits | New files get the mode the program asks for. Files created by other apps appear as `644` and folders as `755`, even when they are executable. `chmod` works in the guest and is not visible to other apps. |
+| Permission bits | New files get the mode the program asks for. Files created by other apps appear as `755` when they are executable and `644` otherwise, and folders as `755`; on a read-only mount without the write bits. `chmod` works in the guest and is not visible to other apps. |
 | Renames and deletions in other apps | A mode or owner set in the guest stays with the old name. A file renamed outside the guest gets the default mode again, and a new file created later under an old name gets that name's old mode. |
-| Symbolic links | Links created in the guest work in the guest. Other apps see a regular file that contains the link target. Links created by other apps appear in the guest as the file or folder they point to. |
+| Symbolic links | Links created in the guest work in the guest; other apps see a regular file that contains the link target. Links created by other apps are links in the guest, and the guest resolves their targets in its own filesystem: a target outside the mounted folder, absolute or through `..`, never reaches other files of the device. |
 | Hard links | Work, and are visible to other apps. |
 | Case | Follows the volume that holds the folder. FAT32, exFAT and case-insensitive APFS drives treat names that differ only in case as one file. |
-| Timestamps | Modification times set in the guest reach the file. The guest reads them in whole seconds. |
+| Timestamps | Modification times set in the guest reach the file, with nanoseconds. |
 | Locks | `flock` locks are real locks on the file, also against other apps that use `flock`. POSIX record locks (`fcntl`) apply only between guest processes. |
-| Renames across the mount boundary | `rename` between a mount and the rest of the guest works when both are on the same volume and fails with `EXDEV` otherwise; `mv` then copies. |
-| Read-only mounts | Creating, writing, deleting, renaming, `chmod` and `chown` fail with `EROFS`. Setting a file's times with `touch` is not refused, and neither is a hard link from the rest of the guest filesystem to a file on the mount, through which the file can be changed. Files still show mode `644`. |
+| Renames across the mount boundary | `rename` between a mount and the rest of the guest works when both are on the same volume and fails with `EXDEV` otherwise; `mv` then copies. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
+| Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown`, setting times and making hard links to files on the mount fail with `EROFS`. |
 
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same
 filesystem code, and the "Mount tests" workflow runs it on every change to the
@@ -105,12 +111,27 @@ filesystem; its summary lists each result.
 ### Git repositories on mounted folders
 
 Git works in a mounted folder: clone, commit, branch, checkout, `gc` and
-`fsck` behave as in the guest filesystem. Because executable bits and symbolic
-links exist only for the guest, another app that reads the same repository,
-such as a Git client or an editor, sees files whose mode changed and symbolic
-links that turned into regular files, and reports them as modified. Keep a
-repository either for the guest alone, or set `core.fileMode false` and avoid
-symbolic links in it when other apps use it too.
+`fsck` behave as in the guest filesystem. Executable bits and symbolic links
+made in the guest exist only for the guest, so another app that reads the same
+repository, such as a Git client or an editor, sees files whose mode changed
+and symbolic links that turned into regular files, and reports them as
+modified. These settings in the repository's own configuration make git
+ignore those differences on both sides:
+
+| Setting | Why |
+|---|---|
+| `core.fileMode false` | Mode changes made in the guest are not visible to other apps. |
+| `core.symlinks false` | Links are checked out as small files containing the target, as other apps see them. |
+| `core.ignoreCase` | `true` on volumes that treat names differing only in case as one, `false` otherwise. |
+| `core.trustctime false` | Change times on a mounted folder do not show content changes reliably. |
+| `safe.directory` | In `~/.gitconfig`: files on a mounted folder belong to root, which git otherwise refuses for other users. |
+
+`termios files -d --git` finds the repositories at the top of the picked
+folder or one level down, asks for confirmation, and then writes the `core`
+settings into each repository's `.git/config` and the repositories' guest
+paths to `safe.directory` in the caller's `~/.gitconfig`. The output gains a
+`git` member with `repositories`, `settings` and `applied`. For a repository
+cloned later, set the same values with `git config`.
 
 ## Performance
 
@@ -126,7 +147,7 @@ filesystem, for example in `~/build`, linked or configured from the project.
 
 ```sh
 termios files [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]
-termios files -d [--at PATH] [--ro] [-T SECONDS]
+termios files -d [--at PATH] [--ro] [--git] [-T SECONDS]
 ```
 
 Presents the system document picker and prints one JSON object.
@@ -141,6 +162,7 @@ Presents the system document picker and prints one JSON object.
 | `-d` | Pick a folder and mount it, as in [Mounting folders](#mounting-folders). |
 | `--at PATH` | With `-d`, mount the folder at `PATH`. |
 | `--ro` | Mount read-only. |
+| `--git` | With `-d`, offer the git settings for the repositories in the folder (see [Git repositories](#git-repositories-on-mounted-folders)). |
 | `-T SECONDS` | Close the picker and exit 4 when nothing is picked in time (default 600). |
 
 Copies get the name of the picked file; when that name exists in the
@@ -231,7 +253,7 @@ exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
 files, 2 for a missing file, 3 when TermiOS was not in the foreground, 4
 after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
-## The inbox
+## The Inbox
 
 TermiOS is listed in the Open in menu and offers Copy to TermiOS in the share
 sheet for any file. It registers as an alternate handler, so apps that own a
@@ -244,7 +266,9 @@ name is taken, and its owner is that user. A notice at the top of the screen
 shows the guest path; tapping it copies the path. Nothing is typed into the
 running program.
 
-Text dropped on the terminal is not inserted. Paste it instead.
+Text dropped on the terminal is pasted, as with the Paste command: in
+bracketed paste mode when the running program asked for it, so a shell does
+not run the lines as they arrive.
 
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or
@@ -253,7 +277,8 @@ which the user chose TermiOS in iOS: Open in, Copy to TermiOS, drag and drop,
 the document picker and the clipboard.
 
 The app's Documents folder is not shown in the Files app. It holds themes and,
-after Settings > Export container, a copy of the root filesystems, and is
+after Export container (in the same advanced section), a copy of the root
+filesystems, and is
 visible through file sharing in Finder or the Apple Devices app on a computer
 connected to the device.
 

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Tests for app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh,
+# sourced by a clean shell as a login shell would. Run with run.sh.
+set -u
+profile=$(cd "$(dirname "$0")/../.." && pwd)/app/RootfsPatch.bundle/files/etc/profile.d/termios-terminal.sh
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/start dir"
+failures=0
+
+check() {
+	if [ "$2" != "$3" ]; then
+		printf 'FAIL %s: got [%s] want [%s]\n' "$1" "$2" "$3"
+		failures=$((failures + 1))
+	fi
+}
+
+# A session file from the app: TZ, version and start directory.
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" START="$dir/start dir" sh -c '
+	printf "TZ=Europe/Berlin\nTERM_PROGRAM_VERSION=9.9\nTERMIOS_START_DIR=%s\nPATH=/evil\n" "$START" > "$TERMIOS_SESSION_DIR/session-$$"
+	. "$1"
+	printf "%s|%s|%s|%s|%s|%s|" "$TZ" "$TERM_PROGRAM_VERSION" "$(pwd)" "$COLORTERM" "$TERM_PROGRAM" "$LANG"
+	[ -e "$TERMIOS_SESSION_DIR/session-$$" ] && echo kept || echo removed
+	case "$PATH" in /evil) echo bad ;; esac' sh "$profile")
+check "session file" "$got" "Europe/Berlin|9.9|$dir/start dir|truecolor|TermiOS|C.UTF-8|removed"
+
+# Existing values win; a missing directory is ignored.
+got=$(env -i PATH="$PATH" TZ=UTC LANG=en_US.UTF-8 TERMIOS_SESSION_DIR="$dir" sh -c '
+	cd /
+	printf "TZ=Europe/Berlin\nTERMIOS_START_DIR=/no/such/dir\n" > "$TERMIOS_SESSION_DIR/session-$$"
+	. "$1"
+	printf "%s|%s|%s" "$TZ" "$LANG" "$(pwd)"' sh "$profile")
+check "existing values" "$got" "UTC|en_US.UTF-8|/"
+
+# Stale files of finished sessions are removed; live ones are kept.
+printf 'TZ=UTC\n' > "$dir/session-999999"
+printf 'TZ=UTC\n' > "$dir/session-$$"
+env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '. "$1"' sh "$profile"
+check "stale file" "$( [ -e "$dir/session-999999" ] && echo kept || echo removed)" "removed"
+check "live file" "$( [ -e "$dir/session-$$" ] && echo kept || echo removed)" "kept"
+rm -f "$dir/session-$$"
+
+# No session file: nothing breaks, nothing is left in the environment.
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
+	. "$1"
+	printf "%s|%s|%s" "${termios_key-unset}" "${termios_stale-unset}" "${TZ-unset}"' sh "$profile")
+check "no session file" "$got" "unset|unset|unset"
+
+if [ "$failures" -ne 0 ]; then
+	echo "$failures failure(s)"
+	exit 1
+fi
+echo "profile_test: all passed"

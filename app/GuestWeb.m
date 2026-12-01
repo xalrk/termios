@@ -665,6 +665,8 @@ static id on_main_async(double seconds, void (^start)(void (^done)(id result))) 
     return result;
 }
 
+static int web_fail(int fd, NSString *code, NSString *message, int status);
+
 // Presents a session's sheet with the same serialisation as other commands:
 // exit 6 while another sheet or alert is up, 3 in the background. On failure
 // the session goes back behind the terminal.
@@ -1044,12 +1046,14 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if ([sub isEqualToString:@"sessions"]) {
         // Permission check point: capability "web", target "sessions" (it
         // lists the URL and title of every session), before reading them.
-        __block NSMutableArray *list = [NSMutableArray array];
+        __block NSArray *list = @[];
         guest_on_main(5, ^{
+            NSMutableArray *result = [NSMutableArray array];
             for (TermiosWebSession *session in web_sessions.allValues)
-                [list addObject:@{@"session": session.name, @"url": session.webView.URL.absoluteString ?: [NSNull null],
+                [result addObject:@{@"session": session.name, @"url": session.webView.URL.absoluteString ?: [NSNull null],
                         @"title": session.webView.title ?: [NSNull null], @"mode": session.mode,
                         @"persistent": @(session.persistent)}];
+            list = [result copy];
         });
         guest_print_json(stdout_fd, @{@"ok": @YES, @"sessions": list});
         return 0;

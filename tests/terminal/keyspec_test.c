@@ -89,6 +89,10 @@ int main(void) {
     expect_kind("paste", TerminalKeySpecPaste, 0);
     expect_kind("Compose", TerminalKeySpecCompose, 0);
     expect_kind("sessions", TerminalKeySpecSessions, 0);
+    expect_kind("prompt-prev", TerminalKeySpecPreviousPrompt, 0);
+    expect_kind("Prompt-Next", TerminalKeySpecNextPrompt, 0);
+    expect_kind("find", TerminalKeySpecFind, 0);
+    expect_kind("prompt", TerminalKeySpecInvalid, 0);
 
     const char *invalid[] = {
         "", "text:", "text:\\q", "text:\\x4", "text:\\xZZ", "text:\\", "text:\\ud800",

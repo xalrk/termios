@@ -1,0 +1,133 @@
+# The Linux system
+
+Part of the [TermiOS manual](README.md). The facts below come from the build
+configuration and the source; speeds were measured on a Linux ARM server, not
+on a phone, and are not yet verified on a device.
+
+## Alpine Linux
+
+The guest is the Alpine Linux 3.24.2 minimal root filesystem for 64-bit ARM
+(`aarch64`), unpacked from the app on first launch. Alpine uses BusyBox for
+the basic commands and musl as its C library, and installs software with
+`apk`. The [Alpine wiki](https://wiki.alpinelinux.org/) applies to TermiOS
+for everything that does not depend on the kernel or on hardware.
+
+`uname -r` reports `4.20.69-linuxkit`: the kernel is TermiOS's own
+implementation of the Linux system calls, not a Linux kernel. The host name is
+the device name on iOS 16 and later, and programs cannot change it.
+
+## Installing software
+
+The package lists are those of the Alpine 3.24 `main` and `community`
+repositories. Install packages as on any Alpine system:
+
+```sh
+apk update
+apk add git python3 nodejs npm openssh-client jq
+apk search -v ripgrep
+```
+
+Packages for `aarch64` work when they need only what the guest kernel
+provides; see [Limits and known problems](troubleshooting.md#limits-and-known-problems)
+for what it lacks. Language package managers (`pip`, `npm`, `cargo`, `go`)
+work in the same way as on Alpine. Updating the app does not update the
+installed packages; run `apk upgrade` for that.
+
+Users other than `root` are created with BusyBox `adduser`. To log in as
+another user in every new session, change **Launch cmd** in the advanced
+settings (see [Settings](getting-started.md#settings)) to
+`/bin/login -f USER`.
+
+`/sbin/init` starts the guest, but the minimal root filesystem has no service
+manager. Installing OpenRC is possible, but it mounts a fresh `/run`, which
+hides the status files TermiOS keeps in `/run/termios`.
+
+## What is slow
+
+Every instruction is interpreted. On a Linux ARM server, running the same
+work in the guest and natively gave these ratios:
+
+| Work | Guest time compared with native |
+|---|---|
+| `apk add` of a 474 MiB compiler toolchain | 14 times |
+| Compiling C, Objective-C and C++ files | 17 to 24 times |
+| Python scripts | about 30 times |
+
+A phone is slower than that server, so expect compiling, large package
+installs and test suites to take minutes where they take seconds elsewhere.
+Programs that wait for the network or the user are not noticeably slower.
+Files in folders mounted from the Files app add a cost per file operation;
+see [Files in and out](files.md#working-in-a-mounted-folder).
+
+TermiOS sets these defaults for every program, because the interpreter
+handles some runtimes badly otherwise:
+
+| Setting | Effect |
+|---|---|
+| Node.js starts with `--jitless` and a 512 MiB heap limit | No JIT compiler; JavaScript runs in V8's interpreter. |
+| `GOMAXPROCS=2`, `GODEBUG=asyncpreemptoff=1` | Go programs use two threads and no asynchronous pre-emption. |
+| `JSC_useConcurrentGC=0`, `JSC_numberOfGCMarkers=1` (also with the `BUN_` prefix) | JavaScriptCore and Bun collect garbage on one thread. |
+| `PYTHONMALLOC=malloc`, `PYTHONDONTWRITEBYTECODE=1` | Python uses the system allocator and writes no `.pyc` files. |
+| `NO_COLOR=1`, `PIP_PROGRESS_BAR=off` | Programs that honour these print no colour or progress bars. |
+
+All but `PYTHONMALLOC` are added to each program's environment only when the
+variable is not already there, so `export NO_COLOR=` (set, but empty) in a
+shell profile brings colour back to programs that follow the `NO_COLOR`
+convention; `unset NO_COLOR` does not, since it is added again.
+Overriding the Go and JavaScriptCore settings can bring back the failures
+they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
+
+## Where files live
+
+| Guest path | What it is |
+|---|---|
+| `/` | The guest filesystem, stored in the app's own storage on the device. |
+| `/root` | The home directory of `root`. |
+| `~/Inbox` | Files sent to TermiOS from other apps ([Files in and out](files.md#the-inbox)). |
+| `/mnt/NAME` | Folders mounted from the Files app ([Files in and out](files.md#folders-from-the-files-app)). |
+| `/run/termios` | Status files of the app: keep-alive, events, memory, questions ([Keeping work alive](background.md#status-files)). |
+| `/usr/local/bin` | The `termios` commands. The app creates placeholder files here for them; a file of your own with the same name is never replaced. |
+
+The Linux system is kept in the app's storage, outside the Files app, and
+survives app updates. Settings > Filesystems lists the systems installed in
+the app; it can export one as a `.tar.gz` archive, import an archive as a new
+system, and choose which one starts. Exporting is the way to keep a copy of
+the whole guest before an experiment or before deleting the app; what
+deleting the app removes is decided by iOS.
+
+When an update of the app brings new versions of a few files it manages,
+they replace the old ones at the next start: `/etc/motd`, `/etc/resolv.conf`,
+`/etc/profile.d/termios-terminal.sh`, the clipboard helpers `pbcopy`,
+`pbpaste`, `xclip`, `xsel`, `wl-copy`, `wl-paste`, `termux-clipboard-get` and
+`termux-clipboard-set` in `/usr/local/bin`, and two JavaScript helper files in
+`/lib`. Changes made to those files are lost at such an update.
+
+## Disk space
+
+The guest has no quota of its own: it uses the free space of the device. `df`
+shows the device's volume, and `termios info` reports `disk_free`,
+`disk_total` and `disk_available_for_important_usage` in bytes. Package caches
+and build output grow quickly on a phone; `npm cache clean --force` and
+`pip cache purge` free space, and the iPhone Storage page of the iOS Settings
+app shows how much TermiOS uses.
+
+## Networking
+
+Programs use the device's network connection directly: `apk`, `git`, `ssh`,
+`curl` and `wget` work as on any Linux system, and so does `ping`. Name
+servers come from iOS and are written to `/etc/resolv.conf` when the network
+changes. The first connection to a device on the local network makes iOS ask
+for local network access.
+
+A server started in the guest, such as `python3 -m http.server`, listens on
+the phone. Bound to `127.0.0.1` it is reachable from TermiOS and other apps on
+the same phone; bound to `0.0.0.0`, also from other devices on the same
+network. Servers stop answering while iOS suspends TermiOS (see
+[Keeping work alive](background.md)).
+
+Tools such as `ip addr` that list network interfaces through route netlink
+get no answer in the app: that support is an opt-in of the Linux command-line
+build ([Netlink and Tailscale](../NETLINK_TAILSCALE.md)). `termios network`
+prints the interfaces instead. There is no TUN device, so VPN clients that
+create a network interface do not work; Tailscale's userspace mode has only
+been tried on the Linux command-line build.

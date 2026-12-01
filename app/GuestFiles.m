@@ -14,6 +14,7 @@
 #import "InboundFiles.h"
 #import "iOSFS.h"
 #include "kernel/fs.h"
+#include "kernel/task.h"
 #include "fs/path.h"
 
 #define TEXT_SNIFF_BYTES 4096
@@ -122,6 +123,170 @@ static int run_picker(TermiosPickSession *session, double timeout, int stderr_fd
     }, NULL);
 }
 
+// --- Git settings for repositories on mounted folders ---
+
+// Settings that keep git's view of a repository on a mounted folder in line
+// with what other apps see there: modes and symbolic links made in the guest
+// exist only for the guest, and change times on the host folder say little.
+static NSArray<NSArray<NSString *> *> *git_profile_settings(bool ignore_case) {
+    return @[@[@"fileMode", @"false"], @[@"symlinks", @"false"], @[@"trustctime", @"false"],
+            @[@"ignoreCase", ignore_case ? @"true" : @"false"]];
+}
+
+// Whether the host folder treats names that differ only in case as one name.
+static bool host_folder_ignores_case(NSString *folder) {
+#ifdef _PC_CASE_SENSITIVE
+    long sensitive = pathconf(folder.fileSystemRepresentation, _PC_CASE_SENSITIVE);
+    if (sensitive >= 0)
+        return sensitive == 0;
+#endif
+    NSString *probe = [folder stringByAppendingPathComponent:
+            [@".termios-case-" stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString]];
+    if (![NSData.data writeToFile:probe atomically:NO])
+        return false;
+    bool same = [NSFileManager.defaultManager fileExistsAtPath:[folder stringByAppendingPathComponent:
+            probe.lastPathComponent.uppercaseString]];
+    [NSFileManager.defaultManager removeItemAtPath:probe error:nil];
+    return same;
+}
+
+// Git repositories at the top of a folder or one level down (host paths).
+static NSArray<NSString *> *git_repositories(NSString *folder) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    BOOL directory = NO;
+    if ([files fileExistsAtPath:[folder stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+        return @[folder];
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    for (NSString *child in [[files contentsOfDirectoryAtPath:folder error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *path = [folder stringByAppendingPathComponent:child];
+        if ([files fileExistsAtPath:[path stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+            [found addObject:path];
+    }
+    return found;
+}
+
+// Sets key in the first [section] of a git config file's text, keeping the
+// rest; with append, adds the line unless the same line is there already.
+static NSString *git_config_set(NSString *text, NSString *section, NSString *key, NSString *value, bool append) {
+    NSMutableArray<NSString *> *lines = [[text ?: @"" componentsSeparatedByString:@"\n"] mutableCopy];
+    if (lines.count > 0 && lines.lastObject.length == 0)
+        [lines removeLastObject];
+    NSString *header = [NSString stringWithFormat:@"[%@]", section.lowercaseString];
+    NSString *line = [NSString stringWithFormat:@"\t%@ = %@", key, value];
+    NSInteger start = -1, insert = -1, existing = -1;
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        NSString *trimmed = [lines[i] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([trimmed hasPrefix:@"["]) {
+            if (start >= 0)
+                break;
+            if ([trimmed.lowercaseString isEqualToString:header])
+                start = insert = (NSInteger) i + 1;
+            continue;
+        }
+        if (start < 0)
+            continue;
+        insert = (NSInteger) i + 1;
+        NSString *name = [[trimmed componentsSeparatedByString:@"="].firstObject
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([name caseInsensitiveCompare:key] == NSOrderedSame &&
+                (!append || [[trimmed stringByReplacingOccurrencesOfString:@" " withString:@""] isEqualToString:
+                    [[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+                        stringByReplacingOccurrencesOfString:@" " withString:@""]]))
+            existing = (NSInteger) i;
+    }
+    if (existing >= 0 && !append)
+        lines[(NSUInteger) existing] = line;
+    else if (existing < 0 && start >= 0)
+        [lines insertObject:line atIndex:(NSUInteger) insert];
+    else if (existing < 0)
+        [lines addObjectsFromArray:@[header, line]];
+    return [[lines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+}
+
+// The home directory of the calling user, from the guest's /etc/passwd.
+static NSString *caller_home(void) {
+    NSString *error = nil;
+    NSData *data = guest_read_file("/etc/passwd", (size_t) 1 << 20, &error);
+    NSString *passwd = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *fields = [line componentsSeparatedByString:@":"];
+        if (fields.count >= 7 && fields[2].longLongValue == (long long) current->euid && [fields[5] hasPrefix:@"/"])
+            return fields[5];
+    }
+    return current->euid == 0 ? @"/root" : nil;
+}
+
+static int ask_git_profile(double timeout, int stderr_fd, const char *name, NSString *message) {
+    return guest_run_ui(timeout, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Git settings for the mounted folder"
+                message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                handler:^(UIAlertAction *action) { finish(1); }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) { finish(0); }]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+        return alert;
+    }, NULL);
+}
+
+// Offers the git settings for the repositories in a new mount and writes them
+// to each repository's .git/config, and the repositories to safe.directory in
+// the caller's ~/.gitconfig, when the user agrees. Returns the "git" member of
+// the output.
+static NSDictionary *apply_git_profile(NSDictionary<NSString *, id> *mount, double timeout, int stderr_fd,
+        const char *name) {
+    NSString *host = mount[@"path"], *point = mount[@"mountPoint"];
+    NSArray<NSString *> *repositories = git_repositories(host);
+    NSMutableArray<NSString *> *guest_paths = [NSMutableArray array];
+    for (NSString *repository in repositories)
+        [guest_paths addObject:[point stringByAppendingString:[repository substringFromIndex:host.length]]];
+    bool ignore_case = host_folder_ignores_case(host);
+    NSMutableDictionary *settings = [NSMutableDictionary dictionary];
+    for (NSArray<NSString *> *setting in git_profile_settings(ignore_case))
+        settings[[@"core." stringByAppendingString:setting[0]]] = setting[1];
+    NSMutableDictionary *result = [@{@"repositories": guest_paths, @"settings": settings, @"applied": @NO} mutableCopy];
+    if (repositories.count == 0)
+        return result;
+
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSArray<NSString *> *setting in git_profile_settings(ignore_case))
+        [lines addObject:[NSString stringWithFormat:@"core.%@ = %@", setting[0], setting[1]]];
+    NSString *message = [NSString stringWithFormat:@"Set %@ in %@, and add %@ to safe.directory in ~/.gitconfig?",
+            [lines componentsJoinedByString:@", "], [guest_paths componentsJoinedByString:@", "],
+            guest_paths.count == 1 ? @"it" : @"them"];
+    // Permission check point: capability "files.mount", target the
+    // repositories' guest paths, after the user agreed and before any git
+    // configuration is written.
+    if (ask_git_profile(timeout, stderr_fd, name, message) != 0)
+        return result;
+
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    for (NSString *repository in repositories) {
+        NSString *config = [repository stringByAppendingPathComponent:@".git/config"];
+        NSString *text = [NSString stringWithContentsOfFile:config encoding:NSUTF8StringEncoding error:nil];
+        for (NSArray<NSString *> *setting in git_profile_settings(ignore_case))
+            text = git_config_set(text, @"core", setting[0], setting[1], false);
+        NSError *error = nil;
+        if (![text writeToFile:config atomically:YES encoding:NSUTF8StringEncoding error:&error])
+            [failures addObject:[NSString stringWithFormat:@"%@: %@", config.lastPathComponent, error.localizedDescription]];
+    }
+    NSString *home = caller_home();
+    if (home != nil) {
+        NSString *global = [home stringByAppendingPathComponent:@".gitconfig"];
+        NSString *error = nil;
+        NSData *data = guest_read_file(global.UTF8String, (size_t) 1 << 20, &error);
+        NSString *text = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+        for (NSString *path in guest_paths)
+            text = git_config_set(text, @"safe", @"directory", path, true);
+        if (!guest_write_file(global.UTF8String, [text dataUsingEncoding:NSUTF8StringEncoding], &error))
+            [failures addObject:error ?: @"~/.gitconfig could not be written"];
+    }
+    for (NSString *failure in failures)
+        dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+    result[@"applied"] = @(failures.count == 0);
+    return result;
+}
+
 // --- termios files ---
 
 static UTType *type_for_argument(NSString *text) {
@@ -134,7 +299,7 @@ static UTType *type_for_argument(NSString *text) {
 
 static void pick_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]\n"
-            "       %s -d [--at PATH] [--ro] [-T SECONDS]\n", name, name);
+            "       %s -d [--at PATH] [--ro] [--git] [-T SECONDS]\n", name, name);
 }
 
 int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -149,10 +314,11 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 "  --in-place  mount each file at /mnt/NAME instead of copying it\n"
                 "  -d          mount a folder at /mnt/NAME, or at PATH with --at\n"
                 "  --ro        mount read-only\n"
+                "  --git       offer git settings for the repositories in the folder\n"
                 "  -T SEC      give up after this long\n");
         return 0;
     }
-    bool folder = false, multiple = false, in_place = false, read_only = false;
+    bool folder = false, multiple = false, in_place = false, read_only = false, git_profile = false;
     const char *at = NULL, *to = NULL;
     double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     @autoreleasepool {
@@ -167,6 +333,8 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 in_place = true;
             } else if (strcmp(arg, "--ro") == 0) {
                 read_only = true;
+            } else if (strcmp(arg, "--git") == 0) {
+                git_profile = true;
             } else if (strcmp(arg, "-t") == 0 && i + 1 < argc) {
                 for (NSString *text in [guest_string(argv[++i]) componentsSeparatedByString:@","]) {
                     UTType *type = text.length > 0 ? type_for_argument(text) : nil;
@@ -188,7 +356,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             }
         }
         bool conflict = folder ? (multiple || in_place || to != NULL || types.count > 0) :
-                (at != NULL || (in_place && to != NULL) || (read_only && !in_place));
+                (at != NULL || git_profile || (in_place && to != NULL) || (read_only && !in_place));
         if (conflict) {
             pick_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
@@ -219,6 +387,9 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             }
         }
 
+        // Permission check point: capability "files.pick", target the guest
+        // directory (or "in-place", or "folder" with -d), after parsing and
+        // the destination checks and before the picker is shown.
         // Imports take copies that iOS makes, already downloaded; mounts open
         // the original with security-scoped access.
         NSArray<UTType *> *content = folder ? @[UTTypeFolder] : types.count > 0 ? types : @[UTTypeItem];
@@ -240,19 +411,27 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
 
         if (folder) {
+            // Permission check point: capability "files.mount", target the
+            // picked folder's display name and the mount point, after the
+            // pick and before the folder is mounted.
             NSString *failure = nil;
             NSDictionary<NSString *, id> *mount = add_mount(session.urls.firstObject, point, read_only, &failure);
             if (mount == nil) {
                 dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
                 return 1;
             }
-            guest_print_json(stdout_fd, mount_json(mount));
+            NSMutableDictionary *output = [mount_json(mount) mutableCopy];
+            if (git_profile)
+                output[@"git"] = apply_git_profile(mount, timeout, stderr_fd, name);
+            guest_print_json(stdout_fd, output);
             return 0;
         }
 
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         bool failed = false;
+        // Permission check point (with --in-place): capability "files.mount",
+        // target each picked file's name, before it is mounted.
         for (NSURL *url in session.urls) {
             NSString *failure = nil;
             if (in_place) {
@@ -307,6 +486,9 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         mounts_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "files.mount", target the action
+    // and, for remove, the mount name, after parsing and before the table is
+    // read or changed.
     @autoreleasepool {
         if (!removing) {
             __block NSArray<NSDictionary<NSString *, id> *> *mounts = nil;
@@ -387,6 +569,8 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         export_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "files.export", target the file
+    // names, after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
         NSMutableArray<NSString *> *files = [NSMutableArray array];
@@ -481,6 +665,8 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         quicklook_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "quicklook", target the file names,
+    // after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray<NSURL *> *items = [NSMutableArray array];
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
