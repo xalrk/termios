@@ -274,8 +274,9 @@ memory and end when TermiOS quits.
 A switch in settings, stored in the Keychain item. While it is on, every
 request except `info` and `haptic` is denied (`termios permissions`,
 `version` and `help` need no capability and keep working), Files folders are
-not mounted at launch, turning it on stops the keep-alive and forgets session
-grants, and turning it off needs device owner authentication. It is deliberately absent from the Settings app, whose values
+not mounted at launch, a keep-alive kept from the previous run is turned off
+at launch, turning it on stops the keep-alive (busy jobs hold the app until
+they end, and new ones are refused) and forgets session grants, and turning it off needs device owner authentication. It is deliberately absent from the Settings app, whose values
 live in `NSUserDefaults`.
 
 ## Activity and the indicator
