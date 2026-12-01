@@ -834,23 +834,15 @@ NSDictionary *guest_policy_status(void) {
 // --- Host directories ---
 
 #ifndef GUEST_POLICY_STANDALONE
-static char documents_path[PATH_MAX];
-
-static const char *without_private(const char *path) {
-    return strncmp(path, "/private/", 9) == 0 ? path + 8 : path;
-}
-
-// Guest programs may mount the app's Documents folder (the folder the Files
-// app shows) with "mount -t real", and nothing else: not Library, tmp, the
-// bundle or the root filesystems in the app group container.
+// Guest programs may not mount host folders with "mount -t real": the app
+// never reads back anything from a folder the guest can write, and it reads
+// Documents/themes at launch, so even Documents stays out. Folders reach the
+// guest only through the Files picker (mount -t ios, termios files), where
+// the user chooses them.
 static int realfs_mount_policy(const char *host_path) {
-    const char *path = without_private(host_path), *allowed = without_private(documents_path);
-    size_t length = strlen(allowed);
-    if (length > 1 && strncmp(path, allowed, length) == 0 && (path[length] == '\0' || path[length] == '/'))
-        return 0;
     @autoreleasepool {
         guest_activity_record(@"Mount a host folder", display(host_path, DISPLAY_TARGET_CHARS),
-                @"denied: outside the Documents folder", claimed_process(), NO);
+                @"denied: use the Files picker (termios files --in-place)", claimed_process(), NO);
     }
     return _EPERM;
 }
@@ -867,10 +859,6 @@ void guest_policy_init(void) {
     ensure_loaded_locked();
     pthread_mutex_unlock(&policy_lock);
 #ifndef GUEST_POLICY_STANDALONE
-    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-            inDomains:NSUserDomainMask].firstObject;
-    if (documents == nil || realpath(documents.fileSystemRepresentation, documents_path) == NULL)
-        documents_path[0] = '\0';
     realfs_guest_mount_policy = realfs_mount_policy;
     location_data_permission = location_permission;
     // A keep-alive restored from the previous run does not survive safe mode.
