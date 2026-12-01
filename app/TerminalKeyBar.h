@@ -18,6 +18,9 @@ extern NSString *const TerminalKeyBarDefaultsKey;
 // The stored keys with invalid entries left out, or the default preset.
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)keys;
 + (void)setKeys:(NSArray<NSDictionary<NSString *, NSString *> *> *)keys;
+// A layout a guest program wrote that the user has not accepted yet, or nil.
++ (nullable NSArray<NSDictionary<NSString *, NSString *> *> *)pendingGuestKeys;
++ (void)acceptGuestKeys:(BOOL)accept;
 
 + (NSArray<NSString *> *)presetNames;
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)presetNamed:(NSString *)name;

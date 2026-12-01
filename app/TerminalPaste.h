@@ -3,8 +3,8 @@
 //
 //  Text prepared as a terminal paste, matching preparePaste in
 //  terminal/xterm-term-bridge.js: line breaks become CR, and in bracketed
-//  paste mode the text is wrapped in paste markers with any markers inside
-//  it removed. Plain C so it can be tested off device (tests/terminal).
+//  paste mode the text is wrapped in paste markers with every ESC and C1
+//  control removed, so nothing in it can end the paste early. Plain C so it can be tested off device (tests/terminal).
 //
 
 #ifndef TERMINAL_PASTE_H
@@ -27,10 +27,14 @@ static inline size_t terminal_prepare_paste(const char *text, size_t length, boo
         n = TERMINAL_PASTE_MARKER_LENGTH;
     }
     for (size_t i = 0; i < length;) {
-        if (bracketed && length - i >= TERMINAL_PASTE_MARKER_LENGTH &&
-            (memcmp(text + i, TERMINAL_PASTE_START, TERMINAL_PASTE_MARKER_LENGTH) == 0 ||
-             memcmp(text + i, TERMINAL_PASTE_END, TERMINAL_PASTE_MARKER_LENGTH) == 0)) {
-            i += TERMINAL_PASTE_MARKER_LENGTH;
+        if (bracketed && text[i] == '\x1b') {
+            i++;
+            continue;
+        }
+        // C1 controls U+0080-U+009F are C2 80-C2 9F in UTF-8.
+        if (bracketed && (unsigned char) text[i] == 0xc2 && i + 1 < length &&
+            (unsigned char) text[i + 1] >= 0x80 && (unsigned char) text[i + 1] <= 0x9f) {
+            i += 2;
             continue;
         }
         if (text[i] == '\r' && i + 1 < length && text[i + 1] == '\n') {
@@ -46,6 +50,18 @@ static inline size_t terminal_prepare_paste(const char *text, size_t length, boo
         n += TERMINAL_PASTE_MARKER_LENGTH;
     }
     return n;
+}
+
+// Whether text holds ESC or a C1 control, which a bracketed paste drops.
+static inline bool terminal_paste_has_escapes(const char *text, size_t length) {
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char) text[i];
+        if (c == 0x1b)
+            return true;
+        if (c == 0xc2 && i + 1 < length && (unsigned char) text[i + 1] >= 0x80 && (unsigned char) text[i + 1] <= 0x9f)
+            return true;
+    }
+    return false;
 }
 
 // Whether a paste into a program that did not turn on bracketed paste

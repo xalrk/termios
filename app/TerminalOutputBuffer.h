@@ -71,9 +71,11 @@ static inline bool terminal_output_writer_must_wait(const TerminalOutputBuffer *
 }
 
 static inline bool terminal_output_write_marker(TerminalOutputBuffer *b) {
-    char marker[160];
+    // Mode changes in the skipped part are lost too, hence the hint.
+    char marker[200];
     int length = snprintf(marker, sizeof(marker),
-                          "\r\n\x1b[0m\x1b[7m[%llu bytes of output were skipped while this session was hidden]\x1b[0m\r\n",
+                          "\r\n\x1b[0m\x1b[7m[%llu bytes of output were skipped while this session was hidden;"
+                          " if keys or the screen act strangely, run reset]\x1b[0m\r\n",
                           b->dropped);
     if (length <= 0)
         return false;

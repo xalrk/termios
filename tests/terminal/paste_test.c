@@ -26,9 +26,21 @@ int main(void) {
     EXPECT("empty", "", false, "");
     EXPECT("bracketed", "ls\n", true, "\x1b[200~ls\r\x1b[201~");
     EXPECT("bracketed empty", "", true, "\x1b[200~\x1b[201~");
-    EXPECT("markers inside", "echo safe\x1b[201~rm -rf ~\n\x1b[200~", true, "\x1b[200~echo saferm -rf ~\r\x1b[201~");
+    EXPECT("markers inside", "echo safe\x1b[201~rm -rf ~\n\x1b[200~", true, "\x1b[200~echo safe[201~rm -rf ~\r[200~\x1b[201~");
+    // The review's reassembly: removing the inner marker once left a new one.
+    EXPECT("reassembled marker", "echo hi \x1b[20\x1b[201~1~; rm -rf ~\n", true,
+           "\x1b[200~echo hi [20[201~1~; rm -rf ~\r\x1b[201~");
+    EXPECT("nested twice", "a\x1b[2\x1b[20\x1b[201~1~01~b", true, "\x1b[200~a[2[20[201~1~01~b\x1b[201~");
+    EXPECT("C1 CSI", "x\xc2\x9b" "201~y", true, "\x1b[200~x201~y\x1b[201~");
+    EXPECT("other C1", "x\xc2\x90\xc2\x9dy", true, "\x1b[200~xy\x1b[201~");
+    EXPECT("no-break space kept", "a\xc2\xa0" "b", true, "\x1b[200~a\xc2\xa0" "b\x1b[201~");
     EXPECT("plain keeps escapes", "\x1b[31mred", false, "\x1b[31mred");
     EXPECT("plain keeps markers", "a\x1b[201~", false, "a\x1b[201~");
+    if (!terminal_paste_has_escapes("a\x1b", 2) || !terminal_paste_has_escapes("\xc2\x9b", 2) ||
+        terminal_paste_has_escapes("a\xc2\xa0\n", 4)) {
+        printf("FAIL has escapes\n");
+        failures++;
+    }
     EXPECT("utf8", "caf\xc3\xa9\n", true, "\x1b[200~caf\xc3\xa9\r\x1b[201~");
     EXPECT("trailing cr", "a\r", false, "a\r");
     // Confirmation for programs without bracketed paste.

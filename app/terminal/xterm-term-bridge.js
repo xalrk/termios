@@ -18,14 +18,16 @@ const TerminalBridgeHelpers = (() => {
     const PASTE_END = '\x1b[201~';
 
     // Text as a terminal paste: line breaks become CR, like a typed Enter.
-    // In bracketed paste mode the text is wrapped in paste markers, and any
-    // markers inside it are dropped so pasted text cannot end the paste
-    // early and have the rest run as typed commands.
+    // In bracketed paste mode the text is wrapped in paste markers, and every
+    // ESC and C1 control in it is dropped, as other terminals do, so no
+    // arrangement of the text can form an end marker and have the rest run
+    // as typed commands (removing whole markers once is not enough:
+    // "ESC[20 ESC[201~ 1~" leaves a new marker behind).
     function preparePaste(text, bracketed) {
         let data = String(text ?? '').replace(/\r\n|\n/g, '\r');
         if (!bracketed)
             return data;
-        data = data.split(PASTE_START).join('').split(PASTE_END).join('');
+        data = data.replace(/[\u001b\u0080-\u009f]/g, '');
         return PASTE_START + data + PASTE_END;
     }
 
@@ -256,6 +258,13 @@ const TerminalBridgeHelpers = (() => {
     }
 
     // Allows `burst` events at once and then one per `interval` ms.
+    // What VoiceOver should say for new output: the non-empty lines, joined,
+    // cut to maxChars.
+    function announcement(lines, maxChars = 300) {
+        const text = lines.map((line) => cleanText(line, maxChars)).filter((line) => line.length > 0).join('. ');
+        return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+    }
+
     function createRateLimiter(burst, interval) {
         let tokens = burst;
         let last = null;
@@ -268,6 +277,41 @@ const TerminalBridgeHelpers = (() => {
             tokens -= 1;
             return true;
         };
+    }
+
+    // Escape sequences that put a fresh terminal back into the modes a
+    // program had set, for after the page was reloaded: the replayed output
+    // is only the recent part and may not contain them. Each is idempotent.
+    function modePrefix(state) {
+        let out = '';
+        const set = (mode) => { out += `\x1b[?${mode}h`; };
+        if (state.kittyNormal)
+            out += `\x1b[=${state.kittyNormal};1u`;
+        if (state.alternate) {
+            set(1049);
+            if (state.kittyAlternate)
+                out += `\x1b[=${state.kittyAlternate};1u`;
+        }
+        if (state.applicationCursor)
+            set(1);
+        if (state.applicationKeypad)
+            out += '\x1b=';
+        if (state.bracketedPaste)
+            set(2004);
+        const mouse = {x10: 9, vt200: 1000, drag: 1002, any: 1003}[state.mouse];
+        if (mouse) {
+            set(mouse);
+            const encoding = {SGR: 1006, SGR_PIXELS: 1016}[state.mouseEncoding];
+            if (encoding)
+                set(encoding);
+        }
+        if (state.focus)
+            set(1004);
+        if (state.modifyOtherKeys)
+            out += `\x1b[>4;${state.modifyOtherKeys}m`;
+        if (state.cursorHidden)
+            out += '\x1b[?25l';
+        return out;
     }
 
     // Watermark flow control: add() resolves at once while the bytes waiting
@@ -328,7 +372,7 @@ const TerminalBridgeHelpers = (() => {
     }
 
     return {
-        createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
+        announcement, modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -435,6 +479,11 @@ if (typeof module === 'object' && module.exports)
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    // While VoiceOver runs: new output lines are announced at most once a
+    // second, from the line after the last one announced.
+    let accessibilityOn = false;
+    let announcedLine = 0;
+    let announceTimer = null;
     let shellMarks = [];
     const loadedScripts = new Map();
     // Up to 512 KiB may wait in xterm.js's parser before the app is told to
@@ -505,7 +554,9 @@ if (typeof module === 'object' && module.exports)
     term.onScroll(scheduleScrollSync);
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
-    term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    // The app needs only whether something is selected and a short sample;
+    // copying reads the whole selection when asked.
+    term.onSelectionChange(() => native.selectionChanged(term.getSelection().slice(0, 4096)));
     for (const prefix of ['>', '<', '=', '?']) {
         term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
             const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
@@ -536,9 +587,15 @@ if (typeof module === 'object' && module.exports)
     // Window title (OSC 0 and 2), for the session's tab.
     term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
     // The bell, for the session overview and an optional notification.
+    // At most one bell message per 250 ms, so a flood of BEL bytes cannot
+    // swamp the app.
+    let lastBell = 0;
     term.onBell(() => {
-        if (!replaying)
-            native.bell(true);
+        const now = Date.now();
+        if (replaying || now - lastBell < 250)
+            return;
+        lastBell = now;
+        native.bell(true);
     });
     // Current directory (OSC 7), kept per session.
     term.parser.registerOscHandler(7, (data) => {
@@ -634,6 +691,14 @@ if (typeof module === 'object' && module.exports)
         // without bound in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
+            // A hidden page may get its timers throttled or stopped, and
+            // xterm.js parses from a timer; parse inside this call instead,
+            // so titles, bells and modes keep up while the app waits for it.
+            if (document.hidden && typeof term._core?.writeSync === 'function') {
+                term._core.writeSync(bytes);
+                afterWrite();
+                return Promise.resolve();
+            }
             const ready = outputFlow.add(bytes.length);
             term.write(bytes, () => {
                 afterWrite();
@@ -809,11 +874,12 @@ if (typeof module === 'object' && module.exports)
         },
         // Finds text in the scrollback, forward (1) or backward (-1) from
         // the current match. Match counts arrive as searchResults messages.
-        search(query, caseSensitive, direction) {
+        search(query, caseSensitive, direction, incremental) {
             if (!searchAddon || !query)
                 return false;
             const options = {
                 caseSensitive: !!caseSensitive,
+                incremental: !!incremental && direction >= 0,
                 decorations: {
                     matchBackground: '#665c00',
                     matchOverviewRuler: '#d0b000',
@@ -852,9 +918,11 @@ if (typeof module === 'object' && module.exports)
             return linesText(range.start, range.end);
         },
         // Output shown before the web content process was restarted.
-        replay(data) {
+        // Recent output, then the modes the program had set (modePrefix),
+        // after the web content process was restarted.
+        replay(data, modes) {
             replaying++;
-            term.write(latin1StringToBytes(data), () => {
+            term.write(latin1StringToBytes(String(data || '') + String(modes || '')), () => {
                 replaying--;
                 afterWrite();
             });
@@ -868,7 +936,11 @@ if (typeof module === 'object' && module.exports)
             return true;
         },
         setUserGesture() {},
-        setAccessibilityEnabled() {},
+        setAccessibilityEnabled(on) {
+            accessibilityOn = !!on;
+            const buffer = term.buffer.active;
+            announcedLine = buffer.baseY + buffer.cursorY;
+        },
     };
 
     // ── Signal ready ─────────────────────────────────────────────────────────
@@ -916,13 +988,19 @@ if (typeof module === 'object' && module.exports)
             const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             const tap = TerminalBridgeHelpers.isTap(touchStart, end);
             touchStart = null;
+            let link = null;
             if (term.hasSelection())
                 term.clearSelection();
-            else if (tap)
-                clickAt(end.x, end.y);
+            else if (tap && !clickAt(end.x, end.y))
+                link = window.exports.linkAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();
-            native.focus();
+            // A tap on a link asks the app to confirm opening it; any other
+            // tap brings up the keyboard.
+            if (link)
+                native.openLink(link);
+            else
+                native.focus();
         }, {capture: true});
         terminalElement.addEventListener('touchcancel', () => {
             touchStart = null;
@@ -1191,7 +1269,26 @@ if (typeof module === 'object' && module.exports)
             native.notify([notification.title, notification.body]);
     }
 
+    function scheduleAnnouncement() {
+        if (!accessibilityOn || announceTimer !== null)
+            return;
+        announceTimer = setTimeout(() => {
+            announceTimer = null;
+            const buffer = term.buffer.active;
+            const end = buffer.baseY + buffer.cursorY;
+            const start = Math.max(announcedLine, end - 20);
+            const lines = [];
+            for (let y = start; y < end; y++)
+                lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
+            announcedLine = end;
+            const text = TerminalBridgeHelpers.announcement(lines);
+            if (text && !replaying)
+                native.announce(text);
+        }, 1000);
+    }
+
     function afterWrite() {
+        scheduleAnnouncement();
         scheduleScrollSync();
         syncModes();
     }
@@ -1204,6 +1301,19 @@ if (typeof module === 'object' && module.exports)
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
         syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
         syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
+        syncProp('modePrefix', TerminalBridgeHelpers.modePrefix({
+            alternate: term.buffer.active.type === 'alternate',
+            applicationCursor: modes?.applicationCursorKeysMode,
+            applicationKeypad: modes?.applicationKeypadMode,
+            bracketedPaste: modes?.bracketedPasteMode,
+            mouse: modes?.mouseTrackingMode,
+            mouseEncoding: term._core?.coreMouseService?.activeEncoding,
+            focus: modes?.sendFocusMode,
+            kittyNormal: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'normal'),
+            kittyAlternate: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'alternate'),
+            modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
+            cursorHidden: term._core?.coreService?.isCursorHidden,
+        }));
     }
 
     function syncProp(name, value) {

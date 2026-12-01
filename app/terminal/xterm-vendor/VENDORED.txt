@@ -1,8 +1,11 @@
 xterm.js Terminal Renderer (vendored)
 ======================================
 
-Source:   https://github.com/rcarmo/piclaw-addons/tree/main/addons/lite-term/web/vendor
-Date:     2026-06-02
+Source:   the @xterm/* packages on the npm registry, at the versions below.
+          The files were first copied on 2026-06-02 from
+          https://github.com/rcarmo/piclaw-addons/tree/main/addons/lite-term/web/vendor;
+          an independent check against npm found them identical to the
+          published files apart from the changes listed under "Local changes".
 
 Packages:
 - @xterm/xterm 6.0.0
@@ -27,6 +30,20 @@ Build switch:
 - Ghostty Web alternative: TERMINAL_RENDERER_DEFINES=USE_XTERM_RENDERER=0 loads term.html → ghostty-web.js + term.js
 - Both renderers use the same native bridge API (window.exports / webkit.messageHandlers)
 
+Local changes to the published files:
+- xterm.mjs, addon-fit.mjs, addon-web-links.mjs, addon-ligatures.mjs: the
+  closing ESM `export{...}` is replaced with an assignment to
+  window.xtermModules, so they load as classic scripts.
+- addon-fit.mjs: the scrollbar width that the fit subtracts from the
+  available width is the constant 0 (upstream reads the overview ruler width
+  or 14). The terminal hides xterm's scrollbar and scrolls natively.
+- addon-ligatures.mjs: the bundled dynamic `require` shim is replaced with
+  one that uses globalThis.require when present and otherwise a Proxy that
+  fails only when a missing module is used, so the addon loads without a
+  module loader.
+- No other file differs from npm (addon-serialize, addon-search,
+  addon-image, addon-webgl, addon-unicode-graphemes, addon-canvas.js).
+
 Runtime notes:
 - tools/xterm-classic/build.js generates the classic scripts the page loads
   from the vendored module files in this directory, using only node; nothing
@@ -46,7 +63,9 @@ Runtime notes:
   - addon-webgl-classic.js (loaded only when the WebGL renderer is chosen):
     addon-webgl.mjs
 - Rebuild: node tools/xterm-classic/build.js
-  Verify:  node tools/xterm-classic/build.js --check (run by tests/terminal)
+  Verify:  node tools/xterm-classic/build.js --check (run by tests/terminal):
+           the inputs must match the sha256 list below and the outputs must
+           match a fresh build
 - Inputs (sha256):
   b64b78f7518276eef8015001304415832a4d4be35ab9a41226cac7c4454e9dde  xterm.mjs
   0bdf8f7053ebb43a449a8664594aee0c3ea8dfccc3b89235a9de35425816f0d9  addon-fit.mjs

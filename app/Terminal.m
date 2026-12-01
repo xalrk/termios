@@ -13,6 +13,16 @@
 #include "LinuxInterop.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#if !ISH_LINUX
+#include "kernel/signal.h"
+#endif
+
+// The app's permission broker for guest requests, where this build has it.
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX && __has_include("GuestPolicy.h")
+#import "GuestPolicy.h"
+#include "kernel/task.h"
+#define TERMINAL_GUEST_POLICY 1
+#endif
 
 extern struct tty_driver ios_pty_driver;
 
@@ -53,12 +63,16 @@ typedef struct linux_tty *tty_t;
 @property int progressValue;
 @property BOOL hasPromptMarks;
 @property (copy) NSString *shellState;
+// Escape sequences that restore the program's terminal modes (bridge
+// modePrefix), kept for replaying after the web process restarts.
+@property (copy) NSString *modePrefix;
 @property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
 @property (nonatomic) NSMutableData *pendingInput;
 @property (nonatomic) NSUInteger pendingInputOffset;
 @property (nonatomic) BOOL inputRetryScheduled;
+@property (nonatomic) CFAbsoluteTime lastInputProgress;
 // Recent output, replayed if the web content process has to be restarted;
 // main thread only
 @property (nonatomic) NSMutableData *replayData;
@@ -112,9 +126,42 @@ NSString *const TerminalBellNotification = @"TerminalBellNotification";
 }
 @end
 
+BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail) {
+#if TERMINAL_GUEST_POLICY
+    enum guest_capability guestCapability;
+    switch (capability) {
+        case TerminalCapabilityClipboardWrite: guestCapability = GUEST_CAP_CLIPBOARD_WRITE; break;
+        case TerminalCapabilityClipboardRead: guestCapability = GUEST_CAP_CLIPBOARD_READ; break;
+        case TerminalCapabilityNotify: guestCapability = GUEST_CAP_NOTIFY; break;
+        default: return NO;
+    }
+    // On the main thread the broker never prompts: a request that would ask
+    // is refused, so terminal output cannot raise a permission prompt. It
+    // applies safe mode, levels and rate limits and records the activity
+    // log. The request is the app's own, not the last task started from
+    // this thread.
+    __block BOOL allowed = NO;
+    void (^ask)(void) = ^{
+        struct task *saved = current;
+        current = NULL;
+        allowed = guest_policy_request(guestCapability, "", detail.UTF8String) == 0;
+        current = saved;
+    };
+    if (NSThread.isMainThread)
+        ask();
+    else
+        dispatch_sync(dispatch_get_main_queue(), ask);
+    return allowed;
+#else
+    return YES;
+#endif
+}
+
 void TerminalPostGuestNotification(NSString *title, NSString *body) {
     // Same labelling as termios-notify. Terminal output never triggers the
     // permission prompt; termios-notify asks for it.
+    if (!TerminalOutputMayUse(TerminalCapabilityNotify, @"notification from terminal output"))
+        return;
     static TerminalNotificationPresenter *presenter;
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     if (center.delegate == nil) {
@@ -192,6 +239,7 @@ static const int BUF_SIZE = 1<<16;
 static const size_t HIDDEN_OUTPUT_LIMIT = 4 * 1024 * 1024;
 static const size_t HIDDEN_OUTPUT_HEAD = 256 * 1024;
 static const NSUInteger REPLAY_SIZE = 256 * 1024;
+static const NSUInteger PENDING_INPUT_LIMIT = 16 * 1024 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
 static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
@@ -221,7 +269,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 
 static NSString *const kTerminalMessageNames[] = {
     @"load", @"log", @"sendInput", @"sendBinary", @"resize", @"propUpdate",
-    @"clipboardWrite", @"notify", @"clipboardRead", @"bell",
+    @"clipboardWrite", @"notify", @"clipboardRead", @"bell", @"announce",
 };
 
 static WKWebView *spareWebView;
@@ -379,7 +427,8 @@ static CFAbsoluteTime spareCreated;
     NSString *string = [[NSString alloc] initWithBytes:(const char *) data.bytes + start
                                                 length:data.length - start
                                               encoding:NSISOLatin1StringEncoding];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @""] options:0 error:nil];
+    // Then the modes the program had, which the recent part may not set.
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @"", self.modePrefix ?: @""] options:0 error:nil];
     if (json == nil)
         return;
     NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
@@ -455,7 +504,7 @@ static CFAbsoluteTime spareCreated;
         }
         [self.refreshTask schedule];
         // make sure this setting works if it's set before loading
-        self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce;
+        self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce && UIAccessibilityIsVoiceOverRunning();
     } else if ([message.name isEqualToString:@"log"]) {
         NSLog(@"%@", message.body);
     } else if ([message.name isEqualToString:@"sendInput"]) {
@@ -475,14 +524,22 @@ static CFAbsoluteTime spareCreated;
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"clipboardWrite"]) {
-        // OSC 52 from a program, such as a copy in tmux or an editor
-        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
+        // OSC 52 from a program, such as a copy in tmux or an editor: only
+        // from the session on screen while the app is in front, and only as
+        // the permission policy allows.
+        if (![message.body isKindOfClass:NSString.class] || [message.body length] == 0 || !self.onScreen ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return;
+        NSString *detail = [NSString stringWithFormat:@"OSC 52 from terminal output (%lu characters)",
+                            (unsigned long) [message.body length]];
+        if (TerminalOutputMayUse(TerminalCapabilityClipboardWrite, detail))
             UIPasteboard.generalPasteboard.string = message.body;
     } else if ([message.name isEqualToString:@"clipboardRead"]) {
         // OSC 52 read: off unless the user allowed it, and only while the
         // app is in front, so a program cannot read the clipboard unseen.
-        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] ||
-            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] || !self.onScreen ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            !TerminalOutputMayUse(TerminalCapabilityClipboardRead, @"OSC 52 read from terminal output"))
             return;
         NSString *text = UIPasteboard.generalPasteboard.string ?: @"";
         NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
@@ -490,6 +547,11 @@ static CFAbsoluteTime spareCreated;
             return;
         NSString *reply = [NSString stringWithFormat:@"\x1b]52;c;%@\x07", [utf8 base64EncodedStringWithOptions:0]];
         [self sendInput:[reply dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if ([message.name isEqualToString:@"announce"]) {
+        // New output lines, for VoiceOver, from the session on screen.
+        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0 && self.onScreen &&
+            UIAccessibilityIsVoiceOverRunning())
+            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message.body);
     } else if ([message.name isEqualToString:@"bell"]) {
         [NSNotificationCenter.defaultCenter postNotificationName:TerminalBellNotification object:self];
     } else if ([message.name isEqualToString:@"notify"]) {
@@ -517,6 +579,8 @@ static CFAbsoluteTime spareCreated;
             [self changeProperty:^{ self.progressState = [body[1] intValue]; }];
         else if ([property isEqualToString:@"progressValue"] && [body[1] isKindOfClass:NSNumber.class])
             [self changeProperty:^{ self.progressValue = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"modePrefix"] && [body[1] isKindOfClass:NSString.class])
+            self.modePrefix = body[1];
         else if ([property isEqualToString:@"shellState"] && [body[1] isKindOfClass:NSString.class])
             [self changeProperty:^{ self.shellState = body[1]; }];
         else if ([property isEqualToString:@"hasPromptMarks"] && [body[1] isKindOfClass:NSNumber.class])
@@ -775,8 +839,16 @@ static CFAbsoluteTime spareCreated;
         if (ch == '\x03' || ch == '\x1a' || ch == '\x1c')
             [self discardPendingInput];
     }
-    if (self.pendingInput == nil)
+    if (self.pendingInput == nil) {
         self.pendingInput = [NSMutableData new];
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
+    }
+    // Input waiting for the program is capped; beyond that it is refused
+    // with a bell rather than held without limit.
+    if (self.pendingInput.length - self.pendingInputOffset + input.length > PENDING_INPUT_LIMIT) {
+        [self ringBell];
+        return;
+    }
     [self.pendingInput appendData:input];
     [self drainPendingInput];
 #else
@@ -817,9 +889,20 @@ static CFAbsoluteTime spareCreated;
         if (written <= 0)
             break;
         self.pendingInputOffset += (NSUInteger) written;
+        self.lastInputProgress = CFAbsoluteTimeGetCurrent();
     }
     if (self.pendingInputOffset >= pending.length) {
         [self discardPendingInput];
+        return;
+    }
+    // Nothing taken for two seconds: the program is not reading, or a pasted
+    // line longer than the terminal's 4 KiB line buffer can never complete in
+    // canonical mode. Give up on the rest, with a bell, so typing works again.
+    if (CFAbsoluteTimeGetCurrent() - self.lastInputProgress > 2) {
+        NSLog(@"terminal: dropped %lu bytes of input the program did not read",
+              (unsigned long) (pending.length - self.pendingInputOffset));
+        [self discardPendingInput];
+        [self ringBell];
         return;
     }
     if (self.pendingInputOffset > 64 * 1024) {
@@ -839,6 +922,12 @@ static CFAbsoluteTime spareCreated;
 - (void)discardPendingInput {
     self.pendingInput = nil;
     self.pendingInputOffset = 0;
+}
+
+// Rings the terminal's bell, as the app's own signal that input was refused.
+- (void)ringBell {
+    if (self.loaded)
+        [self.webView evaluateJavaScript:@"exports.write?.('\\x07')" completionHandler:nil];
 }
 
 - (NSString *)arrow:(char)direction {
@@ -945,8 +1034,21 @@ static CFAbsoluteTime spareCreated;
 #if !ISH_LINUX
         if (tty != NULL) {
             lock(&tty->lock);
+            pid_t_ session = tty->session;
+            pid_t_ foreground = tty->fg_group;
             tty_hangup(tty);
             unlock(&tty->lock);
+            // A hang-up, as when a real terminal goes away: SIGHUP (and
+            // SIGCONT for stopped jobs) to the foreground group and to the
+            // session leader's group, so jobs that are not reading the
+            // terminal stop too.
+            for (int i = 0; i < 2; i++) {
+                pid_t_ group = i == 0 ? foreground : session;
+                if (group <= 0 || (i == 1 && group == foreground))
+                    continue;
+                send_group_signal(group, SIGHUP_, SIGINFO_NIL);
+                send_group_signal(group, SIGCONT_, SIGINFO_NIL);
+            }
         }
 #else
         tty->ops->hangup(tty);

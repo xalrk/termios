@@ -327,8 +327,14 @@ bool (*user_default_guest_writable)(const char *name);
 }
 
 // MARK: fontSize
+// Guest programs can write some preferences through /proc/ish/defaults, so
+// values are range-checked when read: a bad one must not break the terminal.
 - (NSNumber *)fontSize {
-    return [_defaults objectForKey:kPreferenceFontSizeKey];
+    id value = [_defaults objectForKey:kPreferenceFontSizeKey];
+    double size = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 12;
+    if (!isfinite(size))
+        size = 12;
+    return @(MIN(72, MAX(6, size)));
 }
 
 - (void)setFontSize:(NSNumber *)fontSize {
@@ -336,12 +342,15 @@ bool (*user_default_guest_writable)(const char *name);
 }
 
 - (BOOL)validateFontSize:(id *)value error:(NSError **)error {
-    return [*value isKindOfClass:NSNumber.class];
+    return [*value isKindOfClass:NSNumber.class] && [*value doubleValue] >= 6 && [*value doubleValue] <= 72;
 }
 
 // MARK: fontFamily
 - (NSString *)fontFamily {
     NSString *fontFamily = [_defaults objectForKey:kPreferenceFontFamilyKey];
+    if (![fontFamily isKindOfClass:NSString.class] || fontFamily.length == 0 || fontFamily.length > 300 ||
+        [fontFamily rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)
+        return kWebtermTerminalFontFamilyName;
     if ([fontFamily isEqualToString:kLegacyGhosttyWebTerminalFontFamilyName] ||
         [fontFamily isEqualToString:kLegacyWebtermTerminalFontFamilyName]) {
         fontFamily = kWebtermTerminalFontFamilyName;
@@ -521,7 +530,8 @@ bool (*user_default_guest_writable)(const char *name);
 // MARK: cursorStyle
 
 - (CursorStyle)cursorStyle {
-    return [_defaults integerForKey:kPreferenceCursorStyleKey];
+    NSInteger style = [_defaults integerForKey:kPreferenceCursorStyleKey];
+    return style >= __CursorStyleFirst && style < __CursorStyleLast ? (CursorStyle) style : CursorStyleBlock;
 }
 
 - (void)setCursorStyle:(CursorStyle)cursorStyle {
@@ -579,7 +589,8 @@ bool (*user_default_guest_writable)(const char *name);
 
 // MARK: colorScheme
 - (ColorScheme)colorScheme {
-    return [_defaults integerForKey:kPreferenceColorSchemeKey];
+    NSInteger scheme = [_defaults integerForKey:kPreferenceColorSchemeKey];
+    return scheme >= __ColorSchemeFirst && scheme < __ColorSchemeLast ? (ColorScheme) scheme : ColorSchemeMatchSystem;
 }
 
 - (void)setColorScheme:(ColorScheme)colorScheme {

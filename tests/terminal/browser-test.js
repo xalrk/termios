@@ -98,7 +98,7 @@ async function main() {
             await write(`${ESC}[?2004h`);
             await settle();
             await devtools.evaluate(`exports.paste("echo hi\\n${'\\x1b'}[201~x")`);
-            expectEqual(await inputs(), `${ESC}[200~echo hi\rx${ESC}[201~`, 'bracketed paste');
+            expectEqual(await inputs(), `${ESC}[200~echo hi\r[201~x${ESC}[201~`, 'bracketed paste');
             await write(`${ESC}[?2004l`);
             await settle();
         });
@@ -420,9 +420,17 @@ async function main() {
             await waitFor('prompt state', async () => (await props('shellState')).pop() === 'B');
             await write(`ls\r\n${ESC}]133;C\x07`);
             await waitFor('running state', async () => (await props('shellState')).pop() === 'C');
+            // A flood of bells gives a bounded number of messages.
+            await clear();
+            await devtools.evaluate(`exports.write('\x07'.repeat(20000))`);
+            await settle();
+            if ((await named('bell')).length > 2)
+                throw new Error(`${(await named('bell')).length} bell messages for a flood`);
+            await sleep(300);
+            await clear();
             await devtools.evaluate(`exports.replay('\x07')`);
             await settle();
-            expectEqual((await named('bell')).length, 1, 'replayed bells are quiet');
+            expectEqual((await named('bell')).length, 0, 'replayed bells are quiet');
             await write(`${ESC}c`);
             await settle();
         });
@@ -439,6 +447,82 @@ async function main() {
             if (!(cols > 10 && cols < 300 && rows > 5 && rows < 200))
                 throw new Error(`size after layout: ${cols}x${rows}`);
             expectEqual((await named('log')).filter((line) => /error|failed/i.test(line)), [], 'no errors');
+        });
+
+        await check('a tap on a link asks the app to open it instead of focusing', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const tap = async (x, y) => {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            };
+            await write(`${ESC}c${ESC}[2J${ESC}[Hsee ${ESC}]8;;https://real.example/x\x07https://shown.example${ESC}]8;;\x07 now\r\n`);
+            await settle();
+            await clear();
+            const [x, y] = await cellPoint(8, 0);
+            await tap(x, y);
+            expectEqual(await named('openLink'), ['https://real.example/x'], 'the real target, not the text');
+            expectEqual((await named('focus')).length, 0, 'no keyboard for a link tap');
+            await clear();
+            const [x2, y2] = await cellPoint(1, 3);
+            await tap(x2, y2);
+            expectEqual(await named('openLink'), [], 'no link');
+            expectEqual((await named('focus')).length, 1, 'keyboard for another tap');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('modes come back after a page reload from the reported prefix', async () => {
+            await write(`${ESC}c${ESC}[?1049h${ESC}[?1h${ESC}[?2004h${ESC}[?1002h${ESC}[?1006h${ESC}[>1u`);
+            await settle();
+            const prefix = (await props('modePrefix')).pop();
+            // A fresh page: reset, then the replay with the prefix.
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await devtools.evaluate(`exports.replay(${JSON.stringify('some old output\r\n')}, ${JSON.stringify(prefix)})`);
+            await settle();
+            const modes = await devtools.evaluate('[exports.rendererName() && document.querySelector(".xterm") ? 1 : 0]');
+            expectEqual(modes, [1], 'page alive');
+            expectEqual((await props('applicationScroll')).pop(), true, 'alternate screen or mouse');
+            expectEqual((await props('applicationCursor')).pop(), true, 'cursor keys');
+            expectEqual((await props('bracketedPaste')).pop(), true, 'bracketed paste');
+            expectEqual((await props('kittyKeyboardFlags')).pop(), 1, 'kitty flags on the main screen stack');
+            expectEqual(await inputs(), '', 'restoring modes sends nothing');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('a hidden page parses output inside the write call', async () => {
+            await write(`${ESC}c`);
+            await settle();
+            const result = await devtools.evaluate(`(() => {
+                Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+                exports.write('${ESC}[2J${ESC}[4;9Hx${ESC}]2;hidden title\x07');
+                const position = exports.cursorPosition();
+                delete document.hidden;
+                return position;
+            })()`);
+            expectEqual(result, [9, 3], 'parsed before the call returned');
+            await waitFor('title from the hidden page', async () => (await props('title')).includes('hidden title'));
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('new output is announced only while VoiceOver is on', async () => {
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await write('quiet line\r\n');
+            await sleep(1200);
+            expectEqual(await named('announce'), [], 'off by default');
+            await devtools.evaluate('exports.setAccessibilityEnabled(true)');
+            await write('first result\r\nsecond result\r\n');
+            await waitFor('announcement', async () => (await named('announce')).length === 1, 3000);
+            expectEqual(await named('announce'), ['first result. second result'], 'announcement');
+            await devtools.evaluate('exports.setAccessibilityEnabled(false)');
+            await write(`${ESC}c`);
+            await settle();
         });
 
         await check('application cursor mode is reported', async () => {
