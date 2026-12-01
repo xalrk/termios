@@ -180,8 +180,6 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "microphone", target the output
-    // file and duration, after parsing and before the microphone opens.
     if (!guest_foreground(3)) {
         dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         return GUEST_EXIT_BACKGROUND;
@@ -460,7 +458,6 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [-l LANGUAGE]\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "say", target "voices", after parsing.
     NSMutableArray *voices = [NSMutableArray array];
     for (AVSpeechSynthesisVoice *voice in AVSpeechSynthesisVoice.speechVoices) {
         if (language != nil && ![voice.language.lowercaseString hasPrefix:language.lowercaseString])

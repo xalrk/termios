@@ -113,7 +113,6 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "info", target "facts", after parsing.
     @autoreleasepool {
         NSMutableDictionary *facts = [NSMutableDictionary dictionary];
         NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;

@@ -104,8 +104,6 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     NSString *root = guest_string(directory);
     if ([root hasSuffix:@"/"] && root.length > 1)
         root = [root substringToIndex:root.length - 1];
-    // Permission check point: capability "serve", target the directory and
-    // whether all interfaces are used, after parsing and before listening.
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));

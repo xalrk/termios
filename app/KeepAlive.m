@@ -1015,8 +1015,6 @@ static int caller_parent_pid(void) {
 static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "list";
     if (strcmp(action, "begin") == 0) {
-        // Permission check point: capability "keepalive", target "busy job"
-        // and the label, before the job is recorded.
         int pid = -1;
         int i = 3;
         for (; i < argc; i++) {
@@ -1146,8 +1144,6 @@ static int gaps_command(int argc, char **argv, int stdout_fd) {
 
 static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     if (argc >= 3 && strcmp(argv[2], "watch") == 0) {
-        // Permission check point: capability "signal", target the PID and the
-        // signal, after parsing: the app will signal that process later.
         long pid;
         int signal = 10;
         if (argc < 4 || !parse_long(argv[3], 1, 1 << 30, &pid) ||
@@ -1185,8 +1181,6 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
 
 static int schedule_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     if (argc >= 4) {
-        // Permission check point: capability "keepalive", target "schedule"
-        // with the task kind and minutes, before scheduling.
         bool refresh = strcmp(argv[2], "refresh") == 0;
         if (!refresh && strcmp(argv[2], "processing") != 0)
             return keepalive_usage(stderr_fd, name);
@@ -1293,9 +1287,6 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
                 name, mode);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "keepalive", target the mode (MODE,
-    // or the saved mode for "on") and "--for MINUTES", before any change;
-    // "off" needs no check.
     if (on != 0 && keepalive_disabled()) {
         dprintf(stderr_fd, "%s: keep-alive is turned off by TermiOS (safe mode)\n", name);
         return 1;

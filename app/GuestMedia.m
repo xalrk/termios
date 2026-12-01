@@ -142,8 +142,6 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         dprintf(stderr_fd, "%s: %s: not a directory\n", name, directory);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "pick", target the guest directory,
-    // after parsing and before the picker is shown.
     if (@available(iOS 14.0, *)) {
         NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:
                 [@"termios-" stringByAppendingString:NSUUID.UUID.UUIDString]];
@@ -284,8 +282,6 @@ static int camera_main(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         dprintf(stderr_fd, "%s: %s: no such directory for the photo\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "camera", target the output file
-    // (or "code"), after parsing and before the camera is shown.
     __block BOOL available = NO;
     guest_on_main(5, ^{
         available = [UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera];
@@ -410,8 +406,6 @@ static int contacts_main(int argc, char **argv, int stdout_fd, int stderr_fd, co
         dprintf(stderr_fd, "usage: %s [-m] [-T SECONDS]\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "contacts", target "picker", after
-    // parsing and before the picker is shown.
     TermiosContactDelegate *delegate = [TermiosContactDelegate new];
     delegate.multiple = multiple;
     int status = guest_run_ui(timeout, stderr_fd, name,
@@ -477,8 +471,6 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         dprintf(stderr_fd, "%s: %s: no such directory for the PDF\n", name, positional[0]);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "camera", target the output file,
-    // after parsing and before the scanner is shown.
     __block BOOL supported = NO;
     guest_on_main(5, ^{
         supported = VNDocumentCameraViewController.isSupported;
@@ -599,8 +591,6 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
         dprintf(stderr_fd, barcode ? "usage: %s IMAGE\n" : "usage: %s [-f] [-l LANGUAGE] IMAGE\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "vision", target the image file,
-    // after parsing and before the file is read.
     @autoreleasepool {
         NSString *error = nil;
         UIImage *image = guest_image(positional[0], &error);

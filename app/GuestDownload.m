@@ -259,9 +259,6 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_USAGE;
         }
         NSString *identifier = list ? nil : guest_string(argv[2]);
-        // Permission check point: capability "download", target "list" (it
-        // prints every URL, query strings included), or the job id with the
-        // URL's host for --collect and --forget, before any record is read.
         __block NSDictionary *jobs = nil;
         __block NSDictionary *job = nil;
         __block NSString *file = nil;
@@ -331,10 +328,6 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         dprintf(stderr_fd, "%s: %s already exists; name the output with -o\n", name, file.UTF8String);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "download", target the URL's host,
-    // after parsing and before the transfer starts. Redirects are followed
-    // without asking; the final URL is in the result (final_url) for a
-    // broker that must compare hosts before the file is handed over.
     NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
     dispatch_semaphore_t finished = dispatch_semaphore_create(0);
     __block BOOL busy = NO;

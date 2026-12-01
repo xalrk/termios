@@ -50,8 +50,6 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     }
     @autoreleasepool {
         if (strcmp(action, "get") == 0) {
-            // Permission check point: capability "clipboard.read", target the
-            // general pasteboard, after parsing and before it is read.
             UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
             if (!pasteboard.hasStrings)
                 return 0;
@@ -95,8 +93,6 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             dprintf(stderr_fd, "%s: more than 8 MiB of text\n", name);
             return GUEST_EXIT_USAGE;
         }
-        // Permission check point: capability "clipboard.write", target the
-        // general pasteboard, after the text is read and before it is set.
         UIPasteboard.generalPasteboard.string = text;
     }
     return 0;
