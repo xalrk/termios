@@ -39,7 +39,8 @@ static void test_defaults(void) {
     struct keepalive_settings settings;
     keepalive_settings_default(&settings);
     CHECK(settings.automatic);
-    CHECK(settings.mechanisms == KEEPALIVE_ALL);
+    // Continued processing (a system progress view) is opt-in.
+    CHECK(settings.mechanisms == (KEEPALIVE_LOCATION | KEEPALIVE_AUDIO));
     CHECK(!settings.always);
     CHECK(!settings.persist);
     CHECK(settings.low_battery_percent == 20);
@@ -84,8 +85,12 @@ static void test_auto(void) {
     CHECK(decision.hold == KEEPALIVE_AUDIO);
     CHECK(!decision.ask_location);
 
-    // A busy job adds the continued-processing task when available.
+    // auto alone never starts continued processing.
     conditions.busy_jobs = 1;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.hold == KEEPALIVE_AUDIO);
+    // auto,continued adds it for busy jobs when available.
+    policy = policy_with("auto,continued", true);
     keepalive_policy_update(&policy, &conditions, &decision);
     CHECK(decision.hold == (KEEPALIVE_AUDIO | KEEPALIVE_CONTINUED));
     conditions.continued_available = false;
@@ -175,6 +180,13 @@ static void test_thermal(void) {
     keepalive_policy_update(&policy, &conditions, &decision);
     CHECK(decision.reason == KEEPALIVE_THERMAL);
     CHECK(decision.hold == 0);
+    // Hysteresis: fair is not cool enough to hold again; nominal is.
+    conditions.thermal_state = KEEPALIVE_THERMAL_FAIR;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_THERMAL);
+    conditions.thermal_state = KEEPALIVE_THERMAL_NOMINAL;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_ACTIVE);
     conditions.thermal_state = KEEPALIVE_THERMAL_FAIR;
     keepalive_policy_update(&policy, &conditions, &decision);
     CHECK(decision.reason == KEEPALIVE_ACTIVE);
@@ -219,6 +231,26 @@ static void test_disabled(void) {
     CHECK(strcmp(keepalive_reason_name(KEEPALIVE_DISABLED), "disabled by the app") == 0);
 }
 
+// UIDevice.batteryLevel is a float: 0.2f must count as 20 percent.
+static void test_battery_float(void) {
+    struct keepalive_decision decision;
+    struct keepalive_conditions conditions = normal();
+    struct keepalive_policy policy = policy_with("audio", true);
+    conditions.battery_level = (double) 0.21f;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_ACTIVE);
+    conditions.battery_level = (double) 0.2f;
+    CHECK(conditions.battery_level > 0.2); // the trap
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_LOW_BATTERY);
+    conditions.battery_level = (double) 0.24f;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_LOW_BATTERY);
+    conditions.battery_level = (double) 0.25f;
+    keepalive_policy_update(&policy, &conditions, &decision);
+    CHECK(decision.reason == KEEPALIVE_ACTIVE);
+}
+
 static void test_battery_before_thermal(void) {
     struct keepalive_decision decision;
     struct keepalive_conditions conditions = normal();
@@ -241,9 +273,14 @@ static void test_mode_text(void) {
     CHECK(keepalive_parse_mode("audio,continued", &mechanisms, &automatic));
     keepalive_format_mode(mechanisms, automatic, text, sizeof(text));
     CHECK(strcmp(text, "audio,continued") == 0);
-    CHECK(keepalive_parse_mode("auto", &mechanisms, &automatic) && automatic && mechanisms == KEEPALIVE_ALL);
+    CHECK(keepalive_parse_mode("auto", &mechanisms, &automatic) && automatic &&
+            mechanisms == (KEEPALIVE_LOCATION | KEEPALIVE_AUDIO));
     keepalive_format_mode(mechanisms, automatic, text, sizeof(text));
     CHECK(strcmp(text, "auto") == 0);
+    CHECK(keepalive_parse_mode("auto,continued", &mechanisms, &automatic) && automatic &&
+            mechanisms == KEEPALIVE_ALL);
+    keepalive_format_mode(mechanisms, automatic, text, sizeof(text));
+    CHECK(strcmp(text, "auto,continued") == 0);
     CHECK(keepalive_parse_mode("off", &mechanisms, &automatic) && mechanisms == 0);
     keepalive_format_mode(mechanisms, automatic, text, sizeof(text));
     CHECK(strcmp(text, "off") == 0);
@@ -302,6 +339,7 @@ int main(void) {
     test_battery();
     test_thermal();
     test_battery_before_thermal();
+    test_battery_float();
     test_disabled();
     test_mode_text();
     test_identifiers();
