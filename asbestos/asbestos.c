@@ -697,6 +697,7 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     asbestos->mmu = mmu;
     fiber_resize_hash(asbestos, FIBER_INITIAL_HASH_SIZE);
     asbestos->page_hash = calloc(FIBER_PAGE_HASH_SIZE, sizeof(*asbestos->page_hash));
+    asbestos->page_filter = calloc(1u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
     list_init(&asbestos->jetsam);
     lock_init(&asbestos->lock);
     wrlock_init(&asbestos->jetsam_lock);
@@ -720,13 +721,14 @@ void asbestos_free(struct asbestos *asbestos) {
     jit_asbestos_free(asbestos);
 #endif
     free(asbestos->page_hash);
+    free(asbestos->page_filter);
     free(asbestos->hash);
     free(asbestos);
 }
 
 static inline struct list *blocks_list(struct asbestos *asbestos, page_t page, int i) {
     // TODO is this a good hash function?
-    return &asbestos->page_hash[page % FIBER_PAGE_HASH_SIZE].blocks[i];
+    return &asbestos->page_hash[FIBER_PAGE(page) % FIBER_PAGE_HASH_SIZE].blocks[i];
 }
 
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
@@ -736,6 +738,7 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
     // asbestos had already been invalidated by the winning cleanup.
     if (absestos == NULL) return;
     lock(&absestos->lock);
+    PROF_ADD(PROF_INVALIDATE_RANGE_CALLS, 1);
     bool did_invalidate = false;
     struct fiber_block *block, *tmp;
     for (page_t page = start; page < end; page++) {
@@ -744,6 +747,15 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             if (list_null(blocks))
                 continue;
             list_for_each_entry_safe(blocks, block, tmp, page[i]) {
+                // A bucket holds every page congruent modulo
+                // FIBER_PAGE_HASH_SIZE. Keep blocks of other pages: dropping
+                // them only forces recompilation and flushes every thread's
+                // block and return caches through invalidate_gen.
+                if (FIBER_PAGE(PAGE(i == 0 ? block->addr : block->end_addr)) != FIBER_PAGE(page)) {
+                    PROF_ADD(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
+                    continue;
+                }
+                PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
                 fiber_block_disconnect(absestos, block);
                 block->is_jetsam = true;
                 list_add(&absestos->jetsam, &block->jetsam);
@@ -751,8 +763,10 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             }
         }
     }
-    if (did_invalidate)
+    if (did_invalidate) {
+        PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
         atomic_fetch_add_explicit(&absestos->invalidate_gen, 1, memory_order_release);
+    }
     unlock(&absestos->lock);
 }
 
@@ -760,7 +774,20 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     // [T-ish-mm-double-destroy-crash] See asbestos_invalidate_range —
     // a racing exit_group cleanup can reach this after asbestos was freed.
     if (asbestos == NULL) return;
-    // Fast path: skip lock if no blocks exist on this page.
+    // Fast path: skip the lock when no block starts or ends on a page with
+    // this filter index. The counts change only under asbestos->lock and are
+    // read here without it, with the same benign race as the bucket check
+    // below. Data pages written by the guest almost never have blocks.
+    // A block being compiled has read its bytes but is not counted yet: then
+    // take the lock, which waits for the insert. The fence orders the guest
+    // store before these loads; the compiler raises `compiling` before reading
+    // code and lowers it after fiber_insert raised the count.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0)
+        goto slow_path;
+    if (asbestos->page_filter != NULL &&
+            atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0)
+        return;
     // page_hash is only modified under asbestos->lock, and list_null is a
     // single pointer read, so a racy false-negative just means we take
     // the slow path unnecessarily (safe). A false-positive is impossible
@@ -772,6 +799,7 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     }
     return;
 slow_path:
+    PROF_ADD(PROF_DIRTY_PAGE_SLOW, 1);
     asbestos_invalidate_range(asbestos, page, page + 1);
 }
 void asbestos_invalidate_all(struct asbestos *asbestos) {
@@ -829,8 +857,15 @@ static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
 
     list_init_add(&asbestos->hash[fiber_block_hash(block->addr, asbestos->hash_size)], &block->chain);
     list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);
-    if (PAGE(block->addr) != PAGE(block->end_addr))
+    if (asbestos->page_filter != NULL)
+        atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(PAGE(block->addr))], 1,
+                                  memory_order_relaxed);
+    if (PAGE(block->addr) != PAGE(block->end_addr)) {
         list_init_add(blocks_list(asbestos, PAGE(block->end_addr), 1), &block->page[1]);
+        if (asbestos->page_filter != NULL)
+            atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(PAGE(block->end_addr))], 1,
+                                      memory_order_relaxed);
+    }
 #if defined(GUEST_ARM64) && !defined(DISABLE_BLOCK_CHAINING)
     // No-chain gadgets decode jump operands as guest PCs, never host pointers.
     // The build-time prohibition wins over both default and explicit env opt-ins.
@@ -964,6 +999,27 @@ static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_blo
 #endif // !DISABLE_BLOCK_CHAINING
 #endif // GUEST_ARM64
 
+#ifdef ISH_PROFILE_COUNTERS
+extern void gadget_ret(void);
+extern void gadget_branch_reg(void);
+extern void gadget_branch_link_reg(void);
+// Classify a finished block by its terminator. Indirect terminators are found
+// by scanning the stream backwards for their gadget address; blocks with a
+// patchable jump slot end in a direct branch.
+static unsigned char prof_block_exit_kind(struct fiber_block *block, unsigned size) {
+    for (unsigned i = size; i-- > 0 && size - i <= 8;) {
+        unsigned long word = block->code[i];
+        if (word == (unsigned long) gadget_ret)
+            return PROF_EXIT_RET;
+        if (word == (unsigned long) gadget_branch_reg)
+            return PROF_EXIT_BR;
+        if (word == (unsigned long) gadget_branch_link_reg)
+            return PROF_EXIT_BLR;
+    }
+    return block->jump_ip[0] != NULL ? PROF_EXIT_DIRECT : PROF_EXIT_OTHER;
+}
+#endif
+
 static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
     struct gen_state state;
     TRACE("%d %08x --- compiling:\n", current_pid(), ip);
@@ -1013,6 +1069,9 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
         ARM64_BLOCK_STAT_INC(arm64_block_stats_jump1);
 #endif
     state.block->used = state.capacity;
+#ifdef ISH_PROFILE_COUNTERS
+    state.block->exit_kind = prof_block_exit_kind(state.block, state.size);
+#endif
 #ifdef ISH_JIT
     jit_block(state.block, units);
 #endif
@@ -1028,6 +1087,13 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
     }
     list_remove(&block->chain);
     for (int i = 0; i <= 1; i++) {
+        // Inserted blocks are linked on their start page and, when it differs,
+        // their end page; mirror fiber_insert's filter counts.
+        if (asbestos != NULL && asbestos->page_filter != NULL && !list_null(&block->page[i]) &&
+                (i == 0 || PAGE(block->addr) != PAGE(block->end_addr)))
+            atomic_fetch_sub_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(
+                                          PAGE(i == 0 ? block->addr : block->end_addr))], 1,
+                                      memory_order_relaxed);
         list_remove_safe(&block->page[i]);
         if (!list_null(&block->jumps_from_links[i])) {
             if (block->jump_ip[i] != NULL) {
@@ -1069,6 +1135,7 @@ static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *bloc
 static void fiber_free_jetsam(struct asbestos *asbestos) {
     struct fiber_block *block, *tmp;
     list_for_each_entry_safe(&asbestos->jetsam, block, tmp, jetsam) {
+        PROF_ADD(PROF_JETSAM_FREED, 1);
         list_remove(&block->jetsam);
 #ifdef ISH_JIT
         jit_block_free(block);
@@ -1129,6 +1196,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // can happen while we're in the JIT cycle (between fiber_enter calls).
         invalidate_gen = asbestos_invalidate_gen_load(asbestos);
         if (tlb->block_cache_gen != invalidate_gen) {
+            PROF_ADD(PROF_CACHE_RESET_GEN, 1);
             memset(cache, 0, sizeof(tlb->block_cache));
             tlb->block_cache_gen = invalidate_gen;
             memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
@@ -1160,13 +1228,23 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
             if (block == NULL) {
+                atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+#ifdef ISH_PROFILE_COUNTERS
+                uint64_t compile_start = prof_now_ns();
                 block = fiber_block_compile(ip, tlb);
+                prof_add(PROF_BLOCK_COMPILE, 1);
+                prof_add(PROF_BLOCK_COMPILE_NS, prof_now_ns() - compile_start);
+#else
+                block = fiber_block_compile(ip, tlb);
+#endif
                 if (block == NULL) {
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
                     unlock(&asbestos->lock);
                     interrupt = INT_OOM;
                     break;
                 }
                 fiber_insert(asbestos, block);
+                atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
             } else {
                 TRACE("%d %08x --- missed cache\n", current_pid(), ip);
             }
@@ -1176,6 +1254,10 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_hits);
         }
         struct fiber_block *last_block = frame->last_block;
+#ifdef ISH_PROFILE_COUNTERS
+        if (last_block != NULL)
+            prof_add(last_block->exit_kind, 1);
+#endif
         if (last_block != NULL &&
                 !last_block->is_jetsam && !block->is_jetsam &&
 #ifdef GUEST_ARM64
@@ -1272,6 +1354,8 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // redirected PC to jit_crash_trampoline which returns INT_JIT_CRASH).
         // The signal handler already set cpu->segfault_addr, cpu->pc, etc.
         if (interrupt == INT_JIT_CRASH) {
+            PROF_ADD(PROF_INT_JIT_CRASH, 1);
+            PROF_ADD(PROF_CACHE_RESET_CRASH, 1);
             // Flush all caches to get fresh host pointers.
             tlb_flush(tlb);
             memset(cache, 0, sizeof(tlb->block_cache));
@@ -1297,6 +1381,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // block boundaries so later execution sees freshly translated bytes.
         // tlb->dirty_page is page-aligned (not PAGE()-shifted).
         if (tlb->dirty_page != TLB_PAGE_EMPTY) {
+            PROF_ADD(PROF_DIRTY_PAGE_CHECKS, 1);
             asbestos_invalidate_page(asbestos, PAGE(tlb->dirty_page));
             tlb->dirty_page = TLB_PAGE_EMPTY;
         }
@@ -1305,6 +1390,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 
         // Check if page table changed (mmap/munmap by another thread) EVERY BLOCK.
         if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
+            PROF_ADD(PROF_CACHE_RESET_MEM_CHANGES, 1);
             tlb_flush(tlb);
             memset(cache, 0, sizeof(tlb->block_cache));
             tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
@@ -1361,6 +1447,7 @@ static int cpu_single_step(struct cpu_state *cpu, struct tlb *tlb) {
 }
 
 int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+    PROF_ADD(PROF_RUN_TO_INTERRUPT, 1);
     ish_thread_marker = 1;
     if (cpu->poked_ptr == NULL)
         cpu->poked_ptr = &cpu->_poked;

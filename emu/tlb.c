@@ -72,6 +72,7 @@ void mmu_tlbs_stale(struct mmu *mmu) {
 #endif
 
 void tlb_flush(struct tlb *tlb) {
+    PROF_ADD(PROF_TLB_FLUSH, 1);
     tlb->mem_changes = __atomic_load_n(&tlb->mmu->changes, __ATOMIC_SEQ_CST);
     for (unsigned i = 0; i < TLB_SIZE; i++)
         tlb->entries[i] = (struct tlb_entry) {.page = 1, .page_if_writable = 1};
@@ -87,6 +88,7 @@ void tlb_free(struct tlb *tlb) {
 }
 
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
+    PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
     char *ptr1 = __tlb_read_ptr(tlb, addr);
     if (ptr1 == NULL)
         return false;
@@ -101,6 +103,7 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned s
 }
 
 bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
+    PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
     char *ptr1 = __tlb_write_ptr(tlb, addr);
     if (ptr1 == NULL)
         return false;
@@ -134,6 +137,7 @@ bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
 }
 
 __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
+    PROF_ADD(type == MEM_READ ? PROF_TLB_MISS_READ : PROF_TLB_MISS_WRITE, 1);
     // Seqlock-style translate: snapshot mmu->changes BEFORE translating, then
     // verify it did not advance across the translation. If it did, another
     // thread remapped a page concurrently and `ptr` may reference the stale
@@ -173,6 +177,7 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
         // Raced with a concurrent remap — retry with the fresh generation.
     }
     if (ptr == NULL) {
+        PROF_ADD(PROF_TLB_MISS_SEGV, 1);
         tlb->segfault_addr = addr;
         return NULL;
     }

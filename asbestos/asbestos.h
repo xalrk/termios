@@ -8,6 +8,16 @@
 #define FIBER_INITIAL_HASH_SIZE (1 << 10)
 #define FIBER_CACHE_SIZE (1 << 12)  // 4096 entries
 #define FIBER_PAGE_HASH_SIZE (1 << 10)
+// Lock-free filter in front of the page hash: counts of blocks starting or
+// ending on pages that hash to the same slot. A zero count proves the page
+// has no translated blocks. Hashing rather than masking keeps regularly spaced
+// heap and code regions from sharing slots.
+#define FIBER_PAGE_FILTER_BITS 15
+// Page numbers as the page tables see them: 36 bits, without the address
+// bits 48-63 that a tagged pointer may carry (kernel/memory.h).
+#define FIBER_PAGE(page) ((uint64_t) (page) & ((1ull << 36) - 1))
+#define FIBER_PAGE_FILTER(page) \
+    ((uint32_t) ((FIBER_PAGE(page) * 0x9e3779b97f4a7c15ull) >> (64 - FIBER_PAGE_FILTER_BITS)))
 
 // Keep insertion, resize and lookup on the same bucket mapping. ARM64 PCs
 // are four-byte aligned; raw address modulo a power-of-two table leaves
@@ -38,6 +48,11 @@ struct asbestos {
     struct {
         struct list blocks[2];
     } *page_hash;
+    // Updated under lock, read without it by asbestos_invalidate_page.
+    _Atomic uint32_t *page_filter;
+    // Threads between reading guest code bytes and inserting the block.
+    // asbestos_invalidate_page takes the locked path while it is non-zero.
+    _Atomic unsigned compiling;
 
     // Incremented on every block invalidation; used to invalidate persistent
     // per-thread block caches (which may hold pointers to jetsam'd blocks).
@@ -97,6 +112,9 @@ struct fiber_block {
     struct list jetsam;
     bool is_jetsam;
 
+#ifdef ISH_PROFILE_COUNTERS
+    unsigned char exit_kind; // how the block leaves; see prof_block_exit_kind
+#endif
 #ifdef ISH_JIT
     uint32_t *native_link[2];
     uint32_t native_link_orig[2];

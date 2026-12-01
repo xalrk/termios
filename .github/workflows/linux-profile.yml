@@ -1,0 +1,454 @@
+name: Linux profile
+
+# Profiles the command-line runtime on an AArch64 Linux runner while the guest
+# runs JavaScript runtimes, Git, ripgrep, a fork/exec shell loop and worker
+# threads. Each workload runs under `perf record` (profiling build), once with
+# the counters build (-DISH_PROFILE_COUNTERS) and once natively in a chroot of
+# the same guest. tests/profile/profile.py writes the reports.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Comma-separated workload ids (empty runs all)
+        required: false
+        default: ''
+      ab_base:
+        description: Base commit for the paired A/B timing job (empty uses AB_BASE below)
+        required: false
+        default: ''
+      ab_only:
+        description: Workload ids for the A/B job
+        required: false
+        default: ''
+      bisect_refs:
+        description: Space-separated commits to time against each other (runs only the bisect job)
+        required: false
+        default: ''
+      bisect_only:
+        description: Workload ids for the bisect job
+        required: false
+        default: cpu-bun-jit,startup-bun-eval,startup-node-eval,threads-node,git-status,fork-exec
+      upstream_repeat:
+        description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
+        required: false
+        default: '0'
+  push:
+    branches:
+      - feature/perf-profile
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.upstream_repeat }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Alpine v3.24 packages, installed natively with apk in a chroot of the
+  # pinned minirootfs; apk checks the index signatures. Update together when
+  # the branch publishes new builds.
+  APK_PACKAGES: >-
+    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
+  BUNDLE_MIB: '20'
+  OUT: ${{ github.workspace }}/profile-out
+  # Paired A/B timing: base commit (A) against this commit (B), both plain
+  # release builds. Empty AB_BASE skips the job unless the dispatch input sets one.
+  AB_BASE: e963712336b751c014b1f26170a707459a7f312e
+  AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,git-log,pigz,startup-node,fork-exec
+  AB_REPS: '4'
+  # Engine JIT on versus off, timed round-robin with the candidate build.
+  JIT_ONLY: >-
+    startup-node-eval,startup-node-eval-jit,startup-bun-eval,startup-bun-eval-nojit,cpu-node-jitless,cpu-node-jit,cpu-bun-nojit,cpu-bun-jit
+
+jobs:
+  profile:
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils linux-tools-common
+          sudo apt-get install -y -qq --no-install-recommends "linux-tools-$(uname -r)" ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-azure ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-generic
+
+      - name: Set up perf
+        run: |
+          perf_bin="$(command -v perf || true)"
+          if ! "${perf_bin:-false}" --version >/dev/null 2>&1; then
+            perf_bin="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -1)"
+          fi
+          "$perf_bin" --version
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$perf_bin" "$RUNNER_TEMP/bin/perf"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          event=cpu-clock
+          if "$perf_bin" record -q -e cycles -o "$RUNNER_TEMP/probe.data" -- true 2>"$RUNNER_TEMP/probe.err"; then
+            event=cycles
+          fi
+          echo "PERF_EVENT=$event" >> "$GITHUB_ENV"
+          mkdir -p "$OUT"
+          {
+            echo "commit: $GITHUB_SHA"
+            uname -a
+            lscpu
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            clang --version | head -1
+            "$perf_bin" --version
+            echo "perf event: $event"
+            cat "$RUNNER_TEMP/probe.err"
+          } | tee "$OUT/host.txt"
+
+      - name: Build profiling and counters binaries
+        run: |
+          flags='-g -fno-omit-frame-pointer'
+          meson setup build-prof -Dguest_arch=arm64 --buildtype=release -Dc_args="$flags"
+          meson setup build-count -Dguest_arch=arm64 --buildtype=release -Dc_args="$flags -DISH_PROFILE_COUNTERS=1"
+          ninja -C build-prof
+          ninja -C build-count ish
+          ls -l build-prof/ish build-count/ish
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-prof/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Run workloads
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py run --ish-prof build-prof/ish --ish-count build-count/ish \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --native "$RUNNER_TEMP/guest/native" \
+            --out "$OUT" --event "$PERF_EVENT" --freq 499 ${ONLY:+--only "$ONLY"}
+          cp "$RUNNER_TEMP/guest/guest.json" "$OUT/"
+
+      - name: Diagnose the ripgrep abort
+        if: always()
+        run: |
+          # rg aborts in the guest (SIGABRT before any output). Keep the last
+          # system calls it made for the census.
+          ISH_SYSTRACE=1 timeout 120 build-prof/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+            'cd /bench && rg -j1 -c static /bench/repo/README.md; echo status=$?' > "$OUT/rg-systrace.txt" 2>&1 || true
+          tail -60 "$OUT/rg-systrace.txt"
+          # Same with every stdio stream on a guest file instead of the host log.
+          timeout 120 build-prof/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+            'cd /bench && rg -j1 -c static /bench/repo/README.md </dev/null >/tmp/rg.out 2>&1; echo status=$?; cat /tmp/rg.out' \
+            2>&1 | tee "$OUT/rg-guest-stdio.txt"
+
+      - name: Analyse
+        if: always()
+        run: |
+          python3 -I tests/profile/profile.py analyze --out "$OUT" --build-dir build-prof \
+            --binary build-prof/ish --source "$GITHUB_WORKSPACE"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Interpreter profile"
+            echo
+            echo "Runner: $(nproc) CPUs, $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1); perf event: ${PERF_EVENT:-?}"
+            echo
+            if [ -f "$OUT/summary.md" ]; then cat "$OUT/summary.md"; fi
+            echo
+            if [ -f "$OUT/census.md" ]; then sed 1d "$OUT/census.md"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-reports
+          path: |
+            profile-out/*.md
+            profile-out/*.json
+            profile-out/*.log
+            profile-out/*.txt
+            profile-out/*.counters.*
+            profile-out/*.tsv
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload perf data
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-perf-data
+          path: |
+            profile-out/*.perf.data
+            build-prof/ish
+          if-no-files-found: warn
+          retention-days: 7
+
+  ab:
+    if: ${{ !inputs.bisect_refs }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select base
+        id: base
+        env:
+          INPUT_BASE: ${{ inputs.ab_base }}
+          INPUT_ONLY: ${{ inputs.ab_only }}
+        run: |
+          base="${INPUT_BASE:-$AB_BASE}"
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "only=${INPUT_ONLY:-$AB_ONLY}" >> "$GITHUB_OUTPUT"
+          if [ -z "$base" ]; then echo "no A/B base set; skipping"; fi
+
+      - name: Install host packages
+        if: steps.base.outputs.ref != ''
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build base and candidate
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
+          ninja -C build-arm64-linux
+          (cd "$RUNNER_TEMP/base" && meson setup build -Dguest_arch=arm64 --buildtype=release && ninja -C build ish)
+          mkdir -p "$OUT"
+          echo "A $(git -C "$RUNNER_TEMP/base" rev-parse HEAD) B $(git rev-parse HEAD)" | tee "$OUT/ab-commits.txt"
+          sha256sum "$RUNNER_TEMP/base/build/ish" build-arm64-linux/ish | tee -a "$OUT/ab-commits.txt"
+
+      - name: Prepare guest
+        if: steps.base.outputs.ref != ''
+        run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Repeat the upstream gate
+        if: steps.base.outputs.ref != '' && inputs.upstream_repeat && inputs.upstream_repeat != '0'
+        env:
+          REPEAT: ${{ inputs.upstream_repeat }}
+        run: |
+          cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
+          for i in $(seq "$REPEAT"); do
+            for side in candidate base; do
+              dir=.; [ "$side" = base ] && dir="$RUNNER_TEMP/base"
+              if timeout 900 make -C "$dir" test-arm64-upstream RELEASE_BUILD_DIR="$([ "$side" = base ] && echo build || echo build-arm64-linux)" \
+                  DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                  >"$OUT/upstream-$side-$i.log" 2>&1; then r=PASS; else r="FAIL: $(grep -m1 -E 'workers clean|FAIL|failed' "$OUT/upstream-$side-$i.log")"; fi
+              echo "upstream $side run $i: $r" | tee -a "$OUT/upstream-repeat.txt"
+            done
+          done
+
+      - name: Paired timing
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
+        env:
+          ONLY: ${{ steps.base.outputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py ab --a "$RUNNER_TEMP/base/build/ish" --b build-arm64-linux/ish \
+            --a-label "$(git -C "$RUNNER_TEMP/base" rev-parse --short HEAD)" --b-label "$(git rev-parse --short HEAD)" \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps "$AB_REPS" ${ONLY:+--only "$ONLY"}
+
+      - name: Engine JIT on and off
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
+        run: |
+          python3 -I tests/profile/profile.py reps --ish build-arm64-linux/ish --label "$(git rev-parse --short HEAD)" \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps 3 --only "$JIT_ONLY"
+
+      - name: Regression targets on the candidate
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
+        run: |
+          # Static-fixture targets with native oracles. They default to a
+          # Debian fakefs; the fixtures are static, so the Alpine guest serves.
+          cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
+          status=0
+          for t in test-arm64-upstream test-arm64-load64-fault-pc test-arm64-poke-stress test-arm64-fcvt-vector \
+                   test-arm64-proc-mem-seek test-arm64-scalar-saturation test-arm64-block-hash \
+                   test-arm64-proc-exit-race test-arm64-memory-policy; do
+            start=$(date +%s)
+            if timeout 900 make "$t" DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" REPORT_DIR="$OUT/make" >"$OUT/regress-$t.log" 2>&1; then
+              r=PASS
+            else
+              # Same target with the base build, to separate new failures
+              # from ones the base already has.
+              if timeout 900 make -C "$RUNNER_TEMP/base" "$t" RELEASE_BUILD_DIR=build \
+                  DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                  REPORT_DIR="$OUT/make" >"$OUT/regress-base-$t.log" 2>&1; then
+                r="FAIL (base passes)"; status=1
+              else
+                r="FAIL (base fails too)"
+              fi
+            fi
+            echo "$t: $r in $(( $(date +%s) - start ))s" | tee -a "$OUT/regress.txt"
+          done
+          exit $status
+
+      - name: Summary
+        if: always() && steps.base.outputs.ref != ''
+        run: |
+          {
+            echo "## Paired A/B timing"
+            echo
+            cat "$OUT/ab-commits.txt" 2>/dev/null || true
+            echo
+            cat "$OUT/ab.md" 2>/dev/null || true
+            echo
+            echo "### Engine JIT on and off"
+            echo
+            cat "$OUT/reps.md" 2>/dev/null || true
+            echo
+            echo '```'
+            cat "$OUT/regress.txt" "$OUT/upstream-repeat.txt" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload A/B reports
+        if: always() && steps.base.outputs.ref != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-ab
+          path: profile-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  attribution:
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build the exact block-profile binary
+        run: |
+          # Every block entry passes the C dispatcher, so ISH_BLOCK_PROF_FILE
+          # counts are exact (asbestos/asbestos.c, dump_block_prof).
+          meson setup build-exact -Dguest_arch=arm64 --buildtype=release \
+            -Dc_args='-g -DDISABLE_BLOCK_CHAINING=1 -DDISABLE_RET_CACHE=1'
+          ninja -C build-exact
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-exact/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Block profiles
+        run: |
+          python3 -I tests/profile/profile.py blockprof --ish build-exact/ish \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT"
+          cp "$RUNNER_TEMP/guest/guest.json" "$OUT/"
+
+      - name: Attribute to guest functions
+        if: always()
+        run: |
+          set -- 
+          for f in "$OUT"/*.blocks; do set -- "$@" "$(basename "$f" .blocks)=$f"; done
+          sudo python3 -I tests/profile/attribute.py --root "$RUNNER_TEMP/guest/native" --out "$OUT" "$@"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Guest function attribution"
+            echo
+            cat "$OUT/attribution.md" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload attribution
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-attribution
+          path: |
+            profile-out/*.json
+            profile-out/*.md
+            profile-out/*.log
+            profile-out/*.blocks
+          if-no-files-found: warn
+          retention-days: 30
+
+  bisect:
+    if: ${{ inputs.bisect_refs != '' && inputs.bisect_refs != null }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build each commit
+        env:
+          REFS: ${{ inputs.bisect_refs }}
+        run: |
+          meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
+          ninja -C build-arm64-linux tools/fakefsify
+          mkdir -p "$OUT"
+          for ref in $REFS; do
+            sha=$(git rev-parse --short "$ref")
+            git worktree add --detach "$RUNNER_TEMP/wt-$sha" "$ref"
+            (cd "$RUNNER_TEMP/wt-$sha" && meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
+            echo "$sha $(git log -1 --format=%s "$ref")" | tee -a "$OUT/bisect-refs.txt"
+            echo "$sha=$RUNNER_TEMP/wt-$sha/build/ish" >> "$RUNNER_TEMP/bins.txt"
+          done
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Time the builds
+        env:
+          ONLY: ${{ inputs.bisect_only }}
+        run: |
+          python3 -I tests/profile/profile.py multi --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" \
+            --reps 2 --only "$ONLY" $(cat "$RUNNER_TEMP/bins.txt")
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Build bisect"; echo; cat "$OUT/bisect-refs.txt" 2>/dev/null; echo; cat "$OUT/multi.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-bisect
+          path: profile-out
+          if-no-files-found: warn
+          retention-days: 30

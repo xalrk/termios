@@ -59,11 +59,33 @@ __thread volatile uint64_t jit_last_x10 = 0;
 __thread volatile int jit_crash_count = 0;
 volatile bool g_trace_faults = false;
 
+#ifdef ISH_PROFILE_COUNTERS
+static void prof_count_interrupt(int interrupt) {
+    switch (interrupt) {
+        case INT_SYSCALL: prof_add(PROF_INT_SYSCALL, 1); break;
+        case INT_TIMER: prof_add(PROF_INT_TIMER, 1); break;
+        case INT_GPF: prof_add(PROF_INT_GPF, 1); break;
+        default: prof_add(PROF_INT_OTHER, 1); break;
+    }
+}
+static void handle_interrupt_counted(int interrupt);
+void handle_interrupt(int interrupt) {
+    uint64_t start = prof_now_ns();
+    prof_count_interrupt(interrupt);
+    handle_interrupt_counted(interrupt);
+    prof_add(PROF_HANDLE_INTERRUPT_NS, prof_now_ns() - start);
+}
+#define handle_interrupt handle_interrupt_counted
+static
+#endif
 void handle_interrupt(int interrupt) {
     struct cpu_state *cpu = &current->cpu;
     if (interrupt == INT_SYSCALL) {
         // ARM64: syscall number in x8, args in x0-x5, return in x0
         unsigned syscall_num = cpu->regs[8];
+#ifdef ISH_PROFILE_COUNTERS
+        uint64_t prof_syscall_start = prof_now_ns();
+#endif
         // Snapshot for SA_RESTART: x0 (first arg) is about to be clobbered by
         // the return value; save it and the number so an interrupted syscall
         // can be re-executed if a SA_RESTART signal is delivered.
@@ -202,6 +224,13 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+#ifdef ISH_PROFILE_COUNTERS
+        prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
+        if ((int64_t) cpu->regs[0] == _ENOSYS || (int32_t) cpu->regs[0] == _ENOSYS)
+            prof_census("syscall", syscall_num, current->comm);
+        else if (syscall_num == 29 && ((int32_t) cpu->regs[0] == _ENOTTY || (int32_t) cpu->regs[0] == _EINVAL))
+            prof_census("ioctl", (uint32_t) cpu->regs[1], current->comm);
+#endif
         // [T-ish-group-null-post-syscall-crash] The syscall we just ran may have
         // left this thread orphaned: a blocking syscall (futex/poll/wait) can
         // return right as another thread's do_exit_group() safety valve
@@ -696,6 +725,9 @@ void handle_interrupt(int interrupt) {
                 ill_insn |= (uint32_t)b << (i * 8);
             }
             printk("%d illegal instruction at 0x%llx: insn=0x%08x\n", current->pid, (unsigned long long)cpu->pc, ill_insn);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_census("insn", ill_insn, current->comm);
+#endif
         }
         printk("\n");
         dump_stack(8);
@@ -744,6 +776,9 @@ void handle_interrupt(int interrupt) {
         wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
     unlock(&group->lock);
 }
+#ifdef ISH_PROFILE_COUNTERS
+#undef handle_interrupt
+#endif
 
 void dump_maps(void) {
     extern void proc_maps_dump(struct task *task, struct proc_data *buf);

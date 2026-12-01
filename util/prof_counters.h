@@ -1,0 +1,81 @@
+#ifndef UTIL_PROF_COUNTERS_H
+#define UTIL_PROF_COUNTERS_H
+
+// Coarse runtime counters for profiling builds. Compiled in only with
+// -DISH_PROFILE_COUNTERS=1; ordinary builds see empty macros. The report is
+// written at host exit to $ISH_PROFILE_COUNTERS_FILE.<host pid>, or to stderr.
+
+#ifdef ISH_PROFILE_COUNTERS
+#include <stdatomic.h>
+#include <stdint.h>
+#include <time.h>
+
+enum prof_counter {
+    PROF_RUN_TO_INTERRUPT,
+    PROF_INT_SYSCALL,
+    PROF_INT_TIMER,
+    PROF_INT_GPF,
+    PROF_INT_JIT_CRASH,
+    PROF_INT_OTHER,
+    PROF_HANDLE_INTERRUPT_NS,
+    PROF_SYSCALL_NS,
+    PROF_TLB_MISS_READ,
+    PROF_TLB_MISS_WRITE,
+    PROF_TLB_MISS_SEGV,
+    PROF_TLB_FLUSH,
+    PROF_TLB_CROSS_PAGE,
+    PROF_DIRTY_PAGE_CHECKS,
+    PROF_DIRTY_PAGE_SLOW,
+    PROF_INVALIDATE_RANGE_CALLS,
+    PROF_INVALIDATE_BLOCKS,
+    PROF_INVALIDATE_OTHER_PAGE_BLOCKS,
+    PROF_INVALIDATE_GEN_BUMPS,
+    PROF_CACHE_RESET_GEN,
+    PROF_CACHE_RESET_MEM_CHANGES,
+    PROF_CACHE_RESET_CRASH,
+    PROF_BLOCK_COMPILE,
+    PROF_BLOCK_COMPILE_NS,
+    PROF_JETSAM_FREED,
+    PROF_MUTEX_CONTENDED,
+    PROF_MUTEX_WAIT_NS,
+    PROF_RDLOCK_CONTENDED,
+    PROF_RDLOCK_WAIT_NS,
+    PROF_WRLOCK_WAITS,
+    PROF_WRLOCK_SPINS,
+    PROF_WRLOCK_WAIT_NS,
+    // C-dispatcher entries by the terminator of the block that just ran.
+    PROF_EXIT_RET,
+    PROF_EXIT_BR,
+    PROF_EXIT_BLR,
+    PROF_EXIT_DIRECT,
+    PROF_EXIT_OTHER,
+    PROF_COUNT,
+};
+
+extern _Atomic uint64_t prof_counters[PROF_COUNT];
+
+static inline void prof_add(enum prof_counter counter, uint64_t value) {
+    atomic_fetch_add_explicit(&prof_counters[counter], value, memory_order_relaxed);
+}
+
+static inline uint64_t prof_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000u + (uint64_t) ts.tv_nsec;
+}
+
+void prof_syscall(unsigned num, uint64_t ns);
+void prof_lock_wait(const char *file, int line, int kind, uint64_t ns);
+// Census of what the guest asked for and did not get: kind is "syscall"
+// (returned ENOSYS), "ioctl" (ENOTTY or EINVAL; code is the request) or
+// "insn" (undefined-instruction trap; code is the instruction word).
+void prof_census(const char *kind, uint64_t code, const char *comm);
+
+#define PROF_ADD(counter, value) prof_add(counter, value)
+#define PROF_NOW() prof_now_ns()
+#else
+#define PROF_ADD(counter, value) ((void) 0)
+#define PROF_NOW() ((uint64_t) 0)
+#endif
+
+#endif

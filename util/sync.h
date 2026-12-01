@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include "misc.h"
 #include "debug.h"
+#include "util/prof_counters.h"
 
 // locks, implemented using pthread
 
@@ -44,7 +45,15 @@ static inline void lock_init(lock_t *lock) {
 #define LOCK_INITIALIZER {PTHREAD_MUTEX_INITIALIZER, 0}
 #endif
 static inline void __lock(lock_t *lock, __attribute__((unused)) const char *file, __attribute__((unused)) int line) {
+#ifdef ISH_PROFILE_COUNTERS
+    if (pthread_mutex_trylock(&lock->m) != 0) {
+        uint64_t start = prof_now_ns();
+        pthread_mutex_lock(&lock->m);
+        prof_lock_wait(file, line, 0, prof_now_ns() - start);
+    }
+#else
     pthread_mutex_lock(&lock->m);
+#endif
     lock->owner = pthread_self();
 #if LOCK_DEBUG
     assert(lock->debug.initialized);
@@ -139,7 +148,16 @@ static inline void wrlock_destroy(wrlock_t *lock) {
     if (pthread_rwlock_destroy(&lock->l) != 0) __builtin_trap();
 }
 static inline void read_wrlock(wrlock_t *lock) {
+#ifdef ISH_PROFILE_COUNTERS
+    if (pthread_rwlock_tryrdlock(&lock->l) != 0) {
+        uint64_t start = prof_now_ns();
+        if (pthread_rwlock_rdlock(&lock->l) != 0) __builtin_trap();
+        prof_add(PROF_RDLOCK_CONTENDED, 1);
+        prof_add(PROF_RDLOCK_WAIT_NS, prof_now_ns() - start);
+    }
+#else
     if (pthread_rwlock_rdlock(&lock->l) != 0) __builtin_trap();
+#endif
     assert(lock->val >= 0);
     lock->val++;
 }
@@ -193,13 +211,26 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     if (pthread_rwlock_trywrlock(&lock->l) != 0) {
         atomic_fetch_add(&lock->writers, 1);
         long pause_ns = 1000;
+#ifdef ISH_PROFILE_COUNTERS
+        uint64_t spins = 0, start = prof_now_ns();
+#endif
         do {
+#ifdef ISH_PROFILE_COUNTERS
+            spins++;
+#endif
             const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
             nanosleep(&pause, NULL);
             if (pause_ns < 100000)
                 pause_ns *= 2;
         } while (pthread_rwlock_trywrlock(&lock->l) != 0);
         atomic_fetch_sub(&lock->writers, 1);
+#ifdef ISH_PROFILE_COUNTERS
+        uint64_t waited = prof_now_ns() - start;
+        prof_add(PROF_WRLOCK_WAITS, 1);
+        prof_add(PROF_WRLOCK_SPINS, spins);
+        prof_add(PROF_WRLOCK_WAIT_NS, waited);
+        prof_lock_wait(file, line, 2, waited);
+#endif
     }
     assert(lock->val == 0);
     lock->val = -1;
