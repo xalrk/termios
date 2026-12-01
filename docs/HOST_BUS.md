@@ -497,7 +497,8 @@ A key's policy can open an approval window: `window:N` (1 to 5 minutes) means
 that after one signature approved in both steps, signatures with that key
 skip both prompts for N minutes, by reusing the evaluated authentication
 context; the default is `ask`, every time. The window ends early when the key's
-policy changes, when it is deleted, or when TermiOS is suspended. Face ID on
+policy changes, when it is deleted, or when TermiOS is suspended. A window
+skips prompts only: safe mode or `ssh.sign` set to `off` still refuses. Face ID on
 its own is passive (looking at the phone is enough), which is why the
 consent tap comes first unless a window is open.
 
