@@ -23,8 +23,12 @@ chmod_exec ok chmod 755 and run a script on the mount
 host_exec_bit ok A file made executable on the host is executable in the guest
 exec_rw ok Run a host-executable script (./file and sh file) and a static binary from a read-write mount; access(X_OK) agrees
 exec_ro ok The same from a read-only mount
-noexec_rw ok A host file without an execute bit fails with EACCES (126) on a read-write mount, and access(X_OK) says so
-noexec_ro ok The same on a read-only mount
+noexec_rw no As root, a host file without an execute bit fails with EACCES (126) on a read-write mount; root passes every access check in the emulator
+noexec_ro no The same as root on a read-only mount
+exec_user_rw ok As user nobody, run the script and the binary from a read-write mount; access(X_OK) agrees
+exec_user_ro ok The same as nobody from a read-only mount
+noexec_user_rw ok As nobody, a file without an execute bit fails with EACCES (126), and access(X_OK) says so
+noexec_user_ro ok The same as nobody on a read-only mount
 new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount

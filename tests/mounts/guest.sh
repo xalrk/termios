@@ -122,10 +122,27 @@ t_noexec() { # DIR
     test "$status" = 126 && case $acc in *"access Permission denied, faccessat Permission denied"*) return 0 ;; esac
     return 1
 }
+# The same as an ordinary user: root passes every access check in the
+# emulator (kernel/fs.c access_check), execute included.
+as_user() { su -s /bin/sh nobody -c "$1" 2>&1; }
+t_exec_user() { # DIR
+    out=$(as_user "cd '$1' && ./run-script.sh && sh run-script.sh && ./probe-bin mtime run-script.sh > /dev/null && $P access run-script.sh") || { echo "$out"; return 1; }
+    echo "$out" | tr '\n' ' '
+}
+t_noexec_user() { # DIR
+    out=$(as_user "cd '$1' && ./noexec.sh; echo \"status \$?\"; $P access noexec.sh")
+    echo "$out" | tr '\n' ' '
+    case $out in *"status 126"*"access Permission denied, faccessat Permission denied"*) return 0 ;; esac
+    return 1
+}
 t_exec_rw() { t_exec $M; }
 t_exec_ro() { t_exec $R; }
 t_noexec_rw() { t_noexec $M; }
 t_noexec_ro() { t_noexec $R; }
+t_exec_user_rw() { t_exec_user $M; }
+t_exec_user_ro() { t_exec_user $R; }
+t_noexec_user_rw() { t_noexec_user $M; }
+t_noexec_user_ro() { t_noexec_user $R; }
 t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
 t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
 t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
@@ -328,7 +345,7 @@ elif [ "$PHASE" = 1 ]; then
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
-            chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
+            chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro exec_user_rw exec_user_ro noexec_user_rw noexec_user_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
             symlink_outside host_symlink host_symlink_escape see_swap link_unseen long_host_path link_out_refused hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
