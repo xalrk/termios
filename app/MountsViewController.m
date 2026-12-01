@@ -3,6 +3,7 @@
 //  iSH
 //
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "MountsViewController.h"
 #import "iOSFS.h"
 
@@ -30,8 +31,7 @@
 }
 
 - (void)addMount:(id)sender {
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[ @"public.folder" ]
-                                                                                                    inMode:UIDocumentPickerModeOpen];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ UTTypeFolder ]];
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
