@@ -128,7 +128,7 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
 @implementation Terminal
 @synthesize webView = _webView;
 
-static const int BUF_SIZE = 1<<14;
+static const int BUF_SIZE = 1<<16;
 static const NSUInteger REPLAY_SIZE = 256 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;

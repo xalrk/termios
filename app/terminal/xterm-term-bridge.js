@@ -270,6 +270,30 @@ const TerminalBridgeHelpers = (() => {
         };
     }
 
+    // Watermark flow control: add() resolves at once while the bytes waiting
+    // are at or below highWater, otherwise once done() brings them down to
+    // lowWater.
+    function createFlowControl(highWater, lowWater) {
+        let pending = 0;
+        const waiters = [];
+        return {
+            get pending() {
+                return pending;
+            },
+            add(bytes) {
+                pending += bytes;
+                if (pending <= highWater)
+                    return Promise.resolve();
+                return new Promise((resolve) => waiters.push(resolve));
+            },
+            done(bytes) {
+                pending = Math.max(0, pending - bytes);
+                if (pending <= lowWater)
+                    waiters.splice(0).forEach((resolve) => resolve());
+            },
+        };
+    }
+
     // Shell integration (OSC 133): A prompt start, B command start, C
     // output start, D command end. Marks are {type, line} in buffer lines.
     // The prompt line above or below `from`, or null.
@@ -304,7 +328,7 @@ const TerminalBridgeHelpers = (() => {
     }
 
     return {
-        cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
+        createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -408,6 +432,9 @@ if (typeof module === 'object' && module.exports)
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
     let shellMarks = [];
+    // Up to 512 KiB may wait in xterm.js's parser before the app is told to
+    // hold further output; it goes on below 128 KiB.
+    const outputFlow = TerminalBridgeHelpers.createFlowControl(512 * 1024, 128 * 1024);
     const notificationLimiter = TerminalBridgeHelpers.createRateLimiter(3, 20000);
 
     // ── Terminal setup ────────────────────────────────────────────────────────
@@ -583,17 +610,21 @@ if (typeof module === 'object' && module.exports)
     }
 
     window.exports = {
-        // Resolves once xterm.js has parsed the data, which is when the app
-        // sends the next chunk, so a flood of output waits for the terminal
-        // instead of queueing in the web view.
+        // The app sends the next chunk when this settles: at once while
+        // little output is waiting to be parsed, otherwise when xterm.js has
+        // caught up, so a flood waits for the terminal instead of queueing
+        // without bound in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            return new Promise((resolve) => {
-                term.write(bytes, () => {
-                    afterWrite();
-                    resolve();
-                });
+            const ready = outputFlow.add(bytes.length);
+            term.write(bytes, () => {
+                afterWrite();
+                outputFlow.done(bytes.length);
             });
+            return ready;
+        },
+        pendingOutput() {
+            return outputFlow.pending;
         },
         getSize() {
             return [term.cols, term.rows];

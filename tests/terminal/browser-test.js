@@ -316,17 +316,26 @@ async function main() {
             expectEqual(await inputs(), '', 'no reply');
         });
 
-        await check('write settles only after the data is parsed', async () => {
-            await write(`${ESC}[2J${ESC}[H`);
+        await check('output flow control keeps the parser backlog bounded', async () => {
+            await write(`${ESC}c`);
             await settle();
-            const position = await devtools.evaluate(`(async () => {
-                const chunk = 'y'.repeat(16384);
-                for (let i = 0; i < 64; i++)
+            const result = await devtools.evaluate(`(async () => {
+                const chunk = 'y'.repeat(65536);
+                let most = 0;
+                const started = performance.now();
+                for (let i = 0; i < 128; i++) {
                     await exports.write(chunk);
-                await exports.write('${ESC}[2J${ESC}[3;7H');
-                return exports.cursorPosition();
+                    most = Math.max(most, exports.pendingOutput());
+                }
+                await new Promise((resolve) => { const wait = () => exports.pendingOutput() === 0 ? resolve() : setTimeout(wait, 5); wait(); });
+                return {most, megabytesPerSecond: 8 / ((performance.now() - started) / 1000)};
             })()`);
-            expectEqual(position, [6, 2], 'cursor after the last chunk');
+            if (result.most > 512 * 1024 + 65536)
+                throw new Error(`backlog reached ${result.most} bytes`);
+            if (result.megabytesPerSecond < 5)
+                throw new Error(`only ${result.megabytesPerSecond.toFixed(1)} MB/s`);
+            await write(`${ESC}c`);
+            await settle();
         });
 
         await check('a tap clicks when mouse reporting is on, and only then', async () => {

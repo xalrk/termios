@@ -275,3 +275,25 @@ test('the last command output range', () => {
     assert.equal(helpers.lastOutputRange([{type: 'A', line: 0}], 3), null);
     assert.equal(helpers.lastOutputRange([{type: 'C', line: -1}], 3), null);
 });
+
+test('flow control holds writers above the high-water mark until the low one', async () => {
+    const flow = helpers.createFlowControl(100, 40);
+    let released = 0;
+    await flow.add(60);
+    await flow.add(40);
+    assert.equal(flow.pending, 100);
+    const held = flow.add(30).then(() => released++);
+    const held2 = flow.add(10).then(() => released++);
+    await Promise.resolve();
+    assert.equal(released, 0);
+    flow.done(60);
+    await Promise.resolve();
+    assert.equal(released, 0, 'still above the low-water mark');
+    flow.done(40);
+    await held;
+    await held2;
+    assert.equal(released, 2);
+    assert.equal(flow.pending, 40);
+    flow.done(1000);
+    assert.equal(flow.pending, 0);
+});
