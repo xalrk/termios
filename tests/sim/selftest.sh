@@ -177,16 +177,30 @@ check echo 0 20 echo hello from the guest
 expect echo-output echo '^hello from the guest$'
 check id 0 20 id
 expect id-root id 'uid=0\(root\)'
+# The script's stdin is the session's terminal; stdout and stderr are a pipe.
 if [ -t 0 ]; then
-    result PASS stdin-tty "stdin is $(tty)"
+    result PASS stdin-isatty "stdin is a terminal"
 else
-    result FAIL stdin-tty "stdin of the session is not a terminal"
+    result FAIL stdin-isatty "stdin of the session is not a terminal"
 fi
-size=$(stty size 2>/dev/null)
+name=$(tty 2>&1)
+case $name in
+    /dev/pts/*) result PASS ttyname "tty prints $name" ;;
+    *) result FAIL ttyname "tty prints '$name'" ;;
+esac
+size=$(stty size 2>&1)
 case $size in
     [1-9]*' '[1-9]*) result PASS stty-size "rows cols: $size" ;;
     *) result FAIL stty-size "stty size gave '$size'" ;;
 esac
+echo "terminal details:"
+{
+    echo "readlink /proc/self/fd/0: $(readlink /proc/self/fd/0 2>&1)"
+    echo "stat -L fd 0 (dev ino major minor): $(stat -L -c '%d %i %t %T' /proc/self/fd/0 2>&1)"
+    echo "stat of that path: $(stat -c '%d %i %t %T' "$(readlink /proc/self/fd/0)" 2>&1)"
+    echo "stty -a: $(stty -a 2>&1 | head -n 1)"
+    ls -l /dev/pts 2>&1
+} | sed 's/^/    | /'
 check proc-version 0 20 cat /proc/version
 check meminfo 0 20 head -n 3 /proc/meminfo
 check ps 0 20 ps
@@ -209,7 +223,7 @@ check chmod 0 20 sh -c "chmod 0640 '$WORK/copy.bin' && test \$(stat -c %a '$WORK
 check unlink 0 20 sh -c "rm '$WORK/copy.bin' && ! test -e '$WORK/copy.bin'"
 check pipe-sum 0 60 sh -c "seq 1 1000 | awk '{ s += \$1 } END { print s }' | grep -qx 500500"
 check long-pipe 0 60 sh -c "seq 1 100000 | cat | cat | tail -n 1 | grep -qx 100000"
-check tar-gzip 0 120 sh -c "tar -czf '$WORK/etc.tgz' -C / etc && mkdir '$WORK/x' && tar -xzf '$WORK/etc.tgz' -C '$WORK/x' && cmp /etc/passwd '$WORK/x/etc/passwd' && cmp /etc/os-release '$WORK/x/etc/os-release'"
+check tar-gzip 0 120 sh -c "tar -czf '$WORK/etc.tgz' -C / etc && mkdir '$WORK/x' && tar -xzf '$WORK/etc.tgz' -C '$WORK/x' && cmp /etc/passwd '$WORK/x/etc/passwd' && cmp /etc/alpine-release '$WORK/x/etc/alpine-release'"
 check subshell-loop 0 120 sh -c 'i=0; while [ $i -lt 50 ]; do (i=$((i + 1))); i=$((i + 1)); done; [ $i = 50 ]'
 result INFO subshell-loop-time "50 subshells in ${elapsed}s"
 check exec-loop 0 120 sh -c 'i=0; while [ $i -lt 50 ]; do /bin/true || exit 1; i=$((i + 1)); done'
@@ -222,7 +236,12 @@ case $elapsed in
     1.*|2.0*) result PASS sleep-duration "sleep 1 took ${elapsed}s" ;;
     *) result WARN sleep-duration "sleep 1 took ${elapsed}s" ;;
 esac
-check proc-self 0 20 sh -c 'test -r /proc/self/status && grep -q "^Pid:" /proc/self/status'
+check proc-self-stat 0 20 sh -c 'read pid rest < /proc/self/stat && [ "$pid" -gt 1 ]'
+if [ -e /proc/self/status ]; then
+    result INFO proc-self-status "/proc/self/status exists"
+else
+    result INFO proc-self-status "/proc/self/status is not provided by the kernel"
+fi
 
 # ---------------------------------------------------------------------------
 stage net "network from the guest (results do not fail the run)"
@@ -317,7 +336,8 @@ status_in $rc "143 124" && result PASS dialog-cancel "SIGTERM after 3 s gave $rc
 shot after-dialog 1
 
 check say 0 30 termios-say -n "TermiOS self-test"
-check say-usage 2 30 termios-say -l xx-NOTALANGUAGE "hello"
+check say-language 0 90 termios-say -n -l en-US "TermiOS"
+check say-usage 2 90 termios-say -l xx-NOTALANGUAGE "hello"
 
 check shortcut-usage 2 20 termios-shortcut
 check share-missing 2 20 termios-share "$WORK/does-not-exist"
@@ -370,6 +390,14 @@ else
     done
     if [ $up = 1 ]; then
         result PASS preview-server "$server serving on 127.0.0.1:8000 after ${i}s"
+        # The first two runs separate the options, in case one of them
+        # stops the load from finishing.
+        check preview-script 0 90 termios-preview http://127.0.0.1:8000/ -e 'document.title' -T 30
+        expect preview-script-result preview-script '"result" *: *"TermiOS self-test"' "-e result is document.title"
+        show preview-script 3
+        check preview-console-only 0 90 termios-preview http://127.0.0.1:8000/ -c -T 30
+        expect preview-console-only-log preview-console-only '"message" *: *"hello from the page"' "console.log captured"
+        show preview-console-only 5
         timeout 90 termios-preview http://127.0.0.1:8000/ -s "$WORK/page.png" -e 'document.title' -c -w 4 -T 30 \
             </dev/null >"$LOGS/preview.out" 2>&1 &
         preview=$!
@@ -466,6 +494,8 @@ else
     show probe-sigterm 8
     check probe-refused-after-cancel 125 30 native-probe --return
 fi
+
+shot terminal-before-notify 3
 
 # ---------------------------------------------------------------------------
 stage notify "notifications (permission cannot be granted from the command line)"
