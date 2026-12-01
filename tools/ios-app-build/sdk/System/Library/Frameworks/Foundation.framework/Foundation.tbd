@@ -8,11 +8,10 @@ targets:         [ arm64-ios, arm64-ios-simulator ]
 install-name:    '/System/Library/Frameworks/Foundation.framework/Foundation'
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
-    symbols:         [ _NSDefaultRunLoopMode, _NSHomeDirectory,
-                       _NSRunLoopCommonModes, _NSStringFromClass ]
+    symbols:         [ _NSHomeDirectory, _NSStringFromClass ]
     objc-classes:    [ NSBundle, NSFileManager, NSHTTPURLResponse, NSIndexPath,
-                       NSJSONSerialization, NSOperationQueue, NSProcessInfo,
-                       NSRunLoop, NSString, NSTimer, NSURLRequest, NSURLResponse,
-                       NSURLSession, NSURLSessionDataTask, NSURLSessionTask,
-                       NSValue ]
+                       NSJSONSerialization, NSLayoutConstraint, NSNotification,
+                       NSNotificationCenter, NSOperationQueue, NSProcessInfo,
+                       NSString, NSURLRequest, NSURLResponse, NSURLSession,
+                       NSURLSessionDataTask, NSURLSessionTask, NSValue ]
 ...

@@ -156,7 +156,7 @@ MINISDK_CLASS(CoreFoundation, 2.0)
 - (void)setObject:(id)value forKey:(NSString *)key;
 @end
 
-MINISDK_CLASS(Foundation, 2.0)
+MINISDK_CLASS(CoreFoundation, 2.0)
 @interface NSTimer : NSObject
 + (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)interval
                                     repeats:(BOOL)repeats
@@ -164,16 +164,16 @@ MINISDK_CLASS(Foundation, 2.0)
 - (void)invalidate;
 @end
 
-MINISDK_CLASS(Foundation, 2.0)
+MINISDK_CLASS(CoreFoundation, 2.0)
 @interface NSRunLoop : NSObject
 + (NSRunLoop *)mainRunLoop;
 + (NSRunLoop *)currentRunLoop;
 @end
 
-MINISDK_DATA(Foundation, 2.0) extern NSString *const NSRunLoopCommonModes;
-MINISDK_DATA(Foundation, 2.0) extern NSString *const NSDefaultRunLoopMode;
+MINISDK_DATA(CoreFoundation, 2.0) extern NSString *const NSRunLoopCommonModes;
+MINISDK_DATA(CoreFoundation, 2.0) extern NSString *const NSDefaultRunLoopMode;
 
-MINISDK_CLASS(CoreFoundation, 2.0)
+MINISDK_CLASS(Foundation, 2.0)
 @interface NSNotification : NSObject
 - (NSString *)name;
 - (id)object;
@@ -182,7 +182,7 @@ MINISDK_CLASS(CoreFoundation, 2.0)
 
 @class NSOperationQueue;
 
-MINISDK_CLASS(CoreFoundation, 2.0)
+MINISDK_CLASS(Foundation, 2.0)
 @interface NSNotificationCenter : NSObject
 + (NSNotificationCenter *)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;

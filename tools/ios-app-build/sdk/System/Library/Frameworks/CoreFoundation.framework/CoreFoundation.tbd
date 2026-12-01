@@ -9,8 +9,9 @@ install-name:    '/System/Library/Frameworks/CoreFoundation.framework/CoreFounda
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
     symbols:         [ ___CFConstantStringClassReference, ___NSArray0__,
-                       ___NSDictionary0__ ]
+                       _NSDefaultRunLoopMode, ___NSDictionary0__,
+                       _NSRunLoopCommonModes ]
     objc-classes:    [ NSArray, NSData, NSDate, NSDictionary, NSError,
-                       NSMutableArray, NSNotification, NSNotificationCenter,
-                       NSNumber, NSURL, NSUserDefaults ]
+                       NSMutableArray, NSNumber, NSRunLoop, NSTimer, NSURL,
+                       NSUserDefaults ]
 ...

@@ -147,8 +147,8 @@ MINISDK_DATA(UIKit, 4.0) extern NSString *const UIApplicationDidEnterBackgroundN
 MINISDK_DATA(UIKit, 4.0) extern NSString *const UIApplicationWillEnterForegroundNotification;
 MINISDK_DATA(UIKit, 2.0) extern NSString *const UIApplicationDidBecomeActiveNotification;
 
-/* Auto Layout anchors. */
-MINISDK_CLASS(UIKit, 6.0)
+/* Auto Layout. NSLayoutConstraint is exported by Foundation on iOS. */
+MINISDK_CLASS(Foundation, 6.0)
 @interface NSLayoutConstraint : NSObject
 + (void)activateConstraints:(NSArray *)constraints MINISDK_IOS(8.0);
 - (void)setConstant:(CGFloat)constant;
