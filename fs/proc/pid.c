@@ -126,8 +126,10 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
 }
 
 // Pages of the address space as Linux counts them for VmSize, VmData and
-// VmStk: mapped pages plus the pages of lazy reservations. Resident pages and
-// the peak size are not recorded, so there is no VmRSS, VmHWM or VmPeak.
+// VmStk: mapped pages plus the whole of each lazy reservation, committed or
+// not (Linux counts MAP_NORESERVE mappings the same way). Written anonymous
+// pages are known (P_CHARGED) but resident file pages and the peak size are
+// not, so there is no VmRSS, VmHWM or VmPeak.
 struct proc_vm_pages {
     uint64_t size, data, stack;
 };
@@ -136,6 +138,26 @@ static bool proc_vm_data_flags(unsigned flags) {
     return (flags & P_WRITE) && !(flags & (P_SHARED | P_GROWSDOWN));
 }
 
+// The end of the stretch from page on that is either all inside one
+// reservation (*reserved) or in none.
+static page_t proc_vm_stretch_end(struct mem *mem, page_t page, bool *reserved) {
+    page_t end = MEM_PAGES;
+    *reserved = false;
+    for (struct mem_reservation *r = mem->reservations; r != NULL; r = r->next) {
+        if (r->pages == 0)
+            continue;
+        if (page >= r->start && page - r->start < r->pages) {
+            *reserved = true;
+            return r->start + r->pages;
+        }
+        if (r->start > page && r->start < end)
+            end = r->start;
+    }
+    return end;
+}
+
+// Called without pids_lock, with a reference on the mm. The reservation
+// list is searched once per stretch of pages, not once per page.
 static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
     read_wrlock(&mem->lock);
     for (struct mem_reservation *r = mem->reservations; r != NULL; r = r->next) {
@@ -143,11 +165,16 @@ static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
         if (proc_vm_data_flags(r->flags))
             vm->data += r->pages;
     }
-    page_t page = 0;
+    page_t page = 0, stretch_end = 0;
+    bool reserved = false;
+    if (mem_pt(mem, page) == NULL)
+        mem_next_page(mem, &page);
     while (page < MEM_PAGES) {
+        if (page >= stretch_end)
+            stretch_end = proc_vm_stretch_end(mem, page, &reserved);
         struct pt_entry *pt = mem_pt(mem, page);
         // Pages mapped inside a reservation are counted with it above.
-        if (pt != NULL && mem_find_reservation(mem, page) == NULL) {
+        if (pt != NULL && !reserved) {
             vm->size++;
             if (pt->flags & P_GROWSDOWN)
                 vm->stack++;
@@ -209,10 +236,13 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     lock(&task->general_lock);
     memcpy(comm, task->comm, sizeof(comm));
     comm[sizeof(comm) - 1] = '\0';
-    bool has_mm = task->mm != NULL && task->mem != NULL;
-    if (has_mm)
-        proc_vm_count(task->mem, &vm);
+    // The address space is walked after pids_lock is dropped: a big one
+    // takes a while, and pids_lock stops every fork, exit and kill.
+    struct mm *mm = task->mm != NULL && task->mem != NULL ? task->mm : NULL;
+    if (mm != NULL)
+        mm_retain(mm);
     unlock(&task->general_lock);
+    bool has_mm = mm != NULL;
 
     lock(&task->group->lock);
     // A process reading its own status is running, not in a system call.
@@ -239,6 +269,10 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     unsigned fdsize = files->size;
     unlock(&files->lock);
     fdtable_release(files);
+    if (mm != NULL) {
+        proc_vm_count(&mm->mem, &vm);
+        mm_release(mm);
+    }
 
     proc_printf(buf, "Name:\t");
     for (const char *c = comm; *c; c++) {
