@@ -209,6 +209,8 @@ jobs:
           data=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data)
           mkdir -p "$data/Documents/SelfTest"
           cp tests/sim/selftest.sh "$data/Documents/SelfTest/script.sh"
+          mkdir -p "$data/Documents/SelfTest/files"
+          cp tests/guest-commands/run.sh "$data/Documents/SelfTest/files/guest-commands.sh"
           echo "APP_DATA=$data" >> "$GITHUB_ENV"
           echo "app data container: $data"
           xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP" || echo "no container for $APP_GROUP"

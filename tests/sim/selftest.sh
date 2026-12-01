@@ -474,6 +474,29 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+stage suite "tests/guest-commands/run.sh, the command checks kept with the commands"
+
+if [ -f "$D/files/guest-commands.sh" ]; then
+    timeout 900 sh "$D/files/guest-commands.sh" "$WORK/guest-commands" </dev/null >"$LOGS/suite.out" 2>&1
+    rc=$?
+    while IFS= read -r line; do
+        case $line in
+            PASS\ *|FAIL\ *|SKIP\ *)
+                verdict=${line%% *}
+                text=${line#* }
+                result "$verdict" "$(printf '%s' "${text%% (*}" | tr ' /' '--')" "$text" ;;
+        esac
+    done <"$LOGS/suite.out"
+    if [ $rc = 0 ]; then
+        result PASS suite-exit "exit 0: $(tail -n 1 "$LOGS/suite.out")"
+    else
+        result FAIL suite-exit "exit $rc: $(tail -n 1 "$LOGS/suite.out")"
+    fi
+else
+    result SKIP suite "files/guest-commands.sh was not supplied"
+fi
+
+# ---------------------------------------------------------------------------
 stage probe "native program NativeProbe.framework"
 
 if [ ! -f /usr/local/bin/native-probe ]; then
