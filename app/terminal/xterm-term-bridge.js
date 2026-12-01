@@ -51,7 +51,40 @@ const TerminalBridgeHelpers = (() => {
         return lines;
     }
 
-    return {preparePaste, wantsApplicationScroll, scrollLines};
+    // OSC 52 payload "<selections>;<base64>". Returns {query: true} for a
+    // read request, {text} for a write, or null when malformed or too large.
+    function parseOsc52(data, maxLength = 1 << 20) {
+        const value = String(data ?? '');
+        const split = value.indexOf(';');
+        if (split < 0)
+            return null;
+        const selections = value.slice(0, split);
+        const payload = value.slice(split + 1);
+        if (!/^[cpqs0-7]*$/.test(selections))
+            return null;
+        if (payload === '?')
+            return {query: true};
+        if (payload.length === 0 || payload.length > maxLength)
+            return null;
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload) || payload.length % 4 === 1)
+            return null;
+        let binary;
+        try {
+            binary = atob(payload);
+        } catch (error) {
+            return null;
+        }
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++)
+            bytes[i] = binary.charCodeAt(i);
+        try {
+            return {text: new TextDecoder('utf-8', {fatal: true}).decode(bytes)};
+        } catch (error) {
+            return null;
+        }
+    }
+
+    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52};
 })();
 
 if (typeof module === 'object' && module.exports)
@@ -193,6 +226,14 @@ if (typeof module === 'object' && module.exports)
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    term.parser.registerOscHandler(52, (data) => {
+        // Clipboard writes only. Read requests are ignored so that output
+        // cannot pull the clipboard contents into the terminal.
+        const request = TerminalBridgeHelpers.parseOsc52(data);
+        if (request && typeof request.text === 'string' && request.text.length > 0)
+            native.clipboardWrite(request.text);
+        return true;
+    });
 
     term.open(terminalElement);
     installNativeFocusAdapter();

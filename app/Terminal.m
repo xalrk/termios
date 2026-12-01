@@ -125,6 +125,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"sendInput"];
         [config.userContentController addScriptMessageHandler:self name:@"resize"];
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
+        [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
         // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
         CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
         _webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
@@ -207,6 +208,10 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [self sendInput:data];
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
+    } else if ([message.name isEqualToString:@"clipboardWrite"]) {
+        // OSC 52 from a program, such as a copy in tmux or an editor
+        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
+            UIPasteboard.generalPasteboard.string = message.body;
     } else if ([message.name isEqualToString:@"propUpdate"]) {
         if (![message.body isKindOfClass:NSArray.class])
             return;
