@@ -312,8 +312,10 @@ static const NSUInteger kMaximumSessions = 9;
 #if !ISH_LINUX
 // login keeps only TERM from the environment above, so values a login shell
 // should still get go in a file that /etc/profile.d/termios-terminal.sh
-// reads and deletes: /run/termios/session-<pid>, one NAME=value per line.
-// The shell keeps the session's pid because busybox login execs it.
+// reads and deletes: /run/termios-session/session-<pid>, one NAME=value per
+// line. The shell keeps the session's pid because busybox login execs it.
+// The directory is only used for this; /run/termios is where the session
+// journal mounts its status files.
 - (void)writeSessionStartFileForPid:(int)pid {
     NSMutableString *contents = [NSMutableString new];
     for (NSString *variable in self.sessionEnvironment) {
@@ -328,8 +330,8 @@ static const NSUInteger kMaximumSessions = 9;
     if (contents.length == 0)
         return;
     generic_mkdirat(AT_PWD, "/run", 0755);
-    generic_mkdirat(AT_PWD, "/run/termios", 0700);
-    NSString *path = [NSString stringWithFormat:@"/run/termios/session-%d", pid];
+    generic_mkdirat(AT_PWD, "/run/termios-session", 0700);
+    NSString *path = [NSString stringWithFormat:@"/run/termios-session/session-%d", pid];
     struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
     if (IS_ERR(fd))
         return;
