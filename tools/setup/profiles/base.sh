@@ -172,7 +172,7 @@ base_user() {
 base_dotfiles() {
     _home=$1 _owner=$2
     _editor=nano
-    [ "$TS_EDITOR" = vim ] && _editor=vi
+    [ "$TS_EDITOR" = vim ] && _editor='vi'
     ts_block "$_home/.profile" env <<EOF
 # Login environment. The TermiOS terminal understands xterm-256color.
 export TERM="\${TERM:-xterm-256color}"
@@ -292,22 +292,47 @@ profile_apply() {
     return 0
 }
 
+# base_step NAME CMD...: run one smoke-test step and name it on failure.
+base_step() {
+    _name=$1
+    shift
+    if "$@"; then
+        ts_info "ok: $_name"
+    else
+        ts_warn "failed: $_name"
+        return 1
+    fi
+}
+
+base_git_roundtrip() {
+    (
+        cd "$1" && git init -q && echo hi > f && git add f &&
+            git -c user.name=t -c user.email=t@example.invalid commit -qm t && git log --oneline | grep -q t
+    )
+}
+
+base_tmux() {
+    tmux -L termios-setup-test new-session -d 'sleep 30' && tmux -L termios-setup-test ls >/dev/null
+    _rc=$?
+    tmux -L termios-setup-test kill-server 2>/dev/null
+    return $_rc
+}
+
 profile_test() {
     for _c in git curl rg fd jq less ssh xz zstd; do
         ts_have "$_c" || { ts_warn "$_c not found"; return 1; }
     done
-    curl -fsS -o /dev/null https://dl-cdn.alpinelinux.org/alpine/ || return 1
-    printf '{"ok":[1,2]}' | jq -e '.ok[1] == 2' >/dev/null || return 1
     _d=$(mktemp -d) || return 1
-    (
-        cd "$_d" && git init -q && echo hi > f && git add f &&
-            git -c user.name=t -c user.email=t@example.invalid commit -qm t && git log --oneline | grep -q t
-    ) || { rm -rf "$_d"; return 1; }
-    rg -q hi "$_d" && fd -q f "$_d" || { rm -rf "$_d"; return 1; }
-    rm -rf "$_d"
+    _rc=0
+    base_step "curl https" curl -fsS -o /dev/null https://dl-cdn.alpinelinux.org/alpine/ || _rc=1
+    base_step "jq" sh -c 'printf "{\"ok\":[1,2]}" | jq -e ".ok[1] == 2" >/dev/null' || _rc=1
+    base_step "git init, commit, log" base_git_roundtrip "$_d" || _rc=1
+    base_step "rg" rg -q hi "$_d" || _rc=1
+    base_step "fd" fd -q f "$_d" || _rc=1
+    base_step "xz and zstd round trip" sh -c "echo data | xz | xz -d | zstd -q | zstd -qd | grep -q data" || _rc=1
     if ts_have tmux; then
-        tmux -L termios-setup-test new-session -d 'sleep 30' && tmux -L termios-setup-test ls >/dev/null &&
-            tmux -L termios-setup-test kill-server || { ts_warn "tmux did not start"; return 1; }
+        base_step "tmux server" base_tmux || _rc=1
     fi
-    return 0
+    rm -rf "$_d"
+    return $_rc
 }
