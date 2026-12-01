@@ -350,7 +350,7 @@ termios-permissions open       # open the settings; exits when they close
 termios-permissions test CAPABILITY [TARGET [DETAIL]]
 ```
 
-The command cannot change the policy. `open` presents the native settings,
+`termios permissions` runs the same command. The command cannot change the policy. `open` presents the native settings,
 which ignore taps for 600 ms on every screen shown, so a program cannot time
 them under the user's finger, and follows the guest UI rules (status 3 in the
 background, 6 while another sheet or a prompt is open); in safe mode it is
