@@ -187,9 +187,19 @@ Periodically, from the job daemon (`termios-jobd`), as a scheduled job:
 
 Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Numbers in the guest are from the GitHub `ubuntu-24.04-arm` runner, not a phone.
 
-| Measurement | Native (ubuntu-latest) | TermiOS guest (ubuntu-24.04-arm) |
+| Measurement | Native (ubuntu-latest, x86-64) | TermiOS guest (ubuntu-24.04-arm) |
 |---|---|---|
-| _filled in from the CI run_ | | |
+| `python3 -c pass` | | 422 ms (271 ms with `-S`) |
+| `create`, a tree of 32 entries and 10 MiB with odd names, links and a sparse file | 0.08 s | 2.9 s |
+| `restore` of that tree after changing most of it | 0.12 s | 4.4 s |
+| Second snapshot of 44 files, 24.8 MiB, two of them changed | 0.06 s | 3.0 s |
+| `create --git`, small repository | 0.07 s | 2.3 s |
+| Deduplication, three snapshots of the same tree | 8.46 (74.3 MiB in 8.8 MiB) | 8.46 |
+| Sparse 12 MiB file after restore: allocated | 4 KiB | 4 KiB |
+| `kill -9` during `create`, rounds that hit a running process | 3 of 4 | 4 of 4 |
+| `kill -9` during `restore`, rounds that hit a running process | 4 of 4 | 4 of 4 |
+
+Guest figures are from run 46585195007; native ones from run 46592231616. Most of a guest command's time is the interpreter starting Python (about 0.4 s) and hashing.
 
 ## Guest filesystem capabilities
 
