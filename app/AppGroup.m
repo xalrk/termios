@@ -101,6 +101,11 @@ NSArray<NSString *> *CurrentAppGroups(void) {
     return AppEntitlements()[@"com.apple.security.application-groups"];
 }
 
+NSString *CurrentAppIdentifier(void) {
+    id identifier = AppEntitlements()[@"application-identifier"];
+    return [identifier isKindOfClass:NSString.class] ? identifier : nil;
+}
+
 NSURL *ContainerURL(void) {
 #if ISH_AOT_BOOTSTRAP
     // This isolated target has no file-provider extension or shared container.
