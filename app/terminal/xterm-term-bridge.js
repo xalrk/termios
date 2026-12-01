@@ -84,7 +84,22 @@ const TerminalBridgeHelpers = (() => {
         }
     }
 
-    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52};
+    // The link whose range covers the 1-based cell (x, y). Link ranges are
+    // inclusive and can span rows.
+    function linkContaining(links, x, y) {
+        for (const link of links || []) {
+            const range = link?.range;
+            if (!range?.start || !range?.end)
+                continue;
+            const afterStart = y > range.start.y || (y === range.start.y && x >= range.start.x);
+            const beforeEnd = y < range.end.y || (y === range.end.y && x <= range.end.x);
+            if (afterStart && beforeEnd)
+                return link;
+        }
+        return null;
+    }
+
+    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining};
 })();
 
 if (typeof module === 'object' && module.exports)
@@ -299,6 +314,28 @@ if (typeof module === 'object' && module.exports)
             term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(a - b) + 1);
         },
         selectAll() { term.selectAll(); },
+        // The URL of the link at a point: OSC 8 hyperlinks and plain URLs
+        // found by the web links addon, both through xterm.js's link
+        // providers, which answer synchronously.
+        linkAt(x, y) {
+            const cell = selectionCell(x, y);
+            if (!cell)
+                return null;
+            const line = cell.row + 1;
+            const links = [];
+            for (const provider of term._core?._linkProviderService?.linkProviders || []) {
+                try {
+                    provider.provideLinks(line, (found) => {
+                        if (Array.isArray(found))
+                            links.push(...found);
+                    });
+                } catch (error) {
+                    native.log(`terminal link lookup failed: ${error}`);
+                }
+            }
+            const link = TerminalBridgeHelpers.linkContaining(links, cell.col + 1, line);
+            return link ? String(link.text) : null;
+        },
         clearSelection() { selectionAnchor = null; term.clearSelection(); },
         setFocused(focused) {
             terminalElement.classList.toggle('terminal-focused', !!focused);

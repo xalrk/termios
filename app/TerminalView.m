@@ -42,6 +42,7 @@ struct rowcol {
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
+@property (nullable) NSString *linkAtPress;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -553,6 +554,8 @@ static BOOL consumeStickyKey(UIButton *key) {
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
+        if (gesture.state == UIGestureRecognizerStateBegan)
+            [self findLinkAtPoint:point];
         NSString *method = gesture.state == UIGestureRecognizerStateBegan ? @"beginSelection" : @"extendSelection";
         NSString *script = [NSString stringWithFormat:@"exports.%@(%f,%f)", method, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
@@ -570,11 +573,36 @@ static BOOL consumeStickyKey(UIButton *key) {
     }
 }
 
+- (void)findLinkAtPoint:(CGPoint)point {
+    self.linkAtPress = nil;
+    __weak TerminalView *weakSelf = self;
+    NSString *script = [NSString stringWithFormat:@"exports.linkAt?.(%f,%f) ?? null", point.x, point.y];
+    [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSString.class])
+            return;
+        NSURL *url = [NSURL URLWithString:result];
+        NSString *scheme = url.scheme.lowercaseString;
+        if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+            weakSelf.linkAtPress = result;
+    }];
+}
+
 - (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction menuForConfiguration:(UIEditMenuConfiguration *)configuration suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0)) {
     __weak TerminalView *view = self;
     UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
     UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
-    return [UIMenu menuWithChildren:@[copy, selectAll]];
+    NSString *link = self.linkAtPress;
+    if (link == nil)
+        return [UIMenu menuWithChildren:@[copy, selectAll]];
+    UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
+        [view clearTerminalSelection];
+        [UIApplication openURL:link];
+    }];
+    return [UIMenu menuWithChildren:@[open, copy, selectAll]];
+}
+
+- (void)clearTerminalSelection {
+    [self.terminal.webView evaluateJavaScript:@"exports.clearSelection?.()" completionHandler:nil];
 }
 
 - (void)clearScrollback:(UIKeyCommand *)command {
