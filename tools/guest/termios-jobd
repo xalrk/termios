@@ -1447,6 +1447,7 @@ class Daemon:
         self.gap_count = 0
         self.log_path = spool.p("logs", "jobd.log")
         self.schedules = {}
+        self.cycle_end = None
 
     # ---- logging
 
@@ -2588,11 +2589,21 @@ class Daemon:
         for run in self.runs.values():
             fds.extend(run.fds)
         m0, w0 = self.clock.both()
+        cpu0 = time.process_time()
+        # A suspension can also fall between two waits, while the daemon
+        # works; under the interpreter that is a real share of each cycle.
+        # Time between waits beyond the daemon's own CPU time counts too.
+        if self.cycle_end is not None:
+            pm, pw, pcpu = self.cycle_end
+            stalled = (m0 - pm) - (cpu0 - pcpu)
+            if stalled > self.config["gap_threshold"]:
+                self.record_gap(stalled, pw, w0)
         try:
             readable, _, _ = select.select(fds, [], [], timeout)
         except InterruptedError:
             readable = []
         m1, w1 = self.clock.both()
+        self.cycle_end = (m1, w1, time.process_time())
         late = (m1 - m0) - timeout
         if late > self.config["gap_threshold"]:
             self.record_gap(late, w0 + timeout, w1)

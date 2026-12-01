@@ -133,7 +133,10 @@ clock before and after. If it wakes more than `gap_threshold` seconds (default
 3) later than asked, the guest was frozen, or starved, for the difference. The
 daemon records each such gap, adds it to the frozen time of every job running
 at that moment, and measures timeouts in running time: wall time since start
-minus frozen time. Changes of the wall clock that the monotonic clock did not
+minus frozen time. Time between two waits counts the same way when it exceeds
+the threshold by more than the daemon's own processor time, so a suspension
+that falls while the daemon is working, which under the interpreter is a real
+share of each cycle, is seen as well. Changes of the wall clock that the monotonic clock did not
 see are recorded separately as clock jumps and not subtracted. When the app's
 gap log (`/run/termios/gaps.log`) exists, the line the app wrote for the same
 suspension is copied into the result.
