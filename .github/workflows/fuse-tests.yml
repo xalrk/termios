@@ -1,0 +1,147 @@
+name: FUSE tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/fuse
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuse-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuse:
+    name: FUSE kernel side (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 170
+    env:
+      FUSE_OUT: ${{ github.workspace }}/fuse-results
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools and native FUSE packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev openssh-server openssh-client sshfs fuse3
+          ls -l /dev/fuse
+          uname -r
+
+      - name: Build the command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Prepare the Alpine guest
+        run: bash tests/arm64/fuse/run.sh rootfs
+
+      - name: Test daemon, native Linux and guest
+        run: bash tests/arm64/fuse/run.sh proto
+
+      - name: Kernel round trip measurements
+        if: always()
+        run: bash tests/arm64/fuse/run.sh bench
+
+      - name: libfuse example filesystems
+        if: always()
+        run: bash tests/arm64/fuse/run.sh libfuse
+
+      - name: sshfs
+        if: always()
+        run: bash tests/arm64/fuse/run.sh sshfs
+
+      - name: git on sshfs
+        if: always()
+        run: bash tests/arm64/fuse/run.sh git
+
+      - name: rclone mount
+        if: always()
+        run: bash tests/arm64/fuse/run.sh rclone
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '| stage | check | result | detail |'
+            echo '|---|---|---|---|'
+            sed 's/|/\\|/g; s/\t/ | /g; s/^/| /; s/$/ |/' "$FUSE_OUT/results.tsv"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$FUSE_OUT/results.tsv"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuse-results
+          path: |
+            fuse-results/*.log
+            fuse-results/*.tsv
+          retention-days: 14
+
+  regress:
+    name: VFS regression (${{ matrix.side }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: baseline
+            ref: 27b2c02ada30592d0aa9349b327522db8c602d0f
+          - side: branch
+            ref: ''
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+
+      - name: Build the command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Prepare the Alpine guest
+        run: |
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          sha=$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)
+          curl -fsSL --retry 3 -o rootfs.tar.gz "https://$url"
+          echo "$sha  rootfs.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify rootfs.tar.gz alpine-arm64-fakefs
+
+      - name: Run VFS-related regression targets
+        run: |
+          set +e
+          status=0
+          for target in test-arm64-poll-regular test-arm64-native-fs test-arm64-poll-fixes \
+              test-arm64-socket-ownership test-arm64-offload-local-copy; do
+            start=$SECONDS
+            if CC=clang make "$target" > "$target.log" 2>&1; then r=pass; else r=FAIL; status=1; fi
+            echo "${{ matrix.side }} $target $r $((SECONDS - start))s" | tee -a regress.txt
+            tail -n 5 "$target.log"
+          done
+          start=$SECONDS
+          if ISH_BIN=$PWD/build-arm64-linux/ish ROOTFS=$PWD/alpine-arm64-fakefs CC=clang \
+              bash tests/arm64/upstream/run.sh > upstream.log 2>&1; then r=pass; else r=FAIL; fi
+          echo "${{ matrix.side }} test-arm64-upstream(alpine) $r $((SECONDS - start))s" | tee -a regress.txt
+          tail -n 15 upstream.log
+          cat regress.txt >> "$GITHUB_STEP_SUMMARY"
+          exit $status
