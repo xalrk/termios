@@ -27,6 +27,8 @@
 @property (weak, nonatomic) IBOutlet UITextField *bootCommandField;
 
 @property (weak, nonatomic) IBOutlet UITableViewCell *sendFeedback;
+@property (weak, nonatomic) IBOutlet UITableViewCell *builtOnLinuxKitCell;
+@property (weak, nonatomic) IBOutlet UITableViewCell *builtOnISHCell;
 
 @property (weak, nonatomic) IBOutlet UITableViewCell *mountsCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *keyBarCell;
@@ -36,8 +38,6 @@
 @property (weak, nonatomic) IBOutlet UITableViewCell *resetRootfsCell;
 
 @property (weak, nonatomic) IBOutlet UILabel *versionLabel;
-
-@property (weak, nonatomic) IBOutlet NSLayoutConstraint *saddamHussein;
 
 @end
 
@@ -72,11 +72,6 @@
     [self _updateUI];
 }
 
-- (void)updateViewConstraints {
-    self.saddamHussein.constant = UIEdgeInsetsInsetRect(self.tableView.frame, self.tableView.adjustedContentInset).size.height;
-    [super updateViewConstraints];
-}
-
 - (IBAction)dismiss:(id)sender {
     [self dismissViewControllerAnimated:self completion:nil];
 }
@@ -99,6 +94,10 @@
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
     if (cell == self.sendFeedback) {
         [UIApplication openURL:@"https://github.com/xalrk/termios/issues"];
+    } else if (cell == self.builtOnLinuxKitCell) {
+        [UIApplication openURL:@"https://github.com/rcarmo/ios-linuxkit"];
+    } else if (cell == self.builtOnISHCell) {
+        [UIApplication openURL:@"https://github.com/ish-app/ish"];
     } else if (cell == self.mountsCell) {
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.keyBarCell) {
