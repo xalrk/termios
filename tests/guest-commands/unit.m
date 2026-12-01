@@ -230,6 +230,29 @@ static void test_package(void) {
             "package: no Info.plist");
 }
 
+static void test_managed_decision(void) {
+    const char *ours = "#!/bin/sh\n# TermiOS-managed: termux-open\nexec x\n";
+    const char *placeholder = "# Placeholder for the command 'x' provided by the app.\n";
+    const char *theirs = "#!/bin/sh\necho my own script\n";
+    check(guest_managed_decision(false, false, 0, NULL, 0) == GUEST_MANAGED_CREATE, "managed: absent is created");
+    check(guest_managed_decision(true, true, strlen(ours), ours, strlen(ours)) == GUEST_MANAGED_REPLACE,
+            "managed: a marked file is replaced");
+    check(guest_managed_decision(true, true, strlen(placeholder), placeholder, strlen(placeholder)) ==
+            GUEST_MANAGED_REPLACE, "managed: the old placeholder is replaced");
+    check(guest_managed_decision(true, true, strlen(theirs), theirs, strlen(theirs)) == GUEST_MANAGED_LEAVE,
+            "managed: someone else's file is left");
+    check(guest_managed_decision(true, false, 0, NULL, 0) == GUEST_MANAGED_LEAVE,
+            "managed: a FIFO, device, directory or symlink is left");
+    check(guest_managed_decision(true, true, GUEST_MANAGED_READ_LIMIT + 1, ours, strlen(ours)) == GUEST_MANAGED_LEAVE,
+            "managed: a large file is left, marker or not");
+    check(guest_managed_decision(true, true, 10, NULL, 0) == GUEST_MANAGED_LEAVE, "managed: an unreadable file is left");
+    char late[1024];
+    memset(late, 'x', sizeof(late));
+    memcpy(late + 600, "TermiOS-managed", 15);
+    check(guest_managed_decision(true, true, sizeof(late), late, sizeof(late)) == GUEST_MANAGED_LEAVE,
+            "managed: the marker counts only in the first 512 bytes");
+}
+
 static int request(const char *text) {
     return guest_package_request(text, strlen(text), "127.0.0.1:4000", "/token/app.ipa");
 }
@@ -271,6 +294,7 @@ int main(void) {
         test_viewport_and_keys();
         test_package();
         test_package_request();
+        test_managed_decision();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

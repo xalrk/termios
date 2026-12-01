@@ -448,4 +448,21 @@ int guest_package_request(const char *request, size_t length, const char *host, 
     return strcmp(target, route) == 0 ? 200 : 404;
 }
 
+enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, unsigned long long size,
+        const char *head, size_t length) {
+    if (!exists)
+        return GUEST_MANAGED_CREATE;
+    if (!regular || size > GUEST_MANAGED_READ_LIMIT || head == NULL)
+        return GUEST_MANAGED_LEAVE;
+    static const char marker[] = "TermiOS-managed", placeholder[] = "# Placeholder for the command";
+    if (length >= sizeof(placeholder) - 1 && memcmp(head, placeholder, sizeof(placeholder) - 1) == 0)
+        return GUEST_MANAGED_REPLACE;
+    size_t limit = length < GUEST_MANAGED_HEAD ? length : GUEST_MANAGED_HEAD;
+    for (size_t i = 0; i + sizeof(marker) - 1 <= limit; i++) {
+        if (memcmp(head + i, marker, sizeof(marker) - 1) == 0)
+            return GUEST_MANAGED_REPLACE;
+    }
+    return GUEST_MANAGED_LEAVE;
+}
+
 #endif

@@ -326,7 +326,22 @@ void SyncHostname(void) {
     }
     
     current = pid_get_task(1);
-    struct fd *fd = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0666);
+    // The guest can put anything at /etc/resolv.conf, and this runs on the
+    // main thread at launch: only a regular file (or nothing) is replaced,
+    // by unlinking it and creating a new one exclusively, so a FIFO cannot
+    // block the launch and a symlink is never written through.
+    struct statbuf existing;
+    int err = generic_statat(AT_PWD, "/etc/resolv.conf", &existing, false);
+    if (err == 0 && (existing.mode & S_IFMT) != S_IFREG) {
+        static BOOL logged;
+        if (!logged)
+            NSLog(@"[DNS] /etc/resolv.conf is not a regular file; leaving it alone");
+        logged = YES;
+        return;
+    }
+    if (err == 0)
+        generic_unlinkat(AT_PWD, "/etc/resolv.conf");
+    struct fd *fd = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0666);
     if (!IS_ERR(fd)) {
         fd->ops->write(fd, resolvConf.UTF8String, [resolvConf lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
         fd_close(fd);
