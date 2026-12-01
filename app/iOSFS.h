@@ -30,6 +30,9 @@ NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mou
 NSString *iosfs_external_mount_point_problem(NSString *mountPoint);
 // Returns NO when no mount has that name.
 BOOL iosfs_remove_external_folder_mount(NSString *name);
+// Changes whether a mount is read-only, at once when it is mounted. Returns
+// NO when there is no such mount or it cannot be changed.
+BOOL iosfs_set_external_mount_read_only(NSString *name, BOOL readOnly, NSError **error);
 // Resolves every bookmark again, renews stale ones and binds mounts that are
 // not bound or whose folder moved. Returns the descriptions afterwards.
 NSArray<NSDictionary<NSString *, id> *> *iosfs_refresh_external_mounts(void);
