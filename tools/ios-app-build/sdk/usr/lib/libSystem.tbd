@@ -8,8 +8,9 @@ targets:         [ arm64-ios, arm64-ios-simulator ]
 install-name:    '/usr/lib/libSystem.B.dylib'
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
-    symbols:         [ _abort, _calloc, _exit, _fclose, _fopen, _fprintf, _fputs,
-                       _free, _getenv, _malloc, _memcpy, _memmove, _memset,
-                       _realloc, _snprintf, _strcmp, _strlen, _vsnprintf,
-                       dyld_stub_binder ]
+    symbols:         [ _abort, _calloc, ___cxa_atexit, dyld_stub_binder, _exit,
+                       _fclose, _fopen, _fprintf, _fputc, _fputs, _free, _getenv,
+                       _malloc, _memcpy, _memmove, _memset, __NSConcreteStackBlock,
+                       _realloc, _snprintf, ___stack_chk_fail, ___stack_chk_guard,
+                       _strcmp, _strlen, __Unwind_Resume, _vsnprintf ]
 ...

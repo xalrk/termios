@@ -8,5 +8,9 @@ targets:         [ arm64-ios, arm64-ios-simulator ]
 install-name:    '/usr/lib/libc++.1.dylib'
 exports:
   - targets:         [ arm64-ios, arm64-ios-simulator ]
-    symbols:         [ __ZdaPv, __ZdlPv, __Znam, __Znwm ]
+    symbols:         [ ___cxa_allocate_exception, ___cxa_begin_catch,
+                       ___cxa_end_catch, ___cxa_throw, ___gxx_personality_v0,
+                       __ZdaPv, __ZdlPv, __ZdlPvm, __Znam, __Znwm,
+                       __ZTVN10__cxxabiv117__class_type_infoE,
+                       __ZTVN10__cxxabiv120__si_class_type_infoE ]
 ...
