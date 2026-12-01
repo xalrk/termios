@@ -235,7 +235,7 @@ struct guest_decision {
     enum guest_reason reason;
     bool offer_session; // with GUEST_VERDICT_PROMPT
     bool needs_auth;    // allowing needs device owner authentication
-    double retry_after; // with GUEST_REASON_RATE_LIMITED or PROMPT_LIMIT: seconds until it would pass
+    double retry_after; // with RATE_LIMITED, PROMPT_LIMIT or DIALOG_BACKOFF: seconds until it would pass
 };
 
 // Decides without changing any state. key must already be canonical for the

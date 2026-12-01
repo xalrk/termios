@@ -294,6 +294,23 @@ static void test_cooldown_and_dialogs(void) {
     guest_session_dialog_begin(&session);
     guest_session_dialog_end(&session, true, 3);
     expect(GUEST_CAP_DIALOG, "", 4, GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BACKOFF);
+    // Dialogs ended by a signal are not cancels, so a bucket bounds them too.
+    reset();
+    for (int i = 0; i < 5; i++) {
+        expect(GUEST_CAP_DIALOG, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        guest_session_record(&session, GUEST_CAP_DIALOG, "", true, false, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_DIALOG, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_DIALOG, "", 6.1, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    reset();
+    guest_session_dialog_begin(&session);
+    guest_session_dialog_end(&session, true, 1);
+    guest_session_dialog_begin(&session);
+    guest_session_dialog_end(&session, true, 2);
+    guest_session_dialog_begin(&session);
+    guest_session_dialog_end(&session, true, 3);
+    // The pause says how long it lasts (exit status 7 with the wait).
+    CHECK(decide(GUEST_CAP_DIALOG, "", 4).retry_after > 58 && decide(GUEST_CAP_DIALOG, "", 4).retry_after <= 60);
     expect(GUEST_CAP_DIALOG, "", 63.5, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
     // Cancels spread over more than a minute do not trigger the pause.
     reset();

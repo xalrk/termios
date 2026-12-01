@@ -30,8 +30,8 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs post notifications marked as coming from Linux; 5 at once, 30 per hour.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .rate = 30.0 / 3600.0, .burst = 5},
     [GUEST_CAP_DIALOG] = {"dialog", "dialog", "Dialogs",
-        "Programs show alerts marked as coming from Linux, one at a time.",
-        GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
+        "Programs show alerts marked as coming from Linux, one at a time, up to 10 a minute.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .rate = 10.0 / 60.0, .burst = 5},
     [GUEST_CAP_SHARE] = {"share", "share", "Share sheet", "Programs offer files or text in the system share sheet.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .flash = true},
     [GUEST_CAP_OPEN_IN] = {"open-in", "open-in", "Open in another app",
@@ -374,6 +374,7 @@ static int listed_level(const struct guest_policy *policy, enum guest_capability
         return entry;
     return capabilities[capability].list_only ? GUEST_LEVEL_OFF : policy->levels[capability];
 }
+
 bool guest_policy_change_needs_auth(const struct guest_policy *from, const struct guest_policy *to) {
     if (from->safe_mode && !to->safe_mode)
         return true;
@@ -515,8 +516,11 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
     if (capability == GUEST_CAP_DIALOG) {
         if (session->dialogs_open > 0)
             return verdict(GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BUSY);
-        if (now < session->dialog_blocked_until)
-            return verdict(GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BACKOFF);
+        if (now < session->dialog_blocked_until) {
+            struct guest_decision backoff = verdict(GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BACKOFF);
+            backoff.retry_after = session->dialog_blocked_until - now;
+            return backoff;
+        }
     }
     if (info->rate > 0) {
         double tokens = bucket_tokens(&session->buckets[capability], info->rate, info->burst, now);
