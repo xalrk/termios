@@ -376,6 +376,7 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // guest file /usr/local/bin/termios, which the app installs as a small
 // dispatcher script.
 static bool termios_accept(void *context, const char *first) {
+    (void) context;
     return first == NULL || (strcmp(first, "selftest") != 0 && strcmp(first, "doctor") != 0);
 }
 
