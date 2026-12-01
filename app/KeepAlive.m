@@ -428,6 +428,8 @@ bool keepalive_disabled(void) {
     return atomic_load(&disabled_by_app);
 }
 
+static void schedule_tasks(void);
+
 void keepalive_set_disabled(bool disabled) {
     if (atomic_exchange(&disabled_by_app, disabled) == disabled)
         return;
