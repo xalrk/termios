@@ -21,7 +21,9 @@
 #define AUTHORIZATION_TIMEOUT_SECONDS 120
 #define SYSTEM_TIMEOUT_SECONDS 10
 #define MAX_OPTIONS 4
-#define MAX_CATEGORIES 32
+#define MAX_CATEGORIES 32      // evicted oldest first once no stored question uses them
+#define HARD_MAX_CATEGORIES 64
+#define ANSWER_POLL_SECONDS 2.0
 #define STORE_AGE_SECONDS (7 * 24 * 3600)
 #define USAGE \
     "usage: %s [-t TITLE] [OPTIONS] [--] MESSAGE...\n" \
@@ -32,6 +34,7 @@
 static NSString *const CategoriesKey = @"TermiOSNotifyCategories";
 static NSString *const UserInfoID = @"termios_id";
 static NSString *const UserInfoOptions = @"termios_options";
+static NSString *const UserInfoNonce = @"termios_nonce";
 static NSString *const UserInfoQuiet = @"termios_quiet";
 
 static NotifyStore *store(void) {
@@ -39,7 +42,7 @@ static NotifyStore *store(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         store = [[NotifyStore alloc] initWithDirectory:
-                [journal_run_directory() stringByAppendingPathComponent:@"notify"]];
+                [journal_state_directory() stringByAppendingPathComponent:@"notify"]];
     });
     return store;
 }
@@ -92,12 +95,17 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     } else {
         NSUInteger index = NotifyOptionIndex(action);
         NSArray *options = info[UserInfoOptions];
-        if (index != NSNotFound && [options isKindOfClass:NSArray.class] && index < options.count) {
+        if (index != NSNotFound && [options isKindOfClass:NSArray.class] && index < options.count &&
+                [options[index] isKindOfClass:NSString.class]) {
             kind = NotifyAnswerOption;
-            value = [options[index] description];
+            value = options[index];
         }
     }
-    [store() recordAnswer:identifier kind:kind value:value error:nil];
+    // Stored only for the question that carries this nonce; a notification
+    // of an older question with the same id is answered into nothing.
+    NSString *nonce = info[UserInfoNonce];
+    if ([nonce isKindOfClass:NSString.class])
+        [store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil];
     journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@", identifier, kind]);
     // Launched or woken in the background for this answer: stay up briefly,
     // so a waiting program can act on it.
@@ -139,14 +147,23 @@ static UNNotificationCategory *make_category(NSDictionary *description) {
             options:UNNotificationCategoryOptionCustomDismissAction];
 }
 
+// Replaces this file's categories and keeps any other component's: the
+// system call replaces the app's whole set.
 static void register_categories(NSArray<NSDictionary *> *descriptions) {
-    NSMutableSet *categories = [NSMutableSet set];
+    NSMutableSet *ours = [NSMutableSet set];
     for (NSDictionary *description in descriptions) {
         if ([description isKindOfClass:NSDictionary.class] && [description[@"id"] isKindOfClass:NSString.class] &&
                 [description[@"options"] isKindOfClass:NSArray.class])
-            [categories addObject:make_category(description)];
+            [ours addObject:make_category(description)];
     }
-    [UNUserNotificationCenter.currentNotificationCenter setNotificationCategories:categories];
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center getNotificationCategoriesWithCompletionHandler:^(NSSet<UNNotificationCategory *> *existing) {
+        NSMutableSet *all = [ours mutableCopy];
+        for (UNNotificationCategory *category in existing)
+            if (![category.identifier hasPrefix:@"termios.ask."])
+                [all addObject:category];
+        [center setNotificationCategories:all];
+    }];
 }
 
 void guest_notify_launch(void) {
@@ -368,7 +385,17 @@ static void ensure_category(NSDictionary *description) {
         if (existing != NSNotFound)
             [saved removeObjectAtIndex:existing];
         [saved addObject:description];
-        while (saved.count > MAX_CATEGORIES)
+        // Evict the oldest categories no stored question still uses, so a
+        // delivered question keeps its buttons; past a hard limit, the oldest.
+        NSSet *in_use = [store() categoriesInUse];
+        for (NSUInteger i = 0; saved.count > MAX_CATEGORIES && i + 1 < saved.count;) {
+            NSDictionary *old = saved[i];
+            if ([old isKindOfClass:NSDictionary.class] && [in_use containsObject:old[@"id"] ?: @""])
+                i++;
+            else
+                [saved removeObjectAtIndex:i];
+        }
+        while (saved.count > HARD_MAX_CATEGORIES)
             [saved removeObjectAtIndex:0];
         [NSUserDefaults.standardUserDefaults setObject:saved forKey:CategoriesKey];
         all = saved;
@@ -418,36 +445,48 @@ static void remove_notification(NSString *identifier) {
 
 static void print_answer(int fd, NSDictionary *answer, bool json) {
     if (json) {
-        guest_print_json(fd, answer);
+        NSMutableDictionary *shown = [answer mutableCopy];
+        [shown removeObjectForKey:@"nonce"];
+        guest_print_json(fd, shown);
         return;
     }
     if ([answer[@"kind"] isEqualToString:NotifyAnswerOption] || [answer[@"kind"] isEqualToString:NotifyAnswerReply])
         dprintf(fd, "%s\n", [answer[@"value"] UTF8String]);
 }
 
-// Waits for an answer to identifier; returns it, or nil on timeout or cancel.
-static NSDictionary *wait_for_answer(NSString *identifier, double seconds) {
+static NSString *const AnswerReplaced = @"replaced";
+
+// Waits for the answer to the question with this id and nonce; returns it,
+// {"kind": "replaced"} when another question took the id, or nil on timeout
+// or cancel.
+static NSDictionary *wait_for_answer(NSString *identifier, NSString *nonce, double seconds) {
     NSDate *deadline = seconds > 0 ? [NSDate dateWithTimeIntervalSinceNow:seconds] : NSDate.distantFuture;
     NSCondition *condition = answers();
     for (;;) {
-        NSDictionary *answer = [store() answer:identifier];
+        NSDictionary *answer = [store() answer:identifier nonce:nonce];
         if (answer != nil)
             return answer;
+        if (![[store() question:identifier][@"nonce"] isEqual:nonce])
+            return @{@"kind": AnswerReplaced, @"value": @""};
         if (guest_cancelled() || deadline.timeIntervalSinceNow <= 0)
             return nil;
-        // The condition wakes the waiter at once; the timeout also catches an
-        // answer written while the app was relaunched.
+        // The delegate signals the condition at once; the slow poll only
+        // covers the guest-cancel check.
         [condition lock];
-        [condition waitUntilDate:[[NSDate dateWithTimeIntervalSinceNow:0.25] earlierDate:deadline]];
+        [condition waitUntilDate:[[NSDate dateWithTimeIntervalSinceNow:ANSWER_POLL_SECONDS] earlierDate:deadline]];
         [condition unlock];
     }
 }
 
-static int finish_answer(NSString *identifier, NSDictionary *answer, struct notify_options *o, int stdout_fd,
-        int stderr_fd, const char *name) {
-    print_answer(stdout_fd, answer, o->json);
-    [store() remove:identifier];
+static int finish_answer(NSString *identifier, NSString *nonce, NSDictionary *answer, struct notify_options *o,
+        int stdout_fd, int stderr_fd, const char *name) {
     NSString *kind = answer[@"kind"];
+    if ([kind isEqualToString:AnswerReplaced]) {
+        dprintf(stderr_fd, "%s: another question with the id %s replaced this one\n", name, identifier.UTF8String);
+        return 1;
+    }
+    print_answer(stdout_fd, answer, o->json);
+    [store() remove:identifier nonce:nonce];
     if ([kind isEqualToString:NotifyAnswerDismiss])
         dprintf(stderr_fd, "%s: the notification was dismissed\n", name);
     else if ([kind isEqualToString:NotifyAnswerOpen])
@@ -461,19 +500,20 @@ static int collect(struct notify_options *o, int stdout_fd, int stderr_fd, const
         dprintf(stderr_fd, "%s: not a valid id: %s\n", name, o->collect);
         return GUEST_EXIT_USAGE;
     }
-    NSDictionary *answer = [store() answer:identifier];
-    if (answer == nil && [store() question:identifier] == nil) {
-        dprintf(stderr_fd, "%s: no question or answer with id %s\n", name, o->collect);
+    NSString *nonce = [store() question:identifier][@"nonce"];
+    if (nonce == nil) {
+        dprintf(stderr_fd, "%s: no question with id %s\n", name, o->collect);
         return GUEST_EXIT_USAGE;
     }
+    NSDictionary *answer = [store() answer:identifier nonce:nonce];
     if (answer == nil && o->wait_given)
-        answer = wait_for_answer(identifier, o->wait);
+        answer = wait_for_answer(identifier, nonce, o->wait);
     if (answer == nil) {
         if (!guest_cancelled())
             dprintf(stderr_fd, "%s: no answer yet\n", name);
         return GUEST_EXIT_TIMEOUT;
     }
-    return finish_answer(identifier, answer, o, stdout_fd, stderr_fd, name);
+    return finish_answer(identifier, nonce, answer, o, stdout_fd, stderr_fd, name);
 }
 
 static int list(int stdout_fd) {
@@ -567,7 +607,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (o.remove != NULL) {
             NSString *identifier = guest_string(o.remove);
             remove_notification(identifier);
-            [store() remove:identifier];
+            [store() remove:identifier nonce:nil];
             return 0;
         }
 
@@ -619,6 +659,9 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                     identifier.UTF8String);
             return GUEST_EXIT_USAGE;
         }
+        // Identifies this question: answers to an earlier question with the
+        // same id do not count for this one.
+        NSString *nonce = [NotifyStore newNonce];
 
         // Permission check point: capability "notify.ask" when asking, target
         // the question's first 80 characters and the option labels; otherwise
@@ -673,8 +716,10 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             content.categoryIdentifier = category[@"id"];
             info[UserInfoID] = identifier;
             info[UserInfoOptions] = labels;
+            info[UserInfoNonce] = nonce;
             NSError *error = nil;
-            if (![store() recordQuestion:identifier options:labels reply:o.reply error:&error]) {
+            if (![store() recordQuestion:identifier nonce:nonce options:labels reply:o.reply
+                    category:category[@"id"] error:&error]) {
                 dprintf(stderr_fd, "%s: cannot record the question: %s\n", name, error.localizedDescription.UTF8String);
                 return 1;
             }
@@ -690,18 +735,22 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         }
         // A waiting question counts as a busy job, so the keep-alive holds
         // the app while the answer is outstanding.
-        long job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0);
-        NSDictionary *answer = wait_for_answer(identifier, o.wait);
+        // Bounded like any busy job: --wait 0 holds the app for 12 hours at most.
+        long job = keepalive_busy_begin([@"question " stringByAppendingString:identifier], 0, false,
+                o.wait > 0 ? o.wait + 5 : 12 * 3600.0);
+        NSDictionary *answer = wait_for_answer(identifier, nonce, o.wait);
         keepalive_busy_end(job, -1, false);
         if (answer == nil) {
-            // The asker gave up: take the question off the lock screen.
-            remove_notification(identifier);
-            [store() remove:identifier];
+            // The asker gave up: take its question off the lock screen,
+            // unless a newer question took the id meanwhile.
+            if ([[store() question:identifier][@"nonce"] isEqual:nonce])
+                remove_notification(identifier);
+            [store() remove:identifier nonce:nonce];
             if (!guest_cancelled())
                 dprintf(stderr_fd, "%s: no answer within %.0f s\n", name, o.wait);
             return GUEST_EXIT_TIMEOUT;
         }
-        return finish_answer(identifier, answer, &o, stdout_fd, stderr_fd, name);
+        return finish_answer(identifier, nonce, answer, &o, stdout_fd, stderr_fd, name);
     }
 }
 
