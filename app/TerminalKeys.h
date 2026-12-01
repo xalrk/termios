@@ -150,10 +150,12 @@ static inline size_t terminal_encode_key(TerminalKey key, unsigned mods, const T
         case TerminalKeyF1: final = 'P'; ss3WhenPlain = !kitty; break;
         case TerminalKeyF2: final = 'Q'; ss3WhenPlain = !kitty; break;
         case TerminalKeyF3:
-            if (kitty)
+            if (kitty) {
                 tilde = 13;
-            else
-                final = 'R', ss3WhenPlain = true;
+            } else {
+                final = 'R';
+                ss3WhenPlain = true;
+            }
             break;
         case TerminalKeyF4: final = 'S'; ss3WhenPlain = !kitty; break;
         case TerminalKeyInsert: tilde = 2; break;
