@@ -77,6 +77,9 @@ tar -C "$src" --exclude=.git --exclude='./build*' --exclude='./*-fakefs' --exclu
     echo untracked >untracked.txt
     echo "repo snapshot: $(git ls-files | wc -l) tracked files, $(du -sh --exclude=.git . | cut -f1)"
 )
+# A real repository with history for git log: a plain clone of this checkout.
+git clone -q --no-hardlinks "$src" "$stage/bench/history"
+echo "history clone: $(git -C "$stage/bench/history" rev-list --count HEAD) commits, $(du -sh "$stage/bench/history/.git" | cut -f1)"
 sudo tar -C "$stage" --owner=0 --group=0 --numeric-owner -cf - bench | sudo tar --numeric-owner -xpf - -C "$native"
 
 echo ">>> fakefs"

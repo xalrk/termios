@@ -37,7 +37,8 @@ env:
   # Alpine v3.24 packages, installed natively with apk in a chroot of the
   # pinned minirootfs; apk checks the index signatures. Update together when
   # the branch publishes new builds.
-  APK_PACKAGES: nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0
+  APK_PACKAGES: >-
+    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
   BUNDLE_MIB: '20'
   OUT: ${{ github.workspace }}/profile-out
   # Paired A/B timing: base commit (A) against this commit (B), both plain
@@ -45,6 +46,9 @@ env:
   AB_BASE: e963712336b751c014b1f26170a707459a7f312e
   AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,startup-node,fork-exec
   AB_REPS: '4'
+  # Engine JIT on versus off, timed round-robin with the candidate build.
+  JIT_ONLY: >-
+    startup-node-eval,startup-node-eval-jit,startup-bun-eval,startup-bun-eval-nojit,cpu-node-jitless,cpu-node-jit,cpu-bun-nojit,cpu-bun-jit
 
 jobs:
   profile:
@@ -55,6 +59,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Initialise submodules
         run: git submodule update --init --recursive
@@ -133,6 +138,8 @@ jobs:
             echo "Runner: $(nproc) CPUs, $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1); perf event: ${PERF_EVENT:-?}"
             echo
             if [ -f "$OUT/summary.md" ]; then cat "$OUT/summary.md"; fi
+            echo
+            if [ -f "$OUT/census.md" ]; then sed 1d "$OUT/census.md"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload reports
@@ -146,6 +153,7 @@ jobs:
             profile-out/*.log
             profile-out/*.txt
             profile-out/*.counters.*
+            profile-out/*.tsv
           if-no-files-found: warn
           retention-days: 30
 
@@ -216,6 +224,12 @@ jobs:
             --a-label "$(git -C "$RUNNER_TEMP/base" rev-parse --short HEAD)" --b-label "$(git rev-parse --short HEAD)" \
             --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps "$AB_REPS" ${ONLY:+--only "$ONLY"}
 
+      - name: Engine JIT on and off
+        if: steps.base.outputs.ref != ''
+        run: |
+          python3 -I tests/profile/profile.py reps --ish build-arm64-linux/ish --label "$(git rev-parse --short HEAD)" \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps 3 --only "$JIT_ONLY"
+
       - name: Regression targets on the candidate
         if: steps.base.outputs.ref != ''
         run: |
@@ -247,6 +261,10 @@ jobs:
             echo
             cat "$OUT/ab.md" 2>/dev/null || true
             echo
+            echo "### Engine JIT on and off"
+            echo
+            cat "$OUT/reps.md" 2>/dev/null || true
+            echo
             echo '```'
             cat "$OUT/regress.txt" 2>/dev/null || true
             echo '```'
@@ -258,5 +276,70 @@ jobs:
         with:
           name: linux-profile-ab
           path: profile-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  attribution:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build the exact block-profile binary
+        run: |
+          # Every block entry passes the C dispatcher, so ISH_BLOCK_PROF_FILE
+          # counts are exact (asbestos/asbestos.c, dump_block_prof).
+          meson setup build-exact -Dguest_arch=arm64 --buildtype=release \
+            -Dc_args='-g -DDISABLE_BLOCK_CHAINING=1 -DDISABLE_RET_CACHE=1'
+          ninja -C build-exact
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-exact/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Block profiles
+        run: |
+          python3 -I tests/profile/profile.py blockprof --ish build-exact/ish \
+            --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT"
+          cp "$RUNNER_TEMP/guest/guest.json" "$OUT/"
+
+      - name: Attribute to guest functions
+        if: always()
+        run: |
+          set -- 
+          for f in "$OUT"/*.blocks; do set -- "$@" "$(basename "$f" .blocks)=$f"; done
+          sudo python3 -I tests/profile/attribute.py --root "$RUNNER_TEMP/guest/native" --out "$OUT" "$@"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Guest function attribution"
+            echo
+            cat "$OUT/attribution.md" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload attribution
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-attribution
+          path: |
+            profile-out/*.json
+            profile-out/*.md
+            profile-out/*.log
+            profile-out/*.blocks
           if-no-files-found: warn
           retention-days: 30

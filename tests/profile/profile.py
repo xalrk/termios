@@ -29,6 +29,10 @@ PRELUDE = f"export PATH={PATH} HOME=/root LANG=C.UTF-8 TERM=dumb NO_COLOR=1; cd 
 NODE_GUEST_FLAGS = "--jitless --no-lazy --max-old-space-size=512"
 JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 "
                  "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0")
+NODE_JIT_FLAGS = "--no-lazy --max-old-space-size=512"
+# A large, generic, open-source download (Node.js release tarball, 30 MB).
+DOWNLOAD_URL = "https://nodejs.org/dist/v24.14.1/node-v24.14.1-linux-arm64.tar.xz"
+SMALL_DOWNLOAD_URL = "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz"
 CRASH = re.compile(r"SAFETY-VALVE|Segmentation fault|Bun has crashed|[Ii]llegal instruction|"
                    r"page fault on|Assertion failed|HOST CRASH|GUEST_FATAL|^Aborted", re.M)
 
@@ -36,6 +40,18 @@ CRASH = re.compile(r"SAFETY-VALVE|Segmentation fault|Bun has crashed|[Ii]llegal 
 WORKLOADS = [
     ("startup-bun", "startup", "for i in $(seq 10); do bun --version; done", None, 180),
     ("startup-node", "startup", "for i in $(seq 10); do node --version; done", None, 240),
+    # JIT on versus off at start-up. Guest defaults: node gets --jitless --no-lazy
+    # --max-old-space-size=512 from kernel/exec.c; the -jit variant disables that
+    # injection and passes the same flags except --jitless. Bun's JIT is on by
+    # default; BUN_JSC_useJIT=0 turns it off.
+    ("startup-node-eval", "startup", "for i in 1 2 3; do node -e 'console.log(1)'; done",
+     f"for i in 1 2 3; do node {NODE_GUEST_FLAGS} -e 'console.log(1)'; done", 300),
+    ("startup-node-eval-jit", "startup",
+     f"for i in 1 2 3; do ISH_NODE_NO_ARG_INJECTION=1 node {NODE_JIT_FLAGS} -e 'console.log(1)'; done",
+     f"for i in 1 2 3; do node {NODE_JIT_FLAGS} -e 'console.log(1)'; done", 300),
+    ("startup-bun-eval", "startup", "for i in 1 2 3; do bun -e 'console.log(1)'; done", None, 300),
+    ("startup-bun-eval-nojit", "startup", "for i in 1 2 3; do BUN_JSC_useJIT=0 bun -e 'console.log(1)'; done",
+     None, 300),
     ("parse-bun", "parse", "bun load.mjs /bench/bundle.mjs", None, 600),
     ("parse-node", "parse", "node load.mjs /bench/bundle.mjs",
      f"node {NODE_GUEST_FLAGS} load.mjs /bench/bundle.mjs", 900),
@@ -45,9 +61,16 @@ WORKLOADS = [
     ("cpu-bun-nojit", "cpu", "BUN_JSC_useJIT=0 bun cpu.js 400", None, 600),
     ("cpu-bun-jit", "cpu", "bun cpu.js 400", None, 600),
     ("cpu-node-jitless", "cpu", "node cpu.js 400", f"node {NODE_GUEST_FLAGS} cpu.js 400", 600),
-    ("cpu-node-jit", "cpu", "ISH_NODE_NO_ARG_INJECTION=1 node cpu.js 400", "node cpu.js 400", 600),
+    ("cpu-node-jit", "cpu", f"ISH_NODE_NO_ARG_INJECTION=1 node {NODE_JIT_FLAGS} cpu.js 400",
+     f"node {NODE_JIT_FLAGS} cpu.js 400", 600),
     ("git-status", "tools",
      "cd /bench/repo && git status --porcelain | wc -l && git status --porcelain | wc -l", None, 300),
+    ("git-log", "tools",
+     "cd /bench/history && git log --oneline | wc -l && git log -p -n 40 | wc -c", None, 600),
+    ("pigz", "compress", "head -c 8000000 /bench/bundle.mjs | pigz -p 1 -6 | pigz -d | wc -c", None, 600),
+    ("zstd", "compress", "head -c 8000000 /bench/bundle.mjs | zstd -q -3 -T1 | zstd -q -d | wc -c", None, 600),
+    ("curl-https", "network", f"curl -sS -o /dev/null -w '%{{size_download}} %{{speed_download}}\\n' {DOWNLOAD_URL}",
+     None, 600),
     ("ripgrep", "tools",
      "for i in 1 2 3; do rg -j1 -c static /bench/repo | wc -l; done; rg -j1 -i --stats 'tlb_[a-z]+' /bench/repo | tail -4",
      None, 300),
@@ -58,6 +81,22 @@ WORKLOADS = [
     ("threads-node", "threads", "node workers.js 4 600",
      f"node {NODE_GUEST_FLAGS} workers.js 4 600", 600),
     ("threads-bun", "threads", "bun workers.js 4 600", None, 600),
+]
+
+
+# Smaller runs for the exact block profile (every block entry goes through the
+# C dispatcher there, so it is several times slower).
+HLE_WORKLOADS = [
+    ("git-status", "cd /bench/repo && git status --porcelain | wc -l"),
+    ("git-log", "cd /bench/history && git log --oneline | wc -l && git log -p -n 20 | wc -c"),
+    ("ripgrep", "rg -j1 -c static /bench/repo | wc -l"),
+    ("pigz", "head -c 2000000 /bench/bundle.mjs | pigz -p 1 -6 | pigz -d | wc -c"),
+    ("zstd", "head -c 2000000 /bench/bundle.mjs | zstd -q -3 -T1 | zstd -q -d | wc -c"),
+    ("curl-https", f"curl -sS -o /dev/null -w '%{{size_download}}\\n' {SMALL_DOWNLOAD_URL}"),
+    ("startup-node-eval", "node -e 'console.log(1)'"),
+    ("startup-bun-eval", "bun -e 'console.log(1)'"),
+    ("cpu-node-jitless", "node cpu.js 60"),
+    ("cpu-bun-nojit", "BUN_JSC_useJIT=0 bun cpu.js 60"),
 ]
 
 
@@ -125,6 +164,63 @@ def cmd_run(args):
         results[wid] = res
         with open(results_path, "w") as f:
             json.dump(results, f, indent=2)
+
+
+def cmd_blockprof(args):
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+           "LANG": "C.UTF-8", "TERM": "dumb"}
+    results = {}
+    for wid, cmd in HLE_WORKLOADS:
+        if args.only and wid not in args.only.split(","):
+            continue
+        prof = os.path.join(out, f"{wid}.blocks")
+        argv = ["timeout", "-k", "10", str(args.timeout), args.ish, "-f", args.fakefs, "/bin/sh", "-c", guest_script(cmd)]
+        r = timed(argv, dict(env, ISH_BLOCK_PROF_FILE=prof), os.path.join(out, f"{wid}.blocks.log"))
+        r["command"] = cmd
+        results[wid] = r
+        print(f"{wid}: {r['wall_s']}s ok={r['ok']}", flush=True)
+    with open(os.path.join(out, "blockprof.json"), "w") as f:
+        json.dump(results, f, indent=1)
+
+
+def cmd_reps(args):
+    """Run workloads round-robin with one binary and report median wall times."""
+    import statistics
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+           "LANG": "C.UTF-8", "TERM": "dumb"}
+    wanted = args.only.split(",")
+    table = {w[0]: w for w in WORKLOADS}
+    samples = collections.defaultdict(list)
+    fails = collections.Counter()
+    for rep_i in range(args.reps + 1):
+        for wid in wanted:
+            _, _, cmd, _, timeout = table[wid]
+            argv = ["timeout", "-k", "10", str(timeout), args.ish, "-f", args.fakefs, "/bin/sh", "-c", guest_script(cmd)]
+            r = timed(argv, env, os.path.join(out, f"reps-{wid}.log"))
+            if not r["ok"]:
+                fails[wid] += 1
+            elif rep_i > 0:
+                samples[wid].append(r["wall_s"])
+            print(f"{wid} rep {rep_i}: {r['wall_s']}s ok={r['ok']}", flush=True)
+    rows = {}
+    lines = [f"{args.reps} runs per workload after one warm-up, round-robin, binary `{args.label}`.", "",
+             "| Workload | Command | Median s | Min s | Max s | Failures |", "|---|---|---:|---:|---:|---:|"]
+    for wid in wanted:
+        v = samples[wid]
+        rows[wid] = {"samples": v, "failures": fails[wid], "command": table[wid][2],
+                     "median": statistics.median(v) if v else None}
+        lines.append(f"| {wid} | `{table[wid][2]}` | " +
+                     (f"{statistics.median(v):.3f} | {min(v):.3f} | {max(v):.3f}" if v else "- | - | -") +
+                     f" | {fails[wid]} |")
+    with open(os.path.join(out, "reps.json"), "w") as f:
+        json.dump(rows, f, indent=1)
+    with open(os.path.join(out, "reps.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
 
 
 def cmd_ab(args):
@@ -357,6 +453,9 @@ def categorize(sym, dso, src, binary_name):
                 if MEMORY_ASM.match(sym):
                     return "memory"
             return "interpreter"
+        if sym.startswith(("asbestos_invalidate", "fiber_block_disconnect", "fiber_free_jetsam",
+                           "fiber_block_compile", "fiber_insert", "fiber_prechain", "fiber_resize_hash")):
+            return "translation"
         for key, cat in SRC_CATEGORIES:
             if key in src:
                 return cat
@@ -424,6 +523,7 @@ def load_counters(out, wid):
     counters = collections.Counter()
     syscalls = collections.defaultdict(lambda: [0, 0])
     locks = collections.defaultdict(lambda: [0, 0])
+    census = collections.Counter()
     files = 0
     for name in os.listdir(out):
         if not name.startswith(f"{wid}.counters.") or name.endswith(".log"):
@@ -439,6 +539,8 @@ def load_counters(out, wid):
                 elif p[0] == "syscall" and len(p) == 4:
                     syscalls[int(p[1])][0] += int(p[2])
                     syscalls[int(p[1])][1] += int(p[3])
+                elif p[0] == "census" and len(p) == 5:
+                    census[(p[1], p[2], p[3])] += int(p[4])
                 elif p[0] == "lock" and len(p) == 5:
                     locks[(p[1], p[2])][0] += int(p[3])
                     locks[(p[1], p[2])][1] += int(p[4])
@@ -450,7 +552,8 @@ def load_counters(out, wid):
                 if line.startswith("ARM64_BLOCK_STATS"):
                     block_stats = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
     return {"files": files, "counters": dict(counters), "syscalls": {k: v for k, v in syscalls.items()},
-            "locks": {f"{k[0]} {k[1]}": v for k, v in locks.items()}, "block_stats": block_stats}
+            "locks": {f"{k[0]} {k[1]}": v for k, v in locks.items()}, "block_stats": block_stats,
+            "census": [[k[0], k[1], k[2], v] for k, v in census.most_common()]}
 
 
 def pct(part, total):
@@ -603,6 +706,45 @@ def report_md(wid, res, prof, cnt, names):
     return "\n".join(lines) + "\n"
 
 
+IOCTL_NAMES = {0x5401: "TCGETS", 0x5402: "TCSETS", 0x5403: "TCSETSW", 0x5404: "TCSETSF", 0x540b: "TCFLSH",
+               0x540e: "TIOCSCTTY", 0x540f: "TIOCGPGRP", 0x5410: "TIOCSPGRP", 0x5413: "TIOCGWINSZ",
+               0x5414: "TIOCSWINSZ", 0x541b: "FIONREAD", 0x5421: "FIONBIO", 0x5450: "FIONCLEX",
+               0x5451: "FIOCLEX", 0x5452: "FIOASYNC", 0x80045430: "TIOCGPTN", 0x40045431: "TIOCSPTLCK",
+               0x5429: "TIOCGSID", 0x540c: "TIOCEXCL", 0x5437: "TIOCVHANGUP", 0x80081272: "BLKGETSIZE64",
+               0x40086602: "FS_IOC_SETFLAGS", 0x80086601: "FS_IOC_GETFLAGS", 0x9408: "BTRFS_IOC_CLONE",
+               0x4004940c: "FICLONE", 0x8008700f: "TIOCGPTPEER?"}
+
+
+def write_census(out, summary, names):
+    """Unimplemented calls, failed ioctls and instruction traps per workload."""
+    rows = collections.defaultdict(lambda: [0, set(), set()])
+    for wid, s in summary.items():
+        for kind, code, comm, count in (s["counters"] or {}).get("census", []):
+            r = rows[(kind, code)]
+            r[0] += count
+            r[1].add(comm)
+            r[2].add(wid)
+    lines = ["| Kind | Name | Code | Count | Programs | Workloads |", "|---|---|---|---:|---|---|"]
+    tsv = ["kind\tname\tcode\tcount\tprograms\tworkloads"]
+    for (kind, code), (count, comms, wids) in sorted(rows.items(), key=lambda kv: (kv[0][0], -kv[1][0])):
+        num = int(code, 16)
+        if kind == "syscall":
+            name = names.get(num, "?")
+        elif kind == "ioctl":
+            name = IOCTL_NAMES.get(num, f"dir={num >> 30} type={chr((num >> 8) & 0xff) if 32 <= (num >> 8) & 0xff < 127 else '?'} nr={num & 0xff}")
+        else:
+            name = "instruction"
+        lines.append(f"| {kind} | {name} | {code} | {count} | {', '.join(sorted(comms))} | {', '.join(sorted(wids))} |")
+        tsv.append("\t".join([kind, name, code, str(count), ",".join(sorted(comms)), ",".join(sorted(wids))]))
+    with open(os.path.join(out, "census.md"), "w") as f:
+        f.write("# Census: unimplemented calls, failed ioctls, instruction traps\n\n"
+                "From the counters build: system calls that returned ENOSYS, ioctls that returned ENOTTY or "
+                "EINVAL (with the request number) and undefined-instruction traps, by guest program.\n\n" +
+                "\n".join(lines) + "\n")
+    with open(os.path.join(out, "census.tsv"), "w") as f:
+        f.write("\n".join(tsv) + "\n")
+
+
 def cmd_analyze(args):
     out = os.path.abspath(args.out)
     with open(os.path.join(out, "results.json")) as f:
@@ -633,6 +775,7 @@ def cmd_analyze(args):
         md_all.append(text)
     with open(os.path.join(out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1, default=str)
+    write_census(out, summary, names)
     with open(os.path.join(out, "report.md"), "w") as f:
         f.write("# Interpreter profile\n\n" + "\n".join(md_all))
     # Compact summary for the job page.
@@ -688,13 +831,27 @@ def main():
     c.add_argument("--out", required=True)
     c.add_argument("--reps", type=int, default=5)
     c.add_argument("--only")
+    b = sub.add_parser("blockprof")
+    b.add_argument("--ish", required=True)
+    b.add_argument("--fakefs", required=True)
+    b.add_argument("--out", required=True)
+    b.add_argument("--timeout", type=int, default=900)
+    b.add_argument("--only")
+    rp = sub.add_parser("reps")
+    rp.add_argument("--ish", required=True)
+    rp.add_argument("--label", default="ish")
+    rp.add_argument("--fakefs", required=True)
+    rp.add_argument("--out", required=True)
+    rp.add_argument("--reps", type=int, default=3)
+    rp.add_argument("--only", required=True)
     a = sub.add_parser("analyze")
     a.add_argument("--out", required=True)
     a.add_argument("--build-dir", required=True)
     a.add_argument("--binary", required=True)
     a.add_argument("--source", required=True)
     args = ap.parse_args()
-    {"run": cmd_run, "ab": cmd_ab, "analyze": cmd_analyze}[args.cmd](args)
+    {"run": cmd_run, "ab": cmd_ab, "blockprof": cmd_blockprof, "reps": cmd_reps,
+     "analyze": cmd_analyze}[args.cmd](args)
 
 
 if __name__ == "__main__":
