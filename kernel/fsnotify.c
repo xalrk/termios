@@ -811,6 +811,17 @@ void fsnotify_created(struct mount *mount, const char *path) {
             IN_CREATE_ | isdir_bit(obj.isdir), 0, true);
 }
 
+static void fd_cache_store(struct fd *fd, unsigned long gen, const struct fsnotify_obj *obj);
+
+void fsnotify_opened(const struct fsnotify_obj *before, struct fd *fd) {
+    if (before->mount == NULL)
+        return;
+    if (!before->has_ino && before->has_dir)
+        deliver_common(before->mount, true, before->dir, before->name, false, 0, IN_CREATE_, 0, true);
+    if (before->has_dir && fd->inode != NULL && fd->inode->mount == before->mount)
+        fd_cache_store(fd, atomic_load(&namespace_gen), before);
+}
+
 void fsnotify_path_changed(struct mount *mount, const char *path, uint32_t mask) {
     struct fsnotify_obj obj;
     fsnotify_lookup(mount, path, &obj);
@@ -923,21 +934,7 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
             if (mount->fs->getpath(fd, path) == 0 &&
                     mount->fs->stat(mount, path, &st) == 0 && st.inode == ino)
                 lookup_parent(mount, path, &obj);
-            struct fsnotify_fd_cache *fresh = c == NULL ? malloc(sizeof(*fresh)) : NULL;
-            lock(&registry_lock);
-            if (fd->fsnotify_cache == NULL && fresh != NULL) {
-                fd->fsnotify_cache = fresh;
-                fresh = NULL;
-            }
-            c = fd->fsnotify_cache;
-            if (c != NULL && atomic_load(&namespace_gen) == gen) {
-                c->gen = gen;
-                c->has_dir = obj.has_dir;
-                c->dir = obj.dir;
-                memcpy(c->name, obj.name, sizeof(c->name));
-            }
-            unlock(&registry_lock);
-            free(fresh);
+            fd_cache_store(fd, gen, &obj);
         }
     }
     deliver_common(mount, obj.has_dir, obj.dir, obj.name, true, ino,
@@ -945,6 +942,31 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
 }
 
 static const char *host_backend_name(void);
+
+// Remembers where fd was found at namespace generation gen, unless the
+// namespace changed meanwhile.
+static void fd_cache_store(struct fd *fd, unsigned long gen, const struct fsnotify_obj *obj) {
+    struct fsnotify_fd_cache *fresh = NULL;
+    lock(&registry_lock);
+    bool need = fd->fsnotify_cache == NULL;
+    unlock(&registry_lock);
+    if (need)
+        fresh = malloc(sizeof(*fresh));
+    lock(&registry_lock);
+    if (fd->fsnotify_cache == NULL && fresh != NULL) {
+        fd->fsnotify_cache = fresh;
+        fresh = NULL;
+    }
+    struct fsnotify_fd_cache *c = fd->fsnotify_cache;
+    if (c != NULL && atomic_load(&namespace_gen) == gen) {
+        c->gen = gen;
+        c->has_dir = obj->has_dir;
+        c->dir = obj->dir;
+        memcpy(c->name, obj->name, sizeof(c->name));
+    }
+    unlock(&registry_lock);
+    free(fresh);
+}
 
 // ---------------------------------------------------------------------------
 // /proc/sys/fs/inotify. The tables live here while inotify is the only
@@ -1613,6 +1635,8 @@ static void host_compare(struct fsnotify_host_target *t) {
         inode_dead(t->mount, t->ino);
 }
 
+#define HOST_SLACK_MS 25
+
 // The worker: compares dirty targets once they settle, and polled targets on
 // their timer. It sleeps without a timeout while nothing is pending, so an
 // idle set of watches costs no wake-ups.
@@ -1635,7 +1659,8 @@ static void *host_worker_main(void *UNUSED(arg)) {
                 }
                 if (t->polled && t->next_poll_ms < at)
                     at = t->next_poll_ms;
-                if (at <= now) {
+                // Targets due within the slack are taken in the same wake-up.
+                if (at <= now + HOST_SLACK_MS) {
                     due = t;
                     break;
                 }

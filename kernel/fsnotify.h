@@ -80,6 +80,10 @@ void fsnotify_lookup(struct mount *mount, const char *path, struct fsnotify_obj 
 // Namespace hooks, called after the operation succeeded. `before` objects come
 // from fsnotify_lookup() taken before the operation.
 void fsnotify_created(struct mount *mount, const char *path);
+// O_CREAT/O_TRUNC opens: reports IN_CREATE from the lookup made before the
+// open when the file was new, and records the entry in the new descriptor so
+// that its later events need no path lookup.
+void fsnotify_opened(const struct fsnotify_obj *before, struct fd *fd);
 void fsnotify_linked(const struct fsnotify_obj *src, struct mount *mount, const char *dst_path);
 void fsnotify_unlinked(const struct fsnotify_obj *before);
 void fsnotify_renamed(const struct fsnotify_obj *src, const struct fsnotify_obj *dst);
