@@ -1,19 +1,20 @@
 # Files
 
 TermiOS keeps the Linux guest in its own filesystem inside the app container.
-Files reach that filesystem from iOS in four ways, and leave it in three:
+These are the ways files move between iOS and the guest filesystem:
 
 | Direction | Way | Result |
 |---|---|---|
 | Into the guest | A folder mounted from the Files app | The folder itself, read and written in place |
-| Into the guest | `termios-pick` | Copies of picked files, or a mounted folder |
+| Into the guest | `termios files` | Copies of picked files, or a mounted folder |
+| Into the guest | `termios pick` | Copies of photos and videos from the photo library (see [guest commands](GUEST_COMMANDS.md#termios-pick)) |
 | Into the guest | Open in, Copy to TermiOS, drag and drop | Copies in `~/Inbox` |
 | Into the guest | `/dev/clipboard` | Text |
 | Out of the guest | A mounted folder | Files written there are in the Files app at once |
-| Out of the guest | `termios-export` | Copies saved where the user picks in the Files app |
-| Out of the guest | `termios-share`, `termios-open-in` | Copies handed to another app (see [guest commands](GUEST_COMMANDS.md)) |
+| Out of the guest | `termios export` | Copies saved where the user picks in the Files app |
+| Out of the guest | `termios share`, `termios open-in` | Copies handed to another app (see [guest commands](GUEST_COMMANDS.md)) |
 
-`termios-quicklook` shows a guest file with Quick Look without moving it.
+`termios quicklook` shows a guest file with Quick Look without moving it.
 
 ## Mounting folders
 
@@ -22,16 +23,16 @@ guest: On My iPhone, iCloud Drive, a USB or SD drive, an SMB server or a third
 party provider. Mount one in either of these ways:
 
 - Settings (the gear button) > Mounts > `+`, then pick the folder.
-- In the terminal, `termios-pick -d`, which prints where the folder appeared:
+- In the terminal, `termios files -d`, which prints where the folder appeared:
 
 ```sh
-$ termios-pick -d
+$ termios files -d
 {"display_name":"Projects","error":null,"host_path":"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Projects","kind":"folder","mounted":true,"name":"Projects","path":"/mnt/Projects","read_only":false,"stale":false}
 ```
 
 The folder appears at `/mnt/NAME`, where `NAME` is the folder's name with
 characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
-`/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios-pick -d --at
+`/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios files -d --at
 PATH` mounts the folder at another path instead, such as `~/src`; that path
 must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. `--ro` mounts the folder
@@ -45,9 +46,9 @@ reports a bookmark as stale, for example after the folder was moved or
 renamed, TermiOS replaces it with a new one and keeps the mount. A folder that
 cannot be reached at launch, such as one on a drive that is not connected,
 stays in the list with the reason, in the Mounts screen and in
-`termios-mounts list`; `termios-mounts refresh` tries again without a restart.
+`termios mounts list`; `termios mounts refresh` tries again without a restart.
 
-`termios-mounts remove NAME`, or swiping the row in the Mounts screen, removes
+`termios mounts remove NAME`, or swiping the row in the Mounts screen, removes
 a mount and its mount point. Settings > Reset ios mounts removes all of them.
 The files in the folder are never changed by removing a mount.
 
@@ -65,7 +66,7 @@ the guest sync like changes made by any other app.
 ### External drives
 
 A folder on a USB or SD drive stays mounted while the drive is connected.
-After the drive is removed and connected again, run `termios-mounts refresh`.
+After the drive is removed and connected again, run `termios mounts refresh`.
 Drives formatted as FAT32 or exFAT do not store symbolic links, hard links or
 Unix permissions in the way APFS does, and treat names that differ only in
 case as the same file.
@@ -75,7 +76,7 @@ case as the same file.
 Some file providers do not let a folder be picked, and some provide files only
 when an app opens them through iOS file coordination. Mounted folders are read
 and written with plain system calls, so files from such providers may appear
-empty or missing in the guest. Copy those files in with `termios-pick`
+empty or missing in the guest. Copy those files in with `termios files`
 instead, which receives a complete copy from iOS.
 
 ## Behaviour of mounted folders
@@ -121,11 +122,11 @@ network share. Keep source code in a mounted folder and put build output,
 dependency trees (`node_modules`, `target`, `.venv`) and caches in the guest
 filesystem, for example in `~/build`, linked or configured from the project.
 
-## termios-pick
+## termios files
 
 ```sh
-termios-pick [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]
-termios-pick -d [--at PATH] [--ro] [-T SECONDS]
+termios files [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]
+termios files -d [--at PATH] [--ro] [-T SECONDS]
 ```
 
 Presents the system document picker and prints one JSON object.
@@ -140,20 +141,20 @@ Presents the system document picker and prints one JSON object.
 | `-d` | Pick a folder and mount it, as in [Mounting folders](#mounting-folders). |
 | `--at PATH` | With `-d`, mount the folder at `PATH`. |
 | `--ro` | Mount read-only. |
-| `-T SECONDS` | Close the picker and exit 4 when nothing is picked in time. |
+| `-T SECONDS` | Close the picker and exit 4 when nothing is picked in time (default 600). |
 
 Copies get the name of the picked file; when that name exists in the
 destination, `-2`, `-3` and so on are added before the extension. Folders
 picked as items are copied with their contents. The output lists guest paths:
 
 ```sh
-$ termios-pick -m -t pdf --to ~/papers
+$ termios files -m -t pdf --to ~/papers
 {"files":["/root/papers/report.pdf","/root/papers/notes.pdf"]}
-$ termios-pick --in-place
+$ termios files --in-place
 {"files":["/mnt/todo.txt"],"mounts":["todo.txt"]}
 ```
 
-`-d` prints the mount as `termios-mounts list` describes it. A program that
+`-d` prints the mount as `termios mounts list` describes it. A program that
 saves a single mounted file by writing a new file and renaming it over the old
 one replaces the mount in the guest and leaves the original file unchanged, so
 mount the containing folder for such programs.
@@ -165,13 +166,14 @@ mount the containing folder for such programs.
 | 2 | Usage error, a destination that is not a directory, or a mount point that cannot be used. |
 | 3 | TermiOS was not in the foreground. |
 | 4 | Nothing was picked within `-T SECONDS`. |
+| 6 | Another command is showing a sheet or alert. |
 
-## termios-mounts
+## termios mounts
 
 ```sh
-termios-mounts [list]
-termios-mounts remove NAME
-termios-mounts refresh
+termios mounts [list]
+termios mounts remove NAME
+termios mounts refresh
 ```
 
 `list` prints every mount from the Files app as `{"mounts":[...]}`, each with
@@ -193,10 +195,10 @@ these keys:
 unknown name exits 2. `refresh` resolves every bookmark again, mounts what can
 be reached and prints the list; it exits 1 when a mount still has an error.
 
-## termios-export
+## termios export
 
 ```sh
-termios-export [--to-files] [-T SECONDS] FILE...
+termios export [--to-files] [-T SECONDS] FILE...
 ```
 
 Presents the document picker in export mode so the user can save copies of
@@ -206,16 +208,17 @@ which is removed when the picker closes. `--to-files` names this destination,
 the only one, and may be left out. On success the command prints
 `{"files":[...],"saved":[...]}` with the guest paths and the saved names, and
 exits 0; it exits 1 when the picker is cancelled, 2 for a missing or unreadable
-file, 3 when TermiOS was not in the foreground and 4 after `-T SECONDS`.
+file, 3 when TermiOS was not in the foreground, 4 after `-T SECONDS`
+(default 600) and 6 while another command shows a sheet.
 
 ```sh
-tar czf /tmp/site.tgz site && termios-export /tmp/site.tgz
+tar czf /tmp/site.tgz site && termios export /tmp/site.tgz
 ```
 
-## termios-quicklook
+## termios quicklook
 
 ```sh
-termios-quicklook [-T SECONDS] FILE...
+termios quicklook [-T SECONDS] FILE...
 ```
 
 Shows the files with Quick Look, one after another, and returns when the
@@ -225,8 +228,8 @@ guest filesystem are copied to a temporary file first and removed afterwards;
 a copy of a text file without an extension is named with `.txt` so Quick Look
 shows it as text. Files in a mounted folder are shown in place. The command
 exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
-files, 2 for a missing file, 3 when TermiOS was not in the foreground and 4
-after `-T SECONDS`.
+files, 2 for a missing file, 3 when TermiOS was not in the foreground, 4
+after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
 ## The inbox
 
@@ -243,7 +246,7 @@ running program.
 
 Text dropped on the terminal is not inserted. Paste it instead.
 
-The `termios://` URL scheme carries only the callbacks that `termios-shortcut`
+The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or
 app can open such a URL. Content comes into the guest only through ways in
 which the user chose TermiOS in iOS: Open in, Copy to TermiOS, drag and drop,
