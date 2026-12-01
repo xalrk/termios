@@ -23,6 +23,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -81,6 +82,13 @@ static struct {
     int live;
 } D = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
+static bool use_clone;
+static unsigned long long clone_reads;
+
+// Replies go to the descriptor the request was read from (a cloned one
+// keeps its own queue of requests on Linux).
+static __thread int tfd = -1;
+
 static void reply_iov(uint64_t unique, int err, struct iovec *iov, int n) {
     struct fuse_out_header h = {.unique = unique, .error = err};
     struct iovec v[4];
@@ -91,7 +99,7 @@ static void reply_iov(uint64_t unique, int err, struct iovec *iov, int n) {
         len += iov[i].iov_len;
     }
     h.len = (uint32_t) len;
-    ssize_t w = writev(D.fd, v, n + 1);
+    ssize_t w = writev(tfd >= 0 ? tfd : D.fd, v, n + 1);
     if (w < 0 && errno != ENOENT)
         fprintf(stderr, "fusetest daemon: reply write: %s\n", strerror(errno));
 }
@@ -159,8 +167,9 @@ static bool dir_empty(uint64_t dir) {
 }
 
 static void stats_text(char *buf, size_t cap) {
-    int n = snprintf(buf, cap, "live=%d lookups=%llu forgets=%llu forgotten=%llu interrupts=%llu entries=%llu ops=",
-            D.live, D.lookups, D.forgets, D.forgotten, D.interrupts, D.entry_replies);
+    int n = snprintf(buf, cap, "live=%d lookups=%llu forgets=%llu forgotten=%llu interrupts=%llu entries=%llu clonereads=%llu ops=",
+            D.live, D.lookups, D.forgets, D.forgotten, D.interrupts, D.entry_replies,
+            __atomic_load_n(&clone_reads, __ATOMIC_RELAXED));
     for (int i = 0; i < 64 && n > 0 && (size_t) n < cap; i++)
         if (D.ops[i])
             n += snprintf(buf + n, cap - (size_t) n, "%d:%llu,", i, D.ops[i]);
@@ -670,18 +679,28 @@ out:
 static bool use_poll;
 
 static void *worker(void *arg) {
-    bool poller = arg != NULL && use_poll;
+    bool poller = arg == (void *) 1 && use_poll;
+    tfd = D.fd;
+    if (arg == (void *) 2) {
+        // FUSE_DEV_IOC_CLONE: a second descriptor on the same connection
+        int c = open("/dev/fuse", O_RDWR | O_CLOEXEC);
+        uint32_t src = (uint32_t) D.fd;
+        if (c >= 0 && ioctl(c, FUSE_DEV_IOC_CLONE, &src) == 0)
+            tfd = c;
+        else
+            fprintf(stderr, "fusetest daemon: clone failed: %s\n", strerror(errno));
+    }
     char *buf = malloc(BUFSZ);
     for (;;) {
         if (poller) {
-            struct pollfd p = {.fd = D.fd, .events = POLLIN};
+            struct pollfd p = {.fd = tfd, .events = POLLIN};
             int r = poll(&p, 1, -1);
             if (r < 0 && errno == EINTR)
                 continue;
             if (p.revents & (POLLERR | POLLHUP))
                 break;
         }
-        ssize_t n = read(D.fd, buf, BUFSZ);
+        ssize_t n = read(tfd, buf, BUFSZ);
         if (n < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == ENOENT)
                 continue;
@@ -689,6 +708,8 @@ static void *worker(void *arg) {
                 fprintf(stderr, "fusetest daemon: read: %s\n", strerror(errno));
             break;
         }
+        if (tfd != D.fd)
+            __atomic_fetch_add(&clone_reads, 1, __ATOMIC_RELAXED);
         handle(buf, (size_t) n);
     }
     free(buf);
@@ -776,13 +797,14 @@ static pid_t start_daemon(int fd, int threads, bool poll_mode) {
     if (pid != 0)
         return pid;
     D.fd = fd;
+    use_clone = threads > 1;
     use_poll = poll_mode;
     daemon_setup();
     pthread_t t;
     pthread_create(&t, NULL, watchdog, NULL);
     pthread_t workers[8];
     for (int i = 1; i < threads; i++)
-        if (pthread_create(&workers[i], NULL, worker, NULL) != 0)
+        if (pthread_create(&workers[i], NULL, worker, i == 1 && use_clone ? (void *) 2 : NULL) != 0)
             fprintf(stderr, "fusetest daemon: pthread_create failed\n");
     worker((void *) 1);
     _exit(0);
@@ -1375,6 +1397,28 @@ static void t_daemon_death(pid_t daemon_b) {
     CHECK("dead-daemon-umount", umount(B) == 0, "errno %d", errno);
 }
 
+static void t_allow_other(void) {
+    // mounted by root without allow_other: another user is refused
+    pid_t c = fork();
+    if (c == 0) {
+        if (setgid(1000) || setuid(1000))
+            _exit(3);
+        struct stat st;
+        errno = 0;
+        int r = stat(pth(A, "hello"), &st);
+        _exit(r < 0 && errno == EACCES ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(c, &status, 0);
+    CHECK("no-allow-other-denies-other-user", WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x", status);
+}
+
+static void t_clone_fd(void) {
+    unsigned long long n = 0;
+    stat_value("clonereads", &n);
+    CHECK("cloned-device-served", n > 0, "%llu requests read from the cloned descriptor", n);
+}
+
 static void t_opcodes_seen(void) {
     char buf[1024];
     ssize_t n = read_file(pth(A, ".stats"), buf, sizeof(buf) - 1);
@@ -1418,6 +1462,8 @@ static int run_all(const char *a, const char *b) {
     t_exec();
     t_flock();
     t_forget();
+    t_allow_other();
+    t_clone_fd();
     t_two_mounts();
     t_daemon_death(db);
     t_opcodes_seen();
