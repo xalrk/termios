@@ -356,7 +356,8 @@ step:
 
 static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     struct fakefs_db *fs = &mount->fakefs;
-    if (is_under_readonly_bind_mount(dst))
+    /* A link to a file on a read-only mount would let it be written. */
+    if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
     db_begin_write(fs);
     int err = realfs.link(mount, src, dst);
@@ -629,6 +630,12 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     inode_write_stat(fs, fd->fake_inode, &ishstat);
     db_commit(fs);
     return 0;
+}
+
+static int fakefs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    if (is_under_readonly_bind_mount(path))
+        return _EROFS;
+    return realfs_utime(mount, path, atime, mtime);
 }
 
 static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
@@ -1068,7 +1075,7 @@ const struct fs_ops fakefs = {
     .setattr = fakefs_setattr,
     .fsetattr = fakefs_fsetattr,
     .getpath = realfs_getpath,
-    .utime = realfs_utime,
+    .utime = fakefs_utime,
 
     .mkdir = fakefs_mkdir,
     .rmdir = fakefs_rmdir,
