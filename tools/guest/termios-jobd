@@ -2185,6 +2185,8 @@ class Daemon:
             del run.fds[fd]
 
     def check_runs(self, now_m):
+        self.account_stall()
+        now_m = self.clock.mono()
         for run in list(self.runs.values()):
             if run.status is None:
                 if run.kill_stage == 0:
@@ -2582,22 +2584,29 @@ class Daemon:
                 out.append(st["next_slot"])
         return out
 
+    def account_stall(self):
+        """A suspension can also fall while the daemon works between two
+        waits; under the interpreter that is a real share of each cycle. Wall
+        time since the last mark beyond the daemon's own processor time counts
+        as frozen. Called before every decision that depends on running time,
+        so a freeze is subtracted before a timeout is judged."""
+        m, w = self.clock.both()
+        cpu = time.process_time()
+        if self.cycle_end is not None:
+            pm, pw, pcpu = self.cycle_end
+            stalled = (m - pm) - (cpu - pcpu)
+            if stalled > self.config["gap_threshold"]:
+                self.record_gap(stalled, pw, w)
+        self.cycle_end = (m, w, cpu)
+
     def wait(self, timeout):
         fds = [self.signal_r] + self.fifo_fds[:1]
         if self.inotify:
             fds.append(self.inotify[1])
         for run in self.runs.values():
             fds.extend(run.fds)
+        self.account_stall()
         m0, w0 = self.clock.both()
-        cpu0 = time.process_time()
-        # A suspension can also fall between two waits, while the daemon
-        # works; under the interpreter that is a real share of each cycle.
-        # Time between waits beyond the daemon's own CPU time counts too.
-        if self.cycle_end is not None:
-            pm, pw, pcpu = self.cycle_end
-            stalled = (m0 - pm) - (cpu0 - pcpu)
-            if stalled > self.config["gap_threshold"]:
-                self.record_gap(stalled, pw, w0)
         try:
             readable, _, _ = select.select(fds, [], [], timeout)
         except InterruptedError:
@@ -2688,6 +2697,7 @@ class Daemon:
                 except JobError as e:
                     self.log("configuration not reloaded: %s" % e.reason)
                 self.scan_needed = True
+            self.account_stall()
             now_m, now_w = self.clock.both()
             if self.stopping and not self.runs:
                 break
