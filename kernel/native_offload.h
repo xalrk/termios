@@ -76,6 +76,10 @@ typedef int (*native_context_handler_func)(void *context, const char *guest_file
 // Offload only an exec of exactly /usr/local/bin/NAME, and never when the
 // guest environment contains NO_OFFLOAD=1.
 #define NATIVE_HANDLER_LOCAL_BIN (1u << 1)
+// Pass argv exactly as the guest gave it (no host-path rewriting), leave the
+// process working directory alone and skip the output-file scan. For handlers
+// that treat arguments as text and open files through the guest VFS.
+#define NATIVE_HANDLER_GUEST_ARGS (1u << 2)
 // Returns 0 on success, -1 if the name is already registered, the registry is
 // full or registration has closed.
 int native_offload_add_context_handler(const char *guest_name,

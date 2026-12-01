@@ -13,7 +13,10 @@
 #import "GuestCommandsSupport.h"
 
 #define SHORTCUT_DEFAULT_WAIT 120
-#define SHORTCUT_INPUT_LIMIT ((size_t) 1 << 20)
+// Input travels percent-encoded inside the URL; larger input goes through the
+// clipboard (-p).
+#define SHORTCUT_INPUT_LIMIT ((size_t) 64 << 10)
+#define SHORTCUT_RESULT_LIMIT ((NSUInteger) 1 << 20)
 
 @interface TermiosShortcutWait : NSObject
 @property dispatch_semaphore_t done;
@@ -34,6 +37,9 @@ BOOL guest_commands_handle_url(NSURL *url) {
     NSArray<NSString *> *parts = url.pathComponents;
     if (parts.count != 4 || ![parts[1] isEqualToString:@"shortcut"])
         return NO;
+    // Only the documented outcomes complete a pending run.
+    if (![@[@"success", @"cancel", @"error"] containsObject:parts[3]])
+        return YES;
     TermiosShortcutWait *wait = shortcut_waits[parts[2]];
     if (wait == nil)
         return YES; // a run that already timed out
@@ -49,16 +55,8 @@ BOOL guest_commands_handle_url(NSURL *url) {
     return YES;
 }
 
-// Encodes everything except unreserved characters, so values may contain
-// '&', '=', '?' and complete URLs.
-static NSString *query_value(NSString *value) {
-    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
-            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
-}
-
 static void shortcut_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s NAME [-i TEXT | -f FILE] [-w SECONDS]\n", name);
+    dprintf(fd, "usage: %s [-i TEXT | -f FILE | -p] [-w SECONDS] NAME\n", name);
 }
 
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -71,27 +69,25 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                 "(default %d s).\n", SHORTCUT_DEFAULT_WAIT);
         return 0;
     }
-    const char *shortcut = NULL, *text = NULL, *file = NULL;
-    double seconds = SHORTCUT_DEFAULT_WAIT;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-i") == 0 && i + 1 < argc && text == NULL && file == NULL) {
-            text = argv[++i];
-        } else if (strcmp(argv[i], "-f") == 0 && i + 1 < argc && text == NULL && file == NULL) {
-            file = argv[++i];
-        } else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc && guest_parse_seconds(argv[i + 1], &seconds) &&
-                seconds > 0) {
-            i++;
-        } else if (argv[i][0] != '-' && shortcut == NULL) {
-            shortcut = argv[i];
-        } else {
-            shortcut_usage(stderr_fd, name);
-            return GUEST_EXIT_USAGE;
+    __block const char *text = NULL, *file = NULL;
+    __block bool clipboard = false;
+    __block int inputs = 0;
+    __block double seconds = SHORTCUT_DEFAULT_WAIT;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "i:f:w:p", ^bool(char option, const char *value) {
+        switch (option) {
+            case 'i': text = value; inputs++; return true;
+            case 'f': file = value; inputs++; return true;
+            case 'p': clipboard = true; inputs++; return true;
+            case 'w': return guest_parse_timeout(value, &seconds);
         }
-    }
-    if (shortcut == NULL) {
+        return false;
+    }, positional);
+    if (count != 1 || inputs > 1) {
         shortcut_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    const char *shortcut = positional[0];
     @autoreleasepool {
         NSString *input = text != NULL ? guest_string(text) : nil;
         if (file != NULL) {
@@ -104,21 +100,30 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             input = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?:
                     [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
         }
+        if (input != nil && [input lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > SHORTCUT_INPUT_LIMIT) {
+            dprintf(stderr_fd, "%s: input larger than 64 KiB; write it to /dev/clipboard and use -p\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        // Permission check point: capability "shortcut", target the shortcut
+        // name, after parsing and input checks and before Shortcuts is opened.
         NSString *identifier = NSUUID.UUID.UUIDString;
         NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
-        NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", query_value(guest_string(shortcut))];
-        if (input != nil)
-            [query appendFormat:@"&input=text&text=%@", query_value(input)];
+        NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(guest_string(shortcut))];
+        if (clipboard)
+            [query appendString:@"&input=clipboard"];
+        else if (input != nil)
+            [query appendFormat:@"&input=text&text=%@", guest_query_value(input)];
         [query appendFormat:@"&x-success=%@&x-cancel=%@&x-error=%@",
-                query_value([callback stringByAppendingString:@"success"]),
-                query_value([callback stringByAppendingString:@"cancel"]),
-                query_value([callback stringByAppendingString:@"error"])];
+                guest_query_value([callback stringByAppendingString:@"success"]),
+                guest_query_value([callback stringByAppendingString:@"cancel"]),
+                guest_query_value([callback stringByAppendingString:@"error"])];
         NSURL *url = [NSURL URLWithString:[@"shortcuts://x-callback-url/run-shortcut?" stringByAppendingString:query]];
 
         TermiosShortcutWait *wait = [TermiosShortcutWait new];
         wait.done = dispatch_semaphore_create(0);
+        bool active = guest_foreground(3);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (guest_presenter() == nil || url == nil) {
+            if (!active || url == nil) {
                 wait.outcome = url == nil ? @"launch" : @"background";
                 dispatch_semaphore_signal(wait.done);
                 return;
@@ -135,7 +140,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             }];
         });
         if (!guest_wait(wait.done, seconds)) {
-            dispatch_sync(dispatch_get_main_queue(), ^{
+            guest_on_main(5, ^{
                 [shortcut_waits removeObjectForKey:identifier];
             });
             // The callback may have arrived while the entry was being removed.
@@ -152,8 +157,20 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_BACKGROUND;
         }
         if ([outcome isEqualToString:@"success"]) {
-            if (wait.result.length > 0)
-                dprintf(stdout_fd, "%s\n", wait.result.UTF8String);
+            // The result is the shortcut's output, possibly fetched from
+            // anywhere: limited in size, and without control characters when
+            // it goes to a terminal.
+            NSString *result = wait.result;
+            NSData *bytes = [result dataUsingEncoding:NSUTF8StringEncoding];
+            if (bytes.length > SHORTCUT_RESULT_LIMIT) {
+                dprintf(stderr_fd, "%s: result larger than 1 MiB; printing the first 1 MiB\n", name);
+                result = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0, SHORTCUT_RESULT_LIMIT)]
+                                               encoding:NSUTF8StringEncoding] ?: @"";
+            }
+            if (guest_stdout_is_terminal())
+                result = guest_clean_text(result, false, 0);
+            if (result.length > 0)
+                dprintf(stdout_fd, "%s\n", result.UTF8String);
             return 0;
         }
         if ([outcome isEqualToString:@"cancel"])
@@ -162,7 +179,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             dprintf(stderr_fd, "%s: cannot open the Shortcuts app\n", name);
         else
             dprintf(stderr_fd, "%s: %s\n", name, wait.errorMessage.length > 0 ?
-                    wait.errorMessage.UTF8String : "the shortcut failed");
+                    guest_clean_text(wait.errorMessage, true, 500).UTF8String : "the shortcut failed");
         return 2;
     }
 }

@@ -25,7 +25,9 @@ flags select byte-exact output forwarding (`NATIVE_HANDLER_EXACT_OUTPUT`:
 no carriage-return translation, interrupted and short writes retried, and at
 most two seconds of further draining once the handler returns) and the
 `/usr/local/bin/NAME`-only policy (`NATIVE_HANDLER_LOCAL_BIN`, also disabled by
-`NO_OFFLOAD=1`). A name that is already registered is refused. The app's
+`NO_OFFLOAD=1`). `NATIVE_HANDLER_GUEST_ARGS` passes argv without host-path
+rewriting, leaves the process working directory alone and skips the
+output-file scan, for handlers that open files through the guest VFS. A name that is already registered is refused. The app's
 [guest commands](GUEST_COMMANDS.md) and [native programs](NATIVE_PROGRAMS.md)
 use these handlers.
 

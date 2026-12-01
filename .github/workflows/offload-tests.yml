@@ -1,0 +1,47 @@
+name: Offload tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - 'feature/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offload-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offload:
+    name: Native offload regression tests (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+          clang --version
+          meson --version
+
+      - name: Build the command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Run offload regression tests
+        run: |
+          CC=clang make test-arm64-offload-setup test-arm64-native-fs \
+            test-arm64-offload-context test-arm64-offload-io \
+            test-arm64-offload-local-copy

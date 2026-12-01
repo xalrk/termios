@@ -1,6 +1,5 @@
-// termios-pick, termios-mounts, termios-export and termios-quicklook: files
-// between the Files app and the guest. Arguments that begin with "/" arrive as
-// host paths (see GuestCommands.m); printed paths are guest paths.
+// termios files, mounts, export and quicklook: files between the Files app and
+// the guest. Arguments and printed paths are guest paths.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -18,30 +17,17 @@
 #include "fs/path.h"
 
 #define TEXT_SNIFF_BYTES 4096
+// Mount table changes on the main thread are quick; this only bounds a stall.
+#define MAIN_THREAD_SECONDS 30
 
-extern struct mount *g_fakefs_mount;
-bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size);
+bool fakefs_bind_mount_translate_path(const char *path, char *out_path, size_t out_size);
 
 // --- Paths ---
 
-// The normalized guest path an argument names. Absolute arguments arrive as
-// host paths inside the root filesystem or inside a bind mount; relative ones
+// The normalized absolute guest path an argument names; relative arguments
 // are relative to the guest working directory. out holds MAX_PATH bytes.
 static bool argument_guest_path(const char *argument, char *out) {
-    char guest[MAX_PATH];
-    const char *source = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
-    size_t length = source != NULL ? strlen(source) : 0;
-    if (argument[0] != '/') {
-        if (strlcpy(guest, argument, sizeof(guest)) >= sizeof(guest))
-            return false;
-    } else if (length > 0 && strncmp(argument, source, length) == 0 &&
-            (argument[length] == '/' || argument[length] == '\0')) {
-        if (snprintf(guest, sizeof(guest), "/%s", argument[length] == '/' ? argument + length + 1 : "") >= (int) sizeof(guest))
-            return false;
-    } else if (!fakefs_bind_mount_resolve_path(argument, guest, sizeof(guest))) {
-        return false;
-    }
-    if (path_normalize(AT_PWD, guest, out, N_SYMLINK_NOFOLLOW) < 0)
+    if (path_normalize(AT_PWD, argument, out, N_SYMLINK_NOFOLLOW) < 0)
         return false;
     if (out[0] == '\0')
         strcpy(out, "/");
@@ -85,11 +71,14 @@ static NSArray<NSDictionary *> *mounts_json(NSArray<NSDictionary<NSString *, id>
 static NSDictionary<NSString *, id> *add_mount(NSURL *url, NSString *point, bool read_only, NSString **failure) {
     __block NSDictionary<NSString *, id> *mount = nil;
     __block NSString *message = nil;
-    dispatch_sync(dispatch_get_main_queue(), ^{
+    if (!guest_on_main(MAIN_THREAD_SECONDS, ^{
         NSError *error = nil;
         mount = iosfs_add_external_mount(url, point, read_only, &error);
         message = error.localizedDescription;
-    });
+    })) {
+        *failure = @"the app did not respond";
+        return nil;
+    }
     if (mount == nil)
         *failure = message ?: @"the item could not be mounted";
     return mount;
@@ -121,18 +110,19 @@ static NSDictionary<NSString *, id> *add_mount(NSURL *url, NSString *point, bool
 
 // Presents the picker that make returns (called on the main thread) and
 // waits for it; the session receives the picked URLs.
-static int run_picker(TermiosPickSession *session, double timeout, UIDocumentPickerViewController *(^make)(void)) {
-    return guest_run_ui(timeout, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+static int run_picker(TermiosPickSession *session, double timeout, int stderr_fd, const char *name,
+        UIDocumentPickerViewController *(^make)(void)) {
+    return guest_run_ui(timeout, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
         session.finish = finish;
         UIDocumentPickerViewController *picker = make();
         picker.delegate = session;
         picker.presentationController.delegate = session;
         [presenter presentViewController:picker animated:YES completion:nil];
         return picker;
-    });
+    }, NULL);
 }
 
-// --- termios-pick ---
+// --- termios files ---
 
 static UTType *type_for_argument(NSString *text) {
     if ([text containsString:@"/"])
@@ -147,7 +137,7 @@ static void pick_usage(int fd, const char *name) {
             "       %s -d [--at PATH] [--ro] [-T SECONDS]\n", name, name);
 }
 
-int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
@@ -164,7 +154,7 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     }
     bool folder = false, multiple = false, in_place = false, read_only = false;
     const char *at = NULL, *to = NULL;
-    double timeout = 0;
+    double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     @autoreleasepool {
         NSMutableArray<UTType *> *types = [NSMutableArray array];
         for (int i = 1; i < argc; i++) {
@@ -190,7 +180,7 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
                 at = argv[++i];
             } else if (strcmp(arg, "--to") == 0 && i + 1 < argc) {
                 to = argv[++i];
-            } else if (strcmp(arg, "-T") == 0 && i + 1 < argc && guest_parse_seconds(argv[i + 1], &timeout)) {
+            } else if (strcmp(arg, "-T") == 0 && i + 1 < argc && guest_parse_timeout(argv[i + 1], &timeout)) {
                 i++;
             } else {
                 pick_usage(stderr_fd, name);
@@ -213,8 +203,8 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
                 return GUEST_EXIT_USAGE;
             }
             point = guest_string(destination);
-            __block NSString *problem = nil;
-            dispatch_sync(dispatch_get_main_queue(), ^{
+            __block NSString *problem = @"the app did not respond";
+            guest_on_main(MAIN_THREAD_SECONDS, ^{
                 problem = iosfs_external_mount_point_problem(point);
             });
             if (problem != nil) {
@@ -234,7 +224,7 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         NSArray<UTType *> *content = folder ? @[UTTypeFolder] : types.count > 0 ? types : @[UTTypeItem];
         BOOL copy = !folder && !in_place;
         TermiosPickSession *session = [TermiosPickSession new];
-        int status = run_picker(session, timeout, ^UIDocumentPickerViewController *{
+        int status = run_picker(session, timeout, stderr_fd, name, ^UIDocumentPickerViewController *{
             UIDocumentPickerViewController *picker =
                     [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:content asCopy:copy];
             picker.allowsMultipleSelection = multiple;
@@ -246,8 +236,6 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
                 if (copy)
                     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
             }
-            if (status == GUEST_EXIT_BACKGROUND)
-                dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
             return status;
         }
 
@@ -296,7 +284,7 @@ int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     }
 }
 
-// --- termios-mounts ---
+// --- termios mounts ---
 
 static void mounts_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [list] | remove NAME | refresh\n", name);
@@ -322,9 +310,12 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     @autoreleasepool {
         if (!removing) {
             __block NSArray<NSDictionary<NSString *, id> *> *mounts = nil;
-            dispatch_sync(dispatch_get_main_queue(), ^{
+            if (!guest_on_main(MAIN_THREAD_SECONDS, ^{
                 mounts = refresh ? iosfs_refresh_external_mounts() : iosfs_external_folder_mounts();
-            });
+            })) {
+                dprintf(stderr_fd, "%s: the app did not respond\n", name);
+                return 1;
+            }
             guest_print_json(stdout_fd, @{@"mounts": mounts_json(mounts)});
             if (refresh) {
                 for (NSDictionary<NSString *, id> *mount in mounts) {
@@ -339,7 +330,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         char guest[MAX_PATH];
         NSString *path = argument_guest_path(argv[2], guest) ? guest_string(guest) : nil;
         __block NSString *removed = nil;
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        guest_on_main(MAIN_THREAD_SECONDS, ^{
             NSDictionary<NSString *, id> *match = nil;
             for (NSDictionary<NSString *, id> *mount in iosfs_external_folder_mounts()) {
                 if ([mount[@"name"] isEqualToString:target]) {
@@ -361,7 +352,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
 }
 
-// --- termios-export ---
+// --- termios export ---
 
 static void export_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [--to-files] [-T SECONDS] FILE...\n", name);
@@ -376,13 +367,13 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 "--to-files names that destination, the only one, and may be left out.\n");
         return 0;
     }
-    double timeout = 0;
+    double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     int first = 1;
     bool options_ended = false;
     for (; first < argc; first++) {
         if (strcmp(argv[first], "--to-files") == 0)
             continue;
-        if (strcmp(argv[first], "-T") == 0 && first + 1 < argc && guest_parse_seconds(argv[first + 1], &timeout)) {
+        if (strcmp(argv[first], "-T") == 0 && first + 1 < argc && guest_parse_timeout(argv[first + 1], &timeout)) {
             first++;
             continue;
         }
@@ -412,7 +403,7 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             [files addObject:display_path(argv[i])];
         }
         TermiosPickSession *session = [TermiosPickSession new];
-        int status = run_picker(session, timeout, ^UIDocumentPickerViewController *{
+        int status = run_picker(session, timeout, stderr_fd, name, ^UIDocumentPickerViewController *{
             UIDocumentPickerViewController *picker =
                     [[UIDocumentPickerViewController alloc] initForExportingURLs:copies asCopy:YES];
             picker.shouldShowFileExtensions = YES;
@@ -420,8 +411,6 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         });
         for (NSURL *copy in copies)
             guest_remove_temporary(copy);
-        if (status == GUEST_EXIT_BACKGROUND)
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
         if (status != 0)
             return status;
         NSMutableArray<NSString *> *saved = [NSMutableArray array];
@@ -432,7 +421,7 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
 }
 
-// --- termios-quicklook ---
+// --- termios quicklook ---
 
 @interface TermiosQuickLookSession : NSObject <QLPreviewControllerDataSource, QLPreviewControllerDelegate>
 @property NSArray<NSURL *> *items;
@@ -482,9 +471,9 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         dprintf(stdout_fd, "Previews the files with Quick Look and returns when the preview is closed.\n");
         return 0;
     }
-    double timeout = 0;
+    double timeout = GUEST_UI_DEFAULT_TIMEOUT;
     int first = 1;
-    if (first + 1 < argc && strcmp(argv[first], "-T") == 0 && guest_parse_seconds(argv[first + 1], &timeout))
+    if (first + 1 < argc && strcmp(argv[first], "-T") == 0 && guest_parse_timeout(argv[first + 1], &timeout))
         first += 2;
     if (first < argc && strcmp(argv[first], "--") == 0)
         first++;
@@ -495,13 +484,14 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
     @autoreleasepool {
         NSMutableArray<NSURL *> *items = [NSMutableArray array];
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
-        const char *source = g_fakefs_mount != NULL ? g_fakefs_mount->source : "";
         for (int i = first; i < argc; i++) {
             // Files in a mounted folder are real files and are shown in place;
             // fakefs keeps content and metadata apart, so others are copied.
             const char *arg = argv[i];
-            bool mounted = arg[0] == '/' && strncmp(arg, source, strlen(source)) != 0;
-            NSURL *direct = [NSURL fileURLWithPath:guest_string(arg)];
+            char guest[MAX_PATH], host[MAX_PATH];
+            bool mounted = argument_guest_path(arg, guest) &&
+                    fakefs_bind_mount_translate_path(guest, host, sizeof(host));
+            NSURL *direct = mounted ? [NSURL fileURLWithPath:guest_string(host)] : nil;
             BOOL isDirectory = NO;
             if (mounted && direct.pathExtension.length > 0 &&
                     [NSFileManager.defaultManager fileExistsAtPath:direct.path isDirectory:&isDirectory] && !isDirectory) {
@@ -522,7 +512,7 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         }
         __block BOOL unsupported = NO;
         TermiosQuickLookSession *session = [TermiosQuickLookSession new];
-        int status = guest_run_ui(timeout, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        int status = guest_run_ui(timeout, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
             NSMutableArray<NSURL *> *previewable = [NSMutableArray array];
             for (NSURL *item in items) {
                 if ([QLPreviewController canPreviewItem:item])
@@ -541,12 +531,10 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             preview.modalPresentationStyle = UIModalPresentationFullScreen;
             [presenter presentViewController:preview animated:YES completion:nil];
             return preview;
-        });
+        }, NULL);
         for (NSURL *copy in copies)
             guest_remove_temporary(copy);
-        if (status == GUEST_EXIT_BACKGROUND)
-            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
-        else if (unsupported)
+        if (unsupported)
             dprintf(stderr_fd, "%s: Quick Look cannot show these files\n", name);
         return status;
     }
