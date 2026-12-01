@@ -17,6 +17,7 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/paste_te
 
 node tools/xterm-classic/build.js --check
 sh tests/terminal/clipboard_test.sh
+sh tests/terminal/profile_test.sh
 node --test tests/terminal/bridge.test.js
 
 if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then

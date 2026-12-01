@@ -65,6 +65,7 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
 @interface TerminalSessionStrip ()
 @property UIStackView *tabs;
 @property NSArray<TerminalSession *> *sessions;
+@property UIButton *addButton;
 @end
 
 @implementation TerminalSessionStrip
@@ -81,7 +82,18 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         tabs.translatesAutoresizingMaskIntoConstraints = NO;
         [scroll addSubview:tabs];
 
-        UIButton *add = [self toolButtonWithSymbol:@"plus" label:@"New Session" action:@selector(add:)];
+        UIButton *add = self.addButton = [self toolButtonWithSymbol:@"plus" label:@"New Session" action:@selector(add:)];
+        add.accessibilityHint = @"Touch and hold to start it in the current directory";
+        __weak TerminalSessionStrip *weakSelf = self;
+        // Touch and hold for the menu; a tap still adds a session.
+        add.menu = [UIMenu menuWithChildren:@[
+            [UIAction actionWithTitle:@"New Session" image:[UIImage systemImageNamed:@"plus"] identifier:nil handler:^(UIAction *action) {
+                [weakSelf.delegate addSession];
+            }],
+            [UIAction actionWithTitle:@"New Session Here" image:[UIImage systemImageNamed:@"folder"] identifier:nil handler:^(UIAction *action) {
+                [weakSelf.delegate addSessionHere];
+            }],
+        ]];
         UIButton *list = [self toolButtonWithSymbol:@"square.on.square" label:@"All Sessions" action:@selector(list:)];
         UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[scroll, add, list]];
         row.axis = UILayoutConstraintAxisHorizontal;

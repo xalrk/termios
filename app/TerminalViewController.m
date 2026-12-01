@@ -72,6 +72,8 @@
 @property BOOL sessionStripReloadPending;
 @property NSTimer *saveTimer;
 @property UIView *restoreHint;
+// Where the next session's login shell should start (OSC 7 of another one).
+@property (copy) NSString *pendingStartDirectory;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -303,6 +305,36 @@ static const NSUInteger kMaximumSessions = 9;
     return environment;
 }
 
+#if !ISH_LINUX
+// login keeps only TERM from the environment above, so values a login shell
+// should still get go in a file that /etc/profile.d/termios-terminal.sh
+// reads and deletes: /run/termios/session-<pid>, one NAME=value per line.
+// The shell keeps the session's pid because busybox login execs it.
+- (void)writeSessionStartFileForPid:(int)pid {
+    NSMutableString *contents = [NSMutableString new];
+    for (NSString *variable in self.sessionEnvironment) {
+        if ([variable hasPrefix:@"TZ="] || [variable hasPrefix:@"TERM_PROGRAM_VERSION="])
+            [contents appendFormat:@"%@\n", variable];
+    }
+    NSString *directory = self.pendingStartDirectory;
+    self.pendingStartDirectory = nil;
+    if ([directory hasPrefix:@"/"] && directory.length < 4096 &&
+        [directory rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound)
+        [contents appendFormat:@"TERMIOS_START_DIR=%@\n", directory];
+    if (contents.length == 0)
+        return;
+    generic_mkdirat(AT_PWD, "/run", 0755);
+    generic_mkdirat(AT_PWD, "/run/termios", 0700);
+    NSString *path = [NSString stringWithFormat:@"/run/termios/session-%d", pid];
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
+    if (IS_ERR(fd))
+        return;
+    NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
+    fd->ops->write(fd, data.bytes, data.length);
+    fd_close(fd);
+}
+#endif
+
 - (int)startSession:(TerminalSession **)sessionOut preparing:(void (^)(TerminalSession *session))prepare {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
     if (command.count == 0) {
@@ -341,6 +373,7 @@ static const NSUInteger kMaximumSessions = 9;
     if (err < 0)
         return err;
     int pid = current->pid;
+    [self writeSessionStartFileForPid:pid];
     TerminalSession *session = [[TerminalSession alloc] initWithTerminal:terminal pid:pid number:++self.sessionCounter];
     if (prepare)
         prepare(session);
@@ -439,6 +472,17 @@ static const NSUInteger kMaximumSessions = 9;
     self.terminal = session.terminal;
     [self activateSession:session];
     [self.termView becomeFirstResponder];
+}
+
+// A new session in the directory the active session's shell last reported.
+- (void)addSessionHere {
+    self.pendingStartDirectory = self.activeSession.terminal.workingDirectory;
+    [self addSession];
+    self.pendingStartDirectory = nil;
+}
+
+- (void)newSessionHereCommand:(UIKeyCommand *)command {
+    [self addSessionHere];
 }
 
 - (void)addSession {
@@ -1373,6 +1417,8 @@ static BOOL previousRunEndedUncleanly(void) {
          [UIKeyCommand commandWithTitle:@"Copy Last Output" image:nil action:@selector(copyLastOutputCommand:) input:@"c" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"New Session" image:nil action:@selector(newSessionCommand:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"New Session Here" image:nil action:@selector(newSessionHereCommand:) input:@"t" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Close Session" image:nil action:@selector(closeSessionCommand:) input:@"w" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         for (unsigned i = 1; i <= 9; i++) {

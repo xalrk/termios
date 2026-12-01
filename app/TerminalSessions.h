@@ -47,6 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)closeSession:(TerminalSession *)session;
 - (void)renameSession:(TerminalSession *)session;
 - (void)addSession;
+- (void)addSessionHere;
 - (void)showSessionList;
 @end
 
