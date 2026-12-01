@@ -13,9 +13,9 @@
 
 - (void)loadView {
     NSBundle *bundle = [NSBundle mainBundle];
-    NSArray *hosts = [bundle objectForInfoDictionaryKey:@"TermiOSWebAppAllowedHosts"];
+    NSArray *hosts = [bundle objectForInfoDictionaryKey:@"TermiosWebAppAllowedHosts"];
     _allowedHosts = [hosts isKindOfClass:[NSArray class]] ? hosts : @[];
-    BOOL edgeToEdge = [[bundle objectForInfoDictionaryKey:@"TermiOSWebAppEdgeToEdge"] boolValue];
+    BOOL edgeToEdge = [[bundle objectForInfoDictionaryKey:@"TermiosWebAppEdgeToEdge"] boolValue];
     NSString *root = [[bundle resourcePath] stringByAppendingPathComponent:@"www"];
 
     _bridge = [[TWABridge alloc] init];

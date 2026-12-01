@@ -73,7 +73,7 @@ void f(void) { (void)[[UIGadget alloc] init]; }'
 $iab "$tmp/Missing" > "$tmp/missing.log" 2>&1 && fail "undeclared class" ||
     expect "hint for a class missing from the stubs" ok "class UIGadget is used but not declared" "$tmp/missing.log"
 
-# run outside TermiOS: no hand-off, a clear message and status 3.
+# run outside Termios: no hand-off, a clear message and status 3.
 $iab run "$tmp/Demoapp" > "$tmp/run.log" 2>&1
 st=$?
 [ $st -eq 3 ] && expect "run without installer hand-off" ok "no installer hand-off is available here" "$tmp/run.log" || { fail "run status $st"; cat "$tmp/run.log"; }

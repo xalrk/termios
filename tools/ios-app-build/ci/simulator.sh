@@ -111,7 +111,7 @@ install_app() {
 }
 
 run_Hello() {
-    launch Hello 2 && expect "label=Hello from TermiOS"
+    launch Hello 2 && expect "label=Hello from Termios"
 }
 
 run_Lists() {
@@ -172,7 +172,7 @@ run_TodoWeb() {
 if [ "${LINKER_SIGNED_ONLY:-0}" = 1 ] && install_app Hello nosign; then
     echo "::group::$origin Hello with the linker signature only"
     codesign -dv "$work/Hello.app/Hello" 2>&1 || true
-    launch Hello-linker-signed 2 && expect "label=Hello from TermiOS"
+    launch Hello-linker-signed 2 && expect "label=Hello from Termios"
     echo "::endgroup::"
 fi
 for sample in $samples; do

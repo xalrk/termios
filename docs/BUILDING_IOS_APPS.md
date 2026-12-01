@@ -2,7 +2,7 @@
 
 `tools/ios-app-build` builds small iOS apps from Objective-C, C and C++ sources,
 and wraps static web apps, with Alpine's `clang` and LLVM's Mach-O linker
-(`ld64.lld`). It runs inside the TermiOS Alpine guest or on any AArch64 or
+(`ld64.lld`). It runs inside the Termios Alpine guest or on any AArch64 or
 x86-64 Linux system. No Mac, Xcode or Apple SDK takes part in the build. The
 platform headers and linker stubs come from a small mini-SDK written for this
 project.
@@ -50,7 +50,7 @@ ios-app-build doctor
   `cached` and `linked`, and the step times.
 - `run` builds for a device and hands the package to an installer app with
   `termios install-ipa` (see [Guest commands](GUEST_COMMANDS.md)). Outside
-  TermiOS, where that command is missing, it prints what to do and exits 3.
+  Termios, where that command is missing, it prints what to do and exits 3.
 - `webapp` wraps a directory of static files; see [Web apps](#web-apps).
 
 The device build writes `PROJECT_DIR/build/NAME.ipa`; the simulator build
@@ -156,8 +156,8 @@ from `app://localhost/`.
   `env(safe-area-inset-*)` and `viewport-fit=cover`. The status bar follows the
   system light or dark appearance. `--orientation` and `--icon` set the
   supported orientations and the icon.
-- **Bridge.** The page gets `window.TermiOS.haptic(style)` (`light`, `medium`
-  or `heavy`; an impact feedback) and `window.TermiOS.share({text, url})` (the
+- **Bridge.** The page gets `window.Termios.haptic(style)` (`light`, `medium`
+  or `heavy`; an impact feedback) and `window.Termios.share({text, url})` (the
   system share sheet). The launch argument `-webapp-test` adds a test-only
   `window.webkit.messageHandlers.test` that appends lines to
   `Documents/launch.txt`; CI uses it, and it is absent in normal launches.
@@ -330,7 +330,7 @@ for the device stays with the installer.
 
 The `iOS app build` workflow (`.github/workflows/ios-app-build.yml`) runs on
 GitHub's `ubuntu-24.04-arm` runners (4 Neoverse-N2 cores) and a `macos-26`
-runner. Its guest job builds the TermiOS command-line runtime, creates the
+runner. Its guest job builds the Termios command-line runtime, creates the
 Alpine 3.24.2 guest pinned in `app/GuestARM64.xcconfig`, installs `clang`,
 `lld`, `llvm`, `python3` and `coreutils` with `apk` inside the guest, and runs
 `ios-app-build` there. The same runner also builds natively in the official

@@ -1,5 +1,5 @@
 """Assemble an app bundle, check its executable and write the .ipa, in one
-Python process (each process start costs about a second under the TermiOS
+Python process (each process start costs about a second under the Termios
 interpreter). Python standard library only.
 
 Usage:
@@ -54,8 +54,8 @@ def assemble(args):
     if args.icon:
         add_icon(app, info, args.icon)
     if args.web_root:
-        info["TermiOSWebAppAllowedHosts"] = sorted(set(h.lower() for h in args.allow_host))
-        info["TermiOSWebAppEdgeToEdge"] = args.edge_to_edge == "1"
+        info["TermiosWebAppAllowedHosts"] = sorted(set(h.lower() for h in args.allow_host))
+        info["TermiosWebAppEdgeToEdge"] = args.edge_to_edge == "1"
     if args.info_extra:
         with open(args.info_extra, "rb") as handle:
             extra = plistlib.load(handle)

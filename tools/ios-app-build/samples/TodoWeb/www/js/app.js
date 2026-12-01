@@ -25,7 +25,7 @@ function renderList() {
     item.querySelector('input').addEventListener('change', () => {
       todo.done = !todo.done;
       saveTodos(todos);
-      window.TermiOS?.haptic('light');
+      window.Termios?.haptic('light');
       renderList();
     });
     item.querySelector('button').addEventListener('click', () => {
@@ -76,7 +76,7 @@ async function selfTest() {
   } catch {
     report('remote=blocked');
   }
-  window.TermiOS.haptic('light');
+  window.Termios.haptic('light');
   navigate('/');
   report(`todos=${todos.length} title=${document.title}`);
 }

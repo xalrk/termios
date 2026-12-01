@@ -5,7 +5,7 @@
 @implementation TWABridge
 
 + (NSString *)pageScript {
-    return @"window.TermiOS = Object.freeze({"
+    return @"window.Termios = Object.freeze({"
            @"  haptic: (style) => window.webkit.messageHandlers.termios.postMessage({type: 'haptic', style: String(style || 'light')}),"
            @"  share: (item) => window.webkit.messageHandlers.termios.postMessage({type: 'share', text: String((item && item.text) || ''), url: String((item && item.url) || '')})"
            @"});";

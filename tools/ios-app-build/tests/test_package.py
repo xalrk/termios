@@ -49,8 +49,8 @@ class PackageTests(unittest.TestCase):
                 info = plistlib.loads(archive.read("Payload/Demo.app/Info.plist"))
             self.assertIn("Payload/Demo.app/www/index.html", names)
             self.assertIn("Payload/Demo.app/AppIcon60x60@3x.png", names)
-            self.assertEqual(info["TermiOSWebAppAllowedHosts"], ["api.example.com"])
-            self.assertTrue(info["TermiOSWebAppEdgeToEdge"])
+            self.assertEqual(info["TermiosWebAppAllowedHosts"], ["api.example.com"])
+            self.assertTrue(info["TermiosWebAppEdgeToEdge"])
             self.assertEqual(info["UISupportedInterfaceOrientations"], ["UIInterfaceOrientationPortrait"])
             self.assertTrue(info["NSAppTransportSecurity"]["NSAllowsLocalNetworking"])
 

@@ -127,9 +127,9 @@ cmd_doctor() {
         status=1
     fi
     if [ -x /usr/local/bin/termios ]; then
-        echo "ok       installer hand-off: termios install-ipa (TermiOS guest)"
+        echo "ok       installer hand-off: termios install-ipa (Termios guest)"
     else
-        echo "note     no installer hand-off here (termios install-ipa is a TermiOS guest command)"
+        echo "note     no installer hand-off here (termios install-ipa is a Termios guest command)"
     fi
     if [ -n "$missing" ]; then
         if command -v apk > /dev/null; then
@@ -519,7 +519,7 @@ cmd_run() {
         /usr/local/bin/termios install-ipa ${via:+--via "$via"} $launch "$built_ipa" || st=$?
         [ "$st" -ne 127 ] && return "$st"
     fi
-    echo "ios-app-build: no installer hand-off is available here (termios install-ipa runs in the TermiOS guest)."
+    echo "ios-app-build: no installer hand-off is available here (termios install-ipa runs in the Termios guest)."
     echo "ios-app-build: copy $built_ipa to the device and open it with an installer app that signs it,"
     echo "ios-app-build: such as LiveContainer or SideStore."
     return 3
