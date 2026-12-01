@@ -22,6 +22,7 @@
 #include "kernel/errno.h"
 #include "fs/real.h"
 #import "AppGroup.h"
+#include "LocationKeepAlive.h"
 void guest_consent_install(void);
 void guest_permissions_command_init(void);
 #else
@@ -825,6 +826,12 @@ static int realfs_mount_policy(const char *host_path) {
     }
     return _EPERM;
 }
+
+// Keep-alive status shows location data as allowed when a request would be
+// allowed without asking; opening /dev/location asks the broker itself.
+static bool location_permission(void) {
+    return guest_policy_allowed_now(GUEST_CAP_LOCATION, "");
+}
 #endif
 
 void guest_policy_init(void) {
@@ -837,6 +844,7 @@ void guest_policy_init(void) {
     if (documents == nil || realpath(documents.fileSystemRepresentation, documents_path) == NULL)
         documents_path[0] = '\0';
     realfs_guest_mount_policy = realfs_mount_policy;
+    location_data_permission = location_permission;
     guest_consent_install();
     guest_permissions_command_init();
 #endif
