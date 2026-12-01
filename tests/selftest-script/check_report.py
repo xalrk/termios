@@ -56,7 +56,7 @@ for name in ["memory.now", "bench.cpu", "bench.write", "fs.sparse", "memory.ceil
              "memory.ceiling-file"]:
     need(by_id.get(name, {}).get("status") == "INFO", "%s is a measurement: %r" % (name, by_id.get(name)))
 need(by_id.get("io.terminal", {}).get("status") == "SKIP", "io.terminal is skipped without a terminal")
-need(by_id.get("web.loopback-rule", {}).get("status") == "SKIP", "web.loopback-rule is skipped offline")
+need(by_id.get("web.loopback-rule", {}).get("status") == "SKIP", "web.loopback-rule is skipped (the stub has no public page)")
 need(isinstance(by_id.get("probe.return", {}).get("data"), list), "probe data is a list of lines")
 need(by_id.get("memory.ceiling-anonymous", {}).get("detail", "").startswith("64 MiB touched"),
      "the allocation result is parsed")
