@@ -32,7 +32,7 @@ marker_file() {
     [ -n "$container" ] && echo "$container/Documents/launch.txt"
 }
 
-# launch LABEL WAIT [arguments...]: launch, wait, screenshot, keep the marker.
+# launch LABEL WAIT [arguments...]: launch, then wait WAIT seconds.
 launch() {
     label="$origin-$1"
     local wait="$2"
@@ -44,16 +44,6 @@ launch() {
         return 1
     fi
     sleep "$wait"
-    xcrun simctl io "$udid" screenshot "$out/$label.png" > /dev/null 2>&1 || true
-    if xcrun simctl spawn "$udid" launchctl list | awk -v b="UIKitApplication:$bundle" \
-        'index($3, b) == 1 && $1 ~ /^[0-9]+$/ { found = 1 } END { exit !found }'; then
-        record "$label" "running" ok
-    else
-        record "$label" "not running" fail
-        xcrun simctl spawn "$udid" log show --last 1m --style compact \
-            --predicate "process == \"${bundle##*.}\"" > "$out/$label-log.txt" 2>&1 || true
-    fi
-    save_marker
 }
 
 save_marker() {
@@ -64,13 +54,30 @@ save_marker() {
     else
         : > "$out/$label-launch-marker.txt"
     fi
-    echo "--- $label"
-    cat "$out/$label-launch-marker.txt"
 }
 
-# expect TEXT...: each text must appear in the last saved marker.
+running() {
+    xcrun simctl spawn "$udid" launchctl list | awk -v b="UIKitApplication:$bundle" \
+        'index($3, b) == 1 && $1 ~ /^[0-9]+$/ { found = 1 } END { exit !found }'
+}
+
+# expect TEXT...: wait up to 40 seconds for every text to appear in the
+# app's launch file, then record the result, check that the app is still
+# running and take a screenshot (unless SHOT=0).
 expect() {
-    local text
+    local text tries=0 missing
+    while :; do
+        save_marker
+        missing=0
+        for text in "$@"; do
+            grep -qF -- "$text" "$out/$label-launch-marker.txt" || missing=1
+        done
+        [ "$missing" = 0 ] || [ "$tries" -ge 40 ] && break
+        tries=$((tries + 1))
+        sleep 1
+    done
+    echo "--- $label (after ${tries} s)"
+    cat "$out/$label-launch-marker.txt"
     for text in "$@"; do
         if grep -qF -- "$text" "$out/$label-launch-marker.txt"; then
             record "$label" "marker: $text" ok
@@ -78,6 +85,15 @@ expect() {
             record "$label" "marker missing: $text" fail
         fi
     done
+    if running; then
+        record "$label" "running" ok
+    else
+        record "$label" "not running" fail
+        xcrun simctl spawn "$udid" log show --last 2m --style compact \
+            --predicate "process == \"${bundle##*.}\"" > "$out/$label-log.txt" 2>&1 || true
+    fi
+    [ "${SHOT:-1}" = 1 ] && xcrun simctl io "$udid" screenshot "$out/$label.png" > /dev/null 2>&1
+    return 0
 }
 
 install_app() {
@@ -95,29 +111,27 @@ install_app() {
 }
 
 run_Hello() {
-    launch Hello 8 && expect "label=Hello from TermiOS"
+    launch Hello 2 && expect "label=Hello from TermiOS"
 }
 
 run_Lists() {
-    launch Lists 8 && expect "launches=1" "rows=3"
+    launch Lists 2 && expect "launches=1" "rows=3"
     # NSUserDefaults must show two launches; the navigation controller opens
     # the second row, where the button sends its action twice.
-    launch Lists-detail 8 -open-row 1 -tap 2 && expect "launches=2" "detail=2 badge=160x160" "taps=2"
+    launch Lists-detail 2 -open-row 1 -tap 2 && expect "launches=2" "detail=2 badge=160x160" "taps=2"
 }
 
 run_Shapes() {
-    launch Shapes 8 && expect "status=0" "report=3 shapes, total area 19.57, largest circle, rejected hexagon, static init 42"
+    launch Shapes 2 && expect "status=0" "report=3 shapes, total area 19.57, largest circle, rejected hexagon, static init 42"
 }
 
 run_Controls() {
-    launch Controls 8 && expect "text=hello" \
+    launch Controls 3 && expect "text=hello" \
         "controls=switch:1 slider:0.75 segment:2 stepper:3 picker:2 date:31536000" "timer=3" "animation=done" \
         "available16=yes symbol=ok" "style=light" "dynamic-type=ok"
     # Background the app: the lifecycle notification must arrive.
     xcrun simctl launch "$udid" com.apple.Preferences > /dev/null 2>&1 || true
-    sleep 3
-    save_marker
-    expect "lifecycle=background"
+    SHOT=0 expect "lifecycle=background"
     # Feed from a local server, then from the saved copy with the server gone.
     local feed="$work/feed"
     mkdir -p "$feed"
@@ -127,16 +141,17 @@ run_Controls() {
     python3 -m http.server 8765 --bind 127.0.0.1 --directory "$feed" > "$work/http.log" 2>&1 &
     local server=$!
     sleep 1
-    launch Controls-feed 8 -tab 1 -feed-url http://127.0.0.1:8765/feed.json && expect "feed=network items=3 saved=1"
+    launch Controls-feed 2 -tab 1 -feed-url http://127.0.0.1:8765/feed.json && expect "feed=network items=3 saved=1"
     kill "$server" 2> /dev/null || true
-    launch Controls-offline 6 -tab 1 && expect "feed=cache items=3"
+    launch Controls-offline 2 -tab 1 && expect "feed=cache items=3"
     xcrun simctl ui "$udid" appearance dark > /dev/null 2>&1 || true
-    launch Controls-alert-dark 8 -alert && expect "alert=shown" "style=dark"
+    launch Controls-alert-dark 2 -alert && expect "alert=shown" "style=dark"
     xcrun simctl ui "$udid" appearance light > /dev/null 2>&1 || true
 }
 
 run_Game() {
-    launch Game 7 || return
+    launch Game 2 || return
+    expect "frames="
     local frames
     frames="$(sed -n 's/^frames=\([0-9]*\).*/\1/p' "$out/$label-launch-marker.txt")"
     if [ -n "$frames" ] && [ "$frames" -ge 60 ]; then
@@ -147,17 +162,17 @@ run_Game() {
 }
 
 run_TodoWeb() {
-    launch TodoWeb 12 -webapp-test && expect "launches=1" "route=/about About" "modules=ok" "fetch=2" \
+    launch TodoWeb 2 -webapp-test && expect "launches=1" "route=/about About" "modules=ok" "fetch=2" \
         "remote=blocked" "bridge=haptic light" "todos=3 title=Todo (3)"
     # Local storage must survive a relaunch.
-    launch TodoWeb-relaunch 12 -webapp-test && expect "launches=2" "todos=4 title=Todo (4)"
+    launch TodoWeb-relaunch 2 -webapp-test && expect "launches=2" "todos=4 title=Todo (4)"
 }
 
 : > "$results"
 if [ "${LINKER_SIGNED_ONLY:-0}" = 1 ] && install_app Hello nosign; then
     echo "::group::$origin Hello with the linker signature only"
     codesign -dv "$work/Hello.app/Hello" 2>&1 || true
-    launch Hello-linker-signed 8 && expect "label=Hello from TermiOS"
+    launch Hello-linker-signed 2 && expect "label=Hello from TermiOS"
     echo "::endgroup::"
 fi
 for sample in $samples; do
