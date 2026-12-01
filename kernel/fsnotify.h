@@ -102,6 +102,13 @@ struct fsnotify_fd_cache;
 // The event goes to the file's own watches and to its parent directory.
 void fsnotify_fd_event(struct fd *fd, uint32_t mask);
 
+// Watches on a fakefs bind mount (a folder mounted from the Files app) end
+// with IN_UNMOUNT and IN_IGNORED when it is unmounted, as on Linux: its files
+// get new inode numbers if it is mounted again. inotify_add_watch records the
+// guest path of such watches; fakefs_bind_unmount reports the mount point.
+void fsnotify_note_bind_path(struct mount *mount, ino_t ino, const char *guest_path);
+void fsnotify_bind_unmounted(const char *mount_point);
+
 // Called when the last reference to an inode_data goes away; delivers a
 // deferred IN_DELETE_SELF for a file that was unlinked while open.
 void fsnotify_inode_released(struct mount *mount, ino_t ino);

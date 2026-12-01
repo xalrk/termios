@@ -347,6 +347,34 @@ static void test_close_under_reader(void) {
     printf("close under a blocked reader ok\n");
 }
 
+// Unmounting a bind mount ends the watches added under it.
+static void test_bind_unmount(void) {
+    struct fsnotify_group *g = fsnotify_group_new();
+    int w1 = add(g, &mnt, 80, true, IN_CREATE_);
+    int w2 = add(g, &mnt, 81, false, IN_MODIFY_);
+    int w3 = add(g, &mnt, 82, true, IN_CREATE_);
+    fsnotify_note_bind_path(&mnt, 80, "/mnt/work");
+    fsnotify_note_bind_path(&mnt, 81, "/mnt/work/src/a.js");
+    fsnotify_note_bind_path(&mnt, 82, "/mnt/workshop");
+    fsnotify_bind_unmounted("/mnt/work");
+    struct ev ev[8];
+    assert(read_all(g, ev, 8) == 4);
+    // Per watch: IN_UNMOUNT, then IN_IGNORED (watches in any order).
+    for (int i = 0; i < 4; i += 2) {
+        assert(ev[i].wd == w1 || ev[i].wd == w2);
+        expect(&ev[i], ev[i].wd, IN_UNMOUNT_, NULL);
+        expect(&ev[i + 1], ev[i].wd, IN_IGNORED_, NULL);
+    }
+    assert(ev[0].wd != ev[2].wd);
+    // A different mount whose name only starts the same stays watched.
+    fsnotify_deliver(&mnt, true, 82, "x", false, 0, IN_CREATE_, 0);
+    assert(read_all(g, ev, 8) == 1);
+    expect(&ev[0], w3, IN_CREATE_, "x");
+    assert(atomic_load(&fsnotify_watch_count) == 1);
+    fsnotify_group_close(g);
+    printf("bind unmount ok\n");
+}
+
 static void test_closed_group(void) {
     // Closing a group with queued events and live watches frees everything.
     struct fsnotify_group *g = fsnotify_group_new();
@@ -370,6 +398,7 @@ int main(void) {
     test_overflow_and_limits();
     test_closed_group();
     test_close_under_reader();
+    test_bind_unmount();
     test_concurrency();
     printf("fsnotify-queue-ok\n");
     return 0;

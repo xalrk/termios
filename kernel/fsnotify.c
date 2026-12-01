@@ -125,6 +125,7 @@ struct fsn_inode {
     bool isdir;
     bool delete_pending;
     struct fsnotify_host_target *host;
+    char *bind_path; // guest path under a bind mount, when added there
 };
 
 struct fsn_watch {
@@ -455,6 +456,7 @@ static void inode_free_locked(struct fsn_inode *in, struct fsn_after *a) {
         printk("fsnotify: out of memory, leaking a mount reference\n");
     if (in->host != NULL && !pv_push(&a->hosts, in->host))
         printk("fsnotify: out of memory, leaking a host watch\n");
+    free(in->bind_path);
     free(in);
 }
 
@@ -764,6 +766,49 @@ out:
         }
     }
     return result;
+}
+
+void fsnotify_note_bind_path(struct mount *mount, ino_t ino, const char *guest_path) {
+    char *copy = strdup(guest_path);
+    lock(&registry_lock);
+    struct fsn_inode *in = inode_find(mount, ino);
+    if (in != NULL && in->bind_path == NULL && copy != NULL) {
+        in->bind_path = copy;
+        copy = NULL;
+    }
+    unlock(&registry_lock);
+    free(copy);
+}
+
+void fsnotify_bind_unmounted(const char *point) {
+    size_t len = strlen(point);
+    struct fsn_after a;
+    after_init(&a);
+    lock(&registry_lock);
+    for (unsigned b = 0; b < FSN_HASH_SIZE; b++) {
+        struct list *bucket = &inode_hash[b];
+        if (list_null(bucket))
+            continue;
+        struct fsn_inode *in, *next;
+        list_for_each_entry_safe(bucket, in, next, hash_link) {
+            const char *p = in->bind_path;
+            if (p == NULL || strncmp(p, point, len) != 0 || (p[len] != '\0' && p[len] != '/'))
+                continue;
+            // IN_UNMOUNT goes to every watch whatever its mask; removing the
+            // last watch frees the inode.
+            struct fsn_watch *w, *tmp;
+            list_for_each_entry_safe(&in->watches, w, tmp, inode_link) {
+                if (group_queue(w->group, w->wd, IN_UNMOUNT_, 0, NULL))
+                    after_wake(&a, w->group);
+                bool last = w->inode_link.next == &in->watches;
+                watch_remove_locked(w, true, &a);
+                if (last)
+                    break;
+            }
+        }
+    }
+    unlock(&registry_lock);
+    after_run(&a);
 }
 
 int fsnotify_group_rm_watch(struct fsnotify_group *g, int wd) {
