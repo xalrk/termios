@@ -103,7 +103,8 @@ build regress_kill_blocked
 LANES='native guest guest-sigusr1-blocked' check regress_kill_blocked 'kill-blocked: 0 failure(s)'
 
 build regress_unix_connect
-check regress_unix_connect 'unix-connect: 0 failure(s)'
+# Socket files need a fakefs (realfs cannot create the guest's socket node).
+LANES='native guest-fakefs' check regress_unix_connect 'unix-connect: 0 failure(s)'
 
 build regress_writer_starve
 check regress_writer_starve 'writer-starve: 0 failure(s)'
