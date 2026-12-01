@@ -249,6 +249,8 @@ struct pid {
 };
 
 // synchronizes obtaining a pointer to a task and freeing that task
+// Lock order: pids_lock comes before every tty's lock (fs/tty.h); a tty
+// locked first must be unlocked before pids_lock is taken.
 extern lock_t pids_lock;
 // these functions must be called with pids_lock
 struct pid *pid_get(dword_t pid);

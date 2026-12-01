@@ -135,6 +135,9 @@ struct tty {
     lock_t fds_lock;
 
     // this never nests with itself, except in pty_is_half_closed_master
+    // (master, then slave). Lock order: pids_lock, then group->lock, then
+    // ttys_lock, then tty->lock. Never take pids_lock with a tty locked:
+    // signals (SIGWINCH, SIGINT, SIGHUP) are sent after unlocking.
     lock_t lock;
 
     union {
@@ -153,7 +156,11 @@ struct tty {
 
 // if blocking, may return _EINTR, otherwise, may return _EAGAIN
 ssize_t tty_input(struct tty *tty, const char *input, size_t len, bool blocking);
-void tty_set_winsize(struct tty *tty, struct winsize_ winsize);
+// Stores the size and returns the foreground process group, which the
+// caller sends SIGWINCH after unlocking the tty. Call with tty->lock held.
+pid_t_ tty_set_winsize(struct tty *tty, struct winsize_ winsize);
+// The same for a caller without the lock: locks, stores, unlocks, signals.
+void tty_resize(struct tty *tty, struct winsize_ winsize);
 void tty_hangup(struct tty *tty);
 // Wakes readers and pollers of the tty, which must be locked.
 void tty_wake(struct tty *tty, int events);

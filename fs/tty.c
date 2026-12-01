@@ -720,7 +720,8 @@ error_no_ctrl_tty:
 
 // These ioctls are separated out because they have to operate on the slave
 // side of a pseudoterminal pair even if the master is specified
-static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg) {
+// *winch_group gets the group that TIOCSWINSZ must send SIGWINCH.
+static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg, pid_t_ *winch_group) {
     int err = 0;
     struct tty *tty = in_tty;
     if (in_tty->driver == &pty_master) {
@@ -746,7 +747,8 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg) {
             *(struct winsize_ *) arg = tty->winsize;
             break;
         case TIOCSWINSZ_:
-            tty_set_winsize(tty, *(struct winsize_ *) arg);
+            // tty_ioctl sends the SIGWINCH once the ttys are unlocked.
+            *winch_group = tty_set_winsize(tty, *(struct winsize_ *) arg);
             break;
 
         default:
@@ -761,6 +763,7 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg) {
 
 static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     int err = 0;
+    pid_t_ winch_group = 0;
     struct tty *tty = fd->tty;
     lock(&tty->lock);
     if (tty->hung_up) {
@@ -816,19 +819,29 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             break;
 
         default:
-            err = tty_mode_ioctl(tty, cmd, arg);
+            err = tty_mode_ioctl(tty, cmd, arg, &winch_group);
             if (err == _ENOTTY && tty->driver->ops->ioctl)
                 err = tty->driver->ops->ioctl(tty, cmd, arg);
     }
 
+    // SIGWINCH needs pids_lock, which is never taken with a tty locked.
     unlock(&tty->lock);
+    if (winch_group != 0)
+        send_group_signal(winch_group, SIGWINCH_, SIGINFO_NIL);
     return err;
 }
 
-void tty_set_winsize(struct tty *tty, struct winsize_ winsize) {
+pid_t_ tty_set_winsize(struct tty *tty, struct winsize_ winsize) {
     tty->winsize = winsize;
-    if (tty->fg_group != 0)
-        send_group_signal(tty->fg_group, SIGWINCH_, SIGINFO_NIL);
+    return tty->fg_group;
+}
+
+void tty_resize(struct tty *tty, struct winsize_ winsize) {
+    lock(&tty->lock);
+    pid_t_ fg_group = tty_set_winsize(tty, winsize);
+    unlock(&tty->lock);
+    if (fg_group != 0)
+        send_group_signal(fg_group, SIGWINCH_, SIGINFO_NIL);
 }
 
 void tty_wake(struct tty *tty, int events) {

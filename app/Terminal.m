@@ -623,9 +623,7 @@ static CFAbsoluteTime spareCreated;
             self->_lastWindowRows = rows;
         }
 #if !ISH_LINUX
-        lock(&tty->lock);
-        tty_set_winsize(tty, (struct winsize_) {.col = cols, .row = rows});
-        unlock(&tty->lock);
+        tty_resize(tty, (struct winsize_) {.col = cols, .row = rows});
 #else
         async_do_in_workqueue(^{
             @synchronized (self) {
@@ -648,9 +646,7 @@ static CFAbsoluteTime spareCreated;
         _lastWindowCols = columns;
         _lastWindowRows = rows;
     }
-    lock(&tty->lock);
-    tty_set_winsize(tty, (struct winsize_) {.col = columns, .row = rows});
-    unlock(&tty->lock);
+    tty_resize(tty, (struct winsize_) {.col = columns, .row = rows});
 #endif
 }
 
