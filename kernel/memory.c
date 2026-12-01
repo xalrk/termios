@@ -737,7 +737,12 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
             void *data = (char *) entry->data->data + entry->offset;
             data = (void *) ((uintptr_t) data & ~(real_page_size - 1));
             int prot = PROT_READ;
-            if (flags & P_WRITE) prot |= PROT_WRITE;
+            // A host page can back several guest pages (16 KiB host pages,
+            // one host mapping per 64 KiB lazy window), and the guest flags
+            // and TLB enforce guest protection. Anonymous backing therefore
+            // becomes read-write whenever access is added, so that making one
+            // guest page readable never takes write access from a neighbour.
+            if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS)) prot |= PROT_WRITE;
             if (mprotect(data, real_page_size, prot) < 0) {
                 err = errno_map();
                 if (ticket.active) {
