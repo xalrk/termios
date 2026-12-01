@@ -24,6 +24,7 @@
 #include "kernel/task.h"
 #include "kernel/calls.h"
 #include "fs/devices.h"
+#include "fs/path.h"
 
 // Lets a drag that starts on a key scroll the extra keys.
 @interface BarKeyScrollView : UIScrollView
