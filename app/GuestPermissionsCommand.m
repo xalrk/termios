@@ -14,8 +14,6 @@
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
-int guest_permissions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
-
 static void usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [show]\n"
             "       %s open\n"

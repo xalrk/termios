@@ -29,6 +29,7 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_permissions_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_web_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
