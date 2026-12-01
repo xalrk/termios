@@ -41,6 +41,11 @@ const char *guest_policy_last_denial(void);
 // handler-checked command that succeeded without asking, and returns status.
 int guest_policy_command_gate(const char *command, int argc, char **argv, int fd);
 int guest_policy_command_done(const char *command, int status);
+// termios web actions on an open session: the page the session shows now,
+// which may have navigated by itself, must be allowed like a navigation to
+// it (web.local or web.remote by host). Pages without an http or https URL
+// need nothing. Returns 0 or GUEST_EXIT_DENIED.
+int guest_policy_request_web_page(const char *url);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);

@@ -488,6 +488,22 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
     return allowed;
 }
 
+int guest_policy_request_web_page(const char *text) {
+    struct guest_url *url = malloc(sizeof(*url));
+    if (url == NULL)
+        return GUEST_EXIT_DENIED;
+    int status = 0;
+    if (text != NULL && guest_url_parse(text, url, NULL) && guest_scheme_is_web(url->scheme)) {
+        bool local = url->host_class == GUEST_HOST_LOOPBACK;
+        url_context.idn = url->idn;
+        url_context.insecure = strcmp(url->scheme, "http") == 0 && !local;
+        status = guest_policy_request(local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE, local ? "" : url->host,
+                url->canonical);
+    }
+    free(url);
+    return status;
+}
+
 #define COMMAND_DETAIL_LIMIT 400
 
 int guest_policy_command_gate(const char *command, int argc, char **argv, int fd) {

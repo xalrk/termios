@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define WEB_LOAD_TIMEOUT 30
 #define WEB_WAIT_TIMEOUT 10
@@ -1184,14 +1185,12 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if (session == nil)
         return web_fail(stdout_fd, @"no-such-session",
                 [NSString stringWithFormat:@"no web session named %@; start one with open", session_name], 1);
-    // Permission check point: capability "web", target the subcommand and the
-    // session's current main-frame host (session.webView.URL.host, read on
-    // the main thread now: pages change origin by themselves), noting
-    // session.persistent, for every command on an open session. eval,
-    // cookies, storage, html and text read everything the page's origin can
-    // see. goto is checked separately with the URL's host. WebKit parses URLs
-    // itself, so a broker that must hold a host to the approved one re-checks
-    // it in decidePolicyForNavigationAction, which also sees redirects.
+    __block NSString *page = nil;
+    guest_on_main(5, ^{
+        page = session.webView.URL.absoluteString;
+    });
+    if (guest_policy_request_web_page(page.UTF8String) != 0)
+        return web_fail(stdout_fd, @"denied", @(guest_policy_last_denial()), GUEST_EXIT_DENIED);
 
     if ([sub isEqualToString:@"show"] || [sub isEqualToString:@"hide"]) {
         bool show = [sub isEqualToString:@"show"];
