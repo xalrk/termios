@@ -2,6 +2,8 @@
 # .github/workflows/sim-tests.yml, which passes it in the launch command for
 # that launch only. Leaves markers and results in /root for the workflow, then
 # starts the usual login shell. Its stdout is the session's terminal.
+# With --no-selftest it leaves out termios selftest --quick, which the
+# workflow then runs in self-test mode (tests/sim/selftest.sh).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
 cd /root || exit 1
 echo launch-ok > /root/.termios-launch-check
@@ -19,7 +21,9 @@ sleep 2
     echo "clipboard after OSC 52: $(cat /dev/clipboard 2>&1)"
     echo "font_size before: $(cat /proc/ish/defaults/font_size 2>&1)"
 } >>"$r" 2>&1
-if command -v termios >/dev/null 2>&1 && termios help 2>/dev/null | grep -q selftest; then
+if [ "${1-}" = --no-selftest ]; then
+    echo "selftest: left to the self-test run" >>"$r"
+elif command -v termios >/dev/null 2>&1 && termios help 2>/dev/null | grep -q selftest; then
     timeout 900 termios selftest --quick >/root/.termios-selftest.log 2>&1
     echo "selftest exit $?" >>"$r"
 else

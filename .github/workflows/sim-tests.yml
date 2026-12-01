@@ -1,23 +1,50 @@
 name: Simulator tests
 
-# Two jobs. "launch" builds the app for the arm64 iOS Simulator and checks
-# that it starts and runs its terminal session's shell; run from the Actions
-# tab it can build another ref (such as dev or integration) with this branch's
-# simulator build script. "simulator" then builds this branch with
-# NativeProbe.framework embedded, launches it in self-test mode
-# (app/SelfTest.m) and runs tests/sim/selftest.sh inside the Linux guest.
-# Both upload screenshots, the app's log and any crash reports.
+# One macOS job. It builds the app once for the arm64 iOS Simulator, then:
+#
+# 1. Launch check: installs the app and launches it with the launch command
+#    replaced, for that launch only, by tests/sim/launch-checks.sh. The check
+#    passes when that script has started in the terminal session and the app
+#    is still running 15 s later. The script records a few terminal checks;
+#    the app is then relaunched after a hostile font size.
+# 2. Self-test: reinstalls the app with NativeProbe.framework embedded,
+#    launches it in self-test mode (app/SelfTest.m) and runs
+#    tests/sim/selftest.sh in the Linux guest, which includes
+#    termios selftest --quick. Any failed check fails the job.
+#
+# Run from the Actions tab with a ref, it builds that ref with this
+# workflow's tests/sim scripts, tools/native-probe and app/xcode-meson.sh. A
+# ref without app/SelfTest.m gets the launch check only, which then runs
+# termios selftest --quick itself. Screenshots, the app's log and any crash
+# reports are uploaded as artifacts.
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Ref for the launch check only (empty runs both jobs on this branch)
+        description: Ref to build and test (empty builds the ref the workflow runs on)
         required: false
         default: ''
   push:
     branches:
-      - feature/sim-tests
+      - integration
+    paths:
+      - app/**
+      - iSH.xcodeproj/**
+      - asbestos/**
+      - deps/**
+      - emu/**
+      - fs/**
+      - kernel/**
+      - platform/**
+      - util/**
+      - vdso/**
+      - '*.h'
+      - meson.build
+      - meson_options.txt
+      - tests/sim/**
+      - tools/native-probe/**
+      - .github/workflows/sim-tests.yml
 
 permissions:
   contents: read
@@ -27,18 +54,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  launch:
-    name: Launch and reach the shell (${{ inputs.ref || 'this branch' }})
+  simulator:
+    name: Launch and self-test in the iOS Simulator (${{ inputs.ref || github.ref_name }})
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 150
     env:
       SCHEME: iSH-ARM64
       CONFIGURATION: Release
       BUNDLE_ID: dev.termios.app
       DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
       OUT: ${{ github.workspace }}/out
-      REF: ${{ inputs.ref || github.sha }}
       MARKER: .termios-launch-check
+      # Seconds to wait for the guest self-test script to finish.
+      SELFTEST_TIMEOUT: '2700'
     steps:
       - name: Check out the ref to build
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,7 +74,7 @@ jobs:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
 
-      - name: Check out this branch's build script
+      - name: Check out this workflow's test scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: harness
@@ -57,215 +85,19 @@ jobs:
           git submodule update --init --recursive
           git log -1 --format='building %H %s'
           if ! cmp -s harness/app/xcode-meson.sh app/xcode-meson.sh; then
-            echo "using this branch's app/xcode-meson.sh:"
+            echo "using this workflow's app/xcode-meson.sh:"
             diff -u app/xcode-meson.sh harness/app/xcode-meson.sh || true
             cp harness/app/xcode-meson.sh app/xcode-meson.sh
           fi
-          brew install meson ninja
-          mkdir -p build "$OUT/screens"
-          touch build/start-marker
-
-      - name: Build app (simulator, arm64)
-        run: |
-          xcodebuild \
-            -project iSH.xcodeproj \
-            -scheme "$SCHEME" \
-            -configuration "$CONFIGURATION" \
-            -destination 'generic/platform=iOS Simulator' \
-            -sdk iphonesimulator \
-            -derivedDataPath "$DERIVED_DATA" \
-            IPHONEOS_DEPLOYMENT_TARGET=15.0 \
-            ROOT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            DEVELOPMENT_TEAM= \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY=- \
-            PROVISIONING_PROFILE_SPECIFIER= \
-            build > build/xcodebuild.log 2>&1 || {
-              status=$?
-              grep -E '(error|fatal):' build/xcodebuild.log | sort -u | head -n 100
-              tail -n 100 build/xcodebuild.log
-              exit $status
-            }
-          app=$(find "$DERIVED_DATA/Build/Products" -maxdepth 2 -name '*.app' -path '*iphonesimulator*' | grep -v 'LinuxKit\|ffmpeg' | head -n 1)
-          echo "SIM_APP=$app" >> "$GITHUB_ENV"
-          echo "app: $app"
-
-      - name: Boot simulator and install
-        run: |
-          udid=$(python3 - <<'EOF'
-          import json, re, subprocess
-          listing = json.loads(subprocess.check_output(
-              ["xcrun", "simctl", "list", "devices", "available", "--json"]))
-          best = None
-          for runtime, devices in listing["devices"].items():
-              m = re.search(r"\.iOS-(\d+)-(\d+)", runtime)
-              if not m:
-                  continue
-              for device in devices:
-                  if device["name"].startswith("iPhone"):
-                      key = ((int(m.group(1)), int(m.group(2))), "Pro" in device["name"] and "Max" not in device["name"], device["name"])
-                      if best is None or key > best[0]:
-                          best = (key, device["udid"])
-          print(best[1])
-          EOF
-          )
-          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" "$SIM_APP"
-          xcrun simctl privacy "$udid" grant location "$BUNDLE_ID" || true
-
-      - name: Launch
-        run: |
-          group="group.$BUNDLE_ID"
-          # For this launch only, the session runs tests/sim/launch-checks.sh
-          # from this branch, which leaves a marker in /root at once, runs the
-          # terminal checks and termios selftest, and then starts the usual
-          # login shell. The value goes to the NSUserDefaults argument domain
-          # and is not saved.
-          payload=$(base64 < harness/tests/sim/launch-checks.sh | tr -d '\n')
-          xcrun simctl launch --stdout="$OUT/app-stdout.txt" --stderr="$OUT/app-stderr.txt" \
-            "$SIM_UDID" "$BUNDLE_ID" "-Init Command" \
-            "(\"/bin/sh\", \"-c\", \"echo $payload | base64 -d > /root/.launch-checks.sh; exec /bin/sh /root/.launch-checks.sh\")"
-          running() {
-            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
-              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
-            [ -n "$pid" ] && [ "$pid" != - ]
-          }
-          container=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$group" 2>/dev/null || true)
-          echo "app group container: ${container:-none}"
-          echo "GROUP_CONTAINER=$container" >> "$GITHUB_ENV"
-          outcome=timeout
-          for i in $(seq 1 60); do
-            sleep 3
-            if [ -n "$container" ] && find "$container/roots" -path "*/data/root/$MARKER" 2>/dev/null | grep -q .; then
-              # The shell starts before the first layout, so a crash there
-              # comes after the marker: require the app to stay up.
-              sleep 15
-              if running; then outcome=shell; else outcome=crashed-after-shell-start; fi
-              break
-            fi
-            if ! running; then
-              sleep 3
-              if ! running; then outcome=crashed; break; fi
-            fi
-          done
-          echo "outcome: $outcome after about $((i * 3)) s"
-          echo "$outcome" > "$OUT/outcome"
-          sleep 8
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch.png" >/dev/null 2>&1 || echo "no screenshot"
-          running && echo "app running after the check" || echo "app not running after the check"
-          [ "$outcome" = shell ] || { echo "::error::launch check: $outcome"; exit 1; }
-
-      - name: Terminal checks, termios selftest and relaunch
-        run: |
-          running() {
-            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
-              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
-            [ -n "$pid" ] && [ "$pid" != - ]
-          }
-          root=$(find "$GROUP_CONTAINER/roots" -type d -path '*/data/root' | head -n 1)
-          echo "guest /root: $root"
-          for i in $(seq 1 120); do
-            [ -f "$root/.termios-launch-done" ] && break
-            running || { echo "app ended during the checks"; break; }
-            sleep 10
-          done
-          sleep 5
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/prompt-after-checks.png" >/dev/null 2>&1 || true
-          echo "--- results"
-          cat "$root/.termios-launch-results.txt" 2>&1 || true
-          mkdir -p "$OUT/selftest-reports"
-          cp "$root"/.termios-launch-results.txt "$root"/.termios-selftest.log "$OUT/selftest-reports/" 2>/dev/null || true
-          cp "$root"/termios-selftest-*.json "$root"/termios-selftest-*.txt "$OUT/selftest-reports/" 2>/dev/null || true
-          ls -la "$OUT/selftest-reports"
-          for report in "$OUT"/selftest-reports/termios-selftest-*.txt; do
-            [ -f "$report" ] && { echo "::group::$(basename "$report")"; cat "$report"; echo "::endgroup::"; }
-          done
-          # Relaunch without arguments after the hostile font size.
-          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
-          sleep 2
-          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
-          sleep 25
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/relaunch-after-font-size.png" >/dev/null 2>&1 || true
-          if running; then echo "relaunch: app running 25 s after relaunch" | tee -a "$OUT/selftest-reports/.termios-launch-results.txt"
-          else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/selftest-reports/.termios-launch-results.txt"; fi
-
-      - name: Collect logs and crash reports
-        if: always()
-        run: |
-          mkdir -p "$OUT/crashes"
-          cp build/xcodebuild.log "$OUT/" 2>/dev/null || true
-          if [ -n "${SIM_UDID:-}" ]; then
-            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 30m \
-              --predicate 'process == "Termios"' > "$OUT/app-log.txt" 2>&1 || true
-            find "$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data/Library/Logs" -type f -newer build/start-marker \
-              \( -name '*.ips' -o -name '*.crash' \) -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
-          fi
-          find "$HOME/Library/Logs/DiagnosticReports" -type f -newer build/start-marker \
-            -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
-          echo "--- exception text"
-          grep -hE "Terminating app|Unable to activate constraint|NSInternalInconsistencyException|NSGenericException|reason:" \
-            "$OUT/app-stderr.txt" "$OUT/app-log.txt" 2>/dev/null | head -n 20 || true
-          for report in "$OUT"/crashes/*; do
-            [ -f "$report" ] || continue
-            echo "::group::$(basename "$report")"
-            head -c 12000 "$report"
-            echo
-            echo "::endgroup::"
-          done
-          echo "--- terminal session lines"
-          grep -hE "terminal session|booting guest|could not start" "$OUT/app-stderr.txt" 2>/dev/null | head -n 10 || true
-
-      - name: Upload launch results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: launch-${{ github.run_id }}
-          path: out
-          include-hidden-files: true
-          if-no-files-found: warn
-
-  simulator:
-    needs: launch
-    if: ${{ !inputs.ref }}
-    name: Self-test in the iOS Simulator
-    runs-on: macos-26
-    timeout-minutes: 120
-    env:
-      SCHEME: iSH-ARM64
-      CONFIGURATION: Release
-      BUNDLE_ID: dev.termios.app
-      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
-      OUT: ${{ github.workspace }}/out
-      # Seconds to wait for the guest script to finish.
-      SELFTEST_TIMEOUT: '2700'
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Initialise submodules
-        run: git submodule update --init --recursive
-
-      - name: Install build tools
-        run: |
+          if [ -f app/SelfTest.m ]; then echo "SELFTEST=1"; else echo "SELFTEST=0"; fi | tee -a "$GITHUB_ENV"
           brew install meson ninja
           meson --version
           ninja --version
-
-      - name: Show toolchain
-        run: |
-          mkdir -p build "$OUT"
+          mkdir -p build "$OUT/screens" "$OUT/launch"
           touch build/start-marker
           xcodebuild -version
           xcrun --sdk iphonesimulator --show-sdk-version
           xcrun simctl list runtimes
-          echo "--- simctl privacy services"
-          xcrun simctl help privacy || true
 
       - name: Build app (simulator, arm64)
         run: |
@@ -319,66 +151,7 @@ jobs:
           print(f'APP_GROUP={s["PRODUCT_APP_GROUP_IDENTIFIER"]}')
           print(f'MESON_DIR={s["MESON_BUILD_DIR"]}')
           EOF
-
-      - name: Build probe framework (simulator)
-        run: |
-          fw=build/probe/NativeProbe.framework
-          rm -rf build/probe
-          mkdir -p "$fw"
-          xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator \
-            -dynamiclib -O1 -Wall -Wextra \
-            -framework CoreFoundation -lobjc \
-            -install_name @rpath/NativeProbe.framework/NativeProbe \
-            -o "$fw/NativeProbe" tools/native-probe/probe.c
-          python3 - "$fw/Info.plist" <<'EOF'
-          import os, plistlib, sys
-          info = {
-              "CFBundleDevelopmentRegion": "en",
-              "CFBundleExecutable": "NativeProbe",
-              "CFBundleIdentifier": os.environ["BUNDLE_ID"] + ".nativeprobe",
-              "CFBundleInfoDictionaryVersion": "6.0",
-              "CFBundleName": "NativeProbe",
-              "CFBundlePackageType": "FMWK",
-              "CFBundleShortVersionString": "1.0",
-              "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
-              "CFBundleVersion": "1",
-              "MinimumOSVersion": "15.0",
-              "LKNativeCommands": ["native-probe"],
-              "LKNativeEnvironment": {"LK_PROBE": "1"},
-              "LKNativeRepeatable": True,
-              "LKNativeVerbose": True,
-          }
-          with open(sys.argv[1], "wb") as f:
-              plistlib.dump(info, f)
-          EOF
-          file "$fw/NativeProbe"
-          otool -l "$fw/NativeProbe" | grep -A4 LC_BUILD_VERSION
-
-      - name: Embed probe and inspect app
-        run: |
-          app="build/sim/$APP_NAME"
-          rm -rf build/sim
-          mkdir -p build/sim
-          cp -R "$APP_PATH" build/sim/
-          mkdir -p "$app/Frameworks"
-          cp -R build/probe/NativeProbe.framework "$app/Frameworks/"
-          codesign --force --sign - --timestamp=none "$app/Frameworks/NativeProbe.framework"
-          codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$app"
-          codesign --verify --deep --strict --verbose=2 "$app" || echo "codesign verification failed"
-          echo "SIM_APP=$GITHUB_WORKSPACE/$app" >> "$GITHUB_ENV"
-          echo "--- main executable"
-          file "$app/$APP_EXECUTABLE"
-          otool -l "$app/$APP_EXECUTABLE" | grep -A4 LC_BUILD_VERSION
-          echo "--- Meson library platform (7 is the iOS Simulator)"
-          otool -l "$MESON_DIR/libish_emu.a" | grep -m1 -A4 LC_BUILD_VERSION || true
-          echo "--- simulator entitlements section"
-          otool -l "$app/$APP_EXECUTABLE" | grep -B1 -A3 'sectname __entitlements' || echo "no __entitlements section"
-          echo "--- signature entitlements"
-          codesign -d --entitlements - --xml "$app" 2>/dev/null || true
-          echo
-          echo "--- bundle"
-          ls -la "$app" "$app/Frameworks" "$app/PlugIns" 2>/dev/null || true
-          ls -la "$app/root.tar.gz"
+          grep -E '^(APP_|MESON_DIR)' "$GITHUB_ENV"
 
       - name: Boot simulator
         run: |
@@ -410,25 +183,160 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl location "$udid" set 48.8584,2.2945 || echo "simctl location unavailable"
 
-      - name: Install app and prepare self-test
+      - name: Launch check
         run: |
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+          xcrun simctl privacy "$SIM_UDID" grant location "$BUNDLE_ID" || true
+          running() {
+            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
+              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
+            [ -n "$pid" ] && [ "$pid" != - ]
+          }
+          # The self-test run below includes termios selftest --quick.
+          option=
+          if [ "$SELFTEST" = 1 ]; then option=--no-selftest; fi
+          # For this launch only, the session runs tests/sim/launch-checks.sh,
+          # which leaves a marker in /root at once. The value goes to the
+          # NSUserDefaults argument domain and is not saved.
+          payload=$(base64 < harness/tests/sim/launch-checks.sh | tr -d '\n')
+          xcrun simctl launch --stdout="$OUT/launch/app-stdout.txt" --stderr="$OUT/launch/app-stderr.txt" \
+            "$SIM_UDID" "$BUNDLE_ID" "-Init Command" \
+            "(\"/bin/sh\", \"-c\", \"echo $payload | base64 -d > /root/.launch-checks.sh; exec /bin/sh /root/.launch-checks.sh $option\")"
+          container=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP" 2>/dev/null || true)
+          echo "app group container: ${container:-none}"
+          echo "GROUP_CONTAINER=$container" >> "$GITHUB_ENV"
+          outcome=timeout
+          for i in $(seq 1 60); do
+            sleep 3
+            if [ -n "$container" ] && find "$container/roots" -path "*/data/root/$MARKER" 2>/dev/null | grep -q .; then
+              # The shell starts before the first layout, so a crash there
+              # comes after the marker: require the app to stay up.
+              sleep 15
+              if running; then outcome=shell; else outcome=crashed-after-shell-start; fi
+              break
+            fi
+            if ! running; then
+              sleep 3
+              if ! running; then outcome=crashed; break; fi
+            fi
+          done
+          echo "outcome: $outcome after about $((i * 3)) s"
+          echo "$outcome" > "$OUT/launch/outcome"
+          sleep 8
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch.png" >/dev/null 2>&1 || echo "no screenshot"
+          running && echo "app running after the check" || echo "app not running after the check"
+          [ "$outcome" = shell ] || { echo "::error::launch check: $outcome"; exit 1; }
+
+      - name: Terminal checks and relaunch
+        run: |
+          running() {
+            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
+              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
+            [ -n "$pid" ] && [ "$pid" != - ]
+          }
+          root=$(find "$GROUP_CONTAINER/roots" -type d -path '*/data/root' | head -n 1)
+          echo "guest /root: $root"
+          for i in $(seq 1 120); do
+            [ -f "$root/.termios-launch-done" ] && break
+            running || { echo "app ended during the checks"; break; }
+            sleep 10
+          done
+          sleep 5
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch-prompt-after-checks.png" >/dev/null 2>&1 || true
+          echo "--- results"
+          cat "$root/.termios-launch-results.txt" 2>&1 || true
+          cp "$root"/.termios-launch-results.txt "$root"/.termios-selftest.log "$OUT/launch/" 2>/dev/null || true
+          cp "$root"/termios-selftest-*.json "$root"/termios-selftest-*.txt "$OUT/launch/" 2>/dev/null || true
+          for report in "$OUT"/launch/termios-selftest-*.txt; do
+            [ -f "$report" ] && { echo "::group::$(basename "$report")"; cat "$report"; echo "::endgroup::"; }
+          done
+          # Relaunch without arguments after the hostile font size.
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          sleep 2
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+          sleep 25
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch-relaunch-after-font-size.png" >/dev/null 2>&1 || true
+          if running; then echo "relaunch: app running 25 s after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"
+          else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"; fi
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+
+      - name: Build and embed the probe framework
+        if: env.SELFTEST == '1'
+        run: |
+          fw=build/probe/NativeProbe.framework
+          rm -rf build/probe
+          mkdir -p "$fw"
+          xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator \
+            -dynamiclib -O1 -Wall -Wextra \
+            -framework CoreFoundation -lobjc \
+            -install_name @rpath/NativeProbe.framework/NativeProbe \
+            -o "$fw/NativeProbe" harness/tools/native-probe/probe.c
+          python3 - "$fw/Info.plist" <<'EOF'
+          import os, plistlib, sys
+          info = {
+              "CFBundleDevelopmentRegion": "en",
+              "CFBundleExecutable": "NativeProbe",
+              "CFBundleIdentifier": os.environ["BUNDLE_ID"] + ".nativeprobe",
+              "CFBundleInfoDictionaryVersion": "6.0",
+              "CFBundleName": "NativeProbe",
+              "CFBundlePackageType": "FMWK",
+              "CFBundleShortVersionString": "1.0",
+              "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+              "CFBundleVersion": "1",
+              "MinimumOSVersion": "15.0",
+              "LKNativeCommands": ["native-probe"],
+              "LKNativeEnvironment": {"LK_PROBE": "1"},
+              "LKNativeRepeatable": True,
+              "LKNativeVerbose": True,
+          }
+          with open(sys.argv[1], "wb") as f:
+              plistlib.dump(info, f)
+          EOF
+          file "$fw/NativeProbe"
+          otool -l "$fw/NativeProbe" | grep -A4 LC_BUILD_VERSION
+          app="build/sim/$APP_NAME"
+          rm -rf build/sim
+          mkdir -p build/sim
+          cp -R "$APP_PATH" build/sim/
+          mkdir -p "$app/Frameworks"
+          cp -R "$fw" "$app/Frameworks/"
+          codesign --force --sign - --timestamp=none "$app/Frameworks/NativeProbe.framework"
+          codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$app"
+          codesign --verify --deep --strict --verbose=2 "$app" || echo "codesign verification failed"
+          echo "SIM_APP=$GITHUB_WORKSPACE/$app" >> "$GITHUB_ENV"
+          echo "--- main executable"
+          file "$app/$APP_EXECUTABLE"
+          otool -l "$app/$APP_EXECUTABLE" | grep -A4 LC_BUILD_VERSION
+          echo "--- Meson library platform (7 is the iOS Simulator)"
+          otool -l "$MESON_DIR/libish_emu.a" | grep -m1 -A4 LC_BUILD_VERSION || true
+          echo "--- signature entitlements"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null || true
+          echo
+          ls -la "$app/root.tar.gz"
+
+      - name: Reinstall the app and prepare the self-test
+        if: env.SELFTEST == '1'
+        run: |
+          # A fresh install, so the self-test does not see the launch check's
+          # data.
+          xcrun simctl uninstall "$SIM_UDID" "$BUNDLE_ID" || true
           xcrun simctl install "$SIM_UDID" "$SIM_APP"
           for service in location-always location notifications; do
             echo "--- grant $service"
             xcrun simctl privacy "$SIM_UDID" grant "$service" "$BUNDLE_ID" || echo "simctl cannot grant $service"
           done
           data=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data)
-          mkdir -p "$data/Documents/SelfTest"
-          cp tests/sim/selftest.sh "$data/Documents/SelfTest/script.sh"
           mkdir -p "$data/Documents/SelfTest/files"
-          cp tests/guest-commands/run.sh "$data/Documents/SelfTest/files/guest-commands.sh"
+          cp harness/tests/sim/selftest.sh "$data/Documents/SelfTest/script.sh"
+          # The command checks of the ref being built.
+          cp tests/guest-commands/run.sh "$data/Documents/SelfTest/files/guest-commands.sh" ||
+            echo "no tests/guest-commands/run.sh in this ref"
           echo "APP_DATA=$data" >> "$GITHUB_ENV"
           echo "app data container: $data"
-          xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$APP_GROUP" || echo "no container for $APP_GROUP"
 
       - name: Run self-test
+        if: env.SELFTEST == '1'
         run: |
-          mkdir -p "$OUT/screens"
           results="$APP_DATA/Documents/SelfTest"
           # The app saves its own windows for each request (app-*.png). The
           # simulator's screenshots (sim-*.png) also show system alerts and
@@ -496,7 +404,6 @@ jobs:
           rm -f "$OUT"/screens/.[0-9a-z]*
           mkdir -p "$OUT/results"
           cp -R "$results"/. "$OUT/results/" 2>/dev/null || true
-          echo "offscreen web view: $(cat "$results/offscreen-webview.txt" 2>/dev/null || echo 'no result')"
           for png in "$results"/screens/*.png; do
             if [ -f "$png" ]; then cp "$png" "$OUT/screens/app-$(basename "$png")"; fi
           done
@@ -514,11 +421,13 @@ jobs:
         if: always()
         run: |
           mkdir -p "$OUT/crashes"
+          cp build/xcodebuild.log "$OUT/" 2>/dev/null || true
+          process=${APP_EXECUTABLE:-Termios}
           if [ -n "${SIM_UDID:-}" ]; then
-            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 60m \
-              --predicate 'process == "Termios"' > "$OUT/app-log.txt" 2>&1 || true
-            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 60m \
-              --predicate 'process == "Termios" AND eventMessage CONTAINS "SELFTEST"' > "$OUT/selftest-log.txt" 2>&1 || true
+            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 150m \
+              --predicate "process == \"$process\"" > "$OUT/app-log.txt" 2>&1 || true
+            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 150m \
+              --predicate "process == \"$process\" AND eventMessage CONTAINS \"SELFTEST\"" > "$OUT/selftest-log.txt" 2>&1 || true
             echo "--- self-test log lines"
             cat "$OUT/selftest-log.txt"
             dev="$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data"
@@ -527,6 +436,9 @@ jobs:
           fi
           find "$HOME/Library/Logs/DiagnosticReports" -type f -newer build/start-marker \
             -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
+          echo "--- exception text"
+          grep -hE "Terminating app|Unable to activate constraint|NSInternalInconsistencyException|NSGenericException|reason:" \
+            "$OUT/launch/app-stderr.txt" "$OUT/app-stderr.txt" "$OUT/app-log.txt" 2>/dev/null | head -n 20 || true
           ls -la "$OUT/crashes"
           for report in "$OUT"/crashes/*; do
             [ -f "$report" ] || continue
@@ -535,7 +447,9 @@ jobs:
             echo
             echo "::endgroup::"
           done
-          cp build/xcodebuild.log "$OUT/" 2>/dev/null || true
+          echo "--- terminal session lines"
+          grep -hE "terminal session|booting guest|could not start" "$OUT/launch/app-stderr.txt" "$OUT/app-stderr.txt" 2>/dev/null |
+            head -n 10 || true
 
       - name: Upload screenshots
         if: always()
@@ -553,18 +467,30 @@ jobs:
           path: |
             out
             !out/screens
+          include-hidden-files: true
           if-no-files-found: warn
 
       - name: Evaluate
         run: |
+          launch=$(cat "$OUT/launch/outcome" 2>/dev/null || echo missing)
+          {
+            echo "## Simulator tests"
+            echo
+            echo "Simulator: ${SIM_NAME:-?} (${SIM_RUNTIME:-?}). Launch check: \`$launch\`."
+            echo
+            grep -E '^(selftest|relaunch)' "$OUT/launch/.termios-launch-results.txt" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SELFTEST" != 1 ]; then
+            echo "This ref has no self-test mode (app/SelfTest.m); only the launch check ran." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           outcome=$(cat "$OUT/outcome" 2>/dev/null || echo missing)
           output="$OUT/results/output.txt"
           [ -f "$output" ] || output="$OUT/guest-output.txt"
           done_line=$(cat "$OUT/results/done" 2>/dev/null || echo "none")
           {
-            echo "## Simulator self-test"
             echo
-            echo "Simulator: ${SIM_NAME:-?} (${SIM_RUNTIME:-?}). Outcome: \`$outcome\`, done: \`$done_line\`."
+            echo "Self-test outcome: \`$outcome\`, done: \`$done_line\`."
             echo
             grep '^SUMMARY ' "$output" 2>/dev/null || true
             echo
