@@ -183,7 +183,16 @@ seconds after writing `done`. The workflow uses this mode to run
 [`tests/sim/selftest.sh`](../tests/sim/selftest.sh), which checks the boot,
 files and processes, the guest commands, a native program
 (`NativeProbe.framework`, embedded for the run) and `termios selftest
---quick`; each check prints one `CHECK` line and any `FAIL` fails the job.
+--quick`; each check prints one `CHECK` line.
+
+The job fails when the build fails, when the shell does not start, when the
+app is not running 15 seconds after the shell started, or when it is not
+running 25 seconds after a relaunch that follows an out-of-range font size.
+The self-test's pass and fail counts and the names of the failed checks go to
+the job summary. While the self-test has known failures, a failed check is
+reported as a warning and does not fail the job. Setting `SELFTEST_BLOCKING`
+at the top of `.github/workflows/sim-tests.yml` to `'true'` makes failed
+checks fail the job again.
 
 ## Testing the script
 

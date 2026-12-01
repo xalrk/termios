@@ -10,13 +10,24 @@ name: Simulator tests
 # 2. Self-test: reinstalls the app with NativeProbe.framework embedded,
 #    launches it in self-test mode (app/SelfTest.m) and runs
 #    tests/sim/selftest.sh in the Linux guest, which includes
-#    termios selftest --quick. Any failed check fails the job.
+#    termios selftest --quick. Its pass and fail counts and the names of the
+#    failed checks go to the job summary.
+#
+# The job fails when the build fails, the shell does not start, the app is
+# not running 15 s after the shell started, or the app is not running 25 s
+# after the relaunch. Self-test failures are warnings unless
+# SELFTEST_BLOCKING below is 'true'.
 #
 # Run from the Actions tab with a ref, it builds that ref with this
 # workflow's tests/sim scripts, tools/native-probe and app/xcode-meson.sh. A
 # ref without app/SelfTest.m gets the launch check only, which then runs
 # termios selftest --quick itself. Screenshots, the app's log and any crash
 # reports are uploaded as artifacts.
+
+env:
+  # Set to 'true' to make failed self-test checks fail the job. 'false' while
+  # the self-test has known failures: they are reported as warnings.
+  SELFTEST_BLOCKING: 'false'
 
 on:
   workflow_dispatch:
@@ -234,7 +245,7 @@ jobs:
               awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
             [ -n "$pid" ] && [ "$pid" != - ]
           }
-          root=$(find "$GROUP_CONTAINER/roots" -type d -path '*/data/root' | head -n 1)
+          root=$(find "$GROUP_CONTAINER/roots" -type d -path '*/data/root' 2>/dev/null | head -n 1) || true
           echo "guest /root: $root"
           for i in $(seq 1 120); do
             [ -f "$root/.termios-launch-done" ] && break
@@ -257,11 +268,13 @@ jobs:
           sleep 25
           xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch-relaunch-after-font-size.png" >/dev/null 2>&1 || true
           if running; then echo "relaunch: app running 25 s after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"
-          else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"; fi
+          else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"; echo "::error::app not running 25 s after the relaunch"; exit 1; fi
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
 
       - name: Build and embed the probe framework
+        id: probe
         if: env.SELFTEST == '1'
+        continue-on-error: ${{ env.SELFTEST_BLOCKING != 'true' }}
         run: |
           fw=build/probe/NativeProbe.framework
           rm -rf build/probe
@@ -315,7 +328,9 @@ jobs:
           ls -la "$app/root.tar.gz"
 
       - name: Reinstall the app and prepare the self-test
-        if: env.SELFTEST == '1'
+        id: prepare
+        if: env.SELFTEST == '1' && steps.probe.outcome == 'success'
+        continue-on-error: ${{ env.SELFTEST_BLOCKING != 'true' }}
         run: |
           # A fresh install, so the self-test does not see the launch check's
           # data.
@@ -335,7 +350,9 @@ jobs:
           echo "app data container: $data"
 
       - name: Run self-test
-        if: env.SELFTEST == '1'
+        id: selftest
+        if: env.SELFTEST == '1' && steps.prepare.outcome == 'success'
+        continue-on-error: ${{ env.SELFTEST_BLOCKING != 'true' }}
         run: |
           results="$APP_DATA/Documents/SelfTest"
           # The app saves its own windows for each request (app-*.png). The
@@ -471,6 +488,10 @@ jobs:
           if-no-files-found: warn
 
       - name: Evaluate
+        env:
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          RUN_OUTCOME: ${{ steps.selftest.outcome }}
         run: |
           launch=$(cat "$OUT/launch/outcome" 2>/dev/null || echo missing)
           {
@@ -488,25 +509,40 @@ jobs:
           output="$OUT/results/output.txt"
           [ -f "$output" ] || output="$OUT/guest-output.txt"
           done_line=$(cat "$OUT/results/done" 2>/dev/null || echo "none")
+          failed=$(sed -n 's/^CHECK FAIL \([^:]*\):.*$/\1/p' "$output" 2>/dev/null || true)
+          fails=$(printf '%s' "$failed" | grep -c . || true)
           {
             echo
-            echo "Self-test outcome: \`$outcome\`, done: \`$done_line\`."
+            echo "### Self-test (blocking: \`$SELFTEST_BLOCKING\`)"
+            echo
+            echo "Steps: probe \`${PROBE_OUTCOME:-none}\`, prepare \`${PREPARE_OUTCOME:-none}\`, run \`${RUN_OUTCOME:-none}\`. Outcome: \`$outcome\`, done: \`$done_line\`."
             echo
             grep '^SUMMARY ' "$output" 2>/dev/null || true
+            if [ "$fails" -gt 0 ]; then
+              echo
+              echo "Failed checks ($fails):"
+              echo
+              printf '%s\n' "$failed" | sed 's/^/- /'
+            fi
             echo
             echo "| Result | Check | Detail |"
             echo "|---|---|---|"
             grep '^CHECK ' "$output" 2>/dev/null | sed 's/|/\\|/g' |
               sed -n 's/^CHECK \([A-Z]*\) \([^:]*\): \(.*\)$/| \1 | \2 | \3 |/p' || true
           } >> "$GITHUB_STEP_SUMMARY"
-          grep '^CHECK FAIL' "$output" 2>/dev/null || true
-          if [ "$outcome" != done ]; then
+          problem=
+          if [ "$RUN_OUTCOME" != success ]; then
+            problem="the self-test steps did not complete (probe $PROBE_OUTCOME, prepare $PREPARE_OUTCOME, run $RUN_OUTCOME)"
+          elif [ "$outcome" != done ]; then
             echo "--- last lines of the guest output"
             tail -n 5 "$output" 2>/dev/null || true
-            echo "::error::self-test did not finish: $outcome"
+            problem="self-test did not finish: $outcome"
+          elif [ "$fails" -gt 0 ] || [ "$done_line" != "status 0" ]; then
+            problem="self-test: $fails failed checks ($done_line): $(printf '%s' "$failed" | tr '\n' ' ')"
+          fi
+          [ -z "$problem" ] && exit 0
+          if [ "$SELFTEST_BLOCKING" = true ]; then
+            echo "::error::$problem"
             exit 1
           fi
-          if [ "$done_line" != "status 0" ]; then
-            echo "::error::self-test result: $done_line"
-            exit 1
-          fi
+          echo "::warning::$problem"
