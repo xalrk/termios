@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Guest fixtures for kernel fixes ported from OpenMinis/ish-arm64 and
+# ish-app/ish. Each static fixture runs natively first (the host kernel is the
+# oracle), then under iSH on a disposable realfs root. A fixture passes when it
+# exits 0 and prints its exact marker line.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT="$(cd "$HERE/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$PROJECT/build-arm64-linux}"
+ISH_BIN="${ISH_BIN:-$BUILD_DIR/ish}"
+CC="${CC:-clang}"
+TIMEOUT_S="${TIMEOUT_S:-60}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+test "$(uname -m)" = aarch64 || { echo 'native AArch64 oracle required' >&2; exit 1; }
+test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
+mkdir -p "$TMP/root/tmp"
+failed=0
+
+build() {
+    local name=$1; shift
+    "$CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$TMP/root/$name"
+}
+
+# check <fixture> <marker line> [args...]
+check() {
+    local name=$1 marker=$2; shift 2
+    local lane status log
+    for lane in native guest; do
+        log="$TMP/$name-$lane.log"
+        local cmd=("$TMP/root/$name" "$@")
+        if [ "$lane" = guest ]; then cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@"); fi
+        status=0
+        timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2>&1 || status=$?
+        if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$log"; then
+            echo "FAIL $name ($lane, exit $status)"
+            cat "$log"
+            failed=1
+        else
+            echo "ok   $name ($lane)"
+        fi
+    done
+}
+
+build regress_futex_abs_clock
+check regress_futex_abs_clock '0 failed'
+
+if [ "$failed" != 0 ]; then
+    echo 'kernel-fixes: FAILED'
+    exit 1
+fi
+echo 'kernel-fixes-ok'
