@@ -6,7 +6,7 @@ on:
       guest_steps:
         description: Guest steps to run (space-separated)
         required: false
-        default: packages snapshot journal probe
+        default: packages snapshot journal repeat probe
   push:
     branches:
       - feature/snapshots
@@ -42,6 +42,7 @@ jobs:
         run: |
           shellcheck -s sh tools/session-journal/termios-journal tools/snapshot/tests/*.sh
           shellcheck tools/session-journal/journal.sh
+          shellcheck -s sh tools/session-journal/tests/*.sh
 
       - name: Filesystem capabilities
         run: |
@@ -60,13 +61,30 @@ jobs:
           TJ_ASH: busybox sh
         run: cd tools/session-journal/tests && python3 -m unittest -v test_journal
 
+      - name: Repeat the bash crash-recovery test 30 times
+        if: always()
+        env:
+          TJ_ASH: busybox sh
+        run: |
+          cd tools/session-journal/tests
+          pass=0
+          for i in $(seq 1 30); do
+            if python3 -m unittest test_journal.CrashRecovery.test_bash >"$RUNNER_TEMP/out/repeat-$i.log" 2>&1; then
+              pass=$((pass + 1))
+            else
+              echo "::warning::run $i failed"; tail -n 30 "$RUNNER_TEMP/out/repeat-$i.log"
+            fi
+          done
+          printf '## Bash crash-recovery test, repeated\n\n%d of 30 passed.\n' "$pass" | tee "$RUNNER_TEMP/out/repeat-report.md"
+          [ "$pass" -eq 30 ]
+
       - name: Summary
         if: always()
         run: |
           {
             echo "## Native (ubuntu-latest)"
-            for f in fscaps shellcost snapshot-report journal-report; do
-              [ -f "$RUNNER_TEMP/out/$f.md" ] && { echo; cat "$RUNNER_TEMP/out/$f.md"; }
+            for f in fscaps shellcost snapshot-report journal-report repeat-report; do
+              if [ -f "$RUNNER_TEMP/out/$f.md" ]; then echo; cat "$RUNNER_TEMP/out/$f.md"; fi
             done
           } >>"$GITHUB_STEP_SUMMARY"
 
@@ -104,7 +122,7 @@ jobs:
 
       - name: Run the tests inside the guest
         env:
-          STEPS: ${{ github.event.inputs.guest_steps || 'packages snapshot journal probe' }}
+          STEPS: ${{ github.event.inputs.guest_steps || 'packages snapshot journal repeat probe' }}
         run: |
           # shellcheck disable=SC2086
           sh tools/snapshot/tests/guest-run.sh "$RUNNER_TEMP/guest" $STEPS
@@ -114,8 +132,8 @@ jobs:
         run: |
           {
             echo "## Inside the TermiOS guest (ubuntu-24.04-arm)"
-            for f in fscaps shellcost snapshot-report journal-report; do
-              [ -f "$RUNNER_TEMP/guest/out/$f.md" ] && { echo; cat "$RUNNER_TEMP/guest/out/$f.md"; }
+            for f in fscaps shellcost snapshot-report journal-report repeat-report; do
+              if [ -f "$RUNNER_TEMP/guest/out/$f.md" ]; then echo; cat "$RUNNER_TEMP/guest/out/$f.md"; fi
             done
           } >>"$GITHUB_STEP_SUMMARY"
 
@@ -125,5 +143,54 @@ jobs:
         with:
           name: snapshot-tests-guest
           path: ${{ runner.temp }}/guest/out
+          if-no-files-found: ignore
+          retention-days: 14
+
+  hang:
+    name: Shell operation hang search in the guest (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang make meson ninja-build pkg-config \
+            libsqlite3-dev libarchive-dev curl gdb bc
+
+      - name: Build the emulator
+        run: CC=clang make build-arm64-linux
+
+      - name: Create the Alpine fakefs
+        run: |
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          sha=$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)
+          tarball=$(basename "$url")
+          curl -fsSLo "$RUNNER_TEMP/$tarball" "https://$url"
+          echo "$sha  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          ./build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/$tarball" alpine-arm64-fakefs
+          sh tools/snapshot/tests/guest-run.sh "$RUNNER_TEMP/guest" packages
+
+      - name: Search for the hang
+        run: sh tools/session-journal/tests/guest-hang-repro.sh "$RUNNER_TEMP/hang"
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/hang/hang-report.md" ]; then cat "$RUNNER_TEMP/hang/hang-report.md" >>"$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-tests-hang
+          path: ${{ runner.temp }}/hang
           if-no-files-found: ignore
           retention-days: 14

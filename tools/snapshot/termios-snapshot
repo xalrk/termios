@@ -260,8 +260,9 @@ class Store:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as e:
-                # The TermiOS guest reports a held lock as EPERM (its flock
-                # returns -1 instead of a negative errno).
+                # Workaround for the realfs_flock bug in fs/real.c: the guest
+                # gets EPERM for a held lock (the host's -1 is returned
+                # instead of errno_map()). Drop EPERM once that is fixed.
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EPERM):
                     raise
                 if time.monotonic() >= deadline:

@@ -57,8 +57,27 @@ step_journal() {
     TJ_REPORT=$out/journal-report.md python3 -m unittest -v test_journal 2>&1
 }
 
+# shellcheck disable=SC2329 # called as "step_$step"
+step_repeat() {
+    # The bash crash-recovery test, 30 times: a flaky recovery is a defect.
+    cd "$src/tools/session-journal/tests" || return 1
+    pass=0
+    i=1
+    while [ "$i" -le 30 ]; do
+        if python3 -m unittest test_journal.CrashRecovery.test_bash >/tmp/repeat.log 2>&1; then
+            pass=$((pass + 1))
+        else
+            echo "run $i failed:"
+            tail -n 30 /tmp/repeat.log
+        fi
+        i=$((i + 1))
+    done
+    printf '## Bash crash-recovery test in the guest, repeated\n\n%d of 30 passed.\n' "$pass" | tee "$out/repeat-report.md"
+    [ "$pass" -eq 30 ]
+}
+
 case $step in
-    packages|probe|snapshot|journal) "step_$step"; rc=$? ;;
+    packages|probe|snapshot|journal|repeat) "step_$step"; rc=$? ;;
     *) echo "unknown step $step"; rc=2 ;;
 esac
 echo "__STEP_STATUS $rc"
