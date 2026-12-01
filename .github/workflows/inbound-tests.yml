@@ -60,8 +60,13 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             clang make meson ninja-build pkg-config file tar curl \
             libsqlite3-dev libarchive-dev \
-            openssh-client rsync sshfs fuse3 mosh smbclient gcc libc6-dev
+            openssh-client rsync sshfs fuse3 mosh smbclient gcc libc6-dev dash busybox
           clang --version | head -1
+
+      - name: Unit tests for the guest scripts
+        run: |
+          sh tools/inbound/tests/unit.sh dash
+          sh tools/inbound/tests/unit.sh 'busybox sh'
 
       - name: Build
         run: make -C "$EMU" build-arm64-linux
