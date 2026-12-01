@@ -466,6 +466,10 @@ static void setup_rt_sigframe(struct siginfo_ *info, struct rt_sigframe_ *frame)
 #endif
 }
 
+// A stop signal taken by receive_signal, applied by receive_signals after it
+// drops sighand->lock (lock order: group->lock before sighand->lock).
+static __thread int deferred_stop_sig;
+
 static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
     int sig = info->sig;
     STRACE("%d receiving signal %d\n", current->pid, sig);
@@ -476,10 +480,11 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
             return;
 
         case SIGNAL_STOP:
-            lock(&current->group->lock);
-            current->group->stopped = true;
-            current->group->group_exit_code = sig << 8 | 0x7f;
-            unlock(&current->group->lock);
+            // This runs under sighand->lock, and do_exit_group takes
+            // group->lock and then (in deliver_signal) sighand->lock: never
+            // take group->lock here. receive_signals records the stop once it
+            // has dropped sighand->lock.
+            deferred_stop_sig = sig;
             return;
 
         case SIGNAL_KILL:
@@ -719,6 +724,14 @@ void receive_signals() {
 #endif
 
     unlock(&sighand->lock);
+
+    if (deferred_stop_sig != 0) {
+        lock(&current->group->lock);
+        current->group->stopped = true;
+        current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
+        unlock(&current->group->lock);
+        deferred_stop_sig = 0;
+    }
 
     // this got moved out of the switch case in receive_signal to fix locking problems
     if (!was_stopped) {
@@ -1307,12 +1320,11 @@ static int kill_process(struct task *task, dword_t sig, int code) {
     return kill_task(sig == 0 ? task : process_signal_target(task, sig), sig, code);
 }
 
+// Called with pids_lock held; the caller releases it.
 static int kill_group(pid_t_ pgid, dword_t sig, int code) {
     struct pid *pid = pid_get(pgid);
-    if (pid == NULL) {
-        unlock(&pids_lock);
+    if (pid == NULL)
         return _ESRCH;
-    }
     struct tgroup *tgroup;
     int err = _EPERM;
     list_for_each_entry(&pid->pgroup, tgroup, pgroup) {

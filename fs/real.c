@@ -12,6 +12,8 @@
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -638,7 +640,7 @@ int realfs_symlink(struct mount *mount, const char *target, const char *link) {
 }
 
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
-    if (!S_ISFIFO(mode) && !S_ISREG(mode))
+    if (!S_ISFIFO(mode) && !S_ISREG(mode) && !S_ISSOCK(mode))
         return _EPERM;
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
@@ -648,10 +650,47 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
         lock_fchdir(at.dirfd);
         err = mkfifo(at.leaf, mode & ~S_IFMT);
         unlock_fchdir();
-    } else {
+    } else if (S_ISREG(mode)) {
         err = openat(at.dirfd, at.leaf, O_CREAT|O_EXCL|O_RDONLY|O_NOFOLLOW, mode & ~S_IFMT);
         if (err >= 0)
             err = close(err);
+    } else {
+        // The node only names a guest AF_UNIX socket (its identity is the
+        // inode; see unix_socket_get), so make a real one. Linux lets anyone
+        // mknod a socket; where that is refused, binding a throwaway socket
+        // to the name leaves the same node behind.
+#if defined(__APPLE__)
+        // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
+        // refuses socket nodes to non-root anyway: always bind.
+        err = -1;
+        errno = EPERM;
+#else
+        err = mknodat(at.dirfd, at.leaf, S_IFSOCK | (mode & 0777), 0);
+#endif
+        if (err < 0 && errno == EPERM) {
+            struct sockaddr_un addr = {.sun_family = AF_UNIX};
+            const char *name = at.leaf;
+            int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (sock < 0) {
+                err = errno_map();
+                realfs_at_done(&at);
+                return err;
+            }
+            lock_fchdir(at.dirfd);
+            if (strlen(name) < sizeof(addr.sun_path)) {
+                strcpy(addr.sun_path, name);
+                err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+                if (err == 0)
+                    err = chmod(name, mode & 0777);
+            } else {
+                err = -1;
+                errno = ENAMETOOLONG;
+            }
+            unlock_fchdir();
+            int saved = errno;
+            close(sock);
+            errno = saved;
+        }
     }
     if (err < 0)
         err = errno_map();
