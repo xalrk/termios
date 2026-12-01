@@ -16,8 +16,12 @@ another app's scheme, such as `mailto:`, is opened as well, in the app
 registered for it. Some schemes are always refused, with or without `-a`,
 because they run actions or install software, or reach settings or TermiOS
 itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
-`livecontainer3`, `sidestore`, `altstore`, `itms-services`, `prefs`,
-`app-prefs`, `termios`, `file`, `javascript`, `data`, `blob` and `about`.
+`livecontainer3`, `sidestore`, `altstore`, `altstore-classic`,
+`itms-services`, `itms-beta`, `apple-magnifier` (TrollStore), `esign`,
+`scarlet`, `feather`, `ksign`, `gbox`, `prefs`, `app-prefs`, `termios`,
+`file`, `javascript`, `data`, `blob` and `about`. The list of installers is
+necessarily incomplete; a permission policy that allows only chosen schemes
+is the complete answer.
 Shortcuts and installers are reached only through `termios shortcut` and
 `termios install-ipa`. Refused schemes, other schemes without `-a`, file paths
 and malformed URLs exit with status 2. Links tapped in the terminal follow the
