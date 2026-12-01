@@ -287,6 +287,40 @@ static void test_cap_and_refusal(void) {
     printf("cap and refusal ok\n");
 }
 
+// Past the cap with timed comparisons off (the default): no descriptor, no
+// rescans, and one IN_Q_OVERFLOW per instance however many watches it adds.
+static void test_cap_without_polling(void) {
+    struct ev ev[8];
+    unsigned saved = atomic_load(&fsnotify_max_host_watches);
+    unsigned saved_poll = atomic_load(&fsnotify_host_poll_ms);
+    atomic_store(&fsnotify_host_poll_ms, 0);
+    atomic_store(&fsnotify_max_host_watches, (unsigned) atomic_load(&fsnotify_stats.host_watched));
+    unsigned long polled = stat_of(&fsnotify_stats.host_polled);
+    unsigned long comparisons = stat_of(&fsnotify_stats.host_comparisons);
+    struct fsnotify_group *g = fsnotify_group_new();
+    char name[32];
+    for (int i = 0; i < 5; i++) {
+        snprintf(name, sizeof(name), "np%d", i);
+        mkdir(path("%s", name), 0755);
+        watch_dir(g, path("%s", name));
+    }
+    assert(wait_read(g, ev, 8, 1, 500) == 1);
+    expect(&ev[0], IN_Q_OVERFLOW_, NULL);
+    assert(stat_of(&fsnotify_stats.host_polled) == polled);
+    touch(path("np0/x", NULL), NULL);
+    msleep(800);
+    assert(wait_read(g, ev, 8, 0, 0) == 0);
+    assert(stat_of(&fsnotify_stats.host_comparisons) == comparisons);
+    // Guest changes are still reported.
+    fsnotify_deliver(&mnt, true, ino_of(path("np0", NULL)), "x", false, 0, IN_CREATE_, 0);
+    assert(wait_read(g, ev, 8, 1, 500) == 1);
+    expect(&ev[0], IN_CREATE_, "x");
+    fsnotify_group_close(g);
+    atomic_store(&fsnotify_max_host_watches, saved);
+    atomic_store(&fsnotify_host_poll_ms, saved_poll);
+    printf("cap without polling ok\n");
+}
+
 static void test_suspend(void) {
     struct ev ev[8];
     mkdir(path("s", NULL), 0755);
@@ -355,6 +389,7 @@ int main(void) {
     test_reorder();
     test_burst();
     test_cap_and_refusal();
+    test_cap_without_polling();
     test_suspend();
     test_guest_echo_and_death();
     assert(atomic_load(&fsnotify_watch_count) == 0);

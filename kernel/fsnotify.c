@@ -97,6 +97,7 @@ struct fsnotify_group {
     size_t bytes;
     bool overflow_queued;
     bool dead;
+    bool precision_lost; // IN_Q_OVERFLOW already sent for a host watch past the cap
     struct fsn_event *overflow;
 
     // registry_lock: the watches of this instance
@@ -637,7 +638,9 @@ static int group_alloc_wd_locked(struct fsnotify_group *g) {
 
 static struct fsnotify_host_target *host_target_new(const char *host_path, bool isdir,
         struct mount *mount, ino_t ino);
-static void host_target_start(struct fsnotify_host_target *t);
+enum host_start { HOST_WATCHED, HOST_POLLED, HOST_NOT_STARTED };
+static enum host_start host_target_start(struct fsnotify_host_target *t);
+static void group_precision_lost(struct fsnotify_group *g);
 
 int fsnotify_group_add_watch(struct fsnotify_group *g, struct mount *mount,
         ino_t ino, bool isdir, uint32_t mask, const char *host_path) {
@@ -731,9 +734,23 @@ out:
         // Host calls happen outside the registry lock. The backend is started
         // first; reports that arrive before the target is attached are keyed
         // by (mount, ino) and therefore harmless.
-        struct fsnotify_host_target *t = host_target_new(host_path, isdir, mount, ino);
+        // Past the cap with timed comparisons off, the object reports guest
+        // changes only: no descriptor, no snapshot.
+        bool over = atomic_load(&fsnotify_stats.host_watched) >= atomic_load(&fsnotify_max_host_watches);
+        struct fsnotify_host_target *t = NULL;
+        if (over && atomic_load(&fsnotify_host_poll_ms) == 0)
+            group_precision_lost(g);
+        else
+            t = host_target_new(host_path, isdir, mount, ino);
+        enum host_start how = t != NULL ? host_target_start(t) : HOST_WATCHED;
+        if (how != HOST_WATCHED)
+            group_precision_lost(g);
+        if (how == HOST_NOT_STARTED) {
+            host_target_stop(t);
+            host_target_release(t);
+            t = NULL;
+        }
         if (t != NULL) {
-            host_target_start(t);
             lock(&registry_lock);
             in = inode_find(mount, ino);
             bool attached = in != NULL && in->host == NULL;
@@ -1044,7 +1061,7 @@ static ssize_t limit_write(struct proc_entry *entry, struct proc_data *buf, off_
     if (limit == &fsnotify_max_host_watches && value > atomic_load(&fsnotify_host_watch_ceiling))
         return _EINVAL;
     // A short interval would make the worker rescan without sleeping.
-    if (limit == &fsnotify_host_poll_ms && value < 1000)
+    if (limit == &fsnotify_host_poll_ms && value != 0 && value < 1000)
         return _EINVAL;
     atomic_store(limit, (unsigned) value);
     return buf->size;
@@ -1355,9 +1372,31 @@ static void overflow_watchers(struct mount *mount, ino_t ino) {
 
 // Hands the target to the backend, or to the poll timer when the cap is
 // reached or the backend refuses it.
-static void host_target_start(struct fsnotify_host_target *t) {
+// Tells a watcher once that some of its host objects report late or only
+// guest changes, so that it rescans (IN_Q_OVERFLOW): once per instance, not
+// per watch, or a recursive watcher would rescan for every directory.
+static void group_precision_lost(struct fsnotify_group *g) {
+    lock(&g->lock);
+    bool send = !g->precision_lost && !g->dead;
+    if (send) {
+        g->precision_lost = true;
+        queue_overflow_locked(g);
+        atomic_fetch_add(&fsnotify_stats.overflows, 1);
+    }
+    unlock(&g->lock);
+    if (send) {
+        lock(&g->wake_lock);
+        if (g->fd != NULL)
+            poll_wakeup(g->fd, POLL_READ);
+        unlock(&g->wake_lock);
+    }
+}
+
+static enum host_start host_target_start(struct fsnotify_host_target *t) {
     bool poll = atomic_load(&fsnotify_stats.host_watched) >= atomic_load(&fsnotify_max_host_watches);
     void *handle = poll ? NULL : t->backend->watch(t->host_fd, t->isdir, t);
+    if (handle == NULL && atomic_load(&fsnotify_host_poll_ms) == 0)
+        return HOST_NOT_STARTED;
     lock(&host_lock);
     if (!host_worker_started) {
         cond_init(&host_cond);
@@ -1385,8 +1424,8 @@ static void host_target_start(struct fsnotify_host_target *t) {
         close(t->host_fd);
         t->host_fd = -1;
         unlock(&t->lock);
-        overflow_watchers(t->mount, t->ino);
     }
+    return t->polled ? HOST_POLLED : HOST_WATCHED;
 }
 
 // Stops backend reports and timer comparisons. Called by the owner before it

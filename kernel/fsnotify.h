@@ -168,7 +168,9 @@ extern const struct fsnotify_host_backend fsnotify_linux_backend;
 #define FSNOTIFY_DEFAULT_MAX_HOST_WATCHES 256
 #define FSNOTIFY_DEFAULT_HOST_SETTLE_MS 50
 #define FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS 250
-#define FSNOTIFY_DEFAULT_HOST_POLL_MS 30000
+// Timed comparisons of host objects past the cap: 0 (the default) is off,
+// so those objects report guest changes only; otherwise at least 1000 ms.
+#define FSNOTIFY_DEFAULT_HOST_POLL_MS 0
 // Writes to max_host_watches above this are refused: each host watch holds a
 // host descriptor, and the guest must not be able to use up the app's. A
 // backend lowers it at install to what the process can afford.
