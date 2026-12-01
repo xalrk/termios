@@ -125,6 +125,9 @@ int main(int argc, char **argv) {
     CHECK(hostbus_init() == 0, "init");
     CHECK(test_echo_register() == 0, "register");
     test_policy_install();
+    // Deferred decisions with random timing, including inside the callback.
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/ping,test.echo/stream,test.echo/tick", 1);
+    setenv("HOSTBUS_TEST_DEFER_MS", "random", 1);
     parser_only(200000);
 
     static uint8_t stream[1 << 16];

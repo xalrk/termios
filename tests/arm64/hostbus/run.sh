@@ -266,7 +266,10 @@ guest() {
     grep -q "policy allow test.echo ping call - pid=$child " "$HOSTBUS_TEST_POLICY_LOG" ||
         { echo "policy did not see the forked child pid $child"; return 1; }
 
-    timeout -k 5 600 "$ish" -f "$root" /bin/sh /usr/local/libexec/hostbus/guest.sh cli \
+    # Calls and streams of test.echo go through deferred decisions completed
+    # inside the policy callback, at once or after a random delay.
+    HOSTBUS_TEST_DEFER=test.echo/ping,test.echo/stream,test.echo/sleep HOSTBUS_TEST_DEFER_MS=random \
+        timeout -k 5 600 "$ish" -f "$root" /bin/sh /usr/local/libexec/hostbus/guest.sh cli \
         >"$EV/guest-cli.log" 2>&1 || true
     cat "$EV/guest-cli.log"
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-cli.log" || { echo "guest CLI checks failed"; return 1; }
