@@ -62,7 +62,7 @@ commands:
 | 2 | Usage error or invalid argument. |
 | 3 | The command needs TermiOS in the foreground and it is not. |
 | 4 | Timed out. |
-| 5 | Reserved for a request denied by policy ([GUEST_POLICY.md](GUEST_POLICY.md)). |
+| 5 | Denied by the permission policy ([GUEST_POLICY.md](GUEST_POLICY.md)); retrying does not help. |
 | 6 | Another command is showing a sheet or alert. |
 
 Commands that show a sheet or alert do so one at a time; a second one exits 6
