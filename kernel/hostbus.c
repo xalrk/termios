@@ -1312,10 +1312,13 @@ static void audit(const struct hostbus_caller *caller, struct hostbus_chan *chan
     unlock(&bus.lock);
     if (fn == NULL)
         return;
+    lock(&chan->conn->lock);
+    uint64_t bytes_in = chan->bytes_in, bytes_out = chan->bytes_out;
+    unlock(&chan->conn->lock);
     struct hostbus_audit_record rec = {
         .caller = caller, .service = chan->svc->name, .method = chan->method_name,
         .operation = operation, .request = request, .decision = decision, .err = err,
-        .bytes_in = chan->bytes_in, .bytes_out = chan->bytes_out,
+        .bytes_in = bytes_in, .bytes_out = bytes_out,
     };
     fn(ctx, &rec);
 }
