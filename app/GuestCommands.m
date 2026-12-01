@@ -231,26 +231,6 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 
 // --- termios: one command with subcommands ---
 
-static const struct {
-    const char *name;
-    native_handler_func handler;
-    const char *summary;
-} subcommands[] = {
-    {"version", version_main, "print the TermiOS version and build"},
-    {"info", guest_info_main, "print device and app facts as JSON"},
-    {"open", open_main, "open a URL in the browser or, with -a, in another app"},
-    {"notify", notify_main, "post a notification"},
-    {"keepalive", keepalive_main, "keep TermiOS running in the background (on|off|status)"},
-    {"share", guest_share_main, "share files or stdin with the share sheet"},
-    {"open-in", guest_open_in_main, "offer a file to another app"},
-    {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
-    {"say", guest_say_main, "speak text"},
-    {"haptic", guest_haptic_main, "play a haptic pattern"},
-    {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
-    {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
-    {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
-};
-
 // Interface versions of the commands, reported by termios info. A version
 // changes when options, output or exit statuses change incompatibly or gain
 // a feature a caller may need to detect.
@@ -278,6 +258,27 @@ static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
     return 0;
 }
+
+
+static const struct {
+    const char *name;
+    native_handler_func handler;
+    const char *summary;
+} subcommands[] = {
+    {"version", version_main, "print the TermiOS version and build"},
+    {"info", guest_info_main, "print device and app facts as JSON"},
+    {"open", open_main, "open a URL in the browser or, with -a, in another app"},
+    {"notify", notify_main, "post a notification"},
+    {"keepalive", keepalive_main, "keep TermiOS running in the background (on|off|status)"},
+    {"share", guest_share_main, "share files or stdin with the share sheet"},
+    {"open-in", guest_open_in_main, "offer a file to another app"},
+    {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
+    {"say", guest_say_main, "speak text"},
+    {"haptic", guest_haptic_main, "play a haptic pattern"},
+    {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
+    {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
+    {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+};
 
 static void termios_usage(int fd) {
     dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
