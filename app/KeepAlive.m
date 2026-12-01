@@ -48,7 +48,7 @@ static struct keepalive_decision decision;
 static bool reduced_accuracy = true;
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *jobs;
 static long next_job = 1;
-static UIBackgroundTaskIdentifier grace_task = UIBackgroundTaskInvalid;
+static UIBackgroundTaskIdentifier grace_task; // set to UIBackgroundTaskInvalid at boot
 static NSString *continued_state = @"idle";
 static NSString *notification_status = @"unknown";
 static NSDictionary *last_written_status;
@@ -1395,6 +1395,7 @@ static void install_script(const char *name, const char *script) {
 
 void keepalive_boot(void) {
     booted = true;
+    grace_task = UIBackgroundTaskInvalid;
     jobs = [NSMutableDictionary dictionary];
     load_settings();
     journal_mount();
