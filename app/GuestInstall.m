@@ -30,6 +30,11 @@
 #define INSTALL_OPEN_TIMEOUT 10
 #define INSTALL_RETURN_WAIT 120
 #define INSTALL_PLIST_LIMIT ((uint32_t) 4 << 20)
+// Compressed Info.plist files are small; a bound on the input bounds what
+// inflating can produce (zlib expands at most about 1,032 times).
+#define INSTALL_PLIST_COMPRESSED_LIMIT ((uint32_t) 64 << 10)
+#define INSTALL_HEADER_DEADLINE 5
+#define INSTALL_JOIN_LIMIT 3
 #define INSTALL_REQUEST_LIMIT 8192
 #define INSTALL_CHUNK 65536
 
@@ -42,15 +47,16 @@ static bool read_at(int fd, void *buffer, size_t size, off_t offset) {
     return pread(fd, buffer, size, offset) == (ssize_t) size;
 }
 
-// Finds Payload/NAME.app/Info.plist in the zip's central directory and returns
-// the property list. ZIP64 archives are not supported.
-static NSDictionary *package_info(NSString *path, NSString **folder, NSString **error) {
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+// Reads the zip's whole central directory and returns the property list of
+// its one Payload/NAME.app/Info.plist. An archive an installer could read
+// differently is refused: duplicate entry names, more than one app folder,
+// names with "..", a leading "/" or a backslash, or an end record whose
+// comment does not reach the end of the file. ZIP64 archives are not
+// supported.
+static NSDictionary *package_info(int fd, NSString **folder, NSString **error) {
     struct stat info;
-    if (fd < 0 || fstat(fd, &info) != 0) {
+    if (fstat(fd, &info) != 0) {
         *error = @"cannot read the package";
-        if (fd >= 0)
-            close(fd);
         return nil;
     }
     off_t size = info.st_size;
@@ -62,6 +68,10 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
         for (size_t i = tail_size - 22 + 1; i-- > 0;) {
             if (read32(tail + i) != 0x06054b50)
                 continue;
+            if (i + 22 + read16(tail + i + 20) != tail_size) {
+                *error = @"damaged package (data after the end of the archive)";
+                break;
+            }
             uint16_t entries = read16(tail + i + 10);
             uint32_t directory_size = read32(tail + i + 12), directory_offset = read32(tail + i + 16);
             if ((off_t) directory_offset + directory_size > size || directory_size > (32u << 20))
@@ -72,6 +82,8 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
                 break;
             }
             *error = @"no Payload/NAME.app/Info.plist in the package";
+            NSMutableSet<NSString *> *names = [NSMutableSet set], *apps = [NSMutableSet set];
+            NSString *problem = nil;
             size_t at = 0;
             for (uint16_t e = 0; e < entries && at + 46 <= directory_size && read32(directory + at) == 0x02014b50; e++) {
                 uint16_t method = read16(directory + at + 10);
@@ -85,19 +97,38 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
                                                         encoding:NSUTF8StringEncoding];
                 at += 46 + (size_t) name_length + extra + comment;
                 NSArray<NSString *> *parts = [name componentsSeparatedByString:@"/"];
+                if (name == nil || [name hasPrefix:@"/"] || [name containsString:@"\\"] ||
+                        [parts containsObject:@".."]) {
+                    problem = @"an entry name is not a plain relative path";
+                    break;
+                }
+                if ([names containsObject:name]) {
+                    problem = @"the package lists an entry twice";
+                    break;
+                }
+                [names addObject:name];
+                if (parts.count >= 2 && [parts[0] isEqualToString:@"Payload"] && [parts[1] hasSuffix:@".app"])
+                    [apps addObject:parts[1]];
+                if (apps.count > 1) {
+                    problem = @"the package contains more than one app";
+                    break;
+                }
                 if (parts.count != 3 || ![parts[0] isEqualToString:@"Payload"] || ![parts[1] hasSuffix:@".app"] ||
                         parts[1].length <= 4 || ![parts[2] isEqualToString:@"Info.plist"])
                     continue;
+                if (plist != nil)
+                    continue;
                 uint8_t header[30];
                 if (compressed > INSTALL_PLIST_LIMIT || uncompressed > INSTALL_PLIST_LIMIT ||
+                        (method == 8 && compressed > INSTALL_PLIST_COMPRESSED_LIMIT) ||
                         !read_at(fd, header, sizeof(header), local) || read32(header) != 0x04034b50) {
-                    *error = @"damaged package";
+                    problem = @"damaged package, or an Info.plist that is too large";
                     break;
                 }
                 off_t data_offset = (off_t) local + 30 + read16(header + 26) + read16(header + 28);
                 NSMutableData *data = [NSMutableData dataWithLength:compressed];
                 if (!read_at(fd, data.mutableBytes, compressed, data_offset)) {
-                    *error = @"damaged package";
+                    problem = @"damaged package";
                     break;
                 }
                 NSData *content = nil;
@@ -107,31 +138,36 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
                     if (@available(iOS 13.0, *))
                         content = [data decompressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:nil];
                 }
+                if (content.length > INSTALL_PLIST_LIMIT)
+                    content = nil;
                 id parsed = content != nil ? [NSPropertyListSerialization propertyListWithData:content
                         options:NSPropertyListImmutable format:nil error:nil] : nil;
                 if (![parsed isKindOfClass:NSDictionary.class] ||
                         ![parsed[@"CFBundleIdentifier"] isKindOfClass:NSString.class]) {
-                    *error = @"the package's Info.plist cannot be read";
+                    problem = @"the package's Info.plist cannot be read";
                     break;
                 }
                 plist = parsed;
                 *folder = parts[1];
-                *error = nil;
-                break;
             }
             free(directory);
+            if (problem != nil) {
+                plist = nil;
+                *error = problem;
+            } else if (plist != nil) {
+                *error = nil;
+            }
             break;
         }
     }
     free(tail);
-    close(fd);
     return plist;
 }
 
 // --- HTTP listener ---
 
 @interface TermiosPackageServer : NSObject
-@property NSString *file;
+@property int file;                  // the confirmed copy, already unlinked
 @property off_t size;
 @property NSString *route;           // "/TOKEN/NAME.ipa"
 @property NSString *host;            // "127.0.0.1:PORT", the only Host accepted
@@ -147,6 +183,7 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
 @end
 
 @implementation TermiosPackageServer {
+    atomic_int connection;           // the connection being served, or -1
     atomic_bool stop;
     atomic_llong served;
     atomic_int requests;
@@ -155,8 +192,12 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
     double finished_at;
 }
 
+// Also unblocks a transfer in progress, so the command can return at once.
 - (void)stopServing {
     atomic_store(&stop, true);
+    int fd = atomic_load(&connection);
+    if (fd >= 0)
+        shutdown(fd, SHUT_RDWR);
 }
 
 - (long long)servedBytes {
@@ -193,13 +234,14 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
         return NO;
     }
     self.listener = fd;
+    atomic_store(&connection, -1);
     self.port = ntohs(address.sin_port);
     self.host = [NSString stringWithFormat:@"127.0.0.1:%d", self.port];
     return YES;
 }
 
-static void send_all(int fd, const char *data, size_t length, long long *sent) {
-    while (length > 0) {
+static void send_all(int fd, const char *data, size_t length, long long *sent, atomic_bool *stop) {
+    while (length > 0 && (stop == NULL || !atomic_load(stop))) {
         ssize_t n = send(fd, data, length, 0);
         if (n < 0 && errno == EINTR)
             continue;
@@ -215,18 +257,27 @@ static void send_all(int fd, const char *data, size_t length, long long *sent) {
 static void respond(int fd, const char *status) {
     char text[160];
     int length = snprintf(text, sizeof(text), "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status);
-    send_all(fd, text, (size_t) length, NULL);
+    send_all(fd, text, (size_t) length, NULL, NULL);
 }
 
 - (void)serveConnection:(int)fd {
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
     struct timeval timeout = {.tv_sec = 30};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    // The whole request header within a few seconds, checking for stop, so a
+    // client sending a byte now and then cannot hold the listener.
     char request[INSTALL_REQUEST_LIMIT + 1];
     size_t used = 0;
+    double deadline = CACurrentMediaTime() + INSTALL_HEADER_DEADLINE;
     while (used < INSTALL_REQUEST_LIMIT) {
+        if (atomic_load(&stop) || CACurrentMediaTime() > deadline) {
+            used = 0;
+            break;
+        }
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        if (poll(&ready, 1, 200) <= 0)
+            continue;
         ssize_t n = recv(fd, request + used, INSTALL_REQUEST_LIMIT - used, 0);
         if (n < 0 && errno == EINTR)
             continue;
@@ -247,7 +298,9 @@ static void respond(int fd, const char *status) {
         respond(fd, "405 Method Not Allowed");
         return;
     }
-    // Only an exact Host (no DNS rebinding) and no Origin (no web page).
+    // Only an exact Host (no DNS rebinding), and none of the headers browsers
+    // add to page-initiated requests. The random path is what keeps web pages
+    // out; these checks are a second line.
     NSString *text = [[NSString alloc] initWithBytes:request length:used encoding:NSISOLatin1StringEncoding];
     NSString *host = nil;
     bool origin = false;
@@ -260,7 +313,8 @@ static void respond(int fd, const char *status) {
                 stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
         if ([field isEqualToString:@"host"])
             host = value;
-        else if ([field isEqualToString:@"origin"])
+        else if ([field isEqualToString:@"origin"] || [field isEqualToString:@"referer"] ||
+                [field hasPrefix:@"sec-fetch-"])
             origin = true;
     }
     if (![host isEqualToString:self.host] || origin) {
@@ -277,8 +331,8 @@ static void respond(int fd, const char *status) {
     char header[256];
     int length = snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
             "Content-Length: %lld\r\nConnection: close\r\n\r\n", (long long) self.size);
-    send_all(fd, header, (size_t) length, NULL);
-    int file = open(self.file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    send_all(fd, header, (size_t) length, NULL, &stop);
+    int file = self.file;
     char *buffer = malloc(INSTALL_CHUNK);
     long long sent = 0;
     off_t offset = 0;
@@ -287,15 +341,13 @@ static void respond(int fd, const char *status) {
         if (n <= 0)
             break;
         long long before = sent;
-        send_all(fd, buffer, (size_t) n, &sent);
+        send_all(fd, buffer, (size_t) n, &sent, &stop);
         atomic_fetch_add(&served, sent - before);
         if (sent - before != n)
             break;
         offset += n;
     }
     free(buffer);
-    if (file >= 0)
-        close(file);
     // One successful transfer, then the listener stops.
     if (sent == (long long) self.size && !atomic_exchange(&finished, true)) {
         finished_at = CACurrentMediaTime();
@@ -310,17 +362,29 @@ static void respond(int fd, const char *status) {
         struct pollfd ready = {.fd = self.listener, .events = POLLIN};
         if (poll(&ready, 1, 200) <= 0)
             continue;
-        int connection = accept(self.listener, NULL, NULL);
-        if (connection < 0)
+        int client = accept(self.listener, NULL, NULL);
+        if (client < 0)
             continue;
+        atomic_store(&connection, client);
         // A transfer runs under a background task, so a short switch to the
-        // installer does not suspend TermiOS in the middle of it.
-        UIBackgroundTaskIdentifier task = [UIApplication.sharedApplication
-                beginBackgroundTaskWithName:@"termios-install-ipa" expirationHandler:nil];
-        [self serveConnection:connection];
-        close(connection);
-        if (task != UIBackgroundTaskInvalid)
+        // installer does not suspend TermiOS in the middle of it. If the time
+        // runs out, the transfer stops instead of the app being ended.
+        __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+        task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"termios-install-ipa"
+                                                          expirationHandler:^{
+            [self stopServing];
             [UIApplication.sharedApplication endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }];
+        if (!atomic_load(&stop))
+            [self serveConnection:client];
+        atomic_store(&connection, -1);
+        close(client);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (task != UIBackgroundTaskInvalid)
+                [UIApplication.sharedApplication endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        });
     }
     close(self.listener);
 }
@@ -333,19 +397,17 @@ static void install_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [--via share|livecontainer|sidestore] [--launch] FILE\n", name);
 }
 
-static NSString *sha256_hex(NSString *path) {
+static NSString *sha256_hex(int fd) {
     CC_SHA256_CTX context;
     CC_SHA256_Init(&context);
-    FILE *file = fopen(path.fileSystemRepresentation, "rb");
-    if (file == NULL)
-        return nil;
     char buffer[INSTALL_CHUNK];
-    size_t n;
-    while ((n = fread(buffer, 1, sizeof(buffer), file)) > 0)
+    off_t offset = 0;
+    ssize_t n;
+    while ((n = pread(fd, buffer, sizeof(buffer), offset)) > 0) {
         CC_SHA256_Update(&context, buffer, (CC_LONG) n);
-    bool failed = ferror(file) != 0;
-    fclose(file);
-    if (failed)
+        offset += n;
+    }
+    if (n < 0)
         return nil;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256_Final(digest, &context);
@@ -359,15 +421,20 @@ static NSString *sha256_hex(NSString *path) {
 // "A Linux program asks"). Cancel is the preferred action, and Install only
 // becomes enabled after a short delay, so a tap or Return meant for something
 // else does not confirm.
-static int confirm_install(NSString *installer, NSDictionary *details, int stderr_fd, const char *name) {
+// Every field is one line (guest_clean_line), so a package cannot push the
+// real identity out of view; the bundle identifier, checked to be plain,
+// comes first.
+static int confirm_install(NSString *installer, NSDictionary *details, bool launch, int stderr_fd, const char *name) {
     return guest_run_ui(INSTALL_CONFIRM_TIMEOUT, stderr_fd, name,
             ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-        NSString *message = [NSString stringWithFormat:@"%@\n%@\nVersion %@\n%@ bytes\nSHA-256 %@…\n\n"
+        NSString *message = [NSString stringWithFormat:@"%@\nName: %@\nVersion %@\n%@ bytes\nSHA-256 %@…\n\n%@"
                 "The package comes from a program in the Linux guest. Install it only if you started this.",
+                details[@"bundle_id"],
                 [details[@"name"] isKindOfClass:NSString.class] ? details[@"name"] : @"(no name)",
-                details[@"bundle_id"], [details[@"version"] isKindOfClass:NSString.class] ? details[@"version"] : @"?",
+                [details[@"version"] isKindOfClass:NSString.class] ? details[@"version"] : @"?",
                 details[@"size"],
-                [details[@"sha256"] substringToIndex:16]];
+                [details[@"sha256"] substringToIndex:16],
+                launch ? [NSString stringWithFormat:@"After installing, %@ starts the app.\n\n", installer] : @""];
         UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:[NSString stringWithFormat:@"Install with %@?", installer]
                                  message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -408,6 +475,7 @@ static bool wait_until_active(double seconds) {
 }
 
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         install_usage(stdout_fd, name);
@@ -446,42 +514,59 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
+        // One descriptor for the checks, the hash and the listener: the
+        // bytes served are the bytes confirmed, whatever happens to the path.
+        int package = open(copy.path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
         NSString *folder = nil;
-        NSDictionary *plist = package_info(copy.path, &folder, &error);
-        NSString *digest = plist != nil ? sha256_hex(copy.path) : nil;
+        NSDictionary *plist = package >= 0 ? package_info(package, &folder, &error) : nil;
+        NSString *digest = plist != nil ? sha256_hex(package) : nil;
         if (plist == nil || digest == nil) {
+            if (package >= 0)
+                close(package);
             guest_remove_temporary(copy);
             dprintf(stderr_fd, "%s: %s: %s\n", name, file, error.UTF8String ?: "cannot read the package");
             return GUEST_EXIT_USAGE;
         }
         NSString *bundle = plist[@"CFBundleIdentifier"];
+        NSCharacterSet *plain = [[NSCharacterSet characterSetWithCharactersInString:
+                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet];
+        if (bundle.length == 0 || bundle.length > 200 || [bundle rangeOfCharacterFromSet:plain].location != NSNotFound) {
+            close(package);
+            guest_remove_temporary(copy);
+            dprintf(stderr_fd, "%s: %s: the bundle identifier is not plain letters, digits, '.' and '-'\n", name, file);
+            return GUEST_EXIT_USAGE;
+        }
         id display = plist[@"CFBundleDisplayName"] ?: plist[@"CFBundleName"];
         id version = plist[@"CFBundleShortVersionString"] ?: plist[@"CFBundleVersion"];
-        long long size = (long long) [[NSFileManager.defaultManager attributesOfItemAtPath:copy.path error:nil] fileSize];
+        struct stat package_stat;
+        long long size = fstat(package, &package_stat) == 0 ? (long long) package_stat.st_size : 0;
         NSString *method = @(via);
         NSMutableDictionary *summary = [@{
-            @"bundle_id": guest_clean_text(bundle, true, 200), @"app_folder": guest_clean_text(folder, true, 200),
-            @"name": [display isKindOfClass:NSString.class] ? guest_clean_text(display, true, 100) : [NSNull null],
-            @"version": [version isKindOfClass:NSString.class] ? guest_clean_text(version, true, 50) : [NSNull null],
+            @"bundle_id": bundle, @"app_folder": guest_clean_line(folder, 200),
+            @"name": [display isKindOfClass:NSString.class] ? guest_clean_line(display, 100) : [NSNull null],
+            @"version": [version isKindOfClass:NSString.class] ? guest_clean_line(version, 50) : [NSNull null],
             @"size": @(size), @"sha256": digest, @"via": method, @"installers": installed_handlers(),
         } mutableCopy];
         // Permission check point: capability "install-ipa", target the bundle
-        // identifier and route (method), after the package is checked and
-        // before anything is shown or served.
+        // identifier, route (method) and whether --launch will run the app
+        // afterwards, after the package is checked and before anything is
+        // shown or served. The share route then hands over this same copy
+        // without passing the open-in check point again.
 
         if ([method isEqualToString:@"share"]) {
-            guest_remove_temporary(copy);
-            char *open_in_argv[] = {"termios-open-in", (char *) file, NULL};
-            int status = guest_open_in_main(2, open_in_argv, stdin_fd, -1, stderr_fd);
+            close(package);
+            int status = guest_open_in_copy(copy, GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name);
             summary[@"opened"] = @(status == 0);
             guest_print_json(stdout_fd, summary);
             return status;
         }
+        // The listener serves from the descriptor; the path is gone.
+        guest_remove_temporary(copy);
 
         NSString *installer = [method isEqualToString:@"livecontainer"] ? @"LiveContainer" : @"SideStore";
-        int confirmed = confirm_install(installer, summary, stderr_fd, name);
+        int confirmed = confirm_install(installer, summary, launch, stderr_fd, name);
         if (confirmed != 0) {
-            guest_remove_temporary(copy);
+            close(package);
             summary[@"opened"] = @NO;
             summary[@"confirmed"] = @NO;
             guest_print_json(stdout_fd, summary);
@@ -490,7 +575,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         summary[@"confirmed"] = @YES;
 
         TermiosPackageServer *server = [TermiosPackageServer new];
-        server.file = copy.path;
+        server.file = package;
         server.size = (off_t) size;
         server.complete = dispatch_semaphore_create(0);
         uint8_t random[16];
@@ -503,7 +588,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
                 invertedSet]] componentsJoinedByString:@"_"];
         server.route = [NSString stringWithFormat:@"/%@/%@.ipa", token, safe];
         if (![server listenOnPort:0 error:&error]) {
-            guest_remove_temporary(copy);
+            close(package);
             dprintf(stderr_fd, "%s: cannot listen on 127.0.0.1: %s\n", name, error.UTF8String);
             return 1;
         }
@@ -541,9 +626,12 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
                 [UIApplication.sharedApplication endBackgroundTask:task];
             task = UIBackgroundTaskInvalid;
         });
-        while (server.thread.executing)
+        // stopServing shut the connection down, so the thread ends promptly;
+        // the wait is bounded all the same.
+        for (int waited = 0; server.thread.executing && waited < INSTALL_JOIN_LIMIT * 20; waited++)
             usleep(50000);
-        guest_remove_temporary(copy);
+        if (!server.thread.executing)
+            close(package);
 
         summary[@"opened"] = @(status == 0 || status == GUEST_EXIT_TIMEOUT);
         summary[@"download_complete"] = @(complete);

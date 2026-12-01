@@ -71,8 +71,12 @@ NSString *guest_url_refusal(NSURL *url, bool other_apps) {
     static NSSet<NSString *> *denied;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Shortcuts, the settings, this app, and every installer's
+        // install link (TrollStore's apple-magnifier, TestFlight and the
+        // sideloading apps): installing goes through termios install-ipa.
         denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
+                @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
+                @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
                 @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
     });
     NSString *scheme = url.scheme.lowercaseString;

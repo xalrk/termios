@@ -131,6 +131,10 @@ NSData *guest_read_fd(int fd, size_t limit) {
     char buffer[GUEST_IO_CHUNK];
     for (;;) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
+        // A guest signal interrupts the read; give up when it cancelled the
+        // command, so a never-closed pipe cannot hold it.
+        if (n < 0 && errno == EINTR && guest_cancelled())
+            return nil;
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0)

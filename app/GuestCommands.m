@@ -79,7 +79,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
-        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
+        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1,
     };
@@ -126,7 +126,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"sensor": @[@"-p", @"--"],
         @"network": @[],
         @"auth": @[@"-b", @"--"],
-        @"secret": @[@"get", @"set", @"delete", @"list", @"stdin"],
+        @"secret": @[@"get", @"set", @"delete", @"list", @"-p", @"stdin"],
         @"download": @[@"-o", @"-T", @"--list", @"--collect", @"--forget", @"--"],
         @"serve": @[@"-p", @"-a", @"--"],
         @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],

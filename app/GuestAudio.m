@@ -174,6 +174,11 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [-d SECONDS] FILE.m4a|FILE.wav\n", name);
         return GUEST_EXIT_USAGE;
     }
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    if (!guest_is_directory(parent.length > 0 ? parent.UTF8String : ".")) {
+        dprintf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
+        return GUEST_EXIT_USAGE;
+    }
     // Permission check point: capability "microphone", target the output
     // file and duration, after parsing and before the microphone opens.
     if (!guest_foreground(3)) {
