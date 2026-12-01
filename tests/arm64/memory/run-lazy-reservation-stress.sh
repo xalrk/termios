@@ -8,7 +8,10 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-CC="${CC:-clang}"
+# musl, like the Alpine guest and the program in the original report. A
+# static glibc build with threads faults at start-up in the guest, a separate
+# defect.
+STRESS_CC="${STRESS_CC:-musl-gcc}"
 ISH_BIN="${ISH_BIN:-$PROJECT_DIR/build-arm64-linux/ish}"
 ROOTFS="${ROOTFS:-$PROJECT_DIR/alpine-arm64-fakefs}"
 ROUNDS="${ROUNDS:-20}"
@@ -23,7 +26,7 @@ test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
 test -d "$ROOTFS" || { echo "missing rootfs: $ROOTFS" >&2; exit 1; }
 
 set -e
-"$CC" -O2 -static -pthread -Wall -Wextra -Werror "$SCRIPT_DIR/lazy-reservation-stress.c" -o "$TMP/lazy-stress"
+"$STRESS_CC" -O2 -static -pthread -Wall -Wextra -Werror "$SCRIPT_DIR/lazy-reservation-stress.c" -o "$TMP/lazy-stress"
 timeout -k 5 120 "$TMP/lazy-stress" 5 | tee "$TMP/native.log"
 grep -q '^lazy-stress-ok ' "$TMP/native.log"
 tar -C "$TMP" -cf - lazy-stress | timeout -k 5 120 "$ISH_BIN" -f "$ROOTFS" /bin/sh -ec \
@@ -34,8 +37,8 @@ set +e
 watch_maps() {
     local pid=$1 max=0 n
     while kill -0 "$pid" 2>/dev/null; do
-        n=$(wc -l < "/proc/$pid/maps" 2>/dev/null || echo 0)
-        [ "$n" -gt "$max" ] && max=$n
+        n=$(wc -l < "/proc/$pid/maps" 2>/dev/null) || n=0
+        [ "${n:-0}" -gt "$max" ] && max=$n
         sleep 0.5
     done
     echo "$max"

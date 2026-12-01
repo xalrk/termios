@@ -25,10 +25,12 @@ tail -n 1 "$TMP/native.log" | grep -q '^fixpt-convert-done '
 
 tar -C "$TMP" -cf - fixpt-convert | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /bin/sh -ec \
     "rm -rf '$GUEST_WORK' && mkdir -p '$GUEST_WORK' && tar -xf - -C '$GUEST_WORK'"
-timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/fixpt-convert" > "$TMP/guest.log" 2>&1 || true
+timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/fixpt-convert" > "$TMP/guest.log" 2> "$TMP/guest.err" || true
 
 if ! cmp -s "$TMP/native.log" "$TMP/guest.log"; then
     diff -u "$TMP/native.log" "$TMP/guest.log" | head -n 200
+    echo "--- guest stderr" >&2
+    head -n 40 "$TMP/guest.err" >&2
     echo "fixpt-convert: guest output differs from native" >&2
     exit 1
 fi
