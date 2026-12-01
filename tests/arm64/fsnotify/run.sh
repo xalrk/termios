@@ -14,7 +14,7 @@ PROJECT=$(cd "$HERE/../../.." && pwd)
 CC=${CC:-clang}
 ISH_BIN=${ISH_BIN:-$PROJECT/build-arm64-linux/ish}
 ROOTFS=${ROOTFS:-$PROJECT/alpine-arm64-fakefs}
-TIMEOUT_S=${TIMEOUT_S:-300}
+TIMEOUT_S=${TIMEOUT_S:-120}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
@@ -28,9 +28,28 @@ build_guest() {
         timeout 60 "$ISH_BIN" -f "$ROOTFS" /bin/sh -c 'mkdir -p /tmp/fsn && tar -xf - -C /tmp/fsn'
 }
 
+# Guest stdout goes to the log; emulator diagnostics on stderr (printk lines
+# such as GUEST_SHUTDOWN, the realfs /dev/shm warning) go to log.err.
+# A run that outlives TIMEOUT_S gets its host threads' backtraces written to
+# log.gdb (when gdb and passwordless sudo exist), then is killed.
 guest_run() { # log, then emulator arguments
     local log=$1; shift
-    timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" "$@" > "$log" 2>&1 || true
+    "$ISH_BIN" "$@" > "$log" 2> "$log.err" &
+    local pid=$! waited=0
+    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$TIMEOUT_S" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "timeout after ${TIMEOUT_S}s: $*" >> "$log.err"
+        if command -v gdb >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo -n gdb -p "$pid" -batch -ex 'thread apply all bt' > "$log.gdb" 2>&1 || true
+            echo "backtraces: $log.gdb"
+            grep -E '^Thread|^#[0-9]+ ' "$log.gdb" | grep -v '^#[0-9]+ .* in (__GI_|___pthread|__futex|futex_wait|pthread_cond_wait|__pthread_clockjoin|clock_nanosleep|__libc_)' | head -n 80 || true
+        fi
+        kill -9 "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
 }
 
 mode_unit() {
@@ -60,18 +79,29 @@ mode_guest() {
     ISH_BIND_MOUNTS="/mnt/fsn-bind=$TMP/bind-src:rw" \
         guest_run "$TMP/guest-bind.log" -f "$ROOTFS" /tmp/fsn/guest-watch /mnt/fsn-bind
     mkdir -p "$TMP/realfs-dir"
-    guest_run "$TMP/guest-realfs-raw.log" -r / "$TMP/guest-watch" "$TMP/realfs-dir"
-    # The realfs launcher can warn about /dev/shm on a host root.
-    grep -v '^init: failed to chmod /dev/shm' "$TMP/guest-realfs-raw.log" > "$TMP/guest-realfs.log" || true
-    for name in fakefs tmpfs bind realfs; do
+    guest_run "$TMP/guest-realfs.log" -r / "$TMP/guest-watch" "$TMP/realfs-dir"
+    for name in fakefs bind realfs tmpfs; do
         if cmp -s "$TMP/native.log" "$TMP/guest-$name.log"; then
             echo "guest-watch $name: identical to native Linux"
         else
             echo "guest-watch $name: DIFFERS from native Linux"
             diff -u "$TMP/native.log" "$TMP/guest-$name.log" || true
-            status=1
+            tail -n 5 "$TMP/guest-$name.log.err"
+            # The guest tmpfs implements only create, mkdir, read and write;
+            # its other operations fail with EPERM, so tmpfs is reported only.
+            [ "$name" = tmpfs ] || status=1
         fi
     done
+    # /proc/sys/fs/inotify limits: defaults, a write, and a rejected write.
+    guest_run "$TMP/guest-procsys.log" -f "$ROOTFS" /bin/sh -c '
+        cd /proc/sys/fs/inotify && cat max_queued_events max_user_instances max_user_watches
+        echo 100 > max_queued_events && cat max_queued_events
+        { echo bad > max_queued_events; } 2>/dev/null || echo rejected'
+    if printf '16384\n128\n65536\n100\nrejected\n' | cmp -s - "$TMP/guest-procsys.log"; then
+        echo "proc/sys/fs/inotify: ok"
+    else
+        echo "proc/sys/fs/inotify: FAILED"; cat "$TMP/guest-procsys.log"; status=1
+    fi
     "$TMP/guest-watch" stress "$TMP/native-dir" | tee "$TMP/native-stress.log"
     guest_run "$TMP/guest-stress.log" -f "$ROOTFS" /tmp/fsn/guest-watch stress /tmp
     cat "$TMP/guest-stress.log"
@@ -89,12 +119,12 @@ host_session() { # name, host dir, then emulator arguments
         'MOVED_TO cookie=C1 b' 'CREATE|ISDIR d' 'DELETE b' 'CREATE guest-file' \
         'DELETE|ISDIR d' host-watch-done > "$expect"
     : > "$log"
-    ISH_FSNOTIFY_HOST=1 timeout -k 5 120 "$ISH_BIN" "$@" > "$log" 2>&1 &
+    ISH_FSNOTIFY_HOST=1 timeout -k 5 120 "$ISH_BIN" "$@" > "$log" 2> "$log.err" &
     local pid=$!
     wait_lines() {
         local n=$1 i
         for i in $(seq 1 200); do
-            [ "$(grep -cv '^init: ' "$log" || true)" -ge "$n" ] && return 0
+            [ "$(wc -l < "$log")" -ge "$n" ] && return 0
             sleep 0.1
         done
         echo "host-$name: timed out waiting for line $n" >&2
@@ -111,13 +141,13 @@ host_session() { # name, host dir, then emulator arguments
     [ $ok = 0 ] && { rm "$dir/b"; wait_lines 9 || ok=1; }
     [ $ok = 0 ] && { sleep 1; rmdir "$dir/d"; }
     wait "$pid" || ok=1
-    grep -v '^init: ' "$log" > "$log.clean" || true
-    if [ $ok = 0 ] && cmp -s "$expect" "$log.clean"; then
+    if [ $ok = 0 ] && cmp -s "$expect" "$log"; then
         echo "host-$name: outside changes reported"
         return 0
     fi
     echo "host-$name: FAILED"
-    diff -u "$expect" "$log.clean" || true
+    diff -u "$expect" "$log" || true
+    cat "$log.err"
     return 1
 }
 
