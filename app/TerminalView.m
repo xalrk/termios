@@ -710,6 +710,19 @@ static BOOL consumeStickyKey(UIButton *key) {
     }
 }
 
+// Whether a link from terminal output may be opened; nil if so, otherwise
+// the reason. Same rule as the app's shared URL policy for guest URLs
+// (guest_url_refusal(url, false) in GuestPure.h): http and https with a host
+// only. Call that function here once both are on the same branch.
+static NSString *terminalLinkRefusal(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (url == nil || scheme.length == 0)
+        return @"not a URL";
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+        return url.host.length > 0 ? nil : @"no host in the URL";
+    return @"only http and https URLs can be opened";
+}
+
 - (void)findLinkAtPoint:(CGPoint)point {
     self.linkAtPress = nil;
     __weak TerminalView *weakSelf = self;
@@ -717,9 +730,7 @@ static BOOL consumeStickyKey(UIButton *key) {
     [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         if (error != nil || ![result isKindOfClass:NSString.class])
             return;
-        NSURL *url = [NSURL URLWithString:result];
-        NSString *scheme = url.scheme.lowercaseString;
-        if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+        if (terminalLinkRefusal([NSURL URLWithString:result]) == nil)
             weakSelf.linkAtPress = result;
     }];
 }
@@ -733,7 +744,8 @@ static BOOL consumeStickyKey(UIButton *key) {
         return [UIMenu menuWithChildren:@[copy, selectAll]];
     UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
         [view clearTerminalSelection];
-        [UIApplication openURL:link];
+        if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
+            [UIApplication openURL:link];
     }];
     return [UIMenu menuWithChildren:@[open, copy, selectAll]];
 }
