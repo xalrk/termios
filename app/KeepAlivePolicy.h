@@ -37,6 +37,7 @@ struct keepalive_conditions {
     bool location_authorized; // when in use or always
     bool location_undetermined;
     bool continued_available; // iOS 26 or later with a permitted identifier
+    bool disabled;            // native code (safe mode) forbids every mechanism
 };
 
 enum keepalive_reason {
@@ -46,6 +47,7 @@ enum keepalive_reason {
     KEEPALIVE_LOW_BATTERY,
     KEEPALIVE_THERMAL,
     KEEPALIVE_UNAVAILABLE,    // the mode's mechanisms cannot run now (auto without permission and no audio)
+    KEEPALIVE_DISABLED,       // turned off by native code, such as safe mode
 };
 
 struct keepalive_decision {

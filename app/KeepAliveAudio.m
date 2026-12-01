@@ -6,6 +6,17 @@
 // interruptions (calls, alarms, Siri), a reset of the media services, route
 // and configuration changes, and another part of the app changing the shared
 // session all stop the engine, and the health check restarts it.
+//
+// The session is the app's only one (AVAudioSession.sharedInstance). Other
+// code that plays or records audio (termios say, recording) must not set its
+// category or call setActive: itself; it calls
+// keepalive_audio_session_begin_use() before and _end_use() after (KeepAlive.h).
+// While the keep-alive holds audio, those helpers keep MixWithOthers in the
+// options (and drop DuckOthers, whose ducking would last as long as the
+// session stays active), never deactivate the session, and give it back to
+// the keep-alive's configuration when the last user ends. Without the
+// keep-alive they behave like the code they replace: speech ducks other audio
+// and the session is deactivated afterwards with NotifyOthersOnDeactivation.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -13,6 +24,7 @@
 #import <UIKit/UIKit.h>
 #include <stdatomic.h>
 #include <time.h>
+#import "KeepAlive.h"
 #import "KeepAliveInternal.h"
 
 #define HEALTH_SECONDS 15
@@ -33,6 +45,10 @@ static uint64_t now_ns(void) {
 @property (readwrite) NSUInteger interruptions;
 @property (readwrite) NSUInteger restarts;
 @property BOOL interrupted;
+// Uses of the session by other code in progress; while above 0 the category
+// belongs to them and is left alone here.
+@property NSUInteger borrowed;
+- (void)restart:(NSString *)why;
 @end
 
 @implementation KeepAliveAudio
@@ -112,8 +128,9 @@ static uint64_t now_ns(void) {
     NSError *error = nil;
     AVAudioSession *session = AVAudioSession.sharedInstance;
     // Mixing leaves the user's music playing and lets the session start
-    // from the background, where a non-mixable session is refused.
-    if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
+    // from the background, where a non-mixable session is refused. While
+    // speech or recording borrows the session, its category stays theirs.
+    if (self.borrowed == 0 && ![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault
                 options:AVAudioSessionCategoryOptionMixWithOthers error:&error]) {
         self.state = [NSString stringWithFormat:@"cannot set the audio category: %@", error.localizedDescription];
         return NO;
@@ -179,7 +196,8 @@ static uint64_t now_ns(void) {
         [self restart:@"engine stopped"];
     else if (age > STALL_SECONDS)
         [self restart:@"no audio rendered"];
-    else if (!(AVAudioSession.sharedInstance.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers))
+    else if (self.borrowed == 0 &&
+            !(AVAudioSession.sharedInstance.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers))
         [self restart:@"session no longer mixes"];
 }
 
@@ -231,5 +249,58 @@ static uint64_t now_ns(void) {
 }
 
 @end
+
+// --- Sharing the session (see the comment at the top) ---
+
+// Main thread.
+static NSUInteger session_users;
+
+bool keepalive_audio_session_begin_use(KeepAliveAudioUse use, NSString **error) {
+    KeepAliveAudio *audio = KeepAliveAudio.shared;
+    bool keeping = audio.wanted;
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    NSError *failure = nil;
+    BOOL ok;
+    if (use == KeepAliveAudioUseRecording) {
+        AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker;
+        if (keeping)
+            options |= AVAudioSessionCategoryOptionMixWithOthers;
+        ok = [session setCategory:AVAudioSessionCategoryPlayAndRecord mode:AVAudioSessionModeDefault
+                options:options error:&failure];
+    } else {
+        // Ducking lasts while the session is active, and the keep-alive keeps
+        // it active: with the keep-alive, speech mixes at full volume instead.
+        AVAudioSessionCategoryOptions options = keeping ? AVAudioSessionCategoryOptionMixWithOthers :
+                AVAudioSessionCategoryOptionDuckOthers;
+        ok = [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio
+                options:options error:&failure];
+    }
+    if (ok)
+        ok = [session setActive:YES error:&failure];
+    if (!ok) {
+        if (error != NULL)
+            *error = failure.localizedDescription ?: @"audio session refused";
+        if (keeping && session_users == 0)
+            [audio restart:@"shared use refused"];
+        return false;
+    }
+    session_users++;
+    audio.borrowed = session_users;
+    return true;
+}
+
+void keepalive_audio_session_end_use(void) {
+    if (session_users == 0)
+        return;
+    KeepAliveAudio *audio = KeepAliveAudio.shared;
+    audio.borrowed = --session_users;
+    if (session_users > 0)
+        return;
+    if (audio.wanted)
+        [audio restart:@"shared use ended"]; // its category again; never deactivated
+    else
+        [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                error:nil];
+}
 
 #endif

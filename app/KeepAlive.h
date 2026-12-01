@@ -29,7 +29,30 @@ void keepalive_did_finish_launching(NSDictionary *launchOptions);
 int keepalive_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int notify_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
-// True when any mechanism is holding the app alive (for termios info).
+// True when any mechanism is holding the app alive (for termios info and
+// facts). Any thread.
 bool keepalive_held(void);
+
+// Turns every keep-alive mechanism off and keeps it off, for safe mode, until
+// called with false. While disabled, `termios-keepalive on` fails, busy jobs
+// hold nothing, and location data for programs is withdrawn (it stays off
+// after re-enabling). The user's settings are kept. Any thread.
+void keepalive_set_disabled(bool disabled);
+bool keepalive_disabled(void);
+
+#ifdef __OBJC__
+// The app has one shared AVAudioSession. Code that speaks or records calls
+// begin before using it and end afterwards, instead of setting the category
+// and activating or deactivating the session itself, so it neither stops the
+// keep-alive's silent audio nor interrupts the user's music. Main thread.
+// begin returns false and sets *error when the session cannot be activated;
+// call end only after a successful begin.
+typedef NS_ENUM(NSInteger, KeepAliveAudioUse) {
+    KeepAliveAudioUseSpeech,    // playback of speech
+    KeepAliveAudioUseRecording, // microphone input (with playback to the speaker)
+};
+bool keepalive_audio_session_begin_use(KeepAliveAudioUse use, NSString **error);
+void keepalive_audio_session_end_use(void);
+#endif
 
 #endif
