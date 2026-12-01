@@ -432,9 +432,10 @@ ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t
 }
 
 int realfs_getpath(struct fd *fd, char *buf) {
+    errno = 0;
     int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
     if (err < 0)
-        return err;
+        return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
 
     /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
      * host persistent path (e.g. /Users/.../MinisChat/minis/<sid>/attachments).
@@ -624,7 +625,9 @@ int realfs_flock(struct fd *fd, int operation) {
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
     if (operation & LOCK_UN_) real_op |= LOCK_UN;
     if (operation & LOCK_NB_) real_op |= LOCK_NB;
-    return flock(fd->real_fd, real_op);
+    if (flock(fd->real_fd, real_op) < 0)
+        return errno_map(); // a raw -1 reads as EPERM in the guest
+    return 0;
 }
 
 int realfs_statfs(struct mount *mount, struct statfsbuf *stat) {

@@ -43,6 +43,8 @@ help:
 	@echo "  make test-arm64-fcvt-vector        Run focused AdvSIMD FP widen/narrow conversions"
 	@echo "  make test-arm64-proc-mem-seek      Run /proc/<pid>/mem native seek-semantics regression"
 	@echo "  make test-arm64-proc-exit-race     Run full procfs/exit stress with verified worker shutdown"
+	@echo "  make test-arm64-stdio-poll         Run poll/select readiness of file and /dev/null stdio"
+	@echo "  make test-arm64-flock-nb           Run flock error values (contended LOCK_NB, invalid operation)"
 	@echo "  make test-arm64-load64-fault-pc    Run precise-PC load/retry regression gate"
 	@echo "  make test-arm64-upstream          Run imported correctness, lifetime and failure-injection gates"
 	@echo "  make test-arm64-internal-continue-fixtures"
@@ -233,6 +235,16 @@ test-arm64-proc-mem-seek: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 test-arm64-poll-regular: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-poll-regular.sh
+
+.PHONY: test-arm64-stdio-poll
+test-arm64-stdio-poll: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" TIMEOUT_S="$(TIMEOUT_S)" bash tests/arm64/fs/run-stdio-poll.sh
+
+.PHONY: test-arm64-flock-nb
+test-arm64-flock-nb: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" TIMEOUT_S="$(TIMEOUT_S)" bash tests/arm64/fs/run-flock-nb.sh
 
 .PHONY: test-arm64-lseek-width
 test-arm64-lseek-width: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
