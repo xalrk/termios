@@ -15,6 +15,7 @@
 #include <unistd.h>
 #import "GuestPolicy.h"
 #import "GuestActivity.h"
+#import "GuestCommandPolicy.h"
 
 #ifndef GUEST_POLICY_STANDALONE
 #include "kernel/task.h"
@@ -57,6 +58,8 @@ static bool (*prompt_cancelled)(void);
 static pthread_mutex_t prompt_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static __thread char last_denial[512];
+// Requests made on this thread, for the dispatcher's check of handlers.
+static __thread unsigned thread_requests;
 // Set by the URL helpers for the prompt they lead to.
 static __thread struct {
     bool idn, insecure;
@@ -369,6 +372,7 @@ static int request(enum guest_capability capability, const char *target, const c
     const struct guest_capability_info *info = guest_capability_get(capability);
     if (prompted != NULL)
         *prompted = false;
+    thread_requests++;
     if (info == NULL) {
         snprintf(last_denial, sizeof(last_denial), "unknown capability");
         return GUEST_EXIT_DENIED;
@@ -469,6 +473,66 @@ int guest_policy_check(int fd, const char *name, enum guest_capability capabilit
 
 const char *guest_policy_last_denial(void) {
     return last_denial;
+}
+
+bool guest_policy_allowed_now(enum guest_capability capability, const char *target) {
+    char key[GUEST_POLICY_KEY_MAX];
+    if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
+        return false;
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    bool allowed = guest_policy_decide(&policy, &session, capability, key, now()).verdict == GUEST_VERDICT_ALLOW;
+    pthread_mutex_unlock(&policy_lock);
+    return allowed;
+}
+
+#define COMMAND_DETAIL_LIMIT 400
+
+int guest_policy_command_gate(const char *command, int argc, char **argv, int fd) {
+    char buffer[64];
+    const char *subcommand = guest_command_subcommand(command, buffer, sizeof(buffer));
+    const struct guest_command_rule *rule = guest_command_rule_find(subcommand);
+    const char *name = argc > 0 && argv[0] != NULL ? argv[0] : (command != NULL ? command : "termios");
+    const char *slash = strrchr(name, '/');
+    name = slash != NULL ? slash + 1 : name;
+    thread_requests = 0;
+    if (rule == NULL) {
+        @autoreleasepool {
+            guest_activity_record(@"Unknown command", display(subcommand, DISPLAY_TARGET_CHARS),
+                    @"denied: no permission rule", claimed_process(), NO);
+        }
+        snprintf(last_denial, sizeof(last_denial), "%.100s: no permission rule for this command", subcommand);
+        if (fd >= 0)
+            dprintf(fd, "%s: denied by policy (%s)\n", name, last_denial);
+        return GUEST_EXIT_DENIED;
+    }
+    if (rule->check != GUEST_CHECK_DISPATCH || guest_command_wants_help(argc, argv))
+        return 0;
+    enum guest_capability capability = guest_command_capability(rule, argc, argv);
+    if (capability >= GUEST_CAP_COUNT)
+        return 0;
+    char detail[COMMAND_DETAIL_LIMIT + 1] = "";
+    size_t used = 0;
+    for (int i = 0; i < argc && argv[i] != NULL && used < COMMAND_DETAIL_LIMIT; i++)
+        used += (size_t) snprintf(detail + used, sizeof(detail) - used, "%s%s", i > 0 ? " " : "",
+                i == 0 ? name : argv[i]);
+    int status = guest_policy_check(fd, name, capability, "", detail);
+    thread_requests = 0;
+    return status;
+}
+
+int guest_policy_command_done(const char *command, int status) {
+    char buffer[64];
+    const struct guest_command_rule *rule = guest_command_rule_find(guest_command_subcommand(command, buffer,
+            sizeof(buffer)));
+    if (rule != NULL && rule->check == GUEST_CHECK_HANDLER && status == 0 && thread_requests == 0) {
+        NSLog(@"guest policy: %s finished without a policy check", command);
+        @autoreleasepool {
+            guest_activity_record(@"Unchecked command", display(command, DISPLAY_TARGET_CHARS),
+                    @"finished without a policy check", claimed_process(), YES);
+        }
+    }
+    return status;
 }
 
 int guest_policy_device_open(enum guest_capability capability) {

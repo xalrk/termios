@@ -34,6 +34,17 @@ int guest_policy_check(int fd, const char *name, enum guest_capability capabilit
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
 
+// The command dispatcher's backstop (app/GuestCommandPolicy.c). gate runs
+// before a command's handler: a command without a rule is denied, and a
+// dispatcher-checked command asks for its capability with the command line
+// as the prompt's detail. done runs after the handler, logs a
+// handler-checked command that succeeded without asking, and returns status.
+int guest_policy_command_gate(const char *command, int argc, char **argv, int fd);
+int guest_policy_command_done(const char *command, int status);
+// Whether a request would be allowed now without a prompt; asks nothing,
+// records nothing. For state shown in status output.
+bool guest_policy_allowed_now(enum guest_capability capability, const char *target);
+
 // Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
 int guest_policy_device_open(enum guest_capability capability);
 

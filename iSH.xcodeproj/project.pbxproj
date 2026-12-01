@@ -382,6 +382,7 @@
 		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
 		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
+		5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00007 /* GuestCommandPolicy.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -970,6 +971,7 @@
 		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
 		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
+		5EC011010000000000A00007 /* GuestCommandPolicy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GuestCommandPolicy.c; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1576,6 +1578,7 @@
 				5EC011010000000000A00004 /* GuestActivity.m */,
 				5EC011010000000000A00005 /* GuestPolicyViewController.m */,
 				5EC011010000000000A00006 /* GuestPermissionsCommand.m */,
+				5EC011010000000000A00007 /* GuestCommandPolicy.c */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -2729,6 +2732,7 @@
 				5EC011020000000000A00004 /* GuestActivity.m in Sources */,
 				5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */,
 				5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */,
+				5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,
