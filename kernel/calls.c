@@ -298,7 +298,8 @@ void handle_interrupt(int interrupt) {
             // page cap (or memory admission) exhausted. Linux reports a page
             // fault it cannot back as SIGBUS (VM_FAULT_SIGBUS) or ends in the
             // OOM killer; SIGBUS lets the program see the cause, and its
-            // default action still ends a program that does not handle it.
+            // default action still ends a program that does not handle it,
+            // or that blocks or ignores it (the store would repeat for ever).
             struct siginfo_ info = {
                 .code = BUS_ADRERR_,
                 .fault.addr = cpu->segfault_addr,
@@ -306,7 +307,7 @@ void handle_interrupt(int interrupt) {
             if (g_trace_faults)
                 printk("%d anonymous page cap refused the first write to 0x%llx at 0x%llx\n", current->pid,
                     (unsigned long long)cpu->segfault_addr, (unsigned long long)cpu->pc);
-            deliver_signal(current, SIGBUS_, info);
+            force_signal(current, SIGBUS_, info);
             goto gpf_handled;
         }
         // Read fault on unmapped page near a heap mapping: demand-map as
