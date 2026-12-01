@@ -217,8 +217,10 @@ jobs:
         run: |
           mkdir -p "$OUT/screens"
           results="$APP_DATA/Documents/SelfTest"
-          # A screenshot can take tens of seconds to return, so each runs in
-          # the background and the loop keeps polling.
+          # The app saves its own windows for each request (app-*.png). The
+          # simulator's screenshots (sim-*.png) also show system alerts and
+          # the keyboard, but each takes tens of seconds and they run one at
+          # a time, so they run in the background and can lag the request.
           shoot() {
             : > "$OUT/screens/.$1"
             (xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/$1.png" > /dev/null 2>&1 ||
@@ -245,7 +247,7 @@ jobs:
               for request in "$guest/shots"/*; do
                 [ -e "$request" ] || continue
                 name=$(basename "$request")
-                [ -e "$OUT/screens/.$name" ] || shoot "$name"
+                [ -e "$OUT/screens/.sim-$name" ] || shoot "sim-$name"
               done
             fi
             if [ -n "$guest" ] && [ -f "$guest/output.txt" ]; then
@@ -281,6 +283,9 @@ jobs:
           rm -f "$OUT"/screens/.[0-9a-z]*
           mkdir -p "$OUT/results"
           cp -R "$results"/. "$OUT/results/" 2>/dev/null || true
+          for png in "$results"/screens/*.png; do
+            if [ -f "$png" ]; then cp "$png" "$OUT/screens/app-$(basename "$png")"; fi
+          done
           if [ -n "$guest" ]; then
             cp "$guest/output.txt" "$OUT/guest-output.txt" 2>/dev/null || true
             cp -R "$guest/logs" "$OUT/guest-logs" 2>/dev/null || true

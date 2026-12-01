@@ -17,6 +17,8 @@
 //    status      the script's exit status
 //    done        written last: "status N", or "error ..." when the test
 //                could not run
+//    screens/    NAME.png for each file NAME the script creates in the
+//                guest directory "shots": the app's windows at that moment
 //
 //  While the script runs, its files are in the guest directory
 //  /var/tmp/termios-selftest, which the host can read at the path given in
@@ -156,7 +158,52 @@ static BOOL overrideLaunchCommand(NSArray<NSString *> *command) {
     return [UserPreferences.shared.launchCommand isEqualToArray:command];
 }
 
+// Draws the app's windows, including its alerts and sheets, but not system
+// alerts or the keyboard, which belong to other processes.
+static NSData *screenPNG(void) {
+    UIWindowScene *scene = nil;
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if (![candidate isKindOfClass:UIWindowScene.class])
+            continue;
+        scene = (UIWindowScene *) candidate;
+        if (candidate.activationState == UISceneActivationStateForegroundActive)
+            break;
+    }
+    if (scene == nil)
+        return nil;
+    NSArray<UIWindow *> *windows = [scene.windows sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+        return a.windowLevel < b.windowLevel ? NSOrderedAscending :
+                a.windowLevel > b.windowLevel ? NSOrderedDescending : NSOrderedSame;
+    }];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:scene.coordinateSpace.bounds];
+    return [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+        for (UIWindow *window in windows) {
+            if (!window.hidden)
+                [window drawViewHierarchyInRect:window.frame afterScreenUpdates:NO];
+        }
+    }];
+}
+
+static void captureRequestedScreens(void) {
+    static NSMutableSet<NSString *> *captured;
+    if (captured == nil)
+        captured = [NSMutableSet new];
+    NSArray<NSString *> *requests = [NSFileManager.defaultManager
+            contentsOfDirectoryAtPath:[guestDirectory URLByAppendingPathComponent:@"shots"].path error:nil];
+    for (NSString *name in [requests sortedArrayUsingSelector:@selector(compare:)]) {
+        if ([name hasPrefix:@"."] || [captured containsObject:name])
+            continue;
+        [captured addObject:name];
+        NSURL *screens = [resultsDirectory URLByAppendingPathComponent:@"screens" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:screens withIntermediateDirectories:YES attributes:nil error:nil];
+        NSData *png = screenPNG();
+        if (![png writeToURL:[screens URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]] atomically:YES])
+            NSLog(@"SELFTEST: cannot capture the screen for %@", name);
+    }
+}
+
 static void checkForStatus(void) {
+    captureRequestedScreens();
     NSURL *status = [guestDirectory URLByAppendingPathComponent:@"status"];
     if (![NSFileManager.defaultManager fileExistsAtPath:status.path])
         return;
@@ -181,7 +228,7 @@ void SelfTestStartIfRequested(int bootError) {
         return;
     }
     resultsDirectory = directory;
-    for (NSString *name in @[@"started", @"output.txt", @"status", @"done"])
+    for (NSString *name in @[@"started", @"output.txt", @"status", @"done", @"screens"])
         [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathComponent:name] error:nil];
 
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
@@ -203,7 +250,7 @@ void SelfTestStartIfRequested(int bootError) {
     }
 
     pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(pollTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_timer(pollTimer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
     dispatch_source_set_event_handler(pollTimer, ^{
         checkForStatus();
     });
