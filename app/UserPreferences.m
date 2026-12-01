@@ -129,6 +129,15 @@ bool remove_user_default_impl(const char *name) {
     return true;
 }
 
+// Guest programs may change appearance through /proc/ish/defaults. The boot
+// and launch commands, the hostname, the status bar (which carries the
+// location indicator) and every other key stay read-only for them.
+static bool user_default_guest_writable_impl(const char *name) {
+    NSString *key = [NSString stringWithUTF8String:name];
+    return key != nil && [@[kPreferenceFontFamilyKey, kPreferenceFontSizeKey, kPreferenceThemeKey,
+            kPreferenceColorSchemeKey, kPreferenceCursorStyleKey, kPreferenceBlinkCursorKey] containsObject:key];
+}
+
 // TODO: Move these to Linux
 #if ISH_LINUX
 char **(*get_all_defaults_keys)(void);
@@ -137,6 +146,7 @@ char *(*get_underlying_name)(const char *name);
 bool (*get_user_default)(const char *name, char **buffer, size_t *size);
 bool (*set_user_default)(const char *name, char *buffer, size_t size);
 bool (*remove_user_default)(const char *name);
+bool (*user_default_guest_writable)(const char *name);
 #endif
 
 @implementation UserPreferences {
@@ -183,6 +193,7 @@ bool (*remove_user_default)(const char *name);
         get_user_default = get_user_default_impl;
         set_user_default = set_user_default_impl;
         remove_user_default = remove_user_default_impl;
+        user_default_guest_writable = user_default_guest_writable_impl;
         friendlyPreferenceMapping = @{
             @"caps_lock_mapping": kPreferenceCapsLockMappingKey,
             @"option_mapping": kPreferenceOptionMappingKey,
