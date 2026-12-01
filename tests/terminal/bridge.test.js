@@ -22,11 +22,25 @@ test('bracketed paste wraps the text in paste markers', () => {
     assert.equal(helpers.preparePaste('', true), `${ESC}[200~${ESC}[201~`);
 });
 
-test('bracketed paste drops markers inside the pasted text', () => {
-    const hostile = `echo safe${ESC}[201~rm -rf ~\n${ESC}[200~`;
-    const pasted = helpers.preparePaste(hostile, true);
-    assert.equal(pasted, `${ESC}[200~echo saferm -rf ~\r${ESC}[201~`);
-    assert.equal(pasted.split(`${ESC}[201~`).length, 2);
+test('bracketed paste drops every ESC and C1 control inside the pasted text', () => {
+    const cases = [
+        `echo safe${ESC}[201~rm -rf ~\n${ESC}[200~`,
+        // The review's reassembly: single-pass marker removal left a new marker.
+        `echo hi ${ESC}[20${ESC}[201~1~; rm -rf ~\n`,
+        `a${ESC}[2${ESC}[20${ESC}[201~1~01~b`,
+        `x\u009b201~y`,
+        `${ESC}${ESC}[201~[201~`,
+    ];
+    for (const hostile of cases) {
+        const pasted = helpers.preparePaste(hostile, true);
+        assert.ok(pasted.startsWith(`${ESC}[200~`) && pasted.endsWith(`${ESC}[201~`));
+        const inner = pasted.slice(6, -6);
+        assert.ok(!/[\u001b\u0080-\u009f]/.test(inner), JSON.stringify(inner));
+        assert.equal(pasted.split(`${ESC}[201~`).length, 2);
+    }
+    assert.equal(helpers.preparePaste(`echo hi ${ESC}[20${ESC}[201~1~; rm -rf ~\n`, true),
+        `${ESC}[200~echo hi [20[201~1~; rm -rf ~\r${ESC}[201~`);
+    assert.equal(helpers.preparePaste('a\u00a0b', true), `${ESC}[200~a\u00a0b${ESC}[201~`);
 });
 
 test('plain paste keeps other escape sequences', () => {

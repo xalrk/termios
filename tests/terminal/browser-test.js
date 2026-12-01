@@ -98,7 +98,7 @@ async function main() {
             await write(`${ESC}[?2004h`);
             await settle();
             await devtools.evaluate(`exports.paste("echo hi\\n${'\\x1b'}[201~x")`);
-            expectEqual(await inputs(), `${ESC}[200~echo hi\rx${ESC}[201~`, 'bracketed paste');
+            expectEqual(await inputs(), `${ESC}[200~echo hi\r[201~x${ESC}[201~`, 'bracketed paste');
             await write(`${ESC}[?2004l`);
             await settle();
         });

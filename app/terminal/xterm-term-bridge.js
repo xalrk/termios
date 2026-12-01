@@ -18,14 +18,16 @@ const TerminalBridgeHelpers = (() => {
     const PASTE_END = '\x1b[201~';
 
     // Text as a terminal paste: line breaks become CR, like a typed Enter.
-    // In bracketed paste mode the text is wrapped in paste markers, and any
-    // markers inside it are dropped so pasted text cannot end the paste
-    // early and have the rest run as typed commands.
+    // In bracketed paste mode the text is wrapped in paste markers, and every
+    // ESC and C1 control in it is dropped, as other terminals do, so no
+    // arrangement of the text can form an end marker and have the rest run
+    // as typed commands (removing whole markers once is not enough:
+    // "ESC[20 ESC[201~ 1~" leaves a new marker behind).
     function preparePaste(text, bracketed) {
         let data = String(text ?? '').replace(/\r\n|\n/g, '\r');
         if (!bracketed)
             return data;
-        data = data.split(PASTE_START).join('').split(PASTE_END).join('');
+        data = data.replace(/[\u001b\u0080-\u009f]/g, '');
         return PASTE_START + data + PASTE_END;
     }
 

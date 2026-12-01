@@ -708,24 +708,30 @@ static BOOL consumeStickyKey(UIButton *key) {
     // multi-line paste could run commands; ask first unless turned off.
     NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
     id confirm = [NSUserDefaults.standardUserDefaults objectForKey:@"Confirm Multi-line Paste"];
-    if (!self.terminal.bracketedPaste && (confirm == nil || [confirm boolValue]) &&
-        terminal_paste_needs_confirmation(utf8.bytes, utf8.length)) {
-        [self confirmPaste:string utf8:utf8];
+    // In bracketed mode escape characters are removed from the paste; text
+    // that holds them is unusual enough to show first.
+    BOOL bracketed = self.terminal.bracketedPaste;
+    BOOL risky = bracketed ? terminal_paste_has_escapes(utf8.bytes, utf8.length)
+                           : terminal_paste_needs_confirmation(utf8.bytes, utf8.length);
+    if ((confirm == nil || [confirm boolValue]) && risky) {
+        [self confirmPaste:string utf8:utf8 bracketed:bracketed];
         return;
     }
     [self deliverPaste:string];
 }
 
-- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 {
+- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 bracketed:(BOOL)bracketed {
     const size_t previewChars = 300;
     NSMutableData *preview = [NSMutableData dataWithLength:4 * previewChars + 4];
     size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
     preview.length = previewLength;
     NSString *previewText = [[NSString alloc] initWithData:preview encoding:NSUTF8StringEncoding] ?: @"";
     NSUInteger lines = [string componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet].count;
-    NSString *title = lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
-    NSString *message = [NSString stringWithFormat:
-                         @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.\n\n%@",
+    NSString *title = bracketed ? @"Paste Escape Characters?" :
+        lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
+    NSString *message = [NSString stringWithFormat:@"%@\n\n%@", bracketed ?
+                         @"The text holds escape characters, which could act as terminal commands; they will be left out." :
+                         @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.",
                          previewText];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
