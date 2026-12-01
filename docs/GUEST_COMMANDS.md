@@ -362,57 +362,60 @@ termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png h
 ## termios install-ipa
 
 ```sh
-termios install-ipa FILE [--launch] [--via livecontainer|sidestore|share] [--port N] [--wait SECONDS]
+termios install-ipa [--via share|livecontainer|sidestore] [--launch] FILE
 ```
 
-Hands an app package (`.ipa`) built in the guest to an installer app that
-accepts an install link of the form `SCHEME://install?url=URL`, such as
-LiveContainer (`livecontainer://`) or SideStore (`sidestore://`). The command:
+Hands an app package (`.ipa`) built in the guest to an installer app. The
+command first copies `FILE` through the guest filesystem, checks that it is a
+zip archive containing `Payload/NAME.app/Info.plist`, and reads the bundle
+identifier, name and version from it natively.
 
-1. copies `FILE` through the guest filesystem and checks that it is a zip
-   archive containing `Payload/NAME.app/Info.plist`, reading the bundle
-   identifier from it;
-2. serves exactly that file from a listener inside TermiOS on `127.0.0.1`, on a
-   random port (or `--port N`), under a path with 128 random bits, so it keeps
-   serving while the installer is in front;
-3. opens the installer's install link with the download address, as
-   `termios open -a` does, holding a background task so that TermiOS is not
-   suspended during the switch or the transfer;
-4. waits until the file has been downloaded completely, or `--wait` seconds
-   (default 300), then stops listening.
+With `--via share`, the default, it presents the system open-in menu for the
+package, as `termios open-in` does; choosing an installer there is the user's
+own decision.
 
-`--via` picks the installer; without it the command uses LiveContainer when
-`livecontainer://` can be opened, else SideStore, else `share`, which offers the
-file through the open-in menu like `termios open-in`. With `--launch` and
-LiveContainer, once the download is complete and TermiOS is back in the
-foreground, the command opens the launch link
+With `--via livecontainer` or `--via sidestore`, it uses the installer's
+install link, `SCHEME://install?url=URL`, which lets the installer download
+the package without asking (LiveContainer) or with its own question
+(SideStore). Because that installs native code, the command first shows a
+native confirmation every time, titled "Install with LiveContainer?" (or
+SideStore), listing the name, bundle identifier, version, size and the first
+16 hexadecimal digits of the SHA-256 of the copy. Cancel is the preferred
+button, and Install only becomes enabled after a moment. After confirmation
+it serves exactly that copy:
+
+- on `127.0.0.1` only, on a port chosen by the system;
+- under a path with 128 random bits, answering only `GET` for that path;
+- only to requests whose `Host` header is exactly `127.0.0.1:PORT` and that
+  carry no `Origin` header, so web pages and renamed hosts are refused;
+- once: after one complete transfer, or 60 seconds, the listener closes;
+- holding a background task, so TermiOS is not suspended during the switch to
+  the installer or the transfer.
+
+With `--launch` and LiveContainer, once the download is complete and TermiOS is
+back in the foreground, the command opens the launch link
 `livecontainer://livecontainer-launch?bundle-name=BUNDLE_ID.app`.
 
-The command prints one JSON object with `bundle_id`, `app_folder`, `via`,
-`installers` (which of `livecontainer`, `livecontainer2`, `livecontainer3`
-and `sidestore` can be opened), `install_url`, `launch_url`, `size`,
-`bytes_served`, `requests`, `download_complete`, `first_request_s` and
-`download_s` (seconds), `opened` and `launch_opened`.
+The command prints one JSON object with `bundle_id`, `app_folder`, `name`,
+`version`, `size`, `sha256`, `via`, `installers` (which of `livecontainer`,
+`livecontainer2`, `livecontainer3` and `sidestore` can be opened), `confirmed`,
+`opened`, `launch_url`, `bytes_served`, `requests`, `download_complete`,
+`first_request_s`, `download_s` and `launch_opened`, as far as they apply.
 
 | Status | Meaning |
 |---|---|
 | 0 | The installer downloaded the whole file (with `share`: the file was handed over). |
-| 1 | The system did not open the install link, or the open-in menu was dismissed. |
+| 1 | The confirmation or the open-in menu was cancelled, or the system did not open the install link. |
 | 2 | Usage error, a missing file, or a file that is not an app package. |
 | 3 | TermiOS was not in the foreground. |
-| 4 | No complete download within `--wait` seconds. |
-
-The listener answers `GET` and `HEAD` for the one path and ignores range
-requests, sending the whole file. iOS gives a background task about half a
-minute; for an installer that takes longer to start the download, turn on
-`termios keepalive` first.
+| 4 | No answer to the confirmation, or no complete download within 60 seconds. |
+| 6 | Another command is showing a sheet or alert. |
 
 Unverified on a device: the install-link and launch-link formats and
-behaviour come from reading the installers' source, not from Apple or the
-installers' documentation. LiveContainer is expected to download and install
-without asking (asking once when the same bundle identifier is already
-installed); SideStore asks for confirmation. The launch-link folder name is
-normally the bundle identifier followed by `.app` but can differ.
+behaviour come from reading the installers' source, not from their
+documentation. The launch-link folder name is normally the bundle identifier
+followed by `.app` but can differ. For an installer that is slow to start the
+download, turn on `termios keepalive` first.
 
 ## Clipboard
 
