@@ -590,6 +590,19 @@ int pt_unmap(struct mem *mem, page_t start, pages_t pages) {
     return pt_unmap_always(mem, start, pages);
 }
 
+// Host pages of an anonymous backing that no guest page uses any more are
+// given back at once, so one kept page of a 64 KiB lazy window does not keep
+// the other 60 KiB resident. Their offsets are never mapped again.
+static void release_host_pages(uintptr_t lo, uintptr_t hi) {
+    if (lo == hi)
+        return;
+#ifdef MADV_FREE_REUSABLE
+    madvise((void *)lo, hi - lo, MADV_FREE_REUSABLE);
+#else
+    madvise((void *)lo, hi - lo, MADV_DONTNEED);
+#endif
+}
+
 int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
     // Reset mmap_hint if freed region is above it, so pt_find_hole can
     // reuse the freed space on the next mmap(addr=0).
@@ -597,6 +610,15 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
         mem->mmap_hint = start + pages - 1;
 
     mem_remove_reservations(mem, start, pages);
+
+    // A private anonymous entry that is neither CoW nor shared is the only
+    // user of its offset in its backing. Once every guest page of a host page
+    // has been removed here, nothing can reach that host page again. Emptied
+    // host pages are collected into one range per backing and released after
+    // the walk, unless the whole backing is unmapped anyway.
+    struct data *run_data = NULL, *free_data = NULL;
+    uintptr_t run_page = 0, free_lo = 0, free_hi = 0;
+    size_t run_seen = 0, per_host_page = real_page_size / PAGE_SIZE;
 
     for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
         struct pt_entry *pt = mem_pt(mem, page);
@@ -612,7 +634,33 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
         if (anon_page_is_charged(pt->flags))
             atomic_fetch_sub(&anon_page_count, 1);
 #endif
+        unsigned flags = pt->flags;
+        uintptr_t host_page = ((uintptr_t)data->data + pt->offset) & ~(uintptr_t)(real_page_size - 1);
         mem_pt_del(mem, page);
+        if (data->refcount > 1 && data->fd == NULL && data->data != vdso_data && per_host_page &&
+                (flags & (P_ANONYMOUS | P_COW | P_SHARED)) == P_ANONYMOUS) {
+            if (run_data != data || run_page != host_page) {
+                run_data = data;
+                run_page = host_page;
+                run_seen = 0;
+            }
+            if (++run_seen == per_host_page) {
+                if (free_data != data || free_hi != host_page) {
+                    release_host_pages(free_lo, free_hi);
+                    free_data = data;
+                    free_lo = host_page;
+                }
+                free_hi = host_page + real_page_size;
+                run_data = NULL;
+            }
+        } else {
+            run_data = NULL;
+        }
+        if (data->refcount == 1 && free_data == data) {
+            // The munmap below gives back the whole backing.
+            free_data = NULL;
+            free_lo = free_hi = 0;
+        }
         if (--data->refcount == 0) {
             // vdso wasn't allocated with mmap, it's just in our data segment
             if (data->data != vdso_data) {
@@ -625,6 +673,7 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
             free(data);
         }
     }
+    release_host_pages(free_lo, free_hi);
     mem_changed(mem);
     return 0;
 }
