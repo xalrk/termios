@@ -20,6 +20,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define SECRET_LIMIT ((size_t) 64 << 10)
 #define SECRET_NAME_LIMIT 128
@@ -349,8 +350,6 @@ int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 
 // --- termios auth ---
 
-static int confirm_owner_action(NSString *title, NSString *detail, int stderr_fd, const char *name);
-
 int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
@@ -385,7 +384,9 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         dprintf(stderr_fd, "%s: %s\n", name, error.localizedDescription.UTF8String ?: "authentication unavailable");
         return 1;
     }
-    int confirmed = confirm_owner_action(@"Confirm with your identity?", line, stderr_fd, name);
+    // The consent window comes first: Face ID alone shows no text and needs no
+    // deliberate act.
+    int confirmed = guest_policy_check(stderr_fd, name, GUEST_CAP_AUTH, "", line.UTF8String);
     if (confirmed != 0)
         return confirmed;
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
@@ -411,35 +412,6 @@ int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
     guest_print_json(stdout_fd, @{@"authenticated": @YES, @"biometry": context.biometryType == LABiometryTypeFaceID ?
             @"face" : context.biometryType == LABiometryTypeTouchID ? @"touch" : @"none"});
     return 0;
-}
-
-// Face ID succeeds while the owner simply looks at the phone and shows no
-// reason text, so a request is first shown in an alert of the app's own that
-// needs a deliberate tap (Continue is enabled after a moment). Until the
-// permission broker's consent window takes over at the check points, this is
-// what turns "the owner is present" into "the owner agreed to this".
-static int confirm_owner_action(NSString *title, NSString *detail, int stderr_fd, const char *name) {
-    return guest_run_ui(GUEST_UI_DEFAULT_TIMEOUT, stderr_fd, name,
-            ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                message:[detail stringByAppendingString:@"\n\nThis request comes from a program in the Linux guest."]
-                preferredStyle:UIAlertControllerStyleAlert];
-        UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
-                                                       handler:^(UIAlertAction *action) { finish(1); }];
-        UIAlertAction *proceed = [UIAlertAction actionWithTitle:@"Continue" style:UIAlertActionStyleDefault
-                                                        handler:^(UIAlertAction *action) { finish(0); }];
-        proceed.enabled = NO;
-        [alert addAction:cancel];
-        [alert addAction:proceed];
-        alert.preferredAction = cancel;
-        [presenter presentViewController:alert animated:YES completion:^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.6 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                proceed.enabled = YES;
-            });
-        }];
-        return alert;
-    }, NULL);
 }
 
 static NSString *keychain_message(OSStatus status) {
@@ -531,6 +503,12 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return GUEST_EXIT_USAGE;
     }
     NSString *secret = list ? nil : guest_string(positional[1]);
+    // Every action, before the Keychain is touched; for get the consent window
+    // precedes the passive Face ID check.
+    int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_SECRET, "",
+            [NSString stringWithFormat:@"%s %@", action, secret ?: @""].UTF8String);
+    if (denied)
+        return denied;
     NSMutableDictionary *query = [@{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
             (__bridge id) kSecAttrService: secret_service()} mutableCopy];
     if (secret != nil)
@@ -626,10 +604,6 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
             return GUEST_EXIT_BACKGROUND;
         }
-        int confirmed = confirm_owner_action(@"Read a secret?",
-                [NSString stringWithFormat:@"A Linux program asks to read the secret \"%@\".", secret], stderr_fd, name);
-        if (confirmed != 0)
-            return confirmed;
         LAContext *context = [LAContext new];
         context.localizedReason = [NSString stringWithFormat:@"A Linux program asks to read the secret \"%@\"", secret];
         query[(__bridge id) kSecReturnData] = @YES;

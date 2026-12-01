@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 // The limit of the clipboard device, so both routes accept the same text.
 #define CLIPBOARD_TEXT_LIMIT ((size_t) 8 << 20)
@@ -48,8 +49,12 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         clipboard_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    bool get = strcmp(action, "get") == 0;
+    int denied = guest_policy_check(stderr_fd, name, get ? GUEST_CAP_CLIPBOARD_READ : GUEST_CAP_CLIPBOARD_WRITE, "", NULL);
+    if (denied)
+        return denied;
     @autoreleasepool {
-        if (strcmp(action, "get") == 0) {
+        if (get) {
             UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
             if (!pasteboard.hasStrings)
                 return 0;

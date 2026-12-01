@@ -77,10 +77,12 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
 #define PROVISIONAL(cap, name, group, label, text, level, levels) [cap] = {name, group, label, text, level, levels, \
         .offer_session = ((levels) & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION)) != 0, \
         .auth_always = (level) != GUEST_LEVEL_ALWAYS, .flash = true}
+    // Face ID is passive, so these ask every time: the tap on Allow is the
+    // deliberate act.
     PROVISIONAL(GUEST_CAP_AUTH, "auth", "auth", "Authentication requests",
-        "Programs ask the device owner to authenticate.", GUEST_LEVEL_ASK, ALL_LEVELS),
+        "Programs ask the device owner to authenticate.", GUEST_LEVEL_ASK, OFF_ASK),
     PROVISIONAL(GUEST_CAP_SECRET, "secret", "secret", "Stored secrets",
-        "Programs store and read secrets that TermiOS keeps for them.", GUEST_LEVEL_ASK, ALL_LEVELS),
+        "Programs store and read secrets that TermiOS keeps for them.", GUEST_LEVEL_ASK, OFF_ASK),
     // The system picker, or the shutter the user presses, is the consent.
     PROVISIONAL(GUEST_CAP_PHOTOS, "photos", "pick", "Photos", "Programs receive photos or videos the user picks.",
         GUEST_LEVEL_ALWAYS, ALL_LEVELS),

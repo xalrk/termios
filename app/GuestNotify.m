@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 #import "KeepAlive.h"
 #import "KeepAliveInternal.h"
 #import "NotifyStore.h"
@@ -620,7 +621,10 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             return GUEST_EXIT_USAGE;
         }
 
-        int status = authorize(stderr_fd, name);
+        // The dispatcher asked for notify; a question needs notify.ask.
+        int status = asking ? guest_policy_check(stderr_fd, name, GUEST_CAP_NOTIFY_ASK, "", o.ask) : 0;
+        if (status == 0)
+            status = authorize(stderr_fd, name);
         if (status != 0)
             return status;
         if (o.badge >= 0)

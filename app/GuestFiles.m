@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 #import "GuestFiles.h"
 #import "InboundFiles.h"
 #import "iOSFS.h"
@@ -386,6 +387,11 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 
         NSArray<UTType *> *content = folder ? @[UTTypeFolder] : types.count > 0 ? types : @[UTTypeItem];
         BOOL copy = !folder && !in_place;
+        // The dispatcher asked for files.pick; mounting needs files.mount.
+        int denied = copy ? 0 : guest_policy_check(stderr_fd, name, GUEST_CAP_FILES_MOUNT, "",
+                folder ? "mount a folder the user picks" : "mount the files the user picks");
+        if (denied)
+            return denied;
         TermiosPickSession *session = [TermiosPickSession new];
         int status = run_picker(session, timeout, stderr_fd, name, ^UIDocumentPickerViewController *{
             UIDocumentPickerViewController *picker =
@@ -419,8 +425,6 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         NSMutableArray<NSString *> *paths = [NSMutableArray array];
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         bool failed = false;
-        // Permission check point (with --in-place): capability "files.mount",
-        // target each picked file's name, before it is mounted.
         for (NSURL *url in session.urls) {
             NSString *failure = nil;
             if (in_place) {

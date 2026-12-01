@@ -1015,6 +1015,9 @@ static int caller_parent_pid(void) {
 static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "list";
     if (strcmp(action, "begin") == 0) {
+        int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_BUSY, "", "mark work in progress");
+        if (denied)
+            return denied;
         int pid = -1;
         int i = 3;
         for (; i < argc; i++) {
@@ -1181,6 +1184,9 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
 
 static int schedule_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     if (argc >= 4) {
+        int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_KEEPALIVE, "", "schedule background launches");
+        if (denied)
+            return denied;
         bool refresh = strcmp(argv[2], "refresh") == 0;
         if (!refresh && strcmp(argv[2], "processing") != 0)
             return keepalive_usage(stderr_fd, name);
@@ -1221,6 +1227,9 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
     if (argc != 4)
         return keepalive_usage(stderr_fd, name);
     const char *setting = argv[2], *value = argv[3];
+    int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_KEEPALIVE, "", "change keep-alive settings");
+    if (denied)
+        return denied;
     __block bool ok = true;
     if (strcmp(setting, "persist") == 0) {
         bool on = strcmp(value, "on") == 0;
@@ -1287,6 +1296,9 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
                 name, mode);
         return GUEST_EXIT_USAGE;
     }
+    int denied = on != 0 ? guest_policy_check(stderr_fd, name, GUEST_CAP_KEEPALIVE, "", mode != NULL ? mode : "on") : 0;
+    if (denied)
+        return denied;
     if (on != 0 && keepalive_disabled()) {
         dprintf(stderr_fd, "%s: keep-alive is turned off by TermiOS (safe mode)\n", name);
         return 1;
@@ -1465,10 +1477,12 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
         dprintf(stderr_fd, "%s: location data is turned off by TermiOS (safe mode)\n", name);
         return 1;
     }
-    // The dispatcher has asked the permission broker, which then decides.
+    // The permission broker decides, with its own prompt.
     if (location_data_permission != NULL) {
-        dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
-        return 0;
+        int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_LOCATION, "", "location data for programs");
+        if (denied == 0)
+            dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+        return denied;
     }
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
             void (^finish)(int)) {
