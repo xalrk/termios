@@ -313,9 +313,9 @@ base_git_roundtrip() {
 
 base_tmux() {
     tmux -L termios-setup-test new-session -d 'sleep 30' && tmux -L termios-setup-test ls >/dev/null
-    _rc=$?
+    _tmux_rc=$?
     tmux -L termios-setup-test kill-server 2>/dev/null
-    return $_rc
+    return $_tmux_rc
 }
 
 profile_test() {
