@@ -139,9 +139,18 @@ class Service(SpoolTest):
         for p in procs:
             p.wait(scaled(60))
         time.sleep(0.5)
-        out = subprocess.run(["ps", "-eo", "args"], stdout=subprocess.PIPE).stdout.decode() if os.path.exists("/bin/ps") else ""
+        # Count supervisors whose parent is not a supervisor: a subshell the
+        # supervisor forks carries its command line until it execs.
+        out = subprocess.run(["ps", "-eo", "pid=,ppid=,args="], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL).stdout.decode()
+        procs = {}
+        for line in out.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) == 3 and parts[2].endswith("%s __supervise single" % SERVICE):
+                procs[parts[0]] = parts[1]
         if out:
-            self.assertEqual(sum(1 for line in out.splitlines() if "__supervise single" in line), 1)
+            self.assertEqual(sum(1 for pid, ppid in procs.items() if ppid not in procs), 1, out)
+        self.assertEqual(self.svc("status", "single").count("running"), 1)
 
     def test_manages_the_job_daemon(self):
         from helpers import JOBD, PY
