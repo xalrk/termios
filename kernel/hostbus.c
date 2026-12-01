@@ -1346,16 +1346,25 @@ static int decide(struct hb_work *w, const char *operation, const char *request)
         .operation = operation, .request = request, .token = token,
         .params = w->data, .params_len = w->len, .binary = w->binary,
     };
+    // Park the item before asking: a policy may complete the decision from
+    // another thread, or inside the callback, before it returns DEFER.
+    w->token = token;
+    chan->deferred = true;
+    chan->deferred_work = w;
+    lock(&bus.lock);
+    list_add_tail(&bus.deferred, &w->link);
+    unlock(&bus.lock);
     int d = fn(ctx, &req);
-    if (d == HOSTBUS_DEFER) {
-        w->token = token;
-        chan->deferred = true;
-        chan->deferred_work = w;
-        lock(&bus.lock);
-        list_add_tail(&bus.deferred, &w->link);
-        unlock(&bus.lock);
-        return HOSTBUS_DEFER;
-    }
+    if (d == HOSTBUS_DEFER)
+        return HOSTBUS_DEFER; // on bus.deferred, or already back on bus.work
+    // Answered at once: take the item back from whichever list holds it. A
+    // policy that also completed the token is ignored.
+    lock(&bus.lock);
+    list_remove_safe(&w->link);
+    unlock(&bus.lock);
+    chan->deferred = false;
+    chan->deferred_work = NULL;
+    w->decided = false;
     return d == HOSTBUS_ALLOW ? HOSTBUS_ALLOW : HOSTBUS_DENY;
 }
 

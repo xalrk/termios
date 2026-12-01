@@ -3,6 +3,8 @@
 // connection teardown. Drives kernel/hostbus.c through its device operations.
 // Prints "hostbus-unit-ok" on success.
 #include <pthread.h>
+#include <unistd.h>
+#include "kernel/task.h"
 #include "tests/arm64/hostbus/harness.h"
 #include "tests/arm64/hostbus/test-providers.h"
 
@@ -422,6 +424,40 @@ static void test_concurrency(void) {
     }
 }
 
+
+// --- Review findings H1 to H5 ---
+
+// H2: decisions completed inside the policy callback, at once from another
+// thread, or after a random delay are never lost.
+static void test_defer_timing(void) {
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/ping,test.echo/stream", 1);
+    const char *modes[] = {"sync", "0", "random"};
+    int sync0 = atomic_load(&test_stats.sync_decisions);
+    struct h_frame *f = malloc(sizeof(*f));
+    for (size_t m = 0; m < 3; m++) {
+        setenv("HOSTBUS_TEST_DEFER_MS", modes[m], 1);
+        struct fd *fd = h_open(false);
+        for (uint32_t i = 1; i <= 150; i++) {
+            char params[32];
+            snprintf(params, sizeof(params), "{\"i\":%u}", i);
+            CHECK(h_open_chan(fd, i, true, "test.echo", "ping", params, 0) > 0, "ping");
+            CHECK(h_expect(fd, f, i, TB_REPLY, 3000) == 0, "mode %s call %u answered", modes[m], i);
+        }
+        CHECK(h_open_chan(fd, 999, false, "test.echo", "stream", "{}", 0) > 0, "stream");
+        CHECK(h_frame(fd, TB_DATA, 0, 999, 0, "xyz", 3) > 0, "pipelined data");
+        for (;;) {
+            CHECK(h_recv(fd, f, 3000) == 0, "mode %s stream echo", modes[m]);
+            if (f->hdr.type == TB_DATA && f->hdr.chan == 999)
+                break;
+        }
+        h_close(fd);
+    }
+    CHECK(atomic_load(&test_stats.sync_decisions) > sync0 + 150, "synchronous decisions ran");
+    unsetenv("HOSTBUS_TEST_DEFER");
+    unsetenv("HOSTBUS_TEST_DEFER_MS");
+    free(f);
+}
+
 static void test_open_close_balance(void) {
     for (int i = 0; i < 400; i++) {
         if (atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed))
@@ -449,6 +485,7 @@ int main(void) {
     test_lifecycle();
     test_policy_paths();
     test_concurrency();
+    test_defer_timing();
     test_open_close_balance();
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));

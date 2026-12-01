@@ -17,7 +17,11 @@
 //   HOSTBUS_TEST_POLICY_LOG  append one line per policy decision
 //   HOSTBUS_TEST_AUDIT_LOG   append one line per audit record
 //   HOSTBUS_TEST_DENY        comma list of service/method[/request] to deny
-//   HOSTBUS_TEST_DEFER       same syntax; decided "allow" 20 ms later
+//   HOSTBUS_TEST_DEFER       same syntax; decided "allow" later, see below
+//   HOSTBUS_TEST_DEFER_MS    when: "sync" (inside the policy callback, before
+//                            it returns DEFER), N milliseconds from another
+//                            thread (0 included), or "random" (default): any
+//                            of those, 0 to 20 ms
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -399,12 +403,34 @@ static bool rule_matches(const char *list, const struct hostbus_policy_request *
     return false;
 }
 
+struct defer_job {
+    uint64_t token;
+    unsigned ms;
+};
+
 static void *defer_thread(void *arg) {
-    uint64_t token = (uint64_t) (uintptr_t) arg;
-    struct timespec ts = {0, 20 * 1000000};
-    nanosleep(&ts, NULL);
-    hostbus_policy_complete(token, HOSTBUS_ALLOW);
+    struct defer_job *job = arg;
+    if (job->ms) {
+        struct timespec ts = {job->ms / 1000, (long) (job->ms % 1000) * 1000000};
+        nanosleep(&ts, NULL);
+    }
+    hostbus_policy_complete(job->token, HOSTBUS_ALLOW);
+    free(job);
     return NULL;
+}
+
+static unsigned defer_rng = 12345;
+
+// -1: complete synchronously; otherwise a delay in ms for a thread.
+static int defer_delay(void) {
+    const char *mode = getenv("HOSTBUS_TEST_DEFER_MS");
+    if (mode != NULL && strcmp(mode, "sync") == 0)
+        return -1;
+    if (mode != NULL && *mode && strcmp(mode, "random") != 0)
+        return atoi(mode);
+    defer_rng = defer_rng * 1103515245u + 12345u;
+    unsigned r = (defer_rng >> 16) % 24;
+    return r < 3 ? -1 : (int) (r - 3); // sync, or 0 to 20 ms
 }
 
 static void log_line(const char *env, const char *line) {
@@ -435,9 +461,23 @@ int test_policy(void *ctx, const struct hostbus_policy_request *r) {
             r->caller->pid, r->caller->uid, r->caller->exe[0] ? r->caller->exe : "-");
     log_line("HOSTBUS_TEST_POLICY_LOG", line);
     if (d == HOSTBUS_DEFER) {
-        pthread_t t;
-        if (pthread_create(&t, NULL, defer_thread, (void *) (uintptr_t) r->token) != 0)
+        int delay = defer_delay();
+        if (delay < 0) {
+            // Decided before DEFER is returned: the bus must not lose it.
+            atomic_fetch_add(&test_stats.sync_decisions, 1);
+            hostbus_policy_complete(r->token, HOSTBUS_ALLOW);
+            return HOSTBUS_DEFER;
+        }
+        struct defer_job *job = malloc(sizeof(*job));
+        if (job == NULL)
             return HOSTBUS_DENY;
+        job->token = r->token;
+        job->ms = (unsigned) delay;
+        pthread_t t;
+        if (pthread_create(&t, NULL, defer_thread, job) != 0) {
+            free(job);
+            return HOSTBUS_DENY;
+        }
         pthread_detach(t);
     }
     return d;
