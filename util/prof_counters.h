@@ -43,6 +43,9 @@ enum prof_counter {
     PROF_WRLOCK_WAITS,
     PROF_WRLOCK_SPINS,
     PROF_WRLOCK_WAIT_NS,
+    // Quantum-boundary read locks that held back for a retrying writer.
+    PROF_RDLOCK_DEFERS,
+    PROF_RDLOCK_DEFER_NS,
     // C-dispatcher entries by the terminator of the block that just ran.
     PROF_EXIT_RET,
     PROF_EXIT_BR,

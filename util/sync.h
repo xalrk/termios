@@ -177,8 +177,19 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
 // JIT-heavy runtimes.
 static inline void read_wrlock_behind_writer(wrlock_t *lock) {
     const struct timespec pause = {0, 20000};
+#ifdef ISH_PROFILE_COUNTERS
+    uint64_t start = 0;
+    if (atomic_load_explicit(&lock->writers, memory_order_relaxed))
+        start = prof_now_ns();
+#endif
     for (int i = 0; i < 50 && atomic_load_explicit(&lock->writers, memory_order_relaxed); i++)
         nanosleep(&pause, NULL);
+#ifdef ISH_PROFILE_COUNTERS
+    if (start != 0) {
+        prof_add(PROF_RDLOCK_DEFERS, 1);
+        prof_add(PROF_RDLOCK_DEFER_NS, prof_now_ns() - start);
+    }
+#endif
     read_wrlock(lock);
 }
 static inline void read_wrunlock(wrlock_t *lock) {
