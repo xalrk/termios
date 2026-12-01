@@ -21,6 +21,9 @@ git-clone|base|900|120|git clone (file://) of this repository: full history
 git-status|base|300|10|git status in that clone after editing two files
 git-log|base|300|30|git log over the whole history, then log -p of the last 50 commits
 git-commit|base|300|10|git commit -a of the edited files
+git-status-default|base|300|10|tuning: 3 x git status, default settings
+git-status-tuned|base|300|10|tuning: 3 x git status with feature.manyFiles (index v4, untracked cache)
+git-gc|base|1800|300|git gc of the clone (what gc.auto eventually triggers)
 git-clone-https|base|900|120|git clone --depth 1 over HTTPS from GitHub
 curl-https|base|300|30|curl over HTTPS: Alpine package index (about 1 MB)
 find-rg|base|300|30|find all files, then rg for a word across the clone
@@ -28,7 +31,10 @@ tar-create|base|1800|300|tar -cf of 256 MiB of mixed files
 gzip|base|2400|600|gzip -6 of the 256 MiB tar
 gunzip-extract|base|1800|300|tar -xzf of the gzip archive
 xz|base|3600|900|xz -1 -T1 of the 256 MiB tar
+xz-threads|base|3600|900|tuning: xz -1 -T0 (one thread per CPU) of the 256 MiB tar
+gzip-fast|base|2400|600|tuning: gzip -1 of the 256 MiB tar
 zstd|base|1800|300|zstd -3 of the 256 MiB tar, then zstd -d
+zstd-threads|base|1800|300|tuning: zstd -3 -T0 of the 256 MiB tar
 stdout-guest-file|base|120|10|Rust programs (rg, fd) with stdout redirected to a file in the guest
 cli-stdout-file|base|120|10|the same with the ish process's own stdout redirected to a host file (Linux CLI)
 tmux|base|300|30|tmux: start a server, run a command in a pane, read the pane
@@ -39,22 +45,32 @@ gh-api|github-cli|300|60|gh api (authenticated HTTPS request from a Go program)
 sqlite-queries|sqlite|600|60|sqlite3: 200k-row insert, index, group-by and join
 glibc-hello|glibc-compat|120|10|run a small C program built against glibc
 glibc-jq|glibc-compat|120|10|run Ubuntu's jq (glibc build with its libraries)
-npm-ci-test|node|1800|300|npm ci of a small pure-JavaScript project, then npm test
+npm-ci-default|node|1800|300|tuning: npm ci of the project with npm's default settings (cold cache)
+npm-ci-tuned|node|1800|300|tuning: npm ci of the project with the profile's ~/.npmrc (cold cache)
+npm-ci-test|node|1800|300|npm ci of a small pure-JavaScript project with the profile's ~/.npmrc (cold cache), then npm test
+npm-ci-warm|node|1800|300|tuning: npm ci again with the profile's ~/.npmrc and a warm cache (prefer-offline)
 pnpm-yarn|node|600|120|pnpm --version and yarn --version
 bun-install-run|bun|900|120|bun install of the same project, then run it
 pip-pure|python|900|180|pip install of a pure-Python wheel (hash-pinned) in a venv
 pip-wheel|python|900|180|pip install of a musllinux AArch64 wheel (markupsafe)
+pip-compile|python|900|180|tuning: pip install of pygments (compiles bytecode, the default), then two imports
+pip-nocompile|python|900|180|tuning: pip install --no-compile of pygments, then two imports
 uv-venv|python|900|180|uv venv and uv pip install of the same wheels
 http-server|python|300|30|python -m http.server and a request to it
 ruby-gem|ruby|600|60|ruby: run a script and list gems
 php-cli|php|300|30|php: run a script
 lua-run|lua|300|30|lua5.4: run a script
 c-hello|c-cpp|600|60|compile and run hello world with gcc and with clang
-c-lua-build|c-cpp|3600|900|make of the Lua 5.4.8 sources (about 30 C files), then run lua
+c-lua-build|c-cpp|3600|900|make -j2 of the Lua 5.4.8 sources (about 30 C files), then run lua
+c-lua-build-j1|c-cpp|3600|900|tuning: the same with make -j1
+c-lua-build-j4|c-cpp|3600|900|tuning: the same with make -j4
 cargo-build|rust|3600|900|cargo build of a tiny crate, then run it
 go-build|go|3600|900|go build of a tiny module with an empty build cache, then run it
 zig-build|zig|3600|900|zig build-exe of hello world with an empty cache, then run it
 java-hello|java|1800|300|javac and java of hello world
+login-hint|base|120|10|the first-run hint at login: shown before termios-setup base, gone after
+archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
+agent-doctor|agent-cli|600|60|termios-setup doctor agent
 EOF
 }
 
@@ -91,12 +107,19 @@ prepare() {
         git-status) ensure_clone && echo "// edited" >> "$W/repo/README.md" && echo edited >> "$W/repo/Makefile" ;;
         git-log) ensure_clone ;;
         git-commit) ensure_clone && echo "// edited again" >> "$W/repo/README.md" ;;
+        git-status-default) ensure_clone && git -C "$W/repo" config feature.manyFiles false && git -C "$W/repo" config core.untrackedCache false &&
+            git -C "$W/repo" update-index --index-version 2 && git -C "$W/repo" status --porcelain > /dev/null ;;
+        git-status-tuned) ensure_clone && git -C "$W/repo" config feature.manyFiles true && git -C "$W/repo" config core.untrackedCache true &&
+            git -C "$W/repo" update-index --index-version 4 && git -C "$W/repo" status --porcelain > /dev/null && git -C "$W/repo" status --porcelain > /dev/null ;;
+        git-gc) ensure_clone ;;
         git-clone-https) rm -rf "$W/https-clone"; mkdir -p "$W" ;;
         find-rg) ensure_clone ;;
         tar-create) rm -rf "$W/data" "$W/data.tar"; mkdir -p "$W" && cp -r "$ASSETS/data" "$W/data" ;;
         gzip) ensure_tar && rm -f "$W/data.tar.gz" ;;
         gunzip-extract) ensure_tar && { [ -f "$W/data.tar.gz" ] || gzip -1 -k "$W/data.tar"; } && rm -rf "$W/extract" ;;
-        xz) ensure_tar && rm -f "$W/data.tar.xz" ;;
+        xz|xz-threads) ensure_tar && rm -f "$W/data.tar.xz" ;;
+        gzip-fast) ensure_tar && rm -f "$W/data.tar.gz" ;;
+        zstd-threads) ensure_tar && rm -f "$W/data.tar.zst" ;;
         zstd) ensure_tar && rm -f "$W/data.tar.zst" "$W/data.tar.out" ;;
         ssh-localhost)
             apk add -q openssh-server >/dev/null || return 1
@@ -105,14 +128,17 @@ prepare() {
             cat /root/.ssh/id_ed25519.pub > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
             ;;
         gh-api) [ -s "$ASSETS/gh-token" ] || { echo "no token supplied" >&2; return 1; } ;;
-        npm-ci-test) rm -rf "$W/npm-project"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" ;;
+        npm-ci-test|npm-ci-default|npm-ci-tuned) rm -rf "$W/npm-project" /root/.npm; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" ;;
+        npm-ci-warm) rm -rf "$W/npm-project" /root/.npm; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" &&
+            (cd "$W/npm-project" && npm ci --ignore-scripts > /dev/null) && rm -rf "$W/npm-project/node_modules" ;;
         bun-install-run) rm -rf "$W/bun-project"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/bun-project" && rm -f "$W/bun-project/package-lock.json" ;;
         pip-pure) rm -rf "$W/venv-pure"; mkdir -p "$W" && python3 -m venv "$W/venv-pure" ;;
         pip-wheel) rm -rf "$W/venv-wheel"; mkdir -p "$W" && python3 -m venv "$W/venv-wheel" ;;
+        pip-compile|pip-nocompile) rm -rf "$W/venv-$1"; mkdir -p "$W" && python3 -m venv "$W/venv-$1" ;;
         uv-venv) rm -rf "$W/venv-uv"; mkdir -p "$W" ;;
         http-server) mkdir -p "$W/www" && head -c 1048576 /dev/zero | tr '\0' 'x' > "$W/www/blob.txt" ;;
         c-hello) rm -rf "$W/c-hello"; mkdir -p "$W/c-hello" && cp "$ASSETS/fixtures/hello.c" "$W/c-hello/" ;;
-        c-lua-build) rm -rf "$W/lua-5.4.8"; mkdir -p "$W" && tar -xzf "$ASSETS/lua-5.4.8.tar.gz" -C "$W" ;;
+        c-lua-build|c-lua-build-j1|c-lua-build-j4) rm -rf "$W/lua-5.4.8"; mkdir -p "$W" && tar -xzf "$ASSETS/lua-5.4.8.tar.gz" -C "$W" ;;
         cargo-build) rm -rf "$W/hello-crate"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/hello-crate" "$W/hello-crate" ;;
         go-build) rm -rf "$W/hello-go" "$W/gocache"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/hello-go" "$W/hello-go" ;;
         zig-build) rm -rf "$W/hello-zig"; mkdir -p "$W/hello-zig" && cp "$ASSETS/fixtures/hello.zig" "$W/hello-zig/" ;;
@@ -131,6 +157,10 @@ run() {
             echo "commits: $(git -C "$W/repo" log --oneline | wc -l)" &&
                 git -C "$W/repo" log -p -50 > /dev/null ;;
         git-commit) git -C "$W/repo" -c user.name=check -c user.email=check@example.invalid commit -q -a -m "check commit" && git -C "$W/repo" log --oneline -1 ;;
+        git-status-default|git-status-tuned)
+            for _i in 1 2 3; do git -C "$W/repo" status --porcelain > /dev/null || return 1; done
+            echo "feature.manyFiles=$(git -C "$W/repo" config --get feature.manyFiles || echo unset)" ;;
+        git-gc) git -C "$W/repo" gc --quiet && git -C "$W/repo" count-objects -vH | grep size-pack ;;
         git-clone-https) git clone -q --depth 1 https://github.com/xalrk/termios "$W/https-clone" && git -C "$W/https-clone" log --oneline -1 ;;
         curl-https)
             curl -fsS -o "$W/APKINDEX.tar.gz" "https://dl-cdn.alpinelinux.org/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main/$(apk --print-arch)/APKINDEX.tar.gz" &&
@@ -143,6 +173,9 @@ run() {
         gzip) gzip -6 -k "$W/data.tar" && ls -l "$W/data.tar.gz" | awk '{ print $5 " bytes" }' ;;
         gunzip-extract) mkdir -p "$W/extract" && tar -xzf "$W/data.tar.gz" -C "$W/extract" && du -s "$W/extract" ;;
         xz) xz -1 -T1 -k "$W/data.tar" && ls -l "$W/data.tar.xz" | awk '{ print $5 " bytes" }' ;;
+        xz-threads) xz -1 -T0 -k "$W/data.tar" && ls -l "$W/data.tar.xz" | awk '{ print $5 " bytes" }' ;;
+        gzip-fast) gzip -1 -k "$W/data.tar" && ls -l "$W/data.tar.gz" | awk '{ print $5 " bytes" }' ;;
+        zstd-threads) zstd -q -3 -T0 -k "$W/data.tar" && ls -l "$W/data.tar.zst" | awk '{ print $5 " bytes" }' ;;
         zstd) zstd -q -3 -k "$W/data.tar" && zstd -q -d -o "$W/data.tar.out" "$W/data.tar.zst" && cmp "$W/data.tar" "$W/data.tar.out" && ls -l "$W/data.tar.zst" | awk '{ print $5 " bytes" }' ;;
         stdout-guest-file)
             mkdir -p "$W" && rg --version > "$W/rg.txt" && fd --version > "$W/fd.txt" && head -n 1 "$W/rg.txt" "$W/fd.txt" ;;
@@ -186,7 +219,12 @@ EOF
             ;;
         glibc-hello) "$ASSETS/glibc/hello-glibc" ;;
         glibc-jq) echo '{"a":[1,2,3]}' | LD_LIBRARY_PATH="$ASSETS/glibc/lib" "$ASSETS/glibc/jq" -c '.a | map(. * 2)' ;;
-        npm-ci-test) cd "$W/npm-project" && npm ci --ignore-scripts --no-audit --no-fund && npm test ;;
+        npm-ci-default)
+            # npm's defaults: an empty user config instead of the profile's ~/.npmrc.
+            : > "$W/empty-npmrc"
+            cd "$W/npm-project" && npm ci --ignore-scripts --userconfig "$W/empty-npmrc" ;;
+        npm-ci-test) cd "$W/npm-project" && npm ci --ignore-scripts && npm test ;;
+        npm-ci-warm|npm-ci-tuned) cd "$W/npm-project" && npm ci --ignore-scripts ;;
         pnpm-yarn) pnpm --version && yarn --version ;;
         bun-install-run)
             cd "$W/bun-project" && bun install --ignore-scripts &&
@@ -197,6 +235,24 @@ EOF
         pip-wheel)
             "$W/venv-wheel/bin/pip" install -q --disable-pip-version-check --only-binary=:all: --require-hashes -r "$ASSETS/fixtures/pip-wheel.txt" &&
                 "$W/venv-wheel/bin/python" -c 'import markupsafe; print(markupsafe.escape("<ok>"), markupsafe._speedups.__file__.rsplit("/", 1)[1])' ;;
+        pip-compile|pip-nocompile)
+            # Install, then start Python twice with the imports; print each time.
+            python3 - "$W/venv-$1" "$1" "$ASSETS/fixtures/pip-many-modules.txt" <<'PY'
+import subprocess, sys, time
+venv, kind, req = sys.argv[1:4]
+cmd = [venv + '/bin/pip', 'install', '-q', '--disable-pip-version-check', '--require-hashes', '-r', req]
+if kind == 'pip-nocompile':
+    cmd.insert(2, '--no-compile')
+t = time.time()
+subprocess.run(cmd, check=True)
+times = ['install %.1f s' % (time.time() - t)]
+for i in (1, 2):
+    t = time.time()
+    subprocess.run([venv + '/bin/python', '-c', 'import pygments.lexers.python, pygments.formatters.terminal256, pygments.styles'], check=True)
+    times.append('import %d %.1f s' % (i, time.time() - t))
+print(', '.join(times))
+PY
+            ;;
         uv-venv)
             export UV_PYTHON_DOWNLOADS=never
             uv venv -q --python /usr/bin/python3 "$W/venv-uv" &&
@@ -215,12 +271,27 @@ EOF
         lua-run) lua5.4 -e 'local t = {} for i = 1, 100000 do t[i] = i * i end print(#t, t[100000])' ;;
         c-hello)
             cd "$W/c-hello" && gcc -O2 -o hello-gcc hello.c && ./hello-gcc && clang -O2 -o hello-clang hello.c && ./hello-clang ;;
-        c-lua-build)
-            make -C "$W/lua-5.4.8" -j2 linux > "$W/lua-build.log" 2>&1 || { tail -n 20 "$W/lua-build.log"; return 1; }
+        c-lua-build|c-lua-build-j1|c-lua-build-j4)
+            _jobs=2
+            case $1 in *-j1) _jobs=1 ;; *-j4) _jobs=4 ;; esac
+            make -C "$W/lua-5.4.8" -j"$_jobs" linux > "$W/lua-build.log" 2>&1 || { tail -n 20 "$W/lua-build.log"; return 1; }
             "$W/lua-5.4.8/src/lua" -e 'print(_VERSION .. " built")' ;;
         cargo-build) cd "$W/hello-crate" && cargo build --offline --quiet && ./target/debug/hello-crate ;;
         go-build) cd "$W/hello-go" && GOCACHE="$W/gocache" GOTOOLCHAIN=local GOFLAGS=-mod=mod go build -o hello . && ./hello ;;
         zig-build) cd "$W/hello-zig" && ZIG_GLOBAL_CACHE_DIR="$W/hello-zig/cache" zig build-exe hello.zig && ./hello ;;
+        login-hint)
+            _m=/var/lib/termios-setup/applied/base
+            mv "$_m" "$_m.away" || return 1
+            _before=$(ash -il < /dev/null 2>&1)
+            mv "$_m.away" "$_m"
+            _after=$(ash -il < /dev/null 2>&1)
+            printf 'before: %s\nafter: %s\n' "$_before" "$_after"
+            case $_before in *"termios-setup base"*) ;; *) return 1 ;; esac
+            case $_after in *"termios-setup base"*) return 1 ;; esac ;;
+        archive-install)
+            rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
+            sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;
+        agent-doctor) termios-setup doctor agent ;;
         java-hello) cd "$W/java" && /usr/lib/jvm/default-jvm/bin/javac Hello.java && /usr/lib/jvm/default-jvm/bin/java -cp . Hello ;;
         *) die "unknown check: $1" ;;
     esac

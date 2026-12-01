@@ -216,6 +216,98 @@ doc_memory() {
     fi
 }
 
+# Checks for AI coding-agent command-line tools (termios-setup doctor agent).
+doc_agent() {
+    printf '\n-- agent tools\n'
+    _probe="$HOME/.termios-doctor.$$"
+    if : > "$_probe" 2>/dev/null; then
+        rm -f "$_probe"
+        doc_ok "HOME: $HOME is writable"
+    else
+        doc_fail "HOME: cannot write to $HOME"
+        doc_fix "check HOME and the ownership of the home directory (chown -R \$(id -un) \$HOME)"
+    fi
+    _tmp=${TMPDIR:-/tmp}
+    _script="$_tmp/termios-doctor.$$.sh"
+    if printf '#!/bin/sh\necho ok\n' > "$_script" 2>/dev/null && chmod 700 "$_script" && [ "$("$_script")" = ok ]; then
+        doc_ok "TMPDIR: $_tmp is writable and scripts there can run"
+    else
+        doc_fail "TMPDIR: cannot write and run a script in $_tmp"
+        doc_fix "mkdir -p /tmp && chmod 1777 /tmp, or export TMPDIR=\$HOME/tmp"
+    fi
+    rm -f "$_script"
+    if [ -t 0 ] && _saved=$(stty -g 2>/dev/null); then
+        if stty raw -echo 2>/dev/null && stty "$_saved" 2>/dev/null; then
+            doc_ok "TTY: raw mode can be set and restored"
+        else
+            stty "$_saved" 2>/dev/null
+            doc_fail "TTY: stty raw failed; full-screen tools cannot read single keys"
+        fi
+    else
+        doc_warn "TTY: standard input is not a terminal; raw mode not checked"
+    fi
+    _colors=
+    ts_have tput && _colors=$(tput colors 2>/dev/null)
+    case ${_colors:-0} in
+        256|16777216|[3-9][0-9][0-9]*) doc_ok "colours: $TERM has ${_colors} colours" ;;
+        *) case ${TERM-} in
+               *256color*) doc_ok "colours: TERM=$TERM (256 colours)" ;;
+               *) doc_warn "colours: TERM=${TERM-} reports ${_colors:-unknown} colours"
+                  doc_fix "export TERM=xterm-256color" ;;
+           esac ;;
+    esac
+    case ${COLORTERM-} in
+        truecolor|24bit) doc_ok "colours: COLORTERM=$COLORTERM (24-bit colour)" ;;
+        *) doc_warn "colours: COLORTERM is not truecolor; tools fall back to 256 colours"
+           doc_fix "export COLORTERM=truecolor (the TermiOS terminal shows 24-bit colour)" ;;
+    esac
+    _hdrs=$(doc_head "https://api.github.com/")
+    if printf '%s\n' "$_hdrs" | grep -qi '^ *HTTP/[0-9.]* [2-4]'; then
+        doc_ok "HTTPS: https://api.github.com answers"
+    else
+        doc_fail "HTTPS: no answer from https://api.github.com"
+        doc_note "$(printf '%s\n' "$_hdrs" | tail -n 1)"
+    fi
+    _avail=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
+    if [ -n "$_avail" ] && [ "$_avail" -lt 1024 ]; then
+        doc_warn "memory: about $_avail MiB available; agent tools and Node.js need 300 MiB or more each"
+    fi
+    if ts_have inotifywait; then
+        _d=$(mktemp -d)
+        inotifywait -q -t 10 -e create "$_d" > "$_d.out" 2>&1 &
+        _pid=$!
+        _i=0
+        while [ "$_i" -lt 20 ] && ! grep -q . "$_d.out" 2>/dev/null; do
+            touch "$_d/f$_i"
+            sleep 0.5
+            _i=$((_i + 1))
+        done
+        kill "$_pid" 2>/dev/null
+        wait "$_pid" 2>/dev/null
+        if grep -q CREATE "$_d.out" 2>/dev/null; then
+            doc_ok "inotify: file creation events arrive"
+        else
+            doc_warn "inotify: no event within 10 s ($(head -n 1 "$_d.out" 2>/dev/null)); file watchers will poll or miss changes"
+        fi
+        rm -rf "$_d" "$_d.out"
+    elif [ -e /proc/sys/fs/inotify/max_user_watches ]; then
+        doc_note "inotify: /proc/sys/fs/inotify present; install inotify-tools to test events"
+    else
+        doc_warn "inotify: not available"
+    fi
+    if ts_have rg; then
+        # Command substitution keeps rg's own failure visible.
+        _rg=$(rg --version 2>&1 | cat)
+        case $_rg in
+            ripgrep*) doc_ok "ripgrep: rg --version | cat works" ;;
+            *) doc_fail "ripgrep: rg --version | cat failed: $(printf '%s' "$_rg" | tail -n 1)"
+               doc_note "Rust programs abort at startup under runtimes with the poll() bug listed in TOOL_COMPATIBILITY.md; update TermiOS" ;;
+        esac
+    else
+        doc_warn "ripgrep: rg is not installed (apk add ripgrep)"
+    fi
+}
+
 ts_doctor() {
     doc_disk
     doc_dns
@@ -225,6 +317,7 @@ ts_doctor() {
     doc_path
     doc_terminal
     doc_memory
+    [ "${1-}" = agent ] && doc_agent
     printf '\n%s failure(s), %s warning(s)\n' "$TS_DOC_FAILS" "$TS_DOC_WARNS"
     [ "$TS_DOC_FAILS" = 0 ]
 }

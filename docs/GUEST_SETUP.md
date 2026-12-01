@@ -11,24 +11,42 @@ Which tools work under the emulator, how long they take and how much memory
 they use is recorded in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md), which
 the `setup-tests` workflow generates.
 
-## Install
+## First steps
 
-The guest's `wget` handles HTTPS, so the tool can be fetched before anything
-else is installed. Download the repository at a commit or branch, then run
-the installer as root:
+TermiOS installs `termios-setup` in the guest: the script as
+`/usr/local/bin/termios-setup`, its profiles and checks under
+`/usr/local/share/termios/setup/`. Until the base profile has been applied,
+each login prints a one-line hint (from `/etc/profile.d/termios-setup.sh`).
+On a new phone, run:
+
+```sh
+termios-setup base
+```
+
+These files are managed by the app: an app update that ships a newer
+`termios-setup` replaces them, so local edits there do not last. Custom
+profiles belong in `~/.config/termios-setup/profiles` (see
+[Custom profiles](#custom-profiles)).
+
+### A newer version
+
+To use a newer `termios-setup` than the app ships, download the repository
+at a branch or commit and install that copy into `~/.local`, which the app
+does not touch and which comes first on `PATH` after `termios-setup base`:
 
 ```sh
 cd /tmp
 wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/dev.tar.gz
 tar -xzf termios.tar.gz
 sh termios-dev/tools/setup/install.sh
-termios setup base
+~/.local/bin/termios-setup list
 ```
 
-`install.sh` copies the script and its profiles to
-`/usr/local/lib/termios-setup` and links `/usr/local/bin/termios-setup`.
-Rerun it after downloading a newer copy. The script also runs in place, as
-`sh termios-dev/tools/setup/termios-setup`, without installing.
+`install.sh` copies the script to `~/.local/bin` and the profiles to
+`~/.local/share/termios/setup`; `sh install.sh /usr/local/other` installs
+elsewhere. The script also runs in place, as
+`sh termios-dev/tools/setup/termios-setup`, without installing. Remove
+`~/.local/bin/termios-setup` to return to the app's copy.
 
 ## Commands
 
@@ -41,6 +59,7 @@ Rerun it after downloading a newer copy. The script also runs in place, as
 | `termios setup status [PROFILE...]` | Check applied profiles; exit status 1 when one is incomplete. |
 | `termios setup test PROFILE...` | Run a profile's smoke test. |
 | `termios setup doctor` | Check DNS, HTTPS, clock, free space, repositories, `PATH` and the terminal, and print fixes. |
+| `termios setup doctor agent` | Also check what AI coding-agent tools rely on; see [Agent tools](#agent-tools). |
 | `termios setup run-file FILE\|URL` | Show a profile from a file or an `https://` URL, then apply it after confirmation. |
 
 Options:
@@ -143,6 +162,7 @@ once.
 | `editors` | Neovim, Helix or micro | `EDITORS` | 56 MiB |
 | `net-tools` | `drill`, `mtr`, `nmap`, `socat`, `websocat` |  | 17 MiB |
 | `glibc-compat` | `gcompat`, `libgcc`, `libstdc++` |  | 0.4 MiB |
+| `agent-cli` | GNU tools, `bash`, ripgrep, Git, `less`, OpenSSH client, `curl`, `libgcc`, `libstdc++`, tmux, ncurses tools, `inotify-tools`; see [Agent tools](#agent-tools) |  | 16 MiB |
 
 Notes on individual profiles:
 
@@ -193,6 +213,30 @@ Notes on individual profiles:
   `__isoc23_strtol`, which gcompat does not provide, and some older names such
   as `gamma` are missing too. The same failure occurs natively on Alpine:
   the limit lies in gcompat.
+
+## Agent tools
+
+AI coding-agent command-line tools are installed separately, usually with
+`npm` or as a native binary from their publisher. The `agent-cli` profile
+installs what such tools expect to find, without installing any of them:
+`bash`, GNU `coreutils`, `findutils`, `grep`, `sed`, `diffutils`, `patch`,
+`procps`, `file`, Git, ripgrep, `less`, the OpenSSH client, `curl`, CA
+certificates, `libgcc` and `libstdc++` for native binaries, tmux, the ncurses
+tools and `inotify-tools`. Add the `node` profile for tools distributed
+through npm.
+
+`termios-setup doctor agent` adds checks for what these tools rely on:
+
+| Check | Passes when |
+|---|---|
+| `HOME` | A file can be created in the home directory. |
+| `TMPDIR` | A script can be written to and run from `TMPDIR` (default `/tmp`). |
+| TTY | `stty raw -echo` succeeds and the previous settings come back. |
+| Colours | `tput colors` reports 256 or more, and `COLORTERM` is `truecolor` or `24bit`. |
+| HTTPS | `https://api.github.com` answers, besides the DNS, HTTPS and clock checks of the plain `doctor`. |
+| Memory | At least 1 GiB is available; less gives a warning. |
+| inotify | `inotifywait` reports a file created in a temporary directory within 10 seconds. The current runtime accepts the watch but delivers no event, so this check warns and file watchers have to poll. |
+| ripgrep | `rg --version \| cat` prints the version: Rust programs fail this under runtimes with the `poll()` fault listed in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#failures-and-hangs). |
 
 ## Custom profiles
 
@@ -266,6 +310,30 @@ termios setup run-file https://example.org/profiles/datasci.sh --save
 numbers and its SHA-256, and asks before running it, also with `--yes`.
 Without a terminal it runs only with `--sha256` set to the hash of the
 reviewed script.
+
+## Phone defaults
+
+The profiles set a few defaults chosen from measurements of the
+`setup-tests` workflow on a 4-CPU AArch64 runner; the before and after
+times are in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#phone-defaults).
+
+| Setting | Profile | Measured in the guest |
+|---|---|---|
+| `ZSTD_NBTHREADS=0` (zstd uses every CPU) | `base` | 256 MiB: 40 s with one thread, 6.5 s with four |
+| `feature.manyFiles=true` (index version 4, untracked cache) | `base` | three `git status` runs: 0.40 s before, 0.30 s after (run 46586639473) |
+| npm: `audit=false`, `fund=false`, `progress=false`, `update-notifier=false`, `prefer-offline=true` | `node` | cold `npm ci`: 22 s with npm's defaults; a second install from the cache: 14 s |
+| `MAKEFLAGS=-jN`, N the number of CPUs | `c-cpp` | Lua 5.4.8: 362 s with `-j1`, 187 s with `-j2`, 103 s with `-j4` |
+
+Not changed, after measuring:
+
+- pip keeps compiling bytecode at install time. `--no-compile` made the
+  install 31 s shorter, but the runtime sets `PYTHONDONTWRITEBYTECODE=1`, so
+  without the compiled files every later start of a program pays about 2 s
+  more for the same imports.
+- `xz` already uses every CPU by default (256 MiB: 270 s with one thread,
+  85 s with four). For new archives zstd is faster still: `tar -cf - DIR |
+  zstd -o DIR.tar.zst`.
+- `gzip -1` saved only 20% over the default `-6` (86 s against 108 s).
 
 ## Phone tips
 
