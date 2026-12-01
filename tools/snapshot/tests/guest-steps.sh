@@ -16,6 +16,7 @@ out=/mnt/out
 export TMPDIR=/root/test-tmp
 mkdir -p "$TMPDIR"
 
+# shellcheck disable=SC2329 # called as "step_$step"
 step_packages() {
     printf 'nameserver %s\n' "$nameserver" >/etc/resolv.conf
     apk update || { sed -i 's|https://|http://|g' /etc/apk/repositories; apk update; } || return 1
@@ -24,6 +25,7 @@ step_packages() {
     busybox | head -1
 }
 
+# shellcheck disable=SC2329 # called as "step_$step"
 step_probe() {
     {
         echo "## Guest filesystem capabilities"
@@ -40,14 +42,16 @@ step_probe() {
         python3 "$src/tools/session-journal/tests/shellcost.py" 200
     } >"$out/shellcost.md" || rc=1
     cat "$out/shellcost.md"
-    return $rc
+    return "$rc"
 }
 
+# shellcheck disable=SC2329 # called as "step_$step"
 step_snapshot() {
     cd "$src/tools/snapshot/tests" || return 1
     TSNAP_REPORT=$out/snapshot-report.md python3 -m unittest -v test_snapshot 2>&1
 }
 
+# shellcheck disable=SC2329 # called as "step_$step"
 step_journal() {
     cd "$src/tools/session-journal/tests" || return 1
     TJ_REPORT=$out/journal-report.md python3 -m unittest -v test_journal 2>&1
@@ -58,4 +62,4 @@ case $step in
     *) echo "unknown step $step"; rc=2 ;;
 esac
 echo "__STEP_STATUS $rc"
-exit $rc
+exit "$rc"

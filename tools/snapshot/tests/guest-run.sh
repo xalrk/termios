@@ -6,15 +6,23 @@
 #
 # Expects, relative to the repository root, build-arm64-linux/ish and an
 # Alpine fakefs in alpine-arm64-fakefs (override with ISH_BIN and ROOTFS).
-# The repository is bind-mounted read-only at /mnt/src and WORKDIR/out
-# read-write at /mnt/out. Reports land in WORKDIR/out. Default steps:
-# packages probe snapshot journal.
+# The two tool directories are copied to WORKDIR/src, which is bind-mounted
+# read-only at /mnt/src, and WORKDIR/out read-write at /mnt/out. Reports
+# land in WORKDIR/out. Default steps: packages probe snapshot journal.
+#
+# The repository itself is not bind-mounted: the fakefs lives inside it, and
+# a bind mount of an ancestor of the fakefs resolves one directory too high
+# (the relative link that fakefs_bind_mount creates has one ".." too many).
 set -u
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd -P)
 mkdir -p "$1/out"
 work=$(cd "$1" && pwd -P)
 out=$work/out
+src=$work/src
+rm -rf "$src"
+mkdir -p "$src/tools"
+cp -R "$repo/tools/snapshot" "$repo/tools/session-journal" "$src/tools/"
 ish=${ISH_BIN:-$repo/build-arm64-linux/ish}
 rootfs=${ROOTFS:-$repo/alpine-arm64-fakefs}
 timeout_s=${GUEST_STEP_TIMEOUT:-2400}
@@ -30,7 +38,7 @@ for step in "$@"; do
     start=$(date +%s)
     # A pipe as standard input: the guest shell must not wait on the runner's
     # terminal. Emulator diagnostics on standard error go to the log too.
-    : | ISH_BIND_MOUNTS="/mnt/src=$repo:ro,/mnt/out=$out:rw" timeout "$timeout_s" \
+    : | ISH_BIND_MOUNTS="/mnt/src=$src:ro,/mnt/out=$out:rw" timeout "$timeout_s" \
         "$ish" -f "$rootfs" /bin/sh /mnt/src/tools/snapshot/tests/guest-steps.sh "$step" "$nameserver" \
         >"$out/step-$step.log" 2>&1
     rc=$?
@@ -41,6 +49,6 @@ for step in "$@"; do
         [ $rc -ne 0 ] || rc=1
     fi
     echo "== guest step $step: status $rc ($(( $(date +%s) - start )) s)"
-    [ $rc -eq 0 ] || failures=$((failures + 1))
+    [ "$rc" -eq 0 ] || failures=$((failures + 1))
 done
 [ $failures -eq 0 ] || { echo "guest steps failed: $failures"; exit 1; }
