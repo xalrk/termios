@@ -178,3 +178,25 @@ test('modifyOtherKeys is set, reset, disabled and queried', () => {
     assert.equal(helpers.modifyOtherKeysCsi(state, '>', 'm', [1, 2]), null);
     assert.equal(state.modifyOtherKeys, 0);
 });
+
+test('taps are short and still', () => {
+    const start = {x: 10, y: 10, time: 1000};
+    assert.equal(helpers.isTap(start, {x: 14, y: 16, time: 1200}), true);
+    assert.equal(helpers.isTap(start, {x: 30, y: 10, time: 1200}), false);
+    assert.equal(helpers.isTap(start, {x: 10, y: 10, time: 1700}), false);
+    assert.equal(helpers.isTap(null, {x: 10, y: 10, time: 1100}), false);
+    assert.equal(helpers.isTap(start, null), false);
+});
+
+test('points map to clamped viewport cells', () => {
+    const rect = {left: 4, top: 20};
+    assert.deepEqual(helpers.cellAtPoint(4, 20, rect, 7, 16, 80, 24), {col: 0, row: 0, x: 0, y: 0});
+    assert.deepEqual(helpers.cellAtPoint(4 + 7 * 9 + 3, 20 + 16 * 4 + 15, rect, 7, 16, 80, 24),
+        {col: 9, row: 4, x: 66, y: 79});
+    assert.deepEqual(helpers.cellAtPoint(5000, 5000, rect, 7, 16, 80, 24).col, 79);
+    assert.deepEqual(helpers.cellAtPoint(5000, 5000, rect, 7, 16, 80, 24).row, 23);
+    assert.deepEqual(helpers.cellAtPoint(0, 0, rect, 7, 16, 80, 24), {col: 0, row: 0, x: 0, y: 0});
+    assert.equal(helpers.cellAtPoint(1, 1, null, 7, 16, 80, 24), null);
+    assert.equal(helpers.cellAtPoint(1, 1, rect, 0, 16, 80, 24), null);
+    assert.equal(helpers.cellAtPoint(NaN, 1, rect, 7, 16, 80, 24), null);
+});

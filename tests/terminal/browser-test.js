@@ -329,6 +329,31 @@ async function main() {
             expectEqual(position, [6, 2], 'cursor after the last chunk');
         });
 
+        await check('a tap clicks when mouse reporting is on, and only then', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const tap = async (x, y) => {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            };
+            const [x, y] = await cellPoint(4, 2);
+            await tap(x, y);
+            expectEqual(await inputs(), '', 'no click without mouse reporting');
+            expectEqual((await named('focus')).length, 1, 'tap still focuses');
+            await write(`${ESC}[?1000h${ESC}[?1006h`);
+            await settle();
+            await clear();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[<0;5;3M${ESC}[<0;5;3m`, 'SGR click');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[M ${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}${ESC}[M#${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}`, 'X10 encoding click');
+            await write(`${ESC}[?1000l`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

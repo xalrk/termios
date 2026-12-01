@@ -175,7 +175,30 @@ const TerminalBridgeHelpers = (() => {
         return '';
     }
 
+    // Whether a touch from start to end is a tap: one finger, short, still.
+    function isTap(start, end, maxMove = 10, maxDuration = 500) {
+        if (!start || !end)
+            return false;
+        return Math.hypot(end.x - start.x, end.y - start.y) <= maxMove && end.time - start.time <= maxDuration;
+    }
+
+    // The 0-based viewport cell under a point, clamped to the grid, with the
+    // point in pixels from the screen's top left (for SGR pixel mode).
+    function cellAtPoint(x, y, rect, cellWidth, cellHeight, cols, rows) {
+        if (!rect || !(cellWidth > 0) || !(cellHeight > 0) || !Number.isFinite(x) || !Number.isFinite(y))
+            return null;
+        const px = Math.max(0, x - rect.left);
+        const py = Math.max(0, y - rect.top);
+        return {
+            col: Math.max(0, Math.min(cols - 1, Math.floor(px / cellWidth))),
+            row: Math.max(0, Math.min(rows - 1, Math.floor(py / cellHeight))),
+            x: Math.round(px),
+            y: Math.round(py),
+        };
+    }
+
     return {
+        isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
     };
@@ -579,16 +602,28 @@ if (typeof module === 'object' && module.exports)
     }
 
     function installFocusBridge() {
+        let touchStart = null;
         terminalElement.addEventListener('touchstart', (event) => {
+            const touch = event.touches.length === 1 ? event.touches[0] : null;
+            touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             if (!term.hasSelection())
                 event.preventDefault();
         }, {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
+            const touch = event.changedTouches[0];
+            const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
+            const tap = TerminalBridgeHelpers.isTap(touchStart, end);
+            touchStart = null;
             if (term.hasSelection())
                 term.clearSelection();
+            else if (tap)
+                clickAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();
             native.focus();
+        }, {capture: true});
+        terminalElement.addEventListener('touchcancel', () => {
+            touchStart = null;
         }, {capture: true});
         terminalElement.addEventListener('mousedown', (event) => {
             event.preventDefault();
@@ -597,6 +632,27 @@ if (typeof module === 'object' && module.exports)
         }, {capture: true});
         terminalElement.addEventListener('focus', () => native.syncFocus());
         terminalElement.addEventListener('blur', () => native.syncFocus());
+    }
+
+    // A tap is a left click for a program with mouse reporting on, sent in
+    // the program's mouse encoding. Long-press still selects text.
+    function clickAt(x, y) {
+        if (term.modes.mouseTrackingMode === 'none')
+            return false;
+        const mouse = term._core?.coreMouseService;
+        const screen = terminalElement.querySelector('.xterm-screen');
+        const size = getCellSize();
+        const cell = TerminalBridgeHelpers.cellAtPoint(x, y, screen?.getBoundingClientRect(),
+            size.width, size.height, term.cols, term.rows);
+        if (!mouse || !cell)
+            return false;
+        for (const action of [1, 0]) { // press, release
+            mouse.triggerMouseEvent({
+                col: cell.col, row: cell.row, x: cell.x, y: cell.y,
+                button: 0, action, ctrl: false, alt: false, shift: false,
+            });
+        }
+        return true;
     }
 
     // Unicode 15 widths with grapheme clusters, so emoji (including ZWJ
