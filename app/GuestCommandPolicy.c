@@ -19,12 +19,17 @@ static const char *const web_actions[] = {
     "hide", "close", "sessions", NULL,
 };
 
+static const char *const clipboard_actions[] = {"get", "set", NULL};
+
 static const struct guest_command_rule rules[] = {
     NONE("termios"),
     NONE("version"),
     NONE("help"),
     NONE("permissions"),
     DISPATCH("info", GUEST_CAP_INFO),
+    DISPATCH("facts", GUEST_CAP_INFO),
+    ACTIONS("clipboard", clipboard_actions),
+    DISPATCH("serve", GUEST_CAP_SERVE),
     HANDLER("open"),
     DISPATCH("notify", GUEST_CAP_NOTIFY),
     ACTIONS("keepalive", keepalive_actions),
@@ -172,6 +177,8 @@ void guest_command_plan(const struct guest_command_rule *rule, int argc, char **
     }
     if (rule->actions == keepalive_actions)
         plan_keepalive(action, argc, argv, plan);
+    else if (rule->actions == clipboard_actions)
+        ask(plan, strcmp(action, "get") == 0 ? GUEST_CAP_CLIPBOARD_READ : GUEST_CAP_CLIPBOARD_WRITE);
     else if (strcmp(action, "open") == 0 || strcmp(action, "goto") == 0)
         plan_navigation(argc, argv, plan);
     else

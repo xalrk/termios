@@ -131,6 +131,11 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs load pages from the network in a scriptable web view; remembered hosts load without asking.",
         GUEST_LEVEL_SESSION, OFF_SESSION, GUEST_KEY_HOST, OFF_ALWAYS,
         .offer_session = true, .auth_always = true, .flash = true},
+    // Guest programs can open listening sockets themselves; this covers the
+    // command that does it for them.
+    PROVISIONAL(GUEST_CAP_SERVE, "serve", "serve", "Serve files over HTTP",
+        "Programs serve a guest directory over HTTP on this device, or with -a on the local network.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
 #undef PROVISIONAL
 };
 
