@@ -6,9 +6,6 @@ name: Release
 # also creates the GitHub release and updates apps.json on the source branch.
 
 on:
-  push:
-    branches:
-      - feature/release-source
   workflow_dispatch:
     inputs:
       version:
