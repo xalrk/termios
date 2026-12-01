@@ -114,7 +114,10 @@
         allowTransparency: true,
         scrollback: 10000,
         convertEol: false,
-        disableStdin: true,  // iOS handles text input natively
+        // Keyboard input comes from TerminalView, and the hidden textarea is
+        // made read-only below. Stdin stays enabled so that xterm.js can
+        // answer the program: device attribute and cursor position reports,
+        // colour queries, mouse reports.
         allowProposedApi: true,
         overviewRuler: {width: 0},
         smoothScrollDuration: 0,
