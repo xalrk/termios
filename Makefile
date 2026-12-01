@@ -47,6 +47,7 @@ help:
 	@echo "  make test-arm64-flock-nb           Run flock error values (contended LOCK_NB, invalid operation)"
 	@echo "  make test-arm64-rwv2               Run preadv2/pwritev2 offset handling (offset -1 on pipes and files)"
 	@echo "  make test-arm64-symlink-types      Run link and special-file types from getdents64, stat and open"
+	@echo "  make test-arm64-thread-churn       Run thread create/join and exit while other threads spin"
 	@echo "  make test-arm64-load64-fault-pc    Run precise-PC load/retry regression gate"
 	@echo "  make test-arm64-upstream          Run imported correctness, lifetime and failure-injection gates"
 	@echo "  make test-arm64-internal-continue-fixtures"
@@ -257,6 +258,11 @@ test-arm64-rwv2: build-arm64-linux
 test-arm64-symlink-types: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-symlink-types.sh
+
+.PHONY: test-arm64-thread-churn
+test-arm64-thread-churn: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	bash tests/arm64/threads/run-thread-churn.sh
 
 .PHONY: test-arm64-lseek-width
 test-arm64-lseek-width: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
