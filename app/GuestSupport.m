@@ -105,6 +105,24 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
     }
 }
 
+NSString *guest_url_refusal(NSURL *url, bool other_apps) {
+    static NSSet<NSString *> *denied;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
+                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
+                @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
+    });
+    NSString *scheme = url.scheme.lowercaseString;
+    if (url == nil || scheme.length == 0)
+        return @"not a URL";
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+        return url.host.length > 0 ? nil : @"no host in the URL";
+    if ([denied containsObject:scheme])
+        return [NSString stringWithFormat:@"%@: URLs are never opened for the guest", scheme];
+    return other_apps ? nil : @"only http and https URLs can be opened without -a";
+}
+
 int guest_open_url(NSURL *url, double seconds) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block BOOL opened = NO;
@@ -123,6 +141,43 @@ NSString *guest_query_value(NSString *value) {
     NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
             @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
     return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
+}
+
+bool guest_stdout_is_terminal(void) {
+    lock(&current->files->lock);
+    struct fd *fd = fdtable_get(current->files, 1);
+    if (fd != NULL)
+        fd_retain(fd);
+    unlock(&current->files->lock);
+    if (fd == NULL)
+        return false;
+    struct statbuf stat;
+    bool terminal = fd->mount != NULL && fd->mount->fs->fstat != NULL && fd->mount->fs->fstat(fd, &stat) == 0 &&
+            (stat.mode & S_IFMT) == S_IFCHR;
+    fd_close(fd);
+    return terminal;
+}
+
+NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit) {
+    static NSCharacterSet *controls, *with_bidi;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableCharacterSet *set = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0x00, 0x20)];
+        [set addCharactersInRange:NSMakeRange(0x7f, 0x21)];
+        [set removeCharactersInString:@"\n\t"];
+        controls = [set copy];
+        [set addCharactersInRange:NSMakeRange(0x200e, 2)];
+        [set addCharactersInRange:NSMakeRange(0x202a, 5)];
+        [set addCharactersInRange:NSMakeRange(0x2066, 4)];
+        [set addCharactersInString:@"\u061c"];
+        with_bidi = [set copy];
+    });
+    NSString *clean = [[text componentsSeparatedByCharactersInSet:bidi ? with_bidi : controls]
+            componentsJoinedByString:@""];
+    if (limit > 0 && clean.length > limit)
+        clean = [[clean substringToIndex:[clean rangeOfComposedCharacterSequenceAtIndex:limit].location]
+                stringByAppendingString:@"…"];
+    return clean;
 }
 
 void guest_print_json(int fd, NSDictionary *object) {

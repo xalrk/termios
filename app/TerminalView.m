@@ -10,6 +10,9 @@
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestCommandsSupport.h"
+#endif
 
 #include <math.h>
 
@@ -328,8 +331,14 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         [self.scrollbarView setContentOffset:CGPointMake(0, newOffset) animated:NO];
         self.updatingTerminalScroll = NO;
     } else if ([message.name isEqualToString:@"openLink"]) {
-        if ([message.body isKindOfClass:NSString.class])
-            [UIApplication openURL:message.body];
+        if ([message.body isKindOfClass:NSString.class]) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+            // Terminal output is under guest control (a hyperlink hides its
+            // target), so links follow the same policy as termios open.
+            if (guest_url_refusal([NSURL URLWithString:message.body], false) == nil)
+#endif
+                [UIApplication openURL:message.body];
+        }
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;

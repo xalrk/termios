@@ -16,6 +16,7 @@
 // Input travels percent-encoded inside the URL; larger input goes through the
 // clipboard (-p).
 #define SHORTCUT_INPUT_LIMIT ((size_t) 64 << 10)
+#define SHORTCUT_RESULT_LIMIT ((NSUInteger) 1 << 20)
 
 @interface TermiosShortcutWait : NSObject
 @property dispatch_semaphore_t done;
@@ -36,6 +37,9 @@ BOOL guest_commands_handle_url(NSURL *url) {
     NSArray<NSString *> *parts = url.pathComponents;
     if (parts.count != 4 || ![parts[1] isEqualToString:@"shortcut"])
         return NO;
+    // Only the documented outcomes complete a pending run.
+    if (![@[@"success", @"cancel", @"error"] containsObject:parts[3]])
+        return YES;
     TermiosShortcutWait *wait = shortcut_waits[parts[2]];
     if (wait == nil)
         return YES; // a run that already timed out
@@ -153,8 +157,20 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_BACKGROUND;
         }
         if ([outcome isEqualToString:@"success"]) {
-            if (wait.result.length > 0)
-                dprintf(stdout_fd, "%s\n", wait.result.UTF8String);
+            // The result is the shortcut's output, possibly fetched from
+            // anywhere: limited in size, and without control characters when
+            // it goes to a terminal.
+            NSString *result = wait.result;
+            NSData *bytes = [result dataUsingEncoding:NSUTF8StringEncoding];
+            if (bytes.length > SHORTCUT_RESULT_LIMIT) {
+                dprintf(stderr_fd, "%s: result larger than 1 MiB; printing the first 1 MiB\n", name);
+                result = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0, SHORTCUT_RESULT_LIMIT)]
+                                               encoding:NSUTF8StringEncoding] ?: @"";
+            }
+            if (guest_stdout_is_terminal())
+                result = guest_clean_text(result, false, 0);
+            if (result.length > 0)
+                dprintf(stdout_fd, "%s\n", result.UTF8String);
             return 0;
         }
         if ([outcome isEqualToString:@"cancel"])
@@ -163,7 +179,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             dprintf(stderr_fd, "%s: cannot open the Shortcuts app\n", name);
         else
             dprintf(stderr_fd, "%s: %s\n", name, wait.errorMessage.length > 0 ?
-                    wait.errorMessage.UTF8String : "the shortcut failed");
+                    guest_clean_text(wait.errorMessage, true, 500).UTF8String : "the shortcut failed");
         return 2;
     }
 }

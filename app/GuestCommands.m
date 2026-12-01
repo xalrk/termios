@@ -28,7 +28,8 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dprintf(stdout_fd, "usage: %s [-a] URL\nOpens an http or https URL in the system browser;\n"
-                "-a also allows other apps' URL schemes, except file: and javascript:.\n", name);
+                "-a also allows other apps' URL schemes, except a fixed list that includes\n"
+                "Shortcuts, installers, settings, termios, file and javascript.\n", name);
         return 0;
     }
     __block bool any_scheme = false;
@@ -44,16 +45,9 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     const char *address = positional[0];
     @autoreleasepool {
         NSURL *url = [NSURL URLWithString:guest_string(address)];
-        NSString *scheme = url.scheme.lowercaseString;
-        bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
-        bool forbidden = scheme.length == 0 || [scheme isEqualToString:@"file"] ||
-                [scheme isEqualToString:@"javascript"];
-        if (url == nil || forbidden || !(web || any_scheme)) {
-            if (any_scheme)
-                dprintf(stderr_fd, "%s: not a URL that can be opened (file: and javascript: are refused): %s\n",
-                        name, address);
-            else
-                dprintf(stderr_fd, "%s: only http and https URLs can be opened without -a: %s\n", name, address);
+        NSString *refusal = guest_url_refusal(url, any_scheme);
+        if (refusal != nil) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, refusal.UTF8String, address);
             return GUEST_EXIT_USAGE;
         }
         // Permission check point: capability "open", target the URL (scheme and

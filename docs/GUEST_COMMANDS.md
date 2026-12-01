@@ -98,10 +98,16 @@ xdg-open [-a] URL
 
 Opens an `http` or `https` URL in the system browser. Programs that open a
 sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
-another app's scheme, such as `mailto:` or `shortcuts:`, is opened as well, in
-the app registered for it; `file:` and `javascript:` URLs are always refused.
-Other schemes without `-a`, file paths and malformed URLs are refused with exit
-status 2. The command returns 0 when the system opens the URL, 1 when it
+another app's scheme, such as `mailto:`, is opened as well, in the app
+registered for it. Some schemes are always refused, with or without `-a`,
+because they run actions or install software, or reach settings or TermiOS
+itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
+`livecontainer3`, `sidestore`, `altstore`, `itms-services`, `prefs`,
+`app-prefs`, `termios`, `file`, `javascript`, `data`, `blob` and `about`.
+Shortcuts and installers are reached only through `termios shortcut` and
+`termios install-ipa`. Refused schemes, other schemes without `-a`, file paths
+and malformed URLs exit with status 2. Links tapped in the terminal follow the
+same rules as `termios open` without `-a`. The command returns 0 when the system opens the URL, 1 when it
 declines (for example when no app handles the scheme), and 0 with a message
 when the system gives no answer within 10 seconds.
 

@@ -54,12 +54,24 @@ bool guest_cancelled(void);
 // Runs a command handler with guest signals delivered as cancellation.
 int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
         int stdin_fd, int stdout_fd, int stderr_fd);
+// The URL policy shared by every path that opens a URL for the guest: http and
+// https always; other schemes only when other_apps is true, and never the
+// hard-denied ones (Shortcuts, installers, settings, TermiOS itself, file,
+// javascript, data, blob, about), which are reachable only through their own
+// commands. Returns nil when allowed, or the reason.
+NSString *guest_url_refusal(NSURL *url, bool other_apps);
 // Opens a URL with the system; 0 when opened, 1 when declined, or
 // GUEST_EXIT_TIMEOUT without an answer within seconds.
 int guest_open_url(NSURL *url, double seconds);
 // Percent-encodes everything except unreserved characters, for query values
 // that may contain '&', '=', '?' or whole URLs.
 NSString *guest_query_value(NSString *value);
+// True when the guest's own stdout is a terminal (a character device).
+bool guest_stdout_is_terminal(void);
+// Removes C0 and C1 control characters except newline and tab, and with
+// bidi true also the bidirectional formatting characters; then shortens the
+// text to at most limit characters (0 for no limit).
+NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
