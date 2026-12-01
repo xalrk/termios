@@ -41,9 +41,13 @@ nameserver=$(awk '/^nameserver/ { print $2; exit }' /run/systemd/resolve/resolv.
 cat >"$share/steps.sh" <<'EOF'
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
-export TERMIOS_REMOTE_TIMINGS=1
-now() { date +%s.%N 2>/dev/null || date +%s; }
-elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
+# The host stamps every output line with its own clock; "@@ begin X" and
+# "@@ end X" lines delimit a measured interval.
+mark() { echo "@@ $1 $2"; }
+clock_probe() {
+    echo "guest date: $(date +%s.%N)"
+    python3 -c 'import time; a = time.time(); b = time.monotonic(); print("guest python time:", a, "monotonic:", b)'
+}
 
 step_packages() {
     printf 'nameserver %s\n' "$1" >/etc/resolv.conf
@@ -73,18 +77,16 @@ CFG
     ssh -V
     rsync --version | head -1
     python3 --version
-    t0=$(now); python3 -c pass; t1=$(now)
-    echo "python startup: $(elapsed "$t0" "$t1") s"
-    t0=$(now); termios-remote --version; t1=$(now)
-    echo "termios-remote --version: $(elapsed "$t0" "$t1") s"
+    clock_probe
+    mark begin python-startup; python3 -c pass; mark end python-startup
+    mark begin termios-remote-version; termios-remote --version; mark end termios-remote-version
 }
 
 step_ssh() {
-    t0=$(now)
+    mark begin plain-ssh
     ssh -F /root/.ssh/trr_config -o BatchMode=yes trr-test 'echo ssh-ok; uname -m'
     rc=$?
-    t1=$(now)
-    echo "plain ssh round trip: $(elapsed "$t0" "$t1") s"
+    mark end plain-ssh
     return $rc
 }
 
@@ -113,8 +115,7 @@ step_smoke() {
     [ "$(cat out.txt)" = generated ] || { echo "copy back failed"; return 1; }
     echo "copy back: ok"
     for i in 1 2 3 4 5; do
-        t0=$(now); termios-remote run -q -- true; t1=$(now)
-        echo "no-change run $i: $(elapsed "$t0" "$t1") s"
+        mark begin "no-change-run-$i"; termios-remote run -q -- true; mark end "no-change-run-$i"
     done
     termios-remote run --timings -q -- true
     termios-remote start --name gjob --backend nohup -- sh -c 'sleep 2; echo job-done >job.txt' || return 1
@@ -152,63 +153,85 @@ lua_tree() {
 step_lua_local() {
     lua_tree /root/lua-local || return 1
     cd /root/lua-local/lua-5.4.7 || return 1
-    t0=$(now)
+    mark begin lua-guest-local
     make -j4 linux >/root/lua-local/build.log 2>&1
     rc=$?
-    t1=$(now)
+    mark end lua-guest-local
     tail -3 /root/lua-local/build.log
-    echo "LUA_LOCAL_SECONDS=$(elapsed "$t0" "$t1") rc=$rc"
+    echo "local build status $rc"
     [ $rc -eq 0 ] && ./src/lua -e 'print("guest-built lua runs: " .. _VERSION)'
 }
 
 step_lua_remote() {
     lua_tree /root/lua-remote || return 1
     cd /root/lua-remote/lua-5.4.7 || return 1
-    t0=$(now)
+    mark begin lua-remote-cold
     termios-remote run --timings -- make -j4 linux >/root/lua-remote/build.log 2>/root/lua-remote/build.err
     rc=$?
-    t1=$(now)
+    mark end lua-remote-cold
     tail -3 /root/lua-remote/build.log
     cat /root/lua-remote/build.err
-    echo "LUA_REMOTE_SECONDS=$(elapsed "$t0" "$t1") rc=$rc"
+    echo "remote build status $rc"
     touch src/lapi.c
-    t0=$(now)
+    mark begin lua-remote-incremental
     termios-remote run --timings -- make -j4 linux >/dev/null 2>/root/lua-remote/build2.err
     rc2=$?
-    t1=$(now)
+    mark end lua-remote-incremental
     cat /root/lua-remote/build2.err
-    echo "LUA_REMOTE_INCREMENTAL_SECONDS=$(elapsed "$t0" "$t1") rc=$rc2"
+    echo "incremental remote build status $rc2"
     [ $rc -eq 0 ] && [ $rc2 -eq 0 ] && test -x src/lua
 }
 
 step_lua_container() {
     lua_tree /root/lua-ct || return 1
     cd /root/lua-ct/lua-5.4.7 || return 1
-    t0=$(now)
+    mark begin lua-remote-container
     termios-remote run --timings --image "$1" -- make -j4 linux >/root/lua-ct/build.log 2>/root/lua-ct/build.err
     rc=$?
-    t1=$(now)
+    mark end lua-remote-container
     cat /root/lua-ct/build.err
-    echo "LUA_CONTAINER_SECONDS=$(elapsed "$t0" "$t1") rc=$rc"
+    echo "container build status $rc"
     [ $rc -eq 0 ] && ./src/lua -e 'print("container-built lua runs in the guest: " .. _VERSION)'
 }
 
 "step_$@"
 EOF
 
+# Stamp each line with the host clock: "SECONDS.NANOS line".
+stamp() {
+    while IFS= read -r line; do
+        printf '%s %s\n' "$(date +%s.%N)" "$line"
+    done
+}
+
+# Durations of "@@ begin X" / "@@ end X" pairs in a stamped log.
+durations() {
+    awk '$2 == "@@" && $3 == "begin" { t[$4] = $1 }
+         $2 == "@@" && $3 == "end" && ($4 in t) { printf "%s %.2f\n", $4, $1 - t[$4] }' "$@"
+}
+
 guest() {
     name=$1
     shift
     printf '\n## %s\n\n```\n' "$name" >>"$report"
     start=$(date +%s)
-    ISH_BIND_MOUNTS="/mnt/share=$share:rw" timeout "$timeout_s" \
-        "$ish" -f "$rootfs" /bin/sh /mnt/share/steps.sh "$name" "$@" >"$work/$name.log" 2>&1
-    rc=$?
+    # stdin is a pipe: host /dev/null as guest stdin makes guest poll() fail
+    # with EPERM (the host epoll backend refuses character devices without
+    # poll support).
+    { : | ISH_BIND_MOUNTS="/mnt/share=$share:rw" timeout "$timeout_s" \
+        "$ish" -f "$rootfs" /bin/sh /mnt/share/steps.sh "$name" "$@" 2>&1
+      echo "__GUEST_STATUS $?"; } | stamp >"$work/$name.log"
+    rc=$(awk '$2 == "__GUEST_STATUS" { print $3 }' "$work/$name.log")
+    rc=${rc:-1}
     end=$(date +%s)
-    cat "$work/$name.log" >>"$report"
-    printf '```\n\nstatus %s, %s s wall time\n' "$rc" "$((end - start))" >>"$report"
+    {
+        cut -d' ' -f2- "$work/$name.log" | grep -v '^__GUEST_STATUS'
+        durations "$work/$name.log" | sed 's/^/measured: /'
+        printf '```\n\nstatus %s, %s s wall time\n' "$rc" "$((end - start))"
+    } >>"$report"
     echo "== guest step $name: status $rc ($((end - start)) s)"
-    tail -40 "$work/$name.log"
+    cut -d' ' -f2- "$work/$name.log" | tail -40
+    durations "$work/$name.log"
     if [ "$rc" -ne 0 ]; then
         failures=$((failures + 1))
     fi
@@ -237,9 +260,9 @@ make -C "$work/lua-native/lua-5.4.7" -j4 linux >/dev/null 2>&1
 t1=$(date +%s.%N)
 native=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.2f", b - a }')
 
-lua_local=$(sed -n 's/^LUA_LOCAL_SECONDS=\([0-9.]*\).*/\1/p' "$work/lua_local.log")
-lua_remote=$(sed -n 's/^LUA_REMOTE_SECONDS=\([0-9.]*\).*/\1/p' "$work/lua_remote.log")
-lua_incr=$(sed -n 's/^LUA_REMOTE_INCREMENTAL_SECONDS=\([0-9.]*\).*/\1/p' "$work/lua_remote.log")
+lua_local=$(durations "$work/lua_local.log" | awk '$1 == "lua-guest-local" { print $2 }')
+lua_remote=$(durations "$work/lua_remote.log" | awk '$1 == "lua-remote-cold" { print $2 }')
+lua_incr=$(durations "$work/lua_remote.log" | awk '$1 == "lua-remote-incremental" { print $2 }')
 {
     printf '\n## Lua 5.4.7 build (make -j4 linux)\n\n'
     printf '| Where | Seconds |\n|---|---|\n'
@@ -248,7 +271,7 @@ lua_incr=$(sed -n 's/^LUA_REMOTE_INCREMENTAL_SECONDS=\([0-9.]*\).*/\1/p' "$work/
     printf '| Guest, termios-remote run (one file changed) | %s |\n' "${lua_incr:-failed}"
     if [ -f "$work/lua_container.log" ]; then
         printf '| Guest, termios-remote run in an Alpine container | %s |\n' \
-            "$(sed -n 's/^LUA_CONTAINER_SECONDS=\([0-9.]*\).*/\1/p' "$work/lua_container.log")"
+            "$(durations "$work/lua_container.log" | awk '$1 == "lua-remote-container" { print $2 }')"
     fi
     printf '| Runner, native make | %s |\n' "$native"
     if [ -n "$lua_local" ] && [ -n "$lua_remote" ]; then
