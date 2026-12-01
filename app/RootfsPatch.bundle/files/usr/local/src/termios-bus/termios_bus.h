@@ -125,6 +125,8 @@ static inline int tb_check_guest_hdr(const struct tb_hdr *h) {
         case TB_DATA:
             if (h->flags & ~TB_F_EOF)
                 return -71;
+            if (h->len == 0 && !(h->flags & TB_F_EOF))
+                return -71; // empty data says nothing and would cost a work item
             return 0;
         case TB_CREDIT:
             if (h->flags || h->len || h->arg == 0)

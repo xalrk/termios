@@ -497,6 +497,34 @@ static void test_defer_timing(void) {
     free(f);
 }
 
+// H3: empty DATA is a protocol error, and queued work is bounded even while
+// a decision keeps a channel's items parked.
+static void test_work_bound(void) {
+    struct fd *fd = h_open(true);
+    CHECK(h_open_chan(fd, 1, false, "test.echo", "stream", "{}", 0) > 0, "open");
+    CHECK(h_frame(fd, TB_DATA, 0, 1, 0, NULL, 0) == _EPROTO, "empty DATA refused");
+    h_close(fd);
+
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/stream", 1);
+    setenv("HOSTBUS_TEST_DEFER_MS", "400", 1);
+    fd = h_open(true);
+    CHECK(h_open_chan(fd, 1, false, "test.echo", "stream", "{}", 0) > 0, "deferred open");
+    int accepted = 0;
+    ssize_t r;
+    while ((r = h_frame(fd, TB_DATA, 0, 1, 0, "z", 1)) == TB_HDR_SIZE + 1)
+        accepted++;
+    CHECK(r == _EAGAIN && accepted == 255, "work cap: %d accepted, then %zd", accepted, r);
+    CHECK(!(fd->ops->poll(fd) & POLL_WRITE), "not writable at the cap");
+    CHECK(h_frame(fd, TB_CREDIT, 0, 1, 10, NULL, 0) == TB_HDR_SIZE, "CREDIT still accepted");
+    uint64_t deadline = h_now_ms() + 3000;
+    while ((r = h_frame(fd, TB_DATA, 0, 1, 0, "z", 1)) == _EAGAIN && h_now_ms() < deadline)
+        h_sleep_ms(5);
+    CHECK(r == TB_HDR_SIZE + 1, "writes resume after the decision, got %zd", r);
+    h_close(fd);
+    unsetenv("HOSTBUS_TEST_DEFER");
+    unsetenv("HOSTBUS_TEST_DEFER_MS");
+}
+
 static void test_open_close_balance(void) {
     for (int i = 0; i < 400; i++) {
         if (atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed))
@@ -526,6 +554,7 @@ int main(void) {
     test_concurrency();
     test_close_wakes_sleepers();
     test_defer_timing();
+    test_work_bound();
     test_open_close_balance();
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));

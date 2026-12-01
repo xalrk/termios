@@ -26,6 +26,7 @@
 #define HB_MAX_CHANNELS 64           // stream and event channels per connection
 #define HB_MAX_SLOTS 64              // unanswered calls and requests
 #define HB_MAX_ERRSLOTS 64           // unread errors for frames with no reply slot
+#define HB_MAX_WORK 256              // queued or parked OPEN, REQUEST and DATA items
 #define HB_QUEUE_LIMIT (4u << 20)    // DATA and EVENT bytes queued per connection
 #define HB_MAX_WINDOW (1u << 20)     // credit cap per channel and direction
 #define HB_MAX_SERVICES 64
@@ -43,6 +44,7 @@ struct hb_work {
     enum hb_work_type type;
     struct hostbus_chan *chan;
     bool embedded;   // part of the channel; never freed, holds no reference
+    bool counted;    // counts against the connection's HB_MAX_WORK
     bool decided;    // a deferred policy decision is attached
     int decision;
     uint64_t token;
@@ -123,6 +125,7 @@ struct hb_conn {
     struct fd *fd;  // NULL once the last descriptor closed
     int wakers;
     int sleepers;   // threads waiting in read or write; close waits for them
+    unsigned n_work;   // queued and parked work items from guest frames
     bool dead, broken;
     struct list chans;
     struct list out;
@@ -260,9 +263,21 @@ static struct hb_work *work_new(enum hb_work_type type, struct hostbus_chan *cha
     return w;
 }
 
+static void conn_wake(struct hb_conn *conn, int events);
+
 static void work_free(struct hb_work *w) {
     if (w->embedded)
         return;
+    if (w->counted) {
+        struct hb_conn *conn = w->chan->conn;
+        lock(&conn->lock);
+        bool was_full = conn->n_work-- >= HB_MAX_WORK;
+        if (was_full)
+            notify(&conn->cond);
+        unlock(&conn->lock);
+        if (was_full)
+            conn_wake(conn, POLL_WRITE);
+    }
     if (w->chan)
         hostbus_chan_release(w->chan);
     free(w);
@@ -568,9 +583,19 @@ static bool needs_slot(const struct tb_hdr *h) {
     return (h->type == TB_OPEN && (h->flags & TB_F_CALL)) || h->type == TB_REQUEST;
 }
 
+// OPEN, REQUEST and DATA queue a work item; their number is bounded.
+static bool counts_work(const struct tb_hdr *h) {
+    return h->type == TB_OPEN || h->type == TB_REQUEST || h->type == TB_DATA;
+}
+
+static bool frame_would_block(struct hb_conn *conn) {
+    return (needs_slot(&conn->h) && conn->n_slots >= HB_MAX_SLOTS) ||
+        (counts_work(&conn->h) && conn->n_work >= HB_MAX_WORK);
+}
+
 static bool conn_writable(struct hb_conn *conn) {
     return !conn->broken && !conn->held_blocked && conn->n_slots < HB_MAX_SLOTS &&
-        conn->n_errslots < HB_MAX_ERRSLOTS;
+        conn->n_errslots < HB_MAX_ERRSLOTS && conn->n_work < HB_MAX_WORK;
 }
 
 static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller) {
@@ -649,6 +674,8 @@ static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller)
     }
 
     w->type = W_OPEN;
+    w->counted = true;
+    conn->n_work++;
     w->data = (uint8_t *) (w + 1);
     w->chan = chan;
     hostbus_chan_retain(chan);
@@ -687,6 +714,8 @@ static int admit_request(struct hb_conn *conn, const struct hostbus_caller *call
     r->binary = h->flags & TB_F_BINARY;
     list_add_tail(&chan->reqs, &r->link);
     conn->n_slots++;
+    w->counted = true;
+    conn->n_work++;
     w->id = h->arg;
     w->caller = *caller;
     w->binary = r->binary;
@@ -710,6 +739,8 @@ static int admit_data(struct hb_conn *conn) {
     struct hb_work *w = work_new(W_DATA, chan, h->len);
     if (w == NULL)
         return _ENOMEM;
+    w->counted = true;
+    conn->n_work++;
     chan->in_credit -= h->len;
     chan->bytes_in += h->len;
     if (h->flags & TB_F_EOF)
@@ -764,6 +795,8 @@ static int admit_credit(struct hb_conn *conn) {
 }
 
 static int admit(struct hb_conn *conn, const struct hostbus_caller *caller) {
+    if (counts_work(&conn->h) && conn->n_work >= HB_MAX_WORK)
+        return HB_BLOCK;
     switch (conn->h.type) {
         case TB_OPEN: return admit_open(conn, caller);
         case TB_REQUEST: return admit_request(conn, caller);
@@ -1075,9 +1108,9 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 ret = frame_begin ? (ssize_t) frame_begin : _EPROTO;
                 break;
             }
-            if (fresh && needs_slot(&conn->h) && conn->n_slots >= HB_MAX_SLOTS) {
-                // No reply slot: leave the frame unconsumed so that frames
-                // needing no slot (CANCEL, CLOSE, CREDIT, DATA) still pass.
+            if (fresh && frame_would_block(conn)) {
+                // No reply slot or work-item room: leave the frame
+                // unconsumed so that CANCEL, CLOSE and CREDIT still pass.
                 conn->ahave = 0;
                 consumed = start;
                 if (consumed) {
