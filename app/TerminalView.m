@@ -38,6 +38,7 @@ struct rowcol {
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
+@property UIPanGestureRecognizer *applicationScrollRecognizer;
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
@@ -70,6 +71,14 @@ struct rowcol {
     scrollbarView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.clipsToBounds = YES;
     [self addSubview:scrollbarView];
+
+    // Takes over from the scroll view's pan when the program handles
+    // scrolling itself. Touch only: pointer and trackpad scrolling already
+    // reach xterm.js as wheel events.
+    UIPanGestureRecognizer *applicationScrollRecognizer = self.applicationScrollRecognizer =
+        [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleApplicationScroll:)];
+    applicationScrollRecognizer.enabled = NO;
+    [scrollbarView addGestureRecognizer:applicationScrollRecognizer];
 #if USE_XTERM_RENDERER
     UILongPressGestureRecognizer *selectionGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(selectTerminalText:)];
     [self addGestureRecognizer:selectionGesture];
@@ -113,7 +122,9 @@ struct rowcol {
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey,id> *)change context:(void *)context {
-    if (object == _terminal) {
+    if (object == _terminal && [keyPath isEqualToString:@"applicationScroll"]) {
+        [self updateApplicationScroll];
+    } else if (object == _terminal) {
         if (_terminal.loaded) {
             [self installTerminalView];
             [self _updateStyle];
@@ -126,15 +137,19 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
         [_terminal removeObserver:self forKeyPath:@"loaded"];
+        [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
     }
 
     _terminal = terminal;
     self.selectedText = nil;
-    if (_terminal == nil)
+    if (_terminal == nil) {
+        [self updateApplicationScroll];
         return;
+    }
     [self _updateStyle];
     [_terminal addObserver:self forKeyPath:@"loaded" options:NSKeyValueObservingOptionInitial context:nil];
+    [_terminal addObserver:self forKeyPath:@"applicationScroll" options:NSKeyValueObservingOptionInitial context:nil];
     [self installTerminalView];
 }
 
@@ -344,6 +359,25 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
 }
 
+- (void)updateApplicationScroll {
+    BOOL applicationScroll = self.terminal.applicationScroll;
+    self.scrollbarView.scrollEnabled = !applicationScroll;
+    self.applicationScrollRecognizer.enabled = applicationScroll;
+}
+
+- (void)handleApplicationScroll:(UIPanGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateChanged || !self.terminal.loaded)
+        return;
+    WKWebView *webView = self.terminal.webView;
+    CGPoint translation = [recognizer translationInView:webView];
+    [recognizer setTranslation:CGPointZero inView:webView];
+    CGPoint location = [recognizer locationInView:webView];
+    // Dragging the content up scrolls down, as in the scroll view.
+    [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.applicationScroll?.(%f, %f, %f)",
+                                 -translation.y, location.x, location.y]
+              completionHandler:nil];
+}
+
 - (void)setKeyboardAppearance:(UIKeyboardAppearance)keyboardAppearance {
     BOOL needsFirstResponderDance = self.isFirstResponder && _keyboardAppearance != keyboardAppearance;
     if (needsFirstResponderDance) {
@@ -523,7 +557,7 @@ static BOOL consumeStickyKey(UIButton *key) {
         NSString *script = [NSString stringWithFormat:@"exports.%@(%f,%f)", method, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
     } else if (gesture.state == UIGestureRecognizerStateEnded) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
         [self becomeFirstResponder];
         CGPoint anchor = [gesture locationInView:self];
         if (@available(iOS 16.0, *)) {
@@ -532,7 +566,7 @@ static BOOL consumeStickyKey(UIButton *key) {
             [UIMenuController.sharedMenuController showMenuFromView:self rect:CGRectMake(anchor.x, anchor.y, 1, 1)];
         }
     } else if (gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed) {
-        self.scrollbarView.scrollEnabled = YES;
+        [self updateApplicationScroll];
     }
 }
 

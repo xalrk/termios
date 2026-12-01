@@ -29,7 +29,29 @@ const TerminalBridgeHelpers = (() => {
         return PASTE_START + data + PASTE_END;
     }
 
-    return {preparePaste};
+    // Whether the program takes scroll gestures itself: on the alternate
+    // screen (which has no scrollback) or with mouse reporting that includes
+    // the wheel. X10 mode reports button presses only.
+    function wantsApplicationScroll(mouseTrackingMode, bufferType) {
+        if (bufferType === 'alternate')
+            return true;
+        return mouseTrackingMode === 'vt200' || mouseTrackingMode === 'drag' || mouseTrackingMode === 'any';
+    }
+
+    // Turns pixel deltas into whole lines, carrying the partial line over to
+    // the next call and dropping it when the direction changes.
+    function scrollLines(state, deltaY, lineHeight) {
+        if (!Number.isFinite(deltaY) || !Number.isFinite(lineHeight) || lineHeight <= 0)
+            return 0;
+        if (deltaY * state.remainder < 0)
+            state.remainder = 0;
+        state.remainder += deltaY;
+        const lines = Math.trunc(state.remainder / lineHeight);
+        state.remainder -= lines * lineHeight;
+        return lines;
+    }
+
+    return {preparePaste, wantsApplicationScroll, scrollLines};
 })();
 
 if (typeof module === 'object' && module.exports)
@@ -124,6 +146,7 @@ if (typeof module === 'object' && module.exports)
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    const applicationScrollState = {remainder: 0};
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -159,14 +182,15 @@ if (typeof module === 'object' && module.exports)
 
     term.onData((data) => {
         native.sendInput(data);
-        syncApplicationCursor();
+        syncModes();
     });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
     });
     term.onScroll(scheduleScrollSync);
-    term.onCursorMove(syncApplicationCursor);
+    term.onCursorMove(syncModes);
+    term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
 
     term.open(terminalElement);
@@ -175,7 +199,7 @@ if (typeof module === 'object' && module.exports)
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
-    syncApplicationCursor();
+    syncModes();
     scheduleScrollSync();
 
     // ── Resize handling ──────────────────────────────────────────────────────
@@ -205,9 +229,7 @@ if (typeof module === 'object' && module.exports)
     window.exports = {
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            term.write(bytes, scheduleScrollSync);
-            if (bytes.includes(0x1b))
-                syncApplicationCursor();
+            term.write(bytes, afterWrite);
         },
         getSize() {
             return [term.cols, term.rows];
@@ -278,6 +300,25 @@ if (typeof module === 'object' && module.exports)
             term.clear();
             term.scrollToBottom();
             scheduleScrollSync();
+        },
+        // Scroll gestures for a program that takes them itself (see
+        // wantsApplicationScroll). Each line scrolled becomes a wheel event
+        // at the touch location, which xterm.js turns into a mouse wheel
+        // report in the program's encoding, or into an arrow key on the
+        // alternate screen, like xterm's alternate scroll mode.
+        applicationScroll(deltaY, x, y) {
+            const lines = TerminalBridgeHelpers.scrollLines(applicationScrollState, deltaY, getCellSize().height);
+            const count = Math.min(Math.abs(lines), 100);
+            for (let i = 0; i < count; i++) {
+                term.element?.dispatchEvent(new WheelEvent('wheel', {
+                    deltaY: Math.sign(lines),
+                    deltaMode: WheelEvent.DOM_DELTA_LINE,
+                    clientX: x,
+                    clientY: y,
+                    bubbles: true,
+                    cancelable: true,
+                }));
+            }
         },
         paste(text) {
             const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
@@ -427,8 +468,16 @@ if (typeof module === 'object' && module.exports)
         lastNativeScrollTop = scrollTop;
     }
 
-    function syncApplicationCursor() {
-        syncProp('applicationCursor', !!term.modes?.applicationCursorKeysMode);
+    function afterWrite() {
+        scheduleScrollSync();
+        syncModes();
+    }
+
+    function syncModes() {
+        const modes = term.modes;
+        syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
+        syncProp('applicationScroll',
+            TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
     }
 
     function syncProp(name, value) {
