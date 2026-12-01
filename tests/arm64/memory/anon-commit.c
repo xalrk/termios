@@ -256,7 +256,60 @@ static void case_shared(void) {
     CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
     CHECK(s[PG] == 7);
     expect(b, 16, "after a child wrote it and exited");
+    // MADV_DONTNEED drops nothing of shared memory.
+    CHECK(madvise(s, 16 * PG, MADV_DONTNEED) == 0);
+    CHECK(s[0] == 1 && s[PG] == 7);
+    expect(b, 16, "MADV_DONTNEED of shared memory");
     CHECK(munmap(s, 16 * PG) == 0);
+    expect(b, 0, "munmap");
+}
+
+// Shared memory mapped PROT_NONE, made accessible, inherited and written:
+// its charge stays with every mapper until the last one goes.
+static void case_shared_none(void) {
+    long b = anon();
+    char *s = map(16 * PG, PROT_NONE, MAP_SHARED);
+    if (!s) return;
+    expect(b, 16, "MAP_SHARED|MAP_ANONYMOUS PROT_NONE (charged when mapped)");
+    CHECK(mprotect(s, 16 * PG, PROT_READ | PROT_WRITE) == 0);
+    expect(b, 16, "made accessible");
+    int go[2], done[2];
+    CHECK(pipe(go) == 0 && pipe(done) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < 16; i++) s[i * PG] = 1;
+        send_byte(done[1]);
+        wait_byte(go[0]);
+        _exit(s[3 * PG + 1] == 2 ? 0 : 1);
+    }
+    CHECK(pid > 0);
+    wait_byte(done[0]);
+    long with = anon();
+    for (int i = 0; i < 16; i++) s[i * PG + 1] = 2;
+    CHECK(s[5 * PG] == 1);
+    CHECK(munmap(s, 16 * PG) == 0);
+    if (!native && anon() != with - 16)
+        FAIL("munmap in one of two mappers released %ld pages, want 16", with - anon());
+    send_byte(go[1]);
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    expect(b, 0, "the other mapper exited");
+    close(go[0]); close(go[1]); close(done[0]); close(done[1]);
+}
+
+// A system call writing into a fresh page charges it.
+static void case_syscall_write(void) {
+    long b = anon();
+    char *p = map(4 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE);
+    if (!p) return;
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    CHECK(write(fds[1], "x", 1) == 1);
+    expect(b, 0, "mmap of 4 pages");
+    CHECK(read(fds[0], p + PG, 1) == 1 && p[PG] == 'x');
+    expect(b, 1, "read() into a fresh page");
+    close(fds[0]); close(fds[1]);
+    CHECK(munmap(p, 4 * PG) == 0);
     expect(b, 0, "munmap");
 }
 
@@ -337,6 +390,8 @@ static int accounting(const char *self) {
     case_madvise();
     case_fork();
     case_shared();
+    case_shared_none();
+    case_syscall_write();
     case_exit_exec(self);
     case_brk();
     case_stack();
@@ -399,9 +454,43 @@ static void touch_big(void) {
         }
 }
 
+// A child that blocks (how 1) or ignores (how 2) SIGBUS and writes past the
+// cap must still be killed by SIGBUS, not re-execute the store for ever.
+static void die_at_cap(int how, long b) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (how == 1) {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGBUS);
+            sigprocmask(SIG_BLOCK, &set, NULL);
+        } else {
+            signal(SIGBUS, SIG_IGN);
+        }
+        if (map_big() == 0) touch_big();
+        _exit(4);
+    }
+    int status = 0;
+    pid_t got = 0;
+    for (int i = 0; i < 1200 && got == 0; i++) {
+        got = waitpid(pid, &status, WNOHANG);
+        if (got == 0) usleep(100000);
+    }
+    if (got == 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        FAIL("child with SIGBUS %s still running after 120 s at the cap", how == 1 ? "blocked" : "ignored");
+    } else if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGBUS) {
+        FAIL("child with SIGBUS %s: status %#x, want death by SIGBUS", how == 1 ? "blocked" : "ignored", status);
+    }
+    expect(b, 0, "after the child's death");
+}
+
 static int beyond_cap(void) {
     if (native) { printf("anon-commit-beyond-cap skipped natively\n"); return 0; }
     long b = anon();
+    die_at_cap(1, b);
+    die_at_cap(2, b);
     // A child without a handler is ended by SIGBUS and its parent sees it.
     pid_t pid = fork();
     if (pid == 0) {
@@ -651,7 +740,9 @@ static int stress(int seconds) {
     CHECK(munmap(res_area, RES_PAGES * PG) == 0 && munmap(ord_area, ORD_PAGES * PG) == 0);
     if (!native && with - anon() != (long)written)
         FAIL("munmap released %ld charged pages, want the %zu written", with - anon(), written);
-    (void)b;
+    // What the C library kept while the threads ran (released at exit).
+    long residual = native ? 0 : anon() - b;
+    if (residual < 0 || residual > 2) FAIL("%ld pages charged outside the test areas", residual);
     printf("anon-commit-stress %s written=%zu progress=%lu/%lu/%lu/%lu/%lu/%lu races=%lu faults=%lu disturb=%lu forks=%lu failures=%d\n",
         failures ? "FAIL" : "ok", written,
         atomic_load(&progress[0]), atomic_load(&progress[1]), atomic_load(&progress[2]),
