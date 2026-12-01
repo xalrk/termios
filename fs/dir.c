@@ -72,6 +72,8 @@ int_t sys_getdents_common(fd_t f, addr_t dirents, dword_t count,
 #endif
         return _EBADF;
     }
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (!S_ISDIR(fd->type) || fd->ops->readdir == NULL) {
 #if DENTS_DEBUG
         fprintf(stderr, "getdents: fd %d type=%#x readdir=%p -> ENOTDIR\n", f, fd->type,

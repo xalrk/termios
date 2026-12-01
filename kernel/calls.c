@@ -942,7 +942,7 @@ static inline int fast_read(struct cpu_state *cpu) {
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return -1;
-    if (fd->ops != &realfs_fdops || fsnotify_active()) {
+    if (fd->ops != &realfs_fdops || (fd->flags & O_PATH_) || fsnotify_active()) {
         fd_close(fd);
         return -1;
     }
@@ -987,7 +987,7 @@ static inline int fast_write(struct cpu_state *cpu) {
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return -1;
-    if (fd->ops != &realfs_fdops || fsnotify_active()) {
+    if (fd->ops != &realfs_fdops || (fd->flags & O_PATH_) || fsnotify_active()) {
         fd_close(fd);
         return -1;
     }

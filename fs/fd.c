@@ -420,6 +420,10 @@ dword_t sys_dup2(fd_t f, fd_t new_f) {
 }
 
 int fd_getflags(struct fd *fd) {
+    // The host descriptor of an O_PATH open is an ordinary one (or, on Linux,
+    // a host O_PATH one whose flags cannot be changed): report the guest's.
+    if (fd->flags & O_PATH_)
+        return fd->flags & ~O_CLOEXEC_;
     if (fd->ops->getflags)
         return fd->ops->getflags(fd);
     return fd->flags;
@@ -427,6 +431,8 @@ int fd_getflags(struct fd *fd) {
 
 #define FD_ALLOWED_FLAGS (O_APPEND_ | O_NONBLOCK_)
 int fd_setflags(struct fd *fd, int flags) {
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (fd->ops->setflags)
         return fd->ops->setflags(fd, flags);
     fd->flags = (fd->flags & ~FD_ALLOWED_FLAGS) | (flags & FD_ALLOWED_FLAGS);

@@ -37,6 +37,11 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (flags & O_RDWR_ && flags & O_WRONLY_)
         return ERR_PTR(_EINVAL);
 
+    // Linux ignores every other flag with O_PATH: no create, no truncation,
+    // and the host file is opened for reading only.
+    if (flags & O_PATH_)
+        flags &= O_PATH_ | O_CLOEXEC_ | O_DIRECTORY_ | O_NOFOLLOW_;
+
     // TODO really, really, seriously reconsider what I'm doing with the strings
     char path[MAX_PATH];
     // O_NOFOLLOW has to be honored here rather than by handing the flag to the

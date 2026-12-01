@@ -50,6 +50,7 @@ help:
 	@echo "  make test-arm64-proc-status        Run /proc/PID/status, mountinfo and /proc/mounts checks"
 	@echo "  make test-arm64-umount-tmpfs       Run tmpfs unmount: busy, lazy and plain"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
+	@echo "  make test-arm64-opath                Run O_PATH descriptors: ignored flags, EBADF for I/O"
 	@echo "  make test-arm64-pty-resize-exit      Run pty resizes while session leaders exit (deadlock watchdog)"
 	@echo "  make test-arm64-thread-churn       Run thread create/join and exit while other threads spin"
 	@echo "  make test-arm64-load64-fault-pc    Run precise-PC load/retry regression gate"
@@ -267,6 +268,11 @@ test-arm64-symlink-types: build-arm64-linux
 test-arm64-pty-resize-exit: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-pty-resize-exit.sh
+
+.PHONY: test-arm64-opath
+test-arm64-opath: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-opath.sh
 
 .PHONY: test-arm64-pty-hangup
 test-arm64-pty-hangup: build-arm64-linux

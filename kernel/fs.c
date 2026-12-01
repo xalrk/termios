@@ -271,6 +271,8 @@ dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {
 }
 
 static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     if (S_ISDIR(fd->type))
         return _EISDIR;
 
@@ -323,6 +325,8 @@ dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
 }
 
 static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     ssize_t res;
     if (fd->ops->write) {
         res = fd->ops->write(fd, buf, size);
@@ -556,6 +560,11 @@ dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     struct fd *fd = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    // An O_PATH descriptor only names a file (also below).
+    if (fd->flags & O_PATH_) {
+        fd_close(fd);
+        return _EBADF;
+    }
     char *buf = malloc(size+1);
     if (buf == NULL) {
         fd_close(fd);
@@ -598,6 +607,11 @@ dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     struct fd *fd = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+    // An O_PATH descriptor only names a file (also below).
+    if (fd->flags & O_PATH_) {
+        fd_close(fd);
+        return _EBADF;
+    }
     char *buf = malloc(size+1);
     if (buf == NULL) {
         fd_close(fd);
@@ -667,6 +681,11 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
+    // An O_PATH descriptor only names a file (also below).
+    if (fd->flags & O_PATH_) {
+        fd_close(fd);
+        return _EBADF;
+    }
 
     struct iovec_ *iovec;
     char *buf;
@@ -709,6 +728,11 @@ dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ of
     struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
+    // An O_PATH descriptor only names a file (also below).
+    if (fd->flags & O_PATH_) {
+        fd_close(fd);
+        return _EBADF;
+    }
 
     struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
     if (IS_ERR(iovec)) {
@@ -874,6 +898,8 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
     STRACE("ioctl(%d, 0x%x, 0x%llx)", f, cmd, (unsigned long long)arg);
     struct fd *fd = f_get(f);
     if (fd == NULL)
+        return _EBADF;
+    if (fd->flags & O_PATH_)
         return _EBADF;
 
     switch (cmd) {
@@ -1217,6 +1243,8 @@ dword_t sys_fchmod(fd_t f, dword_t mode) {
     struct fd *fd = f_get(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     mode &= ~S_IFMT;
     return generic_fsetattr(fd, make_attr(mode, mode));
 }
@@ -1259,6 +1287,8 @@ dword_t sys_fchown32(fd_t f, uid_t_ owner, uid_t_ group) {
     STRACE("fchown(%d, %d, %d)", f, owner, group);
     struct fd *fd = f_get(f);
     if (fd == NULL)
+        return _EBADF;
+    if (fd->flags & O_PATH_)
         return _EBADF;
     // realfs can't change ownership on host, silently succeed
     if (fd->mount->fs == &realfs)
@@ -1325,6 +1355,8 @@ dword_t sys_ftruncate64(fd_t f, off_t_ size) {
     struct fd *fd = f_get(f);
     if (fd == NULL)
         return _EBADF;
+    if (fd->flags & O_PATH_)
+        return _EBADF;
     return generic_fsetattr(fd, make_attr(size, size));
 }
 
@@ -1369,6 +1401,8 @@ dword_t sys_rmdir(addr_t path_addr) {
 dword_t sys_fsync(fd_t f) {
     struct fd *fd = f_get(f);
     if (fd == NULL)
+        return _EBADF;
+    if (fd->flags & O_PATH_)
         return _EBADF;
     int err = 0;
     if (fd->ops->fsync)
