@@ -42,7 +42,7 @@ env:
   OUT: ${{ github.workspace }}/profile-out
   # Paired A/B timing: base commit (A) against this commit (B), both plain
   # release builds. Empty AB_BASE skips the job unless the dispatch input sets one.
-  AB_BASE: e96371230e88d2fe5ef4c62ed7b0ac93f1a6b62e
+  AB_BASE: e963712336b751c014b1f26170a707459a7f312e
   AB_ONLY: cpu-bun-nojit,cpu-bun-jit,cpu-node-jitless,parse-node-lazy,threads-node,threads-bun,git-status,startup-node,fork-exec
   AB_REPS: '4'
 
