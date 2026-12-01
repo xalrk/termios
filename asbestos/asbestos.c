@@ -697,7 +697,7 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     asbestos->mmu = mmu;
     fiber_resize_hash(asbestos, FIBER_INITIAL_HASH_SIZE);
     asbestos->page_hash = calloc(FIBER_PAGE_HASH_SIZE, sizeof(*asbestos->page_hash));
-    asbestos->page_filter = calloc(1u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
+    asbestos->page_filter = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
     list_init(&asbestos->jetsam);
     lock_init(&asbestos->lock);
     wrlock_init(&asbestos->jetsam_lock);
@@ -727,8 +727,17 @@ void asbestos_free(struct asbestos *asbestos) {
 }
 
 static inline struct list *blocks_list(struct asbestos *asbestos, page_t page, int i) {
-    // TODO is this a good hash function?
-    return &asbestos->page_hash[FIBER_PAGE(page) % FIBER_PAGE_HASH_SIZE].blocks[i];
+    return &asbestos->page_hash[FIBER_PAGE_FILTER(page)].blocks[i];
+}
+
+// Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
+static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta) {
+    if (asbestos->page_filter == NULL)
+        return;
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta,
+                              memory_order_relaxed);
+    atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta,
+                              memory_order_relaxed);
 }
 
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
@@ -782,11 +791,20 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     // take the lock, which waits for the insert. The fence orders the guest
     // store before these loads; the compiler raises `compiling` before reading
     // code and lowers it after fiber_insert raised the count.
+    // compiling_page is published before compiling is raised, so a non-zero
+    // compiling read here comes with the page of that compile (or with a
+    // later one, whose bytes are read after this guest store).
     atomic_thread_fence(memory_order_seq_cst);
-    if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0)
-        goto slow_path;
+    if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0) {
+        uint64_t cp = atomic_load_explicit(&asbestos->compiling_page, memory_order_seq_cst);
+        if (cp == 0 || FIBER_PAGE(page) + 1 == cp || FIBER_PAGE(page) == cp) {
+            PROF_ADD(PROF_DIRTY_PAGE_SLOW_COMPILING, 1);
+            goto slow_path;
+        }
+    }
     if (asbestos->page_filter != NULL &&
-            atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0)
+            (atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0 ||
+             atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], memory_order_seq_cst) == 0))
         return;
     // page_hash is only modified under asbestos->lock, and list_null is a
     // single pointer read, so a racy false-negative just means we take
@@ -857,14 +875,10 @@ static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
 
     list_init_add(&asbestos->hash[fiber_block_hash(block->addr, asbestos->hash_size)], &block->chain);
     list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);
-    if (asbestos->page_filter != NULL)
-        atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(PAGE(block->addr))], 1,
-                                  memory_order_relaxed);
+    page_filter_add(asbestos, PAGE(block->addr), 1);
     if (PAGE(block->addr) != PAGE(block->end_addr)) {
         list_init_add(blocks_list(asbestos, PAGE(block->end_addr), 1), &block->page[1]);
-        if (asbestos->page_filter != NULL)
-            atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(PAGE(block->end_addr))], 1,
-                                      memory_order_relaxed);
+        page_filter_add(asbestos, PAGE(block->end_addr), 1);
     }
 #if defined(GUEST_ARM64) && !defined(DISABLE_BLOCK_CHAINING)
     // No-chain gadgets decode jump operands as guest PCs, never host pointers.
@@ -1089,11 +1103,9 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
     for (int i = 0; i <= 1; i++) {
         // Inserted blocks are linked on their start page and, when it differs,
         // their end page; mirror fiber_insert's filter counts.
-        if (asbestos != NULL && asbestos->page_filter != NULL && !list_null(&block->page[i]) &&
+        if (asbestos != NULL && !list_null(&block->page[i]) &&
                 (i == 0 || PAGE(block->addr) != PAGE(block->end_addr)))
-            atomic_fetch_sub_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(
-                                          PAGE(i == 0 ? block->addr : block->end_addr))], 1,
-                                      memory_order_relaxed);
+            page_filter_add(asbestos, PAGE(i == 0 ? block->addr : block->end_addr), -1);
         list_remove_safe(&block->page[i]);
         if (!list_null(&block->jumps_from_links[i])) {
             if (block->jump_ip[i] != NULL) {
@@ -1228,6 +1240,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
             if (block == NULL) {
+                atomic_store_explicit(&asbestos->compiling_page, FIBER_PAGE(PAGE(ip)) + 1, memory_order_seq_cst);
                 atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
