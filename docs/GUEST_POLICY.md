@@ -21,8 +21,29 @@ The parts:
 
 ## The broker
 
-Every handler calls one function after parsing its arguments and before it
-acts:
+Every guest command passes the broker before it acts, in one of two ways.
+The command dispatcher looks the command up in `app/GuestCommandPolicy.c`
+before it runs the handler:
+
+- **No capability:** `termios version`, `help` and `permissions`.
+- **Checked by the dispatcher:** most commands. The dispatcher asks for the
+  row's capability with the command line as the prompt's detail. Commands
+  with actions (`keepalive`, `web`) are looked up per action; for
+  `web open` and `web goto` the destination URL's host is the target, on
+  every navigation.
+- **Checked by the handler:** `open`, `preview`, `shortcut`, `install-ipa` and
+  `dialog`, which know a target the dispatcher cannot see (host, scheme,
+  Shortcut name, the bundle identifier parsed from the package).
+
+A command or action without a row is refused with status 5, so a new command
+cannot run unchecked. The unit test `tests/policy/command-coverage.c` reads
+every command table and registration in `app/`, fails for a command without a
+row, and fails while any `// Permission check point:` note remains in a
+handler. A handler-checked command that succeeds without asking the broker is
+logged in the activity list as an unchecked command.
+
+Handlers that check themselves call one function after parsing their
+arguments and before they act:
 
 ```objc
 int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_SHORTCUT, shortcut, preview);
@@ -52,8 +73,12 @@ requests from its cooldown and rate limits without asking again.
 
 The clipboard and location are device nodes, so a denial cannot be an exit
 status there: opening `/dev/clipboard` for reading or writing, or
-`/dev/location`, fails with `EACCES`. Programs that need an exit status use
-the `termios clipboard get|set` subcommand, which exits 5 for a denial.
+`/dev/location`, fails with `EACCES`. A `termios clipboard get|set`
+subcommand would give programs a proper exit status 5 and is proposed for the
+command set. OSC 52 clipboard writes from terminal output need
+`clipboard.write`, and links tapped in the terminal follow `open.web` with the
+real target in the prompt. `termios keepalive location-data on` asks for
+`location`; the keep-alive status then reports what the policy allows.
 
 ## Capabilities
 
@@ -113,10 +138,30 @@ subcommand's review settles them:
 For these, `always` on a capability whose default is not `always` needs
 authentication, and the prompt offers "Allow for this session".
 
-Files mounts are outside the broker. Folders from the Files app are mounted
-only after the user picks them in the system document picker, which is the
-consent; guest programs cannot mount other host folders (see
-[Host folders and preferences](#host-folders-and-preferences)).
+Commands whose system picker, sheet or the user's own choice is the consent,
+and newer actions:
+
+| Capability | Coarse name | Default | Other levels | Uses |
+|---|---|---|---|---|
+| `files.pick` | `files` | always | off | `termios files` copying in |
+| `files.mount` | `files` | always | off | `termios files --in-place`, `termios mounts` |
+| `files.export` | `export` | always | off | `termios export` |
+| `quicklook` | `quicklook` | always | off | `termios quicklook` |
+| `busy` | `busy` | always | off | `termios keepalive job begin` (`termios-busy`) |
+| `notify.ask` | `notify` | always | off | `termios notify --ask` |
+| `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
+| `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
+
+The other `termios web` actions use `web`. `termios keepalive on`, `mode`,
+`set` and `schedule` use `keepalive`; `off`, `status` and the reports need
+nothing; `memory watch` signals a guest process, which the guest could do
+itself. `termios listen` from the microphone also needs `record`. Files
+received from other apps (share sheet, drag and drop, Open In) need no
+prompt, since the user sends them, and are logged in the activity list.
+
+Files folders are mounted only after the user picks them in the system
+document picker, which is the consent; guest programs cannot mount other host
+folders (see [Host folders and preferences](#host-folders-and-preferences)).
 
 ### Hard-denied URL schemes
 
@@ -185,16 +230,20 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
 - **Authentication.** Persistent grants made in settings, turning safe mode
   off, every install and every automation session need device owner
   authentication (`LAPolicyDeviceOwnerAuthentication`). A device without a
-  passcode cannot make them.
+  passcode cannot make them. Face ID shows no text and needs no deliberate
+  act, so authentication always follows the tap on Allow in this prompt and
+  never stands in for it; its reason names the capability and target for
+  Touch ID and the passcode screen.
 
 Guest UI is shown one sheet or alert at a time (exit status 6 for a second
 one). A consent prompt does not take part in that order: it may appear while
 a guest sheet is open, above it, and a guest sheet requested while a prompt
-is open belongs in the main window, below the prompt. For that, the window
-lookup for guest UI in `app/GuestSupport.m` has to skip the prompt's and the
-indicator's windows, which `guest_policy_owns_window()` identifies; until it
-does, a guest sheet requested during a prompt opens in the prompt's window,
-above it.
+is open goes to the main window, below the prompt: the window lookups for
+guest UI (`app/GuestSupport.m`) and for the inbound-files notice skip the
+prompt's and the indicator's windows (`guest_policy_owns_window()`). Sheets
+that present outside the one-at-a-time order, such as the `termios web`
+session sheet, still present from the main window, and closing them dismisses
+only what that window presented, so they cannot cover or close the prompt.
 
 TermiOS asks for permission only in this prompt, never in the terminal and
 never in an alert titled by a Linux program.
@@ -223,9 +272,10 @@ memory and end when TermiOS quits.
 ## Safe mode
 
 A switch in settings, stored in the Keychain item. While it is on, every
-request except `info` and `haptic` is denied, turning it on stops the
-keep-alive and forgets session grants, and turning it off needs device owner
-authentication. It is deliberately absent from the Settings app, whose values
+request except `info` and `haptic` is denied (`termios permissions`,
+`version` and `help` need no capability and keep working), Files folders are
+not mounted at launch, turning it on stops the keep-alive and forgets session
+grants, and turning it off needs device owner authentication. It is deliberately absent from the Settings app, whose values
 live in `NSUserDefaults`.
 
 ## Activity and the indicator
@@ -284,8 +334,9 @@ phone features to offer:
   mode; for `open.scheme`, the most permissive listed scheme. `setting` is the
   stored level. `allow` holds the allow-list where the capability has one.
 - Coarse names (`open`, `clipboard`, `preview`, `install-ipa`, `pick`,
-  `listen`) appear as level strings: the most restrictive level among their capabilities that are not
-  `off`, or `off` when all of them are. A client that sees `off` can leave the
+  `listen`, `files`, `export`) appear as level strings: the most restrictive
+  level among their capabilities that are not `off`, or `off` when all of
+  them are. A client that sees `off` can leave the
   feature out entirely.
 - `storage` is `keychain`, `defaults`, `unreadable` or `unsaved`.
 - New fields and names may be added within schema 1; a change of meaning
@@ -353,7 +404,8 @@ Other ways a guest program names host paths:
 - Process names in prompts and the log are chosen by the programs.
 - Inside a mounted Documents folder or Files folder, a program that swaps a
   directory for a symbolic link while TermiOS opens a path below it can reach
-  a file outside the folder: the host follows symbolic links in path
+  a file outside the folder, such as the copy `termios install-ipa` serves from
+  the app's `tmp`: the host follows symbolic links in path
   components, and iOS 15 has no `O_RESOLVE_BENEATH`.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
