@@ -233,6 +233,48 @@ def cmd_reps(args):
     print("\n".join(lines))
 
 
+def cmd_multi(args):
+    """Round-robin several builds (label=path) over workloads; report medians."""
+    import statistics
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+           "LANG": "C.UTF-8", "TERM": "dumb"}
+    bins = [b.split("=", 1) for b in args.bins]
+    table = {w[0]: w for w in WORKLOADS}
+    wanted = args.only.split(",")
+    samples = collections.defaultdict(list)
+    fails = collections.Counter()
+    for rep_i in range(args.reps + 1):
+        order = bins if rep_i % 2 == 0 else list(reversed(bins))
+        for wid in wanted:
+            _, _, cmd, _, timeout = table[wid]
+            for label, path in order:
+                argv = ["timeout", "-k", "10", str(timeout), path, "-f", args.fakefs, "/bin/sh", "-c", guest_script(cmd)]
+                r = timed(argv, env, os.path.join(out, f"multi-{label}-{wid}.log"))
+                if not r["ok"]:
+                    fails[(label, wid)] += 1
+                elif rep_i > 0:
+                    samples[(label, wid)].append(r["wall_s"])
+                print(f"{wid} {label} rep {rep_i}: {r['wall_s']}s ok={r['ok']}", flush=True)
+    lines = [f"Median wall seconds, {args.reps} round-robin runs after one warm-up (order alternates).", "",
+             "| Build | " + " | ".join(wanted) + " |", "|---|" + "---:|" * len(wanted)]
+    rows = {}
+    for label, _ in bins:
+        cells = []
+        for wid in wanted:
+            v = samples[(label, wid)]
+            m = statistics.median(v) if v else None
+            rows.setdefault(label, {})[wid] = {"samples": v, "median": m, "failures": fails[(label, wid)]}
+            cells.append(f"{m:.3f}" if m is not None else f"FAIL({fails[(label, wid)]})")
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    with open(os.path.join(out, "multi.json"), "w") as f:
+        json.dump(rows, f, indent=1)
+    with open(os.path.join(out, "multi.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
 def cmd_ab(args):
     """Alternate two binaries on the same workloads and compare wall times."""
     import statistics
@@ -854,13 +896,19 @@ def main():
     rp.add_argument("--out", required=True)
     rp.add_argument("--reps", type=int, default=3)
     rp.add_argument("--only", required=True)
+    m = sub.add_parser("multi")
+    m.add_argument("--fakefs", required=True)
+    m.add_argument("--out", required=True)
+    m.add_argument("--reps", type=int, default=2)
+    m.add_argument("--only", required=True)
+    m.add_argument("bins", nargs="+", help="label=path")
     a = sub.add_parser("analyze")
     a.add_argument("--out", required=True)
     a.add_argument("--build-dir", required=True)
     a.add_argument("--binary", required=True)
     a.add_argument("--source", required=True)
     args = ap.parse_args()
-    {"run": cmd_run, "ab": cmd_ab, "blockprof": cmd_blockprof, "reps": cmd_reps,
+    {"run": cmd_run, "ab": cmd_ab, "blockprof": cmd_blockprof, "reps": cmd_reps, "multi": cmd_multi,
      "analyze": cmd_analyze}[args.cmd](args)
 
 

@@ -21,6 +21,14 @@ on:
         description: Workload ids for the A/B job
         required: false
         default: ''
+      bisect_refs:
+        description: Space-separated commits to time against each other (runs only the bisect job)
+        required: false
+        default: ''
+      bisect_only:
+        description: Workload ids for the bisect job
+        required: false
+        default: cpu-bun-jit,startup-bun-eval,startup-node-eval,threads-node,git-status,fork-exec
       upstream_repeat:
         description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
         required: false
@@ -33,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-profile-${{ github.ref }}
+  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.upstream_repeat }}
   cancel-in-progress: true
 
 env:
@@ -56,7 +64,7 @@ env:
 
 jobs:
   profile:
-    if: ${{ !inputs.upstream_repeat || inputs.upstream_repeat == '0' }}
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -187,6 +195,7 @@ jobs:
           retention-days: 7
 
   ab:
+    if: ${{ !inputs.bisect_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -322,7 +331,7 @@ jobs:
           retention-days: 30
 
   attribution:
-    if: ${{ !inputs.upstream_repeat || inputs.upstream_repeat == '0' }}
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -384,5 +393,62 @@ jobs:
             profile-out/*.md
             profile-out/*.log
             profile-out/*.blocks
+          if-no-files-found: warn
+          retention-days: 30
+
+  bisect:
+    if: ${{ inputs.bisect_refs != '' && inputs.bisect_refs != null }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build each commit
+        env:
+          REFS: ${{ inputs.bisect_refs }}
+        run: |
+          meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
+          ninja -C build-arm64-linux tools/fakefsify
+          mkdir -p "$OUT"
+          for ref in $REFS; do
+            sha=$(git rev-parse --short "$ref")
+            git worktree add --detach "$RUNNER_TEMP/wt-$sha" "$ref"
+            (cd "$RUNNER_TEMP/wt-$sha" && meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
+            echo "$sha $(git log -1 --format=%s "$ref")" | tee -a "$OUT/bisect-refs.txt"
+            echo "$sha=$RUNNER_TEMP/wt-$sha/build/ish" >> "$RUNNER_TEMP/bins.txt"
+          done
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Time the builds
+        env:
+          ONLY: ${{ inputs.bisect_only }}
+        run: |
+          python3 -I tests/profile/profile.py multi --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" \
+            --reps 2 --only "$ONLY" $(cat "$RUNNER_TEMP/bins.txt")
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Build bisect"; echo; cat "$OUT/bisect-refs.txt" 2>/dev/null; echo; cat "$OUT/multi.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-bisect
+          path: profile-out
           if-no-files-found: warn
           retention-days: 30
