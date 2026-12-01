@@ -46,6 +46,12 @@ NSData *guest_json_line(NSDictionary *object);
 // Loopback, private, link-local and local-only host names and addresses. A
 // public name that resolves to such an address is not detected.
 bool guest_local_host(NSString *host);
+// install-ipa: the Info.plist of the one app in a package read from fd (see
+// GuestPure.m for what is refused), or nil with *error set.
+NSDictionary *guest_package_info(int fd, NSString **folder, NSString **error);
+// install-ipa's listener: 200 for an acceptable request, otherwise the HTTP
+// status to answer with (400, 403, 404 or 405).
+int guest_package_request(const char *request, size_t length, const char *host, const char *route);
 // "WIDTHxHEIGHT", each 100 to 4096.
 #define GUEST_VIEWPORT_MAX 1920
 bool guest_parse_viewport(const char *text, int *width, int *height);
