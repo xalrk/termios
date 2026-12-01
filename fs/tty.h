@@ -108,6 +108,9 @@ struct tty {
     struct tty_driver *driver;
     bool hung_up;
     bool ever_opened;
+    // Open files of this tty. A pty master whose slave has none reads what
+    // is left, then EIO, as on Linux.
+    unsigned open_fds;
 
 #define TTY_BUF_SIZE 4096
     char buf[TTY_BUF_SIZE];
@@ -152,6 +155,8 @@ struct tty {
 ssize_t tty_input(struct tty *tty, const char *input, size_t len, bool blocking);
 void tty_set_winsize(struct tty *tty, struct winsize_ winsize);
 void tty_hangup(struct tty *tty);
+// Wakes readers and pollers of the tty, which must be locked.
+void tty_wake(struct tty *tty, int events);
 
 // public for the benefit of ptys
 struct tty *tty_get(struct tty_driver *driver, int type, int num);

@@ -217,6 +217,17 @@ noreturn void do_exit(int status) {
         if (leader->zombie)
             goto skip_zombie_notify;
 
+        // As on Linux, the end of a session leader hangs up the foreground
+        // process group of its controlling terminal.
+        struct tty *ctty = current->group->tty;
+        if (ctty != NULL && current->group->sid == leader->pid) {
+            lock(&ctty->lock);
+            pid_t_ fg_group = ctty->fg_group;
+            unlock(&ctty->lock);
+            if (fg_group != 0)
+                send_group_signal_locked(fg_group, SIGHUP_, SIGINFO_NIL);
+        }
+
         // notify parent that we died
         struct task *parent = leader->parent;
         // A process is its leader: the last thread out of init's group need

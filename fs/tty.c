@@ -29,6 +29,7 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
     tty->num = num;
     tty->hung_up = false;
     tty->ever_opened = false;
+    tty->open_fds = 0;
     tty->session = 0;
     tty->fg_group = 0;
     list_init(&tty->fds);
@@ -136,8 +137,12 @@ int tty_open(struct tty *tty, struct fd *fd) {
     lock(&tty->fds_lock);
     list_add(&tty->fds, &fd->tty_other_fds);
     unlock(&tty->fds_lock);
+    lock(&tty->lock);
+    tty->open_fds++;
+    unlock(&tty->lock);
 
-    if (!(fd->flags & O_NOCTTY_)) {
+    // Linux never makes a pty master a controlling terminal.
+    if (!(fd->flags & O_NOCTTY_) && tty->driver != &pty_master) {
         // Make this our controlling terminal if:
         // - the terminal doesn't already have a session
         // - we're a session leader
@@ -196,6 +201,22 @@ static int tty_device_open(int major, int minor, struct fd *fd) {
     return tty_open(tty, fd);
 }
 
+// SIGHUP and SIGCONT to the leader of a session whose terminal was hung up,
+// as Linux sends them.
+static void tty_signal_session_leader(pid_t_ sid) {
+    // A process group torn down by the exit safety valve closes its files
+    // with pids_lock held; it is ending anyway.
+    if (pthread_equal(pids_lock.owner, pthread_self()))
+        return;
+    lock(&pids_lock);
+    struct task *leader = pid_get_task(sid);
+    if (leader != NULL && leader->group != NULL && leader->group->sid == sid) {
+        send_signal(leader, SIGHUP_, SIGINFO_NIL);
+        send_signal(leader, SIGCONT_, SIGINFO_NIL);
+    }
+    unlock(&pids_lock);
+}
+
 static int tty_close(struct fd *fd) {
     if (fd->tty != NULL) {
         struct tty *tty = fd->tty;
@@ -203,10 +224,24 @@ static int tty_close(struct fd *fd) {
         list_remove_safe(&fd->tty_other_fds);
         unlock(&tty->fds_lock);
         lock(&ttys_lock);
+        lock(&tty->lock);
+        if (tty->open_fds > 0)
+            tty->open_fds--;
+        // The last close of a pty master hangs up the slave (pty_master_cleanup).
+        pid_t_ hangup_session = 0;
+        if (tty->driver == &pty_master && tty->refcount == 1 && tty->pty.other != NULL) {
+            struct tty *slave = tty->pty.other;
+            lock(&slave->lock);
+            hangup_session = slave->session;
+            unlock(&slave->lock);
+        }
+        unlock(&tty->lock);
         if (tty->driver->ops->close)
             tty->driver->ops->close(tty);
         tty_release(tty);
         unlock(&ttys_lock);
+        if (hangup_session != 0)
+            tty_signal_session_leader(hangup_session);
     }
     return 0;
 }
@@ -408,7 +443,7 @@ static bool pty_is_half_closed_master(struct tty *tty) {
     struct tty *slave = tty->pty.other;
     // only time one tty lock is nested in another
     lock(&slave->lock);
-    bool half_closed = slave->ever_opened && (slave->refcount == 1 || slave->hung_up);
+    bool half_closed = slave->ever_opened && (slave->open_fds == 0 || slave->hung_up);
     unlock(&slave->lock);
     return half_closed;
 }
@@ -444,7 +479,9 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     struct tty *tty = fd->tty;
     lock(&pids_lock);
     lock(&tty->lock);
-    if (tty->hung_up || pty_is_half_closed_master(tty)) {
+    // A hung-up tty reads end of file. A pty master whose slave is closed
+    // reads what is left first: the wait loops below return EIO after that.
+    if (tty->hung_up) {
         unlock(&pids_lock);
         goto error;
     }
@@ -587,7 +624,9 @@ static int tty_poll(struct fd *fd) {
     if (tty->hung_up) {
         types |= POLL_READ | POLL_WRITE | POLL_ERR | POLL_HUP;
     } else if (pty_is_half_closed_master(tty)) {
-        types |= POLL_READ | POLL_HUP;
+        types |= POLL_HUP;
+        if (tty->bufsize > 0)
+            types |= POLL_READ;
     } else if (tty->termios.lflags & ICANON_) {
         if (tty_canon_size(tty) != (size_t) -1)
             types |= POLL_READ;
@@ -790,6 +829,11 @@ void tty_set_winsize(struct tty *tty, struct winsize_ winsize) {
     tty->winsize = winsize;
     if (tty->fg_group != 0)
         send_group_signal(tty->fg_group, SIGWINCH_, SIGINFO_NIL);
+}
+
+void tty_wake(struct tty *tty, int events) {
+    notify(&tty->produced);
+    tty_poll_wakeup(tty, events);
 }
 
 void tty_hangup(struct tty *tty) {

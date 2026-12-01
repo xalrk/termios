@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include "kernel/task.h"
 #include "kernel/errno.h"
+#include "fs/poll.h"
 #include "fs/tty.h"
 #include "fs/devices.h"
 
@@ -70,11 +71,18 @@ static int pty_slave_open(struct tty *tty) {
 }
 
 static int pty_slave_close(struct tty *tty) {
-    // If userland's reference count on the pty slave will go to 0,
-    // hang up the pty master.  But the session leader may have a
-    // reference, and the pty master always has a reference.
-    if (tty->refcount - 1 == (tty->session ? 2 : 1)) {
-        pty_hangup_other(tty);
+    // After the last open file of the slave is closed, the master reads what
+    // is left, then EIO, and polls POLLHUP (see pty_is_half_closed_master).
+    // It is not hung up: the slave may be opened again. Called with
+    // ttys_lock, which keeps the master.
+    lock(&tty->lock);
+    bool last = tty->open_fds == 0;
+    struct tty *master = tty->pty.other;
+    unlock(&tty->lock);
+    if (last && master != NULL) {
+        lock(&master->lock);
+        tty_wake(master, POLL_READ | POLL_HUP);
+        unlock(&master->lock);
     }
     return 0;
 }
