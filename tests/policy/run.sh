@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds and runs the guest policy tests: the C decision core and the command
-# coverage check everywhere, and on macOS also the broker (Foundation and
-# Security) in standalone mode.
+# Builds and runs the guest policy tests: the C decision core, the command
+# coverage check and the deterministic fuzz test everywhere, and on macOS also
+# the broker (Foundation and Security) in standalone mode.
 # Sanitizers are used when the compiler provides them.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -20,6 +20,8 @@ if [[ $(uname) == Linux ]]; then FLAGS+=(-D_DEFAULT_SOURCE); fi
 "$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/command-coverage.c" "$PROJECT/app/GuestCommandPolicy.c" \
     "$PROJECT/app/GuestPolicyCore.c" -o "$TMP/command-coverage"
 "$TMP/command-coverage" "$PROJECT"
+"$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/fuzz.c" "$PROJECT/app/GuestPolicyCore.c" -o "$TMP/fuzz"
+"$TMP/fuzz" "${POLICY_FUZZ_ITERATIONS:-200000}"
 if [[ $(uname) == Darwin ]]; then
     clang -fobjc-arc -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Werror "${SANITIZE[@]}" \
         -DGUEST_POLICY_STANDALONE=1 -I"$PROJECT/app" -I"$PROJECT" \

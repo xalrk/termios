@@ -282,7 +282,8 @@ enum guest_host_class {
 
 struct guest_url {
     char scheme[GUEST_SCHEME_MAX];      // lowercase
-    char host[GUEST_HOST_MAX];          // ASCII, lowercase, punycode; IPv6 in brackets
+    char host[GUEST_HOST_MAX];          // http(s): ASCII, lowercase, punycode, IPv6 in brackets;
+                                        // other schemes: the authority as given
     int port;                           // -1 when absent or the scheme's default
     bool idn;                           // the host had non-ASCII labels
     enum guest_host_class host_class;
