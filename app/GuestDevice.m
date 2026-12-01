@@ -173,6 +173,7 @@ static TermiosSpeaker *speaker;
     if (self.pending > 0 && --self.pending == 0)
         [AVAudioSession.sharedInstance setActive:NO
                                      withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+    guest_audio_release();
     if (done != nil)
         done(finished);
 }
@@ -265,16 +266,23 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         dispatch_semaphore_t spoken = dispatch_semaphore_create(0);
         __block BOOL finished = NO;
         __block NSString *audioError = nil;
-        __block BOOL started = NO;
+        __block BOOL started = NO, busy = NO;
         dispatch_semaphore_t queued = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
             // Playback speaks even with the silent switch on; the session is
             // released when the last queued speech ends.
+            // A recording keeps the session to itself (released in ended:).
+            if (!guest_audio_claim(false)) {
+                busy = YES;
+                dispatch_semaphore_signal(queued);
+                return;
+            }
             AVAudioSession *session = AVAudioSession.sharedInstance;
             NSError *error = nil;
             if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio
                               options:AVAudioSessionCategoryOptionDuckOthers error:&error] ||
                     ![session setActive:YES error:&error]) {
+                guest_audio_release();
                 audioError = error.localizedDescription ?: @"audio session refused";
                 dispatch_semaphore_signal(queued);
                 return;
@@ -301,6 +309,10 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
                 return 1;
             dprintf(stderr_fd, "%s: speech did not start\n", name);
             return GUEST_EXIT_TIMEOUT;
+        }
+        if (busy) {
+            dprintf(stderr_fd, "%s: the microphone is recording; try again when it stops\n", name);
+            return GUEST_EXIT_BUSY;
         }
         if (!started) {
             dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, audioError.UTF8String);

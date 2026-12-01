@@ -2,6 +2,7 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
+#include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +102,28 @@ void guest_print_json(int fd, NSDictionary *object) {
         bytes += written;
         remaining -= (size_t) written;
     }
+}
+
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_users;
+static bool audio_recording;
+
+bool guest_audio_claim(bool recording) {
+    pthread_mutex_lock(&audio_lock);
+    bool ok = audio_users == 0 || (!recording && !audio_recording);
+    if (ok) {
+        audio_users++;
+        audio_recording = recording;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    return ok;
+}
+
+void guest_audio_release(void) {
+    pthread_mutex_lock(&audio_lock);
+    if (audio_users > 0 && --audio_users == 0)
+        audio_recording = false;
+    pthread_mutex_unlock(&audio_lock);
 }
 
 NSData *guest_read_fd(int fd, size_t limit) {

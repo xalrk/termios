@@ -239,7 +239,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"termios": @1, @"version": @1, @"info": @3, @"open": @2, @"notify": @1, @"keepalive": @1,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
-        @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
+        @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1, @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1,
     };
 }
@@ -274,7 +274,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"ocr": @[@"-f", @"-l", @"--"],
         @"barcode": @[@"--"],
         @"record": @[@"-d", @"--"],
-        @"listen": @[@"-d", @"-l", @"-o", @"--"],
+        @"listen": @[@"-d", @"-l", @"-o", @"-n", @"--"],
         @"voices": @[@"-l", @"--"],
         @"torch": @[@"on", @"off", @"status", @"LEVEL"],
         @"brightness": @[@"LEVEL"],

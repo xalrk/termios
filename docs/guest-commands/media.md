@@ -66,16 +66,35 @@ program read a screenshot, for example one saved by `termios web snapshot`.
 
 ```sh
 termios record [-d SECONDS] FILE.m4a | FILE.wav
-termios listen [-d SECONDS] [-l LANGUAGE] [-o] [AUDIO-FILE]
+termios listen [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]
 termios voices [-l LANGUAGE]
 ```
 
 `record` records from the microphone for `SECONDS` (default 10, at most 600)
-into an AAC (`.m4a`) or PCM (`.wav`) file. `listen` transcribes speech from the
-microphone for up to `SECONDS` (default 10, at most 60), or from an audio file
-in the guest, and prints the text and its timed segments; `-o` requires
-recognition on the device, so no audio is sent to Apple, and fails where the
-language does not support that. `voices` lists the voices `termios say -l`
-can use. The first use of the microphone and of speech recognition each ask
-for permission. Recording and listening need TermiOS in the foreground (exit
-3 otherwise), since the app does not declare background audio.
+into an AAC (`.m4a`) or PCM (`.wav`) file, and prints `file`, `seconds` (the
+length actually recorded), `requested_seconds`, `stopped` (Stop was tapped),
+`interrupted` (the recording ended early on its own, for example because of a
+call or a move to the background) and `bytes`.
+
+`listen` transcribes speech from the microphone for up to `SECONDS` (default
+10, at most 60), or from an audio file in the guest of at most 256 MiB, and
+prints the text, its timed segments, `on_device` and `language`. Recognition
+runs on the device whenever the language supports that, so no audio leaves
+the phone; for a language that does not, the command fails unless `-n` allows
+sending the audio to Apple's servers. `-o` insists on the device (the
+default, stated explicitly).
+
+While the microphone is open, both commands show an alert titled "A Linux
+program is recording" with a Stop button, which ends the recording early and
+keeps what was recorded. Because of that alert they take part in the
+one-at-a-time rule for sheets and alerts (exit 6 while another is shown), and
+only one command uses audio at a time: `record`, `listen` from the
+microphone and `say` exit 6 while another of them holds the audio session
+(several `say` commands still queue their speech).
+
+`voices` lists the voices `termios say -l` can use. The first use of the
+microphone and of speech recognition each ask for permission. Recording and
+listening need TermiOS in the foreground (exit 3 otherwise), since the app
+does not declare background audio. Once permission is granted, iOS shows its
+own recording indicator but asks nothing further; the alert above is
+TermiOS's own sign.

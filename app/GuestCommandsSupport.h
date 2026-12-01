@@ -72,6 +72,11 @@ int guest_open_url(NSURL *url, double seconds);
 bool guest_stdout_is_terminal(void);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
+// The app's audio session has one kind of user at a time: speech (any number
+// of queued utterances) or one recording. A claim fails while the other kind,
+// or another recording, holds it; each successful claim is released once.
+bool guest_audio_claim(bool recording);
+void guest_audio_release(void);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
 NSData *guest_read_fd(int fd, size_t limit);
 
