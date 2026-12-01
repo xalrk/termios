@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "GuestCommands.h"
 #import "GuestCommandsSupport.h"
+#import "GuestFiles.h"
 #include "LocationKeepAlive.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
@@ -249,6 +250,10 @@ static const struct guest_command guest_commands[] = {
     {"termios-haptic", guest_haptic_main},
     {"termios-shortcut", guest_shortcut_main},
     {"termios-preview", guest_preview_main},
+    {"termios-pick", guest_pick_main},
+    {"termios-mounts", guest_mounts_main},
+    {"termios-export", guest_export_main},
+    {"termios-quicklook", guest_quicklook_main},
 };
 
 static int guest_command_main(void *context, const char *guest_file, int argc, char **argv,

@@ -350,6 +350,7 @@
 		A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */; };
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
+		F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */; };
 		F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */ = {isa = PBXBuildFile; fileRef = F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */; };
 /* End PBXBuildFile section */
 
@@ -898,6 +899,8 @@
 		A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDialog.m; sourceTree = "<group>"; };
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
+		F11E5000B7C3D2E1F0A9B801 /* GuestFiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GuestFiles.h; sourceTree = "<group>"; };
+		F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFiles.m; sourceTree = "<group>"; };
 		F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = InboundFiles.h; sourceTree = "<group>"; };
 		F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = InboundFiles.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -1480,6 +1483,8 @@
 				A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */,
 				A1000001B7C3D2E1F0A9B801 /* GuestSupport.m */,
 				A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */,
+				F11E5000B7C3D2E1F0A9B801 /* GuestFiles.h */,
+				F11E5001B7C3D2E1F0A9B801 /* GuestFiles.m */,
 				F11E5003B7C3D2E1F0A9B801 /* InboundFiles.h */,
 				F11E5004B7C3D2E1F0A9B801 /* InboundFiles.m */,
 				49087C14295DF0490058075B /* hook.c */,
@@ -2598,6 +2603,7 @@
 				A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */,
 				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
+				F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */,
 				F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
