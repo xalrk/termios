@@ -2,8 +2,9 @@
 #define INBOUND_FILES_H
 
 // Files that come into the guest from iOS: documents opened in TermiOS from
-// another app ("Open in", "Copy to TermiOS") are copied into the default
-// user's ~/Inbox, and a notice shows where they landed.
+// another app ("Open in", "Copy to TermiOS") and files dropped on the terminal
+// are copied into the default user's ~/Inbox, and a notice shows where they
+// landed. termios-pick uses the same copy routine.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -23,7 +24,7 @@ NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *
         int uid, int gid, bool (^cancelled)(void), NSString **error);
 
 // Scene delegate hooks: files the scene was opened with or is later asked to
-// open.
+// open. Connecting a scene also lets files be dropped on its terminal.
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) API_AVAILABLE(ios(13.0));
 void inbound_files_open_url_contexts(NSSet<UIOpenURLContext *> *contexts) API_AVAILABLE(ios(13.0));
 

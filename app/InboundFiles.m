@@ -4,12 +4,15 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <WebKit/WebKit.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#import "TerminalViewController.h"
 #import "UserPreferences.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
@@ -474,7 +477,142 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     });
 }
 
+// --- Drops on the terminal ---
+
+// The type to load an item as a file, or nil for text, links and other
+// content without a file behind it.
+static NSString *file_type_for_provider(NSItemProvider *provider) {
+    for (NSString *identifier in provider.registeredTypeIdentifiers) {
+        UTType *type = [UTType typeWithIdentifier:identifier];
+        if (type == nil || [type conformsToType:UTTypeURL])
+            continue;
+        if ([type conformsToType:UTTypeDirectory])
+            return identifier;
+        if ([type conformsToType:UTTypeData] && (provider.suggestedName.length > 0 || ![type conformsToType:UTTypeText]))
+            return identifier;
+    }
+    return nil;
+}
+
+@interface TermiosDropTarget : NSObject <UIDropInteractionDelegate>
+@end
+
+@implementation TermiosDropTarget
+
+- (BOOL)dropInteraction:(UIDropInteraction *)interaction canHandleSession:(id<UIDropSession>)session {
+    for (UIDragItem *item in session.items) {
+        if (file_type_for_provider(item.itemProvider) != nil)
+            return YES;
+    }
+    return NO;
+}
+
+- (UIDropProposal *)dropInteraction:(UIDropInteraction *)interaction sessionDidUpdate:(id<UIDropSession>)session {
+    return [[UIDropProposal alloc] initWithDropOperation:UIDropOperationCopy];
+}
+
+- (void)dropInteraction:(UIDropInteraction *)interaction performDrop:(id<UIDropSession>)session {
+    NSURL *staging = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
+            [@"termios-drop-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:staging withIntermediateDirectories:YES attributes:nil error:nil])
+        return;
+    dispatch_group_t group = dispatch_group_create();
+    NSMutableArray<TermiosInboundItem *> *items = [NSMutableArray array];
+    for (UIDragItem *dragItem in session.items) {
+        NSItemProvider *provider = dragItem.itemProvider;
+        NSString *type = file_type_for_provider(provider);
+        if (type == nil)
+            continue;
+        NSString *suggested = provider.suggestedName;
+        NSString *extension = [UTType typeWithIdentifier:type].preferredFilenameExtension;
+        if (suggested.length > 0 && suggested.pathExtension.length == 0 && extension.length > 0)
+            suggested = [suggested stringByAppendingPathExtension:extension];
+        dispatch_group_enter(group);
+        // The loaded file is removed when the handler returns, so it is moved
+        // to the staging directory first.
+        [provider loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *url, NSError *error) {
+            if (url != nil) {
+                NSURL *copy = [[staging URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES]
+                        URLByAppendingPathComponent:usable_name(suggested.length > 0 ? suggested : url.lastPathComponent)];
+                [NSFileManager.defaultManager createDirectoryAtURL:copy.URLByDeletingLastPathComponent
+                                       withIntermediateDirectories:YES attributes:nil error:nil];
+                if ([NSFileManager.defaultManager copyItemAtURL:url toURL:copy error:nil]) {
+                    TermiosInboundItem *item = [TermiosInboundItem new];
+                    item.url = copy;
+                    @synchronized (items) {
+                        [items addObject:item];
+                    }
+                }
+            } else {
+                NSLog(@"inbound files: dropped item not loaded: %@", error);
+            }
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        import_items(items);
+        // Imports run in order on their queue; the staging copies go after.
+        dispatch_async(inbound_queue(), ^{
+            [NSFileManager.defaultManager removeItemAtURL:staging error:nil];
+        });
+    });
+}
+
+@end
+
+static TermiosDropTarget *drop_target;
+
+// Drops go to the deepest view with a drop interaction that accepts them.
+// WebKit's own interaction inside the terminal's web view would take every
+// drop and do nothing with files, so it is removed and TermiOS's is added to
+// the web view.
+static void install_drop(UIView *view) {
+    if ([view isKindOfClass:WKWebView.class]) {
+        BOOL installed = NO;
+        for (id<UIInteraction> interaction in view.interactions) {
+            if ([interaction isKindOfClass:UIDropInteraction.class] &&
+                    ((UIDropInteraction *) interaction).delegate == drop_target)
+                installed = YES;
+        }
+        NSMutableArray<UIView *> *pending = [view.subviews mutableCopy];
+        while (pending.count > 0) {
+            UIView *inner = pending.lastObject;
+            [pending removeLastObject];
+            for (id<UIInteraction> interaction in inner.interactions.copy) {
+                if ([interaction isKindOfClass:UIDropInteraction.class])
+                    [inner removeInteraction:interaction];
+            }
+            [pending addObjectsFromArray:inner.subviews];
+        }
+        if (!installed)
+            [view addInteraction:[[UIDropInteraction alloc] initWithDelegate:drop_target]];
+        return;
+    }
+    for (UIView *subview in view.subviews)
+        install_drop(subview);
+}
+
+static void install_drops_in_scene(UIScene *scene) {
+    if (![scene isKindOfClass:UIWindowScene.class])
+        return;
+    for (UIWindow *window in ((UIWindowScene *) scene).windows) {
+        UIViewController *root = window.rootViewController;
+        if ([root isKindOfClass:TerminalViewController.class] && root.isViewLoaded)
+            install_drop(root.view);
+    }
+}
+
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        drop_target = [TermiosDropTarget new];
+        // The terminal's web view exists once the scene is active, and a new
+        // session can bring a new one.
+        [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *notification) {
+            install_drops_in_scene(notification.object);
+        }];
+    });
     inbound_files_open_url_contexts(contexts);
 }
 
