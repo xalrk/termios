@@ -10,7 +10,7 @@ mkdir -p "$TMP"
 if [[ -z ${EVIDENCE_DIR:-} ]]; then trap 'rm -rf "$TMP"' EXIT; fi
 WORK="$TMP/work"
 rm -rf "$WORK"
-mkdir -p "$WORK/root/mnt/a" "$WORK/root/mnt/b" "$WORK/root/proc" "$WORK/allowed/inner" "$WORK/denied"
+mkdir -p "$WORK/root/mnt/a" "$WORK/root/mnt/b" "$WORK/root/mnt/t" "$WORK/root/proc" "$WORK/allowed/inner" "$WORK/denied"
 printf allowed > "$WORK/allowed/inner/value"
 printf secret > "$WORK/denied/secret"
 ln -s ../denied "$WORK/allowed/escape"
