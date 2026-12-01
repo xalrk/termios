@@ -105,12 +105,27 @@ filesystem; its summary lists each result.
 ### Git repositories on mounted folders
 
 Git works in a mounted folder: clone, commit, branch, checkout, `gc` and
-`fsck` behave as in the guest filesystem. Because executable bits and symbolic
-links exist only for the guest, another app that reads the same repository,
-such as a Git client or an editor, sees files whose mode changed and symbolic
-links that turned into regular files, and reports them as modified. Keep a
-repository either for the guest alone, or set `core.fileMode false` and avoid
-symbolic links in it when other apps use it too.
+`fsck` behave as in the guest filesystem. Executable bits and symbolic links
+made in the guest exist only for the guest, so another app that reads the same
+repository, such as a Git client or an editor, sees files whose mode changed
+and symbolic links that turned into regular files, and reports them as
+modified. These settings in the repository's own configuration make git
+ignore those differences on both sides:
+
+| Setting | Why |
+|---|---|
+| `core.fileMode false` | Mode changes made in the guest are not visible to other apps. |
+| `core.symlinks false` | Links are checked out as small files containing the target, as other apps see them. |
+| `core.ignoreCase` | `true` on volumes that treat names differing only in case as one, `false` otherwise. |
+| `core.trustctime false` | Change times on a mounted folder do not show content changes reliably. |
+| `safe.directory` | In `~/.gitconfig`: files on a mounted folder belong to root, which git otherwise refuses for other users. |
+
+`termios files -d --git` finds the repositories at the top of the picked
+folder or one level down, asks for confirmation, and then writes the `core`
+settings into each repository's `.git/config` and the repositories' guest
+paths to `safe.directory` in the caller's `~/.gitconfig`. The output gains a
+`git` member with `repositories`, `settings` and `applied`. For a repository
+cloned later, set the same values with `git config`.
 
 ## Performance
 
@@ -126,7 +141,7 @@ filesystem, for example in `~/build`, linked or configured from the project.
 
 ```sh
 termios files [-m] [-t TYPE]... [--to DIR | --in-place [--ro]] [-T SECONDS]
-termios files -d [--at PATH] [--ro] [-T SECONDS]
+termios files -d [--at PATH] [--ro] [--git] [-T SECONDS]
 ```
 
 Presents the system document picker and prints one JSON object.
@@ -141,6 +156,7 @@ Presents the system document picker and prints one JSON object.
 | `-d` | Pick a folder and mount it, as in [Mounting folders](#mounting-folders). |
 | `--at PATH` | With `-d`, mount the folder at `PATH`. |
 | `--ro` | Mount read-only. |
+| `--git` | With `-d`, offer the git settings for the repositories in the folder (see [Git repositories](#git-repositories-on-mounted-folders)). |
 | `-T SECONDS` | Close the picker and exit 4 when nothing is picked in time (default 600). |
 
 Copies get the name of the picked file; when that name exists in the
