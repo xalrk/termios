@@ -163,10 +163,11 @@
       if (program) {
         const diagnostics = ts.sortAndDeduplicateDiagnostics(collectDiagnostics(ts, program));
         result.diagnostics = structured(ts, diagnostics, job.cwd);
-        // The text tsc printed should be exactly these diagnostics, formatted.
+        // The text tsc printed contains exactly these diagnostics, formatted
+        // (other output such as --listFiles comes after them).
         const host = { getCurrentDirectory: () => job.cwd, getCanonicalFileName: (f) => f, getNewLine: () => '\n' };
-        result.diagnostics_match_text = !stdout.includes('\x1b[') && !/^TSFILE: /m.test(stdout) ?
-          ts.formatDiagnostics(diagnostics, host) === stdout : null;
+        result.diagnostics_match_text = stdout.includes('\x1b[') ? null :
+          stdout.startsWith(ts.formatDiagnostics(diagnostics, host));
         result.files = program.getSourceFiles().length;
       }
       return result;

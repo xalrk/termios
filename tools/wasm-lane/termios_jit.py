@@ -296,7 +296,10 @@ def default_transport():
 
 
 def exchange(transport, request_bytes, timeout):
-    """Returns the response bytes, or None when the lane is unavailable."""
+    """Returns the response bytes, or None when the lane is unavailable.
+    A callable transport (used by the tests) is called with the request."""
+    if callable(transport):
+        return transport(request_bytes)
     if transport.startswith("http://"):
         req = urllib.request.Request(transport.rstrip("/") + "/job", data=request_bytes, method="POST",
                                      headers={"Content-Type": "application/octet-stream"})

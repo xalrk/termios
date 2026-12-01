@@ -219,6 +219,7 @@
     const job = jobs.get(m.id);
     if (!job) return fail(m.id, 'unknown-job', 'no such job');
     const t0 = performance.now();
+    job.packs = (job.packs || 0) + 1;
     try {
       const url = new URL(m.url, BASE);
       if (url.origin !== location.origin) throw Object.assign(new Error('pack URL must be same-origin'), { code: 'bad-request' });
@@ -228,8 +229,11 @@
       for (const [h, bytes] of blobs) accept(job, h, bytes.slice());
     } catch (e) {
       return fail(m.id, e.code || 'bad-pack', e.message);
+    } finally {
+      job.packs--;
     }
     job.dataMs += performance.now() - t0;
+    if (job.runRequested && !job.packs && job.need.size) emit({ t: 'need', id: m.id, h: Array.from(job.need) });
     maybeRun(job);
   }
 
@@ -355,7 +359,7 @@
         const job = jobs.get(m.id);
         if (!job) return fail(m.id, 'unknown-job', 'no such job');
         job.runRequested = true;
-        if (job.need.size) emit({ t: 'need', id: m.id, h: Array.from(job.need) });
+        if (job.need.size && !job.packs) emit({ t: 'need', id: m.id, h: Array.from(job.need) });
         return maybeRun(job);
       }
       case 'cancel': return cancel(m);
