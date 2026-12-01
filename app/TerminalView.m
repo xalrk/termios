@@ -49,6 +49,10 @@ struct rowcol {
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
 @property (nullable) NSString *linkAtPress;
 @property BOOL capsLockHeld;
+@property UIView *findBar;
+@property UITextField *findField;
+@property UILabel *findCount;
+@property UIButton *findCase;
 @property CGFloat pinchStartFontSize;
 
 @property (nullable) NSString *markedText;
@@ -60,6 +64,27 @@ struct rowcol {
 @property CGSize floatingCursorSensitivity;
 @property CGSize actualFloatingCursorSensitivity;
 
+@end
+
+// Closes on Escape and moves between matches with Command+G.
+@interface TerminalFindBar : UIView
+@end
+@implementation TerminalFindBar
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    UIKeyCommand *close = [UIKeyCommand commandWithTitle:@"Close Find" image:nil action:@selector(closeFind:)
+                                                   input:UIKeyInputEscape modifierFlags:0 propertyList:nil];
+    if (@available(iOS 15, *))
+        close.wantsPriorityOverSystemBehavior = YES;
+    return @[close];
+}
+- (void)closeFind:(id)sender {
+    for (UIView *view = self.superview; view != nil; view = view.superview) {
+        if ([view isKindOfClass:TerminalView.class]) {
+            [(TerminalView *) view hideFindBar];
+            return;
+        }
+    }
+}
 @end
 
 @implementation TerminalView
@@ -142,7 +167,7 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink", @"selectionChanged", @"searchResults"};
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
@@ -412,6 +437,10 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     } else if ([message.name isEqualToString:@"openLink"]) {
         if ([message.body isKindOfClass:NSString.class])
             [UIApplication openURL:message.body];
+    } else if ([message.name isEqualToString:@"searchResults"]) {
+        NSArray *body = [message.body isKindOfClass:NSArray.class] ? message.body : nil;
+        if (body.count == 2 && [body[0] isKindOfClass:NSNumber.class] && [body[1] isKindOfClass:NSNumber.class])
+            [self showFindIndex:[body[0] integerValue] count:[body[1] integerValue]];
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
@@ -739,7 +768,10 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     __weak TerminalView *view = self;
     UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
     UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
-    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObjects:copy, selectAll, nil];
+    UIAction *find = [UIAction actionWithTitle:@"Find" image:[UIImage systemImageNamed:@"magnifyingglass"] identifier:nil handler:^(UIAction *action) {
+        [view showFindBar];
+    }];
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObjects:copy, selectAll, find, nil];
     if (self.terminal.hasPromptMarks) {
         Terminal *terminal = self.terminal;
         [items addObject:[UIAction actionWithTitle:@"Copy Last Output" image:[UIImage systemImageNamed:@"text.append"] identifier:nil handler:^(UIAction *action) {
@@ -773,6 +805,141 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (void)clearScrollback:(UIKeyCommand *)command {
     [self.terminal.webView evaluateJavaScript:@"exports.clearScrollback()" completionHandler:nil];
+}
+
+#pragma mark Find
+
+- (UIButton *)findButtonWithSymbol:(NSString *)symbol label:(NSString *)label action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.accessibilityLabel = label;
+    [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
+    [button.widthAnchor constraintEqualToConstant:32].active = YES;
+    return button;
+}
+
+- (void)showFindBar {
+    if (self.findBar == nil) {
+        UIView *bar = self.findBar = [TerminalFindBar new];
+        bar.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        bar.translatesAutoresizingMaskIntoConstraints = NO;
+        UITextField *field = self.findField = [UITextField new];
+        field.placeholder = @"Find";
+        field.borderStyle = UITextBorderStyleRoundedRect;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.spellCheckingType = UITextSpellCheckingTypeNo;
+        field.returnKeyType = UIReturnKeySearch;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        [field addTarget:self action:@selector(findQueryChanged:) forControlEvents:UIControlEventEditingChanged];
+        [field addTarget:self action:@selector(findNextFromField:) forControlEvents:UIControlEventEditingDidEndOnExit];
+        UILabel *count = self.findCount = [UILabel new];
+        count.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
+        count.textColor = UIColor.secondaryLabelColor;
+        [count setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        UIButton *matchCase = self.findCase = [UIButton buttonWithType:UIButtonTypeSystem];
+        [matchCase setTitle:@"Aa" forState:UIControlStateNormal];
+        matchCase.accessibilityLabel = @"Match Case";
+        [matchCase addTarget:self action:@selector(toggleFindCase:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        [matchCase.widthAnchor constraintEqualToConstant:32].active = YES;
+        [self updateFindCaseButton];
+        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[
+            matchCase, field, count,
+            [self findButtonWithSymbol:@"chevron.up" label:@"Previous Match" action:@selector(findPreviousMatch:)],
+            [self findButtonWithSymbol:@"chevron.down" label:@"Next Match" action:@selector(findNextMatch:)],
+            [self findButtonWithSymbol:@"xmark" label:@"Close Find" action:@selector(hideFindBar)],
+        ]];
+        row.spacing = 6;
+        row.alignment = UIStackViewAlignmentCenter;
+        row.translatesAutoresizingMaskIntoConstraints = NO;
+        [bar addSubview:row];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.leadingAnchor constraintEqualToAnchor:bar.safeAreaLayoutGuide.leadingAnchor constant:8],
+            [row.trailingAnchor constraintEqualToAnchor:bar.safeAreaLayoutGuide.trailingAnchor constant:-8],
+            [row.topAnchor constraintEqualToAnchor:bar.topAnchor constant:6],
+            [row.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-6],
+        ]];
+    }
+    if (self.findBar.superview == nil) {
+        [self addSubview:self.findBar];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.findBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [self.findBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [self.findBar.topAnchor constraintEqualToAnchor:self.topAnchor],
+        ]];
+    }
+    self.findCount.text = @"";
+    [self.findField becomeFirstResponder];
+    [self.findField selectAll:nil];
+}
+
+- (void)hideFindBar {
+    [self.findBar removeFromSuperview];
+    [self.terminal.webView evaluateJavaScript:@"exports.clearSearch?.()" completionHandler:nil];
+    [self becomeFirstResponder];
+}
+
+- (BOOL)findCaseSensitive {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"Find Matches Case"];
+}
+
+- (void)updateFindCaseButton {
+    self.findCase.alpha = self.findCaseSensitive ? 1 : 0.4;
+    self.findCase.accessibilityValue = self.findCaseSensitive ? @"On" : @"Off";
+}
+
+- (void)toggleFindCase:(id)sender {
+    [NSUserDefaults.standardUserDefaults setBool:!self.findCaseSensitive forKey:@"Find Matches Case"];
+    [self updateFindCaseButton];
+    [self findNext:YES];
+}
+
+- (void)findQueryChanged:(id)sender {
+    [self findNext:YES];
+}
+
+- (void)findNextFromField:(id)sender {
+    [self findNext:YES];
+    [self.findField becomeFirstResponder];
+}
+
+- (void)findNextMatch:(id)sender {
+    [self findNext:YES];
+}
+
+- (void)findPreviousMatch:(id)sender {
+    [self findNext:NO];
+}
+
+- (void)findNext:(BOOL)forward {
+    NSString *query = self.findField.text;
+    if (self.findBar.superview == nil || query.length == 0) {
+        self.findCount.text = @"";
+        [self.terminal.webView evaluateJavaScript:@"exports.clearSearch?.()" completionHandler:nil];
+        return;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[query] options:0 error:nil];
+    if (json == nil)
+        return;
+    NSString *argument = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d) ?? false", argument,
+                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1];
+    __weak TerminalView *weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (![result boolValue])
+            weakSelf.findCount.text = @"No results";
+    }];
+}
+
+- (void)showFindIndex:(NSInteger)index count:(NSInteger)count {
+    if (self.findBar.superview == nil)
+        return;
+    if (count <= 0)
+        self.findCount.text = @"No results";
+    else if (index < 0)
+        self.findCount.text = [NSString stringWithFormat:@"%ld", (long) count];
+    else
+        self.findCount.text = [NSString stringWithFormat:@"%ld of %ld", (long) index + 1, (long) count];
 }
 
 #pragma mark Floating cursor

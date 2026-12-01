@@ -334,7 +334,7 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon, SearchAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
     if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
@@ -439,10 +439,16 @@ if (typeof module === 'object' && module.exports)
 
     const fitAddon = new FitAddon();
     const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
+    const searchAddon = SearchAddon ? new SearchAddon() : null;
     term.loadAddon(new CanvasAddon());
     term.loadAddon(fitAddon);
     if (serializeAddon)
         term.loadAddon(serializeAddon);
+    if (searchAddon) {
+        term.loadAddon(searchAddon);
+        searchAddon.onDidChangeResults?.((results) =>
+            native.searchResults([results?.resultIndex ?? -1, results?.resultCount ?? 0]));
+    }
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
@@ -734,6 +740,28 @@ if (typeof module === 'object' && module.exports)
                 replaying--;
                 afterWrite();
             });
+        },
+        // Finds text in the scrollback, forward (1) or backward (-1) from
+        // the current match. Match counts arrive as searchResults messages.
+        search(query, caseSensitive, direction) {
+            if (!searchAddon || !query)
+                return false;
+            const options = {
+                caseSensitive: !!caseSensitive,
+                decorations: {
+                    matchBackground: '#665c00',
+                    matchOverviewRuler: '#d0b000',
+                    activeMatchBackground: '#d07000',
+                    activeMatchColorOverviewRuler: '#ff8c00',
+                },
+            };
+            const found = direction < 0 ? searchAddon.findPrevious(query, options) : searchAddon.findNext(query, options);
+            scheduleScrollSync();
+            return found;
+        },
+        clearSearch() {
+            searchAddon?.clearDecorations();
+            term.clearSelection();
         },
         // Scrolls to the previous (-1) or next (1) shell prompt; false if
         // there is none.

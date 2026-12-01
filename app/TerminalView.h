@@ -36,6 +36,10 @@ enum OverrideAppearance {
 // the current font preferences; NO if it cannot be worked out.
 + (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
                     columns:(int *)columns rows:(int *)rows;
+// The find bar for searching the scrollback.
+- (void)showFindBar;
+- (void)hideFindBar;
+- (void)findNext:(BOOL)forward;
 // Sends one character with modifiers in the program's keyboard protocol;
 // NO if text is not a single character.
 - (BOOL)sendCharacter:(NSString *)text modifiers:(unsigned)modifiers;

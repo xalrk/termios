@@ -438,6 +438,21 @@ async function main() {
             await settle();
         });
 
+        await check('search finds matches in the scrollback with a count', async () => {
+            let text = `${ESC}c`;
+            for (let i = 0; i < 200; i++)
+                text += i % 50 === 7 ? `line ${i} Needle here\r\n` : `line ${i}\r\n`;
+            await write(text);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.search("needle", false, 1)'), true, 'found');
+            await waitFor('count', async () => (await named('searchResults')).some(([, count]) => count === 4));
+            expectEqual(await devtools.evaluate('exports.search("needle", true, 1)'), false, 'case sensitive');
+            expectEqual(await devtools.evaluate('exports.search("Needle", true, -1)'), true, 'backwards');
+            await devtools.evaluate('exports.clearSearch()');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

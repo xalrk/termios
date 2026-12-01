@@ -504,6 +504,18 @@ static const NSUInteger kMaximumSessions = 9;
     TerminalPostGuestNotification(title.length > 0 ? title : session.displayTitle, notification.userInfo[@"body"]);
 }
 
+- (void)findCommand:(UIKeyCommand *)command {
+    [self.termView showFindBar];
+}
+
+- (void)findNextCommand:(UIKeyCommand *)command {
+    [self.termView findNext:YES];
+}
+
+- (void)findPreviousCommand:(UIKeyCommand *)command {
+    [self.termView findNext:NO];
+}
+
 - (void)previousPromptCommand:(UIKeyCommand *)command {
     [self.terminal jumpToPrompt:-1];
 }
@@ -1195,6 +1207,12 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
          [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Compose" image:nil action:@selector(toggleCompose:) input:@"e" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find" image:nil action:@selector(findCommand:) input:@"f" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find Next" image:nil action:@selector(findNextCommand:) input:@"g" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Find Previous" image:nil action:@selector(findPreviousCommand:) input:@"g" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Previous Prompt" image:nil action:@selector(previousPromptCommand:) input:UIKeyInputUpArrow modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
