@@ -94,8 +94,11 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
     return @{
         @"version": @[], @"info": @[], @"facts": @[],
         @"open": @[@"-a", @"--"],
-        @"notify": @[@"-t", @"--"],
-        @"keepalive": @[@"on", @"off", @"status"],
+        @"notify": @[@"-t", @"--title", @"--subtitle", @"--id", @"--group", @"--sound", @"--silent", @"--level",
+                @"--badge", @"--progress", @"--ask", @"--option", @"--reply", @"--reply-label", @"--placeholder",
+                @"--no-auth", @"--wait", @"--collect", @"--json", @"--list", @"--remove", @"--clear", @"--"],
+        @"keepalive": @[@"on", @"off", @"status", @"doctor", @"mode", @"set", @"job", @"gaps", @"wait-event",
+                @"memory", @"last-exit", @"schedule", @"location-data", @"--for", @"--while-busy", @"--json"],
         @"share": @[@"-t", @"-T", @"--", @"stdin"],
         @"open-in": @[@"-T", @"--"],
         @"dialog": @[@"confirm", @"input", @"choose", @"-T", @"-d", @"--"],
@@ -128,6 +131,10 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"serve": @[@"-p", @"-a", @"--"],
         @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],
         @"clipboard": @[@"get", @"set", @"--", @"stdin"],
+        @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"-T"],
+        @"mounts": @[@"list", @"remove", @"refresh"],
+        @"export": @[@"--to-files", @"-T", @"--"],
+        @"quicklook": @[@"-T", @"--"],
     };
 }
 
