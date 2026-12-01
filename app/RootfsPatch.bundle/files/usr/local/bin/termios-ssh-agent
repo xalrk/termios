@@ -1,0 +1,11 @@
+#!/bin/sh
+# TermiOS-managed: the SSH agent shim (docs/HOST_BUS.md). Runs the compiled
+# shim from /usr/local/libexec/termios-bus, building it first when a C
+# compiler is installed.
+bin=/usr/local/libexec/termios-bus/termios-ssh-agent
+if [ ! -x "$bin" ] && command -v cc >/dev/null 2>&1; then
+    termios-bus-build >&2 || true
+fi
+[ -x "$bin" ] && exec "$bin" "$@"
+echo "termios-ssh-agent: build it once with: apk add build-base && termios-bus-build" >&2
+exit 69
