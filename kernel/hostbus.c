@@ -1369,7 +1369,8 @@ int hostbus_close(struct hostbus_chan *chan, int err_host) {
         return 0;
     }
     if (err_host)
-        chan_end_error(chan, -err_map(err_host), "provider", "closed by the provider", HOSTBUS_CLOSE_DONE);
+        chan_end_error(chan, err_host > 0 ? -err_map(err_host) : 5, "provider", "closed by the provider",
+                HOSTBUS_CLOSE_DONE);
     else
         chan_end_with(chan, chan->call ? TB_REPLY : TB_CLOSE, 0, NULL, 0, HOSTBUS_CLOSE_DONE);
     provider_unlock(chan, true);
