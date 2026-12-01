@@ -457,10 +457,12 @@ static const enum guest_capability listed_capabilities[] = {
         policy->safe_mode = on;
         return YES;
     }, ^(BOOL applied) {
-        if (applied && on) {
+        if (applied && on)
             guest_policy_clear_session();
-            keepalive_turn_off();
-        }
+        // Safe mode releases every keep-alive hold; leaving it restores the
+        // user's keep-alive settings.
+        if (applied)
+            keepalive_set_disabled(on);
         [self reload];
     });
 }

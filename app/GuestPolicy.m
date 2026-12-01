@@ -875,7 +875,7 @@ void guest_policy_init(void) {
     location_data_permission = location_permission;
     // A keep-alive restored from the previous run does not survive safe mode.
     if (guest_policy_safe_mode())
-        keepalive_turn_off();
+        keepalive_set_disabled(true);
     guest_consent_install();
     guest_permissions_command_init();
 #endif
