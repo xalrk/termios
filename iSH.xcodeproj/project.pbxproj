@@ -358,6 +358,7 @@
 		BA5E000100000000000000B1 /* GapDetector.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000100000000000000A1 /* GapDetector.c */; };
 		BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000300000000000000A1 /* KeepAlivePolicy.c */; };
 		BA5E000700000000000000B1 /* KeepAlive.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000700000000000000A1 /* KeepAlive.m */; };
+		F5A1E00200000000000000B1 /* FsnotifyBackend.m in Sources */ = {isa = PBXBuildFile; fileRef = F5A1E00200000000000000A1 /* FsnotifyBackend.m */; };
 		BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000800000000000000A1 /* KeepAliveAudio.m */; };
 		BA5E000A00000000000000B1 /* SessionJournal.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000A00000000000000A1 /* SessionJournal.m */; };
 		BA5E000C00000000000000B1 /* NotifyStore.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000C00000000000000A1 /* NotifyStore.m */; };
@@ -944,6 +945,8 @@
 		BA5E000500000000000000A1 /* KeepAlive.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlive.h; sourceTree = "<group>"; };
 		BA5E000600000000000000A1 /* KeepAliveInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAliveInternal.h; sourceTree = "<group>"; };
 		BA5E000700000000000000A1 /* KeepAlive.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAlive.m; sourceTree = "<group>"; };
+		F5A1E00100000000000000A1 /* FsnotifyBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FsnotifyBackend.h; sourceTree = "<group>"; };
+		F5A1E00200000000000000A1 /* FsnotifyBackend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = FsnotifyBackend.m; sourceTree = "<group>"; };
 		BA5E000800000000000000A1 /* KeepAliveAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAliveAudio.m; sourceTree = "<group>"; };
 		BA5E000900000000000000A1 /* SessionJournal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionJournal.h; sourceTree = "<group>"; };
 		BA5E000A00000000000000A1 /* SessionJournal.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionJournal.m; sourceTree = "<group>"; };
@@ -1574,6 +1577,8 @@
 				BA5E000600000000000000A1 /* KeepAliveInternal.h */,
 				BA5E000700000000000000A1 /* KeepAlive.m */,
 				BA5E000800000000000000A1 /* KeepAliveAudio.m */,
+				F5A1E00100000000000000A1 /* FsnotifyBackend.h */,
+				F5A1E00200000000000000A1 /* FsnotifyBackend.m */,
 				BA5E000900000000000000A1 /* SessionJournal.h */,
 				BA5E000A00000000000000A1 /* SessionJournal.m */,
 				BA5E000B00000000000000A1 /* NotifyStore.h */,
@@ -2734,6 +2739,7 @@
 				BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */,
 				BA5E000700000000000000B1 /* KeepAlive.m in Sources */,
 				BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */,
+				F5A1E00200000000000000B1 /* FsnotifyBackend.m in Sources */,
 				BA5E000A00000000000000B1 /* SessionJournal.m in Sources */,
 				BA5E000C00000000000000B1 /* NotifyStore.m in Sources */,
 				BA5E000D00000000000000B1 /* GuestNotify.m in Sources */,

@@ -39,6 +39,16 @@ static void w_write(int n) {
     close(fd);
 }
 
+static void w_read(int n) {
+    char path[600], c;
+    snprintf(path, sizeof(path), "%s/w", dir);
+    int fd = open(path, O_RDONLY);
+    for (int i = 0; i < n; i++)
+        if (read(fd, &c, 1) != 1)
+            abort();
+    close(fd);
+}
+
 static void w_open(int n) {
     char path[600];
     snprintf(path, sizeof(path), "%s/w", dir);
@@ -88,6 +98,7 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[2], "here") == 0)
         inotify_add_watch(ifd, dir, IN_ALL_EVENTS);
     run("write", w_write, 20000);
+    run("read", w_read, 20000);
     run("open", w_open, 5000);
     run("stat", w_stat, 10000);
     run("create", w_create, 1000);

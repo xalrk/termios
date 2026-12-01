@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Branch point of this work on dev: the "before" side of the comparison.
-  BASE_SHA: f68dc6ee5934f99db98a13b911c45f276b135e78
+  # The integration commit merged into this branch: the "before" side.
+  BASE_SHA: 0a93780bb4fc723be2f1a73852f9d8526a0b3106
   ALPINE_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
   ALPINE_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
   REGRESSION_TARGETS: >-
@@ -214,3 +214,28 @@ jobs:
         run: |
           bash head/tests/arm64/fsnotify/bench.sh "$PWD/base/build-arm64-linux/ish" \
             "$PWD/head/build-arm64-linux/ish" "$RUNNER_TEMP/fakefs" 5 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  macos-backend:
+    name: Dispatch-source backend (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests on the Darwin build of the core
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh unit
+
+      - name: Events through the core from real changes
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh events | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wake-ups with 1, 50 and 300 watched directories
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh wakeups | tee -a "$GITHUB_STEP_SUMMARY"

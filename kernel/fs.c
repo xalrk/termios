@@ -270,10 +270,7 @@ dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     return sys_mknodat(AT_FDCWD_, path_addr, mode, dev);
 }
 
-static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
-    struct fd *fd = f_get(fd_no);
-    if (fd == NULL)
-        return _EBADF;
+static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
     if (S_ISDIR(fd->type))
         return _EISDIR;
 
@@ -299,6 +296,18 @@ static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
     return res;
 }
 
+// read() and write() hold a reference to the open file for the whole call,
+// as Linux does: another thread may close the descriptor while this one is
+// blocked in it, and the object must outlive the call.
+static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
+    struct fd *fd = f_get_retained(fd_no);
+    if (fd == NULL)
+        return _EBADF;
+    ssize_t res = fd_read_buf(fd, buf, size);
+    fd_close(fd);
+    return res;
+}
+
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
     STRACE("read(%d, 0x%x, %d)", fd_no, buf_addr, size);
     char *buf = (char *) malloc(size);
@@ -313,11 +322,7 @@ dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
     return res;
 }
 
-static ssize_t sys_write_buf(fd_t fd_no, void *buf, size_t size) {
-    struct fd *fd = f_get(fd_no);
-    if (fd == NULL)
-        return _EBADF;
-
+static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
     ssize_t res;
     if (fd->ops->write) {
         res = fd->ops->write(fd, buf, size);
@@ -331,6 +336,15 @@ static ssize_t sys_write_buf(fd_t fd_no, void *buf, size_t size) {
     }
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_MODIFY_);
+    return res;
+}
+
+static ssize_t sys_write_buf(fd_t fd_no, void *buf, size_t size) {
+    struct fd *fd = f_get_retained(fd_no);
+    if (fd == NULL)
+        return _EBADF;
+    ssize_t res = fd_write_buf(fd, buf, size);
+    fd_close(fd);
     return res;
 }
 
@@ -539,12 +553,14 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
 
 dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     STRACE("pread(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
-    struct fd *fd = f_get(f);
+    struct fd *fd = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     char *buf = malloc(size+1);
-    if (buf == NULL)
+    if (buf == NULL) {
+        fd_close(fd);
         return _ENOMEM;
+    }
     lock(&fd->lock);
     ssize_t res;
     if (fd->ops->pread) {
@@ -573,19 +589,23 @@ out:
     free(buf);
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_ACCESS_);
+    fd_close(fd);
     return res;
 }
 
 dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     STRACE("pwrite(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
-    struct fd *fd = f_get(f);
+    struct fd *fd = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     char *buf = malloc(size+1);
-    if (buf == NULL)
+    if (buf == NULL) {
+        fd_close(fd);
         return _ENOMEM;
+    }
     if (user_read(buf_addr, buf, size)) {
         free(buf);
+        fd_close(fd);
         return _EFAULT;
     }
     lock(&fd->lock);
@@ -608,6 +628,7 @@ dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
     free(buf);
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_MODIFY_);
+    fd_close(fd);
     return res;
 }
 
@@ -643,7 +664,7 @@ static ssize_t fd_pread_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
 
 dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
     STRACE("pwritev(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
-    struct fd *fd = f_get(fd_no);
+    struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
 
@@ -651,8 +672,10 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
     char *buf;
     size_t io_size;
     dword_t err = read_iovec_to_buf(iovec_addr, iovec_count, &iovec, &buf, &io_size);
-    if (err != 0)
+    if (err != 0) {
+        fd_close(fd);
         return err;
+    }
 
     lock(&fd->lock);
     ssize_t res = fd_pwrite_buf(fd, buf, io_size, off);
@@ -662,6 +685,7 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
 
     free(buf);
     free(iovec);
+    fd_close(fd);
     return res;
 }
 
@@ -674,17 +698,20 @@ dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ 
 
 dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
     STRACE("preadv(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
-    struct fd *fd = f_get(fd_no);
+    struct fd *fd = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
 
     struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
-    if (IS_ERR(iovec))
+    if (IS_ERR(iovec)) {
+        fd_close(fd);
         return PTR_ERR(iovec);
+    }
     size_t io_size = iovec_size(iovec, iovec_count);
     char *buf = malloc(io_size ? io_size : 1);
     if (buf == NULL) {
         free(iovec);
+        fd_close(fd);
         return _ENOMEM;
     }
 
@@ -710,6 +737,7 @@ dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ of
 out:
     free(buf);
     free(iovec);
+    fd_close(fd);
     return res;
 }
 

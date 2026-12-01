@@ -22,6 +22,7 @@
 #include "fs/dev.h"
 #include "fs/inode.h"
 #include "fs/real.h"
+#include "kernel/fsnotify.h"
 #include "platform/platform.h"
 #define ISH_INTERNAL
 #include "fs/fake.h"
@@ -1399,6 +1400,8 @@ int fakefs_bind_unmount(const char *requested_path) {
     if (slot >= 0 || linked)
         bind_mount_forget_metadata(linux_path);
     pthread_mutex_unlock(&g_bind_change_lock);
+    if (slot >= 0)
+        fsnotify_bind_unmounted(linux_path); // IN_UNMOUNT, IN_IGNORED
     return slot >= 0 ? 0 : _ENOENT;
 }
 

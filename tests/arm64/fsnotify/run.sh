@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # inotify gates. Each mode prints one "...-ok" marker on success.
-#   unit   native unit test linked against the built libish archives
+#   unit   native unit tests linked against the built libish archives: the
+#          queue (queue.c) and the host-change logic with a fake backend
+#          (host-core.c)
 #   guest  guest-watch.c natively (the Linux oracle) and under the emulator on
 #          fakefs, tmpfs, a fakefs bind mount and a realfs root; outputs must
 #          match byte for byte. Also the multi-process stress mode.
@@ -64,8 +66,12 @@ mode_unit() {
         -Wl,--end-group -lrt -lm -ldl -lsqlite3)
     "$CC" -O2 -g -Wall -Wextra -Werror "${defs[@]}" -I"$PROJECT" -I"$build_dir" -pthread \
         "$HERE/queue.c" "${libs[@]}" -o "$TMP/queue"
+    "$CC" -O2 -g -Wall -Wextra -Werror "${defs[@]}" -I"$PROJECT" -I"$build_dir" -pthread \
+        "$HERE/host-core.c" "${libs[@]}" -o "$TMP/host-core"
     timeout 120 "$TMP/queue" | tee "$TMP/unit.log"
     grep -qx 'fsnotify-queue-ok' "$TMP/unit.log"
+    timeout 120 "$TMP/host-core" | tee "$TMP/host-core.log"
+    grep -qx 'fsnotify-host-core-ok' "$TMP/host-core.log"
     echo fsnotify-unit-ok
 }
 
@@ -99,8 +105,11 @@ mode_guest() {
     guest_run "$TMP/guest-procsys.log" -f "$ROOTFS" /bin/sh -c '
         cd /proc/sys/fs/inotify && cat max_queued_events max_user_instances max_user_watches
         echo 100 > max_queued_events && cat max_queued_events
-        { echo bad > max_queued_events; } 2>/dev/null || echo rejected'
-    if printf '16384\n128\n65536\n100\nrejected\n' | cmp -s - "$TMP/guest-procsys.log"; then
+        { echo bad > max_queued_events; } 2>/dev/null || echo rejected
+        { echo 100000 > max_host_watches; } 2>/dev/null || echo ceiling
+        echo 16 > max_host_watches && cat max_host_watches
+        { echo 500 > host_poll_ms; } 2>/dev/null || echo too-short'
+    if printf '16384\n128\n65536\n100\nrejected\nceiling\n16\ntoo-short\n' | cmp -s - "$TMP/guest-procsys.log"; then
         echo "proc/sys/fs/inotify: ok"
     else
         echo "proc/sys/fs/inotify: FAILED"; cat "$TMP/guest-procsys.log"; status=1
