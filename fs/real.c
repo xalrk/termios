@@ -536,7 +536,14 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
         // inode; see unix_socket_get), so make a real one. Linux lets anyone
         // mknod a socket; where that is refused, binding a throwaway socket
         // to the name leaves the same node behind.
+#if defined(__APPLE__)
+        // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
+        // refuses socket nodes to non-root anyway: always bind.
+        err = -1;
+        errno = EPERM;
+#else
         err = mknodat(mount->root_fd, fix_path(path), S_IFSOCK | (mode & 0777), 0);
+#endif
         if (err < 0 && errno == EPERM) {
             struct sockaddr_un addr = {.sun_family = AF_UNIX};
             const char *name = fix_path(path);
