@@ -1287,6 +1287,15 @@ static BOOL previousRunEndedUncleanly(void) {
         case TerminalKeySpecSessions:
             [self showSessionList];
             break;
+        case TerminalKeySpecPreviousPrompt:
+            [self.terminal jumpToPrompt:-1];
+            break;
+        case TerminalKeySpecNextPrompt:
+            [self.terminal jumpToPrompt:1];
+            break;
+        case TerminalKeySpecFind:
+            [self.termView showFindBar];
+            break;
         default:
             break;
     }
