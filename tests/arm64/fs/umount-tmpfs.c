@@ -199,6 +199,13 @@ int main(int argc, char **argv) {
     printf("cycles: %d\n", cycles);
     CHECK(cycles == 200, "only %d mount and unmount cycles", cycles);
 
+    // After a failure, mounts may be left: take them all down.
+    if (chdir("/") < 0)
+        perror("chdir");
+    for (int i = 0; i < 8; i++) {
+        umount2(sub, MNT_DETACH);
+        umount2(a, MNT_DETACH);
+    }
     rmdir(a);
     rmdir(base);
     if (failures) {

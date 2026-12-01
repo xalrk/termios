@@ -9,7 +9,15 @@ ROOTFS=${ROOTFS:-$PROJECT/alpine-arm64-fakefs}
 TIMEOUT_S=${TIMEOUT_S:-120}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
-if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
+# A native run that fails midway can leave tmpfs mounts behind.
+cleanup() {
+    if [ -d "$TMP/native-base" ] && sudo -n true 2> /dev/null; then
+        awk -v base="$TMP/native-base/" 'index($2, base) == 1 { print $2 }' /proc/self/mounts | sort -r |
+            while read -r point; do sudo -n umount -l "$point" 2> /dev/null || true; done
+    fi
+    if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
 "${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/umount-tmpfs.c" -o "$TMP/umount-tmpfs"
 if sudo -n true 2> /dev/null; then
     mkdir -p "$TMP/native-base"
