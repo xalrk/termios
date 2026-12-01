@@ -580,9 +580,19 @@ static int pt_map_accounted(struct mem *mem, page_t start, pages_t pages,
 #endif
     };
 
+    // Nothing can fail from here on: replace what was mapped, one unmap per
+    // run of mapped pages, so a MAP_FIXED over a large mapping publishes one
+    // change and releases its host pages together rather than page by page.
+    for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
+        if (mem_pt(mem, page) == NULL)
+            continue;
+        page_t end = page + 1;
+        while (end < start + pages && mem_pt(mem, end) != NULL)
+            end++;
+        pt_unmap_always(mem, page, end - page);
+        page = end - 1;
+    }
     for (page_t page = start; page < start + pages; page++) {
-        if (mem_pt(mem, page) != NULL)
-            pt_unmap(mem, page, 1);
         data->refcount++;
         struct pt_entry *pt = mem_pt_new(mem, page);
         pt->data = data;
