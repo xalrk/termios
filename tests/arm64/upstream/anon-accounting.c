@@ -90,10 +90,28 @@ int main(void) {
     assert(user_write(0x21000, &value, 1) == 0); count(5);
     mem_destroy(&child); count(3);
     assert(pt_unmap_always(current->mem, 0x10, 0x20) == 0); count(0);
-    // A lazy reservation is charged on the first write, then uncharged on removal.
+    // A lazy reservation commits the aligned window of zero pages around a
+    // fault and charges only the written page.
     assert(pt_map_lazy(current->mem, 0x30, 16, P_READ | P_WRITE) == 0); count(0);
     assert(user_write(0x35000, &value, 1) == 0); count(1);
+    for (page_t p = 0x30; p < 0x40; p++) assert(mem_pt(current->mem, p) != NULL);
+    assert(user_read(0x3f000, &probe, 1) == 0 && probe == 0); count(1);
     assert(pt_unmap_always(current->mem, 0x30, 16) == 0); count(0);
+    // The window stops at the end of the reservation (a neighbour with other
+    // protection) and at pages that are already mapped.
+    assert(pt_map_lazy(current->mem, 0x40, 8, P_READ | P_WRITE) == 0);
+    assert(pt_map_lazy(current->mem, 0x48, 8, P_READ) == 0);
+    assert(user_write(0x47000, &value, 1) == 0); count(1);
+    for (page_t p = 0x40; p < 0x48; p++) assert(mem_pt(current->mem, p) && (mem_pt(current->mem, p)->flags & P_WRITE));
+    assert(mem_pt(current->mem, 0x48) == NULL);
+    assert(pt_unmap_always(current->mem, 0x40, 16) == 0); count(0);
+    assert(pt_map_lazy(current->mem, 0x50, 16, P_READ | P_WRITE) == 0);
+    assert(pt_map_nothing(current->mem, 0x55, 1, P_READ) == 0);
+    struct data *fixed = mem_pt(current->mem, 0x55)->data;
+    assert(user_write(0x58000, &value, 1) == 0); count(1);
+    assert(mem_pt(current->mem, 0x54) == NULL && mem_pt(current->mem, 0x56) && mem_pt(current->mem, 0x5f));
+    assert(mem_pt(current->mem, 0x55)->data == fixed && !(mem_pt(current->mem, 0x55)->flags & P_WRITE));
+    assert(pt_unmap_always(current->mem, 0x50, 16) == 0); count(0);
     // High virtual addresses retain the local 48-bit reservation semantics.
     page_t high = ((addr_t)1 << 40) >> PAGE_BITS;
     assert(pt_map_lazy(current->mem, high, 16, P_READ | P_WRITE) == 0);

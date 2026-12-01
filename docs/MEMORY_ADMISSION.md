@@ -113,6 +113,15 @@ admission still covers host backing: it admits the bytes of an accessible
 anonymous mapping when it is mapped, and of a `PROT_NONE` one when it first
 becomes accessible.
 
+A fault inside a lazy reservation commits the faulting page together with its
+unmapped neighbours in the same 64 KiB-aligned window (16 pages,
+`LAZY_COMMIT_PAGES`), never past the end of the reservation, so never into a
+neighbour with another protection. Linux maps the same window around a file
+page fault (`fault_around_bytes`). The extra pages are zero, cost no host
+memory until written, and are charged only by their own first write; the
+commit publishes no TLB invalidation, because no thread can hold a
+translation for a page that had none.
+
 ## Linux adapter
 
 `kernel/memory_pressure_linux.c` is a standalone synchronous sampler;
@@ -172,7 +181,8 @@ separate deferred gate, not a Linux prerequisite.
 overflow checks, write-lock revalidation and single-page allocation fallback.
 It is **not connected to current fault allocation paths**. Synthetic 16KiB
 selection tests are not real 16KiB allocation/performance evidence. This host's
-4096-byte pages select one page; multi-page optimisation is deferred.
+4096-byte pages select one page. The lazy-reservation fault path commits
+16-page windows on its own (see above) and does not use this selection.
 
 Profiling/matching, instruction-count guards, semantic/restart tests and frozen
 workload oracles can be shared. Host emitters, ELF/Mach-O packaging, signing and

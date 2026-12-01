@@ -875,8 +875,11 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
     return entry->data->data + entry->offset + PGOFFSET(addr);
 }
 
-// Pages committed per fault in a lazy reservation.
-#define LAZY_COMMIT_PAGES 1
+// Pages committed per fault in a lazy reservation: the faulting page plus its
+// unmapped neighbours in the same aligned 64 KiB window, inside the
+// reservation. Linux's default fault-around window (fault_around_bytes) has
+// the same size and alignment. Only the written pages are charged.
+#define LAZY_COMMIT_PAGES 16
 
 static __thread bool charge_refused;
 
@@ -1036,15 +1039,30 @@ check_reservation: ;
         // Never retain a reservation pointer across an unlocked interval.
         res = mem_find_reservation(mem, page);
         if (entry == NULL && res != NULL && (res->flags & P_RWX)) {
-            // Commit the faulting page as a zero-filled, uncharged page; its
-            // first write below charges it.
+            // Commit the faulting page and up to LAZY_COMMIT_PAGES - 1
+            // unmapped neighbours of the same reservation (same protection,
+            // never past its end) as zero-filled, uncharged pages; each one
+            // is charged by its own first write below.
+            //
+            // Locking: the write lock excludes every guest thread's quantum
+            // (they run holding the read lock) and every other mapper, so the
+            // range found here is still unmapped when it is filled, and two
+            // threads faulting the same or neighbouring pages commit them
+            // once: the second finds the entry (or the shortened run) after
+            // the first unlocks. munmap/mprotect/mremap/madvise and fork
+            // (mm_copy) also take the write lock, so they see the reservation
+            // either before the commit or with these entries in place, never
+            // half filled. No mem_changed(): the pages had no entry, so no
+            // TLB entry, translated block or cached pointer can refer to them,
+            // and bumping the generation would flush every thread's TLB and
+            // block cache for nothing.
             page_t lo;
             pages_t count;
             lazy_commit_range(mem, res, page, &lo, &count);
             unsigned commit_flags = res->flags & ~P_GROWSDOWN;
-            int map_err = map_nothing(mem, lo, count, commit_flags, true);
+            int map_err = map_nothing(mem, lo, count, commit_flags, false);
             if (map_err < 0 && count > 1)
-                map_err = map_nothing(mem, page, 1, commit_flags, true);
+                map_err = map_nothing(mem, page, 1, commit_flags, false);
             if (map_err < 0 && g_trace_faults) {
                 int host_errno = errno;
                 printk("LAZYDIAG commit failed: page=%#llx err=%d errno=%d res_flags=%#x anon_pages=%ld\n",
