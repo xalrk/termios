@@ -20,6 +20,12 @@ bool guest_consent_showing(void);
 // these, so guest sheets never appear above or inside them.
 bool guest_policy_owns_window(UIWindow *window);
 
+// Any thread. Opens a link from terminal output after the same policy as
+// termios open (http and https; open.web by host), asking on a background
+// thread when the policy says so. The prompt shows the link's real target,
+// which a terminal hyperlink can hide.
+void guest_policy_open_link(NSString *link);
+
 // Main thread. Asks for Face ID, Touch ID or the passcode with reason, then
 // calls done on the main thread. Fails when the device has no passcode.
 void guest_consent_authenticate(NSString *reason, void (^done)(BOOL success, NSString *error));

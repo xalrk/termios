@@ -442,6 +442,18 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     return answer;
 }
 
+void guest_policy_open_link(NSString *link) {
+    NSString *text = [link copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSURL *url = nil;
+        if (guest_policy_check_open_url(-1, "terminal link", text.UTF8String ?: "", false, &url) != 0 || url == nil)
+            return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        });
+    });
+}
+
 void guest_consent_install(void) {
     guest_policy_set_prompt_handler(consent_prompt, guest_cancelled);
 }
