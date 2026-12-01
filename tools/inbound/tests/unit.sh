@@ -167,12 +167,12 @@ expect_rc 1; expect_err 'WARNING'; expect_err 'pass -y'
 
 # Dropbear setup with stubs.
 reset_state
-case_ 'sshd: dropbear setup on loopback'; run termios-sshd setup --no-install
+case_ 'sshd: dropbear setup on loopback'; run termios-sshd setup --server dropbear --no-install
 expect_rc 0; expect_out 'Set up dropbear on 127.0.0.1 port 8022'; expect_out 'No authorized keys yet'
 expect_file "$TMP/state/config" 'SERVER=dropbear'
 expect_file "$TMP/state/config" 'LISTEN=loopback'
 expect_no 'stub-private-key-material'
-case_ 'sshd: setup keeps an existing host key'; run termios-sshd setup --no-install --port 2222
+case_ 'sshd: setup keeps an existing host key'; run termios-sshd setup --server dropbear --no-install --port 2222
 expect_rc 0; expect_nofile "$STUB_LOG" 'dropbearkey -t'
 expect_file "$TMP/state/config" 'PORT=2222'
 # Foreground mode for a supervisor: TERM reaches the server and the pid file
@@ -193,7 +193,7 @@ expect_file "$STUB_LOG" dropbear-got-term
 [ ! -e "$TMP/state/server.pid" ] && ok || no
 case_ 'sshd: start refuses unknown options'; run termios-sshd start --daemon; expect_rc 2
 
-case_ 'sshd: setup with missing packages'; run termios-sshd setup --port 2222
+case_ 'sshd: setup with missing packages'; run termios-sshd setup --server dropbear --port 2222
 if [ "$(id -u)" = 0 ]; then expect_rc 0; expect_file "$STUB_LOG" 'apk add'
 else expect_rc 1; expect_err 'install them as root with: apk add'; fi
 
@@ -233,9 +233,10 @@ if [ $HAVE_KEYGEN = 1 ]; then
     case_ 'sshd: no addresses known'; run termios-sshd setup --no-install --listen lan -y
     run termios-sshd status; expect_out 'PHONE-ADDRESS'
 
-    # Keys.
+    # Keys, with the default server.
     reset_state
-    run termios-sshd setup --no-install
+    case_ 'sshd: OpenSSH is the default server'; run termios-sshd setup --no-install
+    expect_rc 0; expect_file "$TMP/state/config" 'SERVER=openssh'; expect_file "$TMP/state/sshd_config" 'PasswordAuthentication no'
     case_ 'sshd: add-key from a file'; run termios-sshd add-key -y "$TMP/k1.pub"
     expect_rc 0; expect_out 'Added 1 key'; expect_out 'SHA256:'
     expect_file "$TMP/home/.ssh/authorized_keys" "$(cut -d' ' -f2 "$TMP/k1.pub")"

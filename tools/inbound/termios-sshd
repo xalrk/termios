@@ -17,8 +17,9 @@ usage() {
 Usage: $PROG COMMAND [OPTIONS]
 
 Commands:
-  setup [--server dropbear|openssh] [--port PORT] [--listen WHERE] [--no-install] [-y]
-        Install the server, create host keys and write a key-only config.
+  setup [--server openssh|dropbear] [--port PORT] [--listen WHERE] [--no-install] [-y]
+        Install the server (default OpenSSH), create host keys and write a
+        key-only config.
         WHERE is loopback (default), lan (every interface), an IP address
         or an interface name. PORT is 1025-65535 (default $DEFAULT_PORT).
   start [--foreground]  Start the server. With --foreground it stays attached,
@@ -340,7 +341,7 @@ lan_warning() {
 # Commands
 
 cmd_setup() {
-    local server=dropbear port=$DEFAULT_PORT listen=loopback install=1
+    local server=openssh port=$DEFAULT_PORT listen=loopback install=1
     while [ $# -gt 0 ]; do
         case $1 in
             --server) [ $# -ge 2 ] || usage_error "--server needs a value"; server=$2; shift ;;
