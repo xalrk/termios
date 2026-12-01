@@ -359,6 +359,8 @@ int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 
 // --- termios auth ---
 
+static int confirm_owner_action(NSString *title, NSString *detail, int stderr_fd, const char *name);
+
 int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
