@@ -52,6 +52,18 @@ static void test_options(void) {
     const char *c[] = {"cmd", "--", "-t", "x"};
     p = parse("t:", 4, c);
     check(p.count == 2 && p.options == 0 && !strcmp(p.positional[0], "-t"), "-- ends options");
+    // The option specs of termios open, shortcut and preview, each with "--"
+    // before an operand that starts with a dash.
+    const char *open_args[] = {"open", "-a", "--", "-x:y"};
+    p = parse("a", 4, open_args);
+    check(p.count == 1 && p.options == 1 && !strcmp(p.positional[0], "-x:y"), "open accepts --");
+    const char *shortcut_args[] = {"shortcut", "-w", "5", "--", "-My Shortcut"};
+    p = parse("i:f:w:p", 5, shortcut_args);
+    check(p.count == 1 && p.options == 1 && !strcmp(p.positional[0], "-My Shortcut"), "shortcut accepts --");
+    const char *preview_args[] = {"preview", "-c", "-T", "5", "--", "--", "-s"};
+    p = parse("s:e:w:T:ckp", 7, preview_args);
+    check(p.count == 2 && p.options == 2 && !strcmp(p.positional[0], "--") && !strcmp(p.positional[1], "-s"),
+            "preview accepts --, and a second -- is an operand");
     const char *d[] = {"cmd", "-x"};
     check(parse("t:", 2, d).count == -1, "unknown option is a usage error");
     const char *e[] = {"cmd", "-t"};

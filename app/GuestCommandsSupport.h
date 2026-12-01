@@ -48,9 +48,12 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
+NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void);
+#define GUEST_FEATURES_VERSION 1
 // Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
 // timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);

@@ -100,6 +100,8 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         location_keepalive_get(&keepalive);
         info[@"keepalive"] = @(keepalive.enabled);
         info[@"commands"] = guest_command_versions();
+        info[@"features_version"] = @GUEST_FEATURES_VERSION;
+        info[@"features"] = guest_command_features();
         guest_print_json(stdout_fd, info);
     }
     return 0;

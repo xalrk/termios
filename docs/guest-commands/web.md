@@ -6,7 +6,7 @@ exit statuses and cancellation rules are described.
 ## termios preview
 
 ```sh
-termios preview [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL
+termios preview [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] [--] URL
 ```
 
 Shows an `http` or `https` page in a sheet with a web view, a Close button,
