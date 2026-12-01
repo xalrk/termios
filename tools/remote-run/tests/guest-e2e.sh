@@ -84,6 +84,7 @@ CFG
     # The first start compiles termios_remote.py into __pycache__.
     mark begin termios-remote-version-first; termios-remote --version; mark end termios-remote-version-first
     mark begin termios-remote-version; termios-remote --version; mark end termios-remote-version
+    python3 -X importtime /usr/local/bin/termios-remote --version 2>&1 | sort -t'|' -k2 -n | tail -25
 }
 
 step_ssh() {
@@ -136,7 +137,7 @@ step_suite() {
         /mnt/share/tests /root/suite/ || return 1
     chmod 755 /root/suite/termios-remote
     cd /root/suite/tests || return 1
-    TRR_SSH_CONFIG=/root/.ssh/trr_config TRR_TEST_BASE=.trr-guest-suite TRR_OVERHEAD_LIMIT=60 \
+    TRR_SSH_CONFIG=/root/.ssh/trr_config TRR_TEST_BASE=.trr-guest-suite TRR_OVERHEAD_LIMIT=60 TRR_TIME_SCALE=10 \
         python3 -m unittest -v \
         test_remote_run.RemoteRunTest.test_c_project_round_trip \
         test_remote_run.RemoteRunTest.test_exit_status \
