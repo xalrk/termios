@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - docs/manual
+      - integration
 
 permissions:
   contents: read
