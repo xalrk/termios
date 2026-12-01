@@ -431,13 +431,9 @@ int realfs_getpath(struct fd *fd, char *buf) {
      * Detect and translate back to the Linux path. */
     char linux_path[MAX_PATH];
     if (fakefs_bind_mount_resolve_path(buf, linux_path, sizeof(linux_path))) {
-        if (strstr(buf, "minis") != NULL)
-            fprintf(stderr, "realfs_getpath: bind_mount_resolve OK: \"%s\" -> \"%s\"\n", buf, linux_path);
         strlcpy(buf, linux_path, MAX_PATH);
         return 0;
     }
-    if (strstr(buf, "minis") != NULL)
-        fprintf(stderr, "realfs_getpath: bind_mount_resolve MISS: F_GETPATH=\"%s\" source=\"%s\"\n", buf, fd->mount->source);
 
     if (strcmp(fd->mount->source, "/") != 0 || strcmp(buf, "/") == 0) {
         size_t source_len = strlen(fd->mount->source);
@@ -454,9 +450,11 @@ int realfs_getpath(struct fd *fd, char *buf) {
              * Strip /private prefix + mount->source from buf. */
             memmove(buf, buf + 8 + source_len, MAX_PATH - 8 - source_len);
         } else {
-            /* Path is outside mount source (stale bind mount symlink resolved
-             * by F_GETPATH). Return root as a safe fallback. */
-            strcpy(buf, "/");
+            /* Outside the root and every bind mount: a folder that was
+             * unmounted, or moved away by another app. Answering "/" would
+             * make relative paths of a process working there act on the
+             * guest root; like a deleted directory on Linux, it has no path. */
+            return _ENOENT;
         }
     }
     return 0;

@@ -130,6 +130,18 @@ else
 fi
 wait "$LOCKER"
 
+# A process working inside a folder that another app moves out of the mount:
+# its relative paths must fail, not land in the guest root.
+mkdir -p "$HOSTDIR/cwdtest"
+rm -f "$HOSTDIR/cwd.ready"
+ISH_BIND_MOUNTS=$(mounts) timeout -k 5 120 "$ISH" -f "$FAKEFS" /bin/sh -c \
+    'cd /mnt/host/cwdtest && echo > /mnt/host/cwd.ready && sleep 6; touch relfile 2> /dev/null; echo "status $?" > /root/cwd-result' \
+    > "$WORK/cwd.out" 2> "$WORK/cwd.err" &
+MOVER=$!
+for _ in $(seq 1 120); do [ -e "$HOSTDIR/cwd.ready" ] && break; sleep 0.5; done
+mv "$HOSTDIR/cwdtest" "$WORK/cwd-moved"
+wait "$MOVER"
+
 # --- Changes made outside the guest between sessions ---
 
 mv "$HOSTDIR/s.sh" "$HOSTDIR/s2.sh"

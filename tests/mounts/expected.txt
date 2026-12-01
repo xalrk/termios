@@ -112,3 +112,4 @@ target_dot ok "." components on both sides of a mount are ignored
 target_dotdot_refused ok A mount point with ".." is refused
 type_change_seen ok A file replaced by a folder on the host is a folder in the guest
 host_long_path_nothing_created ok No file appears on the host under a shortened name
+cwd_moved_away ok A process whose folder moved out of the mount gets errors for relative paths, nothing in the guest root

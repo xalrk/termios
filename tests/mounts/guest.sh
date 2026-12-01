@@ -305,6 +305,7 @@ t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; re
 t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
 t_type_change_seen() { if [ -d $M/typeflip ] && ls $M/typeflip > /dev/null; then echo "a folder now"; else echo "type: $(stat -c %F $M/typeflip)"; return 1; fi; }
 t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readlink $M/swap)"; test "$c" != host-secret && test -L $M/swap; }
+t_cwd_moved_away() { r=$(cat /root/cwd-result 2>&1); echo "touch: $r; /relfile $(test -e /relfile && echo exists || echo absent)"; test ! -e /relfile && test "$r" != "status 0"; }
 t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
 
@@ -335,7 +336,7 @@ elif [ "$PHASE" = 1 ]; then
     done
 else
     for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
-            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained type_change_seen; do
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained type_change_seen cwd_moved_away; do
         check "$t" "t_$t"
     done
 fi
