@@ -541,21 +541,32 @@ static void t_wakeups(void) {
     int ifd = inotify_init1(IN_CLOEXEC);
     int wd = inotify_add_watch(ifd, p("w"), IN_CREATE | IN_DELETE);
     printf("watch: %d\n", wd);
-    pthread_t t;
+    // The thread check runs in a child process: under the emulator,
+    // pthread_create() in the first guest process fails with EINVAL
+    // independently of inotify, while it works in forked processes.
     static char thread_path[600];
     snprintf(thread_path, sizeof(thread_path), "%s", p("w/thread"));
-    int pc = pthread_create(&t, NULL, delayed_create, thread_path);
-    if (pc != 0)
-        printf("pthread_create: %s\n", strerror(pc));
     char buf[4096] __attribute__((aligned(8)));
-    ssize_t n = bounded_read(ifd, buf, sizeof(buf));
-    printf("blocking read woke by thread: %zd\n", n);
-    if (n > 0)
-        print_event((struct inotify_event *) buf);
-    else
-        printf("  file created by thread: %s\n", access(thread_path, F_OK) == 0 ? "yes" : "no");
-    if (pc == 0)
-        pthread_join(t, NULL);
+    pid_t tchild = fork();
+    if (tchild == 0) {
+        int cfd = inotify_init1(IN_CLOEXEC);
+        inotify_add_watch(cfd, p("w"), IN_CREATE);
+        pthread_t t;
+        int pc = pthread_create(&t, NULL, delayed_create, thread_path);
+        if (pc != 0)
+            printf("pthread_create: %s\n", strerror(pc));
+        ssize_t n = bounded_read(cfd, buf, sizeof(buf));
+        printf("blocking read woke by thread: %zd\n", n);
+        if (n > 0)
+            print_event((struct inotify_event *) buf);
+        if (pc == 0)
+            pthread_join(t, NULL);
+        fflush(stdout);
+        _exit(0);
+    }
+    waitpid(tchild, NULL, 0);
+    ssize_t n = bounded_read(ifd, buf, sizeof(buf)); // the same CREATE, already queued
+    printf("parent instance saw it too: %zd\n", n);
 
     pid_t child = fork();
     if (child == 0) {
@@ -575,7 +586,7 @@ static void t_wakeups(void) {
     pfd.revents = 0;
     int pr = poll(&pfd, 1, 1000);
     printf("poll after event: %d revents=%s\n", pr, pfd.revents == POLLIN ? "POLLIN" : "other");
-    n = read(ifd, buf, sizeof(buf));
+    n = bounded_read(ifd, buf, sizeof(buf));
     printf("read: %zd\n", n);
 
     int ep = epoll_create1(EPOLL_CLOEXEC);
@@ -595,7 +606,7 @@ static void t_wakeups(void) {
     waitpid(child, NULL, 0);
     write_file(p("w/again"), "");
     printf("epoll after new event: %d\n", epoll_wait(ep, out, 2, 0));
-    n = read(ifd, buf, sizeof(buf));
+    n = bounded_read(ifd, buf, sizeof(buf));
     printf("read: %zd\n", n);
     close(ep);
     close(ifd);
