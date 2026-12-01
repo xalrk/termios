@@ -257,8 +257,6 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
                 return GUEST_EXIT_USAGE;
             }
         }
-        // Permission check point: capability "say", target the text length,
-        // after parsing and before any audio starts.
         // Without the audio background mode, speech needs the foreground.
         if (!guest_foreground(3)) {
             dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);

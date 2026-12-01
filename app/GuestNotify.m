@@ -620,10 +620,6 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             return GUEST_EXIT_USAGE;
         }
 
-        // Permission check point: capability "notify.ask" when asking, target
-        // the question's first 80 characters and the option labels; otherwise
-        // capability "notify", target the title and the body's first 80
-        // characters. After parsing, before the permission prompt.
         int status = authorize(stderr_fd, name);
         if (status != 0)
             return status;

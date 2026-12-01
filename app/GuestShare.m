@@ -62,8 +62,6 @@ int guest_share_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         dprintf(stderr_fd, "usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "share", target the file names (or
-    // "stdin"), after parsing and before any file is read.
     @autoreleasepool {
         NSMutableArray *items = [NSMutableArray array];
         NSMutableArray<NSURL *> *copies = [NSMutableArray array];
@@ -194,8 +192,6 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         dprintf(stderr_fd, "usage: %s [-T SECONDS] FILE\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // Permission check point: capability "open-in", target the file name,
-    // after parsing and before the file is read.
     @autoreleasepool {
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(files[0], &error);
