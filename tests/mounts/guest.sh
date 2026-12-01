@@ -153,7 +153,7 @@ t_fcntl_guest() {
 # --- Read-only mount and file mount ---
 
 t_ro_read() { test "$(cat $R/existing)" = ro && echo read; }
-t_ro_write_refused() { if echo x > $R/new 2> /tmp/ro.err; then echo "write allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_write_refused() { if (echo x > $R/new) 2> /tmp/ro.err; then echo "write allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_chmod_refused() { if chmod 777 $R/existing 2> /tmp/ro.err; then echo "chmod allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_touch_refused() { if touch -d '2000-01-01 00:00:00' $R/existing 2> /tmp/ro.err; then echo "touch allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo "link allowed"; return 1; fi; cat /tmp/ro.err; }
