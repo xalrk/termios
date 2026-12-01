@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -515,6 +516,19 @@ static void t_recursive(void) {
     rmdir(p("r"));
 }
 
+static void on_alarm(int sig) { (void) sig; }
+
+// A blocking read bounded by an alarm, so a lost wakeup fails the test
+// instead of hanging it.
+static ssize_t bounded_read(int fd, void *buf, size_t size) {
+    struct sigaction sa = {.sa_handler = on_alarm};
+    sigaction(SIGALRM, &sa, NULL); // no SA_RESTART: read returns EINTR
+    alarm(10);
+    ssize_t n = read(fd, buf, size);
+    alarm(0);
+    return n;
+}
+
 static void *delayed_create(void *arg) {
     usleep(100000);
     write_file(arg, "late");
@@ -528,13 +542,20 @@ static void t_wakeups(void) {
     int wd = inotify_add_watch(ifd, p("w"), IN_CREATE | IN_DELETE);
     printf("watch: %d\n", wd);
     pthread_t t;
-    pthread_create(&t, NULL, delayed_create, (void *) p("w/thread"));
+    static char thread_path[600];
+    snprintf(thread_path, sizeof(thread_path), "%s", p("w/thread"));
+    int pc = pthread_create(&t, NULL, delayed_create, thread_path);
+    if (pc != 0)
+        printf("pthread_create: %s\n", strerror(pc));
     char buf[4096] __attribute__((aligned(8)));
-    ssize_t n = read(ifd, buf, sizeof(buf));
+    ssize_t n = bounded_read(ifd, buf, sizeof(buf));
     printf("blocking read woke by thread: %zd\n", n);
     if (n > 0)
         print_event((struct inotify_event *) buf);
-    pthread_join(t, NULL);
+    else
+        printf("  file created by thread: %s\n", access(thread_path, F_OK) == 0 ? "yes" : "no");
+    if (pc == 0)
+        pthread_join(t, NULL);
 
     pid_t child = fork();
     if (child == 0) {
@@ -542,7 +563,7 @@ static void t_wakeups(void) {
         write_file(p("w/child"), "c");
         _exit(0);
     }
-    n = read(ifd, buf, sizeof(buf));
+    n = bounded_read(ifd, buf, sizeof(buf));
     printf("blocking read woke by process: %zd\n", n);
     if (n > 0)
         print_event((struct inotify_event *) buf);
