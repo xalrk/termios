@@ -22,6 +22,7 @@ static unsigned checks;
     fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
 static int prompts;
+static int prompt_delay_ms;
 static enum guest_answer next_answer = GUEST_ANSWER_DENY;
 static struct {
     char target[512], detail[1024];
@@ -30,6 +31,8 @@ static struct {
 
 static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
     prompts++;
+    if (prompt_delay_ms > 0)
+        usleep((useconds_t) prompt_delay_ms * 1000);
     snprintf(seen.target, sizeof(seen.target), "%s", prompt->target);
     snprintf(seen.detail, sizeof(seen.detail), "%s", prompt->detail != NULL ? prompt->detail : "");
     seen.offer_session = prompt->offer_session;
@@ -221,6 +224,28 @@ static void test_requests(void) {
     CHECK(on_thread(^int { return guest_policy_dialog_begin(null_fd, "t"); }) == 0);
     guest_policy_dialog_end(true);
     close(null_fd);
+}
+
+// Two requests for one target: the second waits for the first prompt and is
+// then decided by its answer (the cooldown), without a second prompt.
+static void test_race(void) {
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_DENY;
+    prompt_delay_ms = 300;
+    dispatch_group_t group = dispatch_group_create();
+    __block int first = -1, second = -1;
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        first = guest_policy_request(GUEST_CAP_SHORTCUT, "Race", NULL);
+    });
+    usleep(50000);
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        second = guest_policy_request(GUEST_CAP_SHORTCUT, "Race", NULL);
+    });
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    prompt_delay_ms = 0;
+    CHECK(prompts == 1 && first == GUEST_EXIT_DENIED && second == GUEST_EXIT_DENIED);
 }
 
 static void test_urls(void) {
@@ -497,6 +522,7 @@ int main(void) {
         test_format();
         test_storage();
         test_requests();
+        test_race();
         test_urls();
         test_test_requests();
         test_safe_mode_and_status();
