@@ -150,9 +150,12 @@ static int bind_find_locked(const char *path, bool read_only) {
  *   -> "/var/minis/attachments/file.mp4"
  * Returns true and writes to out_path if a match was found. */
 bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t out_size) {
-    bool found = false;
+    /* With nested or repeated host folders, the longest matching host path
+     * names the mount the file was reached through. */
+    int best = -1, best_len = -1;
+    const char *best_rest = NULL;
     pthread_rwlock_rdlock(&g_bind_lock);
-    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS && !found; i++) {
+    for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (!g_bind_mounts[i].active)
             continue;
         int hlen = g_bind_mounts[i].host_path_len;
@@ -161,17 +164,20 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
         const char *candidates[2] = {resolved, NULL};
         if (strncmp(g_bind_mounts[i].host_path, "/var/", 5) == 0 && strncmp(resolved, "/private/var/", 13) == 0)
             candidates[1] = resolved + 8;
-        for (int c = 0; c < 2 && !found; c++) {
+        for (int c = 0; c < 2; c++) {
             const char *candidate = candidates[c];
-            if (candidate != NULL && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
+            if (candidate != NULL && hlen > best_len && strncmp(candidate, g_bind_mounts[i].host_path, hlen) == 0 &&
                     (candidate[hlen] == '/' || candidate[hlen] == '\0')) {
-                snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].path, candidate + hlen);
-                found = true;
+                best = i;
+                best_len = hlen;
+                best_rest = candidate + hlen;
             }
         }
     }
+    if (best >= 0)
+        snprintf(out_path, out_size, "%s%s", g_bind_mounts[best].path, best_rest);
     pthread_rwlock_unlock(&g_bind_lock);
-    return found;
+    return best >= 0;
 }
 
 /* Translate a Linux path to a host absolute path if under a bind mount.
