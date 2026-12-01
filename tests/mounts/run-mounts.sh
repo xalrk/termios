@@ -95,6 +95,7 @@ if ! grep -q '^guest phase 1 done' "$WORK/guest-1.out"; then
 fi
 
 # What other programs on the host see.
+host_check host_long_path_nothing_created bash -c "n=\$(find '$HOSTDIR/longdir' -type f | wc -l); echo \"\$n files\"; test \"\$n\" -eq 0"
 host_check host_sees_content test "$(cat "$HOSTDIR/a.txt" 2> /dev/null)" = hello
 host_check host_sees_many_files bash -c "n=\$(ls '$HOSTDIR/many' | wc -l); echo \"\$n entries\"; test \"\$n\" -eq 500"
 host_check host_large_file_intact bash -c "test \"\$(sha256sum '$HOSTDIR/big' | cut -d' ' -f1)\" = \"\$(cat '$HOSTDIR/big.sha')\""

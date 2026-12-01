@@ -188,23 +188,32 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
             }
         }
     }
-    if (best >= 0)
-        snprintf(out_path, out_size, "%s%s", g_bind_mounts[best].path, best_rest);
+    bool fits = false;
+    if (best >= 0) {
+        int n = snprintf(out_path, out_size, "%s%s", g_bind_mounts[best].path, best_rest);
+        fits = n >= 0 && (size_t) n < out_size;
+    }
     pthread_rwlock_unlock(&g_bind_lock);
-    return best >= 0;
+    return fits;
 }
 
 /* Translate a Linux path to a host absolute path if under a bind mount.
  * E.g. "/var/minis/skills/foo" -> "/var/mobile/.../Library/MinisChat/skills/foo"
  * Handles both "/var/minis/..." (with leading /) and "var/minis/..." (without).
- * Returns true and writes to out_path if the path is under a bind mount. */
+ * Returns true and writes to out_path if the path is under a bind mount.
+ * A host path that does not fit (host PATH_MAX is shorter than the guest's
+ * MAX_PATH) comes back empty, never shortened: callers fail with
+ * _ENAMETOOLONG, and an empty path names no file. */
 static bool bind_mount_translate_path(const char *path, char *out_path, size_t out_size) {
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     pthread_rwlock_rdlock(&g_bind_lock);
     int i = bind_find_locked(cmp_path, false);
-    if (i >= 0)
-        snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].host_path, cmp_path + g_bind_mounts[i].path_len);
+    if (i >= 0) {
+        int n = snprintf(out_path, out_size, "%s%s", g_bind_mounts[i].host_path, cmp_path + g_bind_mounts[i].path_len);
+        if (n < 0 || (size_t) n >= out_size)
+            out_path[0] = '\0';
+    }
     pthread_rwlock_unlock(&g_bind_lock);
     return i >= 0;
 }
@@ -502,6 +511,7 @@ static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, 
             char host_abs[PATH_MAX];
             struct stat st;
             if (candidate_path != NULL && bind_mount_translate_path(candidate_path, host_abs, sizeof(host_abs)) &&
+                    host_abs[0] != '\0' &&
                     lstat(host_abs, &st) < 0 && errno == ENOENT) {
                 strlcpy(old_path, candidate_path, size);
                 found = candidate;
@@ -614,6 +624,8 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
     char host_abs[PATH_MAX];
     struct fd *fd;
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
+        if (host_abs[0] == '\0')
+            return ERR_PTR(_ENAMETOOLONG);
         int real_flags = 0;
         if (flags & O_RDONLY_) real_flags |= O_RDONLY;
         if (flags & O_WRONLY_) real_flags |= O_WRONLY;
@@ -901,6 +913,10 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
          * point itself is a link in data/. The last component is not
          * followed, so host links show as links. */
         bound = true;
+        if (host_stat_path[0] == '\0') {
+            db_commit(fs);
+            return _ENAMETOOLONG;
+        }
         if (lstat(host_stat_path, &real_stat) < 0) {
             db_commit(fs);
             return errno_map();

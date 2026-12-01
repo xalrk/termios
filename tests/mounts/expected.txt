@@ -38,6 +38,7 @@ host_symlink ok A symbolic link made on the host is a link in the guest
 host_symlink_escape ok Host links pointing out of the folder, absolute or with .., do not reach host files
 see_swap ok Read a host file that the host later replaces with a link
 link_unseen ok A hard link to a host file the guest never looked up works and does not abort
+long_host_path ok A path that fits the guest but not the host fails with ENAMETOOLONG
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
 mtime_ns ok Nanoseconds of the modification time survive
@@ -110,3 +111,4 @@ target_trail ok Trailing slashes on both sides of a mount are ignored
 target_dot ok "." components on both sides of a mount are ignored
 target_dotdot_refused ok A mount point with ".." is refused
 type_change_seen ok A file replaced by a folder on the host is a folder in the guest
+host_long_path_nothing_created ok No file appears on the host under a shortened name
