@@ -238,7 +238,8 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
         @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2, @"web": @1,
+        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
+        @"scan": @1, @"ocr": @1, @"barcode": @1,
     };
 }
 
@@ -279,6 +280,12 @@ static const struct {
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
     {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
+    {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
+    {"camera", guest_camera_main, "take a photo; -c also reads barcodes and QR codes"},
+    {"contacts", guest_contacts_main, "print the contacts the user picks"},
+    {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
+    {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
+    {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
 };
 
 static void termios_usage(int fd) {
