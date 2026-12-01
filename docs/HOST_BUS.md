@@ -109,20 +109,31 @@ window of 65,536 bytes in protocol version 1.
   4 MiB of `DATA` and `EVENT` payload.
 - **Replies.** Every call and request reserves a reply slot when its frame is
   admitted, and frees it when the guest reads the reply. A connection has 64
-  slots and 64 stream or event channels. The reply, `OPENED`, `CLOSE` and the
-  error that ends a channel are therefore always queued without allocation
-  failure or waiting, and the host-to-guest queue of one connection is bounded
-  by about 8 MiB (4 MiB of data and events, 64 replies of at most 64 KiB, small
-  control frames).
+  reply slots and 64 stream or event channels. The reply, `OPENED`, `CLOSE` and
+  the error that ends a channel therefore never wait for space. Errors for
+  frames that hold no slot (unknown service, unknown channel, channel limit)
+  use a separate reserve of 64 unread errors. The host-to-guest queue of one
+  connection is bounded by about 8 MiB (4 MiB of data and events, 64 replies
+  of at most 64 KiB, small control and error frames).
+- **Writes.** When every reply slot is taken, a call or request frame is left
+  unconsumed: `write` blocks, or returns `EAGAIN` with `O_NONBLOCK`, or returns
+  the bytes of the frames before it. Frames that need no slot (`DATA`,
+  `CREDIT`, `CANCEL`, `CLOSE`) are still accepted, so a guest can always
+  cancel. `POLLOUT` is reported only when a frame of any type fits. A `write`
+  that reaches a malformed frame returns the bytes before that frame, or
+  `EPROTO` if it was the first.
 
 Consequences: a slow guest reader stops providers through `-EAGAIN`, never
 through a blocked host thread; a flooding provider cannot grow memory past the
-bounds; a guest that writes calls without reading replies blocks in `write`
+bounds; a guest that writes calls without reading replies waits in `write`
 (or gets `EAGAIN`), never the host; a slow provider leaves guest writes
 admitted until credit or slots run out. Provider callbacks never run on a guest
 thread or with a bus lock held, so a slow provider cannot stall the emulator.
 `CREDIT` and `bus` lifecycle notices to the guest are coalesced counters, not
-queued frames.
+queued frames, and are delivered ahead of queued frames; a `CREDIT` can arrive
+before the `OPENED` of its channel. A provider send from inside its `open`
+callback returns `-EAGAIN` and is followed by `writable` once `OPENED` is
+queued, so `OPENED` always precedes the channel's data and events.
 
 ### Cancellation, timeouts and errors
 
@@ -275,5 +286,128 @@ read without locks.
 
 Services can be registered at any time but not removed. The initial window is
 fixed per protocol version. The policy hook identifies the guest process that
-wrote the frame; for the SSH agent that is the shim, which forwards the agent
-socket's peer pid as advisory detail only.
+wrote the frame; for the SSH agent that is `termios-ssh-agent`, not the
+program connected to its socket. A `cancel` callback can name a request the
+provider never received when the cancel overtook a deferred decision;
+providers ignore unknown ids. No bus-wide memory cap exists beyond the
+per-connection bounds; the guest's descriptor limit bounds the number of
+connections.
+
+## Guest use
+
+`termios-bus` (C, static musl build) and `termios-bus.sh` (BusyBox shell, JSON
+calls only) are built from `tools/guest/termios-bus/`:
+
+```sh
+termios-bus list
+termios-bus call test.echo ping '{"a":1}'
+printf 'raw' | termios-bus call -b SERVICE METHOD > reply.bin
+termios-bus stream SERVICE METHOD < input > output
+termios-bus listen -n 10 SERVICE METHOD '{"interval_ms":100}'
+termios-bus -t 5 call SERVICE METHOD     # host timeout and client deadline
+```
+
+`stream` half-closes the channel at end of standard input and exits after the
+host half-closes. `listen` prints one JSON line per event. `SIGINT` and
+`SIGTERM` send `CANCEL` or `CLOSE` before exit. `TERMIOS_BUS` overrides the
+device path.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | success |
+| 1 | service or provider error (error JSON on standard error) |
+| 2 | usage or invalid name |
+| 69 | device missing, unknown service or method |
+| 77 | refused by policy |
+| 124 | timeout |
+| 130 / 143 | interrupted by `SIGINT` / `SIGTERM` |
+
+C programs include `termios_bus.h`: `tb_open`, `tb_call`, `tb_open_chan`,
+`tb_send`, `tb_recv` and the frame encoders. The kernel compiles the same
+header with `TERMIOS_BUS_WIRE_ONLY`, so both sides share one wire definition.
+
+## SSH key agent
+
+The `ssh-agent` service implements the subset of the agent protocol that
+OpenSSH uses: `REQUEST_IDENTITIES` and `SIGN_REQUEST` (flags accepted; they
+only select RSA hashes), with `FAILURE` for everything else, including
+extensions such as `session-bind@openssh.com`. Each agent message is one
+`BINARY` call whose method is named by the message type
+(`request-identities`, `sign`, `message`), so the policy hook sees every
+signature as `ssh-agent sign`. The service checks that the method matches the
+message type before handling it.
+
+In the guest, `termios-ssh-agent` listens on a Unix socket, prints
+`SSH_AUTH_SOCK` and `SSH_AGENT_PID` lines like `ssh-agent(1)`, and forwards each
+message over the bus; a refused or failed call is answered with `FAILURE`.
+
+```sh
+eval "$(termios-ssh-agent)"
+ssh-add -l
+git -c gpg.format=ssh -c user.signingkey="$(ssh-add -L | head -1)" commit -S
+```
+
+The protocol code (`tests/arm64/hostbus/agent-proto.c`) takes its keys from a
+`struct agent_backend` (`count`, `key`, `sign`). The test backend holds a
+software P-256 and Ed25519 key generated with the host's libcrypto
+(`agent-openssl.c`).
+
+### Secure Enclave backend (application side, not implemented)
+
+An application backend follows the same interface:
+
+- **Keys.** `SecKeyCreateRandomKey` with `kSecAttrTokenIDSecureEnclave`,
+  `kSecAttrKeyTypeECSECPrimeRandom`, 256 bits, and access control
+  `kSecAccessControlPrivateKeyUsage | kSecAccessControlBiometryCurrentSet`
+  (or `.userPresence`). The public key from `SecKeyCopyExternalRepresentation`
+  is the 65-byte point for the `ecdsa-sha2-nistp256` blob. Only P-256 is
+  possible; keys are re-enrollable because their survival across reinstalls
+  is not documented.
+- **Signing.** `SecKeyCreateSignature` with
+  `kSecKeyAlgorithmECDSASignatureMessageX962SHA256` returns DER; convert `r`
+  and `s` to SSH `mpint`s as the test backend does.
+- **Prompting.** The signature call shows the biometric prompt, so it must not
+  run on the bus thread: `open` returns 0 at once, the work moves to the
+  provider's queue, and `hostbus_reply` answers later. Alternatively the
+  application policy returns `HOSTBUS_DEFER` for `ssh-agent sign` and calls
+  `hostbus_policy_complete` after its own prompt, which shows the caller's
+  executable path.
+- **Cancellation.** `cancel` invalidates the `LAContext`, so a guest `CANCEL`
+  or timeout dismisses the prompt.
+
+## Application integration
+
+The iOS application does not use the bus yet. To expose real services:
+
+1. Add `kernel/hostbus.c` to the Xcode project only if the `libish` Meson
+   build is bypassed; the Meson source list already includes it.
+2. During startup, before the first guest thread runs, in the code that
+   registers `/dev/clipboard`: call `hostbus_init()` and create
+   `/dev/termios-bus` with `generic_mknodat(AT_PWD, "/dev/termios-bus",
+   S_IFCHR|0666, dev_make(DYN_DEV_MAJOR, DEV_HOSTBUS_MINOR))`.
+3. Install the permission system with `hostbus_set_policy` (prompts through
+   `HOSTBUS_DEFER`) and an audit sink with `hostbus_set_audit`. Without a
+   policy every request is denied.
+4. Register providers with `hostbus_register`: a static method table and
+   callbacks that hand work to a dispatch queue and answer with the
+   `hostbus_*` functions.
+5. Call `hostbus_suspend()` and `hostbus_resume()` from the scene lifecycle.
+6. Ship `termios-bus`, `termios-bus.sh` and `termios-ssh-agent` in the root
+   file system.
+
+## Tests
+
+`tests/arm64/hostbus/run.sh` has four modes; the workflow
+`.github/workflows/hostbus-tests.yml` runs all of them.
+
+| Mode | Where | Covers |
+|---|---|---|
+| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, events, lifecycle, teardown, concurrent connections, agent framing, a deterministic fuzzer, and the client tool through a pseudo-terminal bridge |
+| `linked` | AArch64 Linux | the unit tests and fuzzer against the real `libish.a` |
+| `prepare` | AArch64 Linux with `sudo` | Alpine root file system with OpenSSH; static guest programs built in an Alpine chroot |
+| `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a slow reader against a flooding provider, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` of a process with open channels, `poll`, `EINTR`, latency and throughput; the `termios-bus` command line and shell fallback; the SSH agent with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login to an sshd on the runner, policy records for every signature, and policy denial |
+
+The fake providers (`test-providers.c`) and the policy that records decisions
+are linked only into the test command line built by `run.sh guest`, which
+compiles `main.c` with `ISH_HOSTBUS_TEST_PROVIDERS`. Normal builds register the
+device and the `bus` service only.
