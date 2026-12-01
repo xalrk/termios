@@ -112,6 +112,24 @@ int main(void) {
     close(l);
     unlink(SOCK_PATH);
 
+    puts("a datagram socket connects without sending anything");
+    const char *dpath = "/tmp/regress_unix_connect.dgram";
+    unlink(dpath);
+    struct sockaddr_un daddr = { .sun_family = AF_UNIX };
+    strcpy(daddr.sun_path, dpath);
+    int ds = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check(ds >= 0 && bind(ds, (struct sockaddr *) &daddr, sizeof daddr) == 0, "bind a datagram socket");
+    int dc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    check(connect(dc, (struct sockaddr *) &daddr, sizeof daddr) == 0, "connect to it");
+    check(send(dc, "hi", 2, 0) == 2, "send 2 bytes");
+    char dbuf[16];
+    ssize_t got = recv(ds, dbuf, sizeof dbuf, MSG_DONTWAIT);
+    check(got == 2 && memcmp(dbuf, "hi", 2) == 0, "the first datagram received is the one sent");
+    check(recv(ds, dbuf, sizeof dbuf, MSG_DONTWAIT) == -1 && errno == EAGAIN, "and nothing else is queued");
+    close(dc);
+    close(ds);
+    unlink(dpath);
+
     printf("unix-connect: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

@@ -617,7 +617,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         return errno_map();
     }
 
-    if (sock->socket.domain == AF_LOCAL_) {
+    // Only connection-oriented sockets have an accept() to pair with;
+    // a datagram socket must not see a token ahead of its first datagram.
+    if (sock->socket.domain == AF_LOCAL_ &&
+            (sock->socket.type == SOCK_STREAM_ || sock->socket.type == SOCK_SEQPACKET_)) {
         fill_cred(&sock->socket.unix_cred);
         assert(sock->socket.unix_peer == NULL);
         // Send our token to the other end so accept() can set up the peer
