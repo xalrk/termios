@@ -305,7 +305,12 @@ static NSString *target_kind(enum guest_capability capability) {
     _authenticating = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
+    // Face ID shows no text, so the tap on Allow above is the informed step;
+    // the reason still names the capability and target for Touch ID and the
+    // passcode screen.
     NSString *reason = [@"Allow a Linux program to use " stringByAppendingString:@(guest_capability_get(_request.capability)->title)];
+    if (_request.target.length > 0)
+        reason = [reason stringByAppendingFormat:@": %@", _request.target];
     guest_consent_authenticate(reason, ^(BOOL success, NSString *error) {
         self->_authenticating = NO;
         [self finish:success ? answer : GUEST_ANSWER_AUTH_FAILED];
