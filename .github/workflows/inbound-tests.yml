@@ -82,12 +82,14 @@ jobs:
           "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" alpine-arm64-fakefs
 
       - name: End-to-end checks
+        timeout-minutes: 75
         run: |
           ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs \
             bash tools/inbound/tests/e2e.sh
 
       - name: Userspace tailscaled, logged out
         if: always()
+        timeout-minutes: 30
         run: |
           ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/tailscale" \
             bash tests/connect/tailscaled-userspace.sh || true
@@ -110,6 +112,7 @@ jobs:
       - name: Trace terminal multiplexers
         if: always()
         continue-on-error: true
+        timeout-minutes: 20
         run: |
           ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
             bash tools/inbound/tests/trace-multiplexers.sh

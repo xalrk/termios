@@ -167,10 +167,18 @@ phase_setup() {
         > "$LOGS/setup-apk-update.log" 2>&1
     local rc=$?
     record setup.apk-update "$([ $rc = 0 ] && echo works || echo fails)" "$LOGS/setup-apk-update.log"
-    for p in $PACKAGES; do
-        guest_once 900 "apk add --no-progress $p" > "$LOGS/pkg-$p.log" 2>&1
-        record "pkg.$p" "$([ $? = 0 ] && echo works || echo fails)" "$LOGS/pkg-$p.log"
-    done
+    # One transaction for everything; if it fails, package by package so
+    # each missing one is reported on its own.
+    log "apk add (all packages)"
+    if guest_once 1200 "apk add --no-progress $(echo $PACKAGES)" > "$LOGS/pkg-all.log" 2>&1; then
+        for p in $PACKAGES; do record "pkg.$p" works "installed with the others"; done
+    else
+        for p in $PACKAGES; do
+            log "apk add $p"
+            guest_once 300 "apk add --no-progress $p" > "$LOGS/pkg-$p.log" 2>&1
+            record "pkg.$p" "$([ $? = 0 ] && echo works || echo fails)" "$LOGS/pkg-$p.log"
+        done
+    fi
     guest_once 60 "cat /etc/alpine-release; apk info -v 2>/dev/null | grep -E '^(dropbear|openssh-server|tmux|screen|mosh|rsync|rclone|dufs|samba|gcompat|python3)-[0-9]' | sort" \
         > "$LOGS/setup-versions.log" 2>&1
 }
