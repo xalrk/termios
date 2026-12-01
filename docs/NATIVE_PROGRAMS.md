@@ -108,6 +108,11 @@ The app logs the number of pointer slots matched for each symbol.
   arguments and name, so they see the app's, not the program's.
 - Threads the program leaves running, and threads parked by `exit`, are leaked
   until the app exits. The image is never unloaded.
+- Programs that run code on the main queue, call `dispatch_main()` or use an
+  asynchronous Swift `main` are unsupported. If such a program calls `exit` on
+  the main thread, the run ends with its status but the main thread never
+  returns to the queue: the app stays responsive to touch while work queued
+  for the main thread stops, and TermiOS has to be restarted.
 - `atexit` handlers and static destructors do not run on `exit`.
 - Descriptors 0 to 2 are redirected for the whole process while the program
   runs. Output written after the run by leaked threads goes to the app's own

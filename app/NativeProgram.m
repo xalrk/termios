@@ -148,6 +148,21 @@ static void native_exit_common(int status, const void *caller, bool flush) {
         run->discard_output = true;
     }
     bool from_entry = run != NULL && entry_thread_run == run;
+    if (pthread_main_np()) {
+        // Ending or parking the main thread would freeze the whole app. The
+        // run finishes and the main run loop keeps running, so touches and
+        // timers still work, but the program's call never returns and main
+        // queue work behind it never runs. Programs that use the main queue,
+        // dispatch_main() or an async Swift main are unsupported.
+        fprintf(stderr, "%s: exit called on the main thread; restart TermiOS\n",
+                run != NULL ? run->progname : getprogname());
+        fflush(stderr);
+        NSLog(@"native program: exit(%d) called on the main thread; the app's main queue is now blocked", status);
+        if (run != NULL)
+            finish_run(run, status, false);
+        for (;;)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0e10, false);
+    }
     if (run != NULL)
         finish_run(run, status, from_entry);
     if (from_entry)
