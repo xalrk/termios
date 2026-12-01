@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - feature/ios-app-build
+      - integration
     paths:
       - tools/ios-app-build/**
       - .github/workflows/ios-app-build.yml
