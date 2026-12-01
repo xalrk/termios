@@ -548,6 +548,32 @@ after the app launches. Concurrent sessions start each service once.
 service is 4 and a usage error 2. The log is rotated to `log.1` at
 `--log-max` bytes (1 MiB) when the program starts or restarts.
 
+## In the TermiOS guest
+
+The workflow `.github/workflows/job-spool-tests.yml` runs the tests natively
+and inside the guest, under the interpreter, with the command-line build on
+GitHub's `ubuntu-24.04-arm` runners and the pinned Alpine 3.24.2 minirootfs.
+`tools/guest/tests/probe_platform.py` reports how the emulated kernel behaves
+for each facility the daemon uses, and `tools/guest/tests/measure_idle.sh`
+measures the idle cost.
+
+| Measurement in the guest | Result |
+|---|---|
+| `apk add python3` | 16 s, 51 MiB with dependencies |
+| `termios-job --version`, `add`, `list` | 2 to 3 s each |
+| `termios-jobd --once` with one job | 4 s |
+| Host CPU time of the emulator over 120 s with the daemon idle (start-up excluded) | 0.01 to 0.02 s with the default settings (FIFO wake, 30 s safety poll); 0.05 s when polling every 5 s or with one hourly schedule; 0.00 s for an idle guest without the daemon |
+
+The emulated kernel differs from Linux in these points, and the spool handles
+each:
+
+| Difference | Effect and handling |
+|---|---|
+| inotify is a stub: watches are accepted and never report. | The `inotifyd` self-test fails and the daemon uses the wake FIFO. |
+| A contended non-blocking `flock` fails with `EPERM` instead of `EWOULDBLOCK`, because `realfs_flock` in `fs/real.c` returns the host's `-1` rather than a negative error number. | The daemon treats `EPERM` from a non-blocking `flock` as "held by another process"; Linux never returns `EPERM` there. |
+| Field 22 of `/proc/PID/stat` (process start time) is 0 for every process. | Before killing a leftover process group, the daemon compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
+| `RLIMIT_FSIZE` and `RLIMIT_CPU` are accepted and not enforced; `RLIMIT_NOFILE` is. | The job fields `limits.fsize` and `limits.cpu` have no effect in the guest; timeouts still apply. |
+
 ## Examples
 
 ### Nightly repository sync
