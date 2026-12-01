@@ -61,27 +61,46 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 
 ## Documentation
 
+New users start with the [manual](docs/manual/README.md); the [documentation index](docs/README.md) lists every guide and report.
+
+### Using TermiOS
+
 | Document | Use it for |
 |---|---|
-| [Documentation index](docs/README.md) | Choosing the maintained guide or dated report. |
-| [Architecture](docs/ARCHITECTURE.md) | Interpreter, memory, kernel and host boundaries. |
+| [Manual](docs/manual/README.md) | Using TermiOS, from installing to troubleshooting. |
+| [First session on a device](docs/DEVICE_DAY.md) | Checking a new device or build, with the self-test and a results table. |
+| [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
+| [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, media, device information, web preview and driver, app installation, keep-alive, clipboard and location. |
+| [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
+| [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
+| [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
+| [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
+| [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
+| [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
+
+### Building and changing TermiOS
+
+| Document | Use it for |
+|---|---|
 | [iOS application](docs/IOS_APPLICATION.md) | Xcode schemes, rootfs packaging and host integration. |
 | [Linux development](docs/LINUX_DEVELOPMENT.md) | Building, fakefs creation, command-line use and diagnostics. |
-| [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
-| [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
 | [Building iOS apps](docs/BUILDING_IOS_APPS.md) | Building iOS apps in the guest from Objective-C, C and C++ sources. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
-| [Guest commands](docs/GUEST_COMMANDS.md) | The `termios` command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
-| [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
-| [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
-| [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
-| [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
-| [Installing](docs/INSTALLING.md) | Installing and updating release packages with SideStore or AltStore. |
-| [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |
 
-The documents under `docs/` come from ios-linuxkit and describe the shared runtime. Where they say `ios-linuxkit`, the same applies to TermiOS unless this README says otherwise. Dated reports under [`docs/reports/`](docs/reports/) record upstream measurements for the revisions they name.
+### Internals
+
+| Document | Use it for |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | Interpreter, memory, kernel and host boundaries. |
+| [Native offload](docs/NATIVE_OFFLOAD.md) | Replacing guest commands with native handlers. |
+
+### Reports
+
+Dated reports under [`docs/reports/`](docs/reports/README.md) record measurements for the revisions they name.
+
+The runtime documents (architecture, Linux development, native offload, AOT, validation and the reports) come from ios-linuxkit and describe the shared runtime; where they say `ios-linuxkit`, the same applies to TermiOS unless this README says otherwise. The documents about the app's phone features, files, background work, permissions, the self-test and the manual are specific to TermiOS.
 
 ## Upstream
 
