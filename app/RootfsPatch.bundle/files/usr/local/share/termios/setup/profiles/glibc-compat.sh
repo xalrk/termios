@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: glibc-compat
 # summary: gcompat, a glibc loader and symbol shim on musl, for prebuilt glibc programs
 # packages: gcompat libgcc libstdc++

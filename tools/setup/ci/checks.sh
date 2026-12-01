@@ -68,9 +68,9 @@ cargo-build|rust|3600|900|cargo build of a tiny crate, then run it
 go-build|go|3600|900|go build of a tiny module with an empty build cache, then run it
 zig-build|zig|3600|900|zig build-exe of hello world with an empty cache, then run it
 java-hello|java|1800|300|javac and java of hello world
-login-hint|base|120|10|the first-run hint at login: shown before termios-setup base, gone after
+login-hint|base|120|10|the first-run hint at login: shown before termios setup base, gone after
 archive-install|base|300|60|install.sh from a source copy into ~/.local, then that copy lists profiles
-agent-doctor|agent-cli|600|60|termios-setup doctor agent
+agent-doctor|agent-cli|600|60|termios setup doctor agent
 EOF
 }
 
@@ -286,8 +286,8 @@ PY
             mv "$_m.away" "$_m"
             _after=$(ash -il < /dev/null 2>&1)
             printf 'before: %s\nafter: %s\n' "$_before" "$_after"
-            case $_before in *"termios-setup base"*) ;; *) return 1 ;; esac
-            case $_after in *"termios-setup base"*) return 1 ;; esac ;;
+            case $_before in *"termios setup base"*) ;; *) return 1 ;; esac
+            case $_after in *"termios setup base"*) return 1 ;; esac ;;
         archive-install)
             rm -rf /root/.local/share/termios /root/.local/bin/termios-setup
             sh "$ASSETS/setup/install.sh" && /root/.local/bin/termios-setup list | head -n 3 ;;

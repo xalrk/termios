@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: php
 # summary: PHP 8.5 command line with common extensions, and Composer
 # packages: php85 php85-phar php85-openssl php85-mbstring php85-curl php85-iconv php85-ctype php85-tokenizer

@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: bun
 # summary: Bun, musl AArch64 build from the oven-sh/bun release, version and SHA-256 pinned
 # packages: libgcc libstdc++ ca-certificates unzip

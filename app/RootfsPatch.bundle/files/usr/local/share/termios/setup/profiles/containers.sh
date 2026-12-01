@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: containers
 # summary: Docker and Podman clients for a daemon on another machine (no local daemon)
 # packages: docker-cli

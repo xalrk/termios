@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: sqlite
 # summary: SQLite command-line shell
 # packages: sqlite

@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: java
 # summary: OpenJDK 21 (LTS) JDK from Alpine
 # packages: openjdk21-jdk

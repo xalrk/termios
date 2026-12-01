@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: node
 # summary: Node.js LTS and npm from Alpine; pnpm and yarn optional
 # packages: nodejs npm

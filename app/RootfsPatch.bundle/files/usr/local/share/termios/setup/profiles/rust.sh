@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: rust
 # summary: Rust compiler and Cargo from Alpine (musl host toolchain)
 # packages: rust cargo build-base

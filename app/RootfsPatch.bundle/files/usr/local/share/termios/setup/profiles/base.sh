@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: base
 # summary: repositories, shell, prompt, git, editors and everyday command-line tools
 # packages: ca-certificates curl git less openssh-client-default tzdata musl-locales ripgrep fd jq xz zstd ncurses-terminfo-base
@@ -174,7 +174,7 @@ base_dotfiles() {
     _editor=nano
     [ "$TS_EDITOR" = vim ] && _editor='vi'
     ts_block "$_home/.profile" env <<EOF
-# Login environment. The TermiOS terminal understands xterm-256color.
+# Login environment. The Termios terminal understands xterm-256color.
 export TERM="\${TERM:-xterm-256color}"
 [ "\$TERM" = dumb ] || export COLORTERM="\${COLORTERM:-truecolor}"
 export LANG="\${LANG:-C.UTF-8}" CHARSET=UTF-8
@@ -218,7 +218,7 @@ EOF
     fi
     if [ "$TS_TMUX" = yes ]; then
         ts_write_new "$_home/.tmux.conf" 0644 <<'EOF'
-# Written by termios-setup; edit freely (it is not rewritten).
+# Written by termios setup; edit freely (it is not rewritten).
 set -g mouse on
 set -g escape-time 10
 set -g history-limit 5000

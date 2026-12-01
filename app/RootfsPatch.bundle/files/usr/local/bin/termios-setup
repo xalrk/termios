@@ -1,5 +1,5 @@
 #!/bin/sh
-# termios-setup: turn the Alpine guest into a development machine.
+# termios setup: turn the Alpine guest into a development machine.
 # POSIX sh; needs only busybox and apk to start. See docs/GUEST_SETUP.md.
 
 TS_VERSION=1
@@ -16,7 +16,7 @@ TS_UPDATED=0
 ts_say() { printf '%s\n' "$*"; }
 ts_info() { printf '  %s\n' "$*"; }
 ts_warn() { printf 'warning: %s\n' "$*" >&2; }
-ts_die() { printf 'termios-setup: %s\n' "$*" >&2; exit 1; }
+ts_die() { printf 'termios setup: %s\n' "$*" >&2; exit 1; }
 ts_head() { printf '\n== %s\n' "$*"; }
 
 # Quote arguments for display so a dry run prints commands that can be pasted.
@@ -122,7 +122,7 @@ ts_need_root() {
     [ "$TS_DRY" = 1 ] && return 0
     [ "$(id -u)" = 0 ] && return 0
     if ts_have doas; then
-        ts_die "this step installs packages; run it as root: doas termios-setup $TS_ARGS"
+        ts_die "this step installs packages; run it as root: doas termios setup $TS_ARGS"
     fi
     ts_die "this step installs packages; run it as root"
 }
@@ -345,7 +345,7 @@ ts_load() {
         */*) TS_P_FILE=$1 ;;
         *) TS_P_FILE=$(ts_find_profile "$1") ;;
     esac
-    [ -n "$TS_P_FILE" ] && [ -f "$TS_P_FILE" ] || ts_die "unknown profile: $1 (see: termios-setup list)"
+    [ -n "$TS_P_FILE" ] && [ -f "$TS_P_FILE" ] || ts_die "unknown profile: $1 (see: termios setup list)"
     TS_P_NAME=$(ts_meta "$TS_P_FILE" name)
     [ -n "$TS_P_NAME" ] || TS_P_NAME=$(basename "$TS_P_FILE" .sh)
     TS_P_SUMMARY=$(ts_meta "$TS_P_FILE" summary)
@@ -372,7 +372,7 @@ ts_resolve_one() {
         */*) _rf=$1 ;;
         *) _rf=$(ts_find_profile "$1") ;;
     esac
-    [ -n "$_rf" ] || ts_die "unknown profile: $1 (see: termios-setup list)"
+    [ -n "$_rf" ] || ts_die "unknown profile: $1 (see: termios setup list)"
     for _req in $(ts_meta "$_rf" requires); do
         ts_applied "$_req" || ts_resolve_one "$_req" "$2 $1"
     done
@@ -429,7 +429,7 @@ ts_apply_profile() {
 # ---------------------------------------------------------------- commands
 
 cmd_apply() {
-    [ "$#" -gt 0 ] || ts_die "name at least one profile (see: termios-setup list)"
+    [ "$#" -gt 0 ] || ts_die "name at least one profile (see: termios setup list)"
     ts_resolve "$@"
     _order=$TS_ORDER
     if [ "$TS_DRY" = 1 ]; then
@@ -466,7 +466,7 @@ ts_keepalive_start() {
     if [ "$TS_KEEPALIVE" = 1 ] && [ -x /usr/local/bin/termios-keepalive ]; then
         /usr/local/bin/termios-keepalive on >/dev/null 2>&1 && TS_KEEPALIVE_ON=1
     elif [ -x /usr/local/bin/termios-keepalive ] && [ "$TS_KEEPALIVE" = 0 ]; then
-        ts_say "Tip: long installs stop when TermiOS is in the background; --keepalive keeps it running."
+        ts_say "Tip: long installs stop when Termios is in the background; --keepalive keeps it running."
     fi
 }
 
@@ -488,7 +488,7 @@ cmd_list() {
 }
 
 cmd_show() {
-    [ "$#" = 1 ] || ts_die "usage: termios-setup show PROFILE"
+    [ "$#" = 1 ] || ts_die "usage: termios setup show PROFILE"
     (
         ts_load "$1"
         ts_say "profile:  $TS_P_NAME"
@@ -532,7 +532,7 @@ cmd_status() {
 }
 
 cmd_test() {
-    [ "$#" -gt 0 ] || ts_die "usage: termios-setup test PROFILE..."
+    [ "$#" -gt 0 ] || ts_die "usage: termios setup test PROFILE..."
     _rc=0
     for _n in "$@"; do
         if (
@@ -552,7 +552,7 @@ cmd_test() {
 
 # Apply a profile from a local file or an HTTPS URL after showing it.
 cmd_run_file() {
-    [ "$#" = 1 ] || ts_die "usage: termios-setup run-file FILE|https://URL [--sha256 HASH] [--save]"
+    [ "$#" = 1 ] || ts_die "usage: termios setup run-file FILE|https://URL [--sha256 HASH] [--save]"
     _src=$1
     _tmpdir=$(mktemp -d) || ts_die "cannot create a temporary directory"
     trap 'rm -rf "$_tmpdir"; ts_keepalive_stop' EXIT
@@ -570,7 +570,7 @@ cmd_run_file() {
     esac
     _name=$(ts_meta "$_tmpdir/profile.sh" name)
     case $_name in
-        ''|*[!a-z0-9_-]*) ts_die "$_src has no valid '# name:' line; it is not a termios-setup profile" ;;
+        ''|*[!a-z0-9_-]*) ts_die "$_src has no valid '# name:' line; it is not a termios setup profile" ;;
     esac
     _sum=$(ts_sha256 "$_tmpdir/profile.sh")
     ts_say "Profile from $_src"
@@ -606,7 +606,7 @@ cmd_run_file() {
 
 ts_usage() {
     cat <<'EOF'
-Usage: termios-setup [OPTIONS] COMMAND [ARGS]
+Usage: termios setup [OPTIONS] COMMAND [ARGS]
 
 Commands:
   base                 apply the base profile (repositories, shell, git, tools)
@@ -624,7 +624,7 @@ Commands:
 Options:
   -y, --yes        accept the plan and use defaults for unanswered questions
   -n, --dry-run    print what would change without changing anything
-      --keepalive  keep TermiOS running in the background during the run
+      --keepalive  keep Termios running in the background during the run
   -h, --help       print this help
 
 Answers can be given as environment variables, for example
@@ -646,9 +646,9 @@ while [ "$#" -gt 0 ]; do
         --sha256=*) TS_SHA256=${1#--sha256=} ;;
         --save) TS_SAVE=1 ;;
         -h|--help) ts_usage; exit 0 ;;
-        --version) echo "termios-setup $TS_VERSION"; exit 0 ;;
+        --version) echo "termios setup $TS_VERSION"; exit 0 ;;
         --) shift; break ;;
-        -*) ts_die "unknown option: $1 (see: termios-setup --help)" ;;
+        -*) ts_die "unknown option: $1 (see: termios setup --help)" ;;
         *)
             if [ -z "$TS_CMD" ]; then
                 TS_CMD=$1
@@ -685,5 +685,5 @@ case $TS_CMD in
         ;;
     run-file) cmd_run_file "$@" ;;
     help|'') ts_usage ;;
-    *) ts_die "unknown command: $TS_CMD (see: termios-setup --help)" ;;
+    *) ts_die "unknown command: $TS_CMD (see: termios setup --help)" ;;
 esac

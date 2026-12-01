@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: editors
 # summary: Neovim, Helix or micro
 # optional: neovim helix micro

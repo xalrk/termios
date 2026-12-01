@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: go
 # summary: Go toolchain from Alpine; toolchain downloads off
 # packages: go

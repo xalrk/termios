@@ -216,7 +216,7 @@ doc_memory() {
     fi
 }
 
-# Checks for AI coding-agent command-line tools (termios-setup doctor agent).
+# Checks for AI coding-agent command-line tools (termios setup doctor agent).
 doc_agent() {
     printf '\n-- agent tools\n'
     _probe="$HOME/.termios-doctor.$$"
@@ -259,7 +259,7 @@ doc_agent() {
     case ${COLORTERM-} in
         truecolor|24bit) doc_ok "colours: COLORTERM=$COLORTERM (24-bit colour)" ;;
         *) doc_warn "colours: COLORTERM is not truecolor; tools fall back to 256 colours"
-           doc_fix "export COLORTERM=truecolor (the TermiOS terminal shows 24-bit colour)" ;;
+           doc_fix "export COLORTERM=truecolor (the Termios terminal shows 24-bit colour)" ;;
     esac
     _hdrs=$(doc_head "https://api.github.com/")
     if printf '%s\n' "$_hdrs" | grep -qi '^ *HTTP/[0-9.]* [2-4]'; then
@@ -301,7 +301,7 @@ doc_agent() {
         case $_rg in
             ripgrep*) doc_ok "ripgrep: rg --version | cat works" ;;
             *) doc_fail "ripgrep: rg --version | cat failed: $(printf '%s' "$_rg" | tail -n 1)"
-               doc_note "Rust programs abort at startup under runtimes with the poll() bug listed in TOOL_COMPATIBILITY.md; update TermiOS" ;;
+               doc_note "Rust programs abort at startup under runtimes with the poll() bug listed in TOOL_COMPATIBILITY.md; update Termios" ;;
         esac
     else
         doc_warn "ripgrep: rg is not installed (apk add ripgrep)"

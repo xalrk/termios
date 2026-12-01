@@ -1,4 +1,4 @@
-# termios-setup profile
+# termios setup profile
 # name: git-ssh
 # summary: ed25519 SSH key, ssh-agent, verified host key, connection test and optional commit signing
 # packages: git openssh-client-default openssh-keygen

@@ -1,6 +1,6 @@
-# termios-setup profile
+# termios setup profile
 # name: github-cli
-# summary: GitHub CLI (gh); browser sign-in opens through termios-open or xdg-open
+# summary: GitHub CLI (gh); browser sign-in opens through termios open or xdg-open
 # packages: github-cli git
 #
 # Questions (environment variable, default):
