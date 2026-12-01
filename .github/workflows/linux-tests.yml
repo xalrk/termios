@@ -1,0 +1,255 @@
+name: Linux tests
+
+# Builds the command-line runtime on an AArch64 Linux runner, runs the
+# Makefile regression targets that work unattended, and benchmarks JavaScript
+# runtimes and common tools under the interpreter against native execution.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/linux-tests
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Glibc Bun for host-side test scripts. The guest uses the musl build pinned
+  # in scripts/package-bun-rootfs.py. Checksum from the release SHASUMS256.txt.
+  HOST_BUN_VERSION: 1.4.4
+  HOST_BUN_SHA256: baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+
+jobs:
+  linux:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Emulator fixtures with native oracles, host-linked failure
+          # injection and the Debian lane (debootstrap, as in the Makefile).
+          - suite: focused
+            minutes: 45
+            known: test-arm64-upstream test-arm64-scalar-saturation test-arm64-poll-regular test-arm64-node-bun-perf
+            note: >-
+              `test-arm64-upstream` is listed as a baseline failure because its native
+              `open-unlink` oracle (run on the runner's own kernel, before any guest
+              step) intermittently reports 6/8 or 7/8 clean workers on hosted runners.
+              Read its log before trusting a pass or a fail.
+            targets: |
+              build-arm64-linux-debug 900
+              debian-arm64-fakefs 1500 REPORT_DIR=@TMP@/debian-work
+              test-arm64-upstream 900
+              test-arm64-scalar-saturation 600
+              test-arm64-gzip 600
+              test-arm64-fcvt-vector 300
+              test-arm64-load64-fault-pc 300
+              test-arm64-proc-mem-seek 300
+              test-arm64-lseek-width 300
+              test-arm64-poll-regular 300
+              test-arm64-poke-stress 300
+              test-arm64-proc-exit-race 600
+              test-arm64-block-hash 300
+              test-arm64-memory-policy 300
+              test-arm64-memory-policy-optim 300
+              test-arm64-memory-pressure 300
+              test-arm64-memory-pressure-cgroup 300
+              test-arm64-poll-fixes 300
+              test-arm64-socket-ownership 300
+              test-arm64-sha512-fallback 300
+              test-arm64-native-fs 300
+              test-arm64-offload-setup 300
+              test-arm64-offload-io 300
+              test-arm64-offload-context 300
+              test-arm64-offload-local-copy 300
+              test-arm64-internal-continue-fixtures 600 HOST_CC=clang
+              test-arm64-node-bun-perf 900 ROOTFS_LANES=debian=@WS@/debian-arm64-fakefs
+              test-arm64-scalar-saturation~filtered 600 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
+              test-arm64-poll-regular~filtered 300 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
+          # Native backend build, its fixtures, and host-side tool tests.
+          - suite: native
+            minutes: 40
+            known: check-docs-style
+            targets: |
+              build-arm64-native 1200
+              build-arm64-profile-exact 1200
+              test-arm64-native-emitter 900
+              test-arm64-tlb-stale 600
+              test-aot-generator 300
+              test-aot-kit 300
+              test-xcode-gadget-guard 300
+              test-darwin-feature-macros 300
+              test-arm64-heldout-contract 300
+              test-arm64-aot-optim-contract 300
+              test-rootfs-download 300
+              test-bun-rootfs 300
+              test-go-rootfs 300
+              check-docs 300
+              check-docs-style 300
+              test-docs-style 300
+            not_run: |
+              | `test-apple-aot` | needs an Apple Silicon Mac (the script refuses other hosts) |
+              | `test-arm64-linked-aot` | needs recorded AOT images (`record-arm64-aot` output) and a separately linked CLI |
+              | `test-arm64-netlink` | needs an AArch64 musl cross compiler and a disposable realfs root |
+              | `test-arm64-runtime-coverage-debug`, `test-arm64-cli-package-runtime-coverage`, `test-arm64-npm-cli-runtime-coverage` | same suites as the release coverage job with a moving package set; too long for one hosted run |
+          # Language runtimes installed with apk in the Alpine guest, then the
+          # pinned multi-run benchmark that uses them.
+          - suite: coverage
+            minutes: 55
+            known: test-arm64-runtime-coverage
+            targets: |
+              test-arm64-runtime-coverage 2400 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs DEBIAN_ROOTFS_DIR=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
+              perf-bench 900 PERF_RUNS=5 PERF_CPU=3 TIMEOUT_S=300 HEAVY_TIMEOUT_S=600
+          # Command-line, TUI and network corner cases in the Alpine guest.
+          - suite: cli
+            minutes: 40
+            known: test-arm64-cli-corner-smoke~filtered
+            note: >-
+              The unfiltered `test-arm64-cli-corner-smoke` passes without testing
+              anything: it detects the guest platform from the last output line,
+              which is now the emulator's `GUEST_SHUTDOWN:` line, so every package
+              is reported unavailable. Read the `~filtered` row.
+            targets: |
+              test-arm64-cli-corner-smoke 600 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300
+              test-arm64-cli-corner-smoke~filtered 1800 ROOTFS_LANES=alpine=@WS@/alpine-arm64-fakefs TIMEOUT_S=300 RELEASE_BUILD_DIR=build-arm64-linux-filtered --assume-old=build-arm64-linux
+          # Interpreter versus native speed (tests/linux-ci/bench.py).
+          - suite: bench
+            minutes: 45
+            known: ''
+            targets: ''
+    env:
+      REPORTS: ${{ github.workspace }}/ci-reports
+      KNOWN_FAILURES: ${{ matrix.known }}
+      ASSUME_OLD: ${{ github.workspace }}/debian-arm64-fakefs
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 debootstrap debian-archive-keyring
+
+      - name: Install host Bun
+        run: |
+          dir="$RUNNER_TEMP/host-bun"
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 --silent --show-error --output "$dir/bun.zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${HOST_BUN_VERSION}/bun-linux-aarch64.zip"
+          echo "${HOST_BUN_SHA256}  $dir/bun.zip" | sha256sum -c -
+          unzip -q "$dir/bun.zip" -d "$dir"
+          echo "$dir/bun-linux-aarch64" >> "$GITHUB_PATH"
+
+      - name: Record host
+        run: |
+          # Some test scripts write evidence below /workspace/tmp, the
+          # Makefile's default REPORT_DIR on the reference host.
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /workspace/tmp
+          mkdir -p "$REPORTS/make" "$RUNNER_TEMP/debian-work"
+          {
+            echo "commit: $GITHUB_SHA"
+            uname -a
+            lscpu
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            df -h "$GITHUB_WORKSPACE"
+            clang --version | head -1
+            echo "meson $(meson --version), ninja $(ninja --version), bun $(bun --version)"
+          } | tee "$REPORTS/host.txt"
+
+      - name: Build release
+        run: make build-arm64-linux
+
+      - name: Prepare filtered emulator view
+        if: matrix.suite == 'focused' || matrix.suite == 'cli'
+        run: bash tests/linux-ci/filtered-build.sh build-arm64-linux build-arm64-linux-filtered
+
+      - name: Prepare Alpine guest
+        if: matrix.suite != 'native'
+        run: |
+          bash tests/linux-ci/prepare-rootfs.sh "$RUNNER_TEMP/rootfs"
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs/alpine-bun-root.tar.gz" alpine-arm64-fakefs
+
+      - name: Run targets
+        if: matrix.targets != ''
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          printf '%s\n' "$TARGETS" > "$RUNNER_TEMP/targets.txt"
+          bash tests/linux-ci/run-targets.sh "$RUNNER_TEMP/targets.txt" "$REPORTS" \
+            REPORT_DIR="$REPORTS/make" || echo "TARGETS_FAILED=1" >> "$GITHUB_ENV"
+
+      - name: Prepare benchmark guest
+        if: matrix.suite == 'bench'
+        env:
+          BASE_ARCHIVE: ${{ runner.temp }}/rootfs/alpine-bun-root.tar.gz
+        run: |
+          bash tests/linux-ci/bench-prepare.sh build-arm64-linux/ish alpine-arm64-fakefs \
+            "$RUNNER_TEMP/native-root" "$RUNNER_TEMP/bench-work" "$GITHUB_WORKSPACE" 2>&1 |
+            tee "$REPORTS/bench-prepare.log"
+
+      - name: Benchmark
+        if: matrix.suite == 'bench'
+        run: |
+          sudo --preserve-env=GITHUB_SHA python3 -I tests/linux-ci/bench.py run \
+            --ish build-arm64-linux/ish --fakefs alpine-arm64-fakefs \
+            --native-root "$RUNNER_TEMP/native-root" --out "$REPORTS" \
+            --prepare-json "$RUNNER_TEMP/bench-work/prepare.json" --budget 1500 2>&1 |
+            tee "$REPORTS/bench.log"
+          cp "$RUNNER_TEMP/bench-work/prepare.json" "$REPORTS/"
+
+      - name: Summary
+        if: always()
+        env:
+          NOT_RUN: ${{ matrix.not_run }}
+          NOTE: ${{ matrix.note }}
+        run: |
+          {
+            echo "## ${{ matrix.suite }}"
+            echo
+            echo "Runner: $(nproc) CPUs, $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1), $(clang --version | head -1)"
+            echo
+            if [ -n "$NOTE" ]; then printf '> %s\n\n' "$NOTE"; fi
+            if [ -f "$REPORTS/summary.md" ]; then cat "$REPORTS/summary.md"; fi
+            if [ -n "$NOT_RUN" ]; then
+              echo "Targets not run in CI:"
+              echo
+              echo "| Target | Reason |"
+              echo "|---|---|"
+              printf '%s\n' "$NOT_RUN"
+              echo
+            fi
+            if [ -f "$REPORTS/bench.md" ]; then
+              echo "Median wall time per fresh process; ratio is guest / native. Same binaries on both sides."
+              echo
+              cat "$REPORTS/bench.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-tests-${{ matrix.suite }}
+          path: ci-reports
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Verdict
+        if: env.TARGETS_FAILED == '1'
+        run: |
+          echo "::error::targets failed outside the known baseline; see the job summary"
+          exit 1
