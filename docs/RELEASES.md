@@ -1,69 +1,64 @@
 # Versioning and releases
 
-The current ARM64 app version is **2.6.1**, with Apple build number **828**.
-[Release notes](reports/releases/IOS_LINUXKIT_2.6.1.md) describe the changes and
-known limitations.
+No Termios release has been published yet: the repository has no release tags
+and no GitHub releases. The only builds are the workflow artifacts of the
+`IPA build` workflow (`Termios.ipa` and `Termios-probe.ipa`, described in the
+[README](../README.md)), and nothing has been checked on a physical device.
 
-## Version settings
+## Version numbers
 
-| Value | Location | Purpose |
+| Value | Form | Where it comes from |
 |---|---|---|
-| App version | `MARKETING_VERSION` in `app/AppARM64.xcconfig` | The version shown to users. |
-| Apple build number | All four `CURRENT_PROJECT_VERSION` entries in `iSH.xcodeproj/project.pbxproj` | Identifies each build of the app. |
-| Git tag | Annotated tag `v<version>` | Identifies the source used for a release. |
+| Release version | `YEAR.MONTH.N`, for example `2026.12.0` | Chosen by the release workflow, or given when it is started. |
+| Build number | `<upstream build>.<run>`, for example `828.5` | The upstream build number and the number of the workflow run. |
+| Release tag | `termios-v<version>` | Created when a release is published. |
 
-The ARM64 configurations share the same app version. The inherited non-ARM64
-version in `app/Project.xcconfig` is separate. Dated runtime tags and upstream
-build tags are not app release versions.
+Each release must have a higher version than every earlier one: SideStore and
+AltStore use the version to recognise an update. Without a requested version
+the workflow takes the current month and one above the highest release of that
+month.
 
-## Choose a version
+`MARKETING_VERSION` in `app/AppARM64.xcconfig` (2.6.1) and the
+`CURRENT_PROJECT_VERSION` entries in `iSH.xcodeproj/project.pbxproj` (828) are
+the ios-linuxkit version this fork tracks. The release workflow does not change
+these files; it passes the release version and build number to `xcodebuild` for
+the release package only. Tags of the form `v2.6.1` belong to ios-linuxkit, the
+upstream project, and are not Termios releases.
 
-- Increase the patch version for compatible fixes.
-- Increase the minor version for new compatible features.
-- Increase the major version for incompatible changes.
+## Release workflow
 
-Use a new Apple build number for each distributed build, including a rebuild
-of the same app version. Do not reuse a number uploaded to App Store Connect.
+`.github/workflows/release.yml` (**Release**) runs only when started from the
+Actions tab. Its inputs:
 
-## Prepare the release
+| Input | Default | Effect |
+|---|---|---|
+| `version` | empty | The release version; empty picks the next free version for the month. |
+| `publish` | off | Create the GitHub release and update the source catalogue. |
+| `prerelease` | off | Mark the release as a prerelease and leave the source catalogue unchanged. |
 
-1. Update the app version and all four build-number entries.
-2. Update the version in the README and iOS guide.
-3. Write release notes describing visible changes, fixes and known limitations.
-4. Run the tests relevant to the changes and the documentation checks.
-5. Commit and push the release changes, excluding unrelated local edits.
+Every run tests `tools/release`, plans the version, builds the app for a device
+with the bundle identifier `dev.termios.app`, packages `Termios-<version>.ipa`
+signed ad hoc with the app-group entitlement, and checks the package. It then
+writes the release notes and the AltStore/SideStore source catalogue
+(`apps.json`, from `tools/release/source-template.json`). Without `publish`
+these are uploaded as workflow artifacts and nothing else changes.
 
-Keep commands and configuration requirements in build guides. Release notes
-should not contain internal work tracking, implementation history, hashes,
-temporary log paths or test-run narration.
+With `publish` on, the run is refused unless it was started from the `dev`
+branch. It creates the release under the tag `termios-v<version>` with the
+package as its one asset, checks the published download against the package,
+and, for a full release, commits the new `apps.json` to the `source` branch.
+[Installing](INSTALLING.md) describes the packages and the source from the
+user's side.
 
-## Test and build
+The **Release tools** workflow (`.github/workflows/release-tools.yml`) runs the
+unit tests of `tools/release` on pushes that change it.
 
-Use [Validation](VALIDATION.md) for runtime tests and
-[iOS application](IOS_APPLICATION.md) for signing and device checks.
-Memory, signal and translated-execution changes need both release and debug
-testing. Test AOT changes with matching guest files and a build that cannot
-generate executable code at runtime.
+## Before publishing
 
-Before distribution, check the signed app on a physical device: startup,
-terminal input and scrolling, repeated workloads, background/resume behavior,
-upgrades and memory use. A successful build alone is insufficient.
+Nothing in the tree checks a package on a device. Before the first release, the
+signed app needs a check on a physical device: startup, terminal input and
+scrolling, repeated workloads, background and resume, an update over an earlier
+install, and memory use. A successful build alone is insufficient.
 
-## Tag the release
-
-Create the tag on the intended committed revision:
-
-```sh
-git push origin master
-git tag -a v2.6.1 -m 'ios-linuxkit 2.6.1'
-git push origin v2.6.1
-git rev-list -n 1 v2.6.1
-git ls-remote origin refs/tags/v2.6.1 'refs/tags/v2.6.1^{}'
-```
-
-Replace the version in these commands for later releases. Do not move an
-already published tag; commit documentation corrections normally.
-
-Publish release notes against the verified tag when creating a GitHub release.
-The inherited Fastlane upload configuration targets upstream iSH; review and
-change it before using it for this app.
+The inherited Fastlane configuration in `fastlane/` targets upstream iSH and is
+not used by any workflow.

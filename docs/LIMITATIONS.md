@@ -6,7 +6,7 @@
 
 The runtime assumes one user inside an outer iOS sandbox. Guest permissions, memory safety and thread safety do not confine hostile code. A guest process can exercise a large C/assembly codebase and any host integration exposed by the app.
 
-Do not use it to confine hostile workloads. Read [SECURITY.md](../SECURITY.md) for vulnerability reporting and the inherited security model.
+Do not use it to confine hostile workloads. Read [SECURITY.md](../SECURITY.md) for vulnerability reporting and the security model.
 
 Bind mounts and native offload widen the guest's access:
 

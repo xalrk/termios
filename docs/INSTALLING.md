@@ -81,4 +81,4 @@ On Linux, `sha256sum Termios-<version>.ipa` prints the same value.
 
 ## Build from source
 
-The [README](../README.md) describes building the package with GitHub Actions or Xcode. [Releases](RELEASES.md) describes the upstream version numbers.
+The [README](../README.md) describes building the package with GitHub Actions or Xcode. [Releases](RELEASES.md) describes version numbers and the release workflow.

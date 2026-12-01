@@ -1,6 +1,6 @@
 # iOS application
 
-The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The current shared version is 2.6.1 with Apple build number 828; [RELEASES.md](RELEASES.md) defines how to change them.
+The Xcode project contains two reference ARM64 application schemes and an isolated AOT bootstrap scheme. They package the userspace Linux runtime and an AArch64 Alpine rootfs into an iOS application. The shared version 2.6.1 with Apple build number 828 is the ios-linuxkit version this fork tracks; release packages get their own version and build number ([RELEASES.md](RELEASES.md)).
 
 ## Requirements
 

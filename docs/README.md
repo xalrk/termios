@@ -43,7 +43,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [NATIVE_AOT_IOS.md](NATIVE_AOT_IOS.md) | Build, sign and test an accelerated iOS app. |
 | [VALIDATION.md](VALIDATION.md) | Build and runtime tests, results and failure rules. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Source, test and documentation requirements for changes. |
-| [RELEASES.md](RELEASES.md) | Upstream app versions, Apple build numbers, Git tags and release checks. |
+| [RELEASES.md](RELEASES.md) | Release versions, build numbers, tags and the release workflow. |
 
 ## Internals
 
@@ -75,7 +75,7 @@ Reports record a result at a named date or revision. Paths, package versions and
 
 - [legacy/ORIGINAL_ISH_README_2026-05.md](legacy/ORIGINAL_ISH_README_2026-05.md) preserves the pre-rewrite fork README and its embedded upstream material.
 - [legacy/](legacy/README.md) also contains upstream translations and the superseded May 2026 Chinese backend guide.
-- [SECURITY.md](../SECURITY.md) defines the security model.
+- [SECURITY.md](../SECURITY.md) defines the security model and how to report a vulnerability privately.
 - [LICENSE.md](../LICENSE.md) and [LICENSE.IOS](../LICENSE.IOS) contain licence terms.
 
 Generated `fastlane/README.md` and executable `.pi/skills/*/SKILL.md` files serve their associated tools. Vendored component notes under `app/terminal/` describe only the bundled third-party assets at their named revisions.

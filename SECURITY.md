@@ -10,6 +10,8 @@ Host integrations widen guest access:
 - native offload handlers receive guest-controlled arguments and execute as host code;
 - spawned native mappings execute host programs outside instruction emulation.
 
+Guest commands and the `/dev/clipboard` and `/dev/location` devices reach phone features only through a native permission broker outside the guest, which the guest can neither read nor change. Depending on the setting for each capability, the broker allows a request, refuses it, or asks the user in a native consent prompt shown by the app, never in the terminal. The broker limits what the documented commands do; it does not confine code that exploits a runtime defect ([guest permission policy](docs/GUEST_POLICY.md)).
+
 Validate paths, arguments and data at each integration boundary. Cooperative
 offload's retained guest VFS and exclusive-output example improve correctness,
 but do not confine hostile host code. Fakefs guest mode bits do not create a
