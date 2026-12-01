@@ -44,7 +44,7 @@ host_check() { # NAME COMMAND...: the command's status decides, its last line is
     if [ "$status" -eq 0 ]; then record "$name" ok "$(tail -n 1 <<< "$out")"; else record "$name" no "$(tail -n 1 <<< "$out")"; fi
 }
 mounts() {
-    printf '/mnt/host=%s,/mnt/tmpfs=%s,/mnt/ro=%s:ro,/mnt/one.txt=%s' "$HOSTDIR" "$SHMDIR" "$RODIR" "$FILE"
+    printf '/mnt/host=%s,/mnt/tmpfs=%s,/mnt/ro=%s:ro,/mnt/one.txt=%s%s' "$HOSTDIR" "$SHMDIR" "$RODIR" "$FILE" "${EXTRA_MOUNTS:-}"
 }
 guest() { # LOG ARGS...: runs a guest command with the mounts
     local log=$1
@@ -125,7 +125,8 @@ flock 9
 
 # --- Second session ---
 
-guest "$WORK/guest-2" /bin/sh /mnt/ro/guest.sh 2
+# /root/occupied holds a guest file, so mounting there has to be refused.
+EXTRA_MOUNTS=",/root/occupied=$HOSTDIR" guest "$WORK/guest-2" /bin/sh /mnt/ro/guest.sh 2
 grep '^check ' "$WORK/guest-2.out" >> "$RESULTS"
 flock -u 9
 exec 9>&-

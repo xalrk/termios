@@ -765,33 +765,20 @@ static int create_relative_symlink(int root_fd, const char *host_link,
     return symlinkat(rel_target, root_fd, host_link);
 }
 
-/* Recursively remove a directory tree relative to dir_fd.
- * Handles non-empty directories that unlinkat(AT_REMOVEDIR) can't delete. */
-static void remove_tree_at(int dir_fd, const char *path) {
-    int fd = openat(dir_fd, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    if (fd < 0) {
-        /* Not a directory or doesn't exist — try plain unlink */
-        unlinkat(dir_fd, path, 0);
-        return;
-    }
-    DIR *dir = fdopendir(fd);
-    if (!dir) {
-        close(fd);
-        unlinkat(dir_fd, path, 0);
-        return;
-    }
-    struct dirent *ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
-            continue;
-        if (ent->d_type == DT_DIR) {
-            remove_tree_at(dirfd(dir), ent->d_name);
-        } else {
-            unlinkat(dirfd(dir), ent->d_name, 0);
-        }
-    }
-    closedir(dir); /* also closes fd */
-    unlinkat(dir_fd, path, AT_REMOVEDIR);
+/* Makes room for a mount's link at path: a link left by an earlier mount or
+ * an empty directory is removed. Anything else stays, and the mount is
+ * refused, so mounting never deletes guest files. */
+static int clear_mount_point(int dir_fd, const char *path) {
+    struct stat st;
+    if (fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW) < 0)
+        return errno == ENOENT ? 0 : errno_map();
+    if (S_ISLNK(st.st_mode))
+        return unlinkat(dir_fd, path, 0) < 0 ? errno_map() : 0;
+    if (!S_ISDIR(st.st_mode))
+        return _EEXIST;
+    if (unlinkat(dir_fd, path, AT_REMOVEDIR) < 0)
+        return errno == ENOTEMPTY || errno == EEXIST ? _ENOTEMPTY : errno_map();
+    return 0;
 }
 
 /* Sets the meta.db mode of the mount point, creating the entry if needed. */
@@ -853,10 +840,11 @@ static int bind_mount_locked(const char *linux_path, const char *host_path, bool
 
     if (!same_host) {
         /* Create the symlink data/<linux_path> -> <host_path>, relative so
-         * it can be followed inside the iOS sandbox, after removing whatever
-         * is at the path (file, symlink, or directory tree). */
+         * it can be followed inside the iOS sandbox. */
         const char *host_link = fix_path(linux_path);
-        remove_tree_at(g_fakefs_mount->root_fd, host_link);
+        int err = clear_mount_point(g_fakefs_mount->root_fd, host_link);
+        if (err < 0)
+            return err;
         if (create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
             if (slot >= 0) {
                 pthread_rwlock_wrlock(&g_bind_lock);

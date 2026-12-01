@@ -25,6 +25,7 @@ new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount
 prepare_later ok Set modes checked in the second session
+prepare_occupied ok Put a file in /root/occupied for the second session
 symlink ok Create a symbolic link on the mount and follow it
 symlink_dir ok Symbolic link to a directory
 symlink_outside ok Symbolic link from the mount to a guest file
@@ -81,3 +82,4 @@ host_mtime_visible ok The guest sees a modification time set on the host
 host_lock_seen ok The guest cannot take a flock the host holds
 git_status_new_session ok git status is clean in a new session
 file_mount_rebound ok A new session binds the file mount to the host file again
+busy_mount_point_kept ok A mount on a directory that holds guest files is refused and the files stay
