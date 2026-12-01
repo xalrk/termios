@@ -98,9 +98,13 @@ int_t sys_inotify_add_watch(fd_t inotify_f, addr_t path_addr, uint_t mask) {
     }
     char host_path[MAX_PATH];
     bool host = host_path_for(mount, path, host_path, sizeof(host_path));
+    bool bind = host && mount->fs == &fakefs;
     // Consumes the mount reference.
-    return fsnotify_group_add_watch(group, mount, stat.inode, S_ISDIR(stat.mode),
+    int wd = fsnotify_group_add_watch(group, mount, stat.inode, S_ISDIR(stat.mode),
             mask & ADD_WATCH_BITS, host ? host_path : NULL);
+    if (wd > 0 && bind)
+        fsnotify_note_bind_path(mount, stat.inode, path);
+    return wd;
 }
 
 int_t sys_inotify_rm_watch(fd_t inotify_f, int_t wd) {

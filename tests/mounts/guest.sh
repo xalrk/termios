@@ -103,9 +103,50 @@ t_chmod_exec() {
     test "$m" = 755 && test "$($M/s.sh)" = run
 }
 t_host_exec_bit() { m=$(stat -c %a $M/hostexec.sh); echo "mode $m"; test "$m" = 755 && $M/hostexec.sh > /dev/null; }
+# Running host files from a mount, read-write ($M) and read-only ($R): a
+# script with a shebang through ./file and through sh, a static binary, and a
+# file without an execute bit on the host, which must fail with EACCES.
+# access(X_OK) has to agree with what execve does.
+t_exec() { # DIR
+    cd "$1" || return 1
+    a=$(./run-script.sh) && b=$(sh run-script.sh) && c=$(./probe-bin mtime run-script.sh) || { echo "a='$a' b='$b'"; return 1; }
+    test "$a" = script && test "$b" = script && echo "./script, sh script and a static binary ran; $($P access run-script.sh)" &&
+        $P access run-script.sh > /dev/null && $P access probe-bin > /dev/null
+}
+t_noexec() { # DIR
+    cd "$1" || return 1
+    if out=$(./noexec.sh 2>&1); then echo "ran: $out"; return 1; fi
+    status=$?
+    acc=$($P access noexec.sh)
+    echo "status $status, $acc"
+    test "$status" = 126 && case $acc in *"access Permission denied, faccessat Permission denied"*) return 0 ;; esac
+    return 1
+}
+# The same as an ordinary user: root passes every access check in the
+# emulator (kernel/fs.c access_check), execute included.
+as_user() { su -s /bin/sh nobody -c "$1" 2>&1; }
+t_exec_user() { # DIR
+    out=$(as_user "cd '$1' && ./run-script.sh && sh run-script.sh && ./probe-bin mtime run-script.sh > /dev/null && $P access run-script.sh") || { echo "$out"; return 1; }
+    echo "$out" | tr '\n' ' '
+}
+t_noexec_user() { # DIR
+    out=$(as_user "cd '$1' && ./noexec.sh; echo \"status \$?\"; $P access noexec.sh")
+    echo "$out" | tr '\n' ' '
+    case $out in *"status 126"*"access Permission denied, faccessat Permission denied"*) return 0 ;; esac
+    return 1
+}
+t_exec_rw() { t_exec $M; }
+t_exec_ro() { t_exec $R; }
+t_noexec_rw() { t_noexec $M; }
+t_noexec_ro() { t_noexec $R; }
+t_exec_user_rw() { t_exec_user $M; }
+t_exec_user_ro() { t_exec_user $R; }
+t_noexec_user_rw() { t_noexec_user $M; }
+t_noexec_user_ro() { t_noexec_user $R; }
 t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
 t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
 t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
+t_prepare_typeflip() { echo file > $M/typeflip && test -f $M/typeflip && echo "a file for now"; }
 t_prepare_occupied() { mkdir -p /root/occupied && echo keep > /root/occupied/keep && echo prepared; }
 t_prepare_later() { echo m > $M/meta.txt && chmod 600 $M/meta.txt && echo p > $M/persist && chmod 700 $M/persist && echo prepared; }
 
@@ -125,6 +166,23 @@ t_host_symlink_escape() {
     test -z "$leaked" && test -L $M/esc-abs && test -L $M/escdir
 }
 t_see_swap() { test "$(cat $M/swap)" = plain && echo "read plain file"; }
+# A hard link to a host file the guest has never looked up (no metadata yet)
+# must not abort the emulator.
+t_link_unseen() { $P link $M/unseen-host $M/unseen-link && test "$(cat $M/unseen-link)" = unseen && echo "linked"; }
+# A guest path that fits the guest limit (4096) while its host form does not:
+# the write must fail with "too long", never reach a shortened host name.
+t_long_host_path() {
+    c=$(printf 'a%.0s' $(seq 1 200))
+    p=$M/longdir
+    while [ ${#p} -lt 3830 ]; do p=$p/$c; done
+    mkdir -p "$p" || { echo "mkdir failed at length ${#p}"; return 1; }
+    f=$p/$(printf 'b%.0s' $(seq 1 $((4084 - ${#p}))))
+    if err=$(sh -c 'echo x > "$1"' sh "$f" 2>&1); then echo "write to a ${#f}-byte path succeeded"; return 1; fi
+    echo "${#f} bytes: $err"
+    case $err in *"too long"*) return 0 ;; esac
+    return 1
+}
+t_link_out_refused() { r=$($P link $M/a.txt $G/out-link 2>&1); echo "$r"; case $r in *"errno 18"*) return 0 ;; esac; return 1; }
 t_hardlink() { ln $M/a.txt $M/a-hard && n=$(stat -c %h $M/a.txt) && echo "links $n" && test "$n" = 2; }
 
 # --- Timestamps ---
@@ -169,6 +227,7 @@ t_ro_write_refused() { if (echo x > $R/new) 2> /tmp/ro.err; then echo "write all
 t_ro_chmod_refused() { if chmod 777 $R/existing 2> /tmp/ro.err; then echo "chmod allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_touch_refused() { if touch -d '2000-01-01 00:00:00' $R/existing 2> /tmp/ro.err; then echo "touch allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo "link allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_fchmod_refused() { r=$($P fchmod $R/existing 600 2>&1); echo "$r"; case $r in *"errno 30"*) return 0 ;; esac; return 1; }
 t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
 t_file_mount_read() { test "$(cat $F)" = one && echo read; }
 t_file_mount_append() { echo two >> $F && test "$(tail -n 1 $F)" = two && echo appended; }
@@ -240,6 +299,19 @@ t_git_profile() {
     test -z "$(git status --porcelain)" && echo "committed with the git settings"
 }
 
+# Cost of stat on a mount, against the guest filesystem: 3000 files, five
+# passes of readdir and lstat. The detail gives both times.
+t_stat_cost() {
+    for dir in $M/statcost $G/statcost; do
+        mkdir -p $dir || return 1
+        i=0
+        while [ "$i" -lt 3000 ]; do : > $dir/f$i; i=$((i + 1)); done
+        $P stat-loop $dir 1 > /dev/null || return 1
+    done
+    m=$($P stat-loop $M/statcost 5) && g=$($P stat-loop $G/statcost 5) || return 1
+    echo "mount: $m; guest filesystem: $g"
+}
+
 # --- Second session ---
 
 t_mode_persists() { m=$(stat -c %a $M/persist) && echo "mode $m" && test "$m" = 700; }
@@ -249,27 +321,42 @@ t_host_edit_visible() { c=$(cat $M/a.txt) && echo "reads '$c'" && test "$c" = ho
 t_host_mtime_visible() { t=$(stat -c %Y $M/hostts) && e=$(cat $M/hostts.expected) && echo "mtime $t expected $e" && test "$t" = "$e"; }
 t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; return 1; fi; echo "lock refused"; }
 t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
+t_type_change_seen() { if [ -d $M/typeflip ] && ls $M/typeflip > /dev/null; then echo "a folder now"; else echo "type: $(stat -c %F $M/typeflip)"; return 1; fi; }
 t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readlink $M/swap)"; test "$c" != host-secret && test -L $M/swap; }
+t_cwd_moved_away() { r=$(cat /root/cwd-result 2>&1); echo "touch: $r; /relfile $(test -e /relfile && echo exists || echo absent)"; test ! -e /relfile && test "$r" != "status 0"; }
 t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
 
-if [ "$PHASE" = 1 ]; then
+# Session "paths": mounts whose host folders sit around the fakefs directory
+# (see run-mounts.sh). Each folder holds .mounts-where naming its mount, so a
+# link that resolves one level off shows another name.
+t_target() { w=$(cat /mnt/$1/.mounts-where 2>&1); echo "/mnt/$1 shows '$w'"; test "$w" = "$1"; }
+t_unicode_refused() { if [ -e "/mnt/café" ]; then echo "/mnt/café mounted"; return 1; fi; echo "not mounted"; }
+t_dotdot_refused() { if [ -e /etc/escape ]; then echo "/etc/escape exists"; return 1; fi; echo "not mounted"; }
+
+if [ "$PHASE" = paths ]; then
+    for t in anc-parent anc-fakefs anc-data same sibling desc trail dot; do
+        check "target_$t" t_target "$t"
+    done
+    check target_dotdot_refused t_dotdot_refused
+    check target_unicode_refused t_unicode_refused
+elif [ "$PHASE" = 1 ]; then
     rm -rf $G && mkdir -p $G
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
-            chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied symlink symlink_dir \
-            symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
-            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
+            chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro exec_user_rw exec_user_ro noexec_user_rw noexec_user_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
+            symlink_outside host_symlink host_symlink_escape see_swap link_unseen long_host_path link_out_refused hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
+            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
-            git_status_guest git_clone_to_mount git_clone_links git_profile file_mount_replace mount_point_unlink \
+            git_status_guest git_clone_to_mount git_clone_links git_profile stat_cost file_mount_replace mount_point_unlink \
             mount_point_rmdir mount_point_rename mount_parent_rename; do
         check "$t" "t_$t"
     done
 else
     for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
-            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained; do
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained type_change_seen cwd_moved_away; do
         check "$t" "t_$t"
     done
 fi

@@ -360,6 +360,15 @@ clip_round_trip() {
     else pass "device and command round trips agree; previous contents restored"; fi
 }
 
+c_compat_installed() {
+    missing=
+    for name in termux-notification termux-open termux-share termux-dialog termux-battery-status \
+            termux-location termux-sensor termux-camera-photo termux-fingerprint pkg; do
+        command -v "$name" > /dev/null 2>&1 || missing="$missing $name"
+    done
+    if [ -z "$missing" ]; then pass "the Termux compatibility commands are on PATH"; else fail "missing:$missing"; fi
+}
+
 c_pipe_exact() {
     termios help > "$W/direct" 2>/dev/null
     termios help 2>/dev/null | cat > "$W/piped"
@@ -637,6 +646,17 @@ automatic() {
     check policy.serve-bad-port 15 expect 2 termios serve -p 0
     check policy.clipboard-usage 15 expect 2 termios clipboard paste
     check policy.no-offload 15 expect 127 env NO_OFFLOAD=1 termios help
+
+    check compat.installed 15 c_compat_installed
+    check compat.info 30 expect_text 0 'TermiOS' termux-info
+    check compat.battery-status 30 expect_text 0 '"percentage"' termux-battery-status
+    check compat.tts-engines 15 expect_text 0 '"name"' termux-tts-engines
+    check compat.dialog-list 15 expect_text 0 'confirm - ' termux-dialog -l
+    check compat.sensor-list 15 expect_text 0 '"sensors"' termux-sensor -l
+    check compat.reload-settings 15 expect 0 termux-reload-settings
+    check compat.pkg-help 15 expect_text 0 'apk' pkg help
+    check compat.impossible-stub 15 expect 1 termux-sms-send -n 0 x
+    check compat.usage-error 15 expect 1 termux-torch maybe
 
     check io.pipe-exact 30 c_pipe_exact
     check io.terminal 15 c_terminal

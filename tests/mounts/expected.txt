@@ -21,10 +21,19 @@ mv_between_mounts ok mv between mounts on different host filesystems copies
 mv_other_fs_to_guest ok mv from a mount on another host filesystem into the guest copies
 chmod_exec ok chmod 755 and run a script on the mount
 host_exec_bit ok A file made executable on the host is executable in the guest
+exec_rw ok Run a host-executable script (./file and sh file) and a static binary from a read-write mount; access(X_OK) agrees
+exec_ro ok The same from a read-only mount
+noexec_rw no As root, a host file without an execute bit fails with EACCES (126) on a read-write mount; root passes every access check in the emulator
+noexec_ro no The same as root on a read-only mount
+exec_user_rw ok As user nobody, run the script and the binary from a read-write mount; access(X_OK) agrees
+exec_user_ro ok The same as nobody from a read-only mount
+noexec_user_rw ok As nobody, a file without an execute bit fails with EACCES (126), and access(X_OK) says so
+noexec_user_ro ok The same as nobody on a read-only mount
 new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount
 prepare_later ok Set modes checked in the second session
+prepare_typeflip ok Create a file the host later replaces with a folder
 prepare_occupied ok Put a file in /root/occupied for the second session
 symlink ok Create a symbolic link on the mount and follow it
 symlink_dir ok Symbolic link to a directory
@@ -32,6 +41,9 @@ symlink_outside ok Symbolic link from the mount to a guest file
 host_symlink ok A symbolic link made on the host is a link in the guest
 host_symlink_escape ok Host links pointing out of the folder, absolute or with .., do not reach host files
 see_swap ok Read a host file that the host later replaces with a link
+link_unseen ok A hard link to a host file the guest never looked up works and does not abort
+long_host_path ok A path that fits the guest but not the host fails with ENAMETOOLONG
+link_out_refused ok A hard link from a mounted file into the guest filesystem fails with EXDEV
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
 mtime_ns ok Nanoseconds of the modification time survive
@@ -44,6 +56,7 @@ ro_write_refused ok Creating a file on a read-only mount fails
 ro_chmod_refused ok chmod on a read-only mount fails
 ro_touch_refused ok Changing times on a read-only mount fails
 ro_hardlink_refused ok A hard link from the guest filesystem to a file on a read-only mount fails
+ro_fchmod_refused ok fchmod through a descriptor on a read-only mount fails with EROFS
 ro_file_mode ok Files on a read-only mount show mode 444
 file_mount_read ok Read a single bind-mounted file
 file_mount_append ok Append to a single bind-mounted file
@@ -64,6 +77,7 @@ git_clone_to_guest ok Clone from the mount into the guest filesystem
 git_status_guest ok git status in the guest filesystem; detail is the time taken
 git_clone_to_mount ok Clone from the guest filesystem into the mount
 git_clone_links ok A clone on the mount keeps the executable bit and symbolic link
+stat_cost ok Time five lstat passes over 3000 files on the mount and in the guest filesystem
 git_profile ok Commit and edit in a repository with the settings of termios files -d --git
 host_sees_content ok The host reads what the guest wrote
 host_sees_many_files ok The host lists the 500 files
@@ -83,8 +97,8 @@ host_git_profile_clean ok git status on the host is clean for the repository wit
 host_git_status_clean no git status on the host finds the guest's checkout clean
 host_sees_guest_flock ok The host cannot take a flock the guest holds
 mode_persists ok A mode set in the guest survives to the next session
-mode_after_host_rename no A mode set in the guest follows a rename made on the host
-mode_after_host_recreate no A file deleted and recreated on the host gets a fresh mode
+mode_after_host_rename ok A mode set in the guest follows a rename made on the host
+mode_after_host_recreate ok A file deleted and recreated on the host gets a fresh mode
 host_edit_visible ok The guest reads a change made on the host
 host_mtime_visible ok The guest sees a modification time set on the host
 host_lock_seen ok The guest cannot take a flock the host holds
@@ -92,3 +106,16 @@ git_status_new_session ok git status is clean in a new session
 file_mount_rebound ok A new session binds the file mount to the host file again
 busy_mount_point_kept ok A mount on a directory that holds guest files is refused and the files stay
 stale_link_contained ok A file replaced by a link on the host shows as a link and does not reach host files
+target_anc-parent ok A mount of the folder that contains the fakefs directory shows that folder
+target_anc-fakefs ok A mount of the fakefs directory itself shows that directory, not its parent
+target_anc-data ok A mount of the fakefs data directory shows that directory
+target_same ok A mount of the directory that holds the mount point shows that directory
+target_sibling ok A mount of a folder next to the fakefs directory shows that folder
+target_desc ok A mount of a folder inside the mount point's directory shows that folder
+target_trail ok Trailing slashes on both sides of a mount are ignored
+target_dot ok "." components on both sides of a mount are ignored
+target_dotdot_refused ok A mount point with ".." is refused
+type_change_seen ok A file replaced by a folder on the host is a folder in the guest
+host_long_path_nothing_created ok No file appears on the host under a shortened name
+cwd_moved_away ok A process whose folder moved out of the mount gets errors for relative paths, nothing in the guest root
+target_unicode_refused ok A mount point outside ASCII is refused

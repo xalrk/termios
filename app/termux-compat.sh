@@ -1,0 +1,617 @@
+#!/bin/sh
+# TermiOS-managed: the Termux:API compatibility commands. TermiOS installs this
+# file at /usr/local/share/termios/termux-compat.sh, and a small termux-NAME
+# script in /usr/local/bin for each command that runs it as
+# "termux-compat.sh NAME ARGUMENTS...". Each command translates the Termux
+# command line and output format to a termios subcommand; what iOS cannot
+# provide is left out or null, never invented. See docs/TERMUX_COMPAT.md.
+
+name=$1
+[ $# -gt 0 ] && shift
+me=termux-$name
+
+die() { echo "$me: $*" >&2; exit 1; }
+# Termux's own commands exit 1 on a usage error; so do these.
+usage() { echo "usage: $me $*" >&2; exit 1; }
+ignored() { echo "$me: $1 is not supported on iOS and is ignored" >&2; }
+impossible() { echo "$me: not possible on iOS: $*" >&2; exit 1; }
+
+# A JSON string literal: control characters dropped, tabs as spaces.
+json() {
+    printf '"'
+    printf '%s' "$1" | tr -d '\000-\010\013-\037' | tr '\t' ' ' |
+        sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+    printf '"'
+}
+
+# The value of "KEY": in a one-line JSON object on stdin: a string (unquoted),
+# number, boolean, null, flat array or flat object.
+value() {
+    sed -n -E "s/.*\"$1\":(\"[^\"]*\"|\\[[^]]*\\]|\\{[^}]*\\}|[^,}]*).*/\\1/p" | head -n 1 | sed 's/^"\(.*\)"$/\1/'
+}
+
+# Text from the arguments, or from stdin when there are none.
+text_or_stdin() {
+    if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi
+}
+
+# termios notify takes ids of letters, digits, '.', '_' and '-'; Termux takes
+# any text, so other characters become '_' (the same way for posting and
+# removing).
+notify_id() {
+    printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'
+}
+
+# Whether termios notify has ids and removal (version 2), asked once per
+# process from the features map of termios info.
+notify_features=unknown
+notify_v2() {
+    if [ "$notify_features" = unknown ]; then
+        notify_features=$(termios info 2>/dev/null | sed -n 's/.*"notify":\[\([^]]*\)\].*/\1/p')
+    fi
+    case $notify_features in *'"--id"'*'"--remove"'*|*'"--remove"'*'"--id"'*) return 0 ;; esac
+    return 1
+}
+
+case $name in
+
+notification)
+    title='' content='' id='' sound='' group='' priority='' ongoing='' buttons=0
+    b1='' b2='' b3='' a1='' a2='' a3=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -t|--title) title=$2; shift ;;
+        -c|--content) content=$2; shift ;;
+        -i|--id) id=$2; shift ;;
+        --group) group=$2; shift ;;
+        --priority) priority=$2; shift ;;
+        --button1) b1=$2; buttons=1; shift ;;
+        --button2) b2=$2; buttons=1; shift ;;
+        --button3) b3=$2; buttons=1; shift ;;
+        --button1-action) a1=$2; shift ;;
+        --button2-action) a2=$2; shift ;;
+        --button3-action) a3=$2; shift ;;
+        --image-path|--type|--led-color|--led-on|--led-off|--vibrate|--icon|--channel|--action|--on-delete|\
+        --media-next|--media-pause|--media-play|--media-previous)
+            ignored "$1"; shift ;;
+        --sound) sound=1 ;;
+        --ongoing) ongoing=1 ;;
+        --alert-once) ;;
+        -h|--help) usage "[-t TITLE] [-c CONTENT] [-i ID] [--group G] [--priority P] [--sound] [--buttonN TEXT --buttonN-action ACTION]" ;;
+        *) die "unknown option $1" ;;
+        esac
+        shift
+    done
+    [ -n "$content" ] || content=$(cat)
+    [ -n "$content" ] || content=" "
+    if notify_v2; then
+        # termios notify version 2: ids, groups, levels, sound, removal and
+        # questions with options.
+        set -- --sound "$([ -n "$sound" ] && echo default || echo none)"
+        [ -n "$title" ] && set -- "$@" -t "$title"
+        [ -n "$id" ] && set -- "$@" --id "$(notify_id "$id")"
+        [ -n "$group" ] && set -- "$@" --group "$group"
+        case $priority in min|low) set -- "$@" --level passive ;; esac
+        [ -n "$ongoing" ] && ignored "--ongoing (iOS has no pinned notifications)"
+        if [ "$buttons" = 1 ]; then
+            # Buttons become a question with options; a waiter in the
+            # background runs the chosen button's action, as Termux would.
+            # termios notify (version 2) takes -t, --id, --group, --sound and
+            # --level together with --ask and --option; --wait 0 waits
+            # without a limit (the app bounds it at 12 hours), and without
+            # --json the chosen option's label is printed on its own line.
+            for label in "$b1" "$b2" "$b3"; do
+                [ -n "$label" ] && set -- "$@" --option "$label"
+            done
+            (
+                answer=$(termios notify --ask "$content" "$@" --wait 0) || exit 0
+                case $answer in
+                "$b1") [ -n "$a1" ] && sh -c "$a1" ;;
+                "$b2") [ -n "$a2" ] && sh -c "$a2" ;;
+                "$b3") [ -n "$a3" ] && sh -c "$a3" ;;
+                esac
+            ) > /dev/null 2>&1 < /dev/null &
+            exit 0
+        fi
+        termios notify "$@" -- "$content" > /dev/null
+    else
+        [ "$buttons" = 1 ] && ignored "notification buttons (this TermiOS version has no notification actions)"
+        [ -n "$id" ] && ignored "-i (this TermiOS version cannot replace or remove notifications by id)"
+        if [ -n "$title" ]; then
+            termios notify -t "$title" -- "$content" > /dev/null
+        else
+            termios notify -- "$content" > /dev/null
+        fi
+    fi ;;
+
+notification-remove)
+    [ $# -eq 1 ] || usage "notification-id"
+    notify_v2 || impossible "this TermiOS version cannot remove a notification by id"
+    exec termios notify --remove "$(notify_id "$1")" ;;
+
+toast)
+    # The least intrusive equivalent: a line on the terminal, which is where
+    # the user is looking when a program in it shows a toast.
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -s) ;;
+        -b|-c|-g) shift ;;
+        -h) usage "[-s] [-b COLOR] [-c COLOR] [-g top|middle|bottom] [TEXT]" ;;
+        *) break ;;
+        esac
+        shift
+    done
+    message=$(text_or_stdin "$@")
+    printf '%s\n' "$message" >&2 ;;
+
+open)
+    mode=view
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --send) mode=send ;;
+        --view) mode=view ;;
+        --chooser) ;;
+        --content-type) shift ;;
+        -h) usage "[--send | --view] [--chooser] [--content-type TYPE] PATH-OR-URL" ;;
+        --) shift; break ;;
+        *) break ;;
+        esac
+        shift
+    done
+    [ $# -eq 1 ] || usage "[--send | --view] [--chooser] [--content-type TYPE] PATH-OR-URL"
+    case $1 in
+    *://*|mailto:*|tel:*|sms:*) exec termios open -a -- "$1" ;;
+    esac
+    [ -e "$1" ] || die "$1: no such file"
+    if [ "$mode" = send ]; then exec termios share -- "$1"; fi
+    exec termios open-in -- "$1" ;;
+
+open-url)
+    [ $# -eq 1 ] || usage "URL"
+    exec termios open -- "$1" ;;
+
+share)
+    title='' action=view
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -a) action=$2; shift ;;
+        -c) shift ;;
+        -d) ;;
+        -t) title=$2; shift ;;
+        -h) usage "[-a edit|send|view] [-c TYPE] [-d] [-t TITLE] [FILE]" ;;
+        *) break ;;
+        esac
+        shift
+    done
+    # Termux's default action is view: a file opens in another app; text
+    # from stdin can only be shared.
+    case $action in
+    view|edit) if [ $# -eq 1 ]; then exec termios open-in -- "$1"; fi ;;
+    send) ;;
+    *) die "Unsupported action: '$action'" ;;
+    esac
+    if [ -n "$title" ]; then exec termios share -t "$title" -- "$@"; fi
+    exec termios share -- "$@" ;;
+
+dialog)
+    widget=text title='' hint='' values='' multiline=''
+    case $1 in
+    -l)
+        cat <<'EOF'
+confirm - Show confirmation dialog
+radio - Pick a single value from radio buttons
+sheet - Pick a value from sliding bottom sheet
+spinner - Pick a single value from a dropdown spinner
+text - Input text (default)
+Not available in TermiOS: checkbox, counter, date, speech, time
+EOF
+        exit 0 ;;
+    confirm|checkbox|counter|date|radio|sheet|spinner|speech|text|time) widget=$1; shift ;;
+    esac
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -t) title=$2; shift ;;
+        -i) hint=$2; shift ;;
+        -v) values=$2; shift ;;
+        -m) multiline=1 ;;
+        -n|-p) ignored "$1" ;;
+        -r) shift ;;
+        -d) shift ;;
+        *) die "unknown option $1" ;;
+        esac
+        shift
+    done
+    : "$multiline"
+    question=${title:-$hint}
+    [ -n "$question" ] || question="Input"
+    case $widget in
+    confirm)
+        termios dialog confirm -- "$question${hint:+ ($hint)}"
+        status=$?
+        case $status in
+        0) echo '{"code":-1,"text":"yes"}' ;;
+        1) echo '{"code":-2,"text":"no"}' ;;
+        *) echo '{"code":-2,"text":""}'; exit "$status" ;;
+        esac ;;
+    text)
+        if answer=$(termios dialog input -- "$question"); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$answer")"
+        else
+            status=$?
+            echo '{"code":-2,"text":""}'
+            [ "$status" -eq 1 ] || exit "$status"
+        fi ;;
+    radio|sheet|spinner)
+        [ -n "$values" ] || usage "$widget -v VALUE,VALUE..."
+        old_ifs=$IFS
+        IFS=,
+        # shellcheck disable=SC2086
+        set -- $values
+        IFS=$old_ifs
+        if answer=$(termios dialog choose -- "$question" "$@"); then
+            index=0
+            for option in "$@"; do
+                [ "$option" = "$answer" ] && break
+                index=$((index + 1))
+            done
+            printf '{"code":-1,"text":%s,"index":%d}\n' "$(json "$answer")" "$index"
+        else
+            status=$?
+            echo '{"code":-2,"text":""}'
+            [ "$status" -eq 1 ] || exit "$status"
+        fi ;;
+    *)
+        echo "$me: the $widget widget is not available in TermiOS (confirm, radio, sheet, spinner and text are)" >&2
+        exit 1 ;;
+    esac ;;
+
+battery-status)
+    [ $# -eq 0 ] || usage ""
+    info=$(termios info) || exit $?
+    level=$(echo "$info" | value battery_level)
+    state=$(echo "$info" | value battery_state)
+    # Like Termux, fields without a value are left out: iOS reports no
+    # health, temperature, voltage or current, and not how power arrives.
+    plugged=''
+    case $state in
+    charging) status=CHARGING ;;
+    full) status=FULL ;;
+    unplugged) status=DISCHARGING plugged=',"plugged":"UNPLUGGED"' ;;
+    *) status=UNKNOWN ;;
+    esac
+    percentage=''
+    case $level in
+    ''|null|-*) ;;
+    *) percentage=$(awk -v l="$level" 'BEGIN { printf ",\"percentage\":%d", l * 100 + 0.5 }') ;;
+    esac
+    printf '{"status":"%s"%s%s}\n' "$status" "$plugged" "$percentage" ;;
+
+brightness)
+    [ $# -eq 1 ] || usage "auto | 0-255"
+    case $1 in
+    auto) die "automatic brightness can only be changed in Settings" ;;
+    *[!0-9]*|'') usage "auto | 0-255" ;;
+    esac
+    [ "$1" -le 255 ] || usage "auto | 0-255"
+    exec termios brightness "$(awk -v b="$1" 'BEGIN { printf "%.3f", b / 255 }')" ;;
+
+vibrate)
+    force=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -d) shift ;;
+        -f) force=1 ;;
+        *) usage "[-d MS] [-f]" ;;
+        esac
+        shift
+    done
+    : "$force"
+    # iOS plays fixed haptic patterns; a duration cannot be chosen.
+    exec termios haptic heavy ;;
+
+torch)
+    case $1 in
+    on|off) exec termios torch "$1" ;;
+    *) usage "on | off" ;;
+    esac ;;
+
+tts-engines)
+    echo '[{"name":"AVSpeechSynthesizer","label":"iOS speech synthesis","default":true}]' ;;
+
+tts-speak)
+    language='' region='' rate=1
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -e|-v|-p|-s) shift ;;
+        -l) language=$2; shift ;;
+        -n) region=$2; shift ;;
+        -r) rate=$2; shift ;;
+        *) break ;;
+        esac
+        shift
+    done
+    # Termux's rate is a factor around 1.0; termios takes 0 to 1 with 0.5
+    # as the normal speed.
+    speed=$(awk -v r="$rate" 'BEGIN { s = r * 0.5; if (s < 0) s = 0; if (s > 1) s = 1; printf "%.2f", s }')
+    message=$(text_or_stdin "$@")
+    if [ -n "$language" ]; then
+        exec termios say -r "$speed" -l "$language${region:+-$region}" -- "$message"
+    fi
+    exec termios say -r "$speed" -- "$message" ;;
+
+speech-to-text)
+    [ $# -eq 0 ] || usage ""
+    result=$(termios listen) || exit $?
+    printf '%s\n' "$(echo "$result" | value text)" ;;
+
+location)
+    request=once
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -p) shift ;;
+        -r) request=$2; shift ;;
+        *) usage "[-p gps|network|passive] [-r once|last|updates]" ;;
+        esac
+        shift
+    done
+    report() {
+        latitude=${1%%,*} longitude=${1#*,}
+        printf '{"latitude":%s,"longitude":%s,"altitude":null,"accuracy":null,"vertical_accuracy":null,' \
+            "$latitude" "$longitude"
+        printf '"bearing":null,"speed":null,"elapsedMs":null,"provider":null}\n'
+    }
+    if [ "$request" = updates ]; then
+        while IFS= read -r position; do report "$position"; done < "${TERMIOS_LOCATION_DEVICE:-/dev/location}"
+    else
+        position=$(head -n 1 "${TERMIOS_LOCATION_DEVICE:-/dev/location}") || exit 1
+        [ -n "$position" ] || die "no position"
+        report "$position"
+    fi ;;
+
+sensor)
+    list='' sensors='' count=0 delay=1000 all=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -l) list=1 ;;
+        -a) all=1 ;;
+        -s) sensors=$2; shift ;;
+        -n) count=$2; shift ;;
+        -d) delay=$2; shift ;;
+        -c) exit 0 ;;
+        *) usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c" ;;
+        esac
+        shift
+    done
+    names='Accelerometer Gravity Gyroscope Magnetic_Field Pressure Proximity'
+    if [ -n "$list" ]; then
+        echo '{"sensors":["Accelerometer","Gravity","Gyroscope","Magnetic Field","Pressure","Proximity"]}'
+        exit 0
+    fi
+    [ -n "$all" ] || [ -n "$sensors" ] || usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d MS] | -c"
+    wanted=$(printf '%s' "${sensors:-$names}" | tr ',' '\n' | tr ' ' '\n' | tr '[:upper:]' '[:lower:]' | tr '_' ' ')
+    pressure=''
+    case $wanted in *pressure*) pressure=-p ;; esac
+    triple() {  # KEY from the reading: [x,y,z] scaled by $2
+        object=$(echo "$reading" | value "$1")
+        [ -n "$object" ] || { printf 'null'; return; }
+        echo "$object" | awk -v scale="$2" '{
+            gsub(/[{}"]/, ""); n = split($0, parts, ",")
+            for (i = 1; i <= n; i++) { split(parts[i], kv, ":"); v[kv[1]] = kv[2] * scale }
+            printf "[%s,%s,%s]", v["x"], v["y"], v["z"] }'
+    }
+    taken=0
+    # Like Termux: continuous until interrupted unless -n gives a count.
+    while [ "$count" -eq 0 ] || [ "$taken" -lt "$count" ]; do
+        # shellcheck disable=SC2086
+        reading=$(termios sensor $pressure) || exit $?
+        out='' separator=''
+        add() {  # NAME VALUES
+            case $wanted in *"$(echo "$1" | tr '[:upper:]' '[:lower:]')"*) ;; *) return ;; esac
+            [ "$2" = null ] && return
+            out="$out$separator\"$1\":{\"values\":$2}"
+            separator=,
+        }
+        # iOS reports g; Termux reports m/s^2 and degrees are radians in both.
+        gravity=$(triple gravity 9.80665)
+        user=$(triple user_acceleration 9.80665)
+        if [ "$gravity" != null ] && [ "$user" != null ]; then
+            accelerometer=$(printf '%s %s' "$gravity" "$user" | tr -d '[]' | tr ',' ' ' |
+                awk '{ printf "[%s,%s,%s]", $1 + $4, $2 + $5, $3 + $6 }')
+        else
+            accelerometer=null
+        fi
+        add Accelerometer "$accelerometer"
+        add Gravity "$gravity"
+        add Gyroscope "$(triple rotation_rate 1)"
+        add "Magnetic Field" "$(triple magnetic_field 1)"
+        kpa=$(echo "$reading" | value pressure_kpa)
+        [ -n "$kpa" ] && add Pressure "[$(awk -v p="$kpa" 'BEGIN { printf "%s", p * 10 }')]"
+        proximity=$(echo "$reading" | value proximity)
+        case $proximity in true) add Proximity "[0]" ;; false) add Proximity "[5]" ;; esac
+        echo "{$out}"
+        taken=$((taken + 1))
+        if [ "$count" -eq 0 ] || [ "$taken" -lt "$count" ]; then
+            sleep "$(awk -v d="$delay" 'BEGIN { printf "%.3f", d / 1000 }')"
+        fi
+    done ;;
+
+camera-photo)
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -c) [ "$2" = 0 ] || ignored "-c $2 (the camera picker chooses the camera)"; shift ;;
+        *) break ;;
+        esac
+        shift
+    done
+    [ $# -eq 1 ] || usage "[-c CAMERA-ID] OUTPUT-FILE"
+    # JPEG, as in Termux, whatever the name (termios camera writes PNG only
+    # for names ending in .png).
+    termios camera -- "$1" > /dev/null ;;
+
+microphone-record)
+    file='' limit=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -f) file=$2; shift ;;
+        -l) limit=$2; shift ;;
+        -d) ;;
+        -e|-b|-r|-c) ignored "$1"; shift ;;
+        -i) echo '{"isRecording":false}'; exit 0 ;;
+        -q) die "-q is not supported: recording runs in the foreground until its limit or Stop" ;;
+        *) usage "-f FILE [-l SECONDS] | -i | -q" ;;
+        esac
+        shift
+    done
+    [ -n "$file" ] || file=$HOME/TermuxAudioRecording_$(date +%Y-%m-%d_%H-%M-%S).m4a
+    # Termux's default limit is 15 minutes and 0 means none; termios record
+    # stops at 600 s.
+    case $file in *.m4a|*.wav) ;; *) file=$file.m4a ;; esac
+    case $limit in ''|0) limit=600 ;; esac
+    [ "$limit" -le 600 ] 2>/dev/null || limit=600
+    echo "Recording started: $file (until Stop is tapped or $limit s pass)"
+    termios record -d "$limit" -- "$file" > /dev/null || exit $?
+    echo "Recording finished: $file" ;;
+
+download)
+    title='' path=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -t) title=$2; shift ;;
+        -d) shift ;;
+        -p) path=$2; shift ;;
+        *) break ;;
+        esac
+        shift
+    done
+    : "$title"
+    [ $# -eq 1 ] || usage "[-t TITLE] [-d DESCRIPTION] URL"
+    if [ -z "$path" ]; then
+        directory=$HOME/storage/downloads
+        [ -d "$directory" ] || directory=.
+        name=${1%%\?*}
+        name=${name##*/}
+        [ -n "$name" ] || name=download
+        path=$directory/$name
+    fi
+    termios download -o "$path" -- "$1" > /dev/null ;;
+
+wake-lock|wake-unlock)
+    # Keep-alive under Termux's names: termios-wake-lock and -unlock where
+    # TermiOS ships them, termios keepalive otherwise.
+    if command -v "termios-$name" > /dev/null 2>&1; then exec "termios-$name" "$@"; fi
+    if [ "$name" = wake-lock ]; then exec termios keepalive on; fi
+    exec termios keepalive off ;;
+
+fingerprint)
+    title="Authenticate"
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -t) title=$2; shift ;;
+        -d|-s|-c) shift ;;
+        *) usage "[-t TITLE] [-d DESCRIPTION] [-s SUBTITLE] [-c CANCEL]" ;;
+        esac
+        shift
+    done
+    termios auth -b -- "$title" > /dev/null 2> /tmp/termux-fingerprint.$$
+    status=$?
+    error=$(head -c 300 /tmp/termux-fingerprint.$$)
+    rm -f /tmp/termux-fingerprint.$$
+    case $status in
+    0) echo '{"errors":[],"failed_attempts":null,"auth_result":"AUTH_RESULT_SUCCESS"}' ;;
+    1) printf '{"errors":[%s],"failed_attempts":null,"auth_result":"AUTH_RESULT_FAILURE"}\n' "$(json "$error")" ;;
+    *) printf '{"errors":[%s],"failed_attempts":null,"auth_result":"AUTH_RESULT_UNKNOWN"}\n' "$(json "$error")"
+       exit "$status" ;;
+    esac ;;
+
+storage-get)
+    [ $# -eq 1 ] || usage "OUTPUT-FILE"
+    # Only the photo picker is available to commands: photos and videos.
+    directory=$(mktemp -d "${TMPDIR:-/tmp}/termux-storage.XXXXXX") || exit 1
+    if ! termios pick -a -- "$directory" > /dev/null; then
+        rmdir "$directory" 2>/dev/null
+        exit 1
+    fi
+    picked=$(find "$directory" -type f | head -n 1)
+    [ -n "$picked" ] && mv "$picked" "$1"
+    rm -rf "$directory"
+    [ -n "$picked" ] ;;
+
+setup-storage)
+    cat >&2 <<'EOF'
+termux-setup-storage: iOS has no shared storage to grant. Folders from the
+Files app are mounted instead; pick one now, and it appears at
+~/storage/shared (more with: termios files --at DIRECTORY).
+EOF
+    if termios help 2>/dev/null | grep -q '^  files '; then
+        mkdir -p "$HOME/storage"
+        exec termios files -d --at "$HOME/storage/shared"
+    fi
+    die "this TermiOS version has no termios files command; use Settings > Mounts" ;;
+
+info)
+    termios version || exit $?
+    echo
+    echo "Device and app:"
+    termios info
+    echo
+    echo "Packages: Alpine Linux (apk); pkg wraps it."
+    if [ -r /etc/alpine-release ]; then echo "Alpine release: $(cat /etc/alpine-release)"; fi ;;
+
+reload-settings)
+    echo "termux-reload-settings: nothing to reload; TermiOS applies its settings at once" >&2 ;;
+
+change-repo)
+    cat <<'EOF'
+TermiOS uses Alpine Linux packages. The mirrors are listed in
+/etc/apk/repositories; edit that file (one URL per line) and run
+"apk update" to change them.
+EOF
+    ;;
+
+wifi-connectioninfo|wifi-scaninfo|wifi-enable)
+    impossible "apps cannot read or change Wi-Fi details without an entitlement free accounts lack (termios network shows interfaces and addresses)" ;;
+telephony-call|telephony-cellinfo|telephony-deviceinfo)
+    impossible "apps cannot place calls or read the cellular network or device identity" ;;
+sms-list|sms-send|sms-inbox)
+    impossible "apps cannot read or send text messages" ;;
+contact-list)
+    impossible "apps cannot list all contacts here (termios contacts returns the ones the user picks)" ;;
+call-log)
+    impossible "apps cannot read the call history" ;;
+media-player)
+    impossible "no media player command exists yet" ;;
+infrared-frequencies|infrared-transmit|nfc|usb)
+    impossible "there is no API for this hardware" ;;
+
+pkg)
+    # Termux's package front end over Alpine's apk. Package names differ
+    # between the two distributions.
+    me=pkg
+    verb=$1
+    [ $# -gt 0 ] && shift
+    case $verb in
+    install|i|add) exec apk add "$@" ;;
+    uninstall|remove|rm) exec apk del "$@" ;;
+    reinstall) exec apk fix "$@" ;;
+    update|up) exec apk update ;;
+    upgrade|ug) apk update && exec apk upgrade "$@" ;;
+    search|se) exec apk search "$@" ;;
+    show|sh) exec apk info -a "$@" ;;
+    list-installed|list-i) exec apk info -v ;;
+    list-all|list-a) exec apk search -v ;;
+    files) exec apk info -L "$@" ;;
+    clean) exec apk cache clean ;;
+    ''|help|-h|--help)
+        cat <<'EOF'
+usage: pkg COMMAND [PACKAGES...]  (runs Alpine's apk)
+  install, uninstall, reinstall, update, upgrade, search, show,
+  list-installed, list-all, files, clean
+EOF
+        [ -n "$verb" ] ;;
+    *) usage "install|uninstall|update|upgrade|search|show|list-installed|files ... (see pkg help)" ;;
+    esac ;;
+
+*)
+    echo "termux-compat: unknown command $name" >&2
+    exit 127 ;;
+esac

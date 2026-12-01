@@ -64,6 +64,14 @@ echo ro > "$RODIR/existing"
 echo one > "$FILE"
 printf '#!/bin/sh\necho host\n' > "$HOSTDIR/hostexec.sh"
 chmod 755 "$HOSTDIR/hostexec.sh"
+for dir in "$HOSTDIR" "$RODIR"; do
+    printf '#!/bin/sh\necho script\n' > "$dir/run-script.sh"
+    printf '#!/bin/sh\necho ran\n' > "$dir/noexec.sh"
+    cp "$WORK/mounts-probe" "$dir/probe-bin"
+    chmod 755 "$dir/run-script.sh" "$dir/probe-bin"
+    chmod 644 "$dir/noexec.sh"
+done
+echo unseen > "$HOSTDIR/unseen-host"
 echo host > "$HOSTDIR/a-host.txt"
 ln -s a-host.txt "$HOSTDIR/hostlink"
 # Host links that point out of the mounted folder must not reach host files.
@@ -87,6 +95,7 @@ if ! grep -q '^guest phase 1 done' "$WORK/guest-1.out"; then
 fi
 
 # What other programs on the host see.
+host_check host_long_path_nothing_created bash -c "n=\$(find '$HOSTDIR/longdir' -type f | wc -l); echo \"\$n files\"; test \"\$n\" -eq 0"
 host_check host_sees_content test "$(cat "$HOSTDIR/a.txt" 2> /dev/null)" = hello
 host_check host_sees_many_files bash -c "n=\$(ls '$HOSTDIR/many' | wc -l); echo \"\$n entries\"; test \"\$n\" -eq 500"
 host_check host_large_file_intact bash -c "test \"\$(sha256sum '$HOSTDIR/big' | cut -d' ' -f1)\" = \"\$(cat '$HOSTDIR/big.sha')\""
@@ -121,9 +130,24 @@ else
 fi
 wait "$LOCKER"
 
+# A process working inside a folder that another app moves out of the mount:
+# its relative paths must fail, not land in the guest root.
+mkdir -p "$HOSTDIR/cwdtest"
+rm -f "$HOSTDIR/cwd.ready"
+ISH_BIND_MOUNTS=$(mounts) timeout -k 5 120 "$ISH" -f "$FAKEFS" /bin/sh -c \
+    'cd /mnt/host/cwdtest && echo > /mnt/host/cwd.ready && sleep 6; touch relfile 2> /dev/null; echo "status $?" > /root/cwd-result' \
+    > "$WORK/cwd.out" 2> "$WORK/cwd.err" &
+MOVER=$!
+for _ in $(seq 1 120); do [ -e "$HOSTDIR/cwd.ready" ] && break; sleep 0.5; done
+mv "$HOSTDIR/cwdtest" "$WORK/cwd-moved"
+wait "$MOVER"
+
 # --- Changes made outside the guest between sessions ---
 
 mv "$HOSTDIR/s.sh" "$HOSTDIR/s2.sh"
+# A file the guest has seen becomes a folder.
+rm "$HOSTDIR/typeflip"
+mkdir "$HOSTDIR/typeflip"
 # A file the guest has seen becomes a link out of the folder.
 rm "$HOSTDIR/swap"
 ln -s "$WORK/outside/secret" "$HOSTDIR/swap"
@@ -147,6 +171,40 @@ exec 9>&-
 if ! grep -q '^guest phase 2 done' "$WORK/guest-2.out"; then
     echo "guest phase 2 did not finish" >&2
     tail -n 20 "$WORK/guest-2.out" "$WORK/guest-2.err" >&2
+    exit 2
+fi
+
+# --- Mount targets around the fakefs directory ---
+# The links in data/ are relative; each target has to resolve to exactly the
+# shared folder, never to a neighbour or a parent.
+
+PARENT=$(dirname "$FAKEFS")
+SIBLING=$PARENT/mounts-sibling-$$
+DESCENDANT=$FAKEFS/data/mnt/mounts-descendant
+mkdir -p "$SIBLING/sub" "$DESCENDANT"
+declare -A TARGETS=(
+    [anc-parent]=$PARENT [anc-fakefs]=$FAKEFS [anc-data]=$FAKEFS/data [same]=$FAKEFS/data/mnt
+    [sibling]=$SIBLING [desc]=$DESCENDANT [trail]=$SIBLING/sub
+)
+for id in "${!TARGETS[@]}"; do
+    echo "$id" > "${TARGETS[$id]}/.mounts-where"
+done
+mkdir -p "$SIBLING/dotted"
+echo dot > "$SIBLING/dotted/.mounts-where"
+spec="/mnt/anc-parent=$PARENT:ro,/mnt/anc-fakefs=$FAKEFS:ro,/mnt/anc-data=$FAKEFS/data:ro"
+spec="$spec,/mnt/same=$FAKEFS/data/mnt:ro,/mnt/sibling=$SIBLING:ro,/mnt/desc=$DESCENDANT:ro"
+spec="$spec,/mnt/trail/=$SIBLING/sub/:ro,/mnt/./dot=$SIBLING/./dotted/.:ro,/mnt/../etc/escape=$SIBLING:ro"
+spec="$spec,/mnt/ro-paths=$RODIR:ro"
+spec="$spec,/mnt/café=$SIBLING:ro"
+ISH_BIND_MOUNTS=$spec timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" /bin/sh -c \
+    'ls -la /mnt/ /mnt/ro-paths/ >&2; exec /bin/sh /mnt/ro-paths/guest.sh paths' \
+    > "$WORK/guest-paths.out" 2> "$WORK/guest-paths.err"
+grep '^check ' "$WORK/guest-paths.out" >> "$RESULTS"
+for id in "${!TARGETS[@]}"; do rm -f "${TARGETS[$id]}/.mounts-where"; done
+rm -rf "$SIBLING" "$DESCENDANT"
+if ! grep -q '^guest phase paths done' "$WORK/guest-paths.out"; then
+    echo "guest session paths did not finish" >&2
+    tail -n 20 "$WORK/guest-paths.out" "$WORK/guest-paths.err" >&2
     exit 2
 fi
 

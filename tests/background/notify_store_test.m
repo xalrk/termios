@@ -3,6 +3,9 @@
 
 #import <Foundation/Foundation.h>
 #import "NotifyStore.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failures;
 
@@ -48,50 +51,88 @@ static void test_store(void) {
             [@"notify-store-" stringByAppendingString:NSUUID.UUID.UUIDString]];
     NotifyStore *store = [[NotifyStore alloc] initWithDirectory:directory];
     NSError *error = nil;
+    NSString *nonce = [NotifyStore newNonce];
+    CHECK(nonce.length == 32 && ![nonce isEqualToString:[NotifyStore newNonce]]);
     CHECK([store question:@"q1"] == nil);
-    CHECK([store answer:@"q1"] == nil);
-    CHECK([store recordQuestion:@"q1" options:@[@"yes", @"no"] reply:YES error:&error]);
+    CHECK([store answer:@"q1" nonce:nonce] == nil);
+    CHECK([store recordQuestion:@"q1" nonce:nonce options:@[@"yes", @"no"] reply:YES category:@"cat.a" error:&error]);
     NSDictionary *question = [store question:@"q1"];
     CHECK([question[@"options"] isEqual:(@[@"yes", @"no"])]);
     CHECK([question[@"reply"] boolValue]);
-    CHECK([store answer:@"q1"] == nil);
+    CHECK([question[@"nonce"] isEqualToString:nonce]);
+    CHECK([[store categoriesInUse] isEqual:[NSSet setWithObject:@"cat.a"]]);
+    CHECK([store answer:@"q1" nonce:nonce] == nil);
 
-    CHECK([store recordAnswer:@"q1" kind:NotifyAnswerOption value:@"yes" error:&error]);
-    NSDictionary *answer = [store answer:@"q1"];
+    // An answer needs the question's nonce.
+    CHECK(![store recordAnswer:@"q1" nonce:@"forged" kind:NotifyAnswerOption value:@"yes" error:&error]);
+    CHECK([store recordAnswer:@"q1" nonce:nonce kind:NotifyAnswerOption value:@"yes" error:&error]);
+    NSDictionary *answer = [store answer:@"q1" nonce:nonce];
     CHECK([answer[@"kind"] isEqualToString:NotifyAnswerOption]);
     CHECK([answer[@"value"] isEqualToString:@"yes"]);
     CHECK([NotifyStore exitStatusForAnswer:answer] == 0);
+    CHECK([store answer:@"q1" nonce:@"other"] == nil);
 
     // A later answer replaces the earlier one.
-    CHECK([store recordAnswer:@"q1" kind:NotifyAnswerReply value:@"ship it\nnow" error:&error]);
-    answer = [store answer:@"q1"];
-    CHECK([answer[@"value"] isEqualToString:@"ship it\nnow"]);
-    CHECK([NotifyStore exitStatusForAnswer:answer] == 0);
+    CHECK([store recordAnswer:@"q1" nonce:nonce kind:NotifyAnswerReply value:@"ship it\nnow" error:&error]);
+    CHECK([[store answer:@"q1" nonce:nonce][@"value"] isEqualToString:@"ship it\nnow"]);
     CHECK([NotifyStore exitStatusForAnswer:@{@"kind": NotifyAnswerDismiss}] == 1);
     CHECK([NotifyStore exitStatusForAnswer:@{@"kind": NotifyAnswerOpen}] == 1);
+    CHECK([NotifyStore exitStatusForAnswer:@{@"kind": @5}] == 1);
     CHECK([NotifyStore exitStatusForAnswer:@{}] == 1);
 
-    // Asking again with the same id forgets the old answer.
-    CHECK([store recordQuestion:@"q1" options:@[@"ok"] reply:NO error:&error]);
-    CHECK([store answer:@"q1"] == nil);
+    // Asking again with the same id: new nonce, no answer, the old waiter's
+    // nonce no longer matches anything.
+    NSString *second = [NotifyStore newNonce];
+    CHECK([store recordQuestion:@"q1" nonce:second options:@[@"ok"] reply:NO category:@"cat.b" error:&error]);
+    CHECK([store answer:@"q1" nonce:second] == nil);
+    CHECK([store answer:@"q1" nonce:nonce] == nil);
+    CHECK(![store recordAnswer:@"q1" nonce:nonce kind:NotifyAnswerOption value:@"yes" error:&error]);
+    // remove with a stale nonce leaves the newer question alone.
+    [store remove:@"q1" nonce:nonce];
+    CHECK([store question:@"q1"] != nil);
 
-    // An answer can arrive for a question asked before a relaunch, or none.
-    CHECK([store recordAnswer:@"orphan" kind:NotifyAnswerDismiss value:nil error:&error]);
-    CHECK([[store answer:@"orphan"][@"value"] isEqualToString:@""]);
+    // No answer without a question.
+    CHECK(![store recordAnswer:@"orphan" nonce:nonce kind:NotifyAnswerDismiss value:nil error:&error]);
 
     // Invalid ids never touch the file system.
-    CHECK(![store recordQuestion:@"../x" options:@[] reply:NO error:&error]);
-    CHECK(![store recordAnswer:@"a/b" kind:NotifyAnswerOption value:@"x" error:&error]);
-    CHECK([store answer:@"../x"] == nil);
+    CHECK(![store recordQuestion:@"../x" nonce:nonce options:@[] reply:NO category:nil error:&error]);
+    CHECK([store answer:@"../x" nonce:nonce] == nil);
 
-    [store remove:@"q1"];
+    // Hostile records: wrong types, a link, a FIFO, a huge file.
+    NSString *answerPath = [directory stringByAppendingPathComponent:@"q1.answer.json"];
+    [[NSString stringWithFormat:@"{\"nonce\":\"%@\",\"kind\":5,\"value\":[]}", second]
+            writeToFile:answerPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CHECK([store answer:@"q1" nonce:second] == nil);
+    [[NSString stringWithFormat:@"{\"nonce\":\"%@\",\"kind\":\"option\",\"value\":7}", second]
+            writeToFile:answerPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CHECK([[store answer:@"q1" nonce:second][@"value"] isEqualToString:@""]);
+    unlink(answerPath.fileSystemRepresentation);
+    CHECK(mkfifo(answerPath.fileSystemRepresentation, 0600) == 0);
+    CHECK([store answer:@"q1" nonce:second] == nil); // returns at once
+    unlink(answerPath.fileSystemRepresentation);
+    NSString *outside = [directory stringByAppendingPathComponent:@"outside"];
+    [@"x" writeToFile:outside atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    CHECK(symlink(outside.fileSystemRepresentation, answerPath.fileSystemRepresentation) == 0);
+    CHECK([store answer:@"q1" nonce:second] == nil);
+    // Writing an answer replaces the link instead of following it.
+    CHECK([store recordAnswer:@"q1" nonce:second kind:NotifyAnswerOption value:@"ok" error:&error]);
+    CHECK([[NSString stringWithContentsOfFile:outside encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"x"]);
+    unlink(answerPath.fileSystemRepresentation);
+    int fd = open(answerPath.fileSystemRepresentation, O_WRONLY | O_CREAT, 0600);
+    CHECK(fd >= 0 && ftruncate(fd, 100L * 1024 * 1024) == 0);
+    close(fd);
+    CHECK([store answer:@"q1" nonce:second] == nil);
+
+    [store remove:@"q1" nonce:nil];
     CHECK([store question:@"q1"] == nil);
-    CHECK([store answer:@"q1"] == nil);
 
-    // Pruning by age.
-    CHECK([store pruneOlderThan:3600 now:NSDate.date] == 0);
-    CHECK([store pruneOlderThan:3600 now:[NSDate dateWithTimeIntervalSinceNow:7200]] == 1);
-    CHECK([store answer:@"orphan"] == nil);
+    // Pruning by age, and of anything that is not a regular file.
+    CHECK([store recordQuestion:@"q2" nonce:second options:@[] reply:YES category:nil error:&error]);
+    CHECK(symlink("/tmp", [directory stringByAppendingPathComponent:@"planted.json"].fileSystemRepresentation) == 0);
+    CHECK([store pruneOlderThan:3600 now:NSDate.date] == 1); // the link
+    CHECK(access("/tmp", F_OK) == 0);
+    CHECK([store pruneOlderThan:3600 now:[NSDate dateWithTimeIntervalSinceNow:7200]] >= 1);
+    CHECK([store question:@"q2"] == nil);
     [NSFileManager.defaultManager removeItemAtPath:directory error:nil];
 }
 

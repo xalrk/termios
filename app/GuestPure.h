@@ -46,6 +46,24 @@ NSData *guest_json_line(NSDictionary *object);
 // Loopback, private, link-local and local-only host names and addresses. A
 // public name that resolves to such an address is not detected.
 bool guest_local_host(NSString *host);
+// What the app does with a guest path holding one of its managed files
+// (scripts in /usr/local/bin and the like), decided from lstat and the first
+// bytes: create it when absent; replace it only when it is a regular file of
+// at most GUEST_MANAGED_READ_LIMIT bytes whose head carries the
+// "TermiOS-managed" marker or the old placeholder text; otherwise leave it
+// alone (a FIFO, device, directory, symlink, large file or a file of the
+// user's own).
+enum guest_managed_verdict { GUEST_MANAGED_CREATE, GUEST_MANAGED_REPLACE, GUEST_MANAGED_LEAVE };
+#define GUEST_MANAGED_READ_LIMIT 65536
+#define GUEST_MANAGED_HEAD 512
+enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, unsigned long long size,
+        const char *head, size_t length);
+// install-ipa: the Info.plist of the one app in a package read from fd (see
+// GuestPure.m for what is refused), or nil with *error set.
+NSDictionary *guest_package_info(int fd, NSString **folder, NSString **error);
+// install-ipa's listener: 200 for an acceptable request, otherwise the HTTP
+// status to answer with (400, 403, 404 or 405).
+int guest_package_request(const char *request, size_t length, const char *host, const char *route);
 // "WIDTHxHEIGHT", each 100 to 4096.
 #define GUEST_VIEWPORT_MAX 1920
 bool guest_parse_viewport(const char *text, int *width, int *height);

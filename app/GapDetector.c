@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "GapDetector.h"
+#include "SafeFile.h"
 
 void gap_detector_init(struct gap_detector *detector, double interval, double threshold) {
     memset(detector, 0, sizeof(*detector));
@@ -39,10 +40,15 @@ bool gap_detector_tick(struct gap_detector *detector, struct gap_sample now, str
         .asleep = elapsed > awake ? elapsed - awake : 0,
         .wall_skew = (now.wall - last.wall) - elapsed,
     };
-    detector->gaps++;
-    detector->total += elapsed;
-    if (elapsed > detector->longest.duration)
-        detector->longest = record;
+    record.device_asleep = record.duration - record.asleep < detector->interval + detector->threshold;
+    if (record.device_asleep) {
+        detector->sleeps++;
+    } else {
+        detector->gaps++;
+        detector->total += elapsed;
+        if (elapsed > detector->longest.duration)
+            detector->longest = record;
+    }
     detector->recent[detector->recent_next] = record;
     detector->recent_next = (detector->recent_next + 1) % GAP_HISTORY;
     if (detector->recent_count < GAP_HISTORY)
@@ -98,16 +104,12 @@ int gap_format_time(double wall, char *buffer, size_t size) {
 int gap_format_record(const struct gap_record *gap, char *buffer, size_t size) {
     char start[32];
     gap_format_time(gap->wall_start, start, sizeof(start));
+    if (gap->device_asleep)
+        return snprintf(buffer, size, "%s %.1f s (device asleep)", start, gap->duration);
     return snprintf(buffer, size, "%s %.1f s (asleep %.1f s)", start, gap->duration, gap->asleep);
 }
 
 int gap_log_append(const char *path, const struct gap_record *gap, const char *context, size_t max_bytes) {
-    struct stat st;
-    if (stat(path, &st) == 0 && (size_t) st.st_size > max_bytes) {
-        char rotated[1024];
-        if (snprintf(rotated, sizeof(rotated), "%s.1", path) < (int) sizeof(rotated))
-            rename(path, rotated);
-    }
     char line[512];
     int length = gap_format_record(gap, line, sizeof(line));
     if (length < 0 || (size_t) length >= sizeof(line))
@@ -119,14 +121,7 @@ int gap_log_append(const char *path, const struct gap_record *gap, const char *c
         line[sizeof(line) - 1] = '\0';
         more = (int) (sizeof(line) - 1) - length;
     }
-    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-    if (fd < 0)
-        return -errno;
-    // One write, so concurrent appends do not interleave within a line.
-    ssize_t written = write(fd, line, (size_t) (length + more));
-    int err = written < 0 ? -errno : 0;
-    close(fd);
-    return err;
+    return safe_append(path, line, (size_t) (length + more), max_bytes);
 }
 
 // --- Heartbeat thread ---

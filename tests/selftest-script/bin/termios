@@ -3,6 +3,8 @@
 # outside TermiOS. Answers like the real subcommands do, with fixed data.
 STUB=${STUB_STATE:-/tmp/termios-stub}
 mkdir -p "$STUB"
+# Every call, with argument boundaries, for the compatibility tests.
+{ printf 'termios'; printf ' [%s]' "$@"; printf '\n'; } >> "$STUB/calls"
 [ "${NO_OFFLOAD:-}" = 1 ] && { echo 'termios: the command provided by the app is unavailable' >&2; exit 127; }
 sub=$1
 [ $# -gt 0 ] && shift
@@ -22,12 +24,38 @@ help|-h|--help)
     printf '  %-12s %s\n' selftest 'check what works on this device and write a report (also doctor)'
     printf '  %-12s %s\n\n' help 'print this list'
     echo 'termios SUBCOMMAND -h shows the options of a subcommand.' ;;
-info) echo '{"app_version":"1.0","commands":{"clipboard":1},"features":{"clipboard":["get","set","--","stdin"]},"features_version":1}' ;;
+info)
+    notify='"notify":["-t","--"]'
+    [ -n "${STUB_NOTIFY_V2:-}" ] && notify='"notify":["-t","--title","--id","--group","--sound","--level","--ask","--option","--wait","--remove","--"]'
+    echo '{"app_version":"1.0","battery_level":0.85,"battery_state":"charging","commands":{"clipboard":1,"notify":2},"features":{"clipboard":["get","set","--","stdin"],'"$notify"'},"features_version":1}' ;;
+notify)
+    # Like termios notify version 2: --option and --wait need --ask, --ask
+    # needs an --option, ids are letters, digits, '.', '_' and '-', and an
+    # answered question prints the chosen label.
+    ask='' option='' wait=''
+    for argument in "$@"; do
+        case $argument in --ask) ask=1 ;; --option) option=1 ;; --wait) wait=1 ;; esac
+    done
+    if [ -z "$ask" ] && { [ -n "$option" ] || [ -n "$wait" ]; }; then exit 2; fi
+    if [ -n "$ask" ] && [ -z "$option" ]; then exit 2; fi
+    previous=''
+    for argument in "$@"; do
+        if [ "$previous" = --id ] || [ "$previous" = --remove ]; then
+            case $argument in *[!A-Za-z0-9._-]*|'') exit 2 ;; esac
+        fi
+        previous=$argument
+    done
+    if [ -n "$ask" ]; then
+        while [ $# -gt 0 ]; do [ "$1" = --option ] && { echo "$2"; exit 0; }; shift; done
+    fi
+    exit 0 ;;
 network) echo '{"interfaces":[],"path":{"status":"satisfied"}}' ;;
 audio) echo '{"outputs":[{"type":"Speaker"}],"volume":0.5}' ;;
 voices) echo '{"voices":[{"language":"en-US","name":"Samantha"}]}' ;;
-brightness) [ $# -eq 0 ] && echo '{"brightness":0.5}' ;;
-sensor) echo '{"device_motion_available":true,"heading":12.5}' ;;
+brightness) if [ $# -eq 0 ]; then echo '{"brightness":0.5}'; fi ;;
+sensor) echo '{"device_motion_available":true,"gravity":{"x":0,"y":-1,"z":0},"heading":12.5,"proximity":false,"rotation_rate":{"x":0.1,"y":0.2,"z":0.3},"user_acceleration":{"x":0.5,"y":0,"z":0}}' ;;
+listen) echo '{"language":"en-US","on_device":true,"segments":[],"text":"hello world"}' ;;
+pick) for last in "$@"; do :; done; printf 'photo' > "$last/IMG_0001.jpg" ;;
 keepalive)
     case $1 in status) echo 'keep-alive: off' ;; on|off) echo "keep-alive: $1" ;; *) exit 2 ;; esac ;;
 clipboard)
@@ -40,12 +68,20 @@ clipboard)
     esac ;;
 open)
     [ $# -eq 0 ] && exit 2
-    [ "$1" = -a ] && shift
-    case $1 in http://*|https://*) exit 0 ;; *) exit 2 ;; esac ;;
+    other=
+    [ "$1" = -a ] && { other=1; shift; }
+    [ "$1" = -- ] && shift
+    case $1 in
+    http://*|https://*) exit 0 ;;
+    shortcuts:*|file:*|javascript:*) exit 2 ;;
+    *:*) [ -n "$other" ] && exit 0; exit 2 ;;
+    *) exit 2 ;;
+    esac ;;
 dialog)
     case $1 in
     confirm) case " $* " in *' -T 0 '*) exit 2 ;; esac; exit 0 ;;
     choose) echo "${STUB_ANSWER:-Yes}" ;;
+    input) echo "typed text" ;;
     *) exit 2 ;;
     esac ;;
 share|open-in|ocr|preview|say|secret)

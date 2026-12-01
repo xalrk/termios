@@ -116,9 +116,8 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
     if (notify && before.mount != NULL) {
-        if (!before.has_ino)
-            fsnotify_created(mount, path);
-        else if (flags & O_TRUNC_ && flags & (O_WRONLY_ | O_RDWR_) && S_ISREG(fd->type))
+        fsnotify_opened(&before, fd); // IN_CREATE for a new file
+        if (before.has_ino && flags & O_TRUNC_ && flags & (O_WRONLY_ | O_RDWR_) && S_ISREG(fd->type))
             fd->fsnotify_flags |= FSNOTIFY_FD_TRUNCATED; // reported after IN_OPEN
     }
     return fd;

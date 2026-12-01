@@ -13,7 +13,7 @@ The changes in this fork so far:
 - a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
 - the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
-- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview and a scriptable web view for testing web apps served from the guest (`termios preview`, `termios web`), handing a built app package to an installer app (`termios install-ipa`), and a self-test that checks what works on a device (`termios selftest`).
+- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone through one command, `termios`: links and other apps (`termios open`), notifications (`termios notify`), the share sheet, dialogs, speech and haptics, Shortcuts, device information (`termios info`), background keep-alive (`termios keepalive on`), a web preview and a scriptable web view for testing web apps served from the guest (`termios preview`, `termios web`), handing a built app package to an installer app (`termios install-ipa`), a self-test that checks what works on a device (`termios selftest`), and Termux:API-compatible `termux-*` commands and `pkg` so scripts written for Termux run unchanged where iOS allows.
 
 ## How it works
 
@@ -74,7 +74,9 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
 | [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
 | [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
+| [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
+| [Termux compatibility](docs/TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux. |
 | [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 

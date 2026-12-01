@@ -7,13 +7,16 @@
 #import <QuickLook/QuickLook.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <errno.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
 #import "GuestFiles.h"
 #import "InboundFiles.h"
 #import "iOSFS.h"
+#include "MountPointPolicy.h"
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "fs/path.h"
@@ -70,15 +73,16 @@ static NSArray<NSDictionary *> *mounts_json(NSArray<NSDictionary<NSString *, id>
 }
 
 // Adds a mount on the main thread, where the mount table lives.
-static NSDictionary<NSString *, id> *add_mount(NSURL *url, NSString *point, bool read_only, NSString **failure) {
+static NSDictionary<NSString *, id> *add_mount(NSURL *url, NSString *point, bool read_only, bool confirmed,
+        NSString **failure) {
     __block NSDictionary<NSString *, id> *mount = nil;
     __block NSString *message = nil;
     if (!guest_on_main(MAIN_THREAD_SECONDS, ^{
         NSError *error = nil;
-        mount = iosfs_add_external_mount(url, point, read_only, &error);
+        mount = iosfs_add_external_mount(url, point, read_only, confirmed, &error);
         message = error.localizedDescription;
     })) {
-        *failure = @"the app did not respond";
+        *failure = @"the app did not respond in time; the item may still be mounted, see termios mounts list";
         return nil;
     }
     if (mount == nil)
@@ -151,16 +155,30 @@ static bool host_folder_ignores_case(NSString *folder) {
     return same;
 }
 
-// Git repositories at the top of a folder or one level down (host paths).
+// True when path is a real directory, not a link to one: settings are
+// written only inside the mounted folder itself.
+static bool real_directory(NSString *path) {
+    struct stat st;
+    return lstat(path.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// Git repositories at the top of a folder or one level down (host paths),
+// whose .git is a real directory and whose config, if any, a regular file.
+static bool git_repository(NSString *path) {
+    struct stat st;
+    NSString *config = [path stringByAppendingPathComponent:@".git/config"];
+    return real_directory(path) && real_directory([path stringByAppendingPathComponent:@".git"]) &&
+            (lstat(config.fileSystemRepresentation, &st) < 0 ? errno == ENOENT : S_ISREG(st.st_mode));
+}
+
 static NSArray<NSString *> *git_repositories(NSString *folder) {
-    NSFileManager *files = NSFileManager.defaultManager;
-    BOOL directory = NO;
-    if ([files fileExistsAtPath:[folder stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+    if (git_repository(folder))
         return @[folder];
     NSMutableArray<NSString *> *found = [NSMutableArray array];
-    for (NSString *child in [[files contentsOfDirectoryAtPath:folder error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+    NSArray<NSString *> *children = [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil];
+    for (NSString *child in [children sortedArrayUsingSelector:@selector(compare:)]) {
         NSString *path = [folder stringByAppendingPathComponent:child];
-        if ([files fileExistsAtPath:[path stringByAppendingPathComponent:@".git"] isDirectory:&directory] && directory)
+        if (git_repository(path))
             [found addObject:path];
     }
     return found;
@@ -217,17 +235,24 @@ static NSString *caller_home(void) {
     return current->euid == 0 ? @"/root" : nil;
 }
 
-static int ask_git_profile(double timeout, int stderr_fd, const char *name, NSString *message) {
+// Asks with an alert; 0 when the user chose the action.
+static int ask_user(double timeout, int stderr_fd, const char *name, NSString *title, NSString *message,
+        NSString *action_title, bool destructive) {
     return guest_run_ui(timeout, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Git settings for the mounted folder"
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                 message:message preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
                 handler:^(UIAlertAction *action) { finish(1); }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"Apply" style:UIAlertActionStyleDefault
+        [alert addAction:[UIAlertAction actionWithTitle:action_title
+                style:destructive ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault
                 handler:^(UIAlertAction *action) { finish(0); }]];
         [presenter presentViewController:alert animated:YES completion:nil];
         return alert;
     }, NULL);
+}
+
+static int ask_git_profile(double timeout, int stderr_fd, const char *name, NSString *message) {
+    return ask_user(timeout, stderr_fd, name, @"Git settings for the mounted folder", message, @"Apply", false);
 }
 
 // Offers the git settings for the repositories in a new mount and writes them
@@ -355,6 +380,8 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         }
         bool conflict = folder ? (multiple || in_place || to != NULL || types.count > 0) :
                 (at != NULL || git_profile || (in_place && to != NULL) || (read_only && !in_place));
+        // A read-only mount is left as it is, git settings included.
+        conflict = conflict || (git_profile && read_only);
         if (conflict) {
             pick_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
@@ -363,12 +390,43 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         // Check the destination before the picker appears.
         char destination[MAX_PATH] = "";
         NSString *point = nil;
+        bool point_confirmed = false;
         if (folder && at != NULL) {
             if (!argument_guest_path(at, destination)) {
                 dprintf(stderr_fd, "%s: not a usable path: %s\n", name, at);
                 return GUEST_EXIT_USAGE;
             }
             point = guest_string(destination);
+            // A program chooses the mount point, so the rules of
+            // MountPointPolicy.h keep the picked folder away from system
+            // directories, and anything outside /mnt, /media and the home
+            // directories needs the user's word, given for the exact path.
+            if (!mount_point_normalized(destination)) {
+                dprintf(stderr_fd, "%s: mount points are ASCII paths: %s\n", name, destination);
+                return GUEST_EXIT_USAGE;
+            }
+            NSString *home = caller_home();
+            switch (mount_point_classify(destination, home.fileSystemRepresentation)) {
+                case MOUNT_POINT_FORBIDDEN:
+                    dprintf(stderr_fd, "%s: %s is a system location; folders are never mounted there\n", name, destination);
+                    return GUEST_EXIT_USAGE;
+                case MOUNT_POINT_NEEDS_WARNING: {
+                    NSString *shown = guest_clean_line(point, 300);
+                    NSString *message = [NSString stringWithFormat:@"A Linux program asks to place the folder you pick "
+                            "at %@. Programs that use %@ will then see the files of your folder instead of what is "
+                            "there now, and the folder will be mounted there again at every launch. Continue only if "
+                            "you asked for this.", shown, shown];
+                    int answer = ask_user(timeout, stderr_fd, name, @"Mount Outside the Usual Places?", message,
+                            @"Continue", true);
+                    if (answer != 0)
+                        return answer;
+                    point_confirmed = true;
+                    break;
+                }
+                case MOUNT_POINT_ALLOWED:
+                    point_confirmed = true;
+                    break;
+            }
             __block NSString *problem = @"the app did not respond";
             guest_on_main(MAIN_THREAD_SECONDS, ^{
                 problem = iosfs_external_mount_point_problem(point);
@@ -410,7 +468,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 
         if (folder) {
             NSString *failure = nil;
-            NSDictionary<NSString *, id> *mount = add_mount(session.urls.firstObject, point, read_only, &failure);
+            NSDictionary<NSString *, id> *mount = add_mount(session.urls.firstObject, point, read_only, point_confirmed, &failure);
             if (mount == nil) {
                 dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
                 return 1;
@@ -428,7 +486,7 @@ int guest_files_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         for (NSURL *url in session.urls) {
             NSString *failure = nil;
             if (in_place) {
-                NSDictionary<NSString *, id> *mount = add_mount(url, nil, read_only, &failure);
+                NSDictionary<NSString *, id> *mount = add_mount(url, nil, read_only, false, &failure);
                 if (mount != nil) {
                     [paths addObject:mount[@"mountPoint"]];
                     [names addObject:mount[@"name"]];
@@ -664,9 +722,10 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             bool mounted = argument_guest_path(arg, guest) &&
                     fakefs_bind_mount_translate_path(guest, host, sizeof(host));
             NSURL *direct = mounted ? [NSURL fileURLWithPath:guest_string(host)] : nil;
-            BOOL isDirectory = NO;
-            if (mounted && direct.pathExtension.length > 0 &&
-                    [NSFileManager.defaultManager fileExistsAtPath:direct.path isDirectory:&isDirectory] && !isDirectory) {
+            // Only a regular file is shown in place: a host link would be
+            // followed by Quick Look to wherever it points on the device.
+            struct stat st;
+            if (mounted && direct.pathExtension.length > 0 && lstat(host, &st) == 0 && S_ISREG(st.st_mode)) {
                 [items addObject:direct];
                 continue;
             }

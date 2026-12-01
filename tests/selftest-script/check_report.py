@@ -50,7 +50,10 @@ for name in ["app.version", "signature.signed", "signature.app-group", "state.da
              "policy.clipboard-usage", "io.pipe-exact", "io.stdin-devnull", "io.cancel-command",
              "probe.return", "probe.exit", "probe.stdin-pipe", "probe.stdin-devnull", "probe.cancel",
              "web.serve", "web.open", "web.snapshot", "web.console", "fs.rename", "fs.hardlink",
-             "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive"]:
+             "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive",
+             "compat.installed", "compat.info", "compat.battery-status", "compat.tts-engines",
+             "compat.dialog-list", "compat.sensor-list", "compat.reload-settings", "compat.pkg-help",
+             "compat.impossible-stub", "compat.usage-error"]:
     need(by_id.get(name, {}).get("status") == "PASS", "%s passes: %r" % (name, by_id.get(name)))
 for name in ["memory.now", "bench.cpu", "bench.write", "fs.sparse", "memory.ceiling-anonymous",
              "memory.ceiling-file"]:

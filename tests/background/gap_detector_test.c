@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -47,6 +48,7 @@ static void test_suspension(void) {
     gap_detector_tick(&d, sample(100, 100, 5000), NULL);
     // Frozen for 600 s, of which the device slept 450 s.
     CHECK(gap_detector_tick(&d, sample(250, 700, 5600), &gap));
+    CHECK(!gap.device_asleep);
     CHECK(near(gap.duration, 600));
     CHECK(near(gap.asleep, 450));
     CHECK(near(gap.wall_start, 5000));
@@ -60,6 +62,42 @@ static void test_suspension(void) {
     CHECK(near(gap.duration, 10));
     CHECK(near(d.longest.duration, 600));
     CHECK(near(d.total, 610));
+}
+
+static void test_device_sleep(void) {
+    struct gap_detector d;
+    gap_detector_init(&d, 2, 3);
+    struct gap_record gap;
+    gap_detector_tick(&d, sample(100, 100, 5000), NULL);
+    // 600 s passed, all but 2 s of it asleep: device sleep, not a suspension.
+    CHECK(gap_detector_tick(&d, sample(102, 700, 5600), &gap));
+    CHECK(gap.device_asleep);
+    CHECK(d.gaps == 0 && d.sleeps == 1);
+    CHECK(d.total == 0 && d.longest.duration == 0);
+    char line[128];
+    gap_format_record(&gap, line, sizeof(line));
+    CHECK(strstr(line, "(device asleep)") != NULL);
+    // Still in the recent list.
+    struct gap_record recent[1];
+    CHECK(gap_detector_recent(&d, recent, 1) == 1 && recent[0].device_asleep);
+}
+
+static void test_log_refuses_links(void) {
+    char dir[] = "/tmp/gap-dir-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char log[128], target[128], fifo[128];
+    snprintf(log, sizeof(log), "%s/gaps.log", dir);
+    snprintf(target, sizeof(target), "%s/target", dir);
+    snprintf(fifo, sizeof(fifo), "%s/fifo.log", dir);
+    struct gap_record gap = {.wall_start = 1796072645, .duration = 10};
+    CHECK(symlink(target, log) == 0);
+    CHECK(gap_log_append(log, &gap, "x", 1 << 20) < 0);
+    CHECK(access(target, F_OK) != 0);
+    CHECK(mkfifo(fifo, 0644) == 0);
+    CHECK(gap_log_append(fifo, &gap, "x", 1 << 20) < 0); // returns at once
+    unlink(log);
+    unlink(fifo);
+    rmdir(dir);
 }
 
 static void test_wall_clock_change(void) {
@@ -212,6 +250,8 @@ int main(void) {
     test_regular_ticks();
     test_suspension();
     test_wall_clock_change();
+    test_device_sleep();
+    test_log_refuses_links();
     test_clock_backwards();
     test_history();
     test_format_and_log();

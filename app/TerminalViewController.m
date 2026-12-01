@@ -79,6 +79,7 @@
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
+@property NSArray *askedGuestKeys;
 @property NSArray *fixedBarButtons;
 @property unsigned arrowModifiers;
 @property BOOL arrowModifiersHeld;
@@ -193,6 +194,7 @@
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self askAboutGuestKeys];
 }
 
 #pragma mark Sessions
@@ -600,6 +602,8 @@ static const NSUInteger kMaximumSessions = 9;
 }
 
 - (void)markSession:(TerminalSession *)session needsAttention:(NSString *)reason {
+    if ([session.attentionReason isEqualToString:reason])
+        return;
     session.attentionReason = reason;
     [self reloadSessionStrip];
 }
@@ -823,7 +827,10 @@ static BOOL previousRunEndedUncleanly(void) {
     }
     NSDictionary *index = @{@"version": @1, @"active": self.activeSession.identifier ?: @"", @"sessions": entries};
     NSData *indexData = [NSJSONSerialization dataWithJSONObject:index options:0 error:nil];
-    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication;
+    // Screen contents: readable only while the phone is unlocked, and kept
+    // out of backups.
+    NSDataWritingOptions options = NSDataWritingAtomic | NSDataWritingFileProtectionComplete;
+    [directory setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
     [indexData writeToURL:[directory URLByAppendingPathComponent:@"index.json"] options:options error:nil];
 
     UIApplication *application = UIApplication.sharedApplication;
@@ -906,6 +913,9 @@ static BOOL previousRunEndedUncleanly(void) {
         NSString *note = ending.length > 0 ?
             [NSString stringWithFormat:@"Previous session ended: %@. Screen saved %@; its programs are no longer running", ending, saved] :
             [NSString stringWithFormat:@"Previous session ended. Screen saved %@; its programs are no longer running", saved];
+        // Back in the directory it was in, if that still exists (the login
+        // profile checks).
+        self.pendingStartDirectory = [entry[@"cwd"] isKindOfClass:NSString.class] ? entry[@"cwd"] : nil;
         TerminalSession *session = [self openSessionPreparing:^(TerminalSession *opened) {
             if (custom)
                 opened.customTitle = title;
@@ -914,6 +924,7 @@ static BOOL previousRunEndedUncleanly(void) {
             if (snapshot.length > 0)
                 [opened.terminal restoreSnapshot:snapshot note:note];
         }];
+        self.pendingStartDirectory = nil;
         if ([entry[@"id"] isEqual:index[@"active"]])
             active = session;
     }
@@ -1241,7 +1252,38 @@ static BOOL previousRunEndedUncleanly(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![TerminalKeyBar.keys isEqualToArray:self.extraKeys])
             [self reloadExtraKeys];
+        [self askAboutGuestKeys];
     });
+}
+
+// A key bar written by a Linux program takes effect only once the user has
+// seen what its keys send. Asked once per different layout.
+- (void)askAboutGuestKeys {
+    NSArray<NSDictionary<NSString *, NSString *> *> *pending = TerminalKeyBar.pendingGuestKeys;
+    if (pending == nil || [pending isEqual:self.askedGuestKeys] || self.presentedViewController != nil ||
+        self.view.window == nil)
+        return;
+    self.askedGuestKeys = pending;
+    NSMutableArray<NSString *> *lines = [NSMutableArray new];
+    for (NSDictionary *entry in pending) {
+        if (lines.count == 12) {
+            [lines addObject:[NSString stringWithFormat:@"and %lu more", (unsigned long) (pending.count - 12)]];
+            break;
+        }
+        [lines addObject:[NSString stringWithFormat:@"%@  →  %@", entry[@"label"], entry[@"sends"]]];
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Key Bar Changed by a Linux Program"
+                                                                   message:[NSString stringWithFormat:@"Use these keys? Each shows its label and what it sends.\n\n%@",
+                                                                            [lines componentsJoinedByString:@"\n"]]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Keep Current Keys" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        [TerminalKeyBar acceptGuestKeys:NO];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Use New Keys" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [TerminalKeyBar acceptGuestKeys:YES];
+        [self reloadExtraKeys];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)reloadExtraKeys {

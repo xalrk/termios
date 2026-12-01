@@ -1,0 +1,79 @@
+"""Checks the JSON printed by the Termux:API compatibility commands: it parses
+and has Termux's field names, with null where iOS has no value.
+
+usage: python3 -I check_json.py OUT
+"""
+import json
+import sys
+
+out = sys.argv[1] + "/json/"
+problems = []
+
+
+def load(name, lines=False):
+    with open(out + name + ".out", encoding="utf-8") as f:
+        text = f.read()
+    try:
+        return [json.loads(l) for l in text.splitlines() if l.strip()] if lines else json.loads(text)
+    except ValueError as e:
+        problems.append("%s: not JSON (%s): %r" % (name, e, text[:200]))
+        return None
+
+
+def keys(name, value, wanted):
+    if not isinstance(value, dict):
+        problems.append("%s: not an object" % name)
+        return
+    missing = [k for k in wanted if k not in value]
+    if missing:
+        problems.append("%s: missing %s" % (name, missing))
+
+
+# Termux leaves out battery fields it has no value for; so does TermiOS.
+battery = load("battery-status")
+if battery != {"status": "CHARGING", "percentage": 85}:
+    problems.append("battery-status: %r" % battery)
+
+for name, wanted in [("dialog-confirm", {"code": -1, "text": "yes"}), ("dialog-text", {"code": -1, "text": "typed text"}),
+                     ("dialog-radio", {"code": -1, "text": "b", "index": 1})]:
+    value = load(name)
+    if value != wanted:
+        problems.append("%s: %r, expected %r" % (name, value, wanted))
+
+with open(out + "dialog-list.out", encoding="utf-8") as f:
+    if not f.read().startswith("confirm - "):
+        problems.append("dialog -l lists the widgets as Termux does")
+
+engines = load("tts-engines")
+if not (isinstance(engines, list) and engines and set(engines[0]) == {"name", "label", "default"}):
+    problems.append("tts-engines: %r" % engines)
+
+location = load("location")
+keys("location", location, ["latitude", "longitude", "altitude", "accuracy", "vertical_accuracy", "bearing",
+                            "speed", "elapsedMs", "provider"])
+if location and (location["latitude"] != 51.5 or location["provider"] is not None):
+    problems.append("location values: %r" % location)
+
+sensors = load("sensor-list")
+keys("sensor-list", sensors, ["sensors"])
+readings = load("sensor", lines=True)
+if readings:
+    reading = readings[0]
+    keys("sensor", reading, ["Accelerometer", "Gyroscope", "Proximity"])
+    values = reading.get("Accelerometer", {}).get("values") or []
+    if len(values) != 3 or any(abs(a - b) > 1e-3 for a, b in zip(values, [4.903325, -9.80665, 0])):
+        problems.append("sensor accelerometer in m/s^2: %r" % reading.get("Accelerometer"))
+
+fingerprint = load("fingerprint")
+keys("fingerprint", fingerprint, ["errors", "failed_attempts", "auth_result"])
+if fingerprint and fingerprint["auth_result"] != "AUTH_RESULT_SUCCESS":
+    problems.append("fingerprint: %r" % fingerprint)
+
+with open(out + "speech-to-text.out", encoding="utf-8") as f:
+    if f.read() != "hello world\n":
+        problems.append("speech-to-text prints the text")
+
+if problems:
+    print("\n".join("FAIL " + p for p in problems))
+    sys.exit(1)
+print("JSON OK")

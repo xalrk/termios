@@ -204,7 +204,7 @@ for row in "${BENCH_ROWS[@]}"; do
         p95=$(echo "$stats"  | grep -o 'p95=[0-9]*'  | cut -d= -f2)
         min=$(echo "$stats"  | grep -o 'min=[0-9]*'  | cut -d= -f2)
         max=$(echo "$stats"  | grep -o 'max=[0-9]*'  | cut -d= -f2)
-        n=$(echo "$stats"    | grep -o 'n=[0-9]*'    | cut -d= -f2)
+        n=$(echo "$stats"    | grep -o '\bn=[0-9]*'  | cut -d= -f2)  # not the n= inside min=
         printf '| %s | %s | %s | %s | %s | %s | %s |\n' \
             "$name" "$p5" "$p50" "$p95" "$min" "$max" "$n"
     fi

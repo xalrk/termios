@@ -122,7 +122,10 @@ notty:
 static int real_tty_write(struct tty *tty, const void *buf, size_t len, bool UNUSED(blocking)) {
     if (tty->num != REAL_TTY_NUM)
         return len;
-    return write(STDOUT_FILENO, buf, len);
+    ssize_t res = write(STDOUT_FILENO, buf, len);
+    if (res < 0)
+        return errno_map(); // a raw -1 reads as EPERM in the guest
+    return res;
 }
 
 void real_tty_reset_term() {

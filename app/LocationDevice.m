@@ -28,6 +28,9 @@ static void run_on_main(dispatch_block_t block) {
 }
 
 static BOOL reduced_accuracy = YES;
+// Bumped when location data is withdrawn: files opened before then fail with
+// EIO and no longer count as readers.
+static atomic_uint data_generation;
 
 @interface LocationTracker : NSObject <CLLocationManagerDelegate>
 
@@ -43,11 +46,15 @@ static BOOL reduced_accuracy = YES;
 @property lock_t lock;
 @property cond_t updateCond;
 @property int readers;
+// The keep-alive holds this tracker: only then may updates continue in the
+// background. A guest reader alone gets updates while the app is on screen
+// or kept alive for another reason, and never keeps the app running itself.
+@property BOOL heldByKeepalive;
 @property BOOL updating;
 @property BOOL paused;
 @property int lastError;
 
-- (int)waitForUpdate;
+- (int)waitForUpdate:(unsigned)generation;
 - (CLLocation *)latestLocation;
 - (void)refresh;
 
@@ -84,7 +91,6 @@ static __weak LocationTracker *shared_tracker;
         cond_init(&_updateCond);
         self.locationManager = [CLLocationManager new];
         self.locationManager.delegate = self;
-        self.locationManager.allowsBackgroundLocationUpdates = YES;
         // A paused app with when-in-use permission gets no more updates until
         // it is launched again, and is suspended meanwhile.
         self.locationManager.pausesLocationUpdatesAutomatically = NO;
@@ -118,14 +124,30 @@ static __weak LocationTracker *shared_tracker;
             reduced_accuracy ? kCLLocationAccuracyThreeKilometers : kCLLocationAccuracyHundredMeters;
     if (self.locationManager.desiredAccuracy != accuracy)
         self.locationManager.desiredAccuracy = accuracy;
+    if (self.locationManager.allowsBackgroundLocationUpdates != self.heldByKeepalive)
+        self.locationManager.allowsBackgroundLocationUpdates = self.heldByKeepalive;
     if (!self.updating) {
         [self.locationManager startUpdatingLocation];
         self.updating = YES;
     }
     if (@available(iOS 17.0, *)) {
-        if (self.backgroundSession == nil && app_in_foreground())
+        if (!self.heldByKeepalive && self.backgroundSession != nil) {
+            [(CLBackgroundActivitySession *) self.backgroundSession invalidate];
+            self.backgroundSession = nil;
+        } else if (self.heldByKeepalive && self.backgroundSession == nil && app_in_foreground()) {
             self.backgroundSession = [CLBackgroundActivitySession backgroundActivitySession];
+        }
     }
+}
+
+// Main thread. Wakes readers waiting for an update so they see the
+// withdrawal, and stops counting them.
+- (void)revokeReaders {
+    lock(&_lock);
+    notify(&_updateCond);
+    unlock(&_lock);
+    self.readers = 0;
+    [self refresh];
 }
 
 - (void)readerOpened {
@@ -133,8 +155,9 @@ static __weak LocationTracker *shared_tracker;
     [self refresh];
 }
 
-- (void)readerClosed {
-    if (self.readers > 0)
+- (void)readerClosed:(unsigned)generation {
+    // A reader from before a withdrawal was already uncounted.
+    if (generation == atomic_load(&data_generation) && self.readers > 0)
         self.readers--;
     [self refresh];
 }
@@ -185,11 +208,15 @@ static __weak LocationTracker *shared_tracker;
     return location;
 }
 
-- (int)waitForUpdate {
+- (int)waitForUpdate:(unsigned)generation {
     lock(&_lock);
     CLLocation *oldLatest = self.latest;
     int err = 0;
     while (self.latest == oldLatest) {
+        if (atomic_load(&data_generation) != generation) {
+            err = _EIO;
+            break;
+        }
         err = wait_for(&_updateCond, &_lock, NULL);
         if (err < 0)
             break;
@@ -206,6 +233,7 @@ static __weak LocationTracker *shared_tracker;
 }
 
 @property LocationTracker *tracker;
+@property unsigned generation;
 
 - (ssize_t)readIntoBuffer:(void *)buf size:(size_t)size;
 
@@ -216,6 +244,7 @@ static __weak LocationTracker *shared_tracker;
 - (instancetype)init {
     if (self = [super init]) {
         __block LocationTracker *tracker;
+        self.generation = atomic_load(&data_generation);
         run_on_main(^{
             tracker = [LocationTracker instance];
             [tracker readerOpened];
@@ -232,18 +261,21 @@ static __weak LocationTracker *shared_tracker;
     _tracker = nil;
     if (tracker != nil) {
         void *owned = (__bridge_retained void *) tracker;
+        unsigned generation = _generation;
         tracker = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [(__bridge LocationTracker *) owned readerClosed];
+            [(__bridge LocationTracker *) owned readerClosed:generation];
             CFRelease(owned);
         });
     }
 }
 
 - (int)waitForUpdate {
+    if (atomic_load(&data_generation) != self.generation)
+        return _EIO;
     if (buffer != nil)
         return 0;
-    int err = [self.tracker waitForUpdate];
+    int err = [self.tracker waitForUpdate:self.generation];
     if (err < 0)
         return err;
     CLLocation *location = [self.tracker latestLocation];
@@ -273,6 +305,13 @@ static __weak LocationTracker *shared_tracker;
 
 static atomic_bool data_allowed;
 bool (*location_data_permission)(void);
+
+void location_data_revoke(void) {
+    atomic_fetch_add(&data_generation, 1);
+    run_on_main(^{
+        [shared_tracker revokeReaders];
+    });
+}
 
 void location_data_allow(bool allowed) {
     atomic_store(&data_allowed, allowed);
@@ -320,8 +359,12 @@ void location_keepalive_set(bool enabled) {
         if (enabled) {
             if (keepalive_tracker == nil)
                 keepalive_tracker = [LocationTracker instance];
+            keepalive_tracker.heldByKeepalive = YES;
             [keepalive_tracker refresh];
-        } else {
+        } else if (keepalive_tracker != nil) {
+            // Readers may keep the tracker, without background updates.
+            keepalive_tracker.heldByKeepalive = NO;
+            [keepalive_tracker refresh];
             keepalive_tracker = nil;
         }
     });

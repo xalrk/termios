@@ -59,6 +59,11 @@ struct poll_fd {
     // poll_wakeup walks fd->poll_fds under fd->poll_lock, so the tty input
     // thread would race the free and crash. Written under poll->lock.
     bool oneshot_fired;
+    // The host poller cannot watch this host fd (see host_fd_unpollable in
+    // fs/poll.c). Only poll/select registrations get here; they report the
+    // fd ready for reading and writing, as Linux does for files without a
+    // poll operation. Set once at registration.
+    bool host_unpollable;
 
     // locked by containing struct fd
     struct poll *poll;
@@ -90,6 +95,12 @@ struct poll *poll_create(void);
 // Linux epoll semantics; fd_no is the guest fd number the caller used.
 bool poll_has_fd(struct poll *poll, struct fd *fd, int fd_no);
 int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
+// poll_add_fd with flags. POLL_ADD_ALLOW_UNPOLLABLE is for poll/select: a host
+// fd the host poller refuses (regular file, directory, /dev/null, ...) is
+// accepted and always reported ready. Without it (epoll) such an fd fails
+// with EPERM, as epoll_ctl does on Linux.
+#define POLL_ADD_ALLOW_UNPOLLABLE 1
+int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info, int flags);
 int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info);
 int poll_del_fd(struct poll *poll, struct fd *fd, int fd_no);
 // Indicates that the specified events have been triggered. Each call will

@@ -848,19 +848,7 @@ static inline bool syscall_should_surface_eintr(void) {
 }
 
 // Fast path for read (syscall 63) - small buffers only
-static inline int fast_read(struct cpu_state *cpu) {
-    fd_t fd_no = (fd_t)cpu->regs[0];
-    addr_t buf_addr = (addr_t)cpu->regs[1];
-    dword_t size = (dword_t)cpu->regs[2];
-
-    // Fast path condition: small buffer (≤ 4KB) and realfs fd
-    if (size > 4096)
-        return -1;
-
-    struct fd *fd = f_get(fd_no);
-    if (fd == NULL || fd->ops != &realfs_fdops || fsnotify_active())
-        return -1;
-
+static int fast_read_retained(struct fd *fd, addr_t buf_addr, dword_t size) {
     // Direct host read. Retry spurious host EINTR, but surface guest signals
     // (especially exit_group SIGKILL) so helper threads blocked in pipes can
     // leave cleanly instead of being detached by the exit safety valve.
@@ -881,9 +869,7 @@ static inline int fast_read(struct cpu_state *cpu) {
 
     return res;
 }
-
-// Fast path for write (syscall 64) - small buffers only
-static inline int fast_write(struct cpu_state *cpu) {
+static inline int fast_read(struct cpu_state *cpu) {
     fd_t fd_no = (fd_t)cpu->regs[0];
     addr_t buf_addr = (addr_t)cpu->regs[1];
     dword_t size = (dword_t)cpu->regs[2];
@@ -892,10 +878,22 @@ static inline int fast_write(struct cpu_state *cpu) {
     if (size > 4096)
         return -1;
 
-    struct fd *fd = f_get(fd_no);
-    if (fd == NULL || fd->ops != &realfs_fdops || fsnotify_active())
+    // Hold the open file for the whole call: another thread may close the
+    // descriptor meanwhile (the slow path does the same).
+    struct fd *fd = f_get_retained(fd_no);
+    if (fd == NULL)
         return -1;
+    if (fd->ops != &realfs_fdops || fsnotify_active()) {
+        fd_close(fd);
+        return -1;
+    }
+    int res = fast_read_retained(fd, buf_addr, size);
+    fd_close(fd);
+    return res;
+}
 
+// Fast path for write (syscall 64) - small buffers only
+static int fast_write_retained(struct fd *fd, addr_t buf_addr, dword_t size) {
     // Copy from guest memory
     char buf[4096];
     if (user_read(buf_addr, buf, size))
@@ -914,5 +912,27 @@ static inline int fast_write(struct cpu_state *cpu) {
     if (res < 0)
         return errno_map();
 
+    return res;
+}
+static inline int fast_write(struct cpu_state *cpu) {
+    fd_t fd_no = (fd_t)cpu->regs[0];
+    addr_t buf_addr = (addr_t)cpu->regs[1];
+    dword_t size = (dword_t)cpu->regs[2];
+
+    // Fast path condition: small buffer (≤ 4KB) and realfs fd
+    if (size > 4096)
+        return -1;
+
+    // Hold the open file for the whole call: another thread may close the
+    // descriptor meanwhile (the slow path does the same).
+    struct fd *fd = f_get_retained(fd_no);
+    if (fd == NULL)
+        return -1;
+    if (fd->ops != &realfs_fdops || fsnotify_active()) {
+        fd_close(fd);
+        return -1;
+    }
+    int res = fast_write_retained(fd, buf_addr, size);
+    fd_close(fd);
     return res;
 }

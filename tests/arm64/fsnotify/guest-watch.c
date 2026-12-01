@@ -558,6 +558,16 @@ static ssize_t bounded_read(int fd, void *buf, size_t size) {
     return n;
 }
 
+static char thread_path[600];
+
+static void *close_then_create(void *arg) {
+    usleep(100000);
+    close(*(int *) arg);
+    usleep(100000);
+    write_file(thread_path, "x");
+    return NULL;
+}
+
 static void *delayed_create(void *arg) {
     usleep(100000);
     write_file(arg, "late");
@@ -572,7 +582,6 @@ static void t_wakeups(void) {
     printf("watch: %d\n", wd);
     // A child process with its own instance blocks in read() while one of
     // its threads creates a file; the parent's instance sees the same event.
-    static char thread_path[600];
     snprintf(thread_path, sizeof(thread_path), "%s", p("w/thread"));
     char buf[4096] __attribute__((aligned(8)));
     pid_t tchild = fork();
@@ -589,6 +598,21 @@ static void t_wakeups(void) {
             print_event((struct inotify_event *) buf);
         if (pc == 0)
             pthread_join(t, NULL);
+        // Another thread closes the descriptor while this one is blocked in
+        // read(): as on Linux, the read keeps the instance alive and returns
+        // the next event.
+        pthread_t closer;
+        static int shared_fd;
+        shared_fd = cfd;
+        snprintf(thread_path, sizeof(thread_path), "%s", p("w/after-close"));
+        pc = pthread_create(&closer, NULL, close_then_create, &shared_fd);
+        n = bounded_read(cfd, buf, sizeof(buf));
+        printf("blocked read after another thread closed the descriptor: %zd\n", n);
+        if (n > 0)
+            print_event((struct inotify_event *) buf);
+        if (pc == 0)
+            pthread_join(closer, NULL);
+        unlink(thread_path);
         fflush(stdout);
         _exit(0);
     }

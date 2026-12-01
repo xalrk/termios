@@ -29,6 +29,17 @@ extern NSString *const TerminalBellNotification;
 // the shared function behind termios-notify; connect them at merge.
 void TerminalPostGuestNotification(NSString *title, NSString *body);
 
+// Phone features terminal output can reach.
+typedef enum {
+    TerminalCapabilityClipboardWrite,
+    TerminalCapabilityClipboardRead,
+    TerminalCapabilityNotify,
+} TerminalCapability;
+// Whether the app's permission policy lets terminal output use a feature
+// now, without ever asking: off, ask-level and safe mode all mean no, and
+// rate limits apply. Always YES in builds without the policy broker.
+BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail);
+
 @interface Terminal : NSObject
 
 + (Terminal *)terminalWithType:(int)type number:(int)number;

@@ -30,10 +30,6 @@
 #define INSTALL_CONFIRM_DELAY 0.6
 #define INSTALL_OPEN_TIMEOUT 10
 #define INSTALL_RETURN_WAIT 120
-#define INSTALL_PLIST_LIMIT ((uint32_t) 4 << 20)
-// Compressed Info.plist files are small; a bound on the input bounds what
-// inflating can produce (zlib expands at most about 1,032 times).
-#define INSTALL_PLIST_COMPRESSED_LIMIT ((uint32_t) 64 << 10)
 #define INSTALL_HEADER_DEADLINE 5
 #define INSTALL_JOIN_LIMIT 3
 #define INSTALL_REQUEST_LIMIT 8192
@@ -41,129 +37,8 @@
 
 // --- Package inspection ---
 
-static uint16_t read16(const uint8_t *p) { return (uint16_t) (p[0] | p[1] << 8); }
-static uint32_t read32(const uint8_t *p) { return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24; }
-
-static bool read_at(int fd, void *buffer, size_t size, off_t offset) {
-    return pread(fd, buffer, size, offset) == (ssize_t) size;
-}
-
-// Reads the zip's whole central directory and returns the property list of
-// its one Payload/NAME.app/Info.plist. An archive an installer could read
-// differently is refused: duplicate entry names, more than one app folder,
-// names with "..", a leading "/" or a backslash, or an end record whose
-// comment does not reach the end of the file. ZIP64 archives are not
-// supported.
-static NSDictionary *package_info(int fd, NSString **folder, NSString **error) {
-    struct stat info;
-    if (fstat(fd, &info) != 0) {
-        *error = @"cannot read the package";
-        return nil;
-    }
-    off_t size = info.st_size;
-    size_t tail_size = (size_t) (size < 65557 ? size : 65557);
-    uint8_t *tail = malloc(tail_size);
-    NSDictionary *plist = nil;
-    *error = @"not a zip archive";
-    if (tail != NULL && tail_size >= 22 && read_at(fd, tail, tail_size, size - (off_t) tail_size)) {
-        for (size_t i = tail_size - 22 + 1; i-- > 0;) {
-            if (read32(tail + i) != 0x06054b50)
-                continue;
-            if (i + 22 + read16(tail + i + 20) != tail_size) {
-                *error = @"damaged package (data after the end of the archive)";
-                break;
-            }
-            uint16_t entries = read16(tail + i + 10);
-            uint32_t directory_size = read32(tail + i + 12), directory_offset = read32(tail + i + 16);
-            if ((off_t) directory_offset + directory_size > size || directory_size > (32u << 20))
-                break;
-            uint8_t *directory = malloc(directory_size);
-            if (directory == NULL || !read_at(fd, directory, directory_size, directory_offset)) {
-                free(directory);
-                break;
-            }
-            *error = @"no Payload/NAME.app/Info.plist in the package";
-            NSMutableSet<NSString *> *names = [NSMutableSet set], *apps = [NSMutableSet set];
-            NSString *problem = nil;
-            size_t at = 0;
-            for (uint16_t e = 0; e < entries && at + 46 <= directory_size && read32(directory + at) == 0x02014b50; e++) {
-                uint16_t method = read16(directory + at + 10);
-                uint32_t compressed = read32(directory + at + 20), uncompressed = read32(directory + at + 24);
-                uint16_t name_length = read16(directory + at + 28), extra = read16(directory + at + 30),
-                        comment = read16(directory + at + 32);
-                uint32_t local = read32(directory + at + 42);
-                if (at + 46 + name_length > directory_size)
-                    break;
-                NSString *name = [[NSString alloc] initWithBytes:directory + at + 46 length:name_length
-                                                        encoding:NSUTF8StringEncoding];
-                at += 46 + (size_t) name_length + extra + comment;
-                NSArray<NSString *> *parts = [name componentsSeparatedByString:@"/"];
-                if (name == nil || [name hasPrefix:@"/"] || [name containsString:@"\\"] ||
-                        [parts containsObject:@".."]) {
-                    problem = @"an entry name is not a plain relative path";
-                    break;
-                }
-                if ([names containsObject:name]) {
-                    problem = @"the package lists an entry twice";
-                    break;
-                }
-                [names addObject:name];
-                if (parts.count >= 2 && [parts[0] isEqualToString:@"Payload"] && [parts[1] hasSuffix:@".app"])
-                    [apps addObject:parts[1]];
-                if (apps.count > 1) {
-                    problem = @"the package contains more than one app";
-                    break;
-                }
-                if (parts.count != 3 || ![parts[0] isEqualToString:@"Payload"] || ![parts[1] hasSuffix:@".app"] ||
-                        parts[1].length <= 4 || ![parts[2] isEqualToString:@"Info.plist"])
-                    continue;
-                if (plist != nil)
-                    continue;
-                uint8_t header[30];
-                if (compressed > INSTALL_PLIST_LIMIT || uncompressed > INSTALL_PLIST_LIMIT ||
-                        (method == 8 && compressed > INSTALL_PLIST_COMPRESSED_LIMIT) ||
-                        !read_at(fd, header, sizeof(header), local) || read32(header) != 0x04034b50) {
-                    problem = @"damaged package, or an Info.plist that is too large";
-                    break;
-                }
-                off_t data_offset = (off_t) local + 30 + read16(header + 26) + read16(header + 28);
-                NSMutableData *data = [NSMutableData dataWithLength:compressed];
-                if (!read_at(fd, data.mutableBytes, compressed, data_offset)) {
-                    problem = @"damaged package";
-                    break;
-                }
-                NSData *content = nil;
-                if (method == 0) {
-                    content = data;
-                } else if (method == 8) {
-                    if (@available(iOS 13.0, *))
-                        content = [data decompressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:nil];
-                }
-                if (content.length > INSTALL_PLIST_LIMIT)
-                    content = nil;
-                id parsed = content != nil ? [NSPropertyListSerialization propertyListWithData:content
-                        options:NSPropertyListImmutable format:nil error:nil] : nil;
-                if (![parsed isKindOfClass:NSDictionary.class] ||
-                        ![parsed[@"CFBundleIdentifier"] isKindOfClass:NSString.class]) {
-                    problem = @"the package's Info.plist cannot be read";
-                    break;
-                }
-                plist = parsed;
-                *folder = parts[1];
-            }
-            free(directory);
-            if (problem != nil) {
-                plist = nil;
-                *error = problem;
-            } else if (plist != nil) {
-                *error = nil;
-            }
-            break;
-        }
-    }
-    free(tail);
-    return plist;
-}
+// The package inspection lives in GuestPure.m (guest_package_info), where
+// the unit tests reach it.
 
 // --- HTTP listener ---
 
@@ -290,40 +165,10 @@ static void respond(int fd, const char *status) {
             break;
     }
     request[used] = '\0';
-    char method[8] = "", target[512] = "";
-    if (sscanf(request, "%7s %511s", method, target) != 2) {
-        respond(fd, "400 Bad Request");
-        return;
-    }
-    if (strcmp(method, "GET") != 0) {
-        respond(fd, "405 Method Not Allowed");
-        return;
-    }
-    // Only an exact Host (no DNS rebinding), and none of the headers browsers
-    // add to page-initiated requests. The random path is what keeps web pages
-    // out; these checks are a second line.
-    NSString *text = [[NSString alloc] initWithBytes:request length:used encoding:NSISOLatin1StringEncoding];
-    NSString *host = nil;
-    bool origin = false;
-    for (NSString *line in [text componentsSeparatedByString:@"\r\n"]) {
-        NSRange colon = [line rangeOfString:@":"];
-        if (colon.location == NSNotFound)
-            continue;
-        NSString *field = [line substringToIndex:colon.location].lowercaseString;
-        NSString *value = [[line substringFromIndex:colon.location + 1]
-                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        if ([field isEqualToString:@"host"])
-            host = value;
-        else if ([field isEqualToString:@"origin"] || [field isEqualToString:@"referer"] ||
-                [field hasPrefix:@"sec-fetch-"])
-            origin = true;
-    }
-    if (![host isEqualToString:self.host] || origin) {
-        respond(fd, "403 Forbidden");
-        return;
-    }
-    if (strcmp(target, self.route.UTF8String) != 0) {
-        respond(fd, "404 Not Found");
+    int verdict = guest_package_request(request, used, self.host.UTF8String, self.route.UTF8String);
+    if (verdict != 200) {
+        respond(fd, verdict == 405 ? "405 Method Not Allowed" : verdict == 403 ? "403 Forbidden" :
+                verdict == 404 ? "404 Not Found" : "400 Bad Request");
         return;
     }
     atomic_fetch_add(&requests, 1);
@@ -523,7 +368,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         // bytes served are the bytes confirmed, whatever happens to the path.
         int package = open(copy.path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
         NSString *folder = nil;
-        NSDictionary *plist = package >= 0 ? package_info(package, &folder, &error) : nil;
+        NSDictionary *plist = package >= 0 ? guest_package_info(package, &folder, &error) : nil;
         NSString *digest = plist != nil ? sha256_hex(package) : nil;
         if (plist == nil || digest == nil) {
             if (package >= 0)

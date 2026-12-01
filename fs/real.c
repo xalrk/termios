@@ -520,9 +520,10 @@ ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t
 }
 
 int realfs_getpath(struct fd *fd, char *buf) {
+    errno = 0;
     int err = platform_fd_get_path(fd->real_fd, buf, MAX_PATH);
     if (err < 0)
-        return err;
+        return errno != 0 ? errno_map() : _ENAMETOOLONG; // not the raw -1 (EPERM)
 
     /* For bind-mounted dirs, F_GETPATH resolves symlinks and returns the
      * host persistent path (e.g. /Users/.../MinisChat/minis/<sid>/attachments).
@@ -530,13 +531,9 @@ int realfs_getpath(struct fd *fd, char *buf) {
      * Detect and translate back to the Linux path. */
     char linux_path[MAX_PATH];
     if (fakefs_bind_mount_resolve_path(buf, linux_path, sizeof(linux_path))) {
-        if (strstr(buf, "minis") != NULL)
-            fprintf(stderr, "realfs_getpath: bind_mount_resolve OK: \"%s\" -> \"%s\"\n", buf, linux_path);
         strlcpy(buf, linux_path, MAX_PATH);
         return 0;
     }
-    if (strstr(buf, "minis") != NULL)
-        fprintf(stderr, "realfs_getpath: bind_mount_resolve MISS: F_GETPATH=\"%s\" source=\"%s\"\n", buf, fd->mount->source);
 
     if (strcmp(fd->mount->source, "/") != 0 || strcmp(buf, "/") == 0) {
         size_t source_len = strlen(fd->mount->source);
@@ -553,9 +550,11 @@ int realfs_getpath(struct fd *fd, char *buf) {
              * Strip /private prefix + mount->source from buf. */
             memmove(buf, buf + 8 + source_len, MAX_PATH - 8 - source_len);
         } else {
-            /* Path is outside mount source (stale bind mount symlink resolved
-             * by F_GETPATH). Return root as a safe fallback. */
-            strcpy(buf, "/");
+            /* Outside the root and every bind mount: a folder that was
+             * unmounted, or moved away by another app. Answering "/" would
+             * make relative paths of a process working there act on the
+             * guest root; like a deleted directory on Linux, it has no path. */
+            return _ENOENT;
         }
     }
     return 0;
@@ -765,7 +764,9 @@ int realfs_flock(struct fd *fd, int operation) {
     if (operation & LOCK_EX_) real_op |= LOCK_EX;
     if (operation & LOCK_UN_) real_op |= LOCK_UN;
     if (operation & LOCK_NB_) real_op |= LOCK_NB;
-    return flock(fd->real_fd, real_op);
+    if (flock(fd->real_fd, real_op) < 0)
+        return errno_map(); // a raw -1 reads as EPERM in the guest
+    return 0;
 }
 
 int realfs_statfs(struct mount *mount, struct statfsbuf *stat) {

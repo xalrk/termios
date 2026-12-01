@@ -358,6 +358,7 @@
 		BA5E000100000000000000B1 /* GapDetector.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000100000000000000A1 /* GapDetector.c */; };
 		BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000300000000000000A1 /* KeepAlivePolicy.c */; };
 		BA5E000700000000000000B1 /* KeepAlive.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000700000000000000A1 /* KeepAlive.m */; };
+		F5A1E00200000000000000B1 /* FsnotifyBackend.m in Sources */ = {isa = PBXBuildFile; fileRef = F5A1E00200000000000000A1 /* FsnotifyBackend.m */; };
 		BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000800000000000000A1 /* KeepAliveAudio.m */; };
 		BA5E000A00000000000000B1 /* SessionJournal.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000A00000000000000A1 /* SessionJournal.m */; };
 		BA5E000C00000000000000B1 /* NotifyStore.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000C00000000000000A1 /* NotifyStore.m */; };
@@ -367,6 +368,7 @@
 		A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */; };
 		A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */ = {isa = PBXBuildFile; fileRef = A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */; };
 		A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */ = {isa = PBXBuildFile; fileRef = A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */; };
+		A100005BB7C3D2E1F0A9B801 /* termux-compat.sh in Resources */ = {isa = PBXBuildFile; fileRef = A100005AB7C3D2E1F0A9B801 /* termux-compat.sh */; };
 		A1000031B7C3D2E1F0A9B801 /* GuestMedia.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */; };
 		A1000041B7C3D2E1F0A9B801 /* GuestSystem.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */; };
 		A1000043B7C3D2E1F0A9B801 /* GuestAudio.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */; };
@@ -383,6 +385,8 @@
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
 		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
 		5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00007 /* GuestCommandPolicy.c */; };
+		BA5E000E00000000000000B1 /* SafeFile.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000E00000000000000A1 /* SafeFile.c */; };
+		BA5E001000000000000000B1 /* JournalRecord.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E001000000000000000A1 /* JournalRecord.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -942,6 +946,8 @@
 		BA5E000500000000000000A1 /* KeepAlive.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAlive.h; sourceTree = "<group>"; };
 		BA5E000600000000000000A1 /* KeepAliveInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = KeepAliveInternal.h; sourceTree = "<group>"; };
 		BA5E000700000000000000A1 /* KeepAlive.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAlive.m; sourceTree = "<group>"; };
+		F5A1E00100000000000000A1 /* FsnotifyBackend.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = FsnotifyBackend.h; sourceTree = "<group>"; };
+		F5A1E00200000000000000A1 /* FsnotifyBackend.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = FsnotifyBackend.m; sourceTree = "<group>"; };
 		BA5E000800000000000000A1 /* KeepAliveAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeepAliveAudio.m; sourceTree = "<group>"; };
 		BA5E000900000000000000A1 /* SessionJournal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionJournal.h; sourceTree = "<group>"; };
 		BA5E000A00000000000000A1 /* SessionJournal.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionJournal.m; sourceTree = "<group>"; };
@@ -954,6 +960,7 @@
 		A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebDriver.js; sourceTree = "<group>"; };
 		A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.javascript; path = GuestWebPage.js; sourceTree = "<group>"; };
 		A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = "termios-selftest.sh"; sourceTree = "<group>"; };
+		A100005AB7C3D2E1F0A9B801 /* termux-compat.sh */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.script.sh; path = "termux-compat.sh"; sourceTree = "<group>"; };
 		A1000030B7C3D2E1F0A9B801 /* GuestMedia.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestMedia.m; sourceTree = "<group>"; };
 		A1000040B7C3D2E1F0A9B801 /* GuestSystem.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestSystem.m; sourceTree = "<group>"; };
 		A1000042B7C3D2E1F0A9B801 /* GuestAudio.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestAudio.m; sourceTree = "<group>"; };
@@ -972,6 +979,10 @@
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
 		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
 		5EC011010000000000A00007 /* GuestCommandPolicy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = GuestCommandPolicy.c; sourceTree = "<group>"; };
+		BA5E000E00000000000000A1 /* SafeFile.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SafeFile.c; sourceTree = "<group>"; };
+		BA5E000F00000000000000A1 /* SafeFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SafeFile.h; sourceTree = "<group>"; };
+		BA5E001000000000000000A1 /* JournalRecord.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = JournalRecord.m; sourceTree = "<group>"; };
+		BA5E001100000000000000A1 /* JournalRecord.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = JournalRecord.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1555,6 +1566,7 @@
 				A1000020B7C3D2E1F0A9B801 /* GuestWebDriver.js */,
 				A1000022B7C3D2E1F0A9B801 /* GuestWebPage.js */,
 				A1000056B7C3D2E1F0A9B801 /* termios-selftest.sh */,
+				A100005AB7C3D2E1F0A9B801 /* termux-compat.sh */,
 				A1000012B7C3D2E1F0A9B801 /* GuestWeb.m */,
 				A100000FB7C3D2E1F0A9B801 /* GuestPure.h */,
 				A1000010B7C3D2E1F0A9B801 /* GuestPure.m */,
@@ -1567,6 +1579,8 @@
 				BA5E000600000000000000A1 /* KeepAliveInternal.h */,
 				BA5E000700000000000000A1 /* KeepAlive.m */,
 				BA5E000800000000000000A1 /* KeepAliveAudio.m */,
+				F5A1E00100000000000000A1 /* FsnotifyBackend.h */,
+				F5A1E00200000000000000A1 /* FsnotifyBackend.m */,
 				BA5E000900000000000000A1 /* SessionJournal.h */,
 				BA5E000A00000000000000A1 /* SessionJournal.m */,
 				BA5E000B00000000000000A1 /* NotifyStore.h */,
@@ -1579,6 +1593,10 @@
 				5EC011010000000000A00005 /* GuestPolicyViewController.m */,
 				5EC011010000000000A00006 /* GuestPermissionsCommand.m */,
 				5EC011010000000000A00007 /* GuestCommandPolicy.c */,
+				BA5E000E00000000000000A1 /* SafeFile.c */,
+				BA5E000F00000000000000A1 /* SafeFile.h */,
+				BA5E001000000000000000A1 /* JournalRecord.m */,
+				BA5E001100000000000000A1 /* JournalRecord.h */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -2144,6 +2162,7 @@
 				A1000021B7C3D2E1F0A9B801 /* GuestWebDriver.js in Resources */,
 				A1000023B7C3D2E1F0A9B801 /* GuestWebPage.js in Resources */,
 				A1000057B7C3D2E1F0A9B801 /* termios-selftest.sh in Resources */,
+				A100005BB7C3D2E1F0A9B801 /* termux-compat.sh in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -2723,6 +2742,7 @@
 				BA5E000300000000000000B1 /* KeepAlivePolicy.c in Sources */,
 				BA5E000700000000000000B1 /* KeepAlive.m in Sources */,
 				BA5E000800000000000000B1 /* KeepAliveAudio.m in Sources */,
+				F5A1E00200000000000000B1 /* FsnotifyBackend.m in Sources */,
 				BA5E000A00000000000000B1 /* SessionJournal.m in Sources */,
 				BA5E000C00000000000000B1 /* NotifyStore.m in Sources */,
 				BA5E000D00000000000000B1 /* GuestNotify.m in Sources */,
@@ -2733,6 +2753,8 @@
 				5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */,
 				5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */,
 				5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */,
+				BA5E000E00000000000000B1 /* SafeFile.c in Sources */,
+				BA5E001000000000000000B1 /* JournalRecord.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,

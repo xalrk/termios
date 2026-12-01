@@ -1,14 +1,16 @@
 // Keep-alive policy state machine (see KeepAlivePolicy.h).
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "KeepAlivePolicy.h"
 
-#define BATTERY_HYSTERESIS 0.05
+#define BATTERY_HYSTERESIS 5 // percentage points
+#define AUTO_MECHANISMS (KEEPALIVE_LOCATION | KEEPALIVE_AUDIO)
 
 void keepalive_settings_default(struct keepalive_settings *settings) {
     *settings = (struct keepalive_settings) {
-        .mechanisms = KEEPALIVE_ALL,
+        .mechanisms = AUTO_MECHANISMS,
         .automatic = true,
         .always = false,
         .persist = false,
@@ -24,21 +26,28 @@ void keepalive_policy_init(struct keepalive_policy *policy, const struct keepali
 
 static void update_trips(struct keepalive_policy *policy, const struct keepalive_conditions *conditions) {
     const struct keepalive_settings *settings = &policy->settings;
-    double floor = settings->low_battery_percent / 100.0;
     bool known = conditions->battery_level >= 0;
+    // UIDevice reports a float in steps of 0.01 (0.2f is 0.2000000030 as a
+    // double): compare whole percentages.
+    long percent = known ? lround(conditions->battery_level * 100) : -1;
     if (settings->low_battery_percent <= 0 || conditions->charging || !known) {
         policy->battery_tripped = false;
     } else if (policy->battery_tripped) {
-        if (conditions->battery_level >= floor + BATTERY_HYSTERESIS)
+        if (percent >= settings->low_battery_percent + BATTERY_HYSTERESIS)
             policy->battery_tripped = false;
-    } else if (conditions->battery_level <= floor) {
+    } else if (percent <= settings->low_battery_percent) {
         policy->battery_tripped = true;
     }
 
+    // Released at the limit, held again only two states lower (serious
+    // clears at nominal), so a phone hovering between two states does not
+    // restart the mechanisms each time.
     if (settings->thermal_limit >= KEEPALIVE_THERMAL_NEVER)
         policy->thermal_tripped = false;
-    else
-        policy->thermal_tripped = conditions->thermal_state >= settings->thermal_limit;
+    else if (conditions->thermal_state >= settings->thermal_limit)
+        policy->thermal_tripped = true;
+    else if (conditions->thermal_state <= settings->thermal_limit - 2)
+        policy->thermal_tripped = false;
 }
 
 void keepalive_policy_update(struct keepalive_policy *policy, const struct keepalive_conditions *conditions,
@@ -99,7 +108,7 @@ bool keepalive_parse_mode(const char *text, unsigned *mechanisms, bool *automati
         return true;
     }
     if (strcmp(text, "auto") == 0) {
-        *mechanisms = KEEPALIVE_ALL;
+        *mechanisms = AUTO_MECHANISMS;
         *automatic = true;
         return true;
     }
@@ -109,11 +118,16 @@ bool keepalive_parse_mode(const char *text, unsigned *mechanisms, bool *automati
         return true;
     }
     unsigned result = 0;
+    bool is_automatic = false;
     const char *cursor = text;
     for (;;) {
         const char *comma = strchr(cursor, ',');
         size_t length = comma != NULL ? (size_t) (comma - cursor) : strlen(cursor);
         bool found = false;
+        if (length == 4 && strncmp(cursor, "auto", 4) == 0) {
+            result |= AUTO_MECHANISMS;
+            is_automatic = found = true;
+        }
         for (size_t i = 0; i < MECHANISM_COUNT; i++) {
             if (strlen(mechanism_names[i].name) == length && strncmp(cursor, mechanism_names[i].name, length) == 0) {
                 result |= mechanism_names[i].mechanism;
@@ -127,7 +141,7 @@ bool keepalive_parse_mode(const char *text, unsigned *mechanisms, bool *automati
         cursor = comma + 1;
     }
     *mechanisms = result;
-    *automatic = false;
+    *automatic = is_automatic;
     return true;
 }
 
@@ -140,7 +154,7 @@ void keepalive_format_mode(unsigned mechanisms, bool automatic, char *buffer, si
         return;
     }
     if (automatic) {
-        snprintf(buffer, size, "auto");
+        snprintf(buffer, size, (mechanisms & KEEPALIVE_CONTINUED) ? "auto,continued" : "auto");
         return;
     }
     size_t used = 0;

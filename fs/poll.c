@@ -5,6 +5,9 @@
 #include <limits.h>
 #include <time.h>
 #include <sched.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "misc.h"
 #include "util/list.h"
 #include "kernel/errno.h"
@@ -73,8 +76,32 @@ static inline bool poll_fd_is_real(struct poll_fd *pollfd) {
     // but the host epoll backend rejects their registration with EPERM. Keep
     // them in the userspace readiness scan instead. Guest epoll_ctl has its
     // own explicit regular-file/directory rejection and remains unchanged.
+    if (pollfd->host_unpollable)
+        return false;
     mode_t_ type = pollfd->fd->type;
     return pollfd->fd->ops->poll == realfs_poll && type != S_IFREG && type != S_IFDIR;
+}
+
+// Host fds that the host poller cannot watch even though the guest fd type
+// does not say so: host stdio handed to the guest (an adhoc fd whose type is
+// not set) or a host device reached through realfs. On Linux, files without a
+// poll operation (regular files, directories, /dev/null, /dev/zero, ...) are
+// ready for reading and writing in poll/select, and epoll_ctl ADD refuses them
+// with EPERM. Linux hosts report this through epoll's own EPERM (checked at
+// registration). Darwin kqueue registration uses EV_RECEIPT and so never fails,
+// and Darwin poll() reports POLLNVAL for most non-tty devices, so classify by
+// type there to give the guest the same results.
+static bool host_fd_unpollable_by_type(int real_fd) {
+    struct stat st;
+    if (fstat(real_fd, &st) < 0)
+        return false;
+    if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
+        return true;
+#if !HAVE_EPOLL
+    if (S_ISCHR(st.st_mode) && !isatty(real_fd))
+        return true;
+#endif
+    return false;
 }
 
 // does not do its own locking
@@ -104,15 +131,24 @@ static int poll_real_types(struct poll *poll, struct fd *fd) {
 // types deletes the host registration. poll->lock must be held.
 static int poll_real_refresh(struct poll *poll, struct fd *fd) {
     int types = 0;
+    bool armed = false;
     struct poll_fd *pf, *first = NULL;
     list_for_each_entry(&poll->poll_fds, pf, fds) {
         if (pf->fd == fd) {
             if (first == NULL)
                 first = pf;
-            if (!pf->oneshot_fired)
+            if (!pf->oneshot_fired) {
                 types |= pf->types;
+                armed = true;
+            }
         }
     }
+    // Linux reports POLLERR and POLLHUP whether or not they were requested,
+    // so an armed registration always watches them, even one with no events
+    // at all (poll {fd, 0}, epoll_ctl ADD with events 0). Without this the
+    // empty union read as "delete" and the guest got the host's ENOENT.
+    if (armed)
+        types |= POLL_ERR | POLL_HUP;
     return real_poll_update(&poll->real, fd->real_fd, types, first);
 }
 
@@ -134,6 +170,10 @@ bool poll_has_fd(struct poll *poll, struct fd *fd, int fd_no) {
 }
 
 int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info) {
+    return poll_add_fd_flags(poll, fd, fd_no, types, info, 0);
+}
+
+int poll_add_fd_flags(struct poll *poll, struct fd *fd, int fd_no, int types, union poll_fd_info info, int flags) {
     int err;
     lock(&fd->poll_lock);
     lock(&poll->lock);
@@ -160,6 +200,7 @@ int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     poll_fd->info = info;
     poll_fd->triggered_types = 0;
     poll_fd->oneshot_fired = false;
+    poll_fd->host_unpollable = false;
 
     // Link first, then refresh the (shared) host registration to the union of
     // all registrations of this description in this poll.
@@ -167,17 +208,33 @@ int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     list_add(&poll->poll_fds, &poll_fd->fds);
 
     if (poll_fd_is_real(poll_fd)) {
-        err = poll_real_refresh(poll, fd);
-        if (err < 0) {
-            list_remove(&poll_fd->polls);
-            list_remove(&poll_fd->fds);
-            poll_fd_free(poll_fd);
-            err = errno_map();
-            goto out;
+        bool unpollable = host_fd_unpollable_by_type(fd->real_fd);
+        if (!unpollable) {
+            err = poll_real_refresh(poll, fd);
+            if (err < 0) {
+                if (errno != EPERM) {
+                    err = errno_map();
+                    goto unlink;
+                }
+                unpollable = true;
+            }
+        }
+        if (unpollable) {
+            if (!(flags & POLL_ADD_ALLOW_UNPOLLABLE)) {
+                err = _EPERM;
+                goto unlink;
+            }
+            poll_fd->host_unpollable = true;
         }
     }
 
     err = 0;
+    goto out;
+unlink:
+    list_remove(&poll_fd->polls);
+    list_remove(&poll_fd->fds);
+    poll_fd_free(poll_fd);
+    goto out;
 out:
     unlock(&poll->lock);
     unlock(&fd->poll_lock);
@@ -420,7 +477,9 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
                 continue;
             struct fd *fd = poll_fd->fd;
             int poll_types = 0;
-            if (fd->ops->poll)
+            if (poll_fd->host_unpollable)
+                poll_types = POLL_READ | POLL_WRITE;
+            else if (fd->ops->poll)
                 poll_types = fd->ops->poll(fd);
             poll_types &= poll_fd->types | POLL_HUP | POLL_ERR;
             if (poll_fd->types & POLL_EDGETRIGGERED) {
@@ -623,8 +682,13 @@ static int real_poll_wait(struct real_poll *real, struct real_poll_event *events
 
 static int real_poll_update(struct real_poll *real, int fd, int types, void *data) {
     types &= ~EPOLLONESHOT;
-    if (types == 0)
-        return epoll_ctl(real->fd, EPOLL_CTL_DEL, fd, NULL);
+    if (types == 0) {
+        // Deleting a registration that was never made is not an error here.
+        int err = epoll_ctl(real->fd, EPOLL_CTL_DEL, fd, NULL);
+        if (err < 0 && errno == ENOENT)
+            return 0;
+        return err;
+    }
     struct epoll_event epevent = {.events = types, .data.ptr = data};
     int err = epoll_ctl(real->fd, EPOLL_CTL_MOD, fd, &epevent);
     if (err < 0 && errno == ENOENT)

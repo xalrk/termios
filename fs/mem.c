@@ -51,6 +51,17 @@ static int ready_poll(struct fd *UNUSED(fd)) {
     return POLL_READ | POLL_WRITE;
 }
 
+// /dev/null, /dev/zero and /dev/full have no poll operation on Linux: poll
+// and select report them ready, epoll_ctl refuses them with EPERM. A separate
+// function lets mem_fd_lacks_poll() tell them from /dev/random.
+static int no_poll_op(struct fd *UNUSED(fd)) {
+    return POLL_READ | POLL_WRITE;
+}
+
+bool mem_fd_lacks_poll(struct fd *fd) {
+    return fd->ops != NULL && fd->ops->poll == no_poll_op;
+}
+
 // begin inline devices
 static int null_open(int UNUSED(major), int UNUSED(minor), struct fd *UNUSED(fd)) {
     return 0;
@@ -69,7 +80,7 @@ struct dev_ops null_dev = {
     .fd.read = null_read,
     .fd.write = null_write,
     .fd.lseek = null_lseek,
-    .fd.poll = ready_poll,
+    .fd.poll = no_poll_op,
 };
 
 static ssize_t zero_read(struct fd *UNUSED(fd), void *buf, size_t bufsize) {
@@ -84,7 +95,7 @@ struct dev_ops zero_dev = {
     .fd.read = zero_read,
     .fd.write = zero_write,
     .fd.lseek = null_lseek,
-    .fd.poll = ready_poll,
+    .fd.poll = no_poll_op,
 };
 
 static ssize_t full_write(struct fd *UNUSED(fd), const void *UNUSED(buf), size_t UNUSED(bufsize)) {
@@ -95,7 +106,7 @@ struct dev_ops full_dev = {
     .fd.read = zero_read,
     .fd.write = full_write,
     .fd.lseek = null_lseek,
-    .fd.poll = ready_poll,
+    .fd.poll = no_poll_op,
 };
 
 static ssize_t random_read(struct fd *UNUSED(fd), void *buf, size_t bufsize) {

@@ -436,7 +436,7 @@ when code in `app/` mounts anything else:
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
 but a guest program can write or remove only the appearance keys
-`font_family` (up to 512 characters), `font_size` (1 to 72), `theme`,
+`font_family` (up to 512 characters), `font_size` (6 to 72), `theme`,
 `color_scheme`, `cursor_style` and `blink_cursor`, and `key_bar`, the key bar
 layout, which the app validates when it loads it. The boot and launch commands, the hostname, the status bar
 setting, mount bookmarks, the default root and every other key are read-only

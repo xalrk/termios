@@ -6,6 +6,7 @@
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include <unistd.h>
 #import "TerminalView.h"
 #import "TerminalViewController.h"
+#import "GuestPure.h"
 #import "UserPreferences.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
@@ -30,6 +32,8 @@
 #define INBOUND_NAME_BYTES 200
 #define INBOUND_PASSWD_LIMIT ((size_t) 1 << 20)
 #define INBOUND_NOTICE_SECONDS 6
+#define INBOUND_COORDINATION_SECONDS 120
+#define INBOUND_KEEP_FAILED_DAYS 7
 
 // --- Copying into the guest ---
 
@@ -216,10 +220,20 @@ NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *
     __block NSString *failure = nil;
     NSError *coordinationError = nil;
     NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+    // A file provider that never grants access would hold the import queue
+    // for good; cancelling makes the wait below return with an error. Once
+    // the copy has started it runs to the end.
+    __block BOOL started = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (INBOUND_COORDINATION_SECONDS * NSEC_PER_SEC)),
+            dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (!started)
+            [coordinator cancel];
+    });
     [coordinator coordinateReadingItemAtURL:source
                                     options:NSFileCoordinatorReadingWithoutChanges
                                       error:&coordinationError
                                  byAccessor:^(NSURL *url) {
+        started = YES;
         NSString *copyError = nil;
         result = copy_into_guest(url, guest_dir, name.length > 0 ? name : source.lastPathComponent, &context, &copyError);
         failure = copyError;
@@ -434,7 +448,7 @@ static UIWindow *foreground_window(void) {
 
 - (void)copyPath {
     UIPasteboard.generalPasteboard.string = self.pathToCopy;
-    self.label.text = [NSString stringWithFormat:@"Copied %@", self.pathToCopy];
+    self.label.text = [NSString stringWithFormat:@"Copied %@", guest_clean_line(self.pathToCopy, 300)];
 }
 
 - (void)layoutInWindow:(UIWindow *)window {
@@ -451,14 +465,15 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     NSString *pathToCopy = nil;
     if (landed.count == 1) {
         pathToCopy = landed[0];
-        [lines addObject:[NSString stringWithFormat:@"Saved to %@ (tap to copy the path)", pathToCopy]];
+        [lines addObject:[NSString stringWithFormat:@"Saved in Linux as %@ (tap to copy the path)",
+                guest_clean_line(pathToCopy, 300)]];
     } else if (landed.count > 1) {
         pathToCopy = landed[0].stringByDeletingLastPathComponent;
-        [lines addObject:[NSString stringWithFormat:@"Saved %lu files to %@ (tap to copy the path)",
-                (unsigned long) landed.count, pathToCopy]];
+        [lines addObject:[NSString stringWithFormat:@"Saved %lu files in Linux in %@ (tap to copy the path)",
+                (unsigned long) landed.count, guest_clean_line(pathToCopy, 300)]];
     }
     for (NSString *failure in failures)
-        [lines addObject:[NSString stringWithFormat:@"Not imported: %@", failure]];
+        [lines addObject:[NSString stringWithFormat:@"Not imported: %@", guest_clean_line(failure, 300)]];
     NSString *text = [lines componentsJoinedByString:@"\n"];
     NSLog(@"inbound files: %@", text);
     if (landed.count > 0)
@@ -635,19 +650,69 @@ static void install_drop(UIView *view) {
         install_drop(subview);
 }
 
+// Each terminal session has its own web view, swapped in when the session
+// changes; the drop target follows the controller's terminal property.
+@interface TermiosTerminalWatcher : NSObject
+@property (weak) UIViewController *controller;
+@end
+
+@implementation TermiosTerminalWatcher
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change
+                       context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *controller = self.controller;
+        if (controller.isViewLoaded)
+            install_drop(controller.view);
+    });
+}
+
+@end
+
+static char terminal_watcher_key;
+
 static void install_drops_in_scene(UIScene *scene) {
     if (![scene isKindOfClass:UIWindowScene.class])
         return;
     for (UIWindow *window in ((UIWindowScene *) scene).windows) {
         UIViewController *root = window.rootViewController;
-        if ([root isKindOfClass:TerminalViewController.class] && root.isViewLoaded)
+        if (![root isKindOfClass:TerminalViewController.class])
+            continue;
+        if (objc_getAssociatedObject(root, &terminal_watcher_key) == nil) {
+            // Kept as long as the controller; observations of a released
+            // object are removed by the system (iOS 11 and later).
+            TermiosTerminalWatcher *watcher = [TermiosTerminalWatcher new];
+            watcher.controller = root;
+            objc_setAssociatedObject(root, &terminal_watcher_key, watcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [root addObserver:watcher forKeyPath:@"terminal" options:0 context:NULL];
+        }
+        if (root.isViewLoaded)
             install_drop(root.view);
+    }
+}
+
+// Copies iOS left in Documents/Inbox that could not be imported (Linux was
+// not running) are kept for a while and then removed.
+static void remove_old_inbox_copies(void) {
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                            inDomains:NSUserDomainMask].firstObject;
+    NSURL *inbox = [documents URLByAppendingPathComponent:@"Inbox" isDirectory:YES];
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:-INBOUND_KEEP_FAILED_DAYS * 24 * 60 * 60];
+    for (NSURL *item in [NSFileManager.defaultManager contentsOfDirectoryAtURL:inbox
+            includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]) {
+        NSDate *modified = nil;
+        [item getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nil];
+        if (modified != nil && [modified compare:limit] == NSOrderedAscending)
+            [NSFileManager.defaultManager removeItemAtURL:item error:nil];
     }
 }
 
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        dispatch_async(inbound_queue(), ^{
+            remove_old_inbox_copies();
+        });
         drop_target = [TermiosDropTarget new];
         // The terminal's web view exists once the scene is active, and a new
         // session can bring a new one.

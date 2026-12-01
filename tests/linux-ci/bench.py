@@ -49,19 +49,23 @@ WORKLOADS = [
     ("shell loop, 20k iterations", "shell", "i=0; s=0; while [ $i -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done; echo $s", 3, 5, 300),
     ("spawn 200 processes", "shell", "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; echo $i", 3, 5, 300),
     ("git status", "tools", "cd /bench/repo && git status --porcelain >/tmp/out.txt; rc=$?; sort /tmp/out.txt | sha1sum; exit $rc", 3, 5, 300),
-    ("rg search", "tools", "echo | rg --count-matches --sort path static /bench/repo >/tmp/out.txt 2>/tmp/err.txt; rc=$?; cat /tmp/err.txt >&2; sha1sum </tmp/out.txt; wc -l </tmp/out.txt; exit $rc", 3, 5, 300),
+    ("rg search", "tools", "rg --count-matches --sort path static /bench/repo >/tmp/out.txt; rc=$?; sha1sum </tmp/out.txt; wc -l </tmp/out.txt; exit $rc", 3, 5, 300),
     ("bun JSON 4.6 MB", "json", "bun json.js 40000", 3, 5, 600),
     ("node JSON 4.6 MB", "json", "node json.js 40000", 3, 5, 600),
     ("bun CPU, JIT", "cpu", "bun cpu.js 3000", 3, 5, 600),
-    ("node CPU, JIT", "cpu", "node cpu.js 3000", 3, 5, 600),
+    ("node CPU, default flags", "cpu", "node cpu.js 3000", 3, 5, 600),
     ("bun CPU, no JIT", "cpu", "BUN_JSC_useJIT=0 JSC_useJIT=0 bun cpu.js 1000", 3, 5, 600),
     ("node CPU, --jitless", "cpu", "node --jitless cpu.js 1000", 3, 5, 600),
+    # The emulator's execve adds --jitless --no-lazy --max-old-space-size=512
+    # to node unless ISH_NODE_NO_ARG_INJECTION=1; these rows run V8 as natively.
+    ("node CPU, no injected flags", "cpu", "ISH_NODE_NO_ARG_INJECTION=1 node cpu.js 3000", 1, 3, 600),
+    ("node import, no injected flags", "modules", "ISH_NODE_NO_ARG_INJECTION=1 node load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("bun import 24 MiB bundle", "modules", "bun load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("node import 24 MiB bundle", "modules", "node load.mjs /bench/bundle.mjs", 1, 3, 900),
 ]
-# rg gets a pipe and guest files as stdio: when a guest fd 0-2 is the host's
-# /dev/null or a host regular file (as the harness passes them), guest poll()
-# on it fails with EPERM and the Rust runtime aborts at startup.
+# The harness gives every run the host's /dev/null as stdin and host files as
+# stderr; Rust programs such as rg poll those at startup (see
+# tests/arm64/fs/stdio-poll.c).
 # Workloads whose first run warms caches (index refresh, page cache) and is not timed.
 WARMUP = {"git status", "rg search"}
 NATIVE_TIMEOUT = 300
@@ -91,7 +95,7 @@ def write_bundle(path, mib):
 
 
 def run_once(argv, timeout, user=None, group=None):
-    """Run argv; return (seconds, exit code or None on timeout, peak RSS KiB, stdout, stderr)."""
+    """Run argv; return (seconds, exit code or None on timeout, rusage, stdout, stderr)."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         kwargs = {}
         if user is not None:
@@ -126,17 +130,21 @@ def run_once(argv, timeout, user=None, group=None):
         text = out.read().decode("utf-8", "replace")
         errors = err.read().decode("utf-8", "replace")
     seconds = result["end"] - start
-    return seconds, None if timed_out else code, result["usage"].ru_maxrss, text, errors
+    return seconds, None if timed_out else code, result["usage"], text, errors
 
 
 def measure(argv_for, command, repeats, timeout, warmup, user=None, group=None):
     argv = argv_for(PRELUDE + command)
     samples, rss, output, status, detail, notices, errors = [], 0, None, "ok", "", [], ""
+    usage = []  # per sample: user s, system s, minor faults, major faults, voluntary/involuntary switches
     if warmup:
         run_once(argv, timeout, user, group)
     for _ in range(repeats):
-        seconds, code, maxrss, text, errors = run_once(argv, timeout, user, group)
-        rss = max(rss, maxrss)
+        seconds, code, ru, text, errors = run_once(argv, timeout, user, group)
+        rss = max(rss, ru.ru_maxrss)
+        usage.append({"user_s": round(ru.ru_utime, 3), "sys_s": round(ru.ru_stime, 3),
+                      "minflt": ru.ru_minflt, "majflt": ru.ru_majflt,
+                      "nvcsw": ru.ru_nvcsw, "nivcsw": ru.ru_nivcsw})
         for line in errors.splitlines():
             if NOTICE.search(line) and line.strip()[:300] not in notices and len(notices) < 20:
                 notices.append(line.strip()[:300])
@@ -156,6 +164,7 @@ def measure(argv_for, command, repeats, timeout, warmup, user=None, group=None):
         "median_s": round(statistics.median(samples), 4) if samples and status == "ok" else None,
         "samples_s": [round(s, 4) for s in samples],
         "peak_rss_kib": rss,
+        "usage": usage,
         "output": (output or "").strip()[-300:],
         "detail": detail,
         "notices": notices,
@@ -308,6 +317,86 @@ def run(args):
             os.chown(os.path.join(args.out, name), user, group)
 
 
+# JavaScriptCore and allocator settings tried by the env subcommand. Bun reads
+# JSC options from BUN_JSC_<option>. The emulator's execve already injects
+# BUN_JSC_numberOfGCMarkers=1 and BUN_JSC_useConcurrentGC=0 when they are unset
+# (kernel/exec.c), so "emulator defaults" includes those and the GC rows put
+# JavaScriptCore's own defaults back. Import rows disable Bun's runtime
+# transpiler cache (files over 50 KB) unless the setting is about that cache,
+# so that every sample parses the bundle again.
+ENV_SETTINGS = [
+    ("emulator defaults", ""),
+    ("JSC GC defaults (concurrent GC, 4 markers)", "BUN_JSC_useConcurrentGC=1 BUN_JSC_numberOfGCMarkers=4"),
+    ("concurrent GC, 1 marker", "BUN_JSC_useConcurrentGC=1"),
+    ("useJIT=0", "BUN_JSC_useJIT=0"),
+    ("useConcurrentJIT=0", "BUN_JSC_useConcurrentJIT=0"),
+    ("useDFGJIT=0", "BUN_JSC_useDFGJIT=0"),
+    ("useFTLJIT=0", "BUN_JSC_useFTLJIT=0"),
+    ("useConcurrentJIT=0 + useFTLJIT=0", "BUN_JSC_useConcurrentJIT=0 BUN_JSC_useFTLJIT=0"),
+    ("mimalloc purge off", "MIMALLOC_PURGE_DELAY=-1"),
+    ("transpiler cache on", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=/tmp/bun-transpiler-cache"),
+]
+ENV_WORKLOADS = {
+    "import": ("bun load.mjs /bench/bundle-small.mjs", 900),
+    "cpu-jit": ("bun cpu.js 1000", 600),
+    "cpu-nojit": ("BUN_JSC_useJIT=0 bun cpu.js 400", 900),
+}
+
+
+def env_matrix(args):
+    def guest_argv(script):
+        return [args.ish, "-f", args.fakefs, "/bin/sh", "-c", script]
+
+    rows = []
+    started = time.monotonic()
+    for workload in args.workloads:
+        command, timeout = ENV_WORKLOADS[workload]
+        for name, settings in ENV_SETTINGS:
+            if workload != "import" and "TRANSPILER" in settings:
+                continue
+            if workload == "cpu-nojit" and settings == "BUN_JSC_useJIT=0":
+                continue
+            row = {"workload": workload, "setting": name, "env": settings}
+            rows.append(row)
+            if time.monotonic() - started > args.budget:
+                row["skipped"] = "time budget reached"
+                continue
+            env = settings
+            if workload == "import" and "TRANSPILER" not in settings:
+                env = (env + " BUN_RUNTIME_TRANSPILER_CACHE_PATH=0").strip()
+            if "TRANSPILER" in settings:
+                # The first sample fills the cache, the later ones read it.
+                full = "export " + settings + "; " + command
+            else:
+                full = (env + " " + command).strip()
+            print(f"--- {workload} / {name}", flush=True)
+            row["result"] = measure(guest_argv, full, args.repeats, timeout, False)
+            r = row["result"]
+            print(f"    {r['status']} samples={r['samples_s']} rss={r['peak_rss_kib']}KiB {r['detail'][:300]}", flush=True)
+            subprocess.run(["pkill", "-KILL", "-x", "ish"], check=False)
+    os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "bun-env.json"), "w") as stream:
+        json.dump({"settings": ENV_SETTINGS, "workloads": ENV_WORKLOADS, "repeats": args.repeats,
+                   "rows": rows}, stream, indent=2)
+    lines = ["| Workload | Setting | Median (s) | Min | Max | Samples | Peak RSS (MiB) | CPU user+sys (s, median) |",
+             "|---|---|---:|---:|---:|---|---:|---:|"]
+    for row in rows:
+        r = row.get("result")
+        if not r:
+            lines.append(f"| {row['workload']} | {row['setting']} | skipped | | | | | |")
+            continue
+        samples = r["samples_s"]
+        cpu = [u["user_s"] + u["sys_s"] for u in r["usage"][:len(samples)]]
+        med = fmt_s(r["median_s"]) if r["status"] == "ok" else r["status"]
+        lines.append(f"| {row['workload']} | {row['setting']} | {med} | {fmt_s(min(samples)) if samples else 'n/a'} "
+                     f"| {fmt_s(max(samples)) if samples else 'n/a'} | {', '.join(f'{x:.1f}' for x in samples)} "
+                     f"| {fmt_mib(r['peak_rss_kib'])} | {fmt_s(statistics.median(cpu)) if cpu else 'n/a'} |")
+    table = "\n".join(lines) + "\n"
+    with open(os.path.join(args.out, "bun-env.md"), "w") as stream:
+        stream.write(table)
+    print(table)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -321,9 +410,20 @@ def main():
     runner.add_argument("--out", required=True)
     runner.add_argument("--prepare-json")
     runner.add_argument("--budget", type=float, default=1200, help="seconds after which remaining workloads are skipped")
+    envp = sub.add_parser("env", help="guest-only matrix of Bun/JavaScriptCore environment settings")
+    envp.add_argument("--ish", required=True)
+    envp.add_argument("--fakefs", required=True)
+    envp.add_argument("--out", required=True)
+    envp.add_argument("--workloads", nargs="+", choices=sorted(ENV_WORKLOADS), required=True)
+    envp.add_argument("--repeats", type=int, default=3)
+    envp.add_argument("--budget", type=float, default=1800)
     args = parser.parse_args()
     if args.cmd == "bundle":
         write_bundle(args.path, args.mib)
+    elif args.cmd == "env":
+        args.ish = os.path.abspath(args.ish)
+        args.fakefs = os.path.abspath(args.fakefs)
+        env_matrix(args)
     else:
         args.ish = os.path.abspath(args.ish)
         args.fakefs = os.path.abspath(args.fakefs)

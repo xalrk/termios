@@ -44,6 +44,8 @@
 #define TASK_SETTLE_SECONDS 10
 #define MAX_JOBS 64
 #define PROGRESS_NOTIFY_SECONDS 10
+#define LAUNCH_FAILURE_LIMIT 3
+#define JOB_MAX_HOURS_DEFAULT 12
 
 static NSString *const DefaultsPrefix = @"TermiOSKeepAlive.";
 
@@ -67,8 +69,10 @@ static BGContinuedProcessingTask *continued_task API_AVAILABLE(ios(26.0));
 #endif
 static long continued_counter;
 static bool booted;
+static bool seen_foreground; // the app has been on screen in this run
 static NSDate *on_until; // "on --for MINUTES" turns off at this time
-static bool progress_notifications = true;
+static bool progress_notifications = false; // opt-in: set progress-notifications on
+static int job_max_hours = JOB_MAX_HOURS_DEFAULT;
 static atomic_bool disabled_by_app;
 static NSString *continued_identifier;
 
@@ -93,7 +97,8 @@ static void save_settings(void) {
     [d setInteger:refresh_minutes forKey:key(@"refreshMinutes")];
     [d setInteger:processing_minutes forKey:key(@"processingMinutes")];
     [d setBool:processing_power forKey:key(@"processingPower")];
-    [d setBool:!progress_notifications forKey:key(@"noProgressNotifications")];
+    [d setBool:progress_notifications forKey:key(@"progressNotifications")];
+    [d setInteger:job_max_hours forKey:key(@"jobMaxHours")];
     [d setBool:YES forKey:key(@"saved")];
 }
 
@@ -113,7 +118,9 @@ static void load_settings(void) {
         refresh_minutes = (int) [d integerForKey:key(@"refreshMinutes")];
         processing_minutes = (int) [d integerForKey:key(@"processingMinutes")];
         processing_power = [d boolForKey:key(@"processingPower")];
-        progress_notifications = ![d boolForKey:key(@"noProgressNotifications")];
+        progress_notifications = [d boolForKey:key(@"progressNotifications")];
+        if ([d objectForKey:key(@"jobMaxHours")] != nil)
+            job_max_hours = (int) [d integerForKey:key(@"jobMaxHours")];
     }
     keepalive_policy_init(&policy, &s);
     location_keepalive_set_reduced_accuracy(reduced_accuracy);
@@ -260,10 +267,27 @@ static void continued_finish(void) {
 #endif
 }
 
+// The busy jobs, as a key: a continued-processing task that was refused, got
+// no response, or was ended by the system or the user is not submitted again
+// until this changes.
+static NSString *jobs_key(void) {
+    NSArray *ids = [jobs.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    return [ids componentsJoinedByString:@","];
+}
+
+static NSString *continued_blocked_for;
+
+static void continued_block(NSString *state) {
+    continued_state = state;
+    continued_blocked_for = jobs_key();
+}
+
 static void continued_start(void) {
 #if HAVE_CONTINUED_PROCESSING
     if (@available(iOS 26.0, *)) {
         if (continued_task != nil || [continued_state isEqualToString:@"starting"])
+            return;
+        if (continued_blocked_for != nil && [continued_blocked_for isEqualToString:jobs_key()])
             return;
         if (!app_in_foreground()) {
             continued_state = @"needs a job started with TermiOS in the foreground";
@@ -281,6 +305,11 @@ static void continued_start(void) {
         BOOL registered = [scheduler registerForTaskWithIdentifier:identifier usingQueue:dispatch_get_main_queue()
                 launchHandler:^(BGTask *task) {
             BGContinuedProcessingTask *continued = (BGContinuedProcessingTask *) task;
+            // Only one task is tracked: one started late, after another, ends at once.
+            if (continued_task != nil && continued_task != continued) {
+                [continued setTaskCompletedWithSuccess:YES];
+                return;
+            }
             continued_task = continued;
             continued_state = @"running";
             journal_event(@"continued-start", identifier);
@@ -289,7 +318,8 @@ static void continued_start(void) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (continued_task == continued)
                         continued_task = nil;
-                    continued_state = @"ended by the system or the user";
+                    // Not resubmitted for the same jobs: the user may have tapped Stop.
+                    continued_block(@"ended by the system or the user");
                     journal_event(@"continued-expired", identifier);
                     [continued setTaskCompletedWithSuccess:NO];
                 });
@@ -310,11 +340,11 @@ static void continued_start(void) {
         continued_state = @"starting";
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             if ([continued_state isEqualToString:@"starting"] && [continued_identifier isEqualToString:identifier])
-                continued_state = @"no response from the system";
+                continued_block(@"no response from the system");
         });
         if (![scheduler submitTaskRequest:request error:&error]) {
-            continued_state = [NSString stringWithFormat:@"refused: %@ (%ld)", error.localizedDescription,
-                    (long) error.code];
+            continued_block([NSString stringWithFormat:@"refused: %@ (%ld)", error.localizedDescription,
+                    (long) error.code]);
             journal_event(@"continued-refused", [NSString stringWithFormat:@"%ld", (long) error.code]);
         }
     }
@@ -338,7 +368,10 @@ static void write_status(void) {
     if ([comparable isEqual:last_written_status])
         return;
     last_written_status = comparable;
-    journal_write_json(@"keepalive.json", status);
+    NSData *data = [NSJSONSerialization isValidJSONObject:status] ? [NSJSONSerialization dataWithJSONObject:status
+            options:NSJSONWritingSortedKeys | NSJSONWritingPrettyPrinted error:nil] : nil;
+    if (data != nil)
+        journal_export_set(@"keepalive.json", data);
 }
 
 // Main thread.
@@ -396,14 +429,25 @@ bool keepalive_disabled(void) {
     return atomic_load(&disabled_by_app);
 }
 
+static void schedule_tasks(void);
+
 void keepalive_set_disabled(bool disabled) {
     if (atomic_exchange(&disabled_by_app, disabled) == disabled)
         return;
-    if (disabled)
+    if (disabled) {
         location_data_allow(false);
+        // Programs that already have /dev/location open lose it too.
+        location_data_revoke();
+    }
     dispatch_block_t apply = ^{
-        if (disabled)
+        if (disabled) {
             on_until = nil;
+            // No more background launches while disabled; schedule_tasks
+            // submits again once re-enabled.
+            [BGTaskScheduler.sharedScheduler cancelAllTaskRequests];
+        } else if (booted) {
+            schedule_tasks();
+        }
         journal_event(disabled ? @"keepalive-disabled" : @"keepalive-enabled", @"");
         if (booted)
             evaluate();
@@ -431,24 +475,30 @@ static NSString *duration_text(double seconds) {
     return [NSString stringWithFormat:@"%ld h %ld min", total / 3600, (total % 3600) / 60];
 }
 
-long keepalive_busy_begin(NSString *label, int pid) {
+long keepalive_busy_begin(NSString *label, int pid, bool notify, double max_seconds) {
     __block long identifier = 0;
     keepalive_on_main(^{
         if (jobs.count >= MAX_JOBS)
             return;
         identifier = next_job++;
+        double start = NSDate.date.timeIntervalSince1970;
         jobs[@(identifier)] = [@{
             @"id": @(identifier),
             @"label": label ?: @"",
             @"pid": @(pid),
-            @"start": @(NSDate.date.timeIntervalSince1970),
+            @"start": @(start),
             @"progress": @(-1),
+            @"notify": @(notify),
+            // A forgotten job stops holding the app after this (0: never).
+            @"deadline": @(max_seconds > 0 ? start + max_seconds : 0),
         } mutableCopy];
         journal_event(@"busy-begin", [NSString stringWithFormat:@"%ld %@", identifier, label ?: @""]);
         evaluate();
     });
     return identifier;
 }
+
+static void end_grace(void);
 
 bool keepalive_busy_end(long identifier, int status, bool notify) {
     __block bool found = false;
@@ -473,6 +523,9 @@ bool keepalive_busy_end(long identifier, int status, bool notify) {
         else if (job[@"notified"] != nil)
             [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:
                     @[notification]];
+        // Nothing left to warn about: give the grace period back at once.
+        if (jobs.count == 0)
+            end_grace();
         evaluate();
     });
     return found;
@@ -539,10 +592,23 @@ static long newest_job(void) {
 
 // Ends jobs whose guest process has exited without saying so.
 static void watch_jobs(void) {
+    journal_memory_prune_watchers();
+    double now = NSDate.date.timeIntervalSince1970;
+    for (NSDictionary *job in jobs.allValues) {
+        double deadline = [job[@"deadline"] doubleValue];
+        if (deadline > 0 && now > deadline) {
+            journal_event(@"busy-expired", [NSString stringWithFormat:@"%@ %@", job[@"id"], job[@"label"]]);
+            keepalive_busy_end([job[@"id"] longValue], -1, [job[@"notify"] boolValue]);
+        }
+    }
     NSMutableDictionary<NSNumber *, NSNumber *> *watched = [NSMutableDictionary dictionary];
-    for (NSDictionary *job in jobs.allValues)
-        if ([job[@"pid"] intValue] > 0)
+    NSMutableDictionary<NSNumber *, NSNumber *> *notify = [NSMutableDictionary dictionary];
+    for (NSDictionary *job in jobs.allValues) {
+        if ([job[@"pid"] intValue] > 0) {
             watched[job[@"id"]] = job[@"pid"];
+            notify[job[@"id"]] = job[@"notify"];
+        }
+    }
     if (watched.count == 0)
         return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -554,8 +620,9 @@ static void watch_jobs(void) {
                 [dead addObject:identifier];
         }
         unlock(&pids_lock);
+        // As the job asked: a job begun with --no-notify ends quietly here too.
         for (NSNumber *identifier in dead)
-            keepalive_busy_end(identifier.longValue, -1, true);
+            keepalive_busy_end(identifier.longValue, -1, [notify[identifier] boolValue]);
     });
 }
 
@@ -591,13 +658,18 @@ static void did_enter_background(void) {
     // Busy jobs with nothing keeping the app alive: take the short grace
     // period iOS gives, and say before it ends that the jobs will pause.
     if (jobs.count > 0 && !something_running() && grace_task == UIBackgroundTaskInvalid) {
-        unsigned long count = jobs.count;
         background_task_state = @"grace";
         grace_task = [application beginBackgroundTaskWithName:@"TermiOS busy jobs" expirationHandler:^{
-            guest_notify_post(@"termios-suspending", @"TermiOS is being suspended",
-                    [NSString stringWithFormat:@"%lu busy job%s will pause until TermiOS is opened again. "
-                    "termios-keepalive on keeps it running.", count, count == 1 ? "" : "s"], false, false);
-            journal_event(@"suspending", [NSString stringWithFormat:@"%lu busy jobs", count]);
+            // Counted now: jobs may have ended since the app left the screen.
+            unsigned long count = jobs.count;
+            if (count > 0) {
+                NSString *advice = keepalive_disabled() ? @"Keep-alive is turned off in TermiOS." :
+                        @"termios-keepalive on keeps it running.";
+                guest_notify_post(@"termios-suspending", @"TermiOS is being suspended",
+                        [NSString stringWithFormat:@"%lu busy job%s will pause until TermiOS is opened again. %@",
+                        count, count == 1 ? "" : "s", advice], false, false);
+                journal_event(@"suspending", [NSString stringWithFormat:@"%lu busy jobs", count]);
+            }
             background_task_state = @"none";
             end_grace();
         }];
@@ -607,6 +679,7 @@ static void did_enter_background(void) {
 }
 
 static void will_enter_foreground(void) {
+    seen_foreground = true;
     end_grace();
     background_task_state = @"none";
     journal_set(@"state", @"foreground");
@@ -619,6 +692,10 @@ static void will_enter_foreground(void) {
 
 static void schedule_tasks(void) {
     BGTaskScheduler *scheduler = BGTaskScheduler.sharedScheduler;
+    if (keepalive_disabled()) {
+        [scheduler cancelAllTaskRequests];
+        return;
+    }
     if (refresh_identifier != nil) {
         [scheduler cancelTaskRequestWithIdentifier:refresh_identifier];
         if (refresh_minutes > 0) {
@@ -675,28 +752,65 @@ static void run_scheduled_task(BGTask *task, NSString *kind) {
     });
 }
 
+// A launch for a task when there is nothing to run (recovery mode, a failed
+// boot, safe mode): complete it at once and stop asking for more.
+static bool refuse_scheduled_task(BGTask *task) {
+    if (booted && !keepalive_disabled())
+        return false;
+    [task setTaskCompletedWithSuccess:NO];
+    [BGTaskScheduler.sharedScheduler cancelAllTaskRequests];
+    return true;
+}
+
+// Called at every launch before anything can return early: iOS terminates an
+// app it launches for a task with no registered handler.
 static void register_scheduled_tasks(void) {
+    static bool registered;
+    if (registered)
+        return; // a second registration of an identifier terminates the app
+    registered = true;
     BGTaskScheduler *scheduler = BGTaskScheduler.sharedScheduler;
     NSString *refresh = exact_identifier("refresh");
     NSString *processing = exact_identifier("processing");
     if (refresh != nil && [scheduler registerForTaskWithIdentifier:refresh usingQueue:dispatch_get_main_queue()
             launchHandler:^(BGTask *task) {
-        run_scheduled_task(task, @"refresh");
+        if (!refuse_scheduled_task(task))
+            run_scheduled_task(task, @"refresh");
     }])
         refresh_identifier = refresh;
     if (processing != nil && [scheduler registerForTaskWithIdentifier:processing
             usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *task) {
-        run_scheduled_task(task, @"processing");
+        if (!refuse_scheduled_task(task))
+            run_scheduled_task(task, @"processing");
     }])
         processing_identifier = processing;
 }
 
+bool keepalive_launch_guard(void) {
+    if (!journal_launch_guard_begin(LAUNCH_FAILURE_LIMIT))
+        return false;
+    // Several launches in a row ended before finishing: start in recovery
+    // mode, without the keep-alive coming back on.
+    NSUserDefaults *d = defaults();
+    [d setBool:YES forKey:@"recovery"];
+    [d setBool:NO forKey:key(@"always")];
+    [d setBool:YES forKey:key(@"recoveryAfterFailedLaunches")];
+    NSLog(@"keep-alive: %d launches in a row failed; starting in recovery mode", LAUNCH_FAILURE_LIMIT);
+    return true;
+}
+
 void keepalive_did_finish_launching(NSDictionary *launchOptions) {
-    // Nothing to coordinate in recovery mode or when the boot failed early.
-    if (!booted)
-        return;
-    guest_notify_launch();
     register_scheduled_tasks();
+    // Reaching the run loop means this launch got through.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        journal_launch_guard_end();
+    });
+    // Nothing to coordinate in recovery mode or when the boot failed early.
+    if (!booted) {
+        [BGTaskScheduler.sharedScheduler cancelAllTaskRequests];
+        return;
+    }
+    guest_notify_launch();
     journal_start_metrickit();
     journal_start_memory_monitor();
     NSMutableArray *reasons = [NSMutableArray array];
@@ -704,10 +818,13 @@ void keepalive_did_finish_launching(NSDictionary *launchOptions) {
         [reasons addObject:@"location"];
     if (reasons.count > 0)
         journal_set(@"launched_for", [reasons componentsJoinedByString:@","]);
-    journal_set(@"state", app_in_foreground() ? @"foreground" : @"background");
-    // A launch straight into the foreground posts no will-enter-foreground.
-    if (app_in_foreground())
-        journal_event(@"foreground", @"launch");
+    // A scene-based app may report the background state here even when it
+    // is launching onto the screen; the state is set when it becomes active,
+    // and a launch that stays in the background is marked as such shortly.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!seen_foreground && UIApplication.sharedApplication.applicationState == UIApplicationStateBackground)
+            journal_set(@"state", @"background");
+    });
 #ifdef TERMINAL_PREVIOUS_RUN_END_HOOK
     // The terminal's note on a restored session says how the last run ended.
     TerminalPreviousRunEndDescription = ^NSString *(void) {
@@ -727,6 +844,12 @@ void keepalive_did_finish_launching(NSDictionary *launchOptions) {
     }];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil
             usingBlock:^(NSNotification *note) {
+        journal_set(@"state", @"foreground");
+        // A launch straight onto the screen may post no will-enter-foreground.
+        if (!seen_foreground) {
+            seen_foreground = true;
+            journal_event(@"foreground", @"launch");
+        }
         // Location permission may have changed in Settings, and sessions
         // that need the foreground can start now.
         evaluate();
@@ -964,7 +1087,7 @@ static void print_status(int fd, NSDictionary *status) {
 
 #define KEEPALIVE_USAGE \
     "usage: %s on [MODE] [--for MINUTES] | off | status [--json] | doctor | mode MODE [--while-busy]\n" \
-    "       %s set persist|low-battery|thermal|location-accuracy|progress-notifications VALUE\n" \
+    "       %s set persist|low-battery|thermal|location-accuracy|progress-notifications|job-max-hours VALUE\n" \
     "       %s job begin|end|progress|list ... | gaps [--json] [--clear] | last-exit\n" \
     "       %s wait-event [--after SEQUENCE] [--timeout SECONDS] [--json]\n" \
     "       %s memory [--json] | memory watch PID [SIGNAL] | memory unwatch PID\n" \
@@ -1012,6 +1135,24 @@ static int caller_parent_pid(void) {
     return pid;
 }
 
+// True when pid is the caller's process, its parent shell's process (the
+// shell that ran this command) or a descendant of either; *parent is pid's
+// parent, recorded against pid reuse.
+static bool caller_owns_pid(int pid, int *parent) {
+    lock(&pids_lock);
+    bool owned = false;
+    struct task *task = pid_get_task(pid);
+    if (task != NULL && current != NULL) {
+        int caller = current->pid;
+        int shell = current->parent != NULL ? current->parent->pid : -1;
+        *parent = task->parent != NULL ? task->parent->pid : 0;
+        for (struct task *t = task; t != NULL && !owned; t = t->parent)
+            owned = t->pid == caller || t->pid == shell;
+    }
+    unlock(&pids_lock);
+    return owned;
+}
+
 static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "list";
     if (strcmp(action, "begin") == 0) {
@@ -1019,6 +1160,8 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         if (denied)
             return denied;
         int pid = -1;
+        bool notify = false;
+        __block long hours = -1;
         int i = 3;
         for (; i < argc; i++) {
             if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
@@ -1026,6 +1169,11 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
                 if (!parse_long(argv[++i], 0, 1 << 30, &value))
                     return keepalive_usage(stderr_fd, name);
                 pid = (int) value;
+            } else if (strcmp(argv[i], "--notify") == 0) {
+                notify = true;
+            } else if (strcmp(argv[i], "--max-hours") == 0 && i + 1 < argc) {
+                if (!parse_long(argv[++i], 0, 24 * 30, &hours))
+                    return keepalive_usage(stderr_fd, name);
             } else if (strcmp(argv[i], "--") == 0) {
                 i++;
                 break;
@@ -1036,7 +1184,12 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         NSMutableArray *words = [NSMutableArray array];
         for (; i < argc; i++)
             [words addObject:guest_string(argv[i])];
-        long job = keepalive_busy_begin([words componentsJoinedByString:@" "], pid >= 0 ? pid : caller_parent_pid());
+        if (hours < 0)
+            keepalive_on_main(^{
+                hours = job_max_hours;
+            });
+        long job = keepalive_busy_begin([words componentsJoinedByString:@" "], pid >= 0 ? pid : caller_parent_pid(),
+                notify, hours * 3600.0);
         if (job == 0) {
             dprintf(stderr_fd, "%s: too many busy jobs\n", name);
             return 1;
@@ -1152,7 +1305,18 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
         if (argc < 4 || !parse_long(argv[3], 1, 1 << 30, &pid) ||
                 (argc >= 5 && (signal = signal_number(argv[4])) < 0))
             return keepalive_usage(stderr_fd, name);
-        if (!journal_memory_watch((int) pid, signal)) {
+        // Signals that stop or kill outright are not offered.
+        if (signal == 9 || signal == 19) {
+            dprintf(stderr_fd, "%s: SIGKILL and SIGSTOP cannot be sent on memory pressure\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        // Only the calling program's own process tree, never init.
+        int parent = 0;
+        if (pid == 1 || !caller_owns_pid((int) pid, &parent)) {
+            dprintf(stderr_fd, "%s: %ld is not this program or one of its children\n", name, pid);
+            return 1;
+        }
+        if (!journal_memory_watch((int) pid, signal, parent)) {
             dprintf(stderr_fd, "%s: too many processes watch memory\n", name);
             return 1;
         }
@@ -1162,7 +1326,7 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
         long pid;
         if (argc < 4 || !parse_long(argv[3], 1, 1 << 30, &pid))
             return keepalive_usage(stderr_fd, name);
-        journal_memory_watch((int) pid, 0);
+        journal_memory_watch((int) pid, 0, 0);
         return 0;
     }
     NSMutableDictionary *status = [journal_memory_status() mutableCopy];
@@ -1255,6 +1419,15 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         }
         keepalive_on_main(^{
             policy.settings.thermal_limit = limit;
+        });
+    } else if (strcmp(setting, "job-max-hours") == 0) {
+        long hours;
+        if (!parse_long(value, 0, 24 * 30, &hours)) {
+            dprintf(stderr_fd, "%s: job-max-hours is a number of hours (0: no limit)\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        keepalive_on_main(^{
+            job_max_hours = (int) hours;
         });
     } else if (strcmp(setting, "progress-notifications") == 0) {
         bool on = strcmp(value, "on") == 0;
@@ -1362,8 +1535,14 @@ static int doctor_command(int stdout_fd) {
     NSDictionary *location = mechanisms[@"location"], *audio = mechanisms[@"audio"];
     NSDictionary *continued = mechanisms[@"continued"];
     NSString *location_permission = status[@"authorizations"][@"location"];
+    // Counts only when updates are arriving or the background session holds:
+    // starting updates from the background with when-in-use permission does
+    // nothing.
+    id location_age = location[@"last_update_age"];
     bool location_ok = [location[@"held"] boolValue] && [location[@"updating"] boolValue] &&
-            ([location_permission isEqual:@"always"] || [location_permission isEqual:@"when in use"]);
+            ([location_permission isEqual:@"always"] || [location_permission isEqual:@"when in use"]) &&
+            ([location[@"session"] isEqual:@"held"] ||
+            (location_age != NSNull.null && [location_age doubleValue] < 120));
     bool audio_ok = [audio[@"held"] boolValue] && [audio[@"running"] boolValue];
     bool continued_ok = [continued[@"state"] isEqual:@"running"];
     bool protected_now = location_ok || audio_ok || continued_ok;
@@ -1432,6 +1611,10 @@ static int doctor_command(int stdout_fd) {
             ![continued[@"available"] boolValue])
         [notes addObject:@"Continued processing is unavailable: it needs iOS 26 and an installer that keeps the "
                 "task identifiers in step with the bundle identifier (SideStore does, AltStore does not)."];
+    if ([location[@"readers"] intValue] > 0)
+        [notes addObject:[NSString stringWithFormat:@"%@ program(s) read /dev/location. That never keeps TermiOS "
+                "running in the background by itself; termios-keepalive location-data off withdraws it.",
+                location[@"readers"]]];
     if ([status[@"low_power_mode"] boolValue])
         [notes addObject:@"Low Power Mode is on; iOS may cut background work shorter."];
     if (jobs_count > 0)
@@ -1468,6 +1651,7 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
     }
     if (strcmp(action, "off") == 0) {
         location_data_allow(false);
+        location_data_revoke(); // programs that have it open lose it too
         dprintf(stdout_fd, "location data for programs: off\n");
         return 0;
     }
@@ -1646,7 +1830,7 @@ static const char busy_script[] =
     "        exit 2\n"
     "    fi\n"
     "    [ -n \"$label\" ] || label=$*\n"
-    "    job=$(termios-keepalive job begin --pid $$ -- \"$label\") || exit $?\n"
+    "    job=$(termios-keepalive job begin --pid $$ $notify -- \"$label\") || exit $?\n"
     "    trap 'termios-keepalive job end \"$job\" --status 130 $notify >/dev/null 2>&1; exit 130' INT TERM HUP\n"
     "    \"$@\"\n"
     "    status=$?\n"
@@ -1681,14 +1865,23 @@ static const char wake_unlock_script[] =
     "exec termios-keepalive off \"$@\"\n";
 
 // Writes /usr/local/bin/NAME unless a file there was not written by the app
-// (its second line differs), so a user's own script is never replaced.
+// (its second line differs), so a user's own script is never replaced. Runs
+// during boot on the main thread, so it never opens anything but a small
+// regular file: a FIFO, a device, a link or a large file at NAME is left
+// alone (the guest's own choice) and nothing is installed.
 static void install_script(const char *name, const char *script) {
     char path[256];
     snprintf(path, sizeof(path), "/usr/local/bin/%s", name);
     const char *marker = strchr(script, '\n') + 1;
     size_t marker_length = (size_t) (strchr(marker, '\n') - marker);
-    struct fd *fd = generic_open(path, O_RDONLY_, 0);
-    if (!IS_ERR(fd)) {
+    struct statbuf st;
+    bool exists = generic_statat(AT_PWD, path, &st, false) == 0;
+    if (exists) {
+        if ((st.mode & S_IFMT) != S_IFREG || st.size >= 4096)
+            return;
+        struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
+        if (IS_ERR(fd))
+            return;
         char existing[4096];
         ssize_t n = fd->ops->read != NULL ? fd->ops->read(fd, existing, sizeof(existing) - 1) : -1;
         fd_close(fd);
@@ -1700,11 +1893,15 @@ static void install_script(const char *name, const char *script) {
         const char *line = strchr(existing, '\n');
         if (line == NULL || strncmp(line + 1, marker, marker_length) != 0)
             return;
+        // Ours, out of date: replace it with a new file rather than writing
+        // through whatever the name points at.
+        if (generic_unlinkat(AT_PWD, path) < 0)
+            return;
     }
     generic_mkdirat(AT_PWD, "/usr", 0755);
     generic_mkdirat(AT_PWD, "/usr/local", 0755);
     generic_mkdirat(AT_PWD, "/usr/local/bin", 0755);
-    fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0755);
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_ | O_NONBLOCK_, 0755);
     if (IS_ERR(fd)) {
         NSLog(@"keep-alive: cannot write %s: %ld", path, (long) PTR_ERR(fd));
         return;
@@ -1720,8 +1917,8 @@ void keepalive_boot(void) {
     grace_task = UIBackgroundTaskInvalid;
     jobs = [NSMutableDictionary dictionary];
     load_settings();
-    journal_mount();
     journal_start();
+    journal_install_exports();
     journal_start_gap_monitor();
     // Registered before guest_commands_init, so these replace the older
     // handlers of the same names: the registry refuses a second registration.

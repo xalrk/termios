@@ -62,6 +62,21 @@ function build(sources) {
 
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
 let stale = false;
+
+// The inputs must be the files VENDORED.txt records, so a changed input
+// cannot pass with a regenerated bundle.
+if (process.argv.includes('--check')) {
+    const record = fs.readFileSync(path.join(vendor, 'VENDORED.txt'), 'utf8');
+    const listed = new Map([...record.matchAll(/^\s+([0-9a-f]{64})\s+(\S+\.mjs)$/gm)].map((m) => [m[2], m[1]]));
+    const inputs = new Set(Object.values(bundles).flat());
+    for (const name of inputs) {
+        const actual = sha(fs.readFileSync(path.join(vendor, name)));
+        if (listed.get(name) !== actual) {
+            console.error(`${name}: sha256 ${actual} is not the one VENDORED.txt records (${listed.get(name) || 'none'})`);
+            stale = true;
+        }
+    }
+}
 for (const [name, sources] of Object.entries(bundles)) {
     const output = path.join(vendor, name);
     const bundle = build(sources);

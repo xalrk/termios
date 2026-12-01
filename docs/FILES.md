@@ -33,10 +33,29 @@ $ termios files -d
 The folder appears at `/mnt/NAME`, where `NAME` is the folder's name with
 characters other than letters, digits, `.`, `_` and `-` replaced by `-`. When
 `/mnt/NAME` is taken, `-2`, `-3` and so on are added. `termios files -d --at
-PATH` mounts the folder at another path instead, such as `~/src`; that path
+PATH` mounts the folder at another path instead, such as `~/src`. That path
 must not exist yet or must be an empty directory, its parent must exist, and it
 must not be inside another mount or contain one. A mount is never placed over
-guest files: a mount point that holds files is refused. `--ro` mounts the folder
+guest files: a mount point that holds files is refused.
+
+A mount point is an ASCII path: the device's storage treats differently
+encoded spellings of the same accented name as one name, which would let a
+program reach a mounted folder under a spelling the mount table does not
+know. Default mount points keep to ASCII by replacing other characters.
+
+A program chooses the mount point, so where it may be is limited:
+
+- below `/mnt`, `/media`, `/root` or the home directory of the user running
+  the command: allowed;
+- at `/` or at or below `/etc`, `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`,
+  `/proc`, `/dev`, `/run`, `/tmp`, `/sys`, `/var` or `/boot`: never;
+- anywhere else, such as `/srv/data` or `/home` itself: only after the user
+  confirms a warning that names the exact path, because programs that use
+  that path then see the picked folder instead.
+
+The same rules apply when mounts are restored at launch; a mount made before
+these rules at a path that now needs confirmation is reported as unavailable
+until it is mounted again. `--ro` mounts the folder
 read-only: creating, writing, deleting, renaming and `chmod` through the mount
 fail with `EROFS`, for root as well (see the table below for the exceptions).
 
@@ -57,8 +76,6 @@ its mount point, and forgets the modes and owners set in the guest for files
 in it. Reset ios mounts, in the advanced section of Settings that appears after
 holding the gear button for five seconds, removes all of them.
 The files in the folder are never changed by removing a mount.
-
-At most 32 folders and files can be mounted at once.
 
 ### iCloud Drive
 
@@ -102,7 +119,7 @@ filesystem's metadata database, keyed by path:
 | Timestamps | Modification times set in the guest reach the file, with nanoseconds. |
 | Locks | `flock` locks are real locks on the file, also against other apps that use `flock`. POSIX record locks (`fcntl`) apply only between guest processes. |
 | Renames across the mount boundary | `rename` between a mount and the rest of the guest works when both are on the same volume and fails with `EXDEV` otherwise; `mv` then copies. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
-| Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown`, setting times and making hard links to files on the mount fail with `EROFS`. |
+| Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown` (also through a descriptor), setting times and making hard links to files on the mount fail with `EROFS`. Switching a mount to read-only applies to files opened afterwards: descriptors and shared mappings already open for writing keep working until closed. |
 
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same
 filesystem code, and the "Mount tests" workflow runs it on every change to the
@@ -127,11 +144,30 @@ ignore those differences on both sides:
 | `safe.directory` | In `~/.gitconfig`: files on a mounted folder belong to root, which git otherwise refuses for other users. |
 
 `termios files -d --git` finds the repositories at the top of the picked
-folder or one level down, asks for confirmation, and then writes the `core`
+folder or one level down, whose `.git` is a folder and not a link, asks for
+confirmation, and then writes the `core`
 settings into each repository's `.git/config` and the repositories' guest
-paths to `safe.directory` in the caller's `~/.gitconfig`. The output gains a
+paths to `safe.directory` in the caller's `~/.gitconfig`. `--git` cannot be
+combined with `--ro`, which leaves the folder unchanged. The output gains a
 `git` member with `repositories`, `settings` and `applied`. For a repository
 cloned later, set the same values with `git config`.
+
+## Limits
+
+- At most 32 folders and files can be mounted at once.
+- Guest metadata for files in a mounted folder is matched to the host file by
+  device, inode, birth time, size and modification time. A file renamed by
+  another app keeps its mode and owner when it is next looked up; a file
+  deleted and recreated gets the default mode. Entries for files that other
+  apps deleted stay in the metadata database until the folder is unmounted.
+- Switching a mount to read-only applies to files opened afterwards.
+- Lookups inside a mounted folder resolve one path component at a time, and
+  the guest resolves host links itself, so a link never leads outside the
+  folder. If another app replaces a folder with a link during that lookup,
+  between the moment the guest checks a component and the moment the host
+  opens the path, the host follows the new link for that one operation. Other apps that write
+  the mounted folder at the same moment as the guest are the only way this
+  can happen.
 
 ## Performance
 
@@ -266,9 +302,10 @@ name is taken, and its owner is that user. A notice at the top of the screen
 shows the guest path; tapping it copies the path. Nothing is typed into the
 running program.
 
-Text dropped on the terminal is pasted, as with the Paste command: in
-bracketed paste mode when the running program asked for it, so a shell does
-not run the lines as they arrive.
+Text dropped on the terminal is pasted, as with the Paste command. Programs
+that turn on bracketed paste mode, such as many editors and recent versions of
+bash and zsh, receive it as one paste. Others, BusyBox ash among them, receive
+it as typed input, so each line of a multi-line drop runs when it arrives.
 
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or

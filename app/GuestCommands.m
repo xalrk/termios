@@ -301,12 +301,45 @@ static const char termios_script[] =
     "echo 'termios: the command provided by the app is unavailable' >&2\n"
     "exit 127\n";
 
+// The Termux:API compatibility commands (docs/TERMUX_COMPAT.md): one shared
+// script and a small termux-NAME launcher for each. termux-clipboard-get/-set
+// and the wake-lock commands come from elsewhere and are not listed here.
+static const char *const termux_commands[] = {
+    "notification", "notification-remove", "toast", "open", "open-url", "share", "dialog", "battery-status",
+    "brightness", "vibrate", "torch", "tts-engines", "tts-speak", "speech-to-text", "location", "sensor",
+    "camera-photo", "microphone-record", "download", "fingerprint", "storage-get", "setup-storage", "info",
+    "reload-settings", "change-repo", "wifi-connectioninfo", "wifi-scaninfo", "wifi-enable", "telephony-call",
+    "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
+    "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",
+    "wake-unlock",
+};
+
+static void install_launcher(const char *path, const char *command) {
+    char script[512];
+    int length = snprintf(script, sizeof(script), "#!/bin/sh\n"
+            "# TermiOS-managed: %s, from the Termux:API compatibility commands.\n"
+            "exec /bin/sh /usr/local/share/termios/termux-compat.sh %s \"$@\"\n", path, command);
+    if (length > 0 && (size_t) length < sizeof(script))
+        native_command_install_managed(path, script, (size_t) length, true);
+}
+
 static void install_guest_files(void) {
     native_command_install_managed("/usr/local/bin/termios", termios_script, sizeof(termios_script) - 1, true);
     NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script != nil)
         native_command_install_managed("/usr/local/share/termios/selftest.sh", script.bytes, script.length, true);
+    path = [NSBundle.mainBundle pathForResource:@"termux-compat" ofType:@"sh"];
+    script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+    if (script == nil)
+        return;
+    native_command_install_managed("/usr/local/share/termios/termux-compat.sh", script.bytes, script.length, true);
+    for (size_t i = 0; i < sizeof(termux_commands) / sizeof(termux_commands[0]); i++) {
+        char launcher[128];
+        snprintf(launcher, sizeof(launcher), "/usr/local/bin/termux-%s", termux_commands[i]);
+        install_launcher(launcher, termux_commands[i]);
+    }
+    install_launcher("/usr/local/bin/pkg", "pkg");
 }
 
 void guest_commands_init(void) {

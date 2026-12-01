@@ -53,6 +53,7 @@ struct rowcol {
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
 @property (nullable) NSString *linkAtPress;
+@property NSUInteger linkLookup;
 @property BOOL capsLockHeld;
 @property UIView *findBar;
 @property UITextField *findField;
@@ -156,6 +157,14 @@ struct rowcol {
                selector:@selector(applicationDidBecomeActive:)
                    name:UIApplicationDidBecomeActiveNotification
                  object:UIApplication.sharedApplication];
+    // In the background WebKit soon stops the page, so the shown terminal
+    // counts as hidden there and its program never waits for the page.
+    [center addObserver:self selector:@selector(sceneDidEnterBackground:)
+                   name:UISceneDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(voiceOverStatusChanged:)
+                   name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
+    [center addObserver:self selector:@selector(sceneWillEnterForeground:)
+                   name:UISceneWillEnterForegroundNotification object:nil];
     [center addObserver:self
                selector:@selector(applicationWillResignActive:)
                    name:UIApplicationWillResignActiveNotification
@@ -182,6 +191,10 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
+        // The session left behind loses focus (a focus-out report, an
+        // unfocused cursor).
+        if (_terminal != terminal && _terminal.loaded)
+            [_terminal.webView evaluateJavaScript:@"exports.setFocused(false)" completionHandler:nil];
         [_terminal removeObserver:self forKeyPath:@"loaded"];
         [_terminal removeObserver:self forKeyPath:@"applicationScroll"];
         [self uninstallTerminalView];
@@ -208,7 +221,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     WKWebView *webView = _terminal.webView;
     if (_terminal.loaded)
-        _terminal.enableVoiceOverAnnounce = YES;
+        _terminal.enableVoiceOverAnnounce = UIAccessibilityIsVoiceOverRunning();
     webView.scrollView.scrollEnabled = NO;
     webView.scrollView.delaysContentTouches = NO;
     webView.scrollView.canCancelContentTouches = NO;
@@ -321,9 +334,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 }
 
 - (CGFloat)effectiveFontSize {
-    if (self.overrideFontSize != 0)
-        return self.overrideFontSize;
-    return UserPreferences.shared.fontSize.doubleValue;
+    CGFloat size = self.overrideFontSize != 0 ? self.overrideFontSize : UserPreferences.shared.fontSize.doubleValue;
+    return MIN(72, MAX(6, isfinite(size) ? size : 12));
 }
 
 #pragma mark Grid estimate
@@ -403,6 +415,26 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
 - (void)windowDidResignKey:(NSNotification *)notif {
     [self syncTerminalRenderFocus];
 }
+// New output is announced only while VoiceOver runs; it costs work.
+- (void)voiceOverStatusChanged:(NSNotification *)notification {
+    if (self.terminalInstalled && self.terminal.loaded)
+        self.terminal.enableVoiceOverAnnounce = UIAccessibilityIsVoiceOverRunning();
+}
+
+- (BOOL)terminalInstalled {
+    return self.terminal != nil && self.terminal.webView.superview == self.scrollbarView;
+}
+
+- (void)sceneDidEnterBackground:(NSNotification *)notification {
+    if (notification.object == self.window.windowScene && self.terminalInstalled)
+        self.terminal.onScreen = NO;
+}
+
+- (void)sceneWillEnterForeground:(NSNotification *)notification {
+    if (notification.object == self.window.windowScene && self.terminalInstalled)
+        self.terminal.onScreen = YES;
+}
+
 - (void)applicationDidBecomeActive:(NSNotification *)notif {
     [self syncTerminalRenderFocus];
 }
@@ -465,16 +497,9 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
         [self.scrollbarView setContentOffset:CGPointMake(0, newOffset) animated:NO];
         self.updatingTerminalScroll = NO;
     } else if ([message.name isEqualToString:@"openLink"]) {
-        if ([message.body isKindOfClass:NSString.class]) {
-#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-            // Terminal output is under guest control (a hyperlink hides its
-            // target), so links follow the same policy as termios open.
-            if (guest_url_refusal([NSURL URLWithString:message.body], false) == nil)
-                guest_policy_open_link(message.body);
-#else
-                [UIApplication openURL:message.body];
-#endif
-        }
+        // A tapped link: shown in full before anything opens.
+        if ([message.body isKindOfClass:NSString.class])
+            [self confirmOpenLink:message.body];
     } else if ([message.name isEqualToString:@"selectionChanged"]) {
         if ([message.body isKindOfClass:NSString.class])
             self.selectedText = message.body;
@@ -720,24 +745,30 @@ static BOOL consumeStickyKey(UIButton *key) {
     // multi-line paste could run commands; ask first unless turned off.
     NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
     id confirm = [NSUserDefaults.standardUserDefaults objectForKey:@"Confirm Multi-line Paste"];
-    if (!self.terminal.bracketedPaste && (confirm == nil || [confirm boolValue]) &&
-        terminal_paste_needs_confirmation(utf8.bytes, utf8.length)) {
-        [self confirmPaste:string utf8:utf8];
+    // In bracketed mode escape characters are removed from the paste; text
+    // that holds them is unusual enough to show first.
+    BOOL bracketed = self.terminal.bracketedPaste;
+    BOOL risky = bracketed ? terminal_paste_has_escapes(utf8.bytes, utf8.length)
+                           : terminal_paste_needs_confirmation(utf8.bytes, utf8.length);
+    if ((confirm == nil || [confirm boolValue]) && risky) {
+        [self confirmPaste:string utf8:utf8 bracketed:bracketed];
         return;
     }
     [self deliverPaste:string];
 }
 
-- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 {
+- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 bracketed:(BOOL)bracketed {
     const size_t previewChars = 300;
     NSMutableData *preview = [NSMutableData dataWithLength:4 * previewChars + 4];
     size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
     preview.length = previewLength;
     NSString *previewText = [[NSString alloc] initWithData:preview encoding:NSUTF8StringEncoding] ?: @"";
     NSUInteger lines = [string componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet].count;
-    NSString *title = lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
-    NSString *message = [NSString stringWithFormat:
-                         @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.\n\n%@",
+    NSString *title = bracketed ? @"Paste Escape Characters?" :
+        lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
+    NSString *message = [NSString stringWithFormat:@"%@\n\n%@", bracketed ?
+                         @"The text holds escape characters, which could act as terminal commands; they will be left out." :
+                         @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.",
                          previewText];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -753,18 +784,7 @@ static BOOL consumeStickyKey(UIButton *key) {
             [weakSelf deliverPaste:oneLine];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    UIViewController *presenter = nil;
-    for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:UIViewController.class]) {
-            presenter = (UIViewController *) responder;
-            break;
-        }
-    }
-    while (presenter.presentedViewController != nil)
-        presenter = presenter.presentedViewController;
-    if (presenter == nil)
-        return;
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [self presentAlert:alert];
 }
 
 - (void)deliverPaste:(NSString *)string {
@@ -855,10 +875,12 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 
 - (void)findLinkAtPoint:(CGPoint)point {
     self.linkAtPress = nil;
+    // Only the answer for the latest press counts.
+    NSUInteger press = ++self.linkLookup;
     __weak TerminalView *weakSelf = self;
     NSString *script = [NSString stringWithFormat:@"exports.linkAt?.(%f,%f) ?? null", point.x, point.y];
     [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
-        if (error != nil || ![result isKindOfClass:NSString.class])
+        if (error != nil || ![result isKindOfClass:NSString.class] || weakSelf.linkLookup != press)
             return;
         if (terminalLinkRefusal([NSURL URLWithString:result]) == nil)
             weakSelf.linkAtPress = result;
@@ -891,17 +913,60 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     NSString *link = self.linkAtPress;
     if (link == nil)
         return [UIMenu menuWithChildren:items];
-    UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
+    UIAction *open = [UIAction actionWithTitle:@"Open Link…" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
         [view clearTerminalSelection];
-        if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
-#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-            guest_policy_open_link(link);
-#else
-            [UIApplication openURL:link];
-#endif
+        [view confirmOpenLink:link];
     }];
     [items insertObject:open atIndex:0];
     return [UIMenu menuWithChildren:items];
+}
+
+// Terminal output chooses link text and targets (an OSC 8 link can show one
+// address and point to another), so the full address, with its host on a
+// line of its own, is shown before it opens; https links may open another
+// app (universal links), which happens only after this.
+- (void)confirmOpenLink:(NSString *)text {
+    NSURL *url = [NSURL URLWithString:text];
+    if (terminalLinkRefusal(url) != nil)
+        return;
+    NSString *address = url.absoluteString;
+    NSCharacterSet *controls = [NSCharacterSet controlCharacterSet];
+    address = [[address componentsSeparatedByCharactersInSet:controls] componentsJoinedByString:@""];
+    if (address.length > 600)
+        address = [[address substringToIndex:[address rangeOfComposedCharacterSequenceAtIndex:599].location] stringByAppendingString:@"…"];
+    NSString *host = [[url.host ?: @"" componentsSeparatedByCharactersInSet:controls] componentsJoinedByString:@""];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Open %@?", host]
+                                                                   message:[NSString stringWithFormat:@"%@%@\n\n%@",
+                                                                            [url.scheme.lowercaseString isEqualToString:@"http"] ? @"Not encrypted (http). " : @"",
+                                                                            @"A program printed this link:", address]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Open" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+        // The open.web policy still applies (safe mode, Off, blocked hosts),
+        // and the canonical URL is what opens.
+        guest_policy_open_link(text);
+#else
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+#endif
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Copy Link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.URL = url;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentAlert:alert];
+}
+
+- (void)presentAlert:(UIAlertController *)alert {
+    UIViewController *presenter = nil;
+    for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            presenter = (UIViewController *) responder;
+            break;
+        }
+    }
+    while (presenter.presentedViewController != nil)
+        presenter = presenter.presentedViewController;
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)clearTerminalSelection {
@@ -1005,7 +1070,8 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 }
 
 - (void)findQueryChanged:(id)sender {
-    [self findNext:YES];
+    // Typing refines the current match instead of moving to the next one.
+    [self findNext:YES incremental:YES];
 }
 
 - (void)findNextFromField:(id)sender {
@@ -1022,6 +1088,10 @@ static NSString *terminalLinkRefusal(NSURL *url) {
 }
 
 - (void)findNext:(BOOL)forward {
+    [self findNext:forward incremental:NO];
+}
+
+- (void)findNext:(BOOL)forward incremental:(BOOL)incremental {
     NSString *query = self.findField.text;
     if (self.findBar.superview == nil || query.length == 0) {
         self.findCount.text = @"";
@@ -1032,8 +1102,8 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     if (json == nil)
         return;
     NSString *argument = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d) ?? false", argument,
-                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1];
+    NSString *script = [NSString stringWithFormat:@"exports.search?.(%@[0], %@, %d, %@) ?? false", argument,
+                        self.findCaseSensitive ? @"true" : @"false", forward ? 1 : -1, incremental ? @"true" : @"false"];
     __weak TerminalView *weakSelf = self;
     [self.terminal.webView evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         if (![result boolValue])
@@ -1216,10 +1286,26 @@ static unsigned terminalModifiers(UIKeyModifierFlags flags) {
 }
 
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
-static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ ";
+// Control with 3, 4, 5, 7 and 8 gives ESC, FS, GS, US and DEL as on xterm.
+static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-/[]\\ 34578";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
 
 - (NSArray<UIKeyCommand *> *)keyCommands {
+    // While another view in this one has the keyboard (the find field),
+    // terminal keys must not take its arrows, Tab or Control keys; only the
+    // Command shortcuts stay.
+    if (!self.isFirstResponder) {
+        NSMutableArray<UIKeyCommand *> *commands = [NSMutableArray new];
+        for (UIKeyCommand *command in [self allKeyCommands]) {
+            if (command.modifierFlags & UIKeyModifierCommand)
+                [commands addObject:command];
+        }
+        return commands;
+    }
+    return [self allKeyCommands];
+}
+
+- (NSArray<UIKeyCommand *> *)allKeyCommands {
     if (_keyCommands != nil)
         return _keyCommands;
     _keyCommands = [NSMutableArray new];

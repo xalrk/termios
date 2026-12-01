@@ -4,7 +4,10 @@
 #include <stdbool.h>
 
 // Keeps location updates, and with them background execution, running without
-// a guest process holding /dev/location open. Safe to call from any thread.
+// a guest process holding /dev/location open. Only the keep-alive enables
+// background updates and the background session: a guest reader of
+// /dev/location never keeps the app running by itself. Safe to call from any
+// thread.
 void location_keepalive_set(bool enabled);
 
 // Accuracy while only the keep-alive holds the tracker: true for three
@@ -28,6 +31,9 @@ bool location_data_allowed(void);
 // opening guest thread) at each open of /dev/location and its answer replaces
 // the setting above.
 extern bool (*location_data_permission)(void);
+// Withdraws location data from programs that already have /dev/location open:
+// their reads fail with EIO and they stop counting as readers. Any thread.
+void location_data_revoke(void);
 
 struct location_keepalive_state {
     bool enabled;        // the keep-alive holds the tracker

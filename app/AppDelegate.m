@@ -38,6 +38,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestCommands.h"
 #import "KeepAlive.h"
+#import "FsnotifyBackend.h"
 #import "GuestPolicy.h"
 #import "NativeProgram.h"
 #endif
@@ -201,6 +202,7 @@ static int bootError;
     guest_commands_init();
     guest_policy_init();
     native_programs_init();
+    fsnotify_backend_install();
 #endif
     
     // Register clipboard device driver and create device node for it
@@ -331,7 +333,22 @@ void SyncHostname(void) {
     }
     
     current = pid_get_task(1);
-    struct fd *fd = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0666);
+    // The guest can put anything at /etc/resolv.conf, and this runs on the
+    // main thread at launch: only a regular file (or nothing) is replaced,
+    // by unlinking it and creating a new one exclusively, so a FIFO cannot
+    // block the launch and a symlink is never written through.
+    struct statbuf existing;
+    int err = generic_statat(AT_PWD, "/etc/resolv.conf", &existing, false);
+    if (err == 0 && (existing.mode & S_IFMT) != S_IFREG) {
+        static BOOL logged;
+        if (!logged)
+            NSLog(@"[DNS] /etc/resolv.conf is not a regular file; leaving it alone");
+        logged = YES;
+        return;
+    }
+    if (err == 0)
+        generic_unlinkat(AT_PWD, "/etc/resolv.conf");
+    struct fd *fd = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0666);
     if (!IS_ERR(fd)) {
         fd->ops->write(fd, resolvConf.UTF8String, [resolvConf lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
         fd_close(fd);
@@ -344,6 +361,11 @@ void SyncHostname(void) {
 }
 
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey,id> *)launchOptions {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    // First: after several launches in a row that never finished, this turns
+    // on recovery mode, which the check below then honours.
+    keepalive_launch_guard();
+#endif
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults boolForKey:@"hail mary"]) {
         [defaults removeObjectForKey:kPreferenceBootCommandKey];
