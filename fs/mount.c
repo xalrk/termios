@@ -224,7 +224,11 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
         return err;
 
     lock(&mounts_lock);
+    // Only this path is checked against the app's host directory policy;
+    // mounts the app makes itself call do_mount directly.
+    realfs_mounting_for_guest = fs == &realfs;
     err = do_mount(fs, source, point, data, flags & MS_FLAGS);
+    realfs_mounting_for_guest = false;
     unlock(&mounts_lock);
     return err;
 }
