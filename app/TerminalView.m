@@ -317,9 +317,8 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 }
 
 - (CGFloat)effectiveFontSize {
-    if (self.overrideFontSize != 0)
-        return self.overrideFontSize;
-    return UserPreferences.shared.fontSize.doubleValue;
+    CGFloat size = self.overrideFontSize != 0 ? self.overrideFontSize : UserPreferences.shared.fontSize.doubleValue;
+    return MIN(72, MAX(6, isfinite(size) ? size : 12));
 }
 
 #pragma mark Grid estimate
