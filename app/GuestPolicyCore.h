@@ -1,0 +1,308 @@
+#ifndef GUEST_POLICY_CORE_H
+#define GUEST_POLICY_CORE_H
+
+// Decision logic for guest requests that reach phone features: the
+// capability table, policy levels, session grants, rate limits, URL
+// canonicalisation and display escaping. Plain C with no platform calls, so
+// it builds and is tested on any host; GuestPolicy.m adds storage, locking
+// and prompts. None of these functions lock; callers serialise access.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// Exit status of a guest command whose request the policy denied.
+#define GUEST_EXIT_DENIED 5
+
+enum guest_capability {
+    GUEST_CAP_INFO,
+    GUEST_CAP_HAPTIC,
+    GUEST_CAP_SAY,
+    GUEST_CAP_NOTIFY,
+    GUEST_CAP_DIALOG,
+    GUEST_CAP_SHARE,
+    GUEST_CAP_OPEN_IN,
+    GUEST_CAP_OPEN_WEB,
+    GUEST_CAP_OPEN_SCHEME,
+    GUEST_CAP_SHORTCUT,
+    GUEST_CAP_CLIPBOARD_READ,
+    GUEST_CAP_CLIPBOARD_WRITE,
+    GUEST_CAP_LOCATION,
+    GUEST_CAP_KEEPALIVE,
+    GUEST_CAP_PREVIEW_LOOPBACK,
+    GUEST_CAP_PREVIEW_REMOTE,
+    GUEST_CAP_INSTALL,
+    GUEST_CAP_AUTOMATION,
+    // Newer subcommands; their defaults are provisional (docs/GUEST_POLICY.md).
+    GUEST_CAP_WEB,
+    GUEST_CAP_AUTH,
+    GUEST_CAP_SECRET,
+    GUEST_CAP_PHOTOS,
+    GUEST_CAP_CAMERA,
+    GUEST_CAP_CONTACTS,
+    GUEST_CAP_SPEECH,
+    GUEST_CAP_RECORD,
+    GUEST_CAP_DOWNLOAD,
+    GUEST_CAP_VISION,
+    GUEST_CAP_TORCH,
+    GUEST_CAP_BRIGHTNESS,
+    GUEST_CAP_AUDIO,
+    GUEST_CAP_SENSOR,
+    GUEST_CAP_NETWORK,
+    GUEST_CAP_COUNT,
+};
+
+enum guest_level {
+    GUEST_LEVEL_OFF,
+    GUEST_LEVEL_ASK,     // ask every time
+    GUEST_LEVEL_SESSION, // ask once per session (per target for listed kinds)
+    GUEST_LEVEL_ALWAYS,
+    GUEST_LEVEL_COUNT,
+};
+#define GUEST_LEVEL_BIT(level) (1u << (level))
+
+// What the target of a request names, for capabilities with allow-lists.
+enum guest_key_kind {
+    GUEST_KEY_NONE,
+    GUEST_KEY_HOST,
+    GUEST_KEY_SCHEME,
+    GUEST_KEY_NAME,
+};
+
+struct guest_capability_info {
+    const char *id;      // stable identifier, such as "open.web"
+    const char *group;   // coarse name shared by finer capabilities, such as "open"
+    const char *title;   // shown in settings and prompts
+    const char *summary; // one sentence for settings
+    enum guest_level default_level;
+    unsigned levels;     // GUEST_LEVEL_BIT set the capability can be set to
+    enum guest_key_kind key_kind;
+    unsigned key_levels; // levels an allow-list entry can have; 0: no list
+    bool list_only;      // only targets on the allow-list are ever allowed
+    bool offer_session;  // the prompt offers "Allow for this session"
+    bool auth_always;    // setting ALWAYS needs device owner authentication
+    bool auth_every_use; // every grant needs device owner authentication
+    bool safe_mode;      // stays available in safe mode
+    bool flash;          // allowed uses flash the activity indicator
+    double rate;         // tokens per second; 0: no rate limit
+    double burst;        // bucket size
+};
+
+const struct guest_capability_info *guest_capability_get(enum guest_capability capability);
+// -1 for an unknown identifier.
+int guest_capability_from_id(const char *id);
+const char *guest_level_id(enum guest_level level);
+// Levels are ordered from the most restrictive (off) to always.
+const char *guest_level_title(enum guest_level level);
+int guest_level_from_id(const char *id);
+
+// --- Policy (persistent) ---
+
+#define GUEST_POLICY_KEY_MAX 256
+#define GUEST_POLICY_LIST_MAX 64
+#define GUEST_POLICY_LISTS 4
+
+struct guest_policy_entry {
+    char key[GUEST_POLICY_KEY_MAX];
+    uint8_t level;
+};
+
+struct guest_policy_list {
+    unsigned count;
+    struct guest_policy_entry entries[GUEST_POLICY_LIST_MAX];
+};
+
+struct guest_policy {
+    bool safe_mode;
+    uint8_t levels[GUEST_CAP_COUNT];
+    struct guest_policy_list lists[GUEST_POLICY_LISTS];
+};
+
+// The table defaults: no safe mode, empty allow-lists.
+void guest_policy_defaults(struct guest_policy *policy);
+// Index into policy->lists, or -1 for a capability without an allow-list.
+int guest_policy_list_index(enum guest_capability capability);
+// False when the capability cannot have that level.
+bool guest_policy_set_level(struct guest_policy *policy, enum guest_capability capability,
+        enum guest_level level);
+// Canonicalises key for the capability's key kind into out; false when it is
+// not a valid key (or a hard-denied scheme).
+bool guest_policy_canonical_key(enum guest_capability capability, const char *key, char *out, size_t size);
+// Adds or replaces an entry after canonicalising key; false when the key or
+// level is not valid for the capability or the list is full.
+bool guest_policy_set_entry(struct guest_policy *policy, enum guest_capability capability,
+        const char *key, enum guest_level level);
+bool guest_policy_remove_entry(struct guest_policy *policy, enum guest_capability capability, const char *key);
+// The entry's level, or -1 when key (already canonical) is not listed.
+int guest_policy_entry_level(const struct guest_policy *policy, enum guest_capability capability,
+        const char *key);
+// Whether changing from one policy to the other grants something new that
+// needs device owner authentication: safe mode turned off, or an ALWAYS level
+// or entry added for a capability marked auth_always.
+bool guest_policy_change_needs_auth(const struct guest_policy *from, const struct guest_policy *to);
+// The level a request meets before any target is known: OFF in safe mode
+// (except info and haptic); for a list-only capability the most permissive
+// entry, or OFF when the list is empty; otherwise the capability's level.
+enum guest_level guest_policy_effective_level(const struct guest_policy *policy, enum guest_capability capability);
+// The level of a coarse group: the most restrictive effective level among its
+// capabilities that are not OFF, or OFF when all of them are. -1 when no
+// capability has that group.
+int guest_policy_group_level(const struct guest_policy *policy, const char *group);
+
+// --- Session (in memory) ---
+
+#define GUEST_SESSION_GRANTS 256
+#define GUEST_SESSION_COOLDOWNS 32
+#define GUEST_PROMPT_COOLDOWN_SECONDS 30.0
+#define GUEST_DIALOG_CANCELS 3
+#define GUEST_DIALOG_CANCEL_WINDOW 60.0
+#define GUEST_DIALOG_BACKOFF_SECONDS 60.0
+
+struct guest_bucket {
+    bool started;
+    double tokens;
+    double updated;
+};
+
+struct guest_session_grant {
+    uint8_t capability;
+    char key[GUEST_POLICY_KEY_MAX];
+};
+
+struct guest_cooldown {
+    uint8_t capability;
+    char key[GUEST_POLICY_KEY_MAX];
+    double until;
+};
+
+struct guest_session {
+    unsigned grant_count;
+    unsigned grant_next; // replaced first when the table is full
+    struct guest_session_grant grants[GUEST_SESSION_GRANTS];
+    unsigned cooldown_next;
+    struct guest_cooldown cooldowns[GUEST_SESSION_COOLDOWNS];
+    struct guest_bucket buckets[GUEST_CAP_COUNT];
+    struct guest_bucket prompts;
+    unsigned dialogs_open;
+    double dialog_cancels[GUEST_DIALOG_CANCELS];
+    unsigned dialog_cancel_next;
+    double dialog_blocked_until;
+};
+
+void guest_session_reset(struct guest_session *session);
+bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
+        const char *key);
+void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key);
+
+// --- Decisions ---
+
+enum guest_verdict {
+    GUEST_VERDICT_DENY,
+    GUEST_VERDICT_ALLOW,
+    GUEST_VERDICT_PROMPT,
+};
+
+enum guest_reason {
+    GUEST_REASON_ALWAYS,        // allowed: level or entry is ALWAYS
+    GUEST_REASON_SESSION,       // allowed: session grant
+    GUEST_REASON_ASK,           // prompt: level or entry is ASK
+    GUEST_REASON_ASK_SESSION,   // prompt: level or entry is SESSION, no grant yet
+    GUEST_REASON_OFF,           // denied: level or entry is OFF
+    GUEST_REASON_NOT_LISTED,    // denied: list-only capability, target not listed
+    GUEST_REASON_HARD_DENIED,   // denied: scheme no setting can enable
+    GUEST_REASON_SAFE_MODE,     // denied: safe mode
+    GUEST_REASON_RATE_LIMITED,  // denied: token bucket empty
+    GUEST_REASON_PROMPT_LIMIT,  // denied: too many prompts
+    GUEST_REASON_COOLDOWN,      // denied: the user just denied this target
+    GUEST_REASON_DIALOG_BUSY,   // denied: another dialog is open
+    GUEST_REASON_DIALOG_BACKOFF,// denied: too many cancelled dialogs
+    GUEST_REASON_INVALID,       // denied: target is not valid for the capability
+    GUEST_REASON_COUNT,
+};
+
+const char *guest_reason_text(enum guest_reason reason);
+
+struct guest_decision {
+    enum guest_verdict verdict;
+    enum guest_reason reason;
+    bool offer_session; // with GUEST_VERDICT_PROMPT
+    bool needs_auth;    // allowing needs device owner authentication
+};
+
+// Decides without changing any state. key must already be canonical for the
+// capability ("" for capabilities without keys). now is in seconds on any
+// monotonic clock.
+struct guest_decision guest_policy_decide(const struct guest_policy *policy, const struct guest_session *session,
+        enum guest_capability capability, const char *key, double now);
+
+enum guest_answer {
+    GUEST_ANSWER_DENY,
+    GUEST_ANSWER_ONCE,
+    GUEST_ANSWER_SESSION,
+    GUEST_ANSWER_TIMEOUT,     // nobody answered in time
+    GUEST_ANSWER_UNAVAILABLE, // the app was not in the foreground, or no prompt UI
+    GUEST_ANSWER_CANCELLED,   // the requesting command was cancelled by a signal
+    GUEST_ANSWER_AUTH_FAILED, // the user allowed but device owner authentication failed
+};
+
+const char *guest_answer_text(enum guest_answer answer);
+
+// Records the outcome: consumes a rate-limit token when allowed, adds a
+// session grant for GUEST_ANSWER_SESSION, starts a cooldown when a prompt was
+// denied or timed out, and counts prompts. prompted is false for decisions
+// that needed no prompt (answer is ignored then).
+void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
+        bool allowed, bool prompted, enum guest_answer answer, double now);
+
+// Dialogs: one at a time, and a pause after repeated cancels.
+void guest_session_dialog_begin(struct guest_session *session);
+void guest_session_dialog_end(struct guest_session *session, bool cancelled, double now);
+
+// --- Hosts and URLs ---
+
+enum guest_host_class {
+    GUEST_HOST_NONE,     // no host (mailto:, tel:)
+    GUEST_HOST_LOOPBACK, // 127.0.0.0/8, ::1, 0.0.0.0, localhost
+    GUEST_HOST_PRIVATE,  // RFC 1918, link-local, CGNAT, ULA, .local, single-label names
+    GUEST_HOST_PUBLIC,
+};
+
+#define GUEST_URL_MAX 8192
+#define GUEST_SCHEME_MAX 32
+#define GUEST_HOST_MAX 256
+
+struct guest_url {
+    char scheme[GUEST_SCHEME_MAX];      // lowercase
+    char host[GUEST_HOST_MAX];          // ASCII, lowercase, punycode; IPv6 in brackets
+    int port;                           // -1 when absent or the scheme's default
+    bool idn;                           // the host had non-ASCII labels
+    enum guest_host_class host_class;
+    char canonical[GUEST_URL_MAX];      // the URL to open
+};
+
+// Parses and canonicalises a URL strictly enough that the system URL parser
+// sees the same scheme and host: no user information, no backslashes or
+// controls in the authority, percent-encoded or non-ASCII hosts converted to
+// ASCII (punycode for names, dotted quads for numeric IPv4 forms), and bytes
+// outside RFC 3986 percent-encoded in the rest. On failure returns false and
+// sets *error to a short reason.
+bool guest_url_parse(const char *text, struct guest_url *url, const char **error);
+// Canonicalises a host name as guest_url_parse does; false if invalid.
+bool guest_host_canonical(const char *host, char *out, size_t size, bool *idn);
+enum guest_host_class guest_host_classify(const char *canonical_host);
+// Schemes that no setting can allow (Shortcuts, installers, settings, this
+// app's own scheme, and file, script and data URLs).
+bool guest_scheme_hard_denied(const char *scheme);
+const char *const *guest_hard_denied_schemes(void);
+bool guest_scheme_is_web(const char *scheme);
+
+// --- Display ---
+
+// Copies text for display in a prompt or log: valid UTF-8 is kept except
+// control, bidirectional-override, invisible and other format characters,
+// which become \u{XXXX}; invalid bytes become \xNN; backslashes are doubled.
+// When the result would exceed max_chars characters, the middle is replaced
+// by "…". Returns a malloc'd string (never NULL unless out of memory).
+char *guest_display_escape(const char *text, size_t max_chars);
+
+#endif

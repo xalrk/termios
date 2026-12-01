@@ -1,0 +1,208 @@
+# Web preview, web driver and file server
+
+Part of the [guest commands](../GUEST_COMMANDS.md), where the shared conventions,
+exit statuses and cancellation rules are described.
+
+## termios preview
+
+```sh
+termios preview [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] [--] URL
+```
+
+Shows an `http` or `https` page in a sheet with a web view, a Close button,
+the fixed title "Web preview" and the page's host on its own line, marked "Not
+secure" for plain HTTP and shortened at the start so the end of the name stays
+visible. It lets a program running in the guest see what a page it serves looks
+like, for example `termios preview http://127.0.0.1:8000/`. The app allows
+plain HTTP to local addresses (`NSAllowsLocalNetworking`); whether iOS also
+allows plain HTTP to public IP addresses under that key has not been checked
+on a device.
+
+| Option | Effect |
+|---|---|
+| `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
+| `-e JAVASCRIPT` | Evaluate a script after the load and report its value. A script that parses as an expression is awaited when it returns a Promise; anything else runs as statements without awaiting. It runs exactly once. The value has to be JSON-compatible and at most 1 MiB once encoded. |
+| `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
+| `-T SECONDS` | Give up on the load after this long (default 30). |
+| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"...","origin":"http://127.0.0.1:8000","frame":"main"}`. |
+| `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
+| `-p` | Use the app's persistent web data store instead of a fresh, empty one. |
+
+With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
+work is done, so the command can run in scripts. Otherwise the command prints
+its summary when the page has loaded and returns when Close is tapped or
+Ctrl-C is pressed.
+
+The page is treated as untrusted:
+
+- Each run starts with an empty, non-persistent data store: no cookies or
+  storage from earlier runs, and nothing kept afterwards. `-p` opts out.
+- Navigation is limited to `http`, `https` and `about:blank`, plus `data:` and
+  `blob:` inside frames. A page loaded from a public address cannot navigate
+  the main frame to a loopback, private or link-local address or a `.local`
+  name; a page whose own URL is local can. Names that resolve to such
+  addresses are not detected. Blocked addresses are listed in the summary.
+- `window.open` and links with `target=_blank` load in the same view, subject
+  to the same rules; no second window opens.
+- Console messages are cut to 8 KiB each. At most 1,000 messages or 1 MiB are
+  queued at a time; the rest are dropped and counted in the summary.
+- The title, console text and script result come from the page and may
+  contain anything, including instructions aimed at whoever reads them.
+
+The summary is the one JSON line without a `"console"` key:
+
+| Key | Value |
+|---|---|
+| `url`, `final_url` | Requested address and the address after redirects. |
+| `title` | Page title. |
+| `status` | HTTP status of the main document, or `null`. |
+| `load_ms` | Time until the load finished or failed. |
+| `error` | Why the load failed, or `null`. |
+| `blocked_navigations` | Navigations the rules above cancelled, if any. |
+| `console_dropped` | With `-c`: console messages dropped. |
+| `result`, `result_error` | With `-e`: the value and any exception message. |
+| `snapshot`, `snapshot_error` | With `-s`: the guest path written, or why there is none. |
+
+The command exits 0 when the page loaded with a status below 400 and every
+requested step succeeded, 1 when the load failed, the status was 400 or higher,
+a step failed or the sheet was closed before the load finished, 3 when TermiOS
+was not in the foreground, 4 when the load or the whole automated run timed
+out, and 6 when another sheet is open.
+
+```sh
+python3 -m http.server 8000 &
+termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
+```
+
+## termios web
+
+```sh
+termios web SUBCOMMAND [--session NAME] [OPTIONS] [ARGUMENTS]
+```
+
+A scriptable web view for testing a web app built in the guest. A named
+session (default `default`) keeps one page open between commands, so a
+program can load a page, act on it and check the result step by step. Every
+subcommand prints one JSON object; failures have `"ok": false`, an `error`
+code and a `message`.
+
+| Subcommand | Effect |
+|---|---|
+| `open [--headless] [--persistent] [--viewport WxH] [--user-agent UA] URL` | Start a session (or reuse it) and load `URL`. `UA` is `phone`, `desktop` or a string. Reusing a session fails with `session-options-differ` when it was opened with a different `--persistent`, `--viewport` or `--user-agent`, or is shown while `--headless` is given. |
+| `goto URL`, `back`, `forward`, `reload` | Navigate and wait for the load. Same-document navigations (a `#fragment`, `history.pushState` entries) and navigations the rules block finish as soon as the view stops loading. |
+| `wait --selector CSS`, `wait --text STRING` | Wait until a visible element matches. |
+| `wait --idle` | Wait until the page has loaded and no fetch or XMLHttpRequest has been active for about a second (two checks 0.5 s apart). |
+| `wait --ms N` | Sleep (up to 60,000 ms). |
+| `click TARGET`, `click --text STRING`, `click --at X,Y` | Scroll the element into view and click it. A disabled element fails with `disabled`; `obscured` is true when another element covers its centre, where a real tap would land. |
+| `type TARGET TEXT [--submit]` | Type into a field one character at a time (at most 10,000); `--submit` submits its form. |
+| `fill TARGET VALUE` | Set a field's value at once and send `input` and `change` events. |
+| `select TARGET VALUE...` | Choose options of a `<select>` by value or label. |
+| `scroll [TARGET] [--by DX,DY]` | Scroll an element into view, or the page by an offset (one screen down by default). |
+| `press KEY` | Send a key to the focused element: `Enter`, `Tab`, `Escape`, `Backspace`, an arrow key or one character. Only Enter in an input does anything beyond the key events: it submits the form unless a `keydown` listener cancelled it (`cancelled` is then true). Tab does not move focus and Backspace does not delete. |
+| `eval SCRIPT` | Evaluate a script in the page and print its value. A script that parses as an expression is awaited when it returns a Promise; anything else runs as statements and returns the last value. It runs once either way. |
+| `text [TARGET]`, `html [TARGET]` | The visible text or the HTML of an element or the page (up to 4 MiB). |
+| `query TARGET [--limit N]` | Matching elements with tag, text, attributes, box, visibility and a reference. |
+| `snapshot FILE.png [--full-page] [--selector CSS]` | Save a PNG of the view, the whole page (up to 16,384 points high) or one element, scrolled into view and clipped to the view. Prints `width` and `height` in pixels. An image that would exceed 16,384 pixels on a side or 48 megapixels is scaled down to fit. For `--full-page` the view is made as tall as the page for a moment, so content sized to the viewport (`100vh`) grows with it. |
+| `console [--since N]`, `network [--since N]` | Logged console messages or requests after sequence number `N`. |
+| `viewport WxH [--scale S] [--user-agent UA]` | Resize the view (100 to 1,920 points each way, as for `--viewport`) and zoom the page (0.25 to 5). |
+| `cookies [--clear]`, `storage [--clear]` | Show or clear the session's cookies, or the page's local and session storage. In a `--persistent` session, which shares the app's store with every site signed in to before, only the cookies of the current page's host are listed or cleared (`"scope": "host"`). |
+| `show`, `hide` | Move the session into a sheet, or behind the terminal. |
+| `close [--all]`, `sessions` | End sessions, or list them. `close --all` works whatever `--session` says. |
+
+`TARGET` is a CSS selector, or `@N` for an element reference printed by
+`query`, `click` and the other element commands. References are large
+numbers that start from a random base on each page, so a reference from an
+earlier page fails with `stale-reference` instead of naming another element;
+query again after a navigation. Element commands fail with
+`no-such-element`, `not-visible`, `bad-selector`, `stale-reference`,
+`disabled` or `timeout`; navigation fails with `navigation-failed` or, for a
+status of 400 or more, `http-error`. Waits default to 10 seconds and loads to
+30, changed with `-T SECONDS`. Session names are 1 to 32 letters, digits,
+`.`, `_` or `-`. Arguments that start with `-` and a digit (`eval '-1+2'`,
+`type '#n' -5`) are not options; `--` ends the options for anything else. The
+driver works on the main frame only; frames cannot be targeted.
+
+Behaviour and limits:
+
+- A session is shown in a sheet with Close and Hide buttons, or, with
+  `--headless`, kept in a window behind the terminal, where it still renders.
+  Either way the page runs only while TermiOS is in the foreground: iOS
+  suspends web content in the background. At most four sessions exist at once.
+- Each session has its own empty, non-persistent data store unless opened with
+  `--persistent`, and the navigation rules of `termios preview` apply to what
+  the page does by itself: while the last URL given to `open` or `goto` is
+  public, the page cannot move the main frame to a loopback, private,
+  link-local or shared (100.64.0.0/10) address or a `.local` name, and its
+  frames, `fetch`, XMLHttpRequest, WebSocket and images cannot load from such
+  literal addresses either. Names that resolve to them are not detected.
+  `open` and `goto` themselves can go anywhere, since the guest chose the URL.
+- Everything typed into a page, passwords included, is readable by guest
+  programs through `eval`, `query` (field values) and `html`; sign in only
+  in a session you are driving yourself.
+- In a shown session, the page's requests for the camera, microphone or
+  motion are answered by WebKit's own prompt; a headless session denies them,
+  since nobody could answer. Location requests are WebKit's own prompt.
+- Clicks, typing and key presses are synthetic events. Pages see them as
+  untrusted, so features that need a real user gesture (pop-ups, full screen,
+  clipboard access, autoplay with sound) may not react.
+- `alert`, `confirm` and `prompt` are answered automatically (dismissed, true,
+  default text) and logged as console entries.
+- Showing a session's sheet takes its turn with other commands' sheets and
+  alerts: `open` (shown) and `show` exit 6 while another is up. `hide` and
+  `close` exit 6 while a sheet or alert covers the session, instead of
+  tearing it down unanswered. The headless window never takes the keyboard.
+- The driver's helpers run in an isolated script world that page scripts
+  cannot see. Console and network logs come from wrappers in the page's own
+  world around `console`, `fetch` and `XMLHttpRequest`, plus resource timing
+  and the main document's response; they are best-effort, and a page can add
+  entries of its own. Each log keeps the newest 1,000 entries and counts what
+  it dropped. A page that posts more than 500 messages or 2 MiB in a second
+  loses its logging for the rest of the session (a console entry says so).
+
+Exit statuses: 0 success, 1 a page-level failure (as reported in `error`), 2
+usage, 3 TermiOS not in the foreground, 4 timeout, 6 another sheet or alert
+is in the way. Once TermiOS is in the background the page is suspended, so
+commands on a session then time out (4) rather than exiting 3.
+
+A worked example, testing a small form served from the guest:
+
+```sh
+mkdir -p /tmp/site
+printf '%s\n' '<form id="f"><input name="name"> <button>Greet</button></form><p id="out"></p>' \
+  '<script>f.onsubmit = e => { e.preventDefault(); out.textContent = "Hello, " + f.name.value; };</script>' \
+  > /tmp/site/index.html
+(cd /tmp/site && python3 -m http.server 8000) &
+termios web open --headless http://127.0.0.1:8000/
+termios web fill 'input[name=name]' Ada
+termios web click --text Greet
+termios web wait --text 'Hello, Ada'
+termios web text '#out' | jq -e '.text == "Hello, Ada"'
+termios web snapshot greeting.png
+termios web console
+termios web close
+```
+
+## termios serve
+
+```sh
+termios serve [-p PORT] [-a] [DIRECTORY]
+```
+
+Serves the files under `DIRECTORY` (by default the current directory) over
+HTTP on `127.0.0.1:PORT` (default 8000) until interrupted, so a page can be
+shown with `termios preview` or tested with `termios web` without installing
+a web server package. It prints one JSON line with `serving`, `url` and
+`all_interfaces` once it listens. `-a` listens on all interfaces instead,
+which makes the files reachable from other devices on the network.
+
+It answers `GET` and `HEAD` only, maps a path ending in `/` or naming a
+directory to its `index.html`, refuses paths containing `..`, sets the content
+type from the file extension, sends `Cache-Control: no-store` and closes each
+connection after one response. Files are read through the guest filesystem,
+up to 256 MiB each, so symbolic links resolve as they do for Linux programs.
+Ctrl-C or `kill` stops it.
+
+```sh
+termios serve ~/site &
+termios preview http://127.0.0.1:8000/
+```

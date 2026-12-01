@@ -1,0 +1,325 @@
+name: Setup tests
+
+# Applies every termios-setup profile in the Alpine guest under the Linux
+# command-line build of the runtime, runs everyday-command checks, repeats
+# them natively in a chroot of the same Alpine release, and renders
+# docs/TOOL_COMPATIBILITY.md from the results.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: all, or diagnose for the system-call traces only
+        type: choice
+        options:
+          - all
+          - diagnose
+        default: all
+  push:
+    branches:
+      - feature/setup-profiles
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Glibc Bun for the documentation style check on the host. Checksum from the
+  # release asset digest.
+  HOST_BUN_VERSION: 1.4.4
+  HOST_BUN_SHA256: baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Shell syntax
+        run: |
+          for f in tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
+                   tools/setup/profiles/*.sh tools/setup/ci/checks.sh; do
+            sh -n "$f"
+            echo "sh -n ok: $f"
+          done
+          bash -n tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
+          python3 -m py_compile tools/setup/ci/compat.py tools/setup/ci/render.py
+
+      - name: ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            echo "shellcheck is not installed on this runner; skipped"
+            exit 0
+          fi
+          shellcheck --version | head -n 2
+          # Profiles are sourced by termios-setup, which defines ts_* and the
+          # TS_ variables they use.
+          shellcheck -s sh -S warning -e SC2034,SC2088,SC2154,SC3043 \
+            tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
+            tools/setup/profiles/*.sh tools/setup/ci/checks.sh
+          shellcheck -S warning tools/setup/ci/make-assets.sh tools/setup/ci/diagnose.sh
+
+      - name: Bun pin matches the root filesystem packaging script
+        run: |
+          python3 -I - <<'PY'
+          import re
+          profile = open('tools/setup/profiles/bun.sh').read()
+          script = open('scripts/package-bun-rootfs.py').read()
+          pv = re.search(r'^BUN_VERSION=(\S+)', profile, re.M).group(1)
+          ps = re.search(r'^BUN_SHA256=(\S+)', profile, re.M).group(1)
+          sv = re.search(r'^BUN_VERSION = "([^"]+)"', script, re.M).group(1)
+          ss = re.search(r'^BUN_ARCHIVE_SHA256 = "([^"]+)"', script, re.M).group(1)
+          print(f'profile {pv} {ps}\nscript  {sv} {ss}')
+          assert (pv, ps) == (sv, ss), 'tools/setup/profiles/bun.sh and scripts/package-bun-rootfs.py pin different Bun builds'
+          PY
+
+      - name: Install host Bun
+        run: |
+          dir="$RUNNER_TEMP/host-bun"
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 --silent --show-error --output "$dir/bun.zip" \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${HOST_BUN_VERSION}/bun-linux-aarch64.zip"
+          echo "${HOST_BUN_SHA256}  $dir/bun.zip" | sha256sum -c -
+          unzip -q "$dir/bun.zip" -d "$dir"
+          echo "$dir/bun-linux-aarch64" >> "$GITHUB_PATH"
+
+      - name: Documentation style
+        run: |
+          files=()
+          for f in docs/GUEST_SETUP.md docs/TOOL_COMPATIBILITY.md; do
+            [ -f "$f" ] && files+=("$f")
+          done
+          [ "${#files[@]}" = 0 ] || bun scripts/check-docs-style.ts "${files[@]}"
+
+  guest:
+    name: ${{ matrix.group }}
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'all'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: core
+            minutes: 150
+            data_mib: 0
+            profiles: git-ssh github-cli sqlite editors net-tools glibc-compat containers
+            checks: >-
+              git-clone git-status git-log git-commit git-clone-https curl-https find-rg
+              stdout-guest-file cli-stdout-file tmux
+              setup-rerun doctor ssh-localhost gh-api sqlite-queries glibc-hello glibc-jq
+            answers: |
+              TERMIOS_SETUP_SHELL=bash
+              TERMIOS_SETUP_EDITOR=both
+              TERMIOS_SETUP_MAN=yes
+          - group: archive
+            minutes: 150
+            data_mib: 256
+            profiles: ''
+            checks: tar-create gzip gunzip-extract xz zstd
+            answers: ''
+          - group: javascript
+            minutes: 120
+            data_mib: 0
+            profiles: node bun
+            checks: npm-ci-test pnpm-yarn bun-install-run
+            answers: ''
+          - group: scripting
+            minutes: 150
+            data_mib: 0
+            profiles: python ruby php lua
+            checks: pip-pure pip-wheel uv-venv http-server ruby-gem php-cli lua-run
+            answers: ''
+          - group: c-rust
+            minutes: 240
+            data_mib: 0
+            profiles: c-cpp rust
+            checks: c-hello c-lua-build cargo-build
+            answers: ''
+          - group: go-zig
+            minutes: 240
+            data_mib: 0
+            profiles: go zig
+            checks: go-build zig-build
+            answers: ''
+          - group: java
+            minutes: 150
+            data_mib: 0
+            profiles: java
+            checks: java-hello
+            answers: ''
+    env:
+      WORK: ${{ github.workspace }}/../compat-work
+      ASSETS: ${{ github.workspace }}/../compat-assets
+      RESULTS: ${{ github.workspace }}/compat-results
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The git checks clone this repository with its full history.
+          fetch-depth: 0
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 jq
+
+      - name: Record host
+        run: |
+          mkdir -p "$RESULTS"
+          {
+            echo "commit: $GITHUB_SHA"
+            uname -a
+            lscpu | head -n 20
+            grep -E 'MemTotal|MemAvailable' /proc/meminfo
+            df -h "$GITHUB_WORKSPACE"
+            clang --version | head -n 1
+          } | tee "$RESULTS/host-${{ matrix.group }}.txt"
+
+      - name: Build the command-line runtime
+        run: make build-arm64-linux
+
+      - name: Prepare the guest and the native chroot
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish build-arm64-linux/ish --work "$WORK"
+
+      - name: Build check inputs
+        env:
+          GH_TOKEN_FOR_CHECKS: ${{ matrix.group == 'core' && github.token || '' }}
+        run: bash tools/setup/ci/make-assets.sh "$ASSETS" "$GITHUB_WORKSPACE" "${{ matrix.data_mib }}"
+
+      - name: Apply profiles and run checks
+        env:
+          PROFILES: ${{ matrix.profiles }}
+          CHECKS: ${{ matrix.checks }}
+          ANSWERS: ${{ matrix.answers }}
+        run: |
+          args=()
+          # Answers every profile needs to run without a terminal.
+          while IFS= read -r a; do
+            [ -n "$a" ] && args+=(--answer "$a")
+          done <<EOF
+          TERMIOS_SETUP_GIT_NAME=CI Check
+          TERMIOS_SETUP_GIT_EMAIL=ci@example.invalid
+          TERMIOS_SETUP_TZ=Europe/Berlin
+          TERMIOS_SETUP_ADD_USER=dev
+          TERMIOS_SETUP_SSH_PASSPHRASE=none
+          TERMIOS_SETUP_GIT_SIGNING=yes
+          TERMIOS_SETUP_GH_LOGIN=no
+          TERMIOS_SETUP_NODE_EXTRA=both
+          TERMIOS_SETUP_LLDB=yes
+          TERMIOS_SETUP_PODMAN=yes
+          TERMIOS_SETUP_EDITORS=neovim helix micro
+          $ANSWERS
+          EOF
+          sudo --preserve-env=GITHUB_SHA,RUN_URL python3 -I tools/setup/ci/compat.py run \
+            --ish build-arm64-linux/ish --work "$WORK" --assets "$ASSETS" \
+            --group "${{ matrix.group }}" --profiles "$PROFILES" --checks "$CHECKS" "${args[@]}" \
+            --out "$RESULTS/results-${{ matrix.group }}.json"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.group }}
+          path: compat-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  diagnose:
+    name: Trace failing commands
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      WORK: ${{ github.workspace }}/../compat-work
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3
+
+      - name: Build the runtime and a system-call tracing build
+        run: |
+          make build-arm64-linux
+          meson setup build-arm64-strace -Dguest_arch=arm64 --buildtype=release -Dlog=strace
+          ninja -C build-arm64-strace ish
+
+      - name: Prepare the guest
+        run: sudo python3 -I tools/setup/ci/compat.py prepare --ish build-arm64-linux/ish --work "$WORK"
+
+      - name: Trace
+        run: |
+          sudo bash tools/setup/ci/diagnose.sh build-arm64-linux/ish build-arm64-strace/ish \
+            "$WORK/fakefs" "$GITHUB_WORKSPACE/diagnose"
+          sudo chown -R "$(id -u)" diagnose
+
+      - name: Upload traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnose
+          path: diagnose/
+          if-no-files-found: warn
+          retention-days: 14
+
+  report:
+    name: Compatibility table
+    needs: guest
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.suite == 'all')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+
+      - name: Merge and render
+        run: |
+          mkdir -p report
+          ls results
+          python3 -I tools/setup/ci/compat.py merge report/compat.json \
+            $(for g in javascript core archive scripting c-rust go-zig java; do
+                [ -f "results/results-$g.json" ] && echo "results/results-$g.json"
+              done)
+          python3 -I tools/setup/ci/render.py report/compat.json report/TOOL_COMPATIBILITY.md
+          cat report/TOOL_COMPATIBILITY.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compat-report
+          path: report/
+          retention-days: 30

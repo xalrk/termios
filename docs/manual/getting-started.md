@@ -1,0 +1,218 @@
+# Getting started
+
+Part of the [TermiOS manual](README.md). The terminal features below are
+built and compile in CI, but none has been verified on a device yet.
+
+## Installing
+
+TermiOS is not in the App Store or TestFlight, and no release has been
+published yet. Until one is, the way to get the app is to build it:
+
+1. Run the `IPA build` workflow from the repository's Actions tab, or build
+   the `iSH-ARM64` scheme in Xcode (see the [README](../../README.md#building)).
+2. Download the `TermiOS.ipa` artifact. `TermiOS-probe.ipa` is the same app
+   with a diagnostic program, `native-probe`, which the self-test uses; take
+   that one for a first test on a new device.
+3. Install it with a sideloading app such as SideStore or AltStore, which
+   signs it with your Apple ID.
+
+The app needs iOS or iPadOS 15.0 or later. With a free Apple ID the signature
+lasts seven days and has to be refreshed; the files inside TermiOS are kept
+when it expires. [Installing](../INSTALLING.md) describes release packages and
+the update source as they will work once the first release is out.
+
+## First launch
+
+On the first launch TermiOS unpacks the Linux system that is built into the
+app, Alpine Linux 3.24.2 for 64-bit ARM, starts it, and logs in as `root`. No
+network connection is needed for this. The shell is BusyBox `sh`, and the
+home directory is `/root`. The welcome text comes from `/etc/motd`, which
+still names ios-linuxkit, the project TermiOS is forked from.
+
+Try a few commands:
+
+```sh
+uname -m                 # aarch64
+cat /etc/alpine-release  # 3.24.2
+termios version          # the app version and build
+termios help             # the phone commands
+```
+
+To add software, see [The Linux system](linux.md).
+
+## The terminal
+
+The terminal is xterm.js in a web view. It supports 256 colours and true
+colour, mouse reporting, bracketed paste, window titles, OSC 8 hyperlinks,
+OSC 133 shell integration and the kitty keyboard protocol. Scrollback holds
+10,000 lines.
+
+### The key bar
+
+On an iPhone, a row of keys sits above the on-screen keyboard. From left to
+right:
+
+| Key | Effect |
+|---|---|
+| ⇥ | Tab. |
+| ⌃ | Control, applied to the next key. Hold it while typing to apply it to several keys. |
+| ⎋ | Escape. |
+| Arrow pad | Swipe in a direction to send arrow keys; holding the swipe repeats after half a second. |
+| Your keys | A strip of keys that scrolls sideways. |
+| Settings | Opens Settings. |
+| Paste | Pastes the clipboard. |
+| Hide keyboard | iPhone only. |
+
+The strip of your own keys starts with the **Agents** preset: compose ✎,
+sessions ⧉, Shift-Tab ⇤, ⌥ (Alt, used like ⌃), Shift-Return ⇧↵, ^C, the
+characters `~ | / \ ` and `-`, and Home, End, Page Up and Page Down. Two other
+presets exist: **Shell** (^C ^D ^Z ^R ^A ^E and shell punctuation) and
+**Editors** (control keys used by nano and Emacs-style editors).
+
+To change the keys, touch and hold the strip for about a second, or open
+Settings > Terminal > Key Bar. In the editor:
+
+- **Add Key** asks for a label (up to 8 characters) and what the key sends;
+- Edit reorders and deletes keys;
+- a preset replaces the whole strip after asking.
+
+What a key can send:
+
+| Form | Example | Sends |
+|---|---|---|
+| A key name, with modifiers | `ctrl+c`, `shift+tab`, `alt+left`, `f5`, `pgup` | That key. Names: `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `insert`, `delete`, `tab`, `enter`, `esc`, `backspace`, `f1` to `f12`. |
+| `text:` | `text:ls -la\n` | The text, with `\e`, `\n`, `\r`, `\t`, `\xHH` and `\uHHHH` escapes, up to 256 bytes. |
+| `modifier:` | `modifier:alt` | A sticky Control or Alt key. |
+| An action | `paste`, `compose`, `sessions` | Pastes, opens the compose box, or lists the sessions. |
+
+The bar holds at most 48 keys. The layout is stored as JSON, which Linux
+programs can read and write as `/proc/ish/defaults/key_bar`; the app checks
+it when it loads it.
+
+### A hardware keyboard
+
+With a hardware keyboard, programs receive Control and Alt combinations,
+function keys and modified arrow keys. Shortcuts handled by TermiOS:
+
+| Shortcut | Effect |
+|---|---|
+| ⌘T, ⌘W | New session, close session. |
+| ⌘1 to ⌘9 | Go to that session. |
+| ⌘⇧] and ⌘⇧[ | Next and previous session. |
+| ⌘F, ⌘G, ⌘⇧G | Find, next match, previous match. |
+| ⌘K | Clear the scrollback. |
+| ⌘E | Open or close the compose box. |
+| ⌘+, ⌘-, ⌘0 | Larger, smaller, and the font size from Settings. |
+| ⌘↑, ⌘↓, ⌘⇧C | Previous prompt, next prompt, copy the last command's output (needs shell integration, below). |
+| ⌘, | Settings. |
+| ⌘N, ⌘⇧W | New window and close window, where the device supports several windows. |
+
+Settings > External Keyboard has **Option → Meta** (Option sends Escape and
+the key, as many terminal programs expect), **Backtick → Escape**, **Send
+ctrl-space to terminal**, and **Hide with external keyboard** for the key bar.
+To use Caps Lock as Control, set it in the iOS Settings app under General >
+Keyboard > Hardware Keyboard > Modifier Keys.
+
+### The compose box
+
+The compose box is a text field above the keyboard for writing a longer
+command or message with the normal iOS keyboard, including autocorrection
+and dictation. Open it with the ✎ key or ⌘E. Return starts a new line;
+**Send** (or ⌘Return) sends the whole text at once, as one paste, then
+presses Enter unless the return-symbol button is switched off. Esc or the
+close button closes it. The clock button (Recent Prompts) lists the last 30 texts sent. The
+compose box needs iOS 15.
+
+### Sessions and tabs
+
+Each session is a separate shell. Start one with ⌘T, the **+** in the tab
+strip, or the sessions key ⧉. The tab strip appears once there are two
+sessions; tap a tab to switch, and touch and hold it to rename or close it.
+The ⧉ key opens a list of all sessions with the last line of each; swipe a
+row to close or rename it. A window holds up to nine sessions.
+
+Closing a session stops the programs running in it, after asking. When the
+shell in a session exits, the session closes. A session's title is the one
+its program sets, or `Shell N`.
+
+With **Restore Screens** on (Settings > Terminal, on by default), TermiOS
+saves what each session shows, with up to 2,000 lines of scrollback, when it
+leaves the screen and every 30 seconds. If iOS ends the app, the next launch
+shows the saved screens with a line such as "Previous session ended: iOS
+closed the app in the background to free memory", and starts new shells
+below them. The programs that were running are not restored.
+
+### Search
+
+⌘F, or **Find** in the menu that appears after selecting text, opens a find
+bar at the top of the terminal. It searches the scrollback as you type and
+shows "n of m". **Aa** makes the search case-sensitive. The arrows, Return,
+⌘G and ⌘⇧G move between matches; Esc closes the bar. Regular expressions are
+not supported.
+
+### Copy and paste
+
+Touch and hold to start a selection and drag to extend it; a tap clears it.
+The menu offers **Copy**, **Select All** and **Find**, and **Open Link** on a
+link. When the shell marks its prompts and command output with the OSC 133
+sequences, the menu also offers **Copy Last Output**,
+**Previous Prompt** and **Next Prompt**.
+
+Paste with the Paste key, a `paste` key in the key bar, or ⌘V. Programs that
+ask for bracketed paste receive the text marked as a paste. There is no
+warning before pasting several lines, so check the clipboard before pasting
+into a shell. A long paste is fed in gradually; Ctrl-C stops the rest.
+
+Programs can also use the clipboard: see
+[The clipboard](files.md#the-clipboard). A program writing the OSC 52
+sequence can always set the clipboard; reading it that way needs
+**Programs Can Read Clipboard** in Settings > Terminal, which is off.
+
+### Links
+
+Web addresses and OSC 8 hyperlinks in the output are recognised. Tapping a
+link does not open it, so that taps reach programs that use the mouse: touch
+and hold the link and choose **Open Link**. Only `http` and `https` links
+open, in the browser.
+
+### Font size and appearance
+
+Pinch to change the font size of a window (6 to 36 points) for the current
+launch; ⌘0 returns to the size set in Settings > Appearance. The Appearance
+screen also sets the theme, font, colour scheme (light, dark or the system's),
+cursor style and blinking, and whether the status bar is hidden. Themes can
+be imported.
+
+### Notifications from programs
+
+A program that writes the OSC 9 or OSC 777 notification sequence, as some
+build tools and agent programs do, shows a notification when its session is
+not on screen. These appear only if notifications were already allowed, for
+example by running `termios notify` once. A program can also show progress
+with OSC 9;4, which draws a thin bar on its tab.
+
+## Settings
+
+The Settings button on the key bar, or ⌘, opens Settings:
+
+| Item | Contents |
+|---|---|
+| Appearance | Theme, font, size, colour scheme, cursor, status bar. |
+| External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
+| Terminal | Key Bar, Restore Screens, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images). |
+| Keep Screen Turned On | Stops the screen dimming while TermiOS is in front. |
+| Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts. |
+| Mounts | Folders from the Files app; see [Files in and out](files.md). |
+| Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |
+| Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |
+| Send Feedback | Opens the issue tracker. |
+
+Some screens and the version line still say ios-linuxkit.
+
+Holding the Settings button for five seconds adds an advanced section:
+**Launch cmd** (default `/bin/login -f root`), **Boot cmd** (default
+`/sbin/init`), **Export container** and **Reset ios mounts**. A wrong launch
+or boot command can stop the terminal from starting. The iOS Settings app
+has one switch for TermiOS, **Recovery Mode**: with it on, TermiOS opens
+straight into its Settings without starting Linux, so such a change can be
+undone.

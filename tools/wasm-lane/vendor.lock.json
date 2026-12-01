@@ -1,0 +1,94 @@
+{
+  "comment": "Pinned npm registry tarballs. fetch_vendor.py downloads each tarball, checks its size limit and the registry's sha512 integrity value recorded here, then extracts only the listed members without running anything. Versions were chosen more than seven days after publication.",
+  "packages": [
+    {
+      "id": "typescript",
+      "group": "lane",
+      "name": "typescript",
+      "version": "6.0.3",
+      "published": "2026-04-16T23:38:27.905Z",
+      "license": "Apache-2.0",
+      "tarball": "https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz",
+      "integrity": "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==",
+      "dest": "typescript",
+      "extract": [
+        "package/package.json",
+        "package/LICENSE.txt",
+        "package/ThirdPartyNoticeText.txt",
+        "package/lib/typescript.js",
+        "package/lib/tsc.js",
+        "package/lib/_tsc.js",
+        "package/lib/lib.*.d.ts",
+        "package/lib/lib.d.ts"
+      ]
+    },
+    {
+      "id": "esbuild-wasm",
+      "group": "lane",
+      "name": "esbuild-wasm",
+      "version": "0.28.2",
+      "published": "2026-08-08T20:02:02.456Z",
+      "license": "MIT",
+      "tarball": "https://registry.npmjs.org/esbuild-wasm/-/esbuild-wasm-0.28.2.tgz",
+      "integrity": "sha512-GccVwhv3mmOUVQHCQm2Ox/rby8n/EqUwvZxE6Pjfikrq/lWw9g9WX/u9EykWnpot3Ko6j426DgQdea2xWKIAQA==",
+      "dest": "esbuild-wasm",
+      "extract": [
+        "package/package.json",
+        "package/LICENSE.md",
+        "package/esbuild.wasm",
+        "package/wasm_exec.js",
+        "package/wasm_exec_node.js",
+        "package/bin/esbuild"
+      ]
+    },
+    {
+      "id": "types-node",
+      "group": "fixtures",
+      "name": "@types/node",
+      "version": "24.19.2",
+      "published": "2026-10-09T18:44:25.189Z",
+      "license": "MIT",
+      "tarball": "https://registry.npmjs.org/@types/node/-/node-24.19.2.tgz",
+      "integrity": "sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==",
+      "dest": "types-node",
+      "root": "node v24.19",
+      "extract": ["package/**"]
+    },
+    {
+      "id": "undici-types",
+      "group": "fixtures",
+      "name": "undici-types",
+      "version": "7.24.6",
+      "published": "2026-03-25T16:01:36.357Z",
+      "license": "MIT",
+      "tarball": "https://registry.npmjs.org/undici-types/-/undici-types-7.24.6.tgz",
+      "integrity": "sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==",
+      "dest": "undici-types",
+      "extract": ["package/**"]
+    },
+    {
+      "id": "tsgo-linux-x64",
+      "group": "bench",
+      "name": "@typescript/typescript-linux-x64",
+      "version": "7.0.2",
+      "published": "2026-07-08T15:49:57Z",
+      "license": "Apache-2.0",
+      "tarball": "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz",
+      "integrity": "sha512-EYdf2cNg7rgCWJnxCdJ+F3V39O8ihb37eHAu1LK8oAFizgTQbPOK7zHHXbPt8rX24COqODXeI3sIf0fCXG7H/A==",
+      "dest": "tsgo-linux-x64",
+      "extract": ["package/**"]
+    },
+    {
+      "id": "tsgo-linux-arm64",
+      "group": "bench",
+      "name": "@typescript/typescript-linux-arm64",
+      "version": "7.0.2",
+      "published": "2026-07-08T15:49:57.270Z",
+      "license": "Apache-2.0",
+      "tarball": "https://registry.npmjs.org/@typescript/typescript-linux-arm64/-/typescript-linux-arm64-7.0.2.tgz",
+      "integrity": "sha512-Qh4eU4/y3yDjnfjjyPYihMj5/ODIlmt+Bzu17OI+fiSRDW57QmU5SiN63exPRNJPKUzcc1INa1NXdrJ+MqHjUQ==",
+      "dest": "tsgo-linux-arm64",
+      "extract": ["package/**"]
+    }
+  ]
+}

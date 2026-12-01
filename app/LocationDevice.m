@@ -7,68 +7,133 @@
 
 #import <Foundation/Foundation.h>
 #import <CoreLocation/CoreLocation.h>
+#import <UIKit/UIKit.h>
 #include "kernel/fs.h"
 #include "fs/dev.h"
 #include "util/sync.h"
+#include "kernel/errno.h"
+#include <stdatomic.h>
 #import "LocationKeepAlive.h"
+
+// The location manager and the tracker belong to the main thread: they are
+// created, changed and released there.
+static void run_on_main(dispatch_block_t block) {
+    if (NSThread.isMainThread)
+        block();
+    else
+        dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+static BOOL reduced_accuracy = YES;
 
 @interface LocationTracker : NSObject <CLLocationManagerDelegate>
 
 + (LocationTracker *)instance;
 
 @property CLLocationManager *locationManager;
-// Held while the tracker lives (iOS 17 and later). Apple documents the session
-// as what lets an app receive location updates in the background; updates that
-// rely on allowsBackgroundLocationUpdates alone have been reported to stop
-// about a minute after the app moves to the background on recent iOS versions.
-@property CLBackgroundActivitySession *backgroundSession API_AVAILABLE(ios(17.0));
+// Held while updates run and the app was in the foreground when they started
+// (iOS 17 and later). Apple documents the session as what lets an app with
+// when-in-use permission keep receiving location updates in the background;
+// it must be started in the foreground and has no effect without permission.
+@property id backgroundSession;
 @property (nonatomic) CLLocation *latest;
 @property lock_t lock;
 @property cond_t updateCond;
+@property int readers;
+@property BOOL updating;
+@property BOOL paused;
+@property int lastError;
 
 - (int)waitForUpdate;
+- (CLLocation *)latestLocation;
+- (void)refresh;
 
 @end
 
-BOOL CLIsAuthorized(CLAuthorizationStatus status) {
+static BOOL CLIsAuthorized(CLAuthorizationStatus status) {
     return status == kCLAuthorizationStatusAuthorizedWhenInUse || status == kCLAuthorizationStatusAuthorizedAlways;
 }
+
+static BOOL app_in_foreground(void) {
+    return UIApplication.sharedApplication.applicationState != UIApplicationStateBackground;
+}
+
+// Main thread only.
+static __weak LocationTracker *shared_tracker;
 
 @implementation LocationTracker
 
 + (LocationTracker *)instance {
-    static __weak LocationTracker *tracker;
-    if (tracker == nil) {
-        __block LocationTracker *newTracker;
-        dispatch_sync(dispatch_get_main_queue(), ^{
-            if (tracker == nil) {
-                newTracker = [LocationTracker new];
-                tracker = newTracker;
-            }
-        });
-        return newTracker;
-    }
+    __block LocationTracker *tracker;
+    run_on_main(^{
+        tracker = shared_tracker;
+        if (tracker == nil) {
+            tracker = [LocationTracker new];
+            shared_tracker = tracker;
+        }
+    });
     return tracker;
 }
 
 - (instancetype)init {
     if (self = [super init]) {
+        lock_init(&_lock);
+        cond_init(&_updateCond);
         self.locationManager = [CLLocationManager new];
         self.locationManager.delegate = self;
         self.locationManager.allowsBackgroundLocationUpdates = YES;
-        if (@available(iOS 17.0, *))
-            self.backgroundSession = [CLBackgroundActivitySession backgroundActivitySession];
-        if (CLIsAuthorized([CLLocationManager authorizationStatus])) {
-            [self.locationManager startUpdatingLocation];
-            [self.locationManager requestLocation];
-        } else {
-            [self.locationManager requestAlwaysAuthorization];
-        }
-        
-        lock_init(&_lock);
-        cond_init(&_updateCond);
+        // A paused app with when-in-use permission gets no more updates until
+        // it is launched again, and is suspended meanwhile.
+        self.locationManager.pausesLocationUpdatesAutomatically = NO;
+        self.locationManager.activityType = CLActivityTypeOther;
+        self.locationManager.distanceFilter = kCLDistanceFilterNone;
+        // Affects only apps with Always permission; with when-in-use permission
+        // iOS shows the indicator anyway. Either way the user sees that the app
+        // runs in the background.
+        self.locationManager.showsBackgroundLocationIndicator = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refresh)
+                name:UIApplicationDidBecomeActiveNotification object:nil];
+        [self refresh];
     }
     return self;
+}
+
+- (CLAuthorizationStatus)authorization {
+    return self.locationManager.authorizationStatus;
+}
+
+// Main thread. Starts updates once permitted, sets the accuracy for the
+// current readers, and creates the background session when it can work.
+- (void)refresh {
+    CLAuthorizationStatus status = self.authorization;
+    if (!CLIsAuthorized(status)) {
+        if (status == kCLAuthorizationStatusNotDetermined && app_in_foreground())
+            [self.locationManager requestAlwaysAuthorization];
+        return;
+    }
+    CLLocationAccuracy accuracy = self.readers > 0 ? kCLLocationAccuracyBest :
+            reduced_accuracy ? kCLLocationAccuracyThreeKilometers : kCLLocationAccuracyHundredMeters;
+    if (self.locationManager.desiredAccuracy != accuracy)
+        self.locationManager.desiredAccuracy = accuracy;
+    if (!self.updating) {
+        [self.locationManager startUpdatingLocation];
+        self.updating = YES;
+    }
+    if (@available(iOS 17.0, *)) {
+        if (self.backgroundSession == nil && app_in_foreground())
+            self.backgroundSession = [CLBackgroundActivitySession backgroundActivitySession];
+    }
+}
+
+- (void)readerOpened {
+    self.readers++;
+    [self refresh];
+}
+
+- (void)readerClosed {
+    if (self.readers > 0)
+        self.readers--;
+    [self refresh];
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
@@ -80,13 +145,41 @@ BOOL CLIsAuthorized(CLAuthorizationStatus status) {
 
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
     NSLog(@"location failed %@", error);
+    self.lastError = (int) error.code;
+}
+
+- (void)locationManagerDidPauseLocationUpdates:(CLLocationManager *)manager {
+    NSLog(@"location updates paused");
+    self.paused = YES;
+}
+
+- (void)locationManagerDidResumeLocationUpdates:(CLLocationManager *)manager {
+    self.paused = NO;
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    if (CLIsAuthorized(self.authorization)) {
+        NSLog(@"got auth, starting updates");
+        self.lastError = 0;
+    }
+    [self refresh];
 }
 
 - (void)dealloc {
+    // The last reference is always released on the main thread (see
+    // LocationFile and location_keepalive_set).
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [self.locationManager stopUpdatingLocation];
     if (@available(iOS 17.0, *))
-        [self.backgroundSession invalidate];
+        [(CLBackgroundActivitySession *) self.backgroundSession invalidate];
     cond_destroy(&_updateCond);
+}
+
+- (CLLocation *)latestLocation {
+    lock(&_lock);
+    CLLocation *location = self.latest;
+    unlock(&_lock);
+    return location;
 }
 
 - (int)waitForUpdate {
@@ -100,13 +193,6 @@ BOOL CLIsAuthorized(CLAuthorizationStatus status) {
     }
     unlock(&_lock);
     return err;
-}
-
-- (void)locationManager:(CLLocationManager *)manager didChangeAuthorizationStatus:(CLAuthorizationStatus)status {
-    if (status == kCLAuthorizationStatusAuthorizedAlways || status == kCLAuthorizationStatusAuthorizedWhenInUse) {
-        NSLog(@"got auth, starting updates");
-        [manager startUpdatingLocation];
-    }
 }
 
 @end
@@ -126,9 +212,29 @@ BOOL CLIsAuthorized(CLAuthorizationStatus status) {
 
 - (instancetype)init {
     if (self = [super init]) {
-        self.tracker = [LocationTracker instance];
+        __block LocationTracker *tracker;
+        run_on_main(^{
+            tracker = [LocationTracker instance];
+            [tracker readerOpened];
+        });
+        self.tracker = tracker;
     }
     return self;
+}
+
+- (void)dealloc {
+    // Runs on the guest thread that closed the file; the tracker may be the
+    // last reference, so hand it to the main thread.
+    LocationTracker *tracker = _tracker;
+    _tracker = nil;
+    if (tracker != nil) {
+        void *owned = (__bridge_retained void *) tracker;
+        tracker = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [(__bridge LocationTracker *) owned readerClosed];
+            CFRelease(owned);
+        });
+    }
 }
 
 - (int)waitForUpdate {
@@ -137,7 +243,7 @@ BOOL CLIsAuthorized(CLAuthorizationStatus status) {
     int err = [self.tracker waitForUpdate];
     if (err < 0)
         return err;
-    CLLocation *location = self.tracker.latest;
+    CLLocation *location = [self.tracker latestLocation];
     NSString *output = [NSString stringWithFormat:@"%+f,%+f\n", location.coordinate.latitude, location.coordinate.longitude];
     buffer = [output dataUsingEncoding:NSUTF8StringEncoding];
     bufferOffset = 0;
@@ -162,7 +268,24 @@ BOOL CLIsAuthorized(CLAuthorizationStatus status) {
 
 @end
 
+static atomic_bool data_allowed;
+bool (*location_data_permission)(void);
+
+void location_data_allow(bool allowed) {
+    atomic_store(&data_allowed, allowed);
+}
+
+bool location_data_allowed(void) {
+    bool (*broker)(void) = location_data_permission;
+    return broker != NULL ? broker() : atomic_load(&data_allowed);
+}
+
 static int location_open(int major, int minor, struct fd *fd) {
+    // Permission check point: capability "location", target "/dev/location"
+    // and the opening process. Off by default; `termios-keepalive
+    // location-data on` turns it on for this run of the app after a tap.
+    if (!location_data_allowed())
+        return _EACCES;
     fd->data = (void *) CFBridgingRetain([LocationFile new]);
     return 0;
 }
@@ -185,43 +308,64 @@ const struct dev_ops location_dev = {
 
 // --- Keep-alive without an open /dev/location ---
 
-static LocationTracker *keepaliveTracker;
+// Main thread only, so the tracker is always released there.
+static LocationTracker *keepalive_tracker;
 
 void location_keepalive_set(bool enabled) {
-    LocationTracker *tracker = enabled ? [LocationTracker instance] : nil;
-    LocationTracker *previous;
-    @synchronized ([LocationFile class]) {
-        previous = keepaliveTracker;
-        keepaliveTracker = enabled ? (previous != nil ? previous : tracker) : nil;
-    }
-    // The location manager belongs to the main thread; release it there.
-    if (previous != nil && !enabled) {
-        void *owned = (__bridge_retained void *) previous;
-        previous = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            CFRelease(owned);
-        });
-    }
+    run_on_main(^{
+        if (enabled) {
+            if (keepalive_tracker == nil)
+                keepalive_tracker = [LocationTracker instance];
+            [keepalive_tracker refresh];
+        } else {
+            keepalive_tracker = nil;
+        }
+    });
+}
+
+void location_keepalive_set_reduced_accuracy(bool reduced) {
+    run_on_main(^{
+        reduced_accuracy = reduced;
+        [shared_tracker refresh];
+    });
+}
+
+void location_keepalive_request_permission(void) {
+    run_on_main(^{
+        static CLLocationManager *prompter;
+        if (prompter == nil)
+            prompter = [CLLocationManager new];
+        if (prompter.authorizationStatus == kCLAuthorizationStatusNotDetermined && app_in_foreground())
+            [prompter requestAlwaysAuthorization];
+    });
 }
 
 void location_keepalive_get(struct location_keepalive_state *state) {
-    LocationTracker *tracker;
-    @synchronized ([LocationFile class]) {
-        tracker = keepaliveTracker;
-    }
-    state->enabled = tracker != nil;
-    state->session = false;
-    if (@available(iOS 17.0, *))
-        state->session = tracker.backgroundSession != nil;
-    // Location updates and the manager are handled on the main thread.
-    __block double latest_age = -1;
-    __block int authorization = -1;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        if (tracker.latest != nil)
-            latest_age = -tracker.latest.timestamp.timeIntervalSinceNow;
-        if (@available(iOS 14.0, *))
-            authorization = (int) [CLLocationManager new].authorizationStatus;
+    __block struct location_keepalive_state result = {
+        .latest_age = -1,
+        .authorization = -1,
+        .accuracy = 0,
+    };
+    run_on_main(^{
+        static CLLocationManager *status_manager;
+        if (status_manager == nil)
+            status_manager = [CLLocationManager new];
+        result.authorization = (int) status_manager.authorizationStatus;
+        result.enabled = keepalive_tracker != nil;
+        LocationTracker *tracker = shared_tracker;
+        if (tracker == nil)
+            return;
+        result.session = tracker.backgroundSession != nil;
+        result.updating = tracker.updating;
+        result.paused = tracker.paused;
+        result.readers = tracker.readers;
+        result.accuracy = tracker.locationManager.desiredAccuracy;
+        result.last_error = tracker.lastError;
+        if (@available(iOS 17.0, *))
+            result.session_waiting = tracker.updating && tracker.backgroundSession == nil;
+        CLLocation *latest = [tracker latestLocation];
+        if (latest != nil)
+            result.latest_age = -latest.timestamp.timeIntervalSinceNow;
     });
-    state->latest_age = latest_age;
-    state->authorization = authorization;
+    *state = result;
 }

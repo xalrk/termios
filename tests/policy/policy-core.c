@@ -1,0 +1,548 @@
+// Tests the guest policy decision core (app/GuestPolicyCore.c): the
+// capability table, decisions, session grants, rate limits, URL
+// canonicalisation and display escaping. Builds with any C11 compiler.
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "app/GuestPolicyCore.h"
+
+static unsigned checks;
+#define CHECK(condition) do { checks++; if (!(condition)) { \
+    fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
+
+static struct guest_policy policy;
+static struct guest_session session;
+
+static struct guest_decision decide(enum guest_capability capability, const char *key, double now) {
+    return guest_policy_decide(&policy, &session, capability, key, now);
+}
+
+static void expect(enum guest_capability capability, const char *key, double now,
+        enum guest_verdict verdict, enum guest_reason reason) {
+    struct guest_decision decision = decide(capability, key, now);
+    if (decision.verdict != verdict || decision.reason != reason) {
+        fprintf(stderr, "%s %s at %.1f: got verdict %d reason %s, want %d %s\n",
+                guest_capability_get(capability)->id, key, now, decision.verdict,
+                guest_reason_text(decision.reason), verdict, guest_reason_text(reason));
+        exit(1);
+    }
+    checks++;
+}
+
+static void reset(void) {
+    guest_policy_defaults(&policy);
+    guest_session_reset(&session);
+}
+
+static void test_table(void) {
+    static const struct { const char *id, *group; enum guest_level level; } defaults[] = {
+        {"info", "info", GUEST_LEVEL_ALWAYS}, {"haptic", "haptic", GUEST_LEVEL_ALWAYS},
+        {"say", "say", GUEST_LEVEL_ALWAYS}, {"notify", "notify", GUEST_LEVEL_ALWAYS},
+        {"dialog", "dialog", GUEST_LEVEL_ALWAYS}, {"share", "share", GUEST_LEVEL_ALWAYS},
+        {"open-in", "open-in", GUEST_LEVEL_ALWAYS}, {"open.web", "open", GUEST_LEVEL_SESSION},
+        {"open.scheme", "open", GUEST_LEVEL_OFF}, {"shortcut", "shortcut", GUEST_LEVEL_ASK},
+        {"clipboard.read", "clipboard", GUEST_LEVEL_SESSION}, {"clipboard.write", "clipboard", GUEST_LEVEL_ALWAYS},
+        {"location", "location", GUEST_LEVEL_OFF}, {"keepalive", "keepalive", GUEST_LEVEL_SESSION},
+        {"preview.local", "preview", GUEST_LEVEL_ALWAYS}, {"preview.remote", "preview", GUEST_LEVEL_SESSION},
+        {"install.link", "install-ipa", GUEST_LEVEL_ASK}, {"automation", "automation", GUEST_LEVEL_OFF},
+        {"web", "web", GUEST_LEVEL_ASK}, {"auth", "auth", GUEST_LEVEL_ASK}, {"secret", "secret", GUEST_LEVEL_ASK},
+        {"photos", "pick", GUEST_LEVEL_ASK}, {"camera", "camera", GUEST_LEVEL_ASK},
+        {"contacts", "contacts", GUEST_LEVEL_ASK}, {"speech", "listen", GUEST_LEVEL_ASK},
+        {"record", "record", GUEST_LEVEL_ASK}, {"download", "download", GUEST_LEVEL_ASK},
+        {"vision", "vision", GUEST_LEVEL_ALWAYS}, {"torch", "torch", GUEST_LEVEL_ALWAYS},
+        {"brightness", "brightness", GUEST_LEVEL_ALWAYS}, {"audio", "audio", GUEST_LEVEL_ALWAYS},
+        {"sensor", "sensor", GUEST_LEVEL_SESSION}, {"network", "network", GUEST_LEVEL_ALWAYS},
+    };
+    CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
+    reset();
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        const struct guest_capability_info *info = guest_capability_get(i);
+        CHECK(guest_capability_from_id(info->id) == i);
+        CHECK(strcmp(info->id, defaults[i].id) == 0 && strcmp(info->group, defaults[i].group) == 0);
+        CHECK(info->default_level == defaults[i].level);
+        CHECK(policy.levels[i] == defaults[i].level);
+        CHECK(info->levels & GUEST_LEVEL_BIT(info->default_level));
+        CHECK((info->key_kind != GUEST_KEY_NONE) == (guest_policy_list_index(i) >= 0));
+        CHECK((info->key_levels != 0) == (info->key_kind != GUEST_KEY_NONE));
+        CHECK(info->safe_mode == (i == GUEST_CAP_INFO || i == GUEST_CAP_HAPTIC));
+    }
+    CHECK(guest_capability_from_id("nope") == -1 && guest_capability_from_id(NULL) == -1);
+    for (int i = 0; i < GUEST_LEVEL_COUNT; i++)
+        CHECK(guest_level_from_id(guest_level_id(i)) == i);
+    // Levels the table does not offer cannot be set.
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_INSTALL, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_OPEN_SCHEME, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUT, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_AUTOMATION, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_OPEN_WEB, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_INFO, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_INFO, "x", GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, "example.com", GUEST_LEVEL_SESSION));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_INSTALL, "x", GUEST_LEVEL_ASK));
+
+    // Coarse levels: the most restrictive part that is not off.
+    reset();
+    CHECK(guest_policy_group_level(&policy, "open") == GUEST_LEVEL_SESSION);
+    CHECK(guest_policy_group_level(&policy, "clipboard") == GUEST_LEVEL_SESSION);
+    CHECK(guest_policy_group_level(&policy, "preview") == GUEST_LEVEL_SESSION);
+    CHECK(guest_policy_group_level(&policy, "location") == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_group_level(&policy, "info") == GUEST_LEVEL_ALWAYS);
+    CHECK(guest_policy_group_level(&policy, "nope") == -1);
+    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_OPEN_SCHEME) == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "mailto", GUEST_LEVEL_ASK));
+    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_OPEN_SCHEME) == GUEST_LEVEL_ASK);
+    CHECK(guest_policy_group_level(&policy, "open") == GUEST_LEVEL_ASK);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_OPEN_WEB, GUEST_LEVEL_OFF));
+    CHECK(guest_policy_group_level(&policy, "open") == GUEST_LEVEL_ASK);
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "mailto", GUEST_LEVEL_OFF));
+    CHECK(guest_policy_group_level(&policy, "open") == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_PREVIEW_REMOTE, GUEST_LEVEL_OFF));
+    CHECK(guest_policy_group_level(&policy, "preview") == GUEST_LEVEL_ALWAYS);
+    policy.safe_mode = true;
+    CHECK(guest_policy_group_level(&policy, "preview") == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_group_level(&policy, "haptic") == GUEST_LEVEL_ALWAYS);
+}
+
+static void test_defaults(void) {
+    reset();
+    expect(GUEST_CAP_INFO, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_SHARE, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_CLIPBOARD_WRITE, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_PREVIEW_LOOPBACK, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_LOCATION, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    expect(GUEST_CAP_AUTOMATION, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_DENY, GUEST_REASON_NOT_LISTED);
+    expect(GUEST_CAP_SHORTCUT, "Backup", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    CHECK(!decide(GUEST_CAP_SHORTCUT, "Backup", 0).offer_session);
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    CHECK(decide(GUEST_CAP_OPEN_WEB, "example.com", 0).offer_session);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    expect(GUEST_CAP_KEEPALIVE, "", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    expect(GUEST_CAP_PREVIEW_REMOTE, "example.com", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    struct guest_decision install = decide(GUEST_CAP_INSTALL, "", 0);
+    CHECK(install.verdict == GUEST_VERDICT_PROMPT && install.needs_auth && !install.offer_session);
+    // Targets must match the capability's key kind.
+    expect(GUEST_CAP_OPEN_WEB, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_INVALID);
+    expect(GUEST_CAP_INFO, "x", 0, GUEST_VERDICT_DENY, GUEST_REASON_INVALID);
+    expect(GUEST_CAP_COUNT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_INVALID);
+}
+
+static void test_session_grants(void) {
+    reset();
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    guest_session_record(&session, GUEST_CAP_OPEN_WEB, "example.com", true, true, GUEST_ANSWER_SESSION, 0);
+    // One open every 3 seconds, even with a grant.
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 1, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 3.1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    expect(GUEST_CAP_OPEN_WEB, "other.example", 3.1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // "Allow once" leaves no grant.
+    guest_session_record(&session, GUEST_CAP_OPEN_WEB, "other.example", true, true, GUEST_ANSWER_ONCE, 3.1);
+    expect(GUEST_CAP_OPEN_WEB, "other.example", 6.5, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // Every time: a session grant does not apply.
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_OPEN_WEB, GUEST_LEVEL_ASK));
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 10, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    // Remembered and blocked hosts; Off overrides the list.
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, "GitHub.com", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_WEB, "bad.example", GUEST_LEVEL_OFF));
+    expect(GUEST_CAP_OPEN_WEB, "github.com", 20, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_OPEN_WEB, "bad.example", 20, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_OPEN_WEB, GUEST_LEVEL_OFF));
+    expect(GUEST_CAP_OPEN_WEB, "github.com", 30, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(guest_policy_remove_entry(&policy, GUEST_CAP_OPEN_WEB, "github.com"));
+    CHECK(guest_policy_entry_level(&policy, GUEST_CAP_OPEN_WEB, "github.com") == -1);
+
+    // Prompt answers other than "for this session" never add a grant.
+    reset();
+    guest_session_record(&session, GUEST_CAP_SHORTCUT, "Backup", true, true, GUEST_ANSWER_SESSION, 0);
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_SHORTCUT, "Backup"));
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 0);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // The grant table replaces its oldest entries when full.
+    for (int i = 0; i < GUEST_SESSION_GRANTS + 10; i++) {
+        char host[32];
+        snprintf(host, sizeof(host), "h%d.example", i);
+        guest_session_add_grant(&session, GUEST_CAP_OPEN_WEB, host);
+    }
+    CHECK(session.grant_count == GUEST_SESSION_GRANTS);
+    CHECK(guest_session_has_grant(&session, GUEST_CAP_OPEN_WEB, "h265.example"));
+}
+
+static void test_lists(void) {
+    reset();
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "shortcuts", GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "LiveContainer", GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "https", GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "1abc", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "MailTo", GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "sms", GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    CHECK(!decide(GUEST_CAP_OPEN_SCHEME, "mailto", 0).offer_session);
+    expect(GUEST_CAP_OPEN_SCHEME, "sms", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_OPEN_SCHEME, "shortcuts", 0, GUEST_VERDICT_DENY, GUEST_REASON_HARD_DENIED);
+    expect(GUEST_CAP_OPEN_SCHEME, "javascript", 0, GUEST_VERDICT_DENY, GUEST_REASON_HARD_DENIED);
+    expect(GUEST_CAP_OPEN_SCHEME, "https", 0, GUEST_VERDICT_DENY, GUEST_REASON_HARD_DENIED);
+    // A hard-denied entry smuggled into the policy is still refused.
+    struct guest_policy_list *schemes = &policy.lists[guest_policy_list_index(GUEST_CAP_OPEN_SCHEME)];
+    strcpy(schemes->entries[schemes->count].key, "itms-services");
+    schemes->entries[schemes->count++].level = GUEST_LEVEL_ALWAYS;
+    expect(GUEST_CAP_OPEN_SCHEME, "itms-services", 0, GUEST_VERDICT_DENY, GUEST_REASON_HARD_DENIED);
+
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "Backup Notes", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "Send Message", GUEST_LEVEL_OFF));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "Back\xe2\x80\xaeup", GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "", GUEST_LEVEL_ALWAYS));
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "bad\xff", GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_SHORTCUT, "Backup Notes", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    expect(GUEST_CAP_SHORTCUT, "backup notes", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    expect(GUEST_CAP_SHORTCUT, "Send Message", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+
+    char key[GUEST_POLICY_KEY_MAX];
+    CHECK(guest_policy_canonical_key(GUEST_CAP_OPEN_WEB, "Example.COM.", key, sizeof(key)) &&
+            strcmp(key, "example.com") == 0);
+    CHECK(guest_policy_canonical_key(GUEST_CAP_OPEN_WEB, "::1", key, sizeof(key)) && strcmp(key, "[::1]") == 0);
+    CHECK(guest_policy_canonical_key(GUEST_CAP_PREVIEW_REMOTE, "b\xc3\xbc" "cher.de", key, sizeof(key)) &&
+            strcmp(key, "xn--bcher-kva.de") == 0);
+    CHECK(!guest_policy_canonical_key(GUEST_CAP_OPEN_WEB, "exa mple.com", key, sizeof(key)));
+    CHECK(!guest_policy_canonical_key(GUEST_CAP_OPEN_WEB, "user@example.com", key, sizeof(key)));
+    CHECK(!guest_policy_canonical_key(GUEST_CAP_OPEN_WEB, "", key, sizeof(key)));
+    CHECK(guest_policy_canonical_key(GUEST_CAP_INFO, "", key, sizeof(key)) && key[0] == '\0');
+
+    for (int i = 0; i < GUEST_POLICY_LIST_MAX; i++) {
+        char host[32];
+        snprintf(host, sizeof(host), "h%d.example", i);
+        CHECK(guest_policy_set_entry(&policy, GUEST_CAP_PREVIEW_REMOTE, host, GUEST_LEVEL_ALWAYS));
+    }
+    CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_PREVIEW_REMOTE, "full.example", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_PREVIEW_REMOTE, "h3.example", GUEST_LEVEL_OFF));
+}
+
+static void test_safe_mode(void) {
+    reset();
+    policy.safe_mode = true;
+    CHECK(guest_policy_set_entry(&policy, GUEST_CAP_SHORTCUT, "Backup", GUEST_LEVEL_ALWAYS));
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        const struct guest_capability_info *info = guest_capability_get(i);
+        const char *key = info->key_kind == GUEST_KEY_NONE ? "" : info->key_kind == GUEST_KEY_HOST ? "example.com" :
+                info->key_kind == GUEST_KEY_SCHEME ? "mailto" : "Backup";
+        struct guest_decision decision = decide(i, key, 0);
+        if (i == GUEST_CAP_INFO || i == GUEST_CAP_HAPTIC)
+            CHECK(decision.verdict == GUEST_VERDICT_ALLOW);
+        else
+            CHECK(decision.verdict == GUEST_VERDICT_DENY && decision.reason == GUEST_REASON_SAFE_MODE);
+    }
+}
+
+static void test_rates(void) {
+    reset();
+    for (int i = 0; i < 10; i++) {
+        expect(GUEST_CAP_HAPTIC, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        guest_session_record(&session, GUEST_CAP_HAPTIC, "", true, false, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_HAPTIC, "", 0.05, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_HAPTIC, "", 0.11, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+
+    for (int i = 0; i < 5; i++) {
+        expect(GUEST_CAP_NOTIFY, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        guest_session_record(&session, GUEST_CAP_NOTIFY, "", true, false, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_NOTIFY, "", 60, GUEST_VERDICT_DENY, GUEST_REASON_RATE_LIMITED);
+    expect(GUEST_CAP_NOTIFY, "", 121, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    // A denied request consumes nothing.
+    guest_session_record(&session, GUEST_CAP_NOTIFY, "", false, false, GUEST_ANSWER_DENY, 121);
+    expect(GUEST_CAP_NOTIFY, "", 121, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+
+    // Prompts: three in a burst, then one per 10 seconds.
+    reset();
+    const char *hosts[] = {"a.example", "b.example", "c.example", "d.example"};
+    for (int i = 0; i < 3; i++) {
+        expect(GUEST_CAP_PREVIEW_REMOTE, hosts[i], 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+        guest_session_record(&session, GUEST_CAP_PREVIEW_REMOTE, hosts[i], true, true, GUEST_ANSWER_ONCE, 0);
+    }
+    expect(GUEST_CAP_PREVIEW_REMOTE, hosts[3], 1, GUEST_VERDICT_DENY, GUEST_REASON_PROMPT_LIMIT);
+    expect(GUEST_CAP_PREVIEW_REMOTE, hosts[3], 10.5, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+}
+
+static void test_cooldown_and_dialogs(void) {
+    reset();
+    guest_session_record(&session, GUEST_CAP_SHORTCUT, "Backup", false, true, GUEST_ANSWER_DENY, 0);
+    expect(GUEST_CAP_SHORTCUT, "Backup", 5, GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
+    expect(GUEST_CAP_SHORTCUT, "Other", 5, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    expect(GUEST_CAP_SHORTCUT, "Backup", 31, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    guest_session_record(&session, GUEST_CAP_SHORTCUT, "Late", false, true, GUEST_ANSWER_TIMEOUT, 40);
+    expect(GUEST_CAP_SHORTCUT, "Late", 41, GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
+    // Cancelled commands and background denials start no cooldown.
+    guest_session_record(&session, GUEST_CAP_SHORTCUT, "Bg", false, true, GUEST_ANSWER_UNAVAILABLE, 40);
+    guest_session_record(&session, GUEST_CAP_SHORTCUT, "Sig", false, true, GUEST_ANSWER_CANCELLED, 40);
+    expect(GUEST_CAP_SHORTCUT, "Bg", 60, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+    expect(GUEST_CAP_SHORTCUT, "Sig", 60, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
+
+    reset();
+    expect(GUEST_CAP_DIALOG, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    guest_session_dialog_begin(&session);
+    expect(GUEST_CAP_DIALOG, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BUSY);
+    guest_session_dialog_end(&session, true, 1);
+    guest_session_dialog_begin(&session);
+    guest_session_dialog_end(&session, true, 2);
+    expect(GUEST_CAP_DIALOG, "", 3, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    guest_session_dialog_begin(&session);
+    guest_session_dialog_end(&session, true, 3);
+    expect(GUEST_CAP_DIALOG, "", 4, GUEST_VERDICT_DENY, GUEST_REASON_DIALOG_BACKOFF);
+    expect(GUEST_CAP_DIALOG, "", 63.5, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    // Cancels spread over more than a minute do not trigger the pause.
+    reset();
+    for (int i = 0; i < 5; i++) {
+        guest_session_dialog_begin(&session);
+        guest_session_dialog_end(&session, true, 100 + 40.0 * i);
+    }
+    expect(GUEST_CAP_DIALOG, "", 300, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    guest_session_dialog_end(&session, false, 300);
+    CHECK(session.dialogs_open == 0);
+}
+
+static void test_auth(void) {
+    reset();
+    struct guest_policy *before = malloc(sizeof(*before)), *after = malloc(sizeof(*after));
+    CHECK(before != NULL && after != NULL);
+    guest_policy_defaults(before);
+    *after = *before;
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    after->safe_mode = true;
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_LOCATION, GUEST_LEVEL_SESSION));
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_set_level(after, GUEST_CAP_INFO, GUEST_LEVEL_OFF));
+    CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_entry(after, GUEST_CAP_OPEN_WEB, "example.com", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    *before = *after;
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_set_entry(after, GUEST_CAP_SHORTCUT, "Backup", GUEST_LEVEL_OFF));
+    CHECK(!guest_policy_change_needs_auth(before, after));
+    CHECK(guest_policy_set_entry(after, GUEST_CAP_SHORTCUT, "Backup", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    free(before);
+    free(after);
+
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_AUTOMATION, GUEST_LEVEL_SESSION));
+    struct guest_decision automation = decide(GUEST_CAP_AUTOMATION, "", 0);
+    CHECK(automation.verdict == GUEST_VERDICT_PROMPT && automation.needs_auth && automation.offer_session);
+    guest_session_record(&session, GUEST_CAP_AUTOMATION, "", true, true, GUEST_ANSWER_SESSION, 0);
+    expect(GUEST_CAP_AUTOMATION, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+}
+
+struct url_case {
+    const char *input;
+    const char *canonical; // NULL: must be refused
+    const char *host;
+    enum guest_host_class host_class;
+    bool idn;
+};
+
+static void test_urls(void) {
+    static const struct url_case cases[] = {
+        {"https://Example.COM/a b?q=1#f#g", "https://example.com/a%20b?q=1#f%23g", "example.com", GUEST_HOST_PUBLIC},
+        {"HTTPS://EXAMPLE.COM", "https://example.com", "example.com", GUEST_HOST_PUBLIC},
+        {"https://example.com:443/", "https://example.com/", "example.com", GUEST_HOST_PUBLIC},
+        {"http://example.com:80", "http://example.com", "example.com", GUEST_HOST_PUBLIC},
+        {"https://EXAMPLE.com.:8443/x", "https://example.com:8443/x", "example.com", GUEST_HOST_PUBLIC},
+        {"https://example.com:/", "https://example.com/", "example.com", GUEST_HOST_PUBLIC},
+        {"https://%65xample.com/", "https://example.com/", "example.com", GUEST_HOST_PUBLIC},
+        {"https://ex%41mple.com", "https://example.com", "example.com", GUEST_HOST_PUBLIC},
+        {"https://example.com/%zz%41", "https://example.com/%25zz%41", "example.com", GUEST_HOST_PUBLIC},
+        {"https://example.com/p@th?a=[1]&b={2}|\\", "https://example.com/p@th?a=%5B1%5D&b=%7B2%7D%7C%5C",
+            "example.com", GUEST_HOST_PUBLIC},
+        {"https://host_name.example/", "https://host_name.example/", "host_name.example", GUEST_HOST_PUBLIC},
+        // User information and look-alike authorities.
+        {"https://good.com@evil.tld/", NULL},
+        {"https://user:pass@example.com/", NULL},
+        {"https://good.com%40evil.tld/", NULL},
+        {"https://evil.tld\\@good.com/", NULL},
+        {"https://evil.tld#@good.com", "https://evil.tld#@good.com", "evil.tld", GUEST_HOST_PUBLIC},
+        {"https://evil.tld?@good.com", "https://evil.tld?@good.com", "evil.tld", GUEST_HOST_PUBLIC},
+        {"https://evil.tld/@good.com", "https://evil.tld/@good.com", "evil.tld", GUEST_HOST_PUBLIC},
+        // Schemes.
+        {"%68ttps://example.com/", NULL},
+        {"ht%74ps://example.com/", NULL},
+        {"1http://example.com/", NULL},
+        {"https:example.com", NULL},
+        {"https:///path", NULL},
+        {"//example.com/", NULL},
+        {"/etc/passwd", NULL},
+        {"example.com", NULL},
+        {"averyveryveryveryveryveryverylongscheme://x", NULL},
+        {"mailto:someone@example.com?subject=Hi there", "mailto:someone@example.com?subject=Hi%20there", "",
+            GUEST_HOST_NONE},
+        {"obsidian://open?vault=My%20Vault", "obsidian://open?vault=My%20Vault", "open", GUEST_HOST_NONE},
+        {"JavaScript:alert(1)", "javascript:alert(1)", "", GUEST_HOST_NONE},
+        {"myapp://User:x@host", NULL},
+        // International names become punycode; look-alikes stay visible.
+        {"https://b\xc3\xbc" "cher.de/", "https://xn--bcher-kva.de/", "xn--bcher-kva.de", GUEST_HOST_PUBLIC, true},
+        {"https://\xd0\xb0\xd1\x80\xd1\x80\xd3\x8f\xd0\xb5.com/", "https://xn--80ak6aa92e.com/", "xn--80ak6aa92e.com",
+            GUEST_HOST_PUBLIC, true},
+        {"https://xn--80ak6aa92e.com/", "https://xn--80ak6aa92e.com/", "xn--80ak6aa92e.com", GUEST_HOST_PUBLIC, true},
+        {"https://\xe4\xbe\x8b\xe3\x81\x88.\xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88/",
+            "https://xn--r8jz45g.xn--zckzah/", "xn--r8jz45g.xn--zckzah", GUEST_HOST_PUBLIC, true},
+        {"https://ma%C3%B1ana.example/", "https://xn--maana-pta.example/", "xn--maana-pta.example",
+            GUEST_HOST_PUBLIC, true},
+        {"https://\xe2\x98\x83.net", "https://xn--n3h.net", "xn--n3h.net", GUEST_HOST_PUBLIC, true},
+        {"https://example\xe3\x80\x82" "com/", "https://example.com/", "example.com", GUEST_HOST_PUBLIC},
+        {"https://exa\xe2\x80\xaemple.com/", NULL},
+        {"https://exa\xe2\x80\x8bmple.com/", NULL},
+        {"https://exa\xc2\xa0mple.com/", NULL},
+        {"https://exa%E2%80%AEmple.com/", NULL},
+        {"https://bad\xff.com/", NULL},
+        {"https://example.com/\xe2\x80\xaetxt.exe", "https://example.com/%E2%80%AEtxt.exe", "example.com",
+            GUEST_HOST_PUBLIC},
+        // Hosts that are not names.
+        {"https://a..b.com/", NULL},
+        {"https://.example.com/", NULL},
+        {"https://%2e%2e/", NULL},
+        {"https://exa%mple.com/", NULL},
+        {"https://exa mple.com/", NULL},
+        {"https://example.com:99999/", NULL},
+        {"https://example.com:8a/", NULL},
+        // Numeric IPv4 forms are read as browsers read them.
+        {"http://2130706433/", "http://127.0.0.1/", "127.0.0.1", GUEST_HOST_LOOPBACK},
+        {"http://0x7f.1/", "http://127.0.0.1/", "127.0.0.1", GUEST_HOST_LOOPBACK},
+        {"http://0177.0.0.1:8000/", "http://127.0.0.1:8000/", "127.0.0.1", GUEST_HOST_LOOPBACK},
+        {"http://127.1/", "http://127.0.0.1/", "127.0.0.1", GUEST_HOST_LOOPBACK},
+        {"http://0/", "http://0.0.0.0/", "0.0.0.0", GUEST_HOST_LOOPBACK},
+        {"http://192.168.1.20/", "http://192.168.1.20/", "192.168.1.20", GUEST_HOST_PRIVATE},
+        {"http://256.1.1.1/", NULL},
+        {"http://1.2.3.4.5/", NULL},
+        {"http://08.1.1.1/", NULL},
+        {"http://example.123/", NULL},
+        {"http://[::1]:8080/x", "http://[::1]:8080/x", "[::1]", GUEST_HOST_LOOPBACK},
+        {"http://[0:0::1]/", "http://[::1]/", "[::1]", GUEST_HOST_LOOPBACK},
+        {"http://[::FFFF:127.0.0.1]/", "http://[::ffff:127.0.0.1]/", "[::ffff:127.0.0.1]", GUEST_HOST_LOOPBACK},
+        {"http://[fe80::1%25en0]/", NULL},
+        {"http://[::1/", NULL},
+        {"http://[::1]x/", NULL},
+        {"http://localhost./", "http://localhost/", "localhost", GUEST_HOST_LOOPBACK},
+        {"http://app.localhost:3000/", "http://app.localhost:3000/", "app.localhost", GUEST_HOST_LOOPBACK},
+        {"http://printer.local/", "http://printer.local/", "printer.local", GUEST_HOST_PRIVATE},
+        {"http://nas/", "http://nas/", "nas", GUEST_HOST_PRIVATE},
+        // Controls are refused rather than encoded.
+        {"https://example.com/\nx", NULL},
+        {"https://example.com/\tx", NULL},
+        {"https://example.com/\x7f", NULL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct guest_url url;
+        const char *error = NULL;
+        bool ok = guest_url_parse(cases[i].input, &url, &error);
+        if (ok != (cases[i].canonical != NULL) || (ok && (strcmp(url.canonical, cases[i].canonical) != 0 ||
+                strcmp(url.host, cases[i].host) != 0 || url.host_class != cases[i].host_class ||
+                url.idn != cases[i].idn))) {
+            fprintf(stderr, "URL case %zu %s: ok=%d canonical=%s host=%s class=%d idn=%d error=%s\n", i,
+                    cases[i].input, ok, ok ? url.canonical : "-", ok ? url.host : "-", ok ? (int) url.host_class : -1,
+                    ok ? url.idn : -1, error ? error : "-");
+            exit(1);
+        }
+        CHECK(ok || (error != NULL && error[0] != '\0'));
+        checks++;
+    }
+
+    // Length limits, before and after percent-encoding.
+    char *text = malloc(GUEST_URL_MAX + 16);
+    CHECK(text != NULL);
+    strcpy(text, "https://example.com/");
+    memset(text + 20, 'a', GUEST_URL_MAX - 100);
+    text[GUEST_URL_MAX - 80] = '\0';
+    struct guest_url url;
+    CHECK(guest_url_parse(text, &url, NULL) && strlen(url.canonical) == strlen(text));
+    memset(text + 20, 'a', GUEST_URL_MAX - 10);
+    text[GUEST_URL_MAX + 10] = '\0';
+    CHECK(!guest_url_parse(text, &url, NULL));
+    strcpy(text, "https://example.com/");
+    memset(text + 20, ' ', 3000);
+    text[3020] = '\0';
+    CHECK(!guest_url_parse(text, &url, NULL));
+    free(text);
+    CHECK(!guest_url_parse(NULL, &url, NULL));
+
+    CHECK(guest_scheme_hard_denied("JavaScript") && guest_scheme_hard_denied("itms-services") &&
+            guest_scheme_hard_denied("shortcuts") && guest_scheme_hard_denied("termios") &&
+            !guest_scheme_hard_denied("mailto"));
+    static const struct { const char *host; enum guest_host_class host_class; } classes[] = {
+        {"10.1.2.3", GUEST_HOST_PRIVATE}, {"172.16.0.1", GUEST_HOST_PRIVATE}, {"172.31.255.1", GUEST_HOST_PRIVATE},
+        {"172.32.0.1", GUEST_HOST_PUBLIC}, {"100.64.0.1", GUEST_HOST_PRIVATE}, {"100.128.0.1", GUEST_HOST_PUBLIC},
+        {"169.254.10.10", GUEST_HOST_PRIVATE}, {"8.8.8.8", GUEST_HOST_PUBLIC}, {"127.255.0.1", GUEST_HOST_LOOPBACK},
+        {"[fd00::1]", GUEST_HOST_PRIVATE}, {"[fe80::1]", GUEST_HOST_PRIVATE}, {"[2001:db8::1]", GUEST_HOST_PUBLIC},
+        {"[::]", GUEST_HOST_LOOPBACK}, {"[::ffff:10.0.0.1]", GUEST_HOST_PRIVATE}, {"box.tail1234.ts.net", GUEST_HOST_PRIVATE},
+        {"localhost.example.com", GUEST_HOST_PUBLIC}, {"", GUEST_HOST_NONE},
+    };
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+        if (guest_host_classify(classes[i].host) != classes[i].host_class) {
+            fprintf(stderr, "class of %s: %d\n", classes[i].host, guest_host_classify(classes[i].host));
+            exit(1);
+        }
+        checks++;
+    }
+}
+
+static void expect_escape(const char *input, size_t max, const char *want) {
+    char *got = guest_display_escape(input, max);
+    if (got == NULL || strcmp(got, want) != 0) {
+        fprintf(stderr, "escape: got \"%s\", want \"%s\"\n", got ? got : "(null)", want);
+        exit(1);
+    }
+    free(got);
+    checks++;
+}
+
+static void test_escape(void) {
+    expect_escape("plain text", 100, "plain text");
+    expect_escape("", 100, "");
+    expect_escape(NULL, 100, "");
+    expect_escape("a\xe2\x80\xae" "fdp.exe", 100, "a\\u{202E}fdp.exe");
+    expect_escape("x\xe2\x81\xa6y\xe2\x81\xa9", 100, "x\\u{2066}y\\u{2069}");
+    expect_escape("zero\xe2\x80\x8bwidth\xef\xbb\xbf", 100, "zero\\u{200B}width\\u{FEFF}");
+    expect_escape("\x1b[31mred\r\n", 100, "\\u{001B}[31mred\\u{000D}\\u{000A}");
+    expect_escape("c1\xc2\x9b", 100, "c1\\u{009B}");
+    expect_escape("tag\xf3\xa0\x81\x81", 100, "tag\\u{E0041}");
+    expect_escape("back\\slash", 100, "back\\\\slash");
+    expect_escape("bad\xff byte", 100, "bad\\xFF byte");
+    expect_escape("\xc0\xaf", 100, "\\xC0\\xAF");
+    expect_escape("\xed\xa0\x80", 100, "\\xED\\xA0\\x80");
+    expect_escape("\xe2\x82", 100, "\\xE2\\x82");
+    expect_escape("\xe4\xbe\x8b\xe3\x81\x88 \xf0\x9f\x91\x8d caf\xc3\xa9", 100,
+            "\xe4\xbe\x8b\xe3\x81\x88 \xf0\x9f\x91\x8d caf\xc3\xa9");
+    char long_text[1001];
+    memset(long_text, 'a', 1000);
+    long_text[1000] = '\0';
+    long_text[0] = 'B';
+    long_text[999] = 'E';
+    expect_escape(long_text, 21, "Baaaaaaaaa\xe2\x80\xa6" "aaaaaaaaaE");
+    expect_escape("abcdef", 6, "abcdef");
+    expect_escape("abcdefg", 6, "ab\xe2\x80\xa6" "efg");
+    // Truncation never splits an escape or a multi-byte character.
+    expect_escape("\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae\xe2\x80\xae", 5,
+            "\\u{202E}\\u{202E}\xe2\x80\xa6\\u{202E}\\u{202E}");
+    expect_escape("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", 3, "\xc3\xa9\xe2\x80\xa6\xc3\xa9");
+}
+
+int main(void) {
+    test_table();
+    test_defaults();
+    test_session_grants();
+    test_lists();
+    test_safe_mode();
+    test_rates();
+    test_cooldown_and_dialogs();
+    test_auth();
+    test_urls();
+    test_escape();
+    printf("policy-core-ok %u checks\n", checks);
+    return 0;
+}

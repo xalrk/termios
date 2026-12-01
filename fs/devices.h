@@ -40,5 +40,7 @@
 #define DEV_CLIPBOARD_MINOR 0
 // /dev/gps
 #define DEV_LOCATION_MINOR 1
+// /dev/termios-bus (kernel/hostbus.c)
+#define DEV_HOSTBUS_MINOR 2
 
 #endif

@@ -114,6 +114,8 @@ typedef struct {
     // -1: write-locked
     // >0: read-locked with this many readers
     atomic_int val;
+    // writers retrying in __write_wrlock; see read_wrlock_behind_writer
+    atomic_int writers;
     const char *file;
     int line;
     int pid;
@@ -128,6 +130,7 @@ static inline void wrlock_init(wrlock_t *lock) {
 #endif
     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
     lock->val = lock->line = lock->pid = 0;
+    lock->writers = 0;
     lock->file = NULL;
 }
 
@@ -147,6 +150,18 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
     assert(lock->val >= 0);
     lock->val++;
     return true;
+}
+// Take the read lock again between guest quanta, first giving a writer that
+// is retrying for the lock the chance to get it: wait while one is, but at
+// most about a millisecond, so a writer that cannot win (one waiting for this
+// very thread to reach a GC safepoint, say) never holds this thread up for
+// long; a writer-preferring lock that blocked here deadlocked Bun and other
+// JIT-heavy runtimes.
+static inline void read_wrlock_behind_writer(wrlock_t *lock) {
+    const struct timespec pause = {0, 20000};
+    for (int i = 0; i < 50 && atomic_load_explicit(&lock->writers, memory_order_relaxed); i++)
+        nanosleep(&pause, NULL);
+    read_wrlock(lock);
 }
 static inline void read_wrunlock(wrlock_t *lock) {
     assert(lock->val > 0);
@@ -169,12 +184,22 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     // keeps readers live so they can progress and release, letting the writer
     // eventually win a trylock. Back off from 1us to a steady 100us sleep;
     // never fall back to blocking pthread_rwlock_wrlock().
-    long pause_ns = 1000;
-    while (pthread_rwlock_trywrlock(&lock->l) != 0) {
-        const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
-        nanosleep(&pause, NULL);
-        if (pause_ns < 100000)
-            pause_ns *= 2;
+    //
+    // Not queueing has a cost of its own: readers that never stop running
+    // never leave the lock free at the same moment, so the writer could wait
+    // seconds. So a writer that has to retry announces itself in `writers`,
+    // and a thread about to take the lock again between guest quanta holds
+    // back for a moment (read_wrlock_behind_writer).
+    if (pthread_rwlock_trywrlock(&lock->l) != 0) {
+        atomic_fetch_add(&lock->writers, 1);
+        long pause_ns = 1000;
+        do {
+            const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
+            nanosleep(&pause, NULL);
+            if (pause_ns < 100000)
+                pause_ns *= 2;
+        } while (pthread_rwlock_trywrlock(&lock->l) != 0);
+        atomic_fetch_sub(&lock->writers, 1);
     }
     assert(lock->val == 0);
     lock->val = -1;

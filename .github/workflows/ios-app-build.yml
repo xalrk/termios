@@ -1,0 +1,238 @@
+name: iOS app build
+
+# Builds the sample iOS apps in tools/ios-app-build with Alpine's clang and
+# ld64.lld against the hand-written mini-SDK: natively in an Alpine container,
+# and inside the TermiOS guest under the interpreter. A macOS job runs the
+# simulator builds and compares the executables with a link against the Xcode
+# SDK on the runner. See docs/BUILDING_IOS_APPS.md.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/ios-app-build
+      - integration
+    paths:
+      - tools/ios-app-build/**
+      - .github/workflows/ios-app-build.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-app-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Official Alpine image matching the guest minirootfs pinned in app/GuestARM64.xcconfig.
+  ALPINE_IMAGE: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+  SAMPLES: Hello Lists Shapes
+
+jobs:
+  native:
+    name: Native Alpine build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Helper tests
+        run: python3 -I -m unittest discover -s tools/ios-app-build/tests -v
+
+      - name: Build samples
+        run: bash tools/ios-app-build/ci/native-run.sh "$RUNNER_TEMP/native"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Native Alpine build ($(nproc) CPUs)"
+            echo
+            python3 -I tools/ios-app-build/ci/report.py "$RUNNER_TEMP/native"
+          } >> "$GITHUB_STEP_SUMMARY"
+          tar -C "$RUNNER_TEMP/native" -cf "$RUNNER_TEMP/native-builds.tar" .
+
+      - name: Upload builds
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpine-native-builds
+          path: ${{ runner.temp }}/native-builds.tar
+          if-no-files-found: error
+
+  guest:
+    name: Build inside the TermiOS guest
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config libsqlite3-dev libarchive-dev time
+
+      - name: Build TermiOS command-line runtime
+        run: CC=clang make build-arm64-linux
+
+      - name: Create Alpine guest
+        run: |
+          conf=app/GuestARM64.xcconfig
+          url="https://$(sed -n 's/^ROOTFS_URL = //p' "$conf")"
+          sha="$(sed -n 's/^ROOTFS_SHA256 = //p' "$conf")"
+          curl --fail --location --retry 3 --silent --show-error --output "$RUNNER_TEMP/rootfs.tar.gz" "$url"
+          echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/alpine-fakefs"
+
+      - name: Native build on this runner
+        run: bash tools/ios-app-build/ci/native-run.sh "$RUNNER_TEMP/native"
+
+      - name: Build inside the guest
+        run: |
+          bash tools/ios-app-build/ci/guest-run.sh build-arm64-linux/ish \
+            "$RUNNER_TEMP/alpine-fakefs" "$RUNNER_TEMP/guest"
+
+      - name: Compare native and guest outputs
+        if: always()
+        run: |
+          bash tools/ios-app-build/ci/compare.sh "$RUNNER_TEMP/native" "$RUNNER_TEMP/guest/guest" |
+            tee "$RUNNER_TEMP/guest/compare.txt"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Inside the guest versus native Alpine ($(nproc) CPUs, same runner)"
+            echo
+            python3 -I tools/ios-app-build/ci/report.py "$RUNNER_TEMP/native" "$RUNNER_TEMP/guest"
+            echo
+            echo '```'
+            grep -c ': identical ' "$RUNNER_TEMP/guest/compare.txt" | sed 's/$/ files identical/' || true
+            grep -v ': identical ' "$RUNNER_TEMP/guest/compare.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/guest/native-same-runner"
+          cp "$RUNNER_TEMP/native/times.tsv" "$RUNNER_TEMP/native/apk.txt" "$RUNNER_TEMP/guest/native-same-runner/" || true
+          { nproc; lscpu; grep MemTotal /proc/meminfo; } > "$RUNNER_TEMP/guest/host.txt"
+          tar -C "$RUNNER_TEMP/guest" -cf "$RUNNER_TEMP/guest-builds.tar" .
+
+      - name: Upload builds
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-builds
+          path: ${{ runner.temp }}/guest-builds.tar
+          if-no-files-found: warn
+
+  simulator:
+    name: Run in the iOS simulator
+    needs: [native, guest]
+    if: always() && needs.native.result == 'success'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download native builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpine-native-builds
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Download guest builds
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-builds
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Unpack builds
+        run: |
+          mkdir -p "$RUNNER_TEMP/native" "$RUNNER_TEMP/guest" "$RUNNER_TEMP/results"
+          tar -C "$RUNNER_TEMP/native" -xf "$RUNNER_TEMP/artifacts/native-builds.tar"
+          if [ -f "$RUNNER_TEMP/artifacts/guest-builds.tar" ]; then
+            tar -C "$RUNNER_TEMP/guest" -xf "$RUNNER_TEMP/artifacts/guest-builds.tar"
+          fi
+          sw_vers
+          xcodebuild -version
+
+      - name: Compare with a link against the Xcode SDK
+        run: |
+          bash tools/ios-app-build/ci/sdk-compare.sh "$RUNNER_TEMP/native" "$RUNNER_TEMP/results/sdk-compare" ||
+            echo "SDK_COMPARE_FAILED=1" >> "$GITHUB_ENV"
+
+      - name: Boot simulator
+        run: |
+          udid="$(xcrun simctl list devices available -j | python3 -I -c '
+          import json, sys
+          best = None
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(int(x) for x in runtime.split(".iOS-")[1].split("-"))
+              for device in devices:
+                  if device["name"].startswith("iPhone") and (best is None or version > best[0]):
+                      best = (version, device["udid"], device["name"], runtime)
+          print(best[1])
+          print(best[2], best[3], file=sys.stderr)
+          ')"
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Run native builds
+        run: |
+          LINKER_SIGNED_ONLY=1 bash tools/ios-app-build/ci/simulator.sh \
+            "$RUNNER_TEMP/native" native "$RUNNER_TEMP/results/simulator" ||
+            echo "SIM_NATIVE_FAILED=1" >> "$GITHUB_ENV"
+
+      - name: Run guest builds
+        run: |
+          if [ -d "$RUNNER_TEMP/guest/guest" ]; then
+            bash tools/ios-app-build/ci/simulator.sh \
+              "$RUNNER_TEMP/guest/guest" guest "$RUNNER_TEMP/results/simulator" ||
+              echo "SIM_GUEST_FAILED=1" >> "$GITHUB_ENV"
+          else
+            echo "no guest builds"
+            echo "SIM_GUEST_FAILED=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## iOS simulator"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/results/simulator/results.tsv" 2>/dev/null || echo "no results"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simulator-screenshots
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+
+      - name: Result
+        run: |
+          status=0
+          for flag in SDK_COMPARE_FAILED SIM_NATIVE_FAILED SIM_GUEST_FAILED; do
+            if [ "${!flag:-0}" = 1 ]; then echo "$flag"; status=1; fi
+          done
+          exit "$status"

@@ -138,8 +138,26 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             return page << PAGE_BITS;
         }
 #endif
-        if ((err = pt_map_nothing(current->mem, page, pages, prot)) < 0)
+        if ((err = pt_map_nothing(current->mem, page, pages, prot)) < 0) {
+#ifdef GUEST_ARM64
+            // A PROT_NONE reservation needs no host memory, only host address
+            // space for the backing mmap, and that can run out first: threads
+            // the exit safety valve leaked keep their whole guest address
+            // space mapped in the host. Go's runtime dies at startup with
+            // "failed to reserve page summary memory" when one of its
+            // PROT_NONE reservations is refused. Fall back to a lazy
+            // reservation, which only gets host backing for what is later
+            // mprotect'ed or mapped over. Only on failure: a lazy page differs
+            // from a mapped PROT_NONE one on a stray write, so the normal path
+            // stays as it was. A MAP_FIXED one replaces what was there.
+            if (err == _ENOMEM && !(prot & (P_RWX | P_SHARED))) {
+                pt_unmap_always(current->mem, page, pages);
+                if (pt_map_lazy(current->mem, page, pages, prot) == 0)
+                    return page << PAGE_BITS;
+            }
+#endif
             return err;
+        }
     } else {
         // fd must be valid
         struct fd *fd = f_get(fd_no);

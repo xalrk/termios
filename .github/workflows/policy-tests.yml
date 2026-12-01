@@ -1,0 +1,62 @@
+name: Policy tests
+
+# Guest permission policy: the realfs mount policy and writable defaults
+# against the real kernel on AArch64 Linux, and the decision core and broker
+# on Linux and macOS.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - integration
+      - 'feature/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Kernel and core (Linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang gcc gdb make meson ninja-build pkg-config libsqlite3-dev libarchive-dev python3
+
+      - name: Policy core
+        run: CC=gcc bash tests/policy/run.sh
+
+      - name: Build command-line runtime
+        run: make build-arm64-linux CC=clang
+
+      - name: Mount policy and writable defaults
+        run: BUILD_DIR="$PWD/build-arm64-linux" CC=clang bash tests/arm64/upstream/run-guest-policy-fs.sh
+
+  macos:
+    name: Core and broker (macOS)
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Policy core and broker
+        run: CC=clang bash tests/policy/run.sh

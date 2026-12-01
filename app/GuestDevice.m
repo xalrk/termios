@@ -11,7 +11,7 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #import "GuestCommandsSupport.h"
-#include "LocationKeepAlive.h"
+#import "KeepAlive.h"
 
 // --- termios-info ---
 
@@ -55,6 +55,8 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "info", target "device", after
+    // parsing and before anything is read.
     @autoreleasepool {
         NSMutableDictionary *info = [NSMutableDictionary dictionary];
         NSProcessInfo *process = NSProcessInfo.processInfo;
@@ -96,10 +98,10 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
                 [NSURLVolumeAvailableCapacityForImportantUsageKey];
         info[@"disk_available_for_important_usage"] = important ?: [NSNull null];
 
-        struct location_keepalive_state keepalive;
-        location_keepalive_get(&keepalive);
-        info[@"keepalive"] = @(keepalive.enabled);
+        info[@"keepalive"] = @(keepalive_held());
         info[@"commands"] = guest_command_versions();
+        info[@"features_version"] = @GUEST_FEATURES_VERSION;
+        info[@"features"] = guest_command_features();
         guest_print_json(stdout_fd, info);
     }
     return 0;
@@ -126,6 +128,8 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (strcmp(kind, kinds[i]) == 0)
             index = i;
     }
+    // Permission check point: capability "haptic", target the pattern, after
+    // parsing (just below) and before anything is played.
     if (count < 0 || count > 1 || index < 0) {
         dprintf(stderr_fd, "usage: %s [light|medium|heavy|success|warning|error]\n", name);
         return GUEST_EXIT_USAGE;
@@ -169,8 +173,8 @@ static TermiosSpeaker *speaker;
     void (^done)(BOOL) = [self.waiting objectForKey:utterance];
     [self.waiting removeObjectForKey:utterance];
     if (self.pending > 0 && --self.pending == 0)
-        [AVAudioSession.sharedInstance setActive:NO
-                                     withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+        keepalive_audio_session_end_use();
+    guest_audio_release();
     if (done != nil)
         done(finished);
 }
@@ -263,17 +267,24 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         dispatch_semaphore_t spoken = dispatch_semaphore_create(0);
         __block BOOL finished = NO;
         __block NSString *audioError = nil;
-        __block BOOL started = NO;
+        __block BOOL started = NO, busy = NO;
         dispatch_semaphore_t queued = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
             // Playback speaks even with the silent switch on; the session is
             // released when the last queued speech ends.
-            AVAudioSession *session = AVAudioSession.sharedInstance;
-            NSError *error = nil;
-            if (![session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio
-                              options:AVAudioSessionCategoryOptionDuckOthers error:&error] ||
-                    ![session setActive:YES error:&error]) {
-                audioError = error.localizedDescription ?: @"audio session refused";
+            // A recording keeps the session to itself (released in ended:).
+            if (!guest_audio_claim(false)) {
+                busy = YES;
+                dispatch_semaphore_signal(queued);
+                return;
+            }
+            // The session is shared with the keep-alive: one use spans the
+            // queued speech, from the first utterance until the last ends.
+            NSString *failure = nil;
+            if ((speaker == nil || speaker.pending == 0) &&
+                    !keepalive_audio_session_begin_use(KeepAliveAudioUseSpeech, &failure)) {
+                guest_audio_release();
+                audioError = failure ?: @"audio session refused";
                 dispatch_semaphore_signal(queued);
                 return;
             }
@@ -299,6 +310,10 @@ int guest_say_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
                 return 1;
             dprintf(stderr_fd, "%s: speech did not start\n", name);
             return GUEST_EXIT_TIMEOUT;
+        }
+        if (busy) {
+            dprintf(stderr_fd, "%s: the microphone is recording; try again when it stops\n", name);
+            return GUEST_EXIT_BUSY;
         }
         if (!started) {
             dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, audioError.UTF8String);

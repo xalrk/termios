@@ -1,0 +1,32 @@
+name: Release tools
+
+on:
+  push:
+    branches:
+      - dev
+      - integration
+      - 'feature/**'
+    paths:
+      - 'tools/release/**'
+      - '.github/workflows/release-tools.yml'
+  pull_request:
+    paths:
+      - 'tools/release/**'
+      - '.github/workflows/release-tools.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test release tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests
+        run: python3 -I -m unittest discover -s tools/release -v

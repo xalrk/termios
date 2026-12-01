@@ -2,6 +2,7 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
+#include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/stat.h"
+#include "fs/path.h"
 #include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
@@ -21,62 +23,11 @@
 // The calling guest task's cancellation token while a command runs.
 static __thread struct native_cancel *cancel_token;
 
-const char *guest_command_name(char **argv) {
-    const char *name = strrchr(argv[0], '/');
-    return name != NULL ? name + 1 : argv[0];
-}
 
-bool guest_wants_help(int argc, char **argv) {
-    return argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0);
-}
 
-NSString *guest_string(const char *argument) {
-    NSString *string = [NSString stringWithUTF8String:argument];
-    return string != nil ? string : [NSString stringWithCString:argument encoding:NSISOLatin1StringEncoding];
-}
 
-int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional) {
-    int count = 0;
-    bool options = true;
-    for (int i = 1; i < argc; i++) {
-        const char *arg = argv[i];
-        if (options && strcmp(arg, "--") == 0) {
-            options = false;
-            continue;
-        }
-        if (!options || arg[0] != '-' || arg[1] == '\0') {
-            positional[count++] = argv[i];
-            continue;
-        }
-        if (arg[2] != '\0')
-            return -1;
-        const char *letter = strchr(spec, arg[1]);
-        if (letter == NULL || arg[1] == ':')
-            return -1;
-        const char *value = NULL;
-        if (letter[1] == ':') {
-            if (i + 1 >= argc)
-                return -1;
-            value = argv[++i];
-        }
-        if (!handler(arg[1], value))
-            return -1;
-    }
-    return count;
-}
 
-bool guest_parse_timeout(const char *text, double *seconds) {
-    return guest_parse_seconds(text, seconds) && *seconds > 0;
-}
 
-bool guest_parse_seconds(const char *text, double *seconds) {
-    char *end = NULL;
-    double value = strtod(text, &end);
-    if (end == text || *end != '\0' || !(value >= 0) || value > 86400)
-        return false;
-    *seconds = value;
-    return true;
-}
 
 bool guest_cancelled(void) {
     return cancel_token != NULL && native_cancel_signal(cancel_token) != 0;
@@ -105,23 +56,6 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
     }
 }
 
-NSString *guest_url_refusal(NSURL *url, bool other_apps) {
-    static NSSet<NSString *> *denied;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
-                @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
-    });
-    NSString *scheme = url.scheme.lowercaseString;
-    if (url == nil || scheme.length == 0)
-        return @"not a URL";
-    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
-        return url.host.length > 0 ? nil : @"no host in the URL";
-    if ([denied containsObject:scheme])
-        return [NSString stringWithFormat:@"%@: URLs are never opened for the guest", scheme];
-    return other_apps ? nil : @"only http and https URLs can be opened without -a";
-}
 
 int guest_open_url(NSURL *url, double seconds) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -137,11 +71,6 @@ int guest_open_url(NSURL *url, double seconds) {
     return opened ? 0 : 1;
 }
 
-NSString *guest_query_value(NSString *value) {
-    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
-            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
-}
 
 bool guest_stdout_is_terminal(void) {
     lock(&current->files->lock);
@@ -158,39 +87,10 @@ bool guest_stdout_is_terminal(void) {
     return terminal;
 }
 
-NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit) {
-    static NSCharacterSet *controls, *with_bidi;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableCharacterSet *set = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0x00, 0x20)];
-        [set addCharactersInRange:NSMakeRange(0x7f, 0x21)];
-        [set removeCharactersInString:@"\n\t"];
-        controls = [set copy];
-        [set addCharactersInRange:NSMakeRange(0x200e, 2)];
-        [set addCharactersInRange:NSMakeRange(0x202a, 5)];
-        [set addCharactersInRange:NSMakeRange(0x2066, 4)];
-        [set addCharactersInString:@"\u061c"];
-        with_bidi = [set copy];
-    });
-    NSString *clean = [[text componentsSeparatedByCharactersInSet:bidi ? with_bidi : controls]
-            componentsJoinedByString:@""];
-    if (limit > 0 && clean.length > limit)
-        clean = [[clean substringToIndex:[clean rangeOfComposedCharacterSequenceAtIndex:limit].location]
-                stringByAppendingString:@"…"];
-    return clean;
-}
 
 void guest_print_json(int fd, NSDictionary *object) {
-    NSJSONWritingOptions options = NSJSONWritingSortedKeys;
-    if (@available(iOS 13.0, *))
-        options |= NSJSONWritingWithoutEscapingSlashes;
-    NSData *data = [NSJSONSerialization isValidJSONObject:object] ?
-            [NSJSONSerialization dataWithJSONObject:object options:options error:nil] : nil;
-    if (data == nil)
-        data = [@"{\"error\":\"output is not valid JSON\"}" dataUsingEncoding:NSUTF8StringEncoding];
     // One write per line, so lines from different threads do not interleave.
-    NSMutableData *line = [data mutableCopy];
-    [line appendBytes:"\n" length:1];
+    NSData *line = guest_json_line(object);
     const char *bytes = line.bytes;
     size_t remaining = line.length;
     while (remaining > 0) {
@@ -204,11 +104,37 @@ void guest_print_json(int fd, NSDictionary *object) {
     }
 }
 
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_users;
+static bool audio_recording;
+
+bool guest_audio_claim(bool recording) {
+    pthread_mutex_lock(&audio_lock);
+    bool ok = audio_users == 0 || (!recording && !audio_recording);
+    if (ok) {
+        audio_users++;
+        audio_recording = recording;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    return ok;
+}
+
+void guest_audio_release(void) {
+    pthread_mutex_lock(&audio_lock);
+    if (audio_users > 0 && --audio_users == 0)
+        audio_recording = false;
+    pthread_mutex_unlock(&audio_lock);
+}
+
 NSData *guest_read_fd(int fd, size_t limit) {
     NSMutableData *data = [NSMutableData data];
     char buffer[GUEST_IO_CHUNK];
     for (;;) {
         ssize_t n = read(fd, buffer, sizeof(buffer));
+        // A guest signal interrupts the read; give up when it cancelled the
+        // command, so a never-closed pipe cannot hold it.
+        if (n < 0 && errno == EINTR && guest_cancelled())
+            return nil;
         if (n < 0 && errno == EINTR)
             continue;
         if (n < 0)
@@ -253,7 +179,11 @@ static UIWindow *foreground_window(bool *inactive) {
         if (scene.activationState != UISceneActivationStateForegroundActive ||
                 ![scene isKindOfClass:UIWindowScene.class])
             continue;
+        // Windows below the normal level (the headless web sessions) never
+        // present anything.
         for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
+            if (candidate.windowLevel < UIWindowLevelNormal)
+                continue;
             if (candidate.isKeyWindow || window == nil)
                 window = candidate;
         }
@@ -319,7 +249,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // Main-thread state: the first of finish and the timeout wins.
     __block int status = 0;
-    __block BOOL finished = NO, owner = NO;
+    __block BOOL finished = NO, owner = NO, verified = NO;
     __block UIViewController *shown = nil;
     void (^finish)(int) = ^(int result) {
         if (finished)
@@ -354,7 +284,9 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
                     dispatch_get_main_queue(), ^{
                 if (!finished && shown == presented && presented.presentingViewController == nil) {
                     finish(GUEST_EXIT_UI_FAILED);
+                    return;
                 }
+                verified = YES;
             });
         });
     });
@@ -364,6 +296,15 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC))) == 0)
             break;
         waited += GUEST_UI_POLL;
+        // An alert torn down from outside (another command dismissing what
+        // it was presented on) never calls its handlers; end the command
+        // instead of waiting for its timeout. Only alerts: other sheets may
+        // legitimately finish some time after they are dismissed.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!finished && verified && [shown isKindOfClass:UIAlertController.class] &&
+                    shown.presentingViewController == nil)
+                finish(GUEST_EXIT_UI_LOST);
+        });
         if (tick != NULL)
             tick();
         if (guest_cancelled() || (seconds > 0 && waited >= seconds)) {
@@ -407,6 +348,10 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
             break;
         case GUEST_EXIT_UI_FAILED:
             dprintf(stderr_fd, "%s: the system did not show the sheet\n", name);
+            status = 1;
+            break;
+        case GUEST_EXIT_UI_LOST:
+            dprintf(stderr_fd, "%s: the sheet was closed without an answer\n", name);
             status = 1;
             break;
     }
@@ -501,6 +446,54 @@ bool guest_write_file(const char *path, NSData *data, NSString **error) {
         return false;
     }
     return true;
+}
+
+bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error) {
+    FILE *in = fopen(source.fileSystemRepresentation, "rb");
+    if (in == NULL) {
+        *error = [NSString stringWithFormat:@"cannot read %@", source.lastPathComponent];
+        return false;
+    }
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
+    if (IS_ERR(fd)) {
+        fclose(in);
+        *error = guest_error(path, PTR_ERR(fd));
+        return false;
+    }
+    char *buffer = malloc(GUEST_IO_CHUNK);
+    long err = buffer == NULL ? _ENOMEM : 0;
+    size_t got;
+    while (err == 0 && (got = fread(buffer, 1, GUEST_IO_CHUNK, in)) > 0) {
+        size_t done = 0;
+        while (done < got) {
+            ssize_t n = fd->ops->write != NULL ? fd->ops->write(fd, buffer + done, got - done) : _EIO;
+            if (n <= 0) {
+                err = n < 0 ? n : _EIO;
+                break;
+            }
+            done += (size_t) n;
+        }
+    }
+    if (err == 0 && ferror(in))
+        err = _EIO;
+    free(buffer);
+    fclose(in);
+    fd_close(fd);
+    if (err != 0) {
+        *error = guest_error(path, err);
+        return false;
+    }
+    return true;
+}
+
+bool guest_exists(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, false) == 0;
+}
+
+bool guest_is_directory(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, true) == 0 && (stat.mode & S_IFMT) == S_IFDIR;
 }
 
 NSURL *guest_copy_to_temporary(const char *path, NSString **error) {

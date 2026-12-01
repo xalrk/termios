@@ -1,0 +1,92 @@
+name: Mount tests
+
+# Builds the command-line runtime on an AArch64 runner and checks host
+# directories bind-mounted into an Alpine guest, the code path the iOS app uses
+# for folders picked in the Files app (tests/mounts/run-mounts.sh).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - integration
+      - 'feature/**'
+    paths:
+      - 'fs/**'
+      - 'kernel/**'
+      - 'main.c'
+      - 'xX_main_Xx.h'
+      - 'tests/mounts/**'
+      - '.github/workflows/mounts-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mounts-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # The rootfs pinned in app/GuestARM64.xcconfig.
+  ROOTFS_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
+  ROOTFS_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+
+jobs:
+  mounts:
+    name: Bind-mount checks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+
+      - name: Build
+        run: make build-arm64-linux
+
+      - name: Prepare Alpine guest
+        run: |
+          curl --fail --location --retry 3 --silent --show-error \
+            --output "$RUNNER_TEMP/rootfs.tar.gz" "$ROOTFS_URL"
+          echo "$ROOTFS_SHA256  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" alpine-arm64-fakefs
+          timeout 900 build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+            'echo nameserver 1.1.1.1 > /etc/resolv.conf && apk add --no-cache git && git --version'
+
+      - name: Run mount checks
+        run: |
+          set +e
+          work="$RUNNER_TEMP/mounts"
+          mkdir -p "$work"
+          tests/mounts/run-mounts.sh build-arm64-linux/ish alpine-arm64-fakefs "$work" "$work/report.md"
+          status=$?
+          {
+            echo "## Bind-mount checks"
+            echo
+            cat "$work/report.md" 2> /dev/null || echo "No report: the guest could not be run (status $status)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mounts-results
+          path: |
+            ${{ runner.temp }}/mounts/report.md
+            ${{ runner.temp }}/mounts/results.txt
+            ${{ runner.temp }}/mounts/guest-*.out
+            ${{ runner.temp }}/mounts/guest-*.err
+          if-no-files-found: warn

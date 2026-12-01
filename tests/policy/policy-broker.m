@@ -1,0 +1,354 @@
+// Tests the permission broker (app/GuestPolicy.m) built with
+// GUEST_POLICY_STANDALONE: the Keychain item format, storage states, the
+// request path with a scripted prompt, URL helpers, test requests, safe
+// mode, the activity log and the termios-permissions JSON. Needs Foundation
+// and Security (macOS).
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#import "GuestPolicy.h"
+#import "GuestActivity.h"
+
+void guest_policy_test_store(NSData *data, OSStatus status);
+NSData *guest_policy_test_stored(void);
+void guest_policy_test_reload(void);
+
+static unsigned checks;
+#define CHECK(condition) do { checks++; if (!(condition)) { \
+    fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
+
+static int prompts;
+static enum guest_answer next_answer = GUEST_ANSWER_DENY;
+static struct {
+    char target[512], detail[1024];
+    bool offer_session, needs_auth, idn, insecure, test;
+} seen;
+
+static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
+    prompts++;
+    snprintf(seen.target, sizeof(seen.target), "%s", prompt->target);
+    snprintf(seen.detail, sizeof(seen.detail), "%s", prompt->detail != NULL ? prompt->detail : "");
+    seen.offer_session = prompt->offer_session;
+    seen.needs_auth = prompt->needs_auth;
+    seen.idn = prompt->idn;
+    seen.insecure = prompt->insecure;
+    seen.test = prompt->test;
+    return next_answer;
+}
+
+static bool never_cancelled(void) {
+    return false;
+}
+
+// Prompts need a thread other than the main thread.
+static int on_thread(int (^block)(void)) {
+    __block int result = -1;
+    int (^body)(void) = [block copy];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [NSThread detachNewThreadWithBlock:^{
+        result = body();
+        dispatch_semaphore_signal(done);
+    }];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    return result;
+}
+
+static int ask(enum guest_capability capability, const char *target) {
+    return on_thread(^int {
+        return guest_policy_request(capability, target, NULL);
+    });
+}
+
+// The denial text is per thread; call this on the thread that asked.
+static bool denial_contains(const char *text) {
+    return strstr(guest_policy_last_denial(), text) != NULL;
+}
+
+static NSData *json(NSDictionary *object) {
+    return [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+}
+
+static struct guest_policy *new_policy(void) {
+    struct guest_policy *policy = malloc(sizeof(*policy));
+    CHECK(policy != NULL);
+    guest_policy_defaults(policy);
+    return policy;
+}
+
+static void test_format(void) {
+    struct guest_policy *policy = new_policy(), *decoded = new_policy();
+    CHECK(guest_policy_decode(guest_policy_encode(policy), decoded));
+    CHECK([guest_policy_encode(policy) isEqualToData:guest_policy_encode(decoded)]);
+    policy->safe_mode = true;
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(policy, GUEST_CAP_OPEN_WEB, "github.com", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(policy, GUEST_CAP_SHORTCUT, "Backup \xf0\x9f\x93\xa6", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_entry(policy, GUEST_CAP_OPEN_SCHEME, "mailto", GUEST_LEVEL_ASK));
+    CHECK(guest_policy_decode(guest_policy_encode(policy), decoded));
+    CHECK([guest_policy_encode(policy) isEqualToData:guest_policy_encode(decoded)]);
+    CHECK(decoded->safe_mode && decoded->levels[GUEST_CAP_CLIPBOARD_READ] == GUEST_LEVEL_ALWAYS);
+    CHECK(guest_policy_entry_level(decoded, GUEST_CAP_SHORTCUT, "Backup \xf0\x9f\x93\xa6") == GUEST_LEVEL_ALWAYS);
+
+    // Structure errors refuse the whole item.
+    CHECK(!guest_policy_decode([@"not json" dataUsingEncoding:NSUTF8StringEncoding], decoded));
+    CHECK(!guest_policy_decode(json(@{}), decoded));
+    CHECK(!guest_policy_decode([@"[]" dataUsingEncoding:NSUTF8StringEncoding], decoded));
+    CHECK(!guest_policy_decode(json(@{@"version": @2, @"safe_mode": @NO}), decoded));
+    CHECK(!guest_policy_decode(json(@{@"version": @1}), decoded));
+    CHECK(!guest_policy_decode(json(@{@"version": @1, @"safe_mode": @NO, @"levels": @[]}), decoded));
+    CHECK(!guest_policy_decode(nil, decoded));
+
+    // Unknown or invalid values fall back to the defaults.
+    CHECK(guest_policy_decode(json(@{
+        @"version": @1, @"safe_mode": @NO,
+        @"levels": @{@"install.link": @"always", @"location": @"maybe", @"nope": @"always", @"info": @3,
+                @"clipboard.read": @"off"},
+        @"lists": @{
+            @"open.web": @{@"GitHub.COM.": @"always", @"bad host": @"always", @"example.org": @"session"},
+            @"open.scheme": @{@"shortcuts": @"always", @"SMS": @"always"},
+            @"info": @{@"x": @"always"},
+            @"shortcut": @"not a dictionary",
+        },
+    }), decoded));
+    CHECK(decoded->levels[GUEST_CAP_INSTALL] == GUEST_LEVEL_ASK);
+    CHECK(decoded->levels[GUEST_CAP_LOCATION] == GUEST_LEVEL_OFF);
+    CHECK(decoded->levels[GUEST_CAP_INFO] == GUEST_LEVEL_ALWAYS);
+    CHECK(decoded->levels[GUEST_CAP_CLIPBOARD_READ] == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_entry_level(decoded, GUEST_CAP_OPEN_WEB, "github.com") == GUEST_LEVEL_ALWAYS);
+    CHECK(guest_policy_entry_level(decoded, GUEST_CAP_OPEN_WEB, "example.org") == -1);
+    CHECK(decoded->lists[guest_policy_list_index(GUEST_CAP_OPEN_WEB)].count == 1);
+    CHECK(guest_policy_entry_level(decoded, GUEST_CAP_OPEN_SCHEME, "shortcuts") == -1);
+    CHECK(guest_policy_entry_level(decoded, GUEST_CAP_OPEN_SCHEME, "sms") == GUEST_LEVEL_ALWAYS);
+    free(policy);
+    free(decoded);
+}
+
+static void test_storage(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_init();
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS);
+    guest_policy_copy(policy);
+    CHECK(!policy->safe_mode && policy->levels[GUEST_CAP_OPEN_WEB] == GUEST_LEVEL_SESSION);
+
+    CHECK(guest_policy_set_entry(policy, GUEST_CAP_OPEN_WEB, "github.com", GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_apply(policy));
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_STORED);
+    struct guest_policy *stored = new_policy();
+    CHECK(guest_policy_decode(guest_policy_test_stored(), stored));
+    CHECK(guest_policy_entry_level(stored, GUEST_CAP_OPEN_WEB, "github.com") == GUEST_LEVEL_ALWAYS);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_STORED);
+    guest_policy_copy(stored);
+    CHECK(guest_policy_entry_level(stored, GUEST_CAP_OPEN_WEB, "github.com") == GUEST_LEVEL_ALWAYS);
+
+    // An item that exists but cannot be read means safe mode, not defaults.
+    guest_policy_test_store(guest_policy_test_stored(), errSecInteractionNotAllowed);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_UNREADABLE);
+    guest_policy_copy(stored);
+    CHECK(stored->safe_mode);
+    CHECK(strstr(guest_policy_storage_description(), "safe mode") != NULL);
+    // Saving fails while the store refuses; the change applies in memory.
+    stored->safe_mode = false;
+    CHECK(!guest_policy_apply(stored));
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_UNSAVED);
+    guest_policy_copy(policy);
+    CHECK(!policy->safe_mode);
+    guest_policy_test_store([@"{garbage" dataUsingEncoding:NSUTF8StringEncoding], errSecSuccess);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_UNREADABLE);
+
+    // A reset Keychain gives the defaults again.
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS);
+    free(policy);
+    free(stored);
+}
+
+static void test_requests(void) {
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    CHECK(ask(GUEST_CAP_INFO, NULL) == 0 && prompts == 0);
+    next_answer = GUEST_ANSWER_SESSION;
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && prompts == 1 && seen.offer_session && !seen.test);
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && prompts == 1);
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_LOCATION, "", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("turned off") ? 0 : 1;
+    }) == 0);
+    next_answer = GUEST_ANSWER_DENY;
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_SHORTCUT, "Backup", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("denied by the user") ? 0 : 1;
+    }) == 0);
+    CHECK(prompts == 2 && !seen.offer_session && strcmp(seen.target, "Backup") == 0);
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_SHORTCUT, "Backup", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("denied moments ago") ? 0 : 1;
+    }) == 0);
+    CHECK(prompts == 2);
+    // Invalid targets never reach a prompt.
+    CHECK(ask(GUEST_CAP_OPEN_WEB, "user@host") == GUEST_EXIT_DENIED && prompts == 2);
+    CHECK(ask(GUEST_CAP_SHORTCUT, "") == GUEST_EXIT_DENIED && prompts == 2);
+    // The main thread cannot wait for a prompt.
+    guest_policy_clear_session();
+    CHECK(guest_policy_request(GUEST_CAP_PREVIEW_REMOTE, "example.com", NULL) == GUEST_EXIT_DENIED);
+    CHECK(prompts == 2 && strstr(guest_policy_last_denial(), "foreground") != NULL);
+    // Without a prompt UI everything that would ask is denied.
+    guest_policy_set_prompt_handler(NULL, NULL);
+    CHECK(ask(GUEST_CAP_KEEPALIVE, "") == GUEST_EXIT_DENIED);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    // Device nodes get the kernel's EACCES.
+    CHECK(on_thread(^int { return guest_policy_device_open(GUEST_CAP_LOCATION); }) == -13);
+    CHECK(on_thread(^int { return guest_policy_device_open(GUEST_CAP_CLIPBOARD_WRITE); }) == 0);
+    // Install always asks for authentication.
+    next_answer = GUEST_ANSWER_AUTH_FAILED;
+    CHECK(ask(GUEST_CAP_INSTALL, "") == GUEST_EXIT_DENIED && seen.needs_auth);
+    // Dialogs one at a time.
+    int null_fd = open("/dev/null", O_WRONLY);
+    CHECK(on_thread(^int { return guest_policy_dialog_begin(null_fd, "t"); }) == 0);
+    CHECK(on_thread(^int { return guest_policy_dialog_begin(null_fd, "t"); }) == GUEST_EXIT_DENIED);
+    guest_policy_dialog_end(false);
+    CHECK(on_thread(^int { return guest_policy_dialog_begin(null_fd, "t"); }) == 0);
+    guest_policy_dialog_end(true);
+    close(null_fd);
+}
+
+static void test_urls(void) {
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_SESSION;
+    int null_fd = open("/dev/null", O_WRONLY);
+    __block NSURL *url = nil;
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "https://b\xc3\xbc" "cher.de/x y", false, &url);
+    }) == 0);
+    CHECK([url.absoluteString isEqualToString:@"https://xn--bcher-kva.de/x%20y"]);
+    CHECK(prompts == 1 && seen.idn && !seen.insecure && strcmp(seen.target, "xn--bcher-kva.de") == 0);
+    CHECK(strcmp(seen.detail, "https://xn--bcher-kva.de/x%20y") == 0);
+    // One open every 3 seconds.
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "https://xn--bcher-kva.de/", false, &url);
+    }) == GUEST_EXIT_DENIED);
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "https://good.com@evil.tld/", false, &url);
+    }) == 2);
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "mailto:a@example.com", false, &url);
+    }) == 2);
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "mailto:a@example.com", true, &url);
+    }) == GUEST_EXIT_DENIED);
+    CHECK(on_thread(^int {
+        return guest_policy_check_open_url(null_fd, "t", "shortcuts://run-shortcut?name=x", true, &url);
+    }) == GUEST_EXIT_DENIED);
+    CHECK(prompts == 1);
+    CHECK(on_thread(^int {
+        return guest_policy_check_preview_url(null_fd, "t", "http://127.0.0.1:8000/", &url);
+    }) == 0 && prompts == 1);
+    CHECK([url.absoluteString isEqualToString:@"http://127.0.0.1:8000/"]);
+    CHECK(on_thread(^int {
+        return guest_policy_check_preview_url(null_fd, "t", "http://Example.com/", &url);
+    }) == 0 && prompts == 2 && seen.insecure && strcmp(seen.target, "example.com") == 0);
+    CHECK(on_thread(^int {
+        return guest_policy_check_preview_url(null_fd, "t", "ftp://example.com/", &url);
+    }) == 2);
+
+    guest_policy_clear_session();
+    NSString *input = [@"" stringByPaddingToLength:300 withString:@"a" startingAtIndex:0];
+    CHECK(on_thread(^int {
+        return guest_policy_check_shortcut(null_fd, "t", @"Backup", input);
+    }) == 0);
+    CHECK(strncmp(seen.detail, "Input, 300 characters: aaa", 26) == 0);
+    CHECK(strlen(seen.detail) < 300 && strstr(seen.detail, "\xe2\x80\xa6") != NULL);
+    CHECK(on_thread(^int {
+        return guest_policy_check_file(null_fd, "t", GUEST_CAP_SHARE, @"id_ed25519", 411);
+    }) == 0);
+    close(null_fd);
+}
+
+static void test_test_requests(void) {
+    guest_policy_clear_session();
+    prompts = 0;
+    __block bool prompted = true;
+    CHECK(on_thread(^int {
+        return guest_policy_test_request(GUEST_CAP_CLIPBOARD_READ, "", NULL, &prompted);
+    }) == GUEST_EXIT_DENIED && !prompted && prompts == 0);
+    guest_policy_set_test_requests_enabled(true);
+    next_answer = GUEST_ANSWER_ONCE;
+    CHECK(on_thread(^int {
+        return guest_policy_test_request(GUEST_CAP_CLIPBOARD_READ, "", "detail", &prompted);
+    }) == 0 && prompted && prompts == 1 && seen.test && !seen.offer_session);
+    // A test grants nothing: the real request asks again.
+    next_answer = GUEST_ANSWER_DENY;
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == GUEST_EXIT_DENIED && prompts == 2 && !seen.test);
+    guest_policy_set_test_requests_enabled(false);
+}
+
+static void test_safe_mode_and_status(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_copy(policy);
+    NSDictionary *status = guest_policy_status();
+    NSDictionary *capabilities = status[@"capabilities"];
+    CHECK([status[@"schema"] isEqual:@1] && [status[@"denied_exit_status"] isEqual:@5]);
+    CHECK([capabilities[@"open"] isEqual:@"session"]);
+    CHECK([capabilities[@"open.web"][@"level"] isEqual:@"session"]);
+    CHECK([capabilities[@"open.scheme"][@"level"] isEqual:@"off"]);
+    CHECK([capabilities[@"clipboard"] isEqual:@"session"]);
+    CHECK([capabilities[@"preview"] isEqual:@"session"]);
+    CHECK([capabilities[@"install-ipa"] isEqual:@"ask"]);
+    CHECK([capabilities[@"info"][@"level"] isEqual:@"always"]);
+    CHECK([capabilities[@"location"][@"level"] isEqual:@"off"]);
+    CHECK([capabilities[@"open.web"][@"allow"] isKindOfClass:NSDictionary.class]);
+    CHECK([status[@"hard_denied_schemes"] containsObject:@"itms-services"]);
+    CHECK([NSJSONSerialization isValidJSONObject:status]);
+
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(ask(GUEST_CAP_INFO, "") == 0 && ask(GUEST_CAP_HAPTIC, "") == 0);
+    CHECK(on_thread(^int {
+        int result = guest_policy_request(GUEST_CAP_NOTIFY, "", NULL);
+        return result == GUEST_EXIT_DENIED && denial_contains("safe mode") ? 0 : 1;
+    }) == 0);
+    status = guest_policy_status();
+    capabilities = status[@"capabilities"];
+    CHECK([status[@"safe_mode"] isEqual:@YES] && guest_policy_safe_mode());
+    CHECK([capabilities[@"open"] isEqual:@"off"] && [capabilities[@"notify"][@"level"] isEqual:@"off"]);
+    CHECK([capabilities[@"info"][@"level"] isEqual:@"always"]);
+    policy->safe_mode = false;
+    guest_policy_apply(policy);
+    free(policy);
+}
+
+static void test_activity(void) {
+    guest_activity_clear();
+    for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 50; i++)
+        ask(GUEST_CAP_INFO, "");
+    ask(GUEST_CAP_LOCATION, "");
+    NSArray<GuestActivityEntry *> *entries = guest_activity_entries();
+    CHECK(entries.count == GUEST_ACTIVITY_LIMIT);
+    CHECK([entries[0].capability isEqualToString:@"Location data"] && !entries[0].allowed);
+    CHECK([entries[0].decision hasPrefix:@"denied"]);
+    CHECK([entries[1].capability isEqualToString:@"Device information"] && entries[1].allowed);
+}
+
+int main(void) {
+    @autoreleasepool {
+        test_format();
+        test_storage();
+        test_requests();
+        test_urls();
+        test_test_requests();
+        test_safe_mode_and_status();
+        test_activity();
+    }
+    printf("policy-broker-ok %u checks\n", checks);
+    return 0;
+}

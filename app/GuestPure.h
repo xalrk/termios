@@ -1,0 +1,56 @@
+#ifndef GUEST_PURE_H
+#define GUEST_PURE_H
+
+// Pure helpers for the guest commands (see GuestPure.m).
+
+#import <Foundation/Foundation.h>
+#include <stdbool.h>
+
+// The command's name, from argv[0].
+const char *guest_command_name(char **argv);
+// True when argv[1] is -h; the caller prints its usage to stdout and exits 0.
+bool guest_wants_help(int argc, char **argv);
+// Guest arguments need not be UTF-8; never returns nil.
+NSString *guest_string(const char *argument);
+// Parses single-letter options anywhere among the arguments ("-t TITLE" before
+// or after positional arguments); "--" ends the options. spec lists the
+// letters, a ':' after a letter meaning it takes a value. handler returns
+// false to reject a value. Positional arguments are stored in positional,
+// which must hold argc entries. Returns their number, or -1 for a usage error.
+typedef bool (^guest_option_handler)(char option, const char *value);
+int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional);
+// Parses a positive number of seconds for -T style options.
+bool guest_parse_timeout(const char *text, double *seconds);
+// Parses a non-negative number of seconds; false if the text is not one.
+bool guest_parse_seconds(const char *text, double *seconds);
+// The URL policy shared by every path that opens a URL for the guest: http and
+// https always; other schemes only when other_apps is true, and never the
+// hard-denied ones (Shortcuts, installers, settings, TermiOS itself, file,
+// javascript, data, blob, about), which are reachable only through their own
+// commands. Returns nil when allowed, or the reason.
+NSString *guest_url_refusal(NSURL *url, bool other_apps);
+// Percent-encodes everything except unreserved characters, for query values
+// that may contain '&', '=', '?' or whole URLs.
+NSString *guest_query_value(NSString *value);
+// Removes C0 and C1 control characters except newline and tab, and with
+// bidi true also the bidirectional formatting characters; then shortens the
+// text to at most limit characters (0 for no limit).
+NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit);
+// For one field of a consent or confirmation prompt: controls, line breaks,
+// tabs and bidirectional characters become spaces or go, runs of spaces
+// collapse to one, and the text is shortened to limit characters (0: none).
+NSString *guest_clean_line(NSString *text, NSUInteger limit);
+// One JSON object with sorted keys and a trailing newline; an error object if
+// the value cannot be encoded.
+NSData *guest_json_line(NSDictionary *object);
+// Loopback, private, link-local and local-only host names and addresses. A
+// public name that resolves to such an address is not detected.
+bool guest_local_host(NSString *host);
+// "WIDTHxHEIGHT", each 100 to 4096.
+#define GUEST_VIEWPORT_MAX 1920
+bool guest_parse_viewport(const char *text, int *width, int *height);
+// key, code and keyCode for a key name (Enter, Tab, ArrowUp...) or a single
+// character; nil when unknown.
+NSDictionary *guest_key_event(NSString *name);
+
+#endif

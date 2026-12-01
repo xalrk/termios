@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "types": ["node", "fakelib"],
+    "paths": {
+      "@shared/*": ["./packages/shared/src/*"]
+    }
+  },
+  "include": ["src"]
+}

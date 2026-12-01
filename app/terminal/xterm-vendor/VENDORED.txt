@@ -28,9 +28,42 @@ Build switch:
 - Both renderers use the same native bridge API (window.exports / webkit.messageHandlers)
 
 Runtime notes:
-- xterm-classic.js is generated from xterm.mjs, addon-fit.mjs,
-  addon-web-links.mjs, and addon-ligatures.mjs. Each source file is wrapped in
-  its own IIFE, and ESM exports are rewritten to window.xtermModules. This
-  matches the older iOS xterm integration's classic bundle shape, avoids
+- tools/xterm-classic/build.js generates the classic scripts the page loads
+  from the vendored module files in this directory, using only node; nothing
+  is downloaded. Each source file is wrapped in its own IIFE, and ESM exports
+  are rewritten to window.xtermModules (xterm.mjs, addon-fit.mjs,
+  addon-web-links.mjs and addon-ligatures.mjs already carry that rewrite).
+  This matches the older iOS xterm integration's classic bundle shape, avoids
   top-level minifier variable collisions, and avoids WKWebView local module
   loading failures.
+  - xterm-classic.js (loaded by xterm-term.html): xterm.mjs, addon-fit.mjs,
+    addon-web-links.mjs, addon-unicode-graphemes.mjs, addon-serialize.mjs,
+    addon-search.mjs
+  - addon-ligatures-classic.js (loaded right after the terminal is ready):
+    addon-ligatures.mjs
+  - addon-image-classic.js (loaded only when inline images are on):
+    addon-image.mjs
+  - addon-webgl-classic.js (loaded only when the WebGL renderer is chosen):
+    addon-webgl.mjs
+- Rebuild: node tools/xterm-classic/build.js
+  Verify:  node tools/xterm-classic/build.js --check (run by tests/terminal)
+- Inputs (sha256):
+  b64b78f7518276eef8015001304415832a4d4be35ab9a41226cac7c4454e9dde  xterm.mjs
+  0bdf8f7053ebb43a449a8664594aee0c3ea8dfccc3b89235a9de35425816f0d9  addon-fit.mjs
+  9e494bc01bdbea199005adc13aaf8bfd9a0b7005ee42eea567b88fea27f35064  addon-web-links.mjs
+  6de52c451652008ed04c4a43b04cc7e85cdd43abea0d02ac0e70f4e10cbe1dd5  addon-ligatures.mjs
+  8844a07489b9f23a4aa80b7e1667efe799088bfe17ec2d8d7050ba8679efbaa5  addon-unicode-graphemes.mjs
+  6c93dff90bef3b7aac8664fa4c1cb4026bf4b701f3014a1fb88edde943dab906  addon-serialize.mjs
+  3ea90162233f867b938cd29b8ad98f589643436bbb5445bd11b825dc99ff0c04  addon-search.mjs
+  16e9e5ffc20abf914d94b592890105776fbd1d3a46505343349498d80e08ee9c  addon-image.mjs
+  5ac2cbbb8a861ba99176eda0ee91f10c08de32d091e3488edf699ad111131ebb  addon-webgl.mjs
+- Outputs (sha256):
+  f4fb950ca35ac547045a0082bd96ed4e42b810ab0fa5923bd6f091880ca46dd0  xterm-classic.js
+  8afae6e1c0b0db534a564bf62dc08f5d255fd78ea660de1c77a8d4b08531d6ee  addon-ligatures-classic.js
+  a238b6184dfcf1a44b09cef8a14c133a719569e77667ef127a20ba2efb02b618  addon-image-classic.js
+  5e00fd2523763179044924f8b1572143711c60e71b6c72c8267975e96f2eb955  addon-webgl-classic.js
+  With xterm.mjs, addon-fit.mjs, addon-web-links.mjs and addon-ligatures.mjs
+  as its only inputs, the same build gives the bundle shipped before
+  (fb2646d14b10040ec5bf7a47932de693a43349c76046a584b46ac654e2338dba).
+- The bridge activates Unicode version "15-graphemes" so emoji, ZWJ
+  sequences, flags and combining marks take grapheme-based cell widths.

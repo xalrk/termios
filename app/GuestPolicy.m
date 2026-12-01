@@ -1,0 +1,781 @@
+// The permission broker (see GuestPolicy.h and docs/GUEST_POLICY.md):
+// policy storage in the Keychain, session state, prompts and logging around
+// the decision core in GuestPolicyCore.c.
+
+#if (defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX) || defined(GUEST_POLICY_STANDALONE)
+
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#import "GuestPolicy.h"
+#import "GuestActivity.h"
+
+#ifndef GUEST_POLICY_STANDALONE
+#include "kernel/task.h"
+#include "kernel/errno.h"
+#include "fs/real.h"
+#import "AppGroup.h"
+void guest_consent_install(void);
+void guest_permissions_command_init(void);
+#else
+#define _EPERM (-1)
+#define _EACCES (-13)
+#endif
+
+#define POLICY_FORMAT_VERSION 1
+#define STATUS_SCHEMA 1
+#define RELOAD_INTERVAL 30.0
+#define PROMPT_QUEUE_LIMIT 120.0
+#define PROMPT_QUEUE_POLL_US 100000
+#define DISPLAY_TARGET_CHARS 200
+#define DISPLAY_DETAIL_CHARS 600
+#define SHORTCUT_PREVIEW_CHARS 200
+#define KEYCHAIN_MISSING_ENTITLEMENT (-34018)
+
+NSNotificationName const GuestPolicyChangedNotification = @"GuestPolicyChangedNotification";
+
+// Everything below is guarded by policy_lock.
+static pthread_mutex_t policy_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct guest_policy policy;
+static struct guest_session session;
+static bool loaded;
+static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
+static OSStatus storage_status;
+static double last_load;
+static bool test_requests;
+static char storage_text[256];
+
+static guest_prompt_handler prompt_handler;
+static bool (*prompt_cancelled)(void);
+// Held by the thread whose prompt is showing, so prompts come one at a time.
+static pthread_mutex_t prompt_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static __thread char last_denial[512];
+// Set by the URL helpers for the prompt they lead to.
+static __thread struct {
+    bool idn, insecure;
+} url_context;
+
+static double now(void) {
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return (double) time.tv_sec + (double) time.tv_nsec / 1e9;
+}
+
+static NSString *display(const char *text, size_t limit) {
+    char *escaped = guest_display_escape(text, limit);
+    NSString *result = escaped != NULL ? [NSString stringWithUTF8String:escaped] : nil;
+    free(escaped);
+    return result ?: @"";
+}
+
+// --- Storage ---
+
+static NSString *const kPolicyService = @"guest-policy";
+static NSString *const kPolicyAccount = @"policy";
+
+#ifdef GUEST_POLICY_STANDALONE
+// Tests replace the Keychain with this.
+static NSData *memory_item;
+static OSStatus memory_status = errSecItemNotFound;
+void guest_policy_test_store(NSData *data, OSStatus status) {
+    memory_item = data;
+    memory_status = status;
+}
+NSData *guest_policy_test_stored(void) {
+    return memory_item;
+}
+static void load_locked(void);
+void guest_policy_test_reload(void) {
+    pthread_mutex_lock(&policy_lock);
+    load_locked();
+    pthread_mutex_unlock(&policy_lock);
+}
+static OSStatus store_read(NSData **data) {
+    if (memory_status == errSecSuccess)
+        *data = memory_item;
+    return memory_status;
+}
+static OSStatus store_write(NSData *data) {
+    if (memory_status != errSecSuccess && memory_status != errSecItemNotFound)
+        return memory_status;
+    memory_item = data;
+    memory_status = errSecSuccess;
+    return errSecSuccess;
+}
+static NSString *store_group(void) {
+    return @"test";
+}
+#else
+// The item is pinned to the app's own application identifier, so a team-wide
+// access group added by a re-signing tool is never used.
+static NSString *access_group;
+static bool access_group_checked;
+
+static NSMutableDictionary *item_query(void) {
+    if (!access_group_checked) {
+        access_group = CurrentAppIdentifier();
+        access_group_checked = true;
+    }
+    NSMutableDictionary *query = [@{
+        (__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
+        (__bridge id) kSecAttrService: kPolicyService,
+        (__bridge id) kSecAttrAccount: kPolicyAccount,
+    } mutableCopy];
+    if (access_group != nil)
+        query[(__bridge id) kSecAttrAccessGroup] = access_group;
+    return query;
+}
+
+static OSStatus store_read(NSData **data) {
+    for (;;) {
+        NSMutableDictionary *query = item_query();
+        query[(__bridge id) kSecReturnData] = @YES;
+        query[(__bridge id) kSecMatchLimit] = (__bridge id) kSecMatchLimitOne;
+        CFTypeRef result = NULL;
+        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef) query, &result);
+        if (status == KEYCHAIN_MISSING_ENTITLEMENT && access_group != nil) {
+            access_group = nil;
+            continue;
+        }
+        if (status == errSecSuccess) {
+            id value = CFBridgingRelease(result);
+            if (![value isKindOfClass:NSData.class])
+                return errSecDecode;
+            *data = value;
+        }
+        return status;
+    }
+}
+
+static OSStatus store_write(NSData *data) {
+    NSDictionary *attributes = @{
+        (__bridge id) kSecValueData: data,
+        (__bridge id) kSecAttrAccessible: (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    };
+    for (;;) {
+        NSMutableDictionary *query = item_query();
+        OSStatus status = SecItemUpdate((__bridge CFDictionaryRef) query, (__bridge CFDictionaryRef) attributes);
+        if (status == errSecItemNotFound) {
+            [query addEntriesFromDictionary:attributes];
+            status = SecItemAdd((__bridge CFDictionaryRef) query, NULL);
+        }
+        if (status == KEYCHAIN_MISSING_ENTITLEMENT && access_group != nil) {
+            access_group = nil;
+            continue;
+        }
+        return status;
+    }
+}
+
+static NSString *store_group(void) {
+    return access_group ?: @"the app's default group";
+}
+#endif
+
+static void describe_storage_locked(void) {
+    switch (storage) {
+        case GUEST_POLICY_STORED:
+            snprintf(storage_text, sizeof(storage_text),
+                    "Stored in the Keychain on this device only (%s).", store_group().UTF8String);
+            break;
+        case GUEST_POLICY_DEFAULTS:
+            snprintf(storage_text, sizeof(storage_text), "Defaults; nothing has been changed yet.");
+            break;
+        case GUEST_POLICY_UNREADABLE:
+            snprintf(storage_text, sizeof(storage_text),
+                    "The stored policy could not be read (error %d); safe mode is on until it can.",
+                    (int) storage_status);
+            break;
+        case GUEST_POLICY_UNSAVED:
+            snprintf(storage_text, sizeof(storage_text),
+                    "The latest change could not be saved (error %d); it applies until TermiOS quits.",
+                    (int) storage_status);
+            break;
+    }
+}
+
+// A missing item means defaults. An item that exists but cannot be read or
+// parsed means safe mode, since it may have held stricter settings.
+static void load_locked(void) {
+    last_load = now();
+    NSData *data = nil;
+    OSStatus status = store_read(&data);
+    struct guest_policy *decoded = malloc(sizeof(*decoded));
+    storage_status = status;
+    if (status == errSecSuccess && decoded != NULL && guest_policy_decode(data, decoded)) {
+        policy = *decoded;
+        storage = GUEST_POLICY_STORED;
+    } else if (status == errSecItemNotFound) {
+        guest_policy_defaults(&policy);
+        storage = GUEST_POLICY_DEFAULTS;
+    } else {
+        guest_policy_defaults(&policy);
+        policy.safe_mode = true;
+        storage = GUEST_POLICY_UNREADABLE;
+    }
+    free(decoded);
+    loaded = true;
+    describe_storage_locked();
+}
+
+static void ensure_loaded_locked(void) {
+    if (!loaded || (storage == GUEST_POLICY_UNREADABLE && now() - last_load > RELOAD_INTERVAL))
+        load_locked();
+}
+
+static void post_changed(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:GuestPolicyChangedNotification object:nil];
+    });
+}
+
+// --- JSON ---
+
+NSData *guest_policy_encode(const struct guest_policy *value) {
+    NSMutableDictionary *levels = [NSMutableDictionary dictionary];
+    NSMutableDictionary *lists = [NSMutableDictionary dictionary];
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        const struct guest_capability_info *info = guest_capability_get(i);
+        NSString *identifier = @(info->id);
+        levels[identifier] = @(guest_level_id(value->levels[i]));
+        int index = guest_policy_list_index(i);
+        if (index < 0)
+            continue;
+        NSMutableDictionary *entries = [NSMutableDictionary dictionary];
+        const struct guest_policy_list *list = &value->lists[index];
+        for (unsigned j = 0; j < list->count; j++) {
+            NSString *key = [NSString stringWithUTF8String:list->entries[j].key];
+            if (key != nil)
+                entries[key] = @(guest_level_id(list->entries[j].level));
+        }
+        lists[identifier] = entries;
+    }
+    NSDictionary *object = @{
+        @"version": @(POLICY_FORMAT_VERSION),
+        @"safe_mode": @(value->safe_mode),
+        @"levels": levels,
+        @"lists": lists,
+    };
+    return [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+}
+
+// Structure errors fail the whole decode; unknown capabilities and invalid
+// levels or entries are skipped, leaving the defaults.
+bool guest_policy_decode(NSData *data, struct guest_policy *value) {
+    if (data == nil)
+        return false;
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![object isKindOfClass:NSDictionary.class])
+        return false;
+    NSDictionary *root = object;
+    id version = root[@"version"], safe = root[@"safe_mode"], levels = root[@"levels"], lists = root[@"lists"];
+    if (![version isKindOfClass:NSNumber.class] || [version intValue] != POLICY_FORMAT_VERSION ||
+            ![safe isKindOfClass:NSNumber.class] || (levels != nil && ![levels isKindOfClass:NSDictionary.class]) ||
+            (lists != nil && ![lists isKindOfClass:NSDictionary.class]))
+        return false;
+    guest_policy_defaults(value);
+    value->safe_mode = [safe boolValue];
+    for (id name in levels) {
+        id level = levels[name];
+        int capability = [name isKindOfClass:NSString.class] ? guest_capability_from_id([name UTF8String]) : -1;
+        int parsed = [level isKindOfClass:NSString.class] ? guest_level_from_id([level UTF8String]) : -1;
+        if (capability >= 0 && parsed >= 0)
+            guest_policy_set_level(value, capability, parsed);
+    }
+    for (id name in lists) {
+        id entries = lists[name];
+        int capability = [name isKindOfClass:NSString.class] ? guest_capability_from_id([name UTF8String]) : -1;
+        if (capability < 0 || ![entries isKindOfClass:NSDictionary.class])
+            continue;
+        for (id key in entries) {
+            id level = entries[key];
+            int parsed = [level isKindOfClass:NSString.class] ? guest_level_from_id([level UTF8String]) : -1;
+            if ([key isKindOfClass:NSString.class] && parsed >= 0)
+                guest_policy_set_entry(value, capability, [key UTF8String], parsed);
+        }
+    }
+    return true;
+}
+
+// --- Requests ---
+
+static NSString *claimed_process(void) {
+#ifndef GUEST_POLICY_STANDALONE
+    struct task *task = current;
+    if (task == NULL)
+        return @"TermiOS";
+    char name[sizeof(task->comm) + 1] = {0}, parent_name[sizeof(task->comm) + 1] = {0};
+    memcpy(name, task->comm, sizeof(task->comm));
+    int pid = task->pid, parent_pid = 0;
+    lock(&pids_lock);
+    struct task *parent = task->parent;
+    if (parent != NULL) {
+        memcpy(parent_name, parent->comm, sizeof(parent->comm));
+        parent_pid = parent->pid;
+    }
+    unlock(&pids_lock);
+    NSString *text = [NSString stringWithFormat:@"%@ (pid %d)", display(name, 32), pid];
+    if (parent_pid != 0)
+        text = [text stringByAppendingFormat:@", started by %@ (pid %d)", display(parent_name, 32), parent_pid];
+    return text;
+#else
+    return @"test";
+#endif
+}
+
+static void deny_text(enum guest_capability capability, const char *key, const char *why) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    snprintf(last_denial, sizeof(last_denial), "%s%s%.200s: %s", info != NULL ? info->id : "unknown",
+            key != NULL && key[0] != '\0' ? " " : "", key != NULL ? key : "", why);
+}
+
+static void record_activity(const struct guest_capability_info *info, const char *key, const char *detail,
+        NSString *decision, NSString *process, bool allowed, bool test) {
+    NSString *target = display(key != NULL && key[0] != '\0' ? key : (detail != NULL ? detail : ""),
+            DISPLAY_TARGET_CHARS);
+    if (test)
+        decision = [@"test, " stringByAppendingString:decision];
+    guest_activity_record(@(info->title), target, decision, process, allowed);
+    if (allowed && info->flash && !test)
+        guest_activity_flash(target.length > 0 ? [NSString stringWithFormat:@"%@: %@", @(info->title), target] :
+                @(info->title));
+}
+
+static bool acquire_prompt_lock(enum guest_answer *answer) {
+    for (double waited = 0;; waited += PROMPT_QUEUE_POLL_US / 1e6) {
+        if (pthread_mutex_trylock(&prompt_lock) == 0)
+            return true;
+        if (prompt_cancelled != NULL && prompt_cancelled()) {
+            *answer = GUEST_ANSWER_CANCELLED;
+            return false;
+        }
+        if (waited >= PROMPT_QUEUE_LIMIT) {
+            *answer = GUEST_ANSWER_UNAVAILABLE;
+            return false;
+        }
+        usleep(PROMPT_QUEUE_POLL_US);
+    }
+}
+
+static int request(enum guest_capability capability, const char *target, const char *detail, bool test,
+        bool *prompted) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    if (prompted != NULL)
+        *prompted = false;
+    if (info == NULL) {
+        snprintf(last_denial, sizeof(last_denial), "unknown capability");
+        return GUEST_EXIT_DENIED;
+    }
+    @autoreleasepool {
+        NSString *process = claimed_process();
+        char key[GUEST_POLICY_KEY_MAX];
+        if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key))) {
+            deny_text(capability, target, guest_reason_text(GUEST_REASON_INVALID));
+            record_activity(info, target, detail, @"denied: not a valid target", process, false, test);
+            return GUEST_EXIT_DENIED;
+        }
+
+        pthread_mutex_lock(&policy_lock);
+        ensure_loaded_locked();
+        struct guest_decision decision = guest_policy_decide(&policy, &session, capability, key, now());
+        if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
+            guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
+        pthread_mutex_unlock(&policy_lock);
+
+        enum guest_answer answer = GUEST_ANSWER_UNAVAILABLE;
+        bool asked = false;
+        if (decision.verdict == GUEST_VERDICT_PROMPT) {
+            if ([NSThread isMainThread] || prompt_handler == NULL) {
+                answer = GUEST_ANSWER_UNAVAILABLE;
+                asked = true;
+            } else if (!acquire_prompt_lock(&answer)) {
+                asked = true;
+            } else {
+                // Another prompt may have granted this target meanwhile.
+                pthread_mutex_lock(&policy_lock);
+                ensure_loaded_locked();
+                decision = guest_policy_decide(&policy, &session, capability, key, now());
+                if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
+                    guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
+                pthread_mutex_unlock(&policy_lock);
+                if (decision.verdict == GUEST_VERDICT_PROMPT) {
+                    NSString *processText = process;
+                    struct guest_prompt prompt = {
+                        .capability = capability,
+                        .target = key,
+                        .detail = detail,
+                        .process = processText.UTF8String,
+                        .offer_session = decision.offer_session && !test,
+                        .needs_auth = decision.needs_auth,
+                        .idn = url_context.idn,
+                        .insecure = url_context.insecure,
+                        .test = test,
+                    };
+                    answer = prompt_handler(&prompt);
+                    asked = true;
+                }
+                pthread_mutex_unlock(&prompt_lock);
+            }
+        }
+        url_context.idn = url_context.insecure = false;
+
+        if (!asked) {
+            bool allowed = decision.verdict == GUEST_VERDICT_ALLOW;
+            NSString *text = allowed ? @(guest_reason_text(decision.reason)) :
+                    [@"denied: " stringByAppendingString:@(guest_reason_text(decision.reason))];
+            record_activity(info, key, detail, text, process, allowed, test);
+            if (allowed)
+                return 0;
+            deny_text(capability, key, guest_reason_text(decision.reason));
+            return GUEST_EXIT_DENIED;
+        }
+
+        // A prompt that could not be shown costs no prompt allowance.
+        bool shown = answer != GUEST_ANSWER_UNAVAILABLE;
+        if (prompted != NULL)
+            *prompted = shown && answer != GUEST_ANSWER_CANCELLED;
+        bool allowed = answer == GUEST_ANSWER_ONCE || answer == GUEST_ANSWER_SESSION;
+        if (!test) {
+            pthread_mutex_lock(&policy_lock);
+            guest_session_record(&session, capability, key, allowed, shown, answer, now());
+            pthread_mutex_unlock(&policy_lock);
+        }
+        record_activity(info, key, detail, @(guest_answer_text(answer)), process, allowed, test);
+        if (allowed)
+            return 0;
+        deny_text(capability, key, guest_answer_text(answer));
+        return GUEST_EXIT_DENIED;
+    }
+}
+
+int guest_policy_request(enum guest_capability capability, const char *target, const char *detail) {
+    return request(capability, target, detail, false, NULL);
+}
+
+int guest_policy_check(int fd, const char *name, enum guest_capability capability, const char *target,
+        const char *detail) {
+    int status = guest_policy_request(capability, target, detail);
+    if (status != 0 && fd >= 0)
+        dprintf(fd, "%s: denied by policy (%s)\n", name, last_denial);
+    return status;
+}
+
+const char *guest_policy_last_denial(void) {
+    return last_denial;
+}
+
+int guest_policy_device_open(enum guest_capability capability) {
+    return guest_policy_request(capability, "", NULL) == 0 ? 0 : _EACCES;
+}
+
+int guest_policy_dialog_begin(int fd, const char *name) {
+    int status = guest_policy_check(fd, name, GUEST_CAP_DIALOG, "", NULL);
+    if (status != 0)
+        return status;
+    pthread_mutex_lock(&policy_lock);
+    guest_session_dialog_begin(&session);
+    pthread_mutex_unlock(&policy_lock);
+    return 0;
+}
+
+void guest_policy_dialog_end(bool cancelled) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_dialog_end(&session, cancelled, now());
+    pthread_mutex_unlock(&policy_lock);
+}
+
+// The host as NSURL reports it: without brackets for IPv6.
+static NSString *bare_host(const struct guest_url *url) {
+    NSString *host = @(url->host);
+    if ([host hasPrefix:@"["] && [host hasSuffix:@"]"])
+        host = [host substringWithRange:NSMakeRange(1, host.length - 2)];
+    return host;
+}
+
+// Parses text and checks that NSURL reads the canonical form with the same
+// scheme and host. Prints the reason and returns nil when it does not.
+static NSURL *parse_url(int fd, const char *name, const char *text, struct guest_url *url) {
+    const char *error = NULL;
+    if (!guest_url_parse(text, url, &error)) {
+        dprintf(fd, "%s: %s: %s\n", name, error, display(text, DISPLAY_TARGET_CHARS).UTF8String);
+        return nil;
+    }
+    NSURL *result = [NSURL URLWithString:@(url->canonical)];
+    bool same = result != nil && [result.scheme.lowercaseString isEqualToString:@(url->scheme)];
+    if (same && guest_scheme_is_web(url->scheme))
+        same = [result.host.lowercaseString isEqualToString:bare_host(url)];
+    if (!same) {
+        dprintf(fd, "%s: the URL cannot be read unambiguously: %s\n", name, display(text, DISPLAY_TARGET_CHARS).UTF8String);
+        return nil;
+    }
+    return result;
+}
+
+int guest_policy_check_open_url(int fd, const char *name, const char *text, bool allow_other_schemes, NSURL **url) {
+    struct guest_url *parsed = malloc(sizeof(*parsed));
+    if (parsed == NULL)
+        return 1;
+    int status;
+    // Kept outside the pool below, so the URL outlives it.
+    NSURL *chosen = nil;
+    @autoreleasepool {
+        NSURL *result = parse_url(fd, name, text, parsed);
+        bool web = result != nil && guest_scheme_is_web(parsed->scheme);
+        if (result == nil) {
+            status = 2;
+        } else if (!web && !allow_other_schemes) {
+            dprintf(fd, "%s: only http and https URLs can be opened without -a\n", name);
+            status = 2;
+        } else {
+            url_context.idn = parsed->idn;
+            url_context.insecure = strcmp(parsed->scheme, "http") == 0 && parsed->host_class != GUEST_HOST_LOOPBACK;
+            status = guest_policy_check(fd, name, web ? GUEST_CAP_OPEN_WEB : GUEST_CAP_OPEN_SCHEME,
+                    web ? parsed->host : parsed->scheme, parsed->canonical);
+            if (status == 0)
+                chosen = result;
+        }
+    }
+    free(parsed);
+    if (status == 0 && url != NULL)
+        *url = chosen;
+    return status;
+}
+
+int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url) {
+    struct guest_url *parsed = malloc(sizeof(*parsed));
+    if (parsed == NULL)
+        return 1;
+    int status;
+    // Kept outside the pool below, so the URL outlives it.
+    NSURL *chosen = nil;
+    @autoreleasepool {
+        NSURL *result = parse_url(fd, name, text, parsed);
+        if (result == nil) {
+            status = 2;
+        } else if (!guest_scheme_is_web(parsed->scheme)) {
+            dprintf(fd, "%s: only http and https pages can be previewed\n", name);
+            status = 2;
+        } else {
+            bool local = parsed->host_class == GUEST_HOST_LOOPBACK;
+            url_context.idn = parsed->idn;
+            url_context.insecure = strcmp(parsed->scheme, "http") == 0 && !local;
+            status = guest_policy_check(fd, name, local ? GUEST_CAP_PREVIEW_LOOPBACK : GUEST_CAP_PREVIEW_REMOTE,
+                    local ? "" : parsed->host, parsed->canonical);
+            if (status == 0)
+                chosen = result;
+        }
+    }
+    free(parsed);
+    if (status == 0 && url != NULL)
+        *url = chosen;
+    return status;
+}
+
+int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {
+    @autoreleasepool {
+        NSString *detail;
+        if (input.length == 0) {
+            detail = @"No input";
+        } else {
+            NSString *preview = input;
+            if (input.length > SHORTCUT_PREVIEW_CHARS) {
+                NSRange range = [input rangeOfComposedCharacterSequenceAtIndex:SHORTCUT_PREVIEW_CHARS];
+                preview = [[input substringToIndex:range.location] stringByAppendingString:@"…"];
+            }
+            detail = [NSString stringWithFormat:@"Input, %lu characters: %@", (unsigned long) input.length, preview];
+        }
+        return guest_policy_check(fd, name, GUEST_CAP_SHORTCUT, shortcut.UTF8String ?: "", detail.UTF8String);
+    }
+}
+
+int guest_policy_check_file(int fd, const char *name, enum guest_capability capability, NSString *file,
+        unsigned long long size) {
+    @autoreleasepool {
+        NSString *detail = [NSString stringWithFormat:@"%@, %@", file ?: @"",
+                [NSByteCountFormatter stringFromByteCount:(long long) size countStyle:NSByteCountFormatterCountStyleFile]];
+        return guest_policy_check(fd, name, capability, "", detail.UTF8String);
+    }
+}
+
+// --- Settings ---
+
+void guest_policy_set_prompt_handler(guest_prompt_handler handler, bool (*cancelled)(void)) {
+    prompt_handler = handler;
+    prompt_cancelled = cancelled;
+}
+
+void guest_policy_copy(struct guest_policy *out) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    *out = policy;
+    pthread_mutex_unlock(&policy_lock);
+}
+
+bool guest_policy_safe_mode(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    bool result = policy.safe_mode;
+    pthread_mutex_unlock(&policy_lock);
+    return result;
+}
+
+bool guest_policy_apply(const struct guest_policy *value) {
+    NSData *data = guest_policy_encode(value);
+    pthread_mutex_lock(&policy_lock);
+    policy = *value;
+    loaded = true;
+    OSStatus status = data != nil ? store_write(data) : errSecParam;
+    storage_status = status;
+    storage = status == errSecSuccess ? GUEST_POLICY_STORED : GUEST_POLICY_UNSAVED;
+    describe_storage_locked();
+    pthread_mutex_unlock(&policy_lock);
+    post_changed();
+    return status == errSecSuccess;
+}
+
+enum guest_policy_storage guest_policy_storage_state(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    enum guest_policy_storage result = storage;
+    pthread_mutex_unlock(&policy_lock);
+    return result;
+}
+
+const char *guest_policy_storage_description(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    pthread_mutex_unlock(&policy_lock);
+    return storage_text;
+}
+
+void guest_policy_clear_session(void) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_reset(&session);
+    pthread_mutex_unlock(&policy_lock);
+}
+
+bool guest_policy_test_requests_enabled(void) {
+    return test_requests;
+}
+
+void guest_policy_set_test_requests_enabled(bool enabled) {
+    test_requests = enabled;
+}
+
+int guest_policy_test_request(enum guest_capability capability, const char *target, const char *detail,
+        bool *prompted) {
+    if (prompted != NULL)
+        *prompted = false;
+    if (!test_requests) {
+        snprintf(last_denial, sizeof(last_denial),
+                "test requests are off; turn them on in Settings, Permissions");
+        return GUEST_EXIT_DENIED;
+    }
+    return request(capability, target, detail, true, prompted);
+}
+
+NSDictionary *guest_policy_status(void) {
+    struct guest_policy *value = malloc(sizeof(*value));
+    if (value == NULL)
+        return @{};
+    guest_policy_copy(value);
+    enum guest_policy_storage state = guest_policy_storage_state();
+    NSMutableDictionary *capabilities = [NSMutableDictionary dictionary];
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        const struct guest_capability_info *info = guest_capability_get(i);
+        NSMutableArray *levels = [NSMutableArray array];
+        for (int level = 0; level < GUEST_LEVEL_COUNT; level++) {
+            if (info->levels & GUEST_LEVEL_BIT(level))
+                [levels addObject:@(guest_level_id(level))];
+        }
+        NSMutableDictionary *entry = [@{
+            @"level": @(guest_level_id(guest_policy_effective_level(value, i))),
+            @"setting": @(guest_level_id(value->levels[i])),
+            @"levels": levels,
+            @"title": @(info->title),
+        } mutableCopy];
+        int index = guest_policy_list_index(i);
+        if (index >= 0) {
+            NSMutableDictionary *allow = [NSMutableDictionary dictionary];
+            for (unsigned j = 0; j < value->lists[index].count; j++) {
+                NSString *key = [NSString stringWithUTF8String:value->lists[index].entries[j].key];
+                if (key != nil)
+                    allow[key] = @(guest_level_id(value->lists[index].entries[j].level));
+            }
+            entry[@"allow"] = allow;
+        }
+        capabilities[@(info->id)] = entry;
+    }
+    // Coarse names for clients that know only the subcommands.
+    for (int i = 0; i < GUEST_CAP_COUNT; i++) {
+        NSString *group = @(guest_capability_get(i)->group);
+        if (capabilities[group] == nil)
+            capabilities[group] = @(guest_level_id(guest_policy_group_level(value, group.UTF8String)));
+    }
+    NSMutableArray *denied = [NSMutableArray array];
+    for (const char *const *scheme = guest_hard_denied_schemes(); *scheme != NULL; scheme++)
+        [denied addObject:@(*scheme)];
+    static NSString *const storage_names[] = {
+        [GUEST_POLICY_STORED] = @"keychain", [GUEST_POLICY_DEFAULTS] = @"defaults",
+        [GUEST_POLICY_UNREADABLE] = @"unreadable", [GUEST_POLICY_UNSAVED] = @"unsaved",
+    };
+    NSDictionary *result = @{
+        @"schema": @(STATUS_SCHEMA),
+        @"safe_mode": @(value->safe_mode),
+        @"storage": storage_names[state],
+        @"capabilities": capabilities,
+        @"hard_denied_schemes": denied,
+        @"denied_exit_status": @(GUEST_EXIT_DENIED),
+    };
+    free(value);
+    return result;
+}
+
+// --- Host directories ---
+
+#ifndef GUEST_POLICY_STANDALONE
+static char documents_path[PATH_MAX];
+
+static const char *without_private(const char *path) {
+    return strncmp(path, "/private/", 9) == 0 ? path + 8 : path;
+}
+
+// Guest programs may mount the app's Documents folder (the folder the Files
+// app shows) with "mount -t real", and nothing else: not Library, tmp, the
+// bundle or the root filesystems in the app group container.
+static int realfs_mount_policy(const char *host_path) {
+    const char *path = without_private(host_path), *allowed = without_private(documents_path);
+    size_t length = strlen(allowed);
+    if (length > 1 && strncmp(path, allowed, length) == 0 && (path[length] == '\0' || path[length] == '/'))
+        return 0;
+    @autoreleasepool {
+        guest_activity_record(@"Mount a host folder", display(host_path, DISPLAY_TARGET_CHARS),
+                @"denied: outside the Documents folder", claimed_process(), NO);
+    }
+    return _EPERM;
+}
+#endif
+
+void guest_policy_init(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    pthread_mutex_unlock(&policy_lock);
+#ifndef GUEST_POLICY_STANDALONE
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+            inDomains:NSUserDomainMask].firstObject;
+    if (documents == nil || realpath(documents.fileSystemRepresentation, documents_path) == NULL)
+        documents_path[0] = '\0';
+    realfs_guest_mount_policy = realfs_mount_policy;
+    guest_consent_install();
+    guest_permissions_command_init();
+#endif
+}
+
+#endif

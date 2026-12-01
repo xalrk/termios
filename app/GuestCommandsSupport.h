@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #include <stdbool.h>
 #include <stddef.h>
+#import "GuestPure.h"
 
 #define GUEST_EXIT_USAGE 2
 #define GUEST_EXIT_BACKGROUND 3
@@ -15,6 +16,7 @@
 // 5 is reserved for a request denied by policy.
 #define GUEST_EXIT_BUSY 6
 #define GUEST_EXIT_UI_FAILED 100 // internal: reported as 1
+#define GUEST_EXIT_UI_LOST 101   // internal: reported as 1
 #define GUEST_UI_DEFAULT_TIMEOUT 600
 
 // Handlers (legacy native offload signature).
@@ -27,26 +29,42 @@ int guest_open_in_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_web_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_camera_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_contacts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_torch_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_brightness_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_audio_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_sensor_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_network_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_auth_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+// Offers a temporary copy (from guest_copy_to_temporary) to another app, as
+// termios open-in does; the copy is removed afterwards.
+int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name);
+// Compiles the web sessions' content rules; call once at startup.
+void guest_web_prepare(void);
+@class WKWebView;
+// Main thread: runs a guest script once in the page's world (see GuestWeb.m).
+void guest_web_evaluate(WKWebView *view, NSString *script, void (^done)(id value, NSError *error));
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
-// The command's name, from argv[0].
-const char *guest_command_name(char **argv);
-// True when argv[1] is -h; the caller prints its usage to stdout and exits 0.
-bool guest_wants_help(int argc, char **argv);
-// Guest arguments need not be UTF-8; never returns nil.
-NSString *guest_string(const char *argument);
-// Parses single-letter options anywhere among the arguments ("-t TITLE" before
-// or after positional arguments); "--" ends the options. spec lists the
-// letters, a ':' after a letter meaning it takes a value. handler returns
-// false to reject a value. Positional arguments are stored in positional,
-// which must hold argc entries. Returns their number, or -1 for a usage error.
-typedef bool (^guest_option_handler)(char option, const char *value);
-int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional);
-// Parses a positive number of seconds for -T style options.
-bool guest_parse_timeout(const char *text, double *seconds);
-// Parses a non-negative number of seconds; false if the text is not one.
-bool guest_parse_seconds(const char *text, double *seconds);
+NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void);
+#define GUEST_FEATURES_VERSION 1
+// Commands refuse more arguments than this (status 2).
+#define GUEST_ARGUMENT_LIMIT 1024
 // Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
 // timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);
@@ -56,26 +74,18 @@ bool guest_cancelled(void);
 // Runs a command handler with guest signals delivered as cancellation.
 int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc, char **argv,
         int stdin_fd, int stdout_fd, int stderr_fd);
-// The URL policy shared by every path that opens a URL for the guest: http and
-// https always; other schemes only when other_apps is true, and never the
-// hard-denied ones (Shortcuts, installers, settings, TermiOS itself, file,
-// javascript, data, blob, about), which are reachable only through their own
-// commands. Returns nil when allowed, or the reason.
-NSString *guest_url_refusal(NSURL *url, bool other_apps);
 // Opens a URL with the system; 0 when opened, 1 when declined, or
 // GUEST_EXIT_TIMEOUT without an answer within seconds.
 int guest_open_url(NSURL *url, double seconds);
-// Percent-encodes everything except unreserved characters, for query values
-// that may contain '&', '=', '?' or whole URLs.
-NSString *guest_query_value(NSString *value);
 // True when the guest's own stdout is a terminal (a character device).
 bool guest_stdout_is_terminal(void);
-// Removes C0 and C1 control characters except newline and tab, and with
-// bidi true also the bidirectional formatting characters; then shortens the
-// text to at most limit characters (0 for no limit).
-NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
+// The app's audio session has one kind of user at a time: speech (any number
+// of queued utterances) or one recording. A claim fails while the other kind,
+// or another recording, holds it; each successful claim is released once.
+bool guest_audio_claim(bool recording);
+void guest_audio_release(void);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
 NSData *guest_read_fd(int fd, size_t limit);
 
@@ -109,6 +119,12 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
 // names the guest path.
 NSData *guest_read_file(const char *path, size_t limit, NSString **error);
 bool guest_write_file(const char *path, NSData *data, NSString **error);
+// Copies a host file into the guest at path, through the guest VFS.
+bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error);
+// True when something exists at path in the guest (symlinks not followed).
+bool guest_exists(const char *path);
+// True when path is a directory in the guest.
+bool guest_is_directory(const char *path);
 // Copies the file to a new directory under the app's temporary directory and
 // returns its URL; remove it with guest_remove_temporary when done.
 NSURL *guest_copy_to_temporary(const char *path, NSString **error);

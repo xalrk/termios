@@ -6,20 +6,17 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <CoreLocation/CoreLocation.h>
-#import <UserNotifications/UserNotifications.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "GuestCommands.h"
 #import "GuestCommandsSupport.h"
-#include "LocationKeepAlive.h"
+#import "KeepAlive.h"
+#import "GuestFiles.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
-#define AUTHORIZATION_TIMEOUT_SECONDS 120
-#define NOTIFY_TIMEOUT_SECONDS 10
 
 // --- termios-open, xdg-open ---
 
@@ -71,164 +68,6 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     return 0;
 }
 
-// --- termios-notify ---
-
-@interface TermiosNotificationPresenter : NSObject <UNUserNotificationCenterDelegate>
-@end
-
-@implementation TermiosNotificationPresenter
-
-- (void)userNotificationCenter:(UNUserNotificationCenter *)center
-       willPresentNotification:(UNNotification *)notification
-         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
-    if (@available(iOS 14.0, *))
-        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList |
-                UNNotificationPresentationOptionSound);
-    else
-        completionHandler(UNNotificationPresentationOptionSound);
-}
-
-@end
-
-// The notification center keeps a weak reference to its delegate.
-static TermiosNotificationPresenter *notification_presenter;
-
-static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
-    const char *name = guest_command_name(argv);
-    if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-t TITLE] MESSAGE...\nPosts a local notification.\n", name);
-        return 0;
-    }
-    const char *title = "TermiOS";
-    int first = 1;
-    if (first < argc && strcmp(argv[first], "-t") == 0) {
-        if (first + 1 >= argc) {
-            dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-            return GUEST_EXIT_USAGE;
-        }
-        title = argv[first + 1];
-        first += 2;
-    }
-    if (first < argc && strcmp(argv[first], "--") == 0)
-        first++;
-    if (first >= argc) {
-        dprintf(stderr_fd, "usage: %s [-t TITLE] MESSAGE...\n", name);
-        return GUEST_EXIT_USAGE;
-    }
-    @autoreleasepool {
-        NSMutableArray<NSString *> *words = [NSMutableArray array];
-        for (int i = first; i < argc; i++)
-            [words addObject:guest_string(argv[i])];
-
-        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (notification_presenter == nil)
-                notification_presenter = [TermiosNotificationPresenter new];
-            if (center.delegate == nil)
-                center.delegate = notification_presenter;
-        });
-
-        // Asks the user on first use; later calls return the stored decision.
-        dispatch_semaphore_t authorized = dispatch_semaphore_create(0);
-        __block BOOL granted = NO;
-        __block NSString *authorizationError = nil;
-        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
-                              completionHandler:^(BOOL allowed, NSError *error) {
-            granted = allowed;
-            authorizationError = error.localizedDescription;
-            dispatch_semaphore_signal(authorized);
-        }];
-        if (!guest_wait(authorized, AUTHORIZATION_TIMEOUT_SECONDS)) {
-            if (guest_cancelled())
-                return 1;
-            dprintf(stderr_fd, "%s: no answer to the notification permission request\n", name);
-            return 1;
-        }
-        if (!granted) {
-            dprintf(stderr_fd, "%s: notifications are not allowed for this app%s%s; enable them in Settings\n",
-                    name, authorizationError != nil ? ": " : "",
-                    authorizationError != nil ? authorizationError.UTF8String : "");
-            return 1;
-        }
-
-        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-        content.title = guest_string(title);
-        // A fixed subtitle marks the notification as coming from the guest.
-        content.subtitle = @"From a Linux program";
-        content.body = [words componentsJoinedByString:@" "];
-        content.sound = UNNotificationSound.defaultSound;
-        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
-                                                                              content:content
-                                                                              trigger:nil];
-        dispatch_semaphore_t posted = dispatch_semaphore_create(0);
-        __block NSString *postError = nil;
-        [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
-            postError = error.localizedDescription;
-            dispatch_semaphore_signal(posted);
-        }];
-        if (!guest_wait(posted, NOTIFY_TIMEOUT_SECONDS)) {
-            if (guest_cancelled())
-                return 1;
-            dprintf(stderr_fd, "%s: no answer from the notification system\n", name);
-            return 1;
-        }
-        if (postError != nil) {
-            dprintf(stderr_fd, "%s: %s\n", name, postError.UTF8String);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-// --- termios-keepalive ---
-
-static const char *authorization_name(int status) {
-    switch (status) {
-        case kCLAuthorizationStatusNotDetermined: return "not determined";
-        case kCLAuthorizationStatusRestricted: return "restricted";
-        case kCLAuthorizationStatusDenied: return "denied";
-        case kCLAuthorizationStatusAuthorizedAlways: return "always";
-        case kCLAuthorizationStatusAuthorizedWhenInUse: return "when in use";
-        default: return "unknown";
-    }
-}
-
-static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
-    const char *name = guest_command_name(argv);
-    if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s on|off|status\nKeeps the app running in the background.\n", name);
-        return 0;
-    }
-    const char *action = argc == 2 ? argv[1] : "";
-    if (strcmp(action, "on") == 0) {
-        location_keepalive_set(true);
-    } else if (strcmp(action, "off") == 0) {
-        location_keepalive_set(false);
-    } else if (strcmp(action, "status") != 0) {
-        dprintf(stderr_fd, "usage: %s on|off|status\n", name);
-        return GUEST_EXIT_USAGE;
-    }
-    struct location_keepalive_state state;
-    location_keepalive_get(&state);
-    dprintf(stdout_fd, "keep-alive: %s\n", state.enabled ? "on" : "off");
-    dprintf(stdout_fd, "location permission: %s\n", authorization_name(state.authorization));
-    const char *session = "not held";
-    if (@available(iOS 17.0, *)) {
-        if (state.session)
-            session = "held";
-    } else {
-        session = "not available before iOS 17";
-    }
-    dprintf(stdout_fd, "background activity session: %s\n", session);
-    if (state.latest_age >= 0)
-        dprintf(stdout_fd, "latest location update: %.0f s ago\n", state.latest_age);
-    else
-        dprintf(stdout_fd, "latest location update: none\n");
-    return 0;
-}
-
 // --- termios: one command with subcommands ---
 
 // Interface versions of the commands, reported by termios info. A version
@@ -236,9 +75,66 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 // a feature a caller may need to detect.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
-        @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
+        @"termios": @1, @"version": @1, @"info": @3, @"open": @2, @"notify": @2, @"keepalive": @2,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2,
+        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
+        @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
+        @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
+        @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
+        @"quicklook": @1,
+    };
+}
+
+// The optional parts of each subcommand, reported by termios info as
+// "features" so callers can check for one before relying on it. Entries
+// starting with "-" are options, "--" means the end-of-options marker is
+// accepted, "stdin" that input can come from stdin, and other words are
+// actions or forms. Entries are only ever added within one features version.
+NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
+    return @{
+        @"version": @[], @"info": @[], @"facts": @[],
+        @"open": @[@"-a", @"--"],
+        @"notify": @[@"-t", @"--title", @"--subtitle", @"--id", @"--group", @"--sound", @"--silent", @"--level",
+                @"--badge", @"--progress", @"--ask", @"--option", @"--reply", @"--reply-label", @"--placeholder",
+                @"--no-auth", @"--wait", @"--collect", @"--json", @"--list", @"--remove", @"--clear", @"--"],
+        @"keepalive": @[@"on", @"off", @"status", @"doctor", @"mode", @"set", @"job", @"gaps", @"wait-event",
+                @"memory", @"last-exit", @"schedule", @"location-data", @"--for", @"--while-busy", @"--json"],
+        @"share": @[@"-t", @"-T", @"--", @"stdin"],
+        @"open-in": @[@"-T", @"--"],
+        @"dialog": @[@"confirm", @"input", @"choose", @"-T", @"-d", @"--"],
+        @"say": @[@"-n", @"-r", @"-l", @"--", @"stdin"],
+        @"haptic": @[@"light", @"medium", @"heavy", @"success", @"warning", @"error", @"--"],
+        @"shortcut": @[@"-i", @"-f", @"-p", @"-w", @"--"],
+        @"preview": @[@"-s", @"-e", @"-w", @"-T", @"-c", @"-k", @"-p", @"--"],
+        @"install-ipa": @[@"--via", @"share", @"livecontainer", @"sidestore", @"--launch"],
+        @"web": @[@"open", @"goto", @"back", @"forward", @"reload", @"wait", @"click", @"type", @"fill", @"select",
+                @"scroll", @"press", @"eval", @"text", @"html", @"query", @"snapshot", @"console", @"network",
+                @"viewport", @"cookies", @"storage", @"show", @"hide", @"close", @"sessions", @"--session",
+                @"--headless", @"--persistent", @"--viewport", @"--user-agent", @"-T"],
+        @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--"],
+        @"camera": @[@"-c", @"-T", @"--"],
+        @"contacts": @[@"-m", @"-T", @"--"],
+        @"scan": @[@"-T", @"--"],
+        @"ocr": @[@"-f", @"-l", @"--"],
+        @"barcode": @[@"--"],
+        @"record": @[@"-d", @"--"],
+        @"listen": @[@"-d", @"-l", @"-o", @"-n", @"--"],
+        @"voices": @[@"-l", @"--"],
+        @"torch": @[@"on", @"off", @"status", @"LEVEL"],
+        @"brightness": @[@"LEVEL"],
+        @"audio": @[],
+        @"sensor": @[@"-p", @"--"],
+        @"network": @[],
+        @"auth": @[@"-b", @"--"],
+        @"secret": @[@"get", @"set", @"delete", @"list", @"-p", @"stdin"],
+        @"download": @[@"-o", @"-T", @"--list", @"--collect", @"--forget", @"--"],
+        @"serve": @[@"-p", @"-a", @"--"],
+        @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],
+        @"clipboard": @[@"get", @"set", @"--", @"stdin"],
+        @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"--git", @"-T"],
+        @"mounts": @[@"list", @"remove", @"refresh"],
+        @"export": @[@"--to-files", @"-T", @"--"],
+        @"quicklook": @[@"-T", @"--"],
     };
 }
 
@@ -268,8 +164,8 @@ static const struct {
     {"version", version_main, "print the TermiOS version and build"},
     {"info", guest_info_main, "print device and app facts as JSON"},
     {"open", open_main, "open a URL in the browser or, with -a, in another app"},
-    {"notify", notify_main, "post a notification"},
-    {"keepalive", keepalive_main, "keep TermiOS running in the background (on|off|status)"},
+    {"notify", notify_command_main, "post a notification or ask a question"},
+    {"keepalive", keepalive_command_main, "keep TermiOS running in the background"},
     {"share", guest_share_main, "share files or stdin with the share sheet"},
     {"open-in", guest_open_in_main, "offer a file to another app"},
     {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
@@ -278,12 +174,38 @@ static const struct {
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+    {"serve", guest_serve_main, "serve a guest directory over HTTP on 127.0.0.1"},
+    {"clipboard", guest_clipboard_main, "print or replace the text on the clipboard (get|set)"},
+    {"facts", guest_facts_main, "print the app's signature, entitlements, memory and permission states"},
+    {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
+    {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
+    {"camera", guest_camera_main, "take a photo; -c also reads barcodes and QR codes"},
+    {"contacts", guest_contacts_main, "print the contacts the user picks"},
+    {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
+    {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
+    {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
+    {"record", guest_record_main, "record from the microphone to a file"},
+    {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
+    {"voices", guest_voices_main, "list the speech voices"},
+    {"torch", guest_torch_main, "switch the torch on or off"},
+    {"brightness", guest_brightness_main, "print or set the screen brightness"},
+    {"audio", guest_audio_main, "print the output volume and audio route"},
+    {"sensor", guest_sensor_main, "print a motion, attitude, pressure and proximity reading"},
+    {"network", guest_network_main, "print network interfaces and the current path"},
+    {"auth", guest_auth_main, "ask the device owner to authenticate"},
+    {"secret", guest_secret_main, "store and read secrets in the Keychain"},
+    {"download", guest_download_main, "download a URL in the background, even while suspended"},
+    {"files", guest_files_main, "copy in files the user picks in Files, or mount a folder"},
+    {"mounts", guest_mounts_main, "list, refresh or remove folders mounted from Files"},
+    {"export", guest_export_main, "save copies of files to a place the user picks in Files"},
+    {"quicklook", guest_quicklook_main, "preview files with Quick Look"},
 };
 
 static void termios_usage(int fd) {
     dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
         dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
+    dprintf(fd, "  %-12s %s\n", "selftest", "check what works on this device and write a report (also doctor)");
     dprintf(fd, "  %-12s %s\n\n", "help", "print this list");
     dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
 }
@@ -324,8 +246,6 @@ static const struct guest_command guest_commands[] = {
     {"termios-version", version_main},
     {"termios-open", open_main},
     {"xdg-open", open_main},
-    {"termios-notify", notify_main},
-    {"termios-keepalive", keepalive_main},
     {"termios-info", guest_info_main},
     {"termios-share", guest_share_main},
     {"termios-open-in", guest_open_in_main},
@@ -341,6 +261,11 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
         int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) guest_file;
     const struct guest_command *command = context;
+    // Handlers keep an array of argc pointers on the guest thread's stack.
+    if (argc > GUEST_ARGUMENT_LIMIT) {
+        dprintf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
+        return GUEST_EXIT_USAGE;
+    }
     return guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd);
 }
 
@@ -348,6 +273,33 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // intact), only /usr/local/bin/NAME runs the command, so a guest program of
 // the same name elsewhere is never shadowed, and argv arrives exactly as the
 // guest gave it, without host-path rewriting or a process-wide chdir.
+// "termios selftest" and "termios doctor" run the self-test script in the
+// guest: the native dispatcher declines them, so the exec falls back to the
+// guest file /usr/local/bin/termios, which the app installs as a small
+// dispatcher script.
+static bool termios_accept(void *context, const char *first) {
+    (void) context;
+    return first == NULL || (strcmp(first, "selftest") != 0 && strcmp(first, "doctor") != 0);
+}
+
+static const char termios_script[] =
+    "#!/bin/sh\n"
+    "# TermiOS-managed: the termios command. The app runs every subcommand itself\n"
+    "# except the self-test; TermiOS rewrites this file at startup.\n"
+    "case \"$1\" in\n"
+    "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
+    "esac\n"
+    "echo 'termios: the command provided by the app is unavailable' >&2\n"
+    "exit 127\n";
+
+static void install_guest_files(void) {
+    native_command_install_managed("/usr/local/bin/termios", termios_script, sizeof(termios_script) - 1, true);
+    NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
+    NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+    if (script != nil)
+        native_command_install_managed("/usr/local/share/termios/selftest.sh", script.bytes, script.length, true);
+}
+
 void guest_commands_init(void) {
     // Copies made for share, open-in and install-ipa by a session that ended
     // before it could remove them.
@@ -365,6 +317,9 @@ void guest_commands_init(void) {
         }
         native_command_install_stub(guest_commands[i].name);
     }
+    guest_web_prepare();
+    native_offload_set_context_accept("termios", termios_accept);
+    install_guest_files();
 }
 
 #endif

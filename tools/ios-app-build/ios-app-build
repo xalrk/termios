@@ -1,0 +1,156 @@
+#!/bin/sh
+# Build an iOS app from Objective-C, C and C++ sources with clang and ld64.lld,
+# against the hand-written mini-SDK in this directory, and package it as an .ipa.
+# No Apple SDK, Xcode or Mac is used. See docs/BUILDING_IOS_APPS.md.
+#
+# Usage: ios-app-build [-s] PROJECT_DIR
+#   -s   build for the arm64 iOS simulator instead of a device
+#
+# PROJECT_DIR/app.conf holds KEY=value lines (NAME and BUNDLE_ID are required):
+#   NAME, BUNDLE_ID, VERSION (1.0), BUILD (1), MIN_IOS (15.0), SDK_VERSION (18.0),
+#   FRAMEWORKS (CoreFoundation Foundation UIKit), LIBS (for example c++), CFLAGS.
+# Sources are PROJECT_DIR/src/**/*.{m,mm,c,cpp}; files in PROJECT_DIR/resources
+# are copied into the app bundle.
+#
+# Output: PROJECT_DIR/build/NAME.ipa (device) or NAME-simulator.ipa, with the
+# unpacked bundle under PROJECT_DIR/build/device or build/simulator.
+# Needs: clang, lld (ld64.lld) and python3; on Alpine: apk add clang lld python3
+# (with coreutils installed, the step times have sub-second resolution).
+set -eu
+
+die() { echo "ios-app-build: $*" >&2; exit 2; }
+
+variant=device
+while getopts s opt; do
+    case $opt in
+        s) variant=simulator ;;
+        *) die "usage: ios-app-build [-s] PROJECT_DIR" ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ $# -eq 1 ] || die "usage: ios-app-build [-s] PROJECT_DIR"
+
+self=$(readlink -f "$0")
+here=$(dirname "$self")
+sdk=$here/sdk
+lib=$here/lib
+project=$(cd "$1" && pwd) || die "no such project directory: $1"
+conf_file=$project/app.conf
+[ -f "$conf_file" ] || die "missing $conf_file"
+
+conf() {
+    value=$(sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$conf_file" | tail -n 1)
+    printf '%s' "${value:-$2}"
+}
+name=$(conf NAME '')
+bundle_id=$(conf BUNDLE_ID '')
+version=$(conf VERSION 1.0)
+build_number=$(conf BUILD 1)
+min_ios=$(conf MIN_IOS 15.0)
+sdk_version=$(conf SDK_VERSION 18.0)
+frameworks=$(conf FRAMEWORKS 'CoreFoundation Foundation UIKit')
+libs=$(conf LIBS '')
+extra_cflags=$(conf CFLAGS '')
+[ -n "$name" ] && [ -n "$bundle_id" ] || die "app.conf needs NAME and BUNDLE_ID"
+case "$name$frameworks$libs" in
+    *[!A-Za-z0-9_+.\ -]*) die "NAME, FRAMEWORKS and LIBS may only contain letters, digits, _ + . - and spaces" ;;
+esac
+
+# Alpine keeps versioned LLVM tools in /usr/lib/llvmNN/bin.
+for dir in $(ls -d /usr/lib/llvm*/bin 2>/dev/null | sort -t m -k 2 -n -r); do
+    PATH=$PATH:$dir
+done
+clang=${CLANG:-$(command -v clang || true)}
+ld64=${LD64:-$(command -v ld64.lld || true)}
+python=${PYTHON:-$(command -v python3 || true)}
+[ -n "$clang" ] || die "clang not found"
+[ -n "$ld64" ] || die "ld64.lld not found (install lld)"
+[ -n "$python" ] || die "python3 not found"
+
+if [ "$variant" = simulator ]; then
+    triple=arm64-apple-ios$min_ios-simulator
+    platform=ios-simulator
+    ipa=$project/build/$name-simulator.ipa
+else
+    triple=arm64-apple-ios$min_ios
+    platform=ios
+    ipa=$project/build/$name.ipa
+fi
+out=$project/build/$variant
+app=$out/Payload/$name.app
+
+now() {
+    t=$(date +%s.%N 2>/dev/null || true)
+    case $t in
+        '' | *[!0-9.]*) date +%s ;;
+        *) printf '%s\n' "$t" ;;
+    esac
+}
+elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
+
+rm -rf "$out" "$ipa"
+mkdir -p "$out/obj" "$app"
+echo "ios-app-build: $name for $triple"
+"$clang" --version | head -n 1
+"$ld64" --version | head -n 1
+
+# 1. Compile. -nostdlibinc keeps clang's own headers (stddef.h, stdint.h,
+#    stdarg.h) and drops every system include directory; the mini-SDK headers
+#    are the only platform headers in the search path.
+common="-target $triple -isysroot $sdk -nostdlibinc -isystem $sdk/include -I $project/src -O2 -Wall -fno-modules"
+sources=$(cd "$project" && find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.c' -o -name '*.cpp' \) | LC_ALL=C sort)
+[ -n "$sources" ] || die "no sources in $project/src"
+objects=
+count=0
+start=$(now)
+for src in $sources; do
+    obj=$out/obj/$(printf '%s' "${src#src/}" | tr '/' '_').o
+    case $src in
+        *.m) lang="-fobjc-arc" ;;
+        *.mm) lang="-fobjc-arc -std=c++17 -nostdinc++" ;;
+        *.cpp) lang="-std=c++17 -nostdinc++" ;;
+        *) lang="-std=c11" ;;
+    esac
+    # shellcheck disable=SC2086 # word splitting of flag lists is intended
+    (cd "$project" && "$clang" $common $lang $extra_cflags -c "$src" -o "$obj")
+    objects="$objects $obj"
+    count=$((count + 1))
+done
+compiled=$(now)
+
+# 2. Link with LLVM's Mach-O linker against the .tbd stubs. LC_BUILD_VERSION
+#    comes from -platform_version. The header padding leaves room for load
+#    commands that installers and signers add. -adhoc_codesign gives the
+#    executable a linker ad-hoc signature, which installers replace.
+#    -fixup_chains selects chained fixups (iOS 13.4 and later) for simulator
+#    builds too, as Xcode's linker does; lld uses them for devices by default.
+link_libs="-lSystem -lobjc"
+for l in $libs; do link_libs="$link_libs -l$l"; done
+for f in $frameworks; do link_libs="$link_libs -framework $f"; done
+# shellcheck disable=SC2086
+"$ld64" -arch arm64 -platform_version "$platform" "$min_ios" "$sdk_version" \
+    -syslibroot "$sdk" -execute -pie -dead_strip -headerpad_max_install_names \
+    -adhoc_codesign -fixup_chains -o "$app/$name" $objects $link_libs
+linked=$(now)
+
+# 3. Bundle: Info.plist, PkgInfo and resources, then structural checks and .ipa.
+"$python" -I "$lib/make_plist.py" --name "$name" --bundle-id "$bundle_id" \
+    --version "$version" --build "$build_number" --min-ios "$min_ios" \
+    --platform "$variant" "$app/Info.plist"
+printf 'APPL????' > "$app/PkgInfo"
+if [ -d "$project/resources" ]; then
+    cp -R "$project/resources/." "$app/"
+fi
+"$python" -I "$lib/macho_check.py" --expect-platform "$platform" "$app/$name"
+"$python" -I "$lib/make_ipa.py" "$out/Payload" "$ipa"
+packaged=$(now)
+
+{
+    echo "sources=$count"
+    echo "compile_seconds=$(elapsed "$start" "$compiled")"
+    echo "link_seconds=$(elapsed "$compiled" "$linked")"
+    echo "package_seconds=$(elapsed "$linked" "$packaged")"
+} > "$out/times.txt"
+echo "ios-app-build: compiled $count files in $(elapsed "$start" "$compiled") s," \
+    "linked in $(elapsed "$compiled" "$linked") s, packaged in $(elapsed "$linked" "$packaged") s"
+echo "ios-app-build: wrote $ipa"
