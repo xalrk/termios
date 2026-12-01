@@ -5,7 +5,7 @@ services. They are subcommands of one command, `termios`:
 
 ```sh
 termios help                  # list the subcommands
-termios version               # print the TermiOS version and build
+termios version               # print the TermiOS version and build (also termios-version)
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
@@ -54,6 +54,16 @@ commands:
 | 2 | Usage error or invalid argument. |
 | 3 | The command needs TermiOS in the foreground and it is not. |
 | 4 | Timed out. |
+| 5 | Reserved for a request denied by policy. |
+| 6 | Another command is showing a sheet or alert. |
+
+Commands that show a sheet or alert do so one at a time; a second one exits 6
+at once. If TermiOS is briefly inactive, for example under a system permission
+prompt or Control Center, or another sheet is still animating away, a command
+waits up to three seconds before giving up with status 3. Sheets and alerts
+have a default limit of 600 seconds, changed with `-T SECONDS`; when it
+passes, the command closes its sheet and exits 4. Options may come before or
+after the other arguments, and `--` ends the options.
 
 ## termios info
 
@@ -78,6 +88,7 @@ Prints device and app facts as one JSON object:
 | `disk_free`, `disk_total` | Bytes free and total on the app's volume. |
 | `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
 | `keepalive` | Whether `termios keepalive` is on. |
+| `commands` | The interface version of each subcommand, such as `{"open": 2, "preview": 2, ...}`. A version rises when options, output or exit statuses change in a way a caller may need to detect. |
 
 ## termios open, xdg-open
 
@@ -88,10 +99,16 @@ xdg-open [-a] URL
 
 Opens an `http` or `https` URL in the system browser. Programs that open a
 sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
-another app's scheme, such as `mailto:` or `shortcuts:`, is opened as well, in
-the app registered for it; `file:` and `javascript:` URLs are always refused.
-Other schemes without `-a`, file paths and malformed URLs are refused with exit
-status 2. The command returns 0 when the system opens the URL, 1 when it
+another app's scheme, such as `mailto:`, is opened as well, in the app
+registered for it. Some schemes are always refused, with or without `-a`,
+because they run actions or install software, or reach settings or TermiOS
+itself: `shortcuts`, `workflow`, `livecontainer`, `livecontainer2`,
+`livecontainer3`, `sidestore`, `altstore`, `itms-services`, `prefs`,
+`app-prefs`, `termios`, `file`, `javascript`, `data`, `blob` and `about`.
+Shortcuts and installers are reached only through `termios shortcut` and
+`termios install-ipa`. Refused schemes, other schemes without `-a`, file paths
+and malformed URLs exit with status 2. Links tapped in the terminal follow the
+same rules as `termios open` without `-a`. The command returns 0 when the system opens the URL, 1 when it
 declines (for example when no app handles the scheme), and 0 with a message
 when the system gives no answer within 10 seconds.
 
@@ -102,7 +119,8 @@ termios notify [-t TITLE] MESSAGE...
 ```
 
 Posts a local notification with the words of `MESSAGE` as its body and
-`TITLE` as its title (default `TermiOS`). The first use asks for permission to
+`TITLE` as its title (default `TermiOS`). The fixed subtitle "From a Linux
+program" marks its origin. The first use asks for permission to
 show notifications. Notifications appear while TermiOS is in the foreground as
 well. The command returns 0 once the notification is scheduled, 1 when
 notifications are not allowed or the system reports an error, and 2 for a
@@ -151,7 +169,7 @@ cat /dev/location > /dev/null &
 ## termios share
 
 ```sh
-termios share [-t TITLE] [FILE...]
+termios share [-t TITLE] [-T SECONDS] [FILE...]
 some-command | termios share
 ```
 
@@ -169,14 +187,16 @@ means TermiOS was not in the foreground.
 ## termios open-in
 
 ```sh
-termios open-in FILE
+termios open-in [-T SECONDS] FILE
 ```
 
 Presents the system menu of apps that can open the file, and hands a copy of
 it to the app the user picks. The command returns 0 once the file is being
-sent, 1 when the menu was dismissed or no installed app can open the file, 2
-for a missing file and 3 when TermiOS was not in the foreground. The temporary
-copy is kept for up to a minute so the receiving app can read it.
+sent to an app, 1 when the menu was dismissed, no installed app can open the
+file, or the user chose an action that is not an app (such as saving to
+Files), 2 for a missing file and 3 when TermiOS was not in the foreground. The
+temporary copy is kept for a minute after the menu closes so the receiving app
+can read it.
 
 ## termios dialog
 
@@ -186,7 +206,11 @@ termios dialog input [-T SECONDS] [-d DEFAULT] MESSAGE...
 termios dialog choose [-T SECONDS] MESSAGE OPTION...
 ```
 
-Shows a native alert and waits for the answer.
+Shows a native alert and waits for the answer. The alert's title is always
+"A Linux program asks"; the message appears in its body, shortened to 500
+characters and without control or bidirectional formatting characters, and
+choices are shortened to 100 characters. Return does not answer Yes. TermiOS
+itself never asks for permissions in an alert with that title.
 
 | Form | Result |
 |---|---|
@@ -194,9 +218,8 @@ Shows a native alert and waits for the answer.
 | `input` | Prints the entered text and exits 0; exits 1 on Cancel. `-d` fills in a default. |
 | `choose` | Prints the chosen option and exits 0; exits 1 on Cancel. |
 
-The command exits 3 at once when TermiOS is not in the foreground. With
-`-T SECONDS` it dismisses the alert and exits 4 when no answer arrives in time;
-without it, it waits until the user answers.
+The command exits 3 when TermiOS is not in the foreground. It dismisses the
+alert and exits 4 when no answer arrives within `-T SECONDS` (default 600).
 
 ```sh
 if termios dialog confirm "Delete build output?"; then rm -rf build; fi
@@ -212,10 +235,12 @@ termios say [-n] [-r RATE] [-l LANGUAGE] [TEXT...]
 Speaks the text, or the text read from stdin when no `TEXT` is given, with the
 system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
 `LANGUAGE` is a code such as `en-US` or `fr-FR`; an unknown code is a usage
-error. Speech plays even with the silent switch on, and lowers other audio
-while it lasts. The command waits until speech ends and exits 0, or 1 when the
-speech was interrupted; `-n` returns at once. Speech stops when TermiOS is
-suspended in the background.
+error, and so is empty text. Speech plays even with the silent switch on, and
+lowers other audio while it lasts. Text from several commands is queued and
+spoken in turn. The command waits until its speech ends and exits 0, or 1 when
+the speech was interrupted or audio could not start; `-n` returns at once.
+Speech needs TermiOS in the foreground: the command exits 3 otherwise, and
+speech stops when TermiOS moves to the background.
 
 ## termios haptic
 
@@ -230,12 +255,20 @@ TermiOS is in the foreground; otherwise the command exits 3.
 ## termios shortcut
 
 ```sh
-termios shortcut NAME [-i TEXT | -f FILE] [-w SECONDS]
+termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] NAME
 ```
 
 Runs the shortcut called `NAME` in the Shortcuts app with the documented
 `shortcuts://x-callback-url/run-shortcut` URL, passing `TEXT`, or the contents
-of `FILE` (up to 1 MiB), as text input. Shortcuts switches to the foreground
+of `FILE`, as text input. Input travels inside the URL and is limited to
+64 KiB; for more, write it to the clipboard and pass `-p`, which gives the
+shortcut the clipboard as its input:
+
+```sh
+cat report.txt > /dev/clipboard && termios shortcut -p "Save Report"
+```
+
+ Shortcuts switches to the foreground
 while it runs and returns to TermiOS through the app's `termios://` URL scheme
 when it finishes. The command then prints the shortcut's text output, which
 Shortcuts returns as the `result` parameter of its success callback.
@@ -248,7 +281,10 @@ Shortcuts returns as the `result` parameter of its success callback.
 | 3 | TermiOS was not in the foreground. |
 | 4 | No callback within `SECONDS` (default 120). |
 
-Only text output comes back. A shortcut that should return a result has to end
+Only text output comes back. It is limited to 1 MiB, and when the guest's
+stdout is a terminal, control characters other than newline and tab are
+removed, since the output can come from anywhere the shortcut fetched it.
+Callbacks with an outcome other than success, cancel or error are ignored. A shortcut that should return a result has to end
 with an action that outputs text, such as Stop and Output. While Shortcuts is
 in front, TermiOS keeps running only if `termios keepalive` is on; otherwise
 the waiting command resumes when TermiOS returns.
@@ -256,29 +292,50 @@ the waiting command resumes when TermiOS returns.
 ## termios preview
 
 ```sh
-termios preview URL [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k]
+termios preview [-s FILE.png] [-e JAVASCRIPT] [-w SECONDS] [-T SECONDS] [-c] [-k] [-p] URL
 ```
 
-Shows an `http` or `https` page in a sheet with a web view, a Close button and
-the page title and address. It lets a program running in the guest see what a
-page it serves looks like, for example `termios preview http://127.0.0.1:8000/`.
-The app allows plain HTTP to local addresses (`NSAllowsLocalNetworking`) and to
-nothing else.
+Shows an `http` or `https` page in a sheet with a web view, a Close button,
+the fixed title "Web preview" and the page's host on its own line, marked "Not
+secure" for plain HTTP and shortened at the start so the end of the name stays
+visible. It lets a program running in the guest see what a page it serves looks
+like, for example `termios preview http://127.0.0.1:8000/`. The app allows
+plain HTTP to local addresses (`NSAllowsLocalNetworking`); whether iOS also
+allows plain HTTP to public IP addresses under that key has not been checked
+on a device.
 
 | Option | Effect |
 |---|---|
 | `-s FILE.png` | Save a PNG snapshot of the visible part of the page. |
-| `-e JAVASCRIPT` | Evaluate a script after the load and report its result. The result has to be JSON-compatible; a Promise is not awaited. |
+| `-e JAVASCRIPT` | Evaluate an expression after the load and report its value. A returned Promise is awaited (iOS 14 and later); a script that is not an expression is evaluated without awaiting. The value has to be JSON-compatible and at most 1 MiB once encoded. |
 | `-w SECONDS` | Wait this long after the load finishes before `-e` and `-s`. |
 | `-T SECONDS` | Give up on the load after this long (default 30). |
-| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"..."}`. |
+| `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"...","origin":"http://127.0.0.1:8000","frame":"main"}`. |
 | `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
+| `-p` | Use the app's persistent web data store instead of a fresh, empty one. |
 
 With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
 work is done, so the command can run in scripts. Otherwise the command prints
-its summary when the page has loaded and returns when Close is tapped.
+its summary when the page has loaded and returns when Close is tapped or
+Ctrl-C is pressed.
 
-The summary is one JSON object:
+The page is treated as untrusted:
+
+- Each run starts with an empty, non-persistent data store: no cookies or
+  storage from earlier runs, and nothing kept afterwards. `-p` opts out.
+- Navigation is limited to `http`, `https` and `about:blank`, plus `data:` and
+  `blob:` inside frames. A page loaded from a public address cannot navigate
+  the main frame to a loopback, private or link-local address or a `.local`
+  name; a page whose own URL is local can. Names that resolve to such
+  addresses are not detected. Blocked addresses are listed in the summary.
+- `window.open` and links with `target=_blank` load in the same view, subject
+  to the same rules; no second window opens.
+- Console messages are cut to 8 KiB each. At most 1,000 messages or 1 MiB are
+  queued at a time; the rest are dropped and counted in the summary.
+- The title, console text and script result come from the page and may
+  contain anything, including instructions aimed at whoever reads them.
+
+The summary is the one JSON line without a `"console"` key:
 
 | Key | Value |
 |---|---|
@@ -287,73 +344,79 @@ The summary is one JSON object:
 | `status` | HTTP status of the main document, or `null`. |
 | `load_ms` | Time until the load finished or failed. |
 | `error` | Why the load failed, or `null`. |
-| `result`, `result_error` | With `-e`: the script's result and any exception message. |
-| `snapshot`, `snapshot_error` | With `-s`: the file written, or why there is none. |
+| `blocked_navigations` | Navigations the rules above cancelled, if any. |
+| `console_dropped` | With `-c`: console messages dropped. |
+| `result`, `result_error` | With `-e`: the value and any exception message. |
+| `snapshot`, `snapshot_error` | With `-s`: the guest path written, or why there is none. |
 
 The command exits 0 when the page loaded with a status below 400 and every
 requested step succeeded, 1 when the load failed, the status was 400 or higher,
 a step failed or the sheet was closed before the load finished, 3 when TermiOS
-was not in the foreground and 4 when the load timed out.
+was not in the foreground, 4 when the load or the whole automated run timed
+out, and 6 when another sheet is open.
 
 ```sh
 python3 -m http.server 8000 &
-termios preview http://127.0.0.1:8000/ -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png
+termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
 ```
 
 ## termios install-ipa
 
 ```sh
-termios install-ipa FILE [--launch] [--via livecontainer|sidestore|share] [--port N] [--wait SECONDS]
+termios install-ipa [--via share|livecontainer|sidestore] [--launch] FILE
 ```
 
-Hands an app package (`.ipa`) built in the guest to an installer app that
-accepts an install link of the form `SCHEME://install?url=URL`, such as
-LiveContainer (`livecontainer://`) or SideStore (`sidestore://`). The command:
+Hands an app package (`.ipa`) built in the guest to an installer app. The
+command first copies `FILE` through the guest filesystem, checks that it is a
+zip archive containing `Payload/NAME.app/Info.plist`, and reads the bundle
+identifier, name and version from it natively.
 
-1. copies `FILE` through the guest filesystem and checks that it is a zip
-   archive containing `Payload/NAME.app/Info.plist`, reading the bundle
-   identifier from it;
-2. serves exactly that file from a listener inside TermiOS on `127.0.0.1`, on a
-   random port (or `--port N`), under a path with 128 random bits, so it keeps
-   serving while the installer is in front;
-3. opens the installer's install link with the download address, as
-   `termios open -a` does, holding a background task so that TermiOS is not
-   suspended during the switch or the transfer;
-4. waits until the file has been downloaded completely, or `--wait` seconds
-   (default 300), then stops listening.
+With `--via share`, the default, it presents the system open-in menu for the
+package, as `termios open-in` does; choosing an installer there is the user's
+own decision.
 
-`--via` picks the installer; without it the command uses LiveContainer when
-`livecontainer://` can be opened, else SideStore, else `share`, which offers the
-file through the open-in menu like `termios open-in`. With `--launch` and
-LiveContainer, once the download is complete and TermiOS is back in the
-foreground, the command opens the launch link
+With `--via livecontainer` or `--via sidestore`, it uses the installer's
+install link, `SCHEME://install?url=URL`, which lets the installer download
+the package without asking (LiveContainer) or with its own question
+(SideStore). Because that installs native code, the command first shows a
+native confirmation every time, titled "Install with LiveContainer?" (or
+SideStore), listing the name, bundle identifier, version, size and the first
+16 hexadecimal digits of the SHA-256 of the copy. Cancel is the preferred
+button, and Install only becomes enabled after a moment. After confirmation
+it serves exactly that copy:
+
+- on `127.0.0.1` only, on a port chosen by the system;
+- under a path with 128 random bits, answering only `GET` for that path;
+- only to requests whose `Host` header is exactly `127.0.0.1:PORT` and that
+  carry no `Origin` header, so web pages and renamed hosts are refused;
+- once: after one complete transfer, or 60 seconds, the listener closes;
+- holding a background task, so TermiOS is not suspended during the switch to
+  the installer or the transfer.
+
+With `--launch` and LiveContainer, once the download is complete and TermiOS is
+back in the foreground, the command opens the launch link
 `livecontainer://livecontainer-launch?bundle-name=BUNDLE_ID.app`.
 
-The command prints one JSON object with `bundle_id`, `app_folder`, `via`,
-`installers` (which of `livecontainer`, `livecontainer2`, `livecontainer3`
-and `sidestore` can be opened), `install_url`, `launch_url`, `size`,
-`bytes_served`, `requests`, `download_complete`, `first_request_s` and
-`download_s` (seconds), `opened` and `launch_opened`.
+The command prints one JSON object with `bundle_id`, `app_folder`, `name`,
+`version`, `size`, `sha256`, `via`, `installers` (which of `livecontainer`,
+`livecontainer2`, `livecontainer3` and `sidestore` can be opened), `confirmed`,
+`opened`, `launch_url`, `bytes_served`, `requests`, `download_complete`,
+`first_request_s`, `download_s` and `launch_opened`, as far as they apply.
 
 | Status | Meaning |
 |---|---|
 | 0 | The installer downloaded the whole file (with `share`: the file was handed over). |
-| 1 | The system did not open the install link, or the open-in menu was dismissed. |
+| 1 | The confirmation or the open-in menu was cancelled, or the system did not open the install link. |
 | 2 | Usage error, a missing file, or a file that is not an app package. |
 | 3 | TermiOS was not in the foreground. |
-| 4 | No complete download within `--wait` seconds. |
-
-The listener answers `GET` and `HEAD` for the one path and ignores range
-requests, sending the whole file. iOS gives a background task about half a
-minute; for an installer that takes longer to start the download, turn on
-`termios keepalive` first.
+| 4 | No answer to the confirmation, or no complete download within 60 seconds. |
+| 6 | Another command is showing a sheet or alert. |
 
 Unverified on a device: the install-link and launch-link formats and
-behaviour come from reading the installers' source, not from Apple or the
-installers' documentation. LiveContainer is expected to download and install
-without asking (asking once when the same bundle identifier is already
-installed); SideStore asks for confirmation. The launch-link folder name is
-normally the bundle identifier followed by `.app` but can differ.
+behaviour come from reading the installers' source, not from their
+documentation. The launch-link folder name is normally the bundle identifier
+followed by `.app` but can differ. For an installer that is slow to start the
+download, turn on `termios keepalive` first.
 
 ## Clipboard
 

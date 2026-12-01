@@ -28,28 +28,33 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dprintf(stdout_fd, "usage: %s [-a] URL\nOpens an http or https URL in the system browser;\n"
-                "-a also allows other apps' URL schemes, except file: and javascript:.\n", name);
+                "-a also allows other apps' URL schemes, except a fixed list that includes\n"
+                "Shortcuts, installers, settings, termios, file and javascript.\n", name);
         return 0;
     }
-    bool any_scheme = argc == 3 && strcmp(argv[1], "-a") == 0;
-    if (argc != 2 + any_scheme) {
+    __block bool any_scheme = false;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "a", ^bool(char option, const char *value) {
+        any_scheme = true;
+        return true;
+    }, positional);
+    if (count != 1) {
         dprintf(stderr_fd, "usage: %s [-a] URL\n", name);
         return GUEST_EXIT_USAGE;
     }
-    const char *address = argv[argc - 1];
+    const char *address = positional[0];
     @autoreleasepool {
         NSURL *url = [NSURL URLWithString:guest_string(address)];
-        NSString *scheme = url.scheme.lowercaseString;
-        bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
-        bool forbidden = scheme.length == 0 || [scheme isEqualToString:@"file"] ||
-                [scheme isEqualToString:@"javascript"];
-        if (url == nil || forbidden || !(web || any_scheme)) {
-            if (any_scheme)
-                dprintf(stderr_fd, "%s: not a URL that can be opened (file: and javascript: are refused): %s\n",
-                        name, address);
-            else
-                dprintf(stderr_fd, "%s: only http and https URLs can be opened without -a: %s\n", name, address);
+        NSString *refusal = guest_url_refusal(url, any_scheme);
+        if (refusal != nil) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, refusal.UTF8String, address);
             return GUEST_EXIT_USAGE;
+        }
+        // Permission check point: capability "open", target the URL (scheme and
+        // host), after the scheme checks above and before anything is opened.
+        if (!guest_foreground(3)) {
+            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            return GUEST_EXIT_BACKGROUND;
         }
         int status = guest_open_url(url, OPEN_TIMEOUT_SECONDS);
         if (status == GUEST_EXIT_TIMEOUT) {
@@ -149,6 +154,8 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = guest_string(title);
+        // A fixed subtitle marks the notification as coming from the guest.
+        content.subtitle = @"From a Linux program";
         content.body = [words componentsJoinedByString:@" "];
         content.sound = UNNotificationSound.defaultSound;
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
@@ -224,11 +231,41 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 
 // --- termios: one command with subcommands ---
 
+// Interface versions of the commands, reported by termios info. A version
+// changes when options, output or exit statuses change incompatibly or gain
+// a feature a caller may need to detect.
+NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
+    return @{
+        @"termios": @1, @"version": @1, @"info": @2, @"open": @2, @"notify": @1, @"keepalive": @1,
+        @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
+        @"preview": @2, @"install-ipa": @2,
+    };
+}
+
+static int version_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, "usage: %s\nPrints the TermiOS version and build.\n", name);
+        return 0;
+    }
+    if (argc != 1) {
+        dprintf(stderr_fd, "usage: %s\n", name);
+        return GUEST_EXIT_USAGE;
+    }
+    NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
+    dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
+            [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
+    return 0;
+}
+
+
 static const struct {
     const char *name;
     native_handler_func handler;
     const char *summary;
 } subcommands[] = {
+    {"version", version_main, "print the TermiOS version and build"},
     {"info", guest_info_main, "print device and app facts as JSON"},
     {"open", open_main, "open a URL in the browser or, with -a, in another app"},
     {"notify", notify_main, "post a notification"},
@@ -247,8 +284,7 @@ static void termios_usage(int fd) {
     dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
         dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
-    dprintf(fd, "  %-12s %s\n  %-12s %s\n\n", "version", "print the TermiOS version and build",
-            "help", "print this list");
+    dprintf(fd, "  %-12s %s\n\n", "help", "print this list");
     dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
 }
 
@@ -256,12 +292,6 @@ static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *subcommand = argc >= 2 ? argv[1] : "";
     if (strcmp(subcommand, "help") == 0 || strcmp(subcommand, "-h") == 0 || strcmp(subcommand, "--help") == 0) {
         termios_usage(stdout_fd);
-        return 0;
-    }
-    if (strcmp(subcommand, "version") == 0) {
-        NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
-        dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
-                [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
         return 0;
     }
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
@@ -291,6 +321,7 @@ struct guest_command {
 
 static const struct guest_command guest_commands[] = {
     {"termios", termios_main},
+    {"termios-version", version_main},
     {"termios-open", open_main},
     {"xdg-open", open_main},
     {"termios-notify", notify_main},
@@ -318,6 +349,13 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // the same name elsewhere is never shadowed, and argv arrives exactly as the
 // guest gave it, without host-path rewriting or a process-wide chdir.
 void guest_commands_init(void) {
+    // Copies made for share, open-in and install-ipa by a session that ended
+    // before it could remove them.
+    NSString *temporary = NSTemporaryDirectory();
+    for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:temporary error:nil]) {
+        if ([entry hasPrefix:@"termios-"])
+            [NSFileManager.defaultManager removeItemAtPath:[temporary stringByAppendingPathComponent:entry] error:nil];
+    }
     for (size_t i = 0; i < sizeof(guest_commands) / sizeof(guest_commands[0]); i++) {
         if (native_offload_add_context_handler(guest_commands[i].name, guest_command_main,
                 (void *) &guest_commands[i],

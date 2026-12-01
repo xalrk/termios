@@ -1,7 +1,9 @@
-// termios-install-ipa: hands an app package (.ipa) to an installer app that
-// accepts an install link (scheme://install?url=...). The package is served
-// from a small HTTP listener inside TermiOS on 127.0.0.1 under an unguessable
-// path, so it keeps serving while the installer is in front.
+// termios-install-ipa: hands an app package (.ipa) to an installer app. By
+// default through the system open-in menu, which is itself the user's choice.
+// With --via livecontainer or sidestore, through the installer's install link
+// (scheme://install?url=...): only after a native confirmation that shows the
+// package's identity, size and SHA-256 prefix, serving a snapshot of exactly
+// those bytes from a one-shot listener on 127.0.0.1.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -20,8 +22,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#include <CommonCrypto/CommonDigest.h>
 
-#define INSTALL_DEFAULT_WAIT 300
+#define INSTALL_LIFETIME 60
+#define INSTALL_CONFIRM_TIMEOUT 120
+#define INSTALL_CONFIRM_DELAY 0.6
 #define INSTALL_OPEN_TIMEOUT 10
 #define INSTALL_RETURN_WAIT 120
 #define INSTALL_PLIST_LIMIT ((uint32_t) 4 << 20)
@@ -129,6 +134,7 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
 @property NSString *file;
 @property off_t size;
 @property NSString *route;           // "/TOKEN/NAME.ipa"
+@property NSString *host;            // "127.0.0.1:PORT", the only Host accepted
 @property int listener;
 @property int port;
 @property dispatch_semaphore_t complete;
@@ -188,6 +194,7 @@ static NSDictionary *package_info(NSString *path, NSString **folder, NSString **
     }
     self.listener = fd;
     self.port = ntohs(address.sin_port);
+    self.host = [NSString stringWithFormat:@"127.0.0.1:%d", self.port];
     return YES;
 }
 
@@ -236,9 +243,28 @@ static void respond(int fd, const char *status) {
         respond(fd, "400 Bad Request");
         return;
     }
-    bool head = strcmp(method, "HEAD") == 0;
-    if (!head && strcmp(method, "GET") != 0) {
+    if (strcmp(method, "GET") != 0) {
         respond(fd, "405 Method Not Allowed");
+        return;
+    }
+    // Only an exact Host (no DNS rebinding) and no Origin (no web page).
+    NSString *text = [[NSString alloc] initWithBytes:request length:used encoding:NSISOLatin1StringEncoding];
+    NSString *host = nil;
+    bool origin = false;
+    for (NSString *line in [text componentsSeparatedByString:@"\r\n"]) {
+        NSRange colon = [line rangeOfString:@":"];
+        if (colon.location == NSNotFound)
+            continue;
+        NSString *field = [line substringToIndex:colon.location].lowercaseString;
+        NSString *value = [[line substringFromIndex:colon.location + 1]
+                stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([field isEqualToString:@"host"])
+            host = value;
+        else if ([field isEqualToString:@"origin"])
+            origin = true;
+    }
+    if (![host isEqualToString:self.host] || origin) {
+        respond(fd, "403 Forbidden");
         return;
     }
     if (strcmp(target, self.route.UTF8String) != 0) {
@@ -252,8 +278,6 @@ static void respond(int fd, const char *status) {
     int length = snprintf(header, sizeof(header), "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
             "Content-Length: %lld\r\nConnection: close\r\n\r\n", (long long) self.size);
     send_all(fd, header, (size_t) length, NULL);
-    if (head)
-        return;
     int file = open(self.file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
     char *buffer = malloc(INSTALL_CHUNK);
     long long sent = 0;
@@ -272,14 +296,17 @@ static void respond(int fd, const char *status) {
     free(buffer);
     if (file >= 0)
         close(file);
+    // One successful transfer, then the listener stops.
     if (sent == (long long) self.size && !atomic_exchange(&finished, true)) {
         finished_at = CACurrentMediaTime();
+        atomic_store(&stop, true);
         dispatch_semaphore_signal(self.complete);
     }
 }
 
 - (void)run {
-    while (!atomic_load(&stop)) {
+    double deadline = CACurrentMediaTime() + INSTALL_LIFETIME;
+    while (!atomic_load(&stop) && CACurrentMediaTime() < deadline) {
         struct pollfd ready = {.fd = self.listener, .events = POLLIN};
         if (poll(&ready, 1, 200) <= 0)
             continue;
@@ -303,12 +330,68 @@ static void respond(int fd, const char *status) {
 // --- Command ---
 
 static void install_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s FILE [--launch] [--via livecontainer|sidestore|share] [--port N] [--wait SECONDS]\n", name);
+    dprintf(fd, "usage: %s [--via share|livecontainer|sidestore] [--launch] FILE\n", name);
+}
+
+static NSString *sha256_hex(NSString *path) {
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    FILE *file = fopen(path.fileSystemRepresentation, "rb");
+    if (file == NULL)
+        return nil;
+    char buffer[INSTALL_CHUNK];
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), file)) > 0)
+        CC_SHA256_Update(&context, buffer, (CC_LONG) n);
+    bool failed = ferror(file) != 0;
+    fclose(file);
+    if (failed)
+        return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString string];
+    for (size_t i = 0; i < sizeof(digest); i++)
+        [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+// A native confirmation, distinct from guest dialogs (whose title is always
+// "A Linux program asks"). Cancel is the preferred action, and Install only
+// becomes enabled after a short delay, so a tap or Return meant for something
+// else does not confirm.
+static int confirm_install(NSString *installer, NSDictionary *details, int stderr_fd, const char *name) {
+    return guest_run_ui(INSTALL_CONFIRM_TIMEOUT, stderr_fd, name,
+            ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        NSString *message = [NSString stringWithFormat:@"%@\n%@\nVersion %@\n%@ bytes\nSHA-256 %@…\n\n"
+                "The package comes from a program in the Linux guest. Install it only if you started this.",
+                [details[@"name"] isKindOfClass:NSString.class] ? details[@"name"] : @"(no name)",
+                details[@"bundle_id"], [details[@"version"] isKindOfClass:NSString.class] ? details[@"version"] : @"?",
+                details[@"size"],
+                [details[@"sha256"] substringToIndex:16]];
+        UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:[NSString stringWithFormat:@"Install with %@?", installer]
+                                 message:message preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                                                       handler:^(UIAlertAction *action) { finish(1); }];
+        UIAlertAction *install = [UIAlertAction actionWithTitle:@"Install" style:UIAlertActionStyleDestructive
+                                                        handler:^(UIAlertAction *action) { finish(0); }];
+        install.enabled = NO;
+        [alert addAction:cancel];
+        [alert addAction:install];
+        alert.preferredAction = cancel;
+        [presenter presentViewController:alert animated:YES completion:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (INSTALL_CONFIRM_DELAY * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                install.enabled = YES;
+            });
+        }];
+        return alert;
+    }, NULL);
 }
 
 static NSDictionary<NSString *, NSNumber *> *installed_handlers(void) {
-    __block NSMutableDictionary *found = [NSMutableDictionary dictionary];
-    dispatch_sync(dispatch_get_main_queue(), ^{
+    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    guest_on_main(5, ^{
         for (NSString *scheme in @[@"livecontainer", @"livecontainer2", @"livecontainer3", @"sidestore"]) {
             NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
             found[scheme] = @([UIApplication.sharedApplication canOpenURL:url]);
@@ -317,24 +400,10 @@ static NSDictionary<NSString *, NSNumber *> *installed_handlers(void) {
     return found;
 }
 
-static bool foreground(void) {
-    __block BOOL active = NO;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        active = guest_presenter() != nil;
-    });
-    return active;
-}
-
 static bool wait_until_active(double seconds) {
-    for (double waited = 0; waited < seconds && !guest_cancelled(); waited += 0.5) {
-        __block BOOL active = NO;
-        dispatch_sync(dispatch_get_main_queue(), ^{
-            active = guest_presenter() != nil;
-        });
-        if (active)
+    for (double waited = 0; waited < seconds && !guest_cancelled(); waited += 1)
+        if (guest_foreground(1))
             return true;
-        usleep(500000);
-    }
     return false;
 }
 
@@ -342,43 +411,35 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         install_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Hands an .ipa to an installer app through its install link, serving the\n"
-                "file from TermiOS on 127.0.0.1, and prints a JSON summary.\n");
+        dprintf(stdout_fd, "Hands an .ipa to an installer app and prints a JSON summary. By default\n"
+                "through the open-in menu; --via livecontainer or sidestore uses the installer's\n"
+                "install link after a confirmation, serving the file once from 127.0.0.1.\n");
         return 0;
     }
-    const char *file = NULL, *via = NULL;
-    bool launch = false;
-    int port = 0;
-    double seconds = INSTALL_DEFAULT_WAIT;
+    const char *file = NULL, *via = "share";
+    bool launch = false, options = true;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--launch") == 0) {
+        if (options && strcmp(argv[i], "--") == 0) {
+            options = false;
+        } else if (options && strcmp(argv[i], "--launch") == 0) {
             launch = true;
-        } else if (strcmp(argv[i], "--via") == 0 && i + 1 < argc) {
+        } else if (options && strcmp(argv[i], "--via") == 0 && i + 1 < argc) {
             via = argv[++i];
-        } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-            char *end = NULL;
-            long value = strtol(argv[++i], &end, 10);
-            if (*end != '\0' || value < 1024 || value > 65535) {
-                install_usage(stderr_fd, name);
-                return GUEST_EXIT_USAGE;
-            }
-            port = (int) value;
-        } else if (strcmp(argv[i], "--wait") == 0 && i + 1 < argc && guest_parse_seconds(argv[i + 1], &seconds) &&
-                seconds > 0) {
-            i++;
-        } else if (argv[i][0] != '-' && file == NULL) {
+        } else if ((!options || argv[i][0] != '-') && file == NULL) {
             file = argv[i];
         } else {
             install_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
         }
     }
-    if (file == NULL || (via != NULL && strcmp(via, "livecontainer") != 0 && strcmp(via, "sidestore") != 0 &&
+    if (file == NULL || (strcmp(via, "livecontainer") != 0 && strcmp(via, "sidestore") != 0 &&
             strcmp(via, "share") != 0)) {
         install_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
     @autoreleasepool {
+        // The copy is the snapshot: it is what the package checks, the
+        // confirmation and the listener all see.
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(file, &error);
         if (copy == nil) {
@@ -387,30 +448,50 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         }
         NSString *folder = nil;
         NSDictionary *plist = package_info(copy.path, &folder, &error);
-        if (plist == nil) {
+        NSString *digest = plist != nil ? sha256_hex(copy.path) : nil;
+        if (plist == nil || digest == nil) {
             guest_remove_temporary(copy);
-            dprintf(stderr_fd, "%s: %s: %s\n", name, file, error.UTF8String);
+            dprintf(stderr_fd, "%s: %s: %s\n", name, file, error.UTF8String ?: "cannot read the package");
             return GUEST_EXIT_USAGE;
         }
         NSString *bundle = plist[@"CFBundleIdentifier"];
-        NSDictionary *installers = installed_handlers();
-        NSString *method = via != NULL ? @(via) : [installers[@"livecontainer"] boolValue] ? @"livecontainer" :
-                [installers[@"sidestore"] boolValue] ? @"sidestore" : @"share";
-        NSMutableDictionary *summary = [@{@"bundle_id": bundle, @"app_folder": folder, @"via": method,
-                @"installers": installers} mutableCopy];
+        id display = plist[@"CFBundleDisplayName"] ?: plist[@"CFBundleName"];
+        id version = plist[@"CFBundleShortVersionString"] ?: plist[@"CFBundleVersion"];
+        long long size = (long long) [[NSFileManager.defaultManager attributesOfItemAtPath:copy.path error:nil] fileSize];
+        NSString *method = @(via);
+        NSMutableDictionary *summary = [@{
+            @"bundle_id": guest_clean_text(bundle, true, 200), @"app_folder": guest_clean_text(folder, true, 200),
+            @"name": [display isKindOfClass:NSString.class] ? guest_clean_text(display, true, 100) : [NSNull null],
+            @"version": [version isKindOfClass:NSString.class] ? guest_clean_text(version, true, 50) : [NSNull null],
+            @"size": @(size), @"sha256": digest, @"via": method, @"installers": installed_handlers(),
+        } mutableCopy];
+        // Permission check point: capability "install-ipa", target the bundle
+        // identifier and route (method), after the package is checked and
+        // before anything is shown or served.
 
         if ([method isEqualToString:@"share"]) {
+            guest_remove_temporary(copy);
             char *open_in_argv[] = {"termios-open-in", (char *) file, NULL};
             int status = guest_open_in_main(2, open_in_argv, stdin_fd, -1, stderr_fd);
             summary[@"opened"] = @(status == 0);
-            guest_remove_temporary(copy);
             guest_print_json(stdout_fd, summary);
             return status;
         }
 
+        NSString *installer = [method isEqualToString:@"livecontainer"] ? @"LiveContainer" : @"SideStore";
+        int confirmed = confirm_install(installer, summary, stderr_fd, name);
+        if (confirmed != 0) {
+            guest_remove_temporary(copy);
+            summary[@"opened"] = @NO;
+            summary[@"confirmed"] = @NO;
+            guest_print_json(stdout_fd, summary);
+            return confirmed == GUEST_EXIT_TIMEOUT ? GUEST_EXIT_TIMEOUT : confirmed == 0 ? 1 : confirmed;
+        }
+        summary[@"confirmed"] = @YES;
+
         TermiosPackageServer *server = [TermiosPackageServer new];
         server.file = copy.path;
-        server.size = (off_t) [[NSFileManager.defaultManager attributesOfItemAtPath:copy.path error:nil] fileSize];
+        server.size = (off_t) size;
         server.complete = dispatch_semaphore_create(0);
         uint8_t random[16];
         arc4random_buf(random, sizeof(random));
@@ -421,7 +502,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
                 characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"]
                 invertedSet]] componentsJoinedByString:@"_"];
         server.route = [NSString stringWithFormat:@"/%@/%@.ipa", token, safe];
-        if (![server listenOnPort:port error:&error]) {
+        if (![server listenOnPort:0 error:&error]) {
             guest_remove_temporary(copy);
             dprintf(stderr_fd, "%s: cannot listen on 127.0.0.1: %s\n", name, error.UTF8String);
             return 1;
@@ -433,9 +514,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         NSURL *launchURL = [method isEqualToString:@"livecontainer"] ?
                 [NSURL URLWithString:[NSString stringWithFormat:@"livecontainer://livecontainer-launch?bundle-name=%@",
                         guest_query_value([bundle stringByAppendingString:@".app"])]] : nil;
-        summary[@"install_url"] = install.absoluteString;
         summary[@"launch_url"] = launchURL.absoluteString ?: [NSNull null];
-        summary[@"size"] = @(server.size);
 
         server.thread = [[NSThread alloc] initWithTarget:server selector:@selector(run) object:nil];
         server.thread.name = @"termios-install-ipa";
@@ -443,7 +522,7 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         double started = CACurrentMediaTime();
         // Covers the switch to the installer until its download starts.
         __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        guest_on_main(5, ^{
             task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"termios-install-ipa"
                                                               expirationHandler:^{
                 [UIApplication.sharedApplication endBackgroundTask:task];
@@ -452,12 +531,12 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
         });
         // No answer to the open request is treated as opened: the installer
         // may be in front already, and the download is what counts.
-        int status = foreground() ? guest_open_url(install, INSTALL_OPEN_TIMEOUT) : GUEST_EXIT_BACKGROUND;
+        int status = guest_foreground(3) ? guest_open_url(install, INSTALL_OPEN_TIMEOUT) : GUEST_EXIT_BACKGROUND;
         bool complete = false;
         if (status == 0 || status == GUEST_EXIT_TIMEOUT)
-            complete = guest_wait(server.complete, seconds);
+            complete = guest_wait(server.complete, INSTALL_LIFETIME);
         [server stopServing];
-        dispatch_sync(dispatch_get_main_queue(), ^{
+        guest_on_main(5, ^{
             if (task != UIBackgroundTaskInvalid)
                 [UIApplication.sharedApplication endBackgroundTask:task];
             task = UIBackgroundTaskInvalid;
@@ -483,11 +562,11 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
             return status;
         }
         if (status == 1) {
-            dprintf(stderr_fd, "%s: the system did not open %s\n", name, install.absoluteString.UTF8String);
+            dprintf(stderr_fd, "%s: the system did not open the %s install link\n", name, installer.UTF8String);
             return 1;
         }
         if (!complete && !guest_cancelled())
-            dprintf(stderr_fd, "%s: the installer did not download the package within %g s\n", name, seconds);
+            dprintf(stderr_fd, "%s: the installer did not download the package within %d s\n", name, INSTALL_LIFETIME);
         return complete ? 0 : GUEST_EXIT_TIMEOUT;
     }
 }

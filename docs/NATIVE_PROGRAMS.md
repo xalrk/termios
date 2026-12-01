@@ -162,7 +162,9 @@ a function pointer stored in initialised data, is not rewritten.
 check, what an in-process program can do on a device: arguments and
 environment, terminal and PTY access, process creation, pipes and sockets, JIT
 and address-space reservations, memory and descriptor limits, the rebound image
-queries, file access, threads and the app-group container. The workflow
+queries, file access, threads, the app-group container and whether the app's
+signature carries the increased-memory-limit and extended-virtual-addressing
+entitlements. The workflow
 `.github/workflows/unsigned-ipa.yml` builds it as `NativeProbe.framework` with
 the command name `native-probe`, marks it `LKNativeRepeatable` and
 `LKNativeVerbose` (each run starts with the rebinding counts on stderr), and
