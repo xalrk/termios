@@ -61,20 +61,6 @@ struct asbestos {
     struct {
         struct list blocks[2];
     } *page_hash;
-    unsigned page_hash_bits; // 1 << page_hash_bits buckets; changed under lock
-    // Updated under lock, read without it by asbestos_invalidate_page. Two
-    // tables of 1 << FIBER_PAGE_FILTER_BITS counts (FIBER_PAGE_FILTER and
-    // FIBER_PAGE_FILTER2 index the whole array).
-    _Atomic uint32_t *page_filter;
-    // Threads between reading guest code bytes and inserting the block.
-    // asbestos_invalidate_page takes the locked path while it is non-zero
-    // and compiling_page could be the page it was given.
-    _Atomic unsigned compiling;
-    // While compiling is non-zero: FIBER_PAGE() of the first page of the
-    // block being compiled, plus one (0: unknown). Compiles run under lock,
-    // so there is at most one; the block covers this page and the next.
-    _Atomic uint64_t compiling_page;
-
     // Incremented on every block invalidation; used to invalidate persistent
     // per-thread block caches (which may hold pointers to jetsam'd blocks).
     // Atomic because readers check it without asbestos->lock in the hot JIT path.
@@ -99,6 +85,22 @@ struct asbestos {
 #ifdef ISH_JIT
     void *jit_ctxs;
 #endif
+
+    // Fields below are last so that the offsets the native backend's ABI
+    // check covers (invalidate_gen) stay where they were.
+    unsigned page_hash_bits; // 1 << page_hash_bits buckets; changed under lock
+    // Updated under lock, read without it by asbestos_invalidate_page. Two
+    // tables of 1 << FIBER_PAGE_FILTER_BITS counts (FIBER_PAGE_FILTER and
+    // FIBER_PAGE_FILTER2 index the whole array).
+    _Atomic uint32_t *page_filter;
+    // Threads between reading guest code bytes and inserting the block.
+    // asbestos_invalidate_page takes the locked path while it is non-zero
+    // and compiling_page could be the page it was given.
+    _Atomic unsigned compiling;
+    // While compiling is non-zero: FIBER_PAGE() of the first page of the
+    // block being compiled, plus one (0: unknown). Compiles run under lock,
+    // so there is at most one; the block covers this page and the next.
+    _Atomic uint64_t compiling_page;
 };
 
 // this is roughly the average number of instructions in a basic block according to anonymous sources
