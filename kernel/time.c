@@ -387,7 +387,20 @@ static void posix_timer_callback(struct posix_timer *timer) {
         .timer.overrun = 0,
         .timer.value = timer->sig_value,
     };
-    lock(&pids_lock);
+    // This runs on the timer's thread under timer->lock. When its process
+    // dies, exit_tgroup frees the timer while holding pids_lock, and
+    // timer_free waits for timer->lock: never block on pids_lock here.
+    // exit_tgroup clears tgroup first, and a callback that sees it gives up.
+    const struct timespec pause = {0, 20 * 1000};
+    while (trylock(&pids_lock) != 0) {
+        if (__atomic_load_n(&timer->tgroup, __ATOMIC_ACQUIRE) == NULL)
+            return;
+        nanosleep(&pause, NULL);
+    }
+    if (timer->tgroup == NULL) {
+        unlock(&pids_lock);
+        return;
+    }
     struct task *thread = pid_get_task(timer->thread_pid);
     // TODO: solve pid reuse. currently we have two ways of referring to a task: pid_t_ and struct task *. pids get reused. task struct pointers get freed on exit or reap. need a third option for cases like this, like a refcount layer.
     if (thread != NULL)
@@ -419,11 +432,19 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     }
     if (sigev.method != SIGEV_SIGNAL_ && sigev.method != SIGEV_NONE_ && sigev.method != SIGEV_THREAD_ID_)
         return _EINVAL;
+    // A timer that sends a signal must name one iSH has (Linux: EINVAL
+    // unless 1..SIGRTMAX; iSH's table stops at NUM_SIGS - 1). The stored
+    // number is what posix_timer_callback hands to send_signal. SIGEV_NONE
+    // sends nothing, so its number is not looked at.
+    if (sigev.method != SIGEV_NONE_ && (sigev.signo < 1 || sigev.signo >= NUM_SIGS))
+        return _EINVAL;
 
     if (sigev.method == SIGEV_THREAD_ID_) {
         lock(&pids_lock);
-        if (pid_get_task(sigev.tid) == NULL)
+        if (pid_get_task(sigev.tid) == NULL) {
+            unlock(&pids_lock);
             return _EINVAL;
+        }
         unlock(&pids_lock);
     }
 
@@ -471,11 +492,15 @@ int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, ad
     struct itimerspec_ value;
     if (user_get(new_value_addr, value))
         return _EFAULT;
-    if (timer_id > TIMERS_MAX)
+    if (timer_id >= TIMERS_MAX)
         return _EINVAL;
 
     lock(&current->group->lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
+    if (timer->timer == NULL) {
+        unlock(&current->group->lock);
+        return _EINVAL;
+    }
     struct timer_spec spec = timer_spec_to_real(value);
     struct timer_spec old_spec;
     if (flags & TIMER_ABSTIME_) {
@@ -543,6 +568,8 @@ int_t sys_timer_getoverrun(dword_t timer_id) {
 
 int_t sys_timer_delete(dword_t timer_id) {
     STRACE("timer_delete(%d)\n", timer_id);
+    if (timer_id >= TIMERS_MAX)
+        return _EINVAL;
     lock(&current->group->lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
     if (timer->timer == NULL) {

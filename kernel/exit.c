@@ -32,11 +32,34 @@ static bool exit_tgroup(struct task *task) {
         // - locking pids_lock first, which do_exit did
         if (group->itimer)
             timer_free(group->itimer);
+        // POSIX timers live inside the group, which reap frees: stop them
+        // now so none fires into freed memory. posix_timer_callback stops
+        // waiting for pids_lock (held here) once tgroup is cleared, so
+        // timer_free's wait for a running callback ends.
+        for (int i = 0; i < TIMERS_MAX; i++) {
+            struct posix_timer *timer = &group->posix_timers[i];
+            if (timer->timer == NULL)
+                continue;
+            __atomic_store_n(&timer->tgroup, NULL, __ATOMIC_RELEASE);
+            timer_free(timer->timer);
+            timer->timer = NULL;
+        }
 
         // The group will be removed from its group and session by reap_if_zombie,
         // because fish tries to set the pgid to that of an exited but not reaped
         // task.
         // https://github.com/Microsoft/WSL/issues/2786
+    } else if (group->itimer != NULL) {
+        // The interval timer signals the thread that called setitimer. That
+        // thread going first, with the process living on, left the timer
+        // firing into this task after it was freed. Hand it to a thread that
+        // stays (SIGALRM is a process signal: any will do).
+        struct task *heir = NULL, *other;
+        list_for_each_entry(&group->threads, other, group_links) {
+            if (heir == NULL || (heir->exiting && !other->exiting))
+                heir = other;
+        }
+        timer_retarget(group->itimer, task, heir);
     }
     return group_dead;
 }
@@ -146,15 +169,26 @@ noreturn void do_exit(int status) {
     lock(&pids_lock);
     // release the sighand (may already be NULL if another thread in the group
     // exited concurrently and released it, e.g. after safety-valve SIGUSR1)
-    if (current->sighand != NULL) {
-        sighand_release(current->sighand);
-        current->sighand = NULL;
-    }
+    // A sender without pids_lock (a timer thread) may be adding to the queue
+    // under the sighand's lock right now: empty the slot first, so a later
+    // sender sees it gone, then empty the queue under that lock.
+    // pids_lock -> sighand->lock is the order kill and /proc already use. An
+    // exit that starts while this very thread holds the lock (the owner field
+    // is only ever set to the locking thread) does not wait for itself.
+    struct sighand *exit_sighand = task_sighand_detach(current);
+    bool exit_sighand_locked = exit_sighand != NULL &&
+        !pthread_equal(exit_sighand->lock.owner, pthread_self());
+    if (exit_sighand_locked)
+        lock(&exit_sighand->lock);
     struct sigqueue *sigqueue, *sigqueue_tmp;
     list_for_each_entry_safe(&current->queue, sigqueue, sigqueue_tmp, queue) {
         list_remove(&sigqueue->queue);
         free(sigqueue);
     }
+    if (exit_sighand_locked)
+        unlock(&exit_sighand->lock);
+    if (exit_sighand != NULL)
+        sighand_release(exit_sighand);
     struct task *leader = current->group->leader;
 
     // reparent children
@@ -173,7 +207,11 @@ noreturn void do_exit(int status) {
 
         // notify parent that we died
         struct task *parent = leader->parent;
-        if (parent == NULL && current->pid != 1) {
+        // A process is its leader: the last thread out of init's group need
+        // not be init's first thread (java runs main on another thread), and
+        // "reparenting" that group to pid 1 made init its own parent, so the
+        // system never halted.
+        if (parent == NULL && leader->pid != 1) {
             // Non-init process with no parent - try to find one
             // This can happen during reparenting or if parent exited first
             parent = pid_get_task(1); // Reparent to init
@@ -334,10 +372,9 @@ noreturn void do_exit_group(int status) {
                     task->exiting = true;
                     list_remove(&task->group_links);
                     // Release resources so pipes get EOF and memory is freed.
-                    if (task->sighand != NULL) {
-                        sighand_release(task->sighand);
-                        task->sighand = NULL;
-                    }
+                    struct sighand *stuck_sighand = task_sighand_detach(task);
+                    if (stuck_sighand != NULL)
+                        sighand_release(stuck_sighand);
                     // [T-ish-mem-uaf-user-write / T-ish-mm-leak-refcount-handoff]
                     // DO NOT mm_release() a stuck thread's mm HERE. This thread
                     // is, by definition, still running inside an uninterruptible
@@ -396,13 +433,24 @@ noreturn void do_exit_group(int status) {
 }
 
 // always called from init process
+static int halt_count_tasks(void) {
+    int n = 0;
+    for (int i = 2; i < MAX_PID; i++) {
+        struct task *task = pid_get_task(i);
+        if (task != NULL && task != current)
+            n++;
+    }
+    return n;
+}
+
+// always called from init process, by do_exit with pids_lock held
 static void halt_system(void) {
-    int max_iterations = 10; // Timeout: wait maximum 10 seconds
     for (int state = 0; state < 3; state++) {
         int tasks_found = 0;
         for (int i = 2; i < MAX_PID; i++) {
             struct task *task = pid_get_task(i);
-            if (task != NULL) {
+            // The caller can be any thread of init's group, not only pid 1.
+            if (task != NULL && task != current) {
                 tasks_found++;
                 switch (state) {
                 case 0:
@@ -416,16 +464,23 @@ static void halt_system(void) {
                 }
             }
         }
+        if (tasks_found == 0 || state == 2)
+            break;
+        // Give them up to a second to exit. Wait without pids_lock: exiting
+        // takes it, so holding it here - as this used to, through a whole
+        // sleep(1) per state - kept every task signalled above from
+        // finishing its exit, and a process that happened to be exiting when
+        // init did (an officecli resident just closed) reached state 2, whose
+        // host SIGTERM ended iSH with status 143 before the unmount below.
+        for (int waited = 0; waited < 1000 && tasks_found != 0; waited += 10) {
+            unlock(&pids_lock);
+            struct timespec ts = {0, 10 * 1000000L};
+            nanosleep(&ts, NULL);
+            lock(&pids_lock);
+            tasks_found = halt_count_tasks();
+        }
         if (tasks_found == 0)
             break;
-        if (state != 2) {
-            sleep(1);
-            // Timeout protection: if we've waited too long, force exit
-            if (--max_iterations <= 0) {
-                printk("halt_system: timeout after 10 seconds, %d tasks remaining\n", tasks_found);
-                break;
-            }
-        }
     }
 
     // unmount all filesystems

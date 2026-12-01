@@ -92,6 +92,9 @@ void handle_interrupt(int interrupt) {
             // Fast paths return int (small values), safe to use directly
             STRACE("%d call %-3d (fast) = 0x%x\n", current->pid, syscall_num, fast_result);
             int32_t signed_result = (int32_t)fast_result;
+            // read and write are restartable, as on the slow path below.
+            if (signed_result == _EINTR)
+                current->syscall_restartable = true;
             if (signed_result >= -4095 && signed_result < 0) {
                 cpu->regs[0] = (uint64_t)(int64_t)signed_result;
             } else {
@@ -126,23 +129,31 @@ void handle_interrupt(int interrupt) {
                 STRACE(" = 0x%llx\n", (unsigned long long)result);
                 if (systrace)
                     fprintf(stderr, " = 0x%llx\n", (unsigned long long)result);
-                // SA_RESTART: mark this syscall restartable if it was
-                // interrupted (EINTR). receive_signals will rewind PC if the
-                // delivered signal's handler has SA_RESTART. Restricted to
-                // syscalls that re-execute correctly by simply re-running with
-                // the same args (futex, poll/epoll, read/write, recv/send,
-                // accept, connect, wait). Timer syscalls (nanosleep,
-                // clock_nanosleep, ppoll/pselect with timeout) must NOT use
-                // naive PC-rewind restart: it would restart the FULL duration
-                // rather than the remaining time, so a `timeout N` wrapper's
-                // sleep would never end. Those keep returning EINTR (userspace
-                // handles their own restart with an adjusted timeout).
+                // Mark an interrupted (EINTR) syscall restartable when Linux
+                // would return -ERESTARTSYS from it: receive_signals() then
+                // re-executes it if the signal ran a SA_RESTART handler or ran
+                // no handler at all (ignored, stop/continue). The rest are
+                // -ERESTARTNOHAND or timed on Linux and surface EINTR to any
+                // handler: poll/select/epoll_wait, nanosleep, sigsuspend, and
+                // a futex wait with a timeout. (Re-running those would also
+                // restart their full timeout: a `timeout N` sleep never ends.)
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     switch (syscall_num) {
-                        case 98:  // futex
-                        case 22:  // epoll_pwait
+                        case 98:  // futex: only an untimed wait
+                            current->syscall_restartable = cpu->regs[3] == 0;
+                            break;
                         case 63:  // read
                         case 64:  // write
+                        case 65:  // readv
+                        case 66:  // writev
+                        case 95:  // waitid
+                        case 260: // wait4
+                        case 202: // accept
+                        case 242: // accept4
+                        case 206: // sendto
+                        case 207: // recvfrom
+                        case 211: // sendmsg
+                        case 212: // recvmsg
                             current->syscall_restartable = true;
                             break;
                         default:
@@ -889,11 +900,15 @@ static inline int fast_write(struct cpu_state *cpu) {
     if (user_read(buf_addr, buf, size))
         return _EFAULT;
 
-    // Direct host write (with EINTR retry)
+    // Direct host write. As in fast_read: retry spurious host EINTR, but
+    // surface guest signals, or a write blocked on a full pipe could not be
+    // interrupted by a handler or even ended by SIGKILL.
     ssize_t res;
     do {
+        if (current->group->doing_group_exit)
+            return _EINTR;
         res = write(fd->real_fd, buf, size);
-    } while (res < 0 && errno == EINTR);
+    } while (res < 0 && errno == EINTR && !syscall_should_surface_eintr());
 
     if (res < 0)
         return errno_map();
