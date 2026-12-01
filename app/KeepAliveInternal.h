@@ -18,6 +18,9 @@ long keepalive_busy_begin(NSString *label, int pid);
 // Ends a job; status is its exit status or -1 when unknown. With notify, posts
 // a completion notification with the status and the duration. Any thread.
 bool keepalive_busy_end(long job, int status, bool notify);
+// Main thread. In the background, keeps the app running for about ten
+// seconds, then while any job is busy, within the time iOS allows.
+void keepalive_hold_briefly(NSString *reason);
 
 // --- Session journal (SessionJournal.m) ---
 
@@ -35,13 +38,22 @@ void journal_write_json(NSString *name, NSDictionary *object);
 // Appends "TIME EVENT DETAIL" to events.log and wakes `termios-keepalive
 // wait-event` waiters. Any thread.
 void journal_event(NSString *event, NSString *detail);
-// Sequence number of the latest event and its text; waits up to seconds for
-// one newer than after (Any thread; returns false on timeout or cancel).
-bool journal_wait_event(unsigned long after, double seconds, unsigned long *sequence, NSString **text,
-        bool (*cancelled)(void));
+// Waits up to seconds (0: no limit) for an event with a sequence number above
+// after and returns the first such event still in memory (the last 256):
+// {"version", "time", "launch", "seq", "event", "detail"}. Any thread;
+// false on timeout or cancel.
+bool journal_wait_event(unsigned long after, double seconds, NSDictionary **event, bool (*cancelled)(void));
+// The event as one events.log line, without the newline.
+NSString *journal_event_line(NSDictionary *event);
 unsigned long journal_event_sequence(void);
+// Identifies this run of the app in events: its start, in seconds since the epoch.
+long journal_launch_id(void);
 // The previous run's end, as written to last-exit.json.
 NSDictionary *journal_last_exit(void);
+// A short phrase saying how the previous run ended, such as "iOS closed the
+// app while it was in the background"; nil when it was quit normally or
+// nothing is known.
+NSString *journal_previous_run_summary(void);
 // Starts the gap detector; gaps go to gaps.log and become "resume" events.
 void journal_start_gap_monitor(void);
 // Context written next to each gap: set by the coordinator (any thread).
@@ -80,6 +92,7 @@ void journal_clean_exit(void);
 // before application:didFinishLaunchingWithOptions: returns.
 void guest_notify_launch(void);
 // Posts a plain notification if permission was already given; never asks.
+// quiet: no sound, passive interruption level.
 void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet);
 // "authorized", "denied", "not determined", "provisional" or "unknown".
 NSString *guest_notify_authorization(void);

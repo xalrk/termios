@@ -19,6 +19,9 @@
 #import "KeepAliveInternal.h"
 #import "GuestCommandsSupport.h"
 #import "NativeProgram.h"
+#if __has_include("Terminal.h")
+#import "Terminal.h"
+#endif
 #include "GapDetector.h"
 #include "KeepAlivePolicy.h"
 #include "LocationKeepAlive.h"
@@ -38,6 +41,7 @@
 #define JOB_WATCH_SECONDS 5
 #define TASK_SETTLE_SECONDS 10
 #define MAX_JOBS 64
+#define PROGRESS_NOTIFY_SECONDS 10
 
 static NSString *const DefaultsPrefix = @"TermiOSKeepAlive.";
 
@@ -61,6 +65,8 @@ static BGContinuedProcessingTask *continued_task API_AVAILABLE(ios(26.0));
 #endif
 static long continued_counter;
 static bool booted;
+static NSDate *on_until; // "on --for MINUTES" turns off at this time
+static bool progress_notifications = true;
 static NSString *continued_identifier;
 
 static NSUserDefaults *defaults(void) {
@@ -84,6 +90,7 @@ static void save_settings(void) {
     [d setInteger:refresh_minutes forKey:key(@"refreshMinutes")];
     [d setInteger:processing_minutes forKey:key(@"processingMinutes")];
     [d setBool:processing_power forKey:key(@"processingPower")];
+    [d setBool:!progress_notifications forKey:key(@"noProgressNotifications")];
     [d setBool:YES forKey:key(@"saved")];
 }
 
@@ -103,6 +110,7 @@ static void load_settings(void) {
         refresh_minutes = (int) [d integerForKey:key(@"refreshMinutes")];
         processing_minutes = (int) [d integerForKey:key(@"processingMinutes")];
         processing_power = [d boolForKey:key(@"processingPower")];
+        progress_notifications = ![d boolForKey:key(@"noProgressNotifications")];
     }
     keepalive_policy_init(&policy, &s);
     location_keepalive_set_reduced_accuracy(reduced_accuracy);
@@ -331,6 +339,12 @@ static void write_status(void) {
 
 // Main thread.
 static void evaluate(void) {
+    if (on_until != nil && on_until.timeIntervalSinceNow <= 0) {
+        on_until = nil;
+        policy.settings.always = false;
+        save_settings();
+        journal_event(@"keepalive-expired", @"");
+    }
     struct keepalive_conditions conditions = current_conditions();
     unsigned before = decision.hold;
     keepalive_policy_update(&policy, &conditions, &decision);
@@ -427,13 +441,66 @@ bool keepalive_busy_end(long identifier, int status, bool notify) {
         journal_event(@"busy-end", [NSString stringWithFormat:@"%ld %@ after %@", identifier, result,
                 duration_text(seconds)]);
         NSString *outcome = status == 0 ? @" finished" : status > 0 ? @" failed" : @" ended";
+        // The progress notification has the same id, so the result replaces it.
+        NSString *notification = [NSString stringWithFormat:@"termios-busy-%ld", identifier];
         if (notify)
-            guest_notify_post([NSString stringWithFormat:@"termios-busy-%ld", identifier],
-                    [label stringByAppendingString:outcome],
+            guest_notify_post(notification, [label stringByAppendingString:outcome],
                     [NSString stringWithFormat:@"%@ after %@", result, duration_text(seconds)], false);
+        else if (job[@"notified"] != nil)
+            [UNUserNotificationCenter.currentNotificationCenter removeDeliveredNotificationsWithIdentifiers:
+                    @[notification]];
         evaluate();
     });
     return found;
+}
+
+// Keeps a background launch (a notification answer, for example) running
+// for a short while, so a guest program waiting for the event can start a
+// busy job; iOS ends the extra time when it runs out.
+void keepalive_hold_briefly(NSString *reason) {
+    UIApplication *application = UIApplication.sharedApplication;
+    if (application.applicationState != UIApplicationStateBackground)
+        return;
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    void (^end)(void) = ^{
+        if (task != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }
+    };
+    task = [application beginBackgroundTaskWithName:[@"TermiOS " stringByAppendingString:reason]
+            expirationHandler:end];
+    if (task == UIBackgroundTaskInvalid)
+        return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TASK_SETTLE_SECONDS * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [NSTimer scheduledTimerWithTimeInterval:JOB_WATCH_SECONDS repeats:YES block:^(NSTimer *timer) {
+            if (task != UIBackgroundTaskInvalid && jobs.count > 0)
+                return;
+            [timer invalidate];
+            end();
+        }];
+    });
+}
+
+static NSString *progress_text(long percent) {
+    NSMutableString *bar = [NSMutableString string];
+    for (int i = 0; i < 20; i++)
+        [bar appendString:i < (percent + 2) / 5 ? @"#" : @"-"];
+    return [NSString stringWithFormat:@"[%@] %ld%%", bar, percent];
+}
+
+// Main thread. One quiet notification per job, replaced as progress changes,
+// at most every PROGRESS_NOTIFY_SECONDS except for 100 percent.
+static void notify_progress(NSMutableDictionary *job, long percent) {
+    double now = NSDate.date.timeIntervalSince1970;
+    double last = [job[@"notified"] doubleValue];
+    if (percent < 100 && now - last < PROGRESS_NOTIFY_SECONDS)
+        return;
+    job[@"notified"] = @(now);
+    NSString *label = [job[@"label"] length] > 0 ? job[@"label"] : @"Busy job";
+    guest_notify_post([NSString stringWithFormat:@"termios-busy-%@", job[@"id"]], label,
+            [NSString stringWithFormat:@"%@, running for %@", progress_text(percent),
+            duration_text(now - [job[@"start"] doubleValue])], true);
 }
 
 static long newest_job(void) {
@@ -614,6 +681,15 @@ void keepalive_did_finish_launching(NSDictionary *launchOptions) {
     if (reasons.count > 0)
         journal_set(@"launched_for", [reasons componentsJoinedByString:@","]);
     journal_set(@"state", app_in_foreground() ? @"foreground" : @"background");
+    // A launch straight into the foreground posts no will-enter-foreground.
+    if (app_in_foreground())
+        journal_event(@"foreground", @"launch");
+#ifdef TERMINAL_PREVIOUS_RUN_END_HOOK
+    // The terminal's note on a restored session says how the last run ended.
+    TerminalPreviousRunEndDescription = ^NSString *(void) {
+        return journal_previous_run_summary();
+    };
+#endif
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
@@ -760,6 +836,9 @@ static NSDictionary *status_dictionary(void) {
         @"time": @(now),
         @"mode": mode_text(),
         @"on": @(policy.settings.always),
+        @"on_until": on_until != nil ? (id) @(on_until.timeIntervalSince1970) : (id) NSNull.null,
+        @"location_data": @(location_data_allowed()),
+        @"progress_notifications": @(progress_notifications),
         @"persist": @(policy.settings.persist),
         @"low_battery_percent": @(policy.settings.low_battery_percent),
         @"thermal_limit": @(keepalive_thermal_name(policy.settings.thermal_limit)),
@@ -825,6 +904,9 @@ static void print_status(int fd, NSDictionary *status) {
     NSDictionary *continued = status[@"mechanisms"][@"continued"];
     NSArray *held = status[@"held"];
     dprintf(fd, "keep-alive: %s (mode %s)\n", [status[@"on"] boolValue] ? "on" : "off", [status[@"mode"] UTF8String]);
+    if (status[@"on_until"] != NSNull.null)
+        dprintf(fd, "turns off in: %s\n", duration_text([status[@"on_until"] doubleValue] -
+                NSDate.date.timeIntervalSince1970).UTF8String);
     dprintf(fd, "holding: %s\n", held.count > 0 ? [held componentsJoinedByString:@", "].UTF8String :
             [status[@"reason"] UTF8String]);
     dprintf(fd, "location permission: %s\n", [status[@"authorizations"][@"location"] UTF8String]);
@@ -857,19 +939,20 @@ static void print_status(int fd, NSDictionary *status) {
 // --- Command ---
 
 #define KEEPALIVE_USAGE \
-    "usage: %s on [MODE] | off | status [--json] | mode MODE [--while-busy]\n" \
-    "       %s set persist|low-battery|thermal|location-accuracy VALUE\n" \
-    "       %s job begin|end|progress|list ... | gaps [--json] [--clear] | wait-event [--timeout S]\n" \
-    "       %s memory [--json] | memory watch PID [SIGNAL] | memory unwatch PID | last-exit\n" \
-    "       %s schedule [refresh|processing MINUTES|off [--power]]\n"
+    "usage: %s on [MODE] [--for MINUTES] | off | status [--json] | doctor | mode MODE [--while-busy]\n" \
+    "       %s set persist|low-battery|thermal|location-accuracy|progress-notifications VALUE\n" \
+    "       %s job begin|end|progress|list ... | gaps [--json] [--clear] | last-exit\n" \
+    "       %s wait-event [--after SEQUENCE] [--timeout SECONDS] [--json]\n" \
+    "       %s memory [--json] | memory watch PID [SIGNAL] | memory unwatch PID\n" \
+    "       %s schedule [refresh|processing MINUTES|off [--power]] | location-data [on|off]\n"
 
 static int keepalive_usage(int fd, const char *name) {
-    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name);
+    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
     return GUEST_EXIT_USAGE;
 }
 
 static void keepalive_help(int fd, const char *name) {
-    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name);
+    dprintf(fd, KEEPALIVE_USAGE, name, name, name, name, name, name);
     dprintf(fd, "Keeps TermiOS running in the background. MODE is auto (default), location, audio,\n"
             "continued, both, off, or a comma-separated list. \"off\" still holds the app while a\n"
             "job is busy (termios-busy); \"mode off\" holds nothing. See docs/BACKGROUND.md.\n");
@@ -908,6 +991,8 @@ static int caller_parent_pid(void) {
 static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     const char *action = argc >= 3 ? argv[2] : "list";
     if (strcmp(action, "begin") == 0) {
+        // Permission check point: capability "keepalive", target "busy job"
+        // and the label, before the job is recorded.
         int pid = -1;
         int i = 3;
         for (; i < argc; i++) {
@@ -970,6 +1055,8 @@ static int job_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
                 entry[@"progress"] = @(percent);
                 found = true;
                 continued_update();
+                if (progress_notifications)
+                    notify_progress(entry, percent);
             }
         });
         if (!found) {
@@ -1035,6 +1122,8 @@ static int gaps_command(int argc, char **argv, int stdout_fd) {
 
 static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     if (argc >= 3 && strcmp(argv[2], "watch") == 0) {
+        // Permission check point: capability "signal", target the PID and the
+        // signal, after parsing: the app will signal that process later.
         long pid;
         int signal = 10;
         if (argc < 4 || !parse_long(argv[3], 1, 1 << 30, &pid) ||
@@ -1072,6 +1161,8 @@ static int memory_command(int argc, char **argv, int stdout_fd, int stderr_fd, c
 
 static int schedule_command(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     if (argc >= 4) {
+        // Permission check point: capability "keepalive", target "schedule"
+        // with the task kind and minutes, before scheduling.
         bool refresh = strcmp(argv[2], "refresh") == 0;
         if (!refresh && strcmp(argv[2], "processing") != 0)
             return keepalive_usage(stderr_fd, name);
@@ -1138,6 +1229,13 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         keepalive_on_main(^{
             policy.settings.thermal_limit = limit;
         });
+    } else if (strcmp(setting, "progress-notifications") == 0) {
+        bool on = strcmp(value, "on") == 0;
+        if (!on && strcmp(value, "off") != 0)
+            return keepalive_usage(stderr_fd, name);
+        keepalive_on_main(^{
+            progress_notifications = on;
+        });
     } else if (strcmp(setting, "location-accuracy") == 0) {
         bool reduced = strcmp(value, "reduced") == 0;
         if (!reduced && strcmp(value, "100m") != 0) {
@@ -1163,7 +1261,7 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
 
 // on, off and mode: change the settings, apply them and report what runs.
 static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on, const char *mode,
-        bool while_busy) {
+        bool while_busy, double minutes) {
     unsigned mechanisms = 0;
     bool automatic = false;
     if (mode != NULL && !keepalive_parse_mode(mode, &mechanisms, &automatic)) {
@@ -1171,10 +1269,17 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
                 name, mode);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "keepalive", target the mode (MODE,
+    // or the saved mode for "on") and "--for MINUTES", before any change;
+    // "off" needs no check.
     __block NSDictionary *status;
     __block bool location_failed = false, audio_failed = false;
     keepalive_on_main(^{
         struct keepalive_settings *s = &policy.settings;
+        if (on != 0)
+            on_until = minutes > 0 ? [NSDate dateWithTimeIntervalSinceNow:minutes * 60] : nil;
+        else
+            on_until = nil;
         if (mode != NULL) {
             s->mechanisms = mechanisms;
             s->automatic = automatic;
@@ -1216,6 +1321,148 @@ static int switch_command(int stdout_fd, int stderr_fd, const char *name, int on
     return result;
 }
 
+// Explains, in plain words, why the app is or is not protected now.
+static int doctor_command(int stdout_fd) {
+    __block NSDictionary *status;
+    keepalive_on_main(^{
+        status = status_dictionary();
+    });
+    NSDictionary *mechanisms = status[@"mechanisms"];
+    NSDictionary *location = mechanisms[@"location"], *audio = mechanisms[@"audio"];
+    NSDictionary *continued = mechanisms[@"continued"];
+    NSString *location_permission = status[@"authorizations"][@"location"];
+    bool location_ok = [location[@"held"] boolValue] && [location[@"updating"] boolValue] &&
+            ([location_permission isEqual:@"always"] || [location_permission isEqual:@"when in use"]);
+    bool audio_ok = [audio[@"held"] boolValue] && [audio[@"running"] boolValue];
+    bool continued_ok = [continued[@"state"] isEqual:@"running"];
+    bool protected_now = location_ok || audio_ok || continued_ok;
+    NSMutableArray<NSString *> *working = [NSMutableArray array];
+    if (audio_ok)
+        [working addObject:@"the silent audio session"];
+    if (location_ok)
+        [working addObject:@"location updates"];
+    if (continued_ok)
+        [working addObject:@"the continued-processing task"];
+    if (protected_now)
+        dprintf(stdout_fd, "Protected: yes. TermiOS keeps running in the background through %s.\n",
+                [working componentsJoinedByString:@" and "].UTF8String);
+    else
+        dprintf(stdout_fd, "Protected: no. iOS suspends TermiOS a few seconds after it leaves the screen, and "
+                "every program pauses until it is opened again.\n");
+
+    NSMutableArray<NSString *> *notes = [NSMutableArray array];
+    NSString *reason = status[@"reason"];
+    NSUInteger jobs_count = [status[@"busy_jobs"] count];
+    if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_MODE_OFF))])
+        [notes addObject:@"The mode is off, so nothing is ever held, not even for busy jobs. Fix: termios-keepalive on"];
+    else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_RELEASED))])
+        [notes addObject:@"Keep-alive is off and no job is busy. Fix: termios-keepalive on, or run long work as "
+                "termios-busy run -- COMMAND, which holds the app only while COMMAND runs."];
+    else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_LOW_BATTERY))])
+        [notes addObject:[NSString stringWithFormat:@"Released because the battery is at or below %@ percent and "
+                "not charging. It resumes when charging or 5 points higher. Fix: plug in, or lower the limit "
+                "with termios-keepalive set low-battery 10 (0 turns the limit off).", status[@"low_battery_percent"]]];
+    else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_THERMAL))])
+        [notes addObject:[NSString stringWithFormat:@"Released because the phone is hot (thermal state %@). It "
+                "resumes when the phone cools. termios-keepalive set thermal critical holds longer.",
+                status[@"thermal_state"]]];
+    else if ([reason isEqual:@(keepalive_reason_name(KEEPALIVE_UNAVAILABLE))])
+        [notes addObject:@"No chosen mechanism can run now: continued processing alone holds only busy jobs. Fix: "
+                "termios-keepalive mode auto"];
+
+    if ([location[@"held"] boolValue]) {
+        if ([location_permission isEqual:@"denied"] || [location_permission isEqual:@"restricted"])
+            [notes addObject:[NSString stringWithFormat:@"Location is chosen but its permission is %@. Fix: allow "
+                    "location for TermiOS in Settings, Privacy & Security, Location Services, or use "
+                    "termios-keepalive mode audio.", location_permission]];
+        else if ([location_permission isEqual:@"not determined"])
+            [notes addObject:@"Location permission has not been answered. Fix: open TermiOS and answer the prompt."];
+        if ([location[@"session"] hasPrefix:@"waiting"])
+            [notes addObject:@"The background location session starts the next time TermiOS is on screen."];
+        id age = location[@"last_update_age"];
+        if (age != NSNull.null && [age doubleValue] > 300)
+            [notes addObject:[NSString stringWithFormat:@"No location update for %@. If the gap log shows "
+                    "suspensions, try termios-keepalive set location-accuracy 100m.",
+                    duration_text([age doubleValue])]];
+    } else if ([status[@"mode"] isEqual:@"auto"] && ![location_permission isEqual:@"always"] &&
+            ![location_permission isEqual:@"when in use"]) {
+        [notes addObject:@"Mode auto uses audio alone because location permission was not given. A phone call "
+                "interrupts audio; termios-keepalive mode location adds location (and asks for permission)."];
+    }
+    if ([audio[@"held"] boolValue] && ![audio[@"running"] boolValue])
+        [notes addObject:[NSString stringWithFormat:@"The audio session is not playing: %@. It restarts when the "
+                "interruption ends and when TermiOS returns to the screen.", audio[@"state"]]];
+    if ([audio[@"interruptions"] unsignedIntegerValue] > 0)
+        [notes addObject:[NSString stringWithFormat:@"Audio was interrupted %@ times since launch (calls, alarms, "
+                "Siri) and restarted %@ times.", audio[@"interruptions"], audio[@"restarts"]]];
+    if (([status[@"mode"] isEqual:@"auto"] || [status[@"mode"] containsString:@"continued"]) &&
+            ![continued[@"available"] boolValue])
+        [notes addObject:@"Continued processing is unavailable: it needs iOS 26 and an installer that keeps the "
+                "task identifiers in step with the bundle identifier (SideStore does, AltStore does not)."];
+    if ([status[@"low_power_mode"] boolValue])
+        [notes addObject:@"Low Power Mode is on; iOS may cut background work shorter."];
+    if (jobs_count > 0)
+        [notes addObject:[NSString stringWithFormat:@"%lu busy job%s.", (unsigned long) jobs_count,
+                jobs_count == 1 ? "" : "s"]];
+    NSString *notifications = status[@"authorizations"][@"notifications"];
+    if (![notifications isEqual:@"authorized"] && ![notifications isEqual:@"provisional"])
+        [notes addObject:[NSString stringWithFormat:@"Notifications are %@, so finished jobs and questions cannot "
+                "reach the lock screen. Fix: run termios-notify once and allow them, or enable them in Settings.",
+                notifications]];
+    NSDictionary *schedule = status[@"schedule"];
+    if (([schedule[@"refresh_minutes"] intValue] > 0 || [schedule[@"processing_minutes"] intValue] > 0) &&
+            ![status[@"authorizations"][@"background_refresh"] isEqual:@"available"])
+        [notes addObject:@"Scheduled launches are set but Background App Refresh is off for TermiOS, so they never "
+                "happen. Fix: Settings, General, Background App Refresh."];
+    NSDictionary *gaps = status[@"suspensions"];
+    if (gaps[@"last"] != nil)
+        [notes addObject:[NSString stringWithFormat:@"Last suspension: %@ (%@ since launch; "
+                "termios-keepalive gaps lists them).", gaps[@"last"], gaps[@"count"]]];
+    else
+        [notes addObject:@"No suspension recorded since TermiOS started."];
+    for (NSString *note in notes)
+        dprintf(stdout_fd, "- %s\n", note.UTF8String);
+    return protected_now ? 0 : 1;
+}
+
+// Location data for guest programs (/dev/location) is a capability of its
+// own, off by default: keeping the app alive with location must not hand
+// coordinates to every program. Turning it on needs a tap in TermiOS.
+static int location_data_command(const char *action, int stdout_fd, int stderr_fd, const char *name) {
+    if (strcmp(action, "status") == 0) {
+        dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+        return 0;
+    }
+    if (strcmp(action, "off") == 0) {
+        location_data_allow(false);
+        dprintf(stdout_fd, "location data for programs: off\n");
+        return 0;
+    }
+    if (strcmp(action, "on") != 0)
+        return keepalive_usage(stderr_fd, name);
+    // Permission check point: capability "location", target "data", before
+    // asking; the broker may replace the confirmation below.
+    int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
+            void (^finish)(int)) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Share your location with programs?"
+                message:@"Until TermiOS quits, any program running in it can read your location from /dev/location."
+                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Don't Allow" style:UIAlertActionStyleCancel
+                handler:^(UIAlertAction *action) {
+            finish(1);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Allow" style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+            location_data_allow(true);
+            finish(0);
+        }]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+        return alert;
+    }, NULL);
+    dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+    return status;
+}
+
 static int keepalive_run(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
@@ -1225,12 +1472,29 @@ static int keepalive_run(int argc, char **argv, int stdin_fd, int stdout_fd, int
     }
     const char *action = argc >= 2 ? argv[1] : "status";
     @autoreleasepool {
-        if (strcmp(action, "on") == 0 && argc <= 3)
-            return switch_command(stdout_fd, stderr_fd, name, 1, argc == 3 ? argv[2] : NULL, false);
+        if (strcmp(action, "on") == 0) {
+            const char *mode = NULL;
+            long minutes = 0;
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--for") == 0 && i + 1 < argc) {
+                    if (!parse_long(argv[++i], 1, 7 * 24 * 60, &minutes))
+                        return keepalive_usage(stderr_fd, name);
+                } else if (mode == NULL) {
+                    mode = argv[i];
+                } else {
+                    return keepalive_usage(stderr_fd, name);
+                }
+            }
+            return switch_command(stdout_fd, stderr_fd, name, 1, mode, false, minutes);
+        }
         if (strcmp(action, "off") == 0 && argc == 2)
-            return switch_command(stdout_fd, stderr_fd, name, 0, NULL, false);
+            return switch_command(stdout_fd, stderr_fd, name, 0, NULL, false, 0);
         if (strcmp(action, "mode") == 0 && (argc == 3 || (argc == 4 && strcmp(argv[3], "--while-busy") == 0)))
-            return switch_command(stdout_fd, stderr_fd, name, -1, argv[2], argc == 4);
+            return switch_command(stdout_fd, stderr_fd, name, -1, argv[2], argc == 4, 0);
+        if (strcmp(action, "doctor") == 0 && argc == 2)
+            return doctor_command(stdout_fd);
+        if (strcmp(action, "location-data") == 0 && argc <= 3)
+            return location_data_command(argc == 3 ? argv[2] : "status", stdout_fd, stderr_fd, name);
         if (strcmp(action, "status") == 0) {
             __block NSDictionary *status;
             keepalive_on_main(^{
@@ -1262,17 +1526,31 @@ static int keepalive_run(int argc, char **argv, int stdin_fd, int stdout_fd, int
         }
         if (strcmp(action, "wait-event") == 0) {
             double seconds = 0;
-            if (argc == 4 && strcmp(argv[2], "--timeout") == 0) {
-                if (!guest_parse_seconds(argv[3], &seconds))
+            bool json = false;
+            long after = -1;
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+                    if (!guest_parse_seconds(argv[++i], &seconds))
+                        return keepalive_usage(stderr_fd, name);
+                } else if (strcmp(argv[i], "--after") == 0 && i + 1 < argc) {
+                    if (!parse_long(argv[++i], 0, LONG_MAX, &after))
+                        return keepalive_usage(stderr_fd, name);
+                } else if (strcmp(argv[i], "--json") == 0) {
+                    json = true;
+                } else {
                     return keepalive_usage(stderr_fd, name);
-            } else if (argc != 2) {
-                return keepalive_usage(stderr_fd, name);
+                }
             }
-            unsigned long sequence;
-            NSString *text;
-            if (!journal_wait_event(journal_event_sequence(), seconds, &sequence, &text, guest_cancelled))
+            // Without --after, only events from now on. A sequence from an
+            // earlier run of the app (another launch id) should not be passed.
+            NSDictionary *event;
+            if (!journal_wait_event(after >= 0 ? (unsigned long) after : journal_event_sequence(), seconds, &event,
+                    guest_cancelled))
                 return guest_cancelled() ? 1 : GUEST_EXIT_TIMEOUT;
-            dprintf(stdout_fd, "%s\n", text.UTF8String);
+            if (json)
+                guest_print_json(stdout_fd, event);
+            else
+                dprintf(stdout_fd, "%s\n", journal_event_line(event).UTF8String);
             return 0;
         }
     }
