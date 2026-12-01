@@ -92,6 +92,9 @@ void handle_interrupt(int interrupt) {
             // Fast paths return int (small values), safe to use directly
             STRACE("%d call %-3d (fast) = 0x%x\n", current->pid, syscall_num, fast_result);
             int32_t signed_result = (int32_t)fast_result;
+            // read and write are restartable, as on the slow path below.
+            if (signed_result == _EINTR)
+                current->syscall_restartable = true;
             if (signed_result >= -4095 && signed_result < 0) {
                 cpu->regs[0] = (uint64_t)(int64_t)signed_result;
             } else {
@@ -897,11 +900,15 @@ static inline int fast_write(struct cpu_state *cpu) {
     if (user_read(buf_addr, buf, size))
         return _EFAULT;
 
-    // Direct host write (with EINTR retry)
+    // Direct host write. As in fast_read: retry spurious host EINTR, but
+    // surface guest signals, or a write blocked on a full pipe could not be
+    // interrupted by a handler or even ended by SIGKILL.
     ssize_t res;
     do {
+        if (current->group->doing_group_exit)
+            return _EINTR;
         res = write(fd->real_fd, buf, size);
-    } while (res < 0 && errno == EINTR);
+    } while (res < 0 && errno == EINTR && !syscall_should_surface_eintr());
 
     if (res < 0)
         return errno_map();
