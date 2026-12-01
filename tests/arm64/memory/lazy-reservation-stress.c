@@ -111,7 +111,7 @@ static void *disturber(void *arg) {
             if (w < low) low = w;
         }
         if ((rng(&s) & 1) || low < 8)
-            c = nchunks - 1 - rng(&s) % (DISTURB_ZONE - 1);
+            c = nchunks - 2 - rng(&s) % (DISTURB_ZONE - 2);
         else
             c = 1 + rng(&s) % (low - 4);
         // Each disturber owns every other chunk, so one never munmaps a
