@@ -74,6 +74,9 @@ if clang -O2 -static "$here/probes/std-fds.c" -o "$work/std-fds"; then
     echo "native, stdin /dev/null:"; "$work/std-fds" </dev/null || true
     echo "guest, stdin /dev/null:"; guest 60 /tmp/std-fds </dev/null || true
     echo "guest, stdin pipe:"; echo x | guest 60 /tmp/std-fds || true
+    echo "guest, stdin pipe, stdout and stderr to a host file:"
+    echo x | guest 60 /tmp/std-fds >"$work/std-fds.out" 2>&1 || true
+    cat "$work/std-fds.out"
 fi
 echo "guest rg, stdin /dev/null:"; guest 60 'rg --version; echo "rg exit $?"' </dev/null || true
 echo "guest rg, stdin pipe:"; echo x | guest 60 'rg --version; echo "rg exit $?"' || true

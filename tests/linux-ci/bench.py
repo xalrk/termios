@@ -49,7 +49,7 @@ WORKLOADS = [
     ("shell loop, 20k iterations", "shell", "i=0; s=0; while [ $i -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done; echo $s", 3, 5, 300),
     ("spawn 200 processes", "shell", "i=0; while [ $i -lt 200 ]; do /bin/true; i=$((i+1)); done; echo $i", 3, 5, 300),
     ("git status", "tools", "cd /bench/repo && git status --porcelain >/tmp/out.txt; rc=$?; sort /tmp/out.txt | sha1sum; exit $rc", 3, 5, 300),
-    ("rg search", "tools", "echo | rg --count-matches --sort path static /bench/repo >/tmp/out.txt; rc=$?; sha1sum </tmp/out.txt; wc -l </tmp/out.txt; exit $rc", 3, 5, 300),
+    ("rg search", "tools", "echo | rg --count-matches --sort path static /bench/repo >/tmp/out.txt 2>/tmp/err.txt; rc=$?; cat /tmp/err.txt >&2; sha1sum </tmp/out.txt; wc -l </tmp/out.txt; exit $rc", 3, 5, 300),
     ("bun JSON 4.6 MB", "json", "bun json.js 40000", 3, 5, 600),
     ("node JSON 4.6 MB", "json", "node json.js 40000", 3, 5, 600),
     ("bun CPU, JIT", "cpu", "bun cpu.js 3000", 3, 5, 600),
@@ -59,8 +59,9 @@ WORKLOADS = [
     ("bun import 24 MiB bundle", "modules", "bun load.mjs /bench/bundle.mjs", 1, 3, 900),
     ("node import 24 MiB bundle", "modules", "node load.mjs /bench/bundle.mjs", 1, 3, 900),
 ]
-# rg reads stdin from a pipe: with the harness's /dev/null stdin, guest poll()
-# on fd 0 fails with EPERM and the Rust runtime aborts at startup.
+# rg gets a pipe and guest files as stdio: when a guest fd 0-2 is the host's
+# /dev/null or a host regular file (as the harness passes them), guest poll()
+# on it fails with EPERM and the Rust runtime aborts at startup.
 # Workloads whose first run warms caches (index refresh, page cache) and is not timed.
 WARMUP = {"git status", "rg search"}
 NATIVE_TIMEOUT = 300

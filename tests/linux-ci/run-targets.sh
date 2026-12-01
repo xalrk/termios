@@ -20,6 +20,7 @@
 #                   are reported as baseline failures and do not fail the run
 #
 # Output: REPORT_DIR/targets.tsv, REPORT_DIR/summary.md, REPORT_DIR/logs/*.log
+# An unexpected FAIL is rerun once; a pass then is reported as FLAKY.
 # Exit status: 1 if any target outside KNOWN_FAILURES failed or timed out.
 set -uo pipefail
 
@@ -39,6 +40,25 @@ is_known() {
     return 1
 }
 
+run_once() {
+    local out="$1"
+    # shellcheck disable=SC2086 # MAKE_ARGs are whitespace separated by design
+    timeout -k 30 "$limit" make --no-print-directory "${extra[@]}" "$make_target" "${common[@]}" $args </dev/null 2>&1 | tee "$out"
+    rc=${PIPESTATUS[0]}
+    # Nested timeouts run in their own process groups; do not let a stray
+    # emulator from a killed target disturb the next one.
+    pkill -KILL -x ish 2>/dev/null || true
+    if [ "$rc" -eq 0 ]; then
+        result=PASS
+    elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        result=TIMEOUT
+    elif grep -q '^BLOCKER:' "$out"; then
+        result=SKIP
+    else
+        result=FAIL
+    fi
+}
+
 while read -r target limit args; do
     case "$target" in '' | '#'*) continue ;; esac
     args="${args//@WS@/$ws}"
@@ -51,22 +71,16 @@ while read -r target limit args; do
     log="$reports/logs/$target.log"
     echo "::group::$target (limit ${limit}s)"
     start=$(date +%s)
-    # shellcheck disable=SC2086 # MAKE_ARGs are whitespace separated by design
-    timeout -k 30 "$limit" make --no-print-directory "${extra[@]}" "$make_target" "${common[@]}" $args </dev/null 2>&1 | tee "$log"
-    rc=${PIPESTATUS[0]}
-    seconds=$(($(date +%s) - start))
-    # Nested timeouts run in their own process groups; do not let a stray
-    # emulator from a killed target disturb the next one.
-    pkill -KILL -x ish 2>/dev/null || true
-    if [ "$rc" -eq 0 ]; then
-        result=PASS
-    elif [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-        result=TIMEOUT
-    elif grep -q '^BLOCKER:' "$log"; then
-        result=SKIP
-    else
-        result=FAIL
+    run_once "$log"
+    if [ "$result" = FAIL ] && ! is_known "$target"; then
+        # Several targets are concurrency stress tests. Rerun an unexpected
+        # failure once; a pass on retry is reported as FLAKY, with both logs kept.
+        echo "$target failed; running it once more"
+        mv "$log" "${log%.log}.first.log"
+        run_once "$log"
+        [ "$result" = PASS ] && result=FLAKY
     fi
+    seconds=$(($(date +%s) - start))
     echo "::endgroup::"
     echo "$target: $result in ${seconds}s (exit $rc)"
     printf '%s\t%s\t%s\t%s\n' "$target" "$result" "$seconds" "$rc" >>"$tsv"
@@ -90,10 +104,12 @@ status=0
     fi
     tail -n +2 "$tsv" | while IFS=$'\t' read -r target result seconds rc; do
         case "$result" in PASS) continue ;; esac
+        log="$reports/logs/$target.log"
+        [ "$result" = FLAKY ] && log="$reports/logs/$target.first.log"
         echo "<details><summary><code>$target</code>: $result (exit $rc), last lines</summary>"
         echo
         echo '```'
-        grep -v '^::' "$reports/logs/$target.log" | tail -n 25 | cut -c1-300
+        grep -v '^::' "$log" | tail -n 25 | cut -c1-300
         echo '```'
         echo
         echo "</details>"
