@@ -162,6 +162,15 @@ int main(int argc, char **argv) {
     fill(a);
     CHECK(chdir(a) == 0, "chdir");
     expect("lazy with the working directory", a, MNT_DETACH, "ok", false);
+    // A file made relative to that working directory goes into the detached
+    // tmpfs on Linux, or fails; it must not land in the directory below.
+    int made = open("after-detach", O_WRONLY | O_CREAT, 0644);
+    if (made >= 0)
+        close(made);
+    char below[400];
+    snprintf(below, sizeof below, "%s/after-detach", a);
+    CHECK(stat(below, &st) < 0 && errno == ENOENT, "a file made in a detached working directory is in %s", a);
+    unlink(below);
     CHECK(chdir("/") == 0, "chdir /");
 
     // MNT_FORCE on an idle tmpfs is a plain unmount.

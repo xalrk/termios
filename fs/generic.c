@@ -151,6 +151,12 @@ struct fd *generic_open(const char *path, int flags, int mode) {
 }
 
 int generic_getpath(struct fd *fd, char *buf) {
+    // Paths are resolved as strings. A lazily unmounted mount no longer has
+    // a path: one built from its old mount point would name whatever is
+    // there now, so a working directory or directory descriptor left inside
+    // it resolves nothing (Linux would resolve inside the detached tree).
+    if (fd->mount != NULL && fd->mount->detached)
+        return _ENOENT;
     int err = fd->mount->fs->getpath(fd, buf);
     if (err < 0)
         return err;
