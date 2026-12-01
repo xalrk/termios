@@ -260,7 +260,7 @@ jobs:
             else
               # Same target with the base build, to separate new failures
               # from ones the base already has.
-              if timeout 900 make "$t" RELEASE_BUILD_DIR="$RUNNER_TEMP/base/build" \
+              if timeout 900 make -C "$RUNNER_TEMP/base" "$t" RELEASE_BUILD_DIR=build \
                   DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
                   REPORT_DIR="$OUT/make" >"$OUT/regress-base-$t.log" 2>&1; then
                 r="FAIL (base passes)"; status=1
