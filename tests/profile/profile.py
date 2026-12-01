@@ -27,8 +27,8 @@ PRELUDE = f"export PATH={PATH} HOME=/root LANG=C.UTF-8 TERM=dumb NO_COLOR=1; cd 
 # The guest kernel adds these to every node and bun execve (kernel/exec.c);
 # the native runs add them explicitly so both sides run the same engine mode.
 NODE_GUEST_FLAGS = "--jitless --no-lazy --max-old-space-size=512"
-JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 "
-                 "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0")
+JSC_GUEST_ENV = ("BUN_JSC_numberOfGCMarkers=1 BUN_JSC_useConcurrentGC=0 BUN_JSC_useFTLJIT=0 "
+                 "JSC_numberOfGCMarkers=1 JSC_useConcurrentGC=0 JSC_useFTLJIT=0")
 NODE_JIT_FLAGS = "--no-lazy --max-old-space-size=512"
 # A large, generic, open-source download (Node.js release tarball, 30 MB).
 DOWNLOAD_URL = "https://nodejs.org/dist/v24.14.1/node-v24.14.1-linux-arm64.tar.xz"
@@ -92,7 +92,8 @@ WORKLOADS = [
 # (--only): the JIT tiers compile in the guest, so their cost and payoff differ
 # from native. Not part of the default profile run.
 JSC_VARIANTS = [("nojit", "BUN_JSC_useJIT=0"), ("nodfg", "BUN_JSC_useDFGJIT=0"),
-                ("noftl", "BUN_JSC_useFTLJIT=0"), ("noconc", "BUN_JSC_useConcurrentJIT=0")]
+                ("noftl", "BUN_JSC_useFTLJIT=0"), ("ftl", "BUN_JSC_useFTLJIT=1"),
+                ("noconc", "BUN_JSC_useConcurrentJIT=0")]
 OPTIONAL_WORKLOADS = [
     (f"jsc-{kind}-{name}", "jsc", f"{env} {cmd}", None, timeout)
     for kind, cmd, timeout in (("cpu", "bun cpu.js 400", 600),
