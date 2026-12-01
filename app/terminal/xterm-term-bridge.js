@@ -9,8 +9,36 @@
  * the xterm.js renderer instead of Ghostty WebGL/Canvas2D.
  */
 
+// Pure helpers, kept free of DOM and xterm.js so tests/terminal can load this
+// file with plain node.
+const TerminalBridgeHelpers = (() => {
+    'use strict';
+
+    const PASTE_START = '\x1b[200~';
+    const PASTE_END = '\x1b[201~';
+
+    // Text as a terminal paste: line breaks become CR, like a typed Enter.
+    // In bracketed paste mode the text is wrapped in paste markers, and any
+    // markers inside it are dropped so pasted text cannot end the paste
+    // early and have the rest run as typed commands.
+    function preparePaste(text, bracketed) {
+        let data = String(text ?? '').replace(/\r\n|\n/g, '\r');
+        if (!bracketed)
+            return data;
+        data = data.split(PASTE_START).join('').split(PASTE_END).join('');
+        return PASTE_START + data + PASTE_END;
+    }
+
+    return {preparePaste};
+})();
+
+if (typeof module === 'object' && module.exports)
+    module.exports = TerminalBridgeHelpers;
+
 (async () => {
     'use strict';
+    if (typeof window === 'undefined')
+        return;
 
     window.exports = {
         write() {},
@@ -250,6 +278,14 @@
             term.clear();
             term.scrollToBottom();
             scheduleScrollSync();
+        },
+        paste(text) {
+            const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);
+            if (data.length > 0)
+                native.sendInput(data);
+            term.scrollToBottom();
+            scheduleScrollSync();
+            return true;
         },
         setUserGesture() {},
         setAccessibilityEnabled() {},

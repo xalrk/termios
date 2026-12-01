@@ -470,9 +470,26 @@ static BOOL consumeStickyKey(UIButton *key) {
 
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
-    if (string) {
-        [self insertText:string];
+    if (string.length == 0)
+        return;
+    // The web view knows whether the program asked for bracketed paste.
+    NSData *json = self.terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string] options:0 error:nil] : nil;
+    if (json == nil) {
+        [self sendPastedText:string];
+        return;
     }
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    __weak TerminalView *weakSelf = self;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.paste.apply(null, %@)", args]
+                            completionHandler:^(id result, NSError *error) {
+        if (error != nil || ![result isKindOfClass:NSNumber.class] || ![result boolValue])
+            [weakSelf sendPastedText:string];
+    }];
+}
+
+- (void)sendPastedText:(NSString *)string {
+    string = [string stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\r"];
+    [self sendString:[string stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"]];
 }
 
 - (void)copy:(id)sender {
