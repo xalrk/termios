@@ -180,11 +180,14 @@ jobs:
           done
           # Device keys: Secure Enclave with a passcode-bound access class. The
           # simulator build has the software-key path instead, never the device.
-          dev=build/app-compile/iphoneos-HostBusAgent.m.o sim=build/app-compile/iphonesimulator-HostBusAgent.m.o
-          nm -u "$dev" | grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly || status=1
-          ! nm -u "$dev" | grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly || status=1
-          nm -u "$sim" | grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly || status=1
-          ! nm -u "$sim" | grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly || status=1
+          # (Symbol lists are read first: grep -q closing a pipe early would
+          # fail the pipeline under pipefail.)
+          dev=$(nm -u build/app-compile/iphoneos-HostBusAgent.m.o)
+          sim=$(nm -u build/app-compile/iphonesimulator-HostBusAgent.m.o)
+          grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly <<<"$dev" || { echo "device: no passcode class"; status=1; }
+          ! grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly <<<"$dev" || { echo "device: software path"; status=1; }
+          grep -q _kSecAttrAccessibleWhenUnlockedThisDeviceOnly <<<"$sim" || { echo "simulator: no software path"; status=1; }
+          ! grep -q _kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly <<<"$sim" || { echo "simulator: device path"; status=1; }
           if grep -E 'app/(HostBus[A-Za-z]*|GuestPolicyCore)\.[cm]:[0-9]+:[0-9]+: (warning|error)' build/app-compile/log.txt; then
             status=1
           fi
