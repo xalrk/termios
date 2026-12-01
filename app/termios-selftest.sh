@@ -298,6 +298,8 @@ c_app_group() {
     resolves=$(facts | json_value resolves)
     if [ "$resolves" = true ] && [ "$groups" != "[]" ]; then
         pass "$groups resolves"
+    elif [ "$(facts | json_value simulator)" = true ]; then
+        skip "in the simulator, app-group entitlements are not applied as on a device (groups $groups, container resolves: $resolves)"
     else
         fail "groups $groups, container resolves: $resolves"
     fi

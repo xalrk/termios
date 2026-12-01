@@ -137,6 +137,8 @@ static NSString *const console_script =
 @property CFTimeInterval started;
 @property BOOL loadDone;
 @property BOOL readySignalled;
+@property BOOL titleAsked;
+@property NSString *titleFallback;
 @property BOOL closing;
 @property (copy) void (^finish)(int);
 - (void)close;
@@ -327,9 +329,30 @@ static NSString *const console_script =
 - (void)signalReady {
     if (self.readySignalled)
         return;
+    // WKWebView's title property can still be empty right after the load
+    // (seen in the simulator); then the document is asked directly, for at
+    // most a second.
+    if (self.webView.title.length == 0 && !self.titleAsked && self.run.error == nil) {
+        self.titleAsked = YES;
+        __block BOOL answered = NO;
+        void (^finish)(id) = ^(id title) {
+            if (answered)
+                return;
+            answered = YES;
+            self.titleFallback = [title isKindOfClass:NSString.class] ? title : nil;
+            [self signalReady];
+        };
+        [self.webView evaluateJavaScript:@"document.title" completionHandler:^(id title, NSError *error) {
+            finish(title);
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            finish(nil);
+        });
+        return;
+    }
     self.readySignalled = YES;
     self.run.finalURL = self.webView.URL.absoluteString;
-    self.run.title = self.webView.title;
+    self.run.title = self.webView.title.length > 0 ? self.webView.title : self.titleFallback ?: self.webView.title;
     dispatch_semaphore_signal(self.run.ready);
     if (self.run.closeWhenDone)
         [self close];
