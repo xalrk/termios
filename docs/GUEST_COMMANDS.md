@@ -13,11 +13,15 @@ termios web open --headless http://127.0.0.1:8000/ && termios web text h1
 termios SUBCOMMAND -h         # options of a subcommand
 ```
 
-An unknown subcommand prints the list and exits 2. Each subcommand is also
-available as a hyphenated command, `termios-info`, `termios-open`,
-`termios-notify`: and so on, and `xdg-open` reaches `termios open`; these take
-the same options and give the same exit statuses, but the subcommand form is
-the preferred one. No package in the Alpine repositories installs an
+An unknown subcommand prints the list and exits 2. The older subcommands are
+also available as hyphenated commands: `termios-version`, `termios-info`,
+`termios-open`, `termios-notify`, `termios-keepalive`, `termios-share`,
+`termios-open-in`, `termios-dialog`, `termios-say`, `termios-haptic`,
+`termios-shortcut`, `termios-preview` and `termios-install-ipa`, and
+`xdg-open` reaches `termios open`. These take the same options and give the
+same exit statuses; the newer subcommands exist only in the subcommand form,
+which is the preferred one everywhere. A command given more than 1,024
+arguments exits 2. No package in the Alpine repositories installs an
 executable named `termios`; the name otherwise belongs to the C header
 `<termios.h>` and its manual page, termios(3), which `man termios` still
 shows.

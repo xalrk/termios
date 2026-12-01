@@ -54,6 +54,8 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
 NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void);
 #define GUEST_FEATURES_VERSION 1
+// Commands refuse more arguments than this (status 2).
+#define GUEST_ARGUMENT_LIMIT 1024
 // Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
 // timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);

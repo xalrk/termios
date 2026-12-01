@@ -411,6 +411,11 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
         int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) guest_file;
     const struct guest_command *command = context;
+    // Handlers keep an array of argc pointers on the guest thread's stack.
+    if (argc > GUEST_ARGUMENT_LIMIT) {
+        dprintf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
+        return GUEST_EXIT_USAGE;
+    }
     return guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd);
 }
 
