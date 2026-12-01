@@ -777,13 +777,17 @@ char *guest_display_escape(const char *input, size_t max_chars) {
         width += unit_width(out.data + units[i], units[i + 1] - units[i]);
     if (max_chars >= 3 && width > max_chars) {
         size_t budget = (max_chars - 1) / 2, head = 0, used = 0;
-        while (head < unit_count && used + unit_width(out.data + units[head], units[head + 1] - units[head]) <= budget)
-            used += unit_width(out.data + units[head], units[head + 1] - units[head]), head++;
+        while (head < unit_count && used + unit_width(out.data + units[head], units[head + 1] - units[head]) <= budget) {
+            used += unit_width(out.data + units[head], units[head + 1] - units[head]);
+            head++;
+        }
         budget = max_chars - 1 - used;
         size_t tail = unit_count;
         used = 0;
-        while (tail > head && used + unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]) <= budget)
-            used += unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]), tail--;
+        while (tail > head && used + unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]) <= budget) {
+            used += unit_width(out.data + units[tail - 1], units[tail] - units[tail - 1]);
+            tail--;
+        }
         struct text cut = {0};
         text_append(&cut, out.data, units[head]);
         text_append(&cut, "\xe2\x80\xa6", 3);
