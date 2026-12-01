@@ -65,6 +65,8 @@ rm -rf "$stage"
 mkdir -p "$stage/bench/repo"
 cp "$here"/workloads/* "$stage/bench/"
 python3 -I "$here/gen-bundle.py" "$stage/bench/bundle.mjs" "$bundle_mib"
+head -c 8000000 "$stage/bench/bundle.mjs" >"$stage/bench/part8m.txt"
+head -c 2000000 "$stage/bench/bundle.mjs" >"$stage/bench/part2m.txt"
 tar -C "$src" --exclude=.git --exclude='./build*' --exclude='./*-fakefs' --exclude=./profile-out -cf - . |
     tar -C "$stage/bench/repo" -xf -
 (

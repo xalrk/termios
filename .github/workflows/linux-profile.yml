@@ -123,6 +123,15 @@ jobs:
             --out "$OUT" --event "$PERF_EVENT" --freq 499 ${ONLY:+--only "$ONLY"}
           cp "$RUNNER_TEMP/guest/guest.json" "$OUT/"
 
+      - name: Diagnose the ripgrep abort
+        if: always()
+        run: |
+          # rg aborts in the guest (SIGABRT before any output). Keep the last
+          # system calls it made for the census.
+          ISH_SYSTRACE=1 timeout 120 build-prof/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+            'cd /bench && rg -j1 -c static /bench/repo/README.md; echo status=$?' > "$OUT/rg-systrace.txt" 2>&1 || true
+          tail -60 "$OUT/rg-systrace.txt"
+
       - name: Analyse
         if: always()
         run: |

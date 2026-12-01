@@ -67,8 +67,9 @@ WORKLOADS = [
      "cd /bench/repo && git status --porcelain | wc -l && git status --porcelain | wc -l", None, 300),
     ("git-log", "tools",
      "cd /bench/history && git log --oneline | wc -l && git log -p -n 40 | wc -c", None, 600),
-    ("pigz", "compress", "head -c 8000000 /bench/bundle.mjs | pigz -p 1 -6 | pigz -d | wc -c", None, 600),
-    ("zstd", "compress", "head -c 8000000 /bench/bundle.mjs | zstd -q -3 -T1 | zstd -q -d | wc -c", None, 600),
+    ("pigz", "compress", "pigz -p 1 -6 -c part8m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz | wc -c", None, 600),
+    ("zstd", "compress", "zstd -q -3 -T1 -c part8m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst | wc -c",
+     None, 600),
     ("curl-https", "network", f"curl -sS -o /dev/null -w '%{{size_download}} %{{speed_download}}\\n' {DOWNLOAD_URL}",
      None, 600),
     ("ripgrep", "tools",
@@ -87,11 +88,14 @@ WORKLOADS = [
 # Smaller runs for the exact block profile (every block entry goes through the
 # C dispatcher there, so it is several times slower).
 HLE_WORKLOADS = [
+    # The first status after the tree was copied in re-hashes every file
+    # (stat data differs); the second one sees a refreshed index.
+    ("git-status-cold", "cd /bench/repo && git status --porcelain | wc -l"),
     ("git-status", "cd /bench/repo && git status --porcelain | wc -l"),
     ("git-log", "cd /bench/history && git log --oneline | wc -l && git log -p -n 20 | wc -c"),
     ("ripgrep", "rg -j1 -c static /bench/repo | wc -l"),
-    ("pigz", "head -c 2000000 /bench/bundle.mjs | pigz -p 1 -6 | pigz -d | wc -c"),
-    ("zstd", "head -c 2000000 /bench/bundle.mjs | zstd -q -3 -T1 | zstd -q -d | wc -c"),
+    ("pigz", "pigz -p 1 -6 -c part2m.txt > /tmp/p.gz && pigz -d -c /tmp/p.gz | wc -c"),
+    ("zstd", "zstd -q -3 -T1 -c part2m.txt > /tmp/p.zst && zstd -q -d -c /tmp/p.zst | wc -c"),
     ("curl-https", f"curl -sS -o /dev/null -w '%{{size_download}}\\n' {SMALL_DOWNLOAD_URL}"),
     ("startup-node-eval", "node -e 'console.log(1)'"),
     ("startup-bun-eval", "bun -e 'console.log(1)'"),

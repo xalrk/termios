@@ -90,7 +90,7 @@ class Elf:
                 best[v] = (sz, n)
         self.syms = sorted((v, sz, n) for v, (sz, n) in best.items())
         self.sym_addrs = [s[0] for s in self.syms]
-        self.starts = sorted(set(self.starts) | set(self.sym_addrs))
+        self.starts = sorted(set(self.starts))
 
     def _eh_frame_hdr(self, data, off, vaddr):
         version, ptr_enc, count_enc, table_enc = data[off:off + 4]
@@ -114,17 +114,19 @@ class Elf:
         return None
 
     def name(self, va):
+        """Exported or local symbol covering va; otherwise the unwind-table
+        function start (fn@ADDR); otherwise code after the nearest symbol."""
         i = bisect.bisect_right(self.sym_addrs, va) - 1
         if i >= 0:
             v, sz, n = self.syms[i]
-            if sz and v <= va < v + sz:
+            if (sz and v <= va < v + sz) or (not sz and va == v):
                 return n
         j = bisect.bisect_right(self.starts, va) - 1
-        if j >= 0:
-            start = self.starts[j]
-            if i >= 0 and self.syms[i][0] == start:
-                return self.syms[i][2]
+        start = self.starts[j] if j >= 0 else None
+        if start is not None and (i < 0 or start >= self.syms[i][0]):
             return f"fn@{start:#x}"
+        if i >= 0:
+            return f"unnamed after {self.syms[i][2]}"
         return "?"
 
 
