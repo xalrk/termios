@@ -10,6 +10,9 @@ on:
       - 'kernel/hostbus.*'
       - 'tools/guest/termios-bus/**'
       - 'tests/arm64/hostbus/**'
+      - 'app/HostBus*'
+      - 'app/GuestPolicyCore.*'
+      - 'app/RootfsPatch.bundle/**'
       - '.github/workflows/hostbus-tests.yml'
 
 permissions:
