@@ -2,6 +2,15 @@ name: Kernel tests
 
 on:
   workflow_dispatch:
+    inputs:
+      repeat_open_unlink:
+        description: Run only the open-unlink race test, this many times in each lane (0 runs the full suite)
+        required: false
+        default: '0'
+      open_unlink_baseline:
+        description: With repeat_open_unlink, also run open-unlink.c from this commit for comparison
+        required: false
+        default: ''
   push:
     branches:
       - feature/kernel-fixes
@@ -17,6 +26,7 @@ concurrency:
 jobs:
   test:
     name: Build and run kernel regression targets
+    if: ${{ !inputs.repeat_open_unlink || inputs.repeat_open_unlink == '0' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
@@ -139,6 +149,7 @@ jobs:
     # The same fixtures against the runtime built from a commit without the
     # fixes, to show each fixture fails there. Informational: never fails.
     name: Fixtures against ${{ matrix.label }}
+    if: ${{ !inputs.repeat_open_unlink || inputs.repeat_open_unlink == '0' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
@@ -218,3 +229,68 @@ jobs:
           path: before-logs
           if-no-files-found: ignore
           retention-days: 14
+
+  open-unlink-repeat:
+    name: Repeat the open-unlink race test
+    if: ${{ inputs.repeat_open_unlink && inputs.repeat_open_unlink != '0' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      CC: clang
+      DEBIAN_SUITE: trixie
+      REPEAT: ${{ inputs.repeat_open_unlink }}
+      BASELINE: ${{ inputs.open_unlink_baseline }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar \
+            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring
+
+      - name: Build release
+        run: make build-arm64-linux
+
+      - name: Build Debian fakefs
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/debian-root"
+          sudo debootstrap --arch=arm64 --variant=minbase \
+            --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+            --include=busybox,python3 \
+            "$DEBIAN_SUITE" "$work" http://deb.debian.org/debian
+          sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/*'
+          sudo tar --numeric-owner -C "$work" -cf "$RUNNER_TEMP/debian.tar" .
+          sudo chmod a+r "$RUNNER_TEMP/debian.tar"
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/debian.tar" debian-arm64-fakefs
+          sudo rm -rf "$work" "$RUNNER_TEMP/debian.tar"
+
+      - name: Repeat the test
+        run: |
+          set -eu
+          case "$REPEAT" in *[!0-9]*) echo "repeat_open_unlink must be a number" >&2; exit 2;; esac
+          baseline=
+          if [ -n "$BASELINE" ]; then
+            case "$BASELINE" in *[!0-9a-f]*) echo "open_unlink_baseline must be a commit id" >&2; exit 2;; esac
+            git fetch --no-tags --depth=1 origin "$BASELINE"
+            baseline="$RUNNER_TEMP/open-unlink-baseline.c"
+            git show FETCH_HEAD:tests/arm64/upstream/open-unlink.c > "$baseline"
+          fi
+          echo "CPUs: $(nproc)"
+          status=0
+          ISH_BIN="$PWD/build-arm64-linux/ish" ROOTFS="$PWD/debian-arm64-fakefs" NATIVE_N=$((REPEAT * 4)) \
+            tests/arm64/upstream/repeat-open-unlink.sh "$REPEAT" $baseline > "$RUNNER_TEMP/repeat.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/repeat.log"
+          {
+            echo '## open-unlink race test, repeated'
+            echo
+            echo '```'
+            grep -E '^(native|guest)|^  ' "$RUNNER_TEMP/repeat.log" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
