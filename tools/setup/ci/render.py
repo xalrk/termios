@@ -25,7 +25,9 @@ def secs(side):
 
 
 def mib(kib):
-    return '' if not kib else f'{kib / 1024:.0f}'
+    if kib is None or kib == '':
+        return ''
+    return f'{kib / 1024:.1f}' if kib < 10240 else f'{kib / 1024:.0f}'
 
 
 def ratio(g, n):
