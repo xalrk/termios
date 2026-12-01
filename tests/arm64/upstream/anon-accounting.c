@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <errno.h>
 #include <pthread.h>
@@ -10,9 +11,13 @@
 #include "kernel/calls.h"
 #include "kernel/memory.h"
 #include "kernel/mm.h"
+#include "emu/tlb.h"
 #include "fs/real.h"
 static bool fail_data, fail_map, fail_protect, align_maps;
 static int fail_maps;
+// MADV_DONTNEED of this page while the next host mapping is made (another
+// thread taking the write lock while a lazy commit has dropped the read lock).
+static page_t discard_on_map;
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t n) {
     if (fail_data && n == sizeof(struct data)) { fail_data = false; return NULL; }
@@ -22,6 +27,11 @@ void *__real_mmap64(void *, size_t, int, int, int, off_t);
 void *__wrap_mmap64(void *a, size_t n, int p, int f, int fd, off_t o) {
     if (fail_map) { fail_map = false; errno = ENOMEM; return MAP_FAILED; }
     if (fail_maps > 0) { fail_maps--; errno = ENOMEM; return MAP_FAILED; }
+    if (discard_on_map) {
+        page_t page = discard_on_map;
+        discard_on_map = 0;
+        assert(mem_discard_pages(current->mem, page, 1) == 0);
+    }
     if (align_maps && a == NULL) {
         // Simulated 16 KiB host pages: backings aligned like real ones.
         size_t extra = 1 << 16;
@@ -339,6 +349,28 @@ int main(void) {
     assert(pt_unmap_always(current->mem, 0xa0, 16) == 0); count(0);
     align_maps = false;
     real_page_size = saved_page_size;
+    // A cross-page store whose second page commits a lazy window drops the
+    // memory lock; a MADV_DONTNEED of the first page in that gap uncharges
+    // it, so the store must translate the first page again (and charge it)
+    // instead of writing through the old pointer.
+    assert(pt_map_lazy(current->mem, 0xc0, 32, P_READ | P_WRITE) == 0);
+    assert(user_write(0xcf000, &value, 1) == 0); count(1);
+    struct tlb *tlb = calloc(1, sizeof(*tlb));
+    assert(tlb != NULL);
+    tlb_refresh(tlb, &current->mem->mmu);
+    const char across[4] = {1, 2, 3, 4};
+    char back[4];
+    discard_on_map = 0xcf;
+    read_wrlock(&current->mem->lock);
+    assert(__tlb_write_cross_page(tlb, 0xd0000 - 2, across, 4));
+    read_wrunlock(&current->mem->lock);
+    assert(discard_on_map == 0);
+    assert(mem_pt(current->mem, 0xcf)->flags & P_CHARGED);
+    assert(mem_pt(current->mem, 0xd0)->flags & P_CHARGED);
+    count(2);
+    assert(user_read(0xd0000 - 2, back, 4) == 0 && memcmp(back, across, 4) == 0);
+    tlb_free(tlb);
+    assert(pt_unmap_always(current->mem, 0xc0, 32) == 0); count(0);
     puts("anon-accounting-actual-kernel-ok");
     return 0;
 }
