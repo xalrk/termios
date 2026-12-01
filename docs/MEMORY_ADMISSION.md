@@ -9,7 +9,7 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
 
 - `anon_page_count` counts charged anonymous 4KiB guest pages (`P_CHARGED`
   page-table entries): private pages once written, shared ones once mapped
-  accessible. Untouched mappings and lazy address reservations do not count.
+  (whatever their protection) or, in a lazy reservation, once committed. Untouched mappings and lazy address reservations do not count.
   Fork duplicates the charges of written pages; CoW replaces a charged
   mapping rather than charging it twice. See
   [when anonymous pages are charged](#when-anonymous-pages-are-charged).
@@ -54,8 +54,8 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
   pressure as one locked value. Available must not exceed allowance. Brake below
   10%; recover at 15%; critical pressure forces braking. These are experimental
   policy values, not cross-platform safety guarantees.
-- `pt_set_flags` admits positive logical deltas, refunds failed host protection,
-  and publishes each successful page before a later failure can return. It
+- `pt_set_flags` admits host backing bytes when an anonymous page gains access
+  (it charges no logical page), refunds failed host protection, and publishes each successful page before a later failure can return. It
   preserves current metadata, CoW, ptrace, stack and signal revalidation.
 
 The policy does not cover every host allocation: page-table nodes, executable
@@ -79,12 +79,13 @@ what they write. `/proc/meminfo` reports the counter as `AnonPages`, and
 | Operation | Effect on the counter |
 |---|---|
 | `mmap` private anonymous, any protection, with or without `MAP_NORESERVE` | none |
-| `mmap` `MAP_SHARED \| MAP_ANONYMOUS` with access | every page at once (Linux accounts shared memory when it is mapped; any alias may write it) |
+| `mmap` `MAP_SHARED \| MAP_ANONYMOUS`, any protection | every page at once (Linux accounts shared memory when it is created; any alias, such as a forked child after an `mprotect`, may write it) |
+| fault in a `MAP_SHARED \| MAP_NORESERVE` reservation | +1: that page alone is committed and charged |
 | first write to an uncharged page (store, system call, `ptrace`, CoW copy) | +1 |
 | `mprotect`, either direction | none: a written page keeps its contents and its charge |
-| `munmap`, `MAP_FIXED` replacement, `brk` shrink, `mremap` shrink | -1 per charged page removed |
+| `munmap`, `MAP_FIXED` replacement, `brk` shrink, `mremap` shrink | -1 per charged page removed (a `MAP_FIXED` that fails leaves the old mapping) |
 | `mremap` move | charges move with the contents |
-| `madvise(MADV_DONTNEED)` | written private pages become zero and are uncharged |
+| `madvise(MADV_DONTNEED)` | written private pages become zero and are uncharged; shared pages keep their contents and charge, as on Linux |
 | `madvise(MADV_FREE)` | none (pages stay until reclaimed, as on Linux before memory pressure) |
 | `fork` | +1 per charged page; reservations and unwritten pages are inherited without a charge |
 | `exec`, exit | all charges of the old address space are released |
@@ -103,10 +104,13 @@ Two refusals keep the cap meaningful:
   shared memory or hugetlb pages); for private memory it runs the OOM killer
   instead, which ends a process with an uncatchable `SIGKILL`. `SIGBUS` keeps
   the outcome of Linux (a program that does not handle it ends, and its
-  parent sees the signal) while a handler can still report the cause. A
-  system call that writes to such a page returns `EFAULT`. A write that loses
-  a race for the last page can also see `SIGBUS`, since each racing thread
-  reserves its page before one of them keeps it.
+  parent sees the signal) while a handler can still report the cause. If the
+  program blocks or ignores `SIGBUS`, it is unblocked and reset to its default
+  action first, as Linux's `force_sig_fault()` does, so the store cannot repeat
+  for ever. A fault in a lazy reservation that gets no host backing at all is
+  reported the same way. A system call that writes to such a page returns
+  `EFAULT`. Two threads first-writing the same page with one page left both
+  succeed: the one that loses the reservation sees the page already charged.
 
 When the counter frees up again, later writes succeed. Opt-in pressure
 admission still covers host backing: it admits the bytes of an accessible
@@ -120,7 +124,24 @@ neighbour with another protection. Linux maps the same window around a file
 page fault (`fault_around_bytes`). The extra pages are zero, cost no host
 memory until written, and are charged only by their own first write; the
 commit publishes no TLB invalidation, because no thread can hold a
-translation for a page that had none.
+translation for a page that had none. A shared reservation commits only the
+faulting page, since shared pages are charged when they get backing.
+
+Host protection of anonymous backing never becomes narrower than any guest
+page on it needs: when a guest page gains access, its whole host page becomes
+read-write, and the guest page flags and TLB enforce the guest protection. A
+16 KiB host page (iOS) backs four guest pages, so making one of them readable
+must not take write access from a written neighbour.
+
+When guest pages are unmapped but their backing survives (the rest of a
+window or mapping is still mapped), the host pages that no guest page uses any
+more are released (`MADV_DONTNEED`, `MADV_FREE_REUSABLE` on Darwin). A host
+page counts as unused only when every guest page on it was a private,
+non-CoW page removed by the same `munmap` (or `MAP_FIXED`, `brk`, `mremap`); on
+a 16 KiB host a page whose four guest pages go in different calls stays until
+the whole backing is unmapped. Pressure-admission debt of such a backing is
+held until then too. `MADV_DONTNEED` zeroes written pages in place and does not
+release host memory.
 
 ## Linux adapter
 
