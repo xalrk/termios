@@ -54,6 +54,11 @@ required for installation on an ordinary non-jailbroken device. App and embedded
 extension identifiers, entitlements and signing must agree with the installation
 method. No prebuilt IPA or sideloading support is promised.
 
+The GitHub Actions build also requests `com.apple.developer.kernel.increased-memory-limit`
+and `com.apple.developer.kernel.extended-virtual-addressing`. Whether a re-signed
+app keeps them depends on the signing tool and the developer account; the app works
+without them, and `native-probe` reports whether the running app has them.
+
 ## Meson libraries
 
 The ARM64 target runs the `Build Meson (ARM64)` shell phase. `app/xcode-meson.sh` creates a Darwin cross file for the active Xcode architectures and configures:
