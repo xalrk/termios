@@ -162,8 +162,9 @@ builds the samples natively in the official `alpine:3.24.2` container. Both
 used Alpine clang 22.1.3 and LLD 22.1.3.
 
 Times in seconds for the device variant on a 4-core Neoverse-N2 runner. The
-simulator variant took about the same time, and a second run differed by less
-than 10 percent except for the native `apk add`:
+simulator variant took about the same time. Guest times varied by less than
+5 percent between runs; native times under a second varied by up to 40 percent,
+so the ratios range from about 15 to 28:
 
 | Step | Native | Guest | Guest / native |
 |---|---:|---:|---:|
