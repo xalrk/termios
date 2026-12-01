@@ -13,8 +13,11 @@ Shows the system photo picker and copies the photos (videos with `-v`, either
 with `-a`) the user picks, up to `COUNT` (default 1, at most 50), into
 `DIRECTORY` in the guest, without overwriting existing files. The picker runs
 outside TermiOS and gives the app only what the user picks, so no photo
-library permission is involved. Prints `{"files": [...]}` with the guest
-paths; exits 1 when the picker is cancelled.
+library permission is involved. Prints `{"files": [...], "failed": N}` with
+the guest paths and the number of picked items that could not be copied;
+exits 1 when the picker is cancelled or none of the picked items could be
+copied. Picked photos keep their metadata, including the location where they
+were taken.
 
 ## termios camera
 
@@ -25,8 +28,11 @@ termios camera [-c] [-T SECONDS] [FILE.jpg | FILE.png]
 Takes a photo with the camera and saves it to `FILE` as JPEG, or PNG when the
 name ends in `.png`. With `-c` it also reads barcodes and QR codes in the
 photo and reports them; a file is then optional. The first use asks for camera
-access. Prints the file, its size, the image dimensions and, with `-c`, the
-`codes` found.
+access; with access refused, the command exits 1 instead of showing a black
+camera view, and a `FILE` in a directory that does not exist is refused
+before the camera opens. PNG photos are stored upright (PNG has no
+orientation flag; JPEG keeps it). Prints the file, its size, the image
+dimensions and, with `-c`, the `codes` found.
 
 ## termios contacts
 
@@ -46,7 +52,8 @@ termios scan [-T SECONDS] FILE.pdf
 ```
 
 Opens the system document scanner, which finds page edges and corrects
-perspective, and saves the scanned pages as a PDF.
+perspective, and saves the scanned pages as a PDF with pages 612 points (8.5
+inches) wide, one page in memory at a time after the scanner closes.
 
 ## termios ocr, termios barcode
 
@@ -61,6 +68,8 @@ and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
 language such as `en-US`. `barcode` prints each code's symbology and content.
 Boxes are fractions of the image, measured from the top left. This lets a
 program read a screenshot, for example one saved by `termios web snapshot`.
+Files are read up to 64 MiB; an image of more than 50 megapixels is decoded
+scaled down to about that size.
 
 ## termios record, termios listen, termios voices
 
