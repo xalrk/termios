@@ -203,7 +203,8 @@ if [ $HAVE_KEYGEN = 1 ]; then
     case_ 'sshd: openssh setup'; run termios-sshd setup --no-install --server openssh --listen 192.0.2.7 --port 2200 -y
     expect_rc 0; expect_err 'WARNING'; expect_out '192.0.2.7 port 2200'
     for line in 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitEmptyPasswords no' \
-                'PermitRootLogin prohibit-password' 'ListenAddress 192.0.2.7:2200' 'Subsystem sftp internal-sftp'; do
+                'PermitRootLogin prohibit-password' 'ListenAddress 192.0.2.7:2200' 'Subsystem sftp internal-sftp' \
+                'SetEnv PATH=/usr/local/sbin:/usr/local/bin:'; do
         expect_file "$TMP/state/sshd_config" "$line"
     done
     expect_no 'PRIVATE KEY'

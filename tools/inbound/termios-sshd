@@ -308,6 +308,8 @@ X11Forwarding no
 PermitTunnel no
 PrintMotd no
 ClientAliveInterval 30
+# Commands run without a login shell find programs in /usr/local too.
+SetEnv PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Subsystem sftp internal-sftp
 EOF
     chmod 600 "$cfg"
