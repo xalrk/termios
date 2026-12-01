@@ -188,6 +188,16 @@ struct tgroup {
     cond_t stopped_cond;
 
     struct tty *tty;
+    // itimer and posix_timers[] are guarded by timers_lock. Lock order:
+    // timers_lock, then a timer's own lock, then group->lock and
+    // sighand->lock. A timer callback runs holding its timer's lock and may
+    // take group->lock (send_signal does for SIGCONT and SIGKILL), so code
+    // holding group->lock must never wait for a timer's lock: the timer
+    // syscalls take timers_lock, never group->lock, around timer_set and
+    // timer_free. pids_lock is the exception: exit_tgroup waits for timer
+    // locks while holding it, so callbacks only ever trylock pids_lock
+    // (posix_timer_callback) or do not take it at all (the itimer).
+    lock_t timers_lock;
     struct timer *itimer;
 #define TIMERS_MAX 16
     struct posix_timer posix_timers[TIMERS_MAX];

@@ -6,7 +6,7 @@
 //
 // Run as init under iSH: the main thread forks a child that blocks, starts a
 // second thread and exits alone; the second thread then ends the process.
-// The runner checks that iSH exits 0, promptly.
+// The runner checks that iSH exits promptly with the process's status, 7.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -20,7 +20,7 @@ static void *last_thread(void *arg) {
     usleep(100 * 1000);
     printf("init-thread-exit-ok\n");
     fflush(stdout);
-    syscall(SYS_exit_group, 0);
+    syscall(SYS_exit_group, 7);
     return NULL;
 }
 

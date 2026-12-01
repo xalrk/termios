@@ -12,6 +12,8 @@
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -528,6 +530,39 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
         err = openat(mount->root_fd, fix_path(path), O_CREAT|O_EXCL|O_RDONLY, mode & ~S_IFMT);
         if (err >= 0)
             err = close(err);
+    } else if (S_ISSOCK(mode)) {
+        // The node only names a guest AF_UNIX socket (its identity is the
+        // inode; see unix_socket_get), so make a real one. Linux lets anyone
+        // mknod a socket; where that is refused, binding a throwaway socket
+        // to the name leaves the same node behind.
+#if defined(__APPLE__)
+        // Host mknodat() exists only from iOS 16 and macOS 13, and Darwin
+        // refuses socket nodes to non-root anyway: always bind.
+        err = -1;
+        errno = EPERM;
+#else
+        err = mknodat(mount->root_fd, fix_path(path), S_IFSOCK | (mode & 0777), 0);
+#endif
+        if (err < 0 && errno == EPERM) {
+            struct sockaddr_un addr = {.sun_family = AF_UNIX};
+            const char *name = fix_path(path);
+            int sock = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (sock < 0)
+                return errno_map();
+            lock_fchdir(mount->root_fd);
+            if (strlen(name) < sizeof(addr.sun_path)) {
+                strcpy(addr.sun_path, name);
+                err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+                if (err == 0)
+                    err = chmod(name, mode & 0777);
+            } else {
+                errno = ENAMETOOLONG;
+            }
+            unlock_fchdir();
+            int saved = errno;
+            close(sock);
+            errno = saved;
+        }
     } else {
         return _EPERM;
     }
