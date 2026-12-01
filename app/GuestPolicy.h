@@ -31,6 +31,11 @@ int guest_policy_request(enum guest_capability capability, const char *target, c
 // The same, printing "NAME: denied by policy (...)" on fd when denied.
 int guest_policy_check(int fd, const char *name, enum guest_capability capability, const char *target,
         const char *detail);
+// The same, with a detail made of labelled rows ("Name: value") separated by
+// GUEST_POLICY_ROW, each shown on its own line. Values must not contain the
+// separator (pass them through guest_clean_line).
+int guest_policy_check_rows(int fd, const char *name, enum guest_capability capability, const char *target,
+        const char *rows);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
 
@@ -101,7 +106,11 @@ struct guest_prompt {
     bool idn;                // the host is an international domain name
     bool insecure;           // plain http
     bool test;               // from termios-permissions test; grants nothing
+    bool rows;               // detail holds labelled rows separated by GUEST_POLICY_ROW
 };
+
+// Separates the rows of a detail passed to guest_policy_check_rows.
+#define GUEST_POLICY_ROW "\x1e"
 
 // Runs on the requesting guest thread; shows the prompt on the main thread and
 // waits for an answer, a timeout or cancellation.

@@ -552,10 +552,17 @@ int guest_install_ipa_main(int argc, char **argv, int stdin_fd, int stdout_fd, i
             @"version": [version isKindOfClass:NSString.class] ? guest_clean_line(version, 50) : [NSNull null],
             @"size": @(size), @"sha256": digest, @"via": method, @"installers": installed_handlers(),
         } mutableCopy];
-        int denied = guest_policy_check(stderr_fd, name, [method isEqualToString:@"share"] ? GUEST_CAP_OPEN_IN :
-                GUEST_CAP_INSTALL, "", [NSString stringWithFormat:@"%@ %@ %@, %lld bytes, SHA-256 %@..., via %@%@", bundle,
-                summary[@"name"], summary[@"version"], size, [digest substringToIndex:12], method,
-                launch ? @", then starts it" : @""].UTF8String);
+        // One labelled row per field, so a long name cannot imitate the rest.
+        NSString *rows = [@[
+            [@"Name: " stringByAppendingString:[summary[@"name"] isKindOfClass:NSString.class] ? summary[@"name"] : @"(none)"],
+            [@"Version: " stringByAppendingString:[summary[@"version"] isKindOfClass:NSString.class] ? summary[@"version"] : @"(none)"],
+            [@"Bundle ID: " stringByAppendingString:bundle],
+            [NSString stringWithFormat:@"Size: %lld bytes", size],
+            [NSString stringWithFormat:@"SHA-256: %@...", [digest substringToIndex:12]],
+            [NSString stringWithFormat:@"Through: %@%@", method, launch ? @", then starts it" : @""],
+        ] componentsJoinedByString:@GUEST_POLICY_ROW];
+        int denied = guest_policy_check_rows(stderr_fd, name, [method isEqualToString:@"share"] ? GUEST_CAP_OPEN_IN :
+                GUEST_CAP_INSTALL, "", rows.UTF8String);
         if (denied) {
             close(package);
             guest_remove_temporary(copy);

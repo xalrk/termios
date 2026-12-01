@@ -64,7 +64,7 @@ static __thread char last_denial[512];
 static __thread unsigned thread_requests;
 // Set by the URL helpers for the prompt they lead to.
 static __thread struct {
-    bool idn, insecure;
+    bool idn, insecure, rows;
 } url_context;
 
 static double now(void) {
@@ -430,6 +430,7 @@ static int request(enum guest_capability capability, const char *target, const c
                         .idn = url_context.idn,
                         .insecure = url_context.insecure,
                         .test = test,
+                        .rows = url_context.rows,
                     };
                     answer = prompt_handler(&prompt);
                     asked = true;
@@ -437,7 +438,7 @@ static int request(enum guest_capability capability, const char *target, const c
                 pthread_mutex_unlock(&prompt_lock);
             }
         }
-        url_context.idn = url_context.insecure = false;
+        url_context.idn = url_context.insecure = url_context.rows = false;
 
         if (!asked) {
             bool allowed = decision.verdict == GUEST_VERDICT_ALLOW;
@@ -470,6 +471,12 @@ static int request(enum guest_capability capability, const char *target, const c
 
 int guest_policy_request(enum guest_capability capability, const char *target, const char *detail) {
     return request(capability, target, detail, false, NULL);
+}
+
+int guest_policy_check_rows(int fd, const char *name, enum guest_capability capability, const char *target,
+        const char *rows) {
+    url_context.rows = true;
+    return guest_policy_check(fd, name, capability, target, rows);
 }
 
 int guest_policy_check(int fd, const char *name, enum guest_capability capability, const char *target,
