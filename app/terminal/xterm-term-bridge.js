@@ -538,9 +538,15 @@ if (typeof module === 'object' && module.exports)
     // Window title (OSC 0 and 2), for the session's tab.
     term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
     // The bell, for the session overview and an optional notification.
+    // At most one bell message per 250 ms, so a flood of BEL bytes cannot
+    // swamp the app.
+    let lastBell = 0;
     term.onBell(() => {
-        if (!replaying)
-            native.bell(true);
+        const now = Date.now();
+        if (replaying || now - lastBell < 250)
+            return;
+        lastBell = now;
+        native.bell(true);
     });
     // Current directory (OSC 7), kept per session.
     term.parser.registerOscHandler(7, (data) => {

@@ -602,6 +602,8 @@ static const NSUInteger kMaximumSessions = 9;
 }
 
 - (void)markSession:(TerminalSession *)session needsAttention:(NSString *)reason {
+    if ([session.attentionReason isEqualToString:reason])
+        return;
     session.attentionReason = reason;
     [self reloadSessionStrip];
 }

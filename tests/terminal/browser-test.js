@@ -420,9 +420,17 @@ async function main() {
             await waitFor('prompt state', async () => (await props('shellState')).pop() === 'B');
             await write(`ls\r\n${ESC}]133;C\x07`);
             await waitFor('running state', async () => (await props('shellState')).pop() === 'C');
+            // A flood of bells gives a bounded number of messages.
+            await clear();
+            await devtools.evaluate(`exports.write('\x07'.repeat(20000))`);
+            await settle();
+            if ((await named('bell')).length > 2)
+                throw new Error(`${(await named('bell')).length} bell messages for a flood`);
+            await sleep(300);
+            await clear();
             await devtools.evaluate(`exports.replay('\x07')`);
             await settle();
-            expectEqual((await named('bell')).length, 1, 'replayed bells are quiet');
+            expectEqual((await named('bell')).length, 0, 'replayed bells are quiet');
             await write(`${ESC}c`);
             await settle();
         });
