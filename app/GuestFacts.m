@@ -23,6 +23,7 @@
 #include <unistd.h>
 #import "AppGroup.h"
 #import "GuestCommandsSupport.h"
+#import "KeepAlive.h"
 #include "LocationKeepAlive.h"
 
 // The entitlements embedded in the app's own code signature.
@@ -205,7 +206,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         struct location_keepalive_state keepalive;
         location_keepalive_get(&keepalive);
         facts[@"location"] = location_state(keepalive.authorization);
-        facts[@"keepalive"] = @{@"enabled": @(keepalive.enabled), @"session": @(keepalive.session)};
+        facts[@"keepalive"] = @{@"enabled": @(keepalive_held()), @"session": @(keepalive.session)};
         facts[@"background_sessions"] = @[[NSBundle.mainBundle.bundleIdentifier ?: @"termios"
                 stringByAppendingString:@".guest-downloads"]];
         // Detection only: neither call shows the paste prompt.
