@@ -20,6 +20,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `CFBundleExecutable` | string | The program's Mach-O file inside the framework. |
 | `LKNativeCommands` | array of strings | Guest command names that run the program. |
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
+| `LKNativeVerbose` | Boolean | Optional. When true, each run first prints, on the command's stderr, how many pointer slots were rewritten and how many imports exist for each rebound symbol. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
@@ -95,7 +96,12 @@ libraries the program loads, keep their bindings.
 | `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
 | `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
 
-The app logs the number of pointer slots matched for each symbol.
+The app logs the number of pointer slots matched for each symbol, and prints
+it on stderr when the framework sets `LKNativeVerbose`. If the image imports
+`exit`, `_exit` or `_Exit` but none of its pointer slots for that symbol could
+be rewritten, the run is refused with status 126, because the call would end
+the whole app. A reference that does not go through a symbol pointer, such as
+a function pointer stored in initialised data, is not rewritten.
 
 ## Limits
 

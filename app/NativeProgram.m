@@ -57,6 +57,7 @@ struct native_program {
     bool started;         // has run in this app session
     bool repeatable;      // LKNativeRepeatable: may run again after a run ends
     bool abandoned;       // a run was cancelled by a guest signal; never run again
+    bool verbose;         // LKNativeVerbose: report rebinding on stderr
     struct native_run *run;
 };
 
@@ -588,9 +589,25 @@ static int run_program(struct native_program *program, const char *command,
     for (size_t i = 0; i < rebinding_count; i++)
         [summary appendFormat:@" %s=%u", rebindings[i].name, rebindings[i].matched];
     NSLog(@"native program %s: rebind %s:%@", program->name, rebind_result == 0 ? "ok" : "failed", summary);
+    if (program->verbose) {
+        dprintf(stderr_fd, "%s: rebind %s; slots/imports:", command, rebind_result == 0 ? "ok" : "failed");
+        for (size_t i = 0; i < rebinding_count; i++) {
+            if (rebindings[i].matched != 0 || rebindings[i].imported != 0)
+                dprintf(stderr_fd, " %s=%u/%u", rebindings[i].name, rebindings[i].matched, rebindings[i].imported);
+        }
+        dprintf(stderr_fd, "\n");
+    }
     if (rebind_result != 0) {
         dprintf(stderr_fd, "%s: cannot rebind the imports of %s\n", command, program->name);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // An exit function the image imports but that was not rewritten would end
+    // the whole app; refuse to run rather than risk it.
+    for (size_t i = 0; i < 3; i++) {
+        if (rebindings[i].imported != 0 && rebindings[i].matched == 0) {
+            dprintf(stderr_fd, "%s: cannot intercept %s in %s\n", command, rebindings[i].name, program->name);
+            return NATIVE_EXIT_CANNOT_RUN;
+        }
     }
 
     int null_fd = -1;
@@ -824,6 +841,8 @@ void native_programs_init(void) {
             program->environment = environment_from_plist(info[@"LKNativeEnvironment"], framework);
             id repeatable = info[@"LKNativeRepeatable"];
             program->repeatable = [repeatable isKindOfClass:NSNumber.class] && [repeatable boolValue];
+            id verbose = info[@"LKNativeVerbose"];
+            program->verbose = [verbose isKindOfClass:NSNumber.class] && [verbose boolValue];
             if (program->name == NULL || program->path == NULL)
                 break;
 

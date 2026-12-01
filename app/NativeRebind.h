@@ -13,6 +13,7 @@ struct native_rebinding {
     void *replacement;
     void **original;     // optional: receives the previous pointer of the first match
     unsigned matched;    // out: number of pointer slots rewritten
+    unsigned imported;   // out: undefined external symbols of this name in the image
 };
 
 // Returns 0 on success, or -1 if the image has no usable symbol tables or a

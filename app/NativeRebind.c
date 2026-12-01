@@ -138,6 +138,19 @@ int native_rebind_image(const struct mach_header_64 *header, intptr_t slide,
     };
     const uint32_t *indirect = (const uint32_t *) (linkedit_base + dysymtab->indirectsymoff);
 
+    // Count what the image imports, so a caller can tell an import that is
+    // reached some other way (and was not rewritten) from one that is absent.
+    for (uint32_t i = 0; i < tables.nsyms; i++) {
+        const struct nlist_64 *symbol = &tables.symbols[i];
+        uint32_t strx = symbol->n_un.n_strx;
+        if ((symbol->n_type & N_STAB) || (symbol->n_type & N_TYPE) != N_UNDF || !(symbol->n_type & N_EXT) ||
+                strx == 0 || strx >= tables.strsize)
+            continue;
+        struct native_rebinding *rebinding = find_rebinding(tables.strings + strx, rebindings, count);
+        if (rebinding != NULL)
+            rebinding->imported++;
+    }
+
     int result = 0;
     command = (const struct load_command *) (header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++) {
