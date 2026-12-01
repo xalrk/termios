@@ -957,6 +957,11 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
 
 static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     struct fakefs_db *fs = &fd->mount->fakefs;
+    /* fchmod and fchown on a file of a read-only mount; the descriptor's
+     * path is the guest path, translated back from the host. */
+    char path[MAX_PATH];
+    if (fd->mount == g_fakefs_mount && realfs_getpath(fd, path) == 0 && is_under_readonly_bind_mount(path))
+        return _EROFS;
     if (attr.type == attr_size)
         return realfs.fsetattr(fd, attr);
     db_begin_write(fs);

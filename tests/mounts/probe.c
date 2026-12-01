@@ -7,6 +7,7 @@
 //   mounts-probe fcntl-hold FILE SECONDS hold a POSIX write lock for a while
 //   mounts-probe fcntl-try FILE          print "locked" or "free"
 //   mounts-probe mmap-write FILE         write "mmap" at offset 0 through MAP_SHARED
+//   mounts-probe fchmod FILE MODE        fchmod(2) through a read-only descriptor
 //   mounts-probe stat-loop DIR PASSES    lstat every entry of DIR PASSES times, print the time
 
 #define _GNU_SOURCE
@@ -99,6 +100,15 @@ int main(int argc, char **argv) {
         printf("mmap-write ok\n");
         return 0;
     }
+    if (argc == 4 && strcmp(argv[1], "fchmod") == 0) {
+        int fd = open(argv[2], O_RDONLY);
+        if (fd < 0)
+            return fail("open");
+        if (fchmod(fd, (mode_t) strtol(argv[3], NULL, 8)) < 0)
+            return fail("fchmod");
+        printf("fchmod ok\n");
+        return 0;
+    }
     if (argc == 4 && strcmp(argv[1], "stat-loop") == 0) {
         int passes = atoi(argv[3]);
         long count = 0;
@@ -123,6 +133,6 @@ int main(int argc, char **argv) {
         printf("%ld stats in %ld ms\n", count, ms);
         return 0;
     }
-    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write|stat-loop ...\n", argv[0]);
+    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write|fchmod|stat-loop ...\n", argv[0]);
     return 2;
 }

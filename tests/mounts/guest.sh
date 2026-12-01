@@ -169,6 +169,7 @@ t_ro_write_refused() { if (echo x > $R/new) 2> /tmp/ro.err; then echo "write all
 t_ro_chmod_refused() { if chmod 777 $R/existing 2> /tmp/ro.err; then echo "chmod allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_touch_refused() { if touch -d '2000-01-01 00:00:00' $R/existing 2> /tmp/ro.err; then echo "touch allowed"; return 1; fi; cat /tmp/ro.err; }
 t_ro_hardlink_refused() { if ln $R/existing $G/rolink 2> /tmp/ro.err; then echo "link allowed"; return 1; fi; cat /tmp/ro.err; }
+t_ro_fchmod_refused() { r=$($P fchmod $R/existing 600 2>&1); echo "$r"; case $r in *"errno 30"*) return 0 ;; esac; return 1; }
 t_ro_file_mode() { m=$(stat -c %a $R/existing); echo "mode $m"; test "$m" = 444; }
 t_file_mount_read() { test "$(cat $F)" = one && echo read; }
 t_file_mount_append() { echo two >> $F && test "$(tail -n 1 $F)" = two && echo appended; }
@@ -284,7 +285,7 @@ elif [ "$PHASE" = 1 ]; then
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
             chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied symlink symlink_dir \
             symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
-            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
+            flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
             git_status_guest git_clone_to_mount git_clone_links git_profile stat_cost file_mount_replace mount_point_unlink \

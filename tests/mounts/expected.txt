@@ -44,6 +44,7 @@ ro_write_refused ok Creating a file on a read-only mount fails
 ro_chmod_refused ok chmod on a read-only mount fails
 ro_touch_refused ok Changing times on a read-only mount fails
 ro_hardlink_refused ok A hard link from the guest filesystem to a file on a read-only mount fails
+ro_fchmod_refused ok fchmod through a descriptor on a read-only mount fails with EROFS
 ro_file_mode ok Files on a read-only mount show mode 444
 file_mount_read ok Read a single bind-mounted file
 file_mount_append ok Append to a single bind-mounted file
