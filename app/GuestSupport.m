@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestConsent.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
@@ -182,7 +183,7 @@ static UIWindow *foreground_window(bool *inactive) {
         // Windows below the normal level (the headless web sessions) never
         // present anything.
         for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
-            if (candidate.windowLevel < UIWindowLevelNormal)
+            if (candidate.windowLevel < UIWindowLevelNormal || guest_policy_owns_window(candidate))
                 continue;
             if (candidate.isKeyWindow || window == nil)
                 window = candidate;
