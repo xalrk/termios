@@ -184,9 +184,11 @@ termios open-in [-T SECONDS] FILE
 
 Presents the system menu of apps that can open the file, and hands a copy of
 it to the app the user picks. The command returns 0 once the file is being
-sent, 1 when the menu was dismissed or no installed app can open the file, 2
-for a missing file and 3 when TermiOS was not in the foreground. The temporary
-copy is kept for up to a minute so the receiving app can read it.
+sent to an app, 1 when the menu was dismissed, no installed app can open the
+file, or the user chose an action that is not an app (such as saving to
+Files), 2 for a missing file and 3 when TermiOS was not in the foreground. The
+temporary copy is kept for a minute after the menu closes so the receiving app
+can read it.
 
 ## termios dialog
 
@@ -221,10 +223,12 @@ termios say [-n] [-r RATE] [-l LANGUAGE] [TEXT...]
 Speaks the text, or the text read from stdin when no `TEXT` is given, with the
 system voice. `RATE` runs from 0.0 (slowest) to 1.0 (fastest), default 0.5.
 `LANGUAGE` is a code such as `en-US` or `fr-FR`; an unknown code is a usage
-error. Speech plays even with the silent switch on, and lowers other audio
-while it lasts. The command waits until speech ends and exits 0, or 1 when the
-speech was interrupted; `-n` returns at once. Speech stops when TermiOS is
-suspended in the background.
+error, and so is empty text. Speech plays even with the silent switch on, and
+lowers other audio while it lasts. Text from several commands is queued and
+spoken in turn. The command waits until its speech ends and exits 0, or 1 when
+the speech was interrupted or audio could not start; `-n` returns at once.
+Speech needs TermiOS in the foreground: the command exits 3 otherwise, and
+speech stops when TermiOS moves to the background.
 
 ## termios haptic
 
@@ -239,12 +243,20 @@ TermiOS is in the foreground; otherwise the command exits 3.
 ## termios shortcut
 
 ```sh
-termios shortcut NAME [-i TEXT | -f FILE] [-w SECONDS]
+termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] NAME
 ```
 
 Runs the shortcut called `NAME` in the Shortcuts app with the documented
 `shortcuts://x-callback-url/run-shortcut` URL, passing `TEXT`, or the contents
-of `FILE` (up to 1 MiB), as text input. Shortcuts switches to the foreground
+of `FILE`, as text input. Input travels inside the URL and is limited to
+64 KiB; for more, write it to the clipboard and pass `-p`, which gives the
+shortcut the clipboard as its input:
+
+```sh
+cat report.txt > /dev/clipboard && termios shortcut -p "Save Report"
+```
+
+ Shortcuts switches to the foreground
 while it runs and returns to TermiOS through the app's `termios://` URL scheme
 when it finishes. The command then prints the shortcut's text output, which
 Shortcuts returns as the `result` parameter of its success callback.

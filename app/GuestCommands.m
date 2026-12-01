@@ -31,12 +31,17 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 "-a also allows other apps' URL schemes, except file: and javascript:.\n", name);
         return 0;
     }
-    bool any_scheme = argc == 3 && strcmp(argv[1], "-a") == 0;
-    if (argc != 2 + any_scheme) {
+    __block bool any_scheme = false;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "a", ^bool(char option, const char *value) {
+        any_scheme = true;
+        return true;
+    }, positional);
+    if (count != 1) {
         dprintf(stderr_fd, "usage: %s [-a] URL\n", name);
         return GUEST_EXIT_USAGE;
     }
-    const char *address = argv[argc - 1];
+    const char *address = positional[0];
     @autoreleasepool {
         NSURL *url = [NSURL URLWithString:guest_string(address)];
         NSString *scheme = url.scheme.lowercaseString;
@@ -50,6 +55,12 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             else
                 dprintf(stderr_fd, "%s: only http and https URLs can be opened without -a: %s\n", name, address);
             return GUEST_EXIT_USAGE;
+        }
+        // Permission check point: capability "open", target the URL (scheme and
+        // host), after the scheme checks above and before anything is opened.
+        if (!guest_foreground(3)) {
+            dprintf(stderr_fd, "%s: TermiOS is not in the foreground\n", name);
+            return GUEST_EXIT_BACKGROUND;
         }
         int status = guest_open_url(url, OPEN_TIMEOUT_SECONDS);
         if (status == GUEST_EXIT_TIMEOUT) {
@@ -318,6 +329,13 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // the same name elsewhere is never shadowed, and argv arrives exactly as the
 // guest gave it, without host-path rewriting or a process-wide chdir.
 void guest_commands_init(void) {
+    // Copies made for share, open-in and install-ipa by a session that ended
+    // before it could remove them.
+    NSString *temporary = NSTemporaryDirectory();
+    for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:temporary error:nil]) {
+        if ([entry hasPrefix:@"termios-"])
+            [NSFileManager.defaultManager removeItemAtPath:[temporary stringByAppendingPathComponent:entry] error:nil];
+    }
     for (size_t i = 0; i < sizeof(guest_commands) / sizeof(guest_commands[0]); i++) {
         if (native_offload_add_context_handler(guest_commands[i].name, guest_command_main,
                 (void *) &guest_commands[i],
