@@ -7,6 +7,7 @@
 
 #import "ScrollbarView.h"
 #import "TerminalView.h"
+#import "TerminalKeys.h"
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
@@ -574,21 +575,85 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 #pragma mark Hardware Keyboard
 
+static TerminalKey terminalKeyForInput(NSString *input) {
+    static NSDictionary<NSString *, NSNumber *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @{
+            UIKeyInputUpArrow: @(TerminalKeyUp),
+            UIKeyInputDownArrow: @(TerminalKeyDown),
+            UIKeyInputRightArrow: @(TerminalKeyRight),
+            UIKeyInputLeftArrow: @(TerminalKeyLeft),
+            UIKeyInputHome: @(TerminalKeyHome),
+            UIKeyInputEnd: @(TerminalKeyEnd),
+            UIKeyInputPageUp: @(TerminalKeyPageUp),
+            UIKeyInputPageDown: @(TerminalKeyPageDown),
+            UIKeyInputF1: @(TerminalKeyF1),
+            UIKeyInputF2: @(TerminalKeyF2),
+            UIKeyInputF3: @(TerminalKeyF3),
+            UIKeyInputF4: @(TerminalKeyF4),
+            UIKeyInputF5: @(TerminalKeyF5),
+            UIKeyInputF6: @(TerminalKeyF6),
+            UIKeyInputF7: @(TerminalKeyF7),
+            UIKeyInputF8: @(TerminalKeyF8),
+            UIKeyInputF9: @(TerminalKeyF9),
+            UIKeyInputF10: @(TerminalKeyF10),
+            UIKeyInputF11: @(TerminalKeyF11),
+            UIKeyInputF12: @(TerminalKeyF12),
+            @"\t": @(TerminalKeyTab),
+            @"\r": @(TerminalKeyEnter),
+        };
+    });
+    if (input == nil)
+        return TerminalKeyNone;
+    return (TerminalKey) keys[input].intValue;
+}
+
+static unsigned terminalModifiers(UIKeyModifierFlags flags) {
+    unsigned mods = 0;
+    if (flags & UIKeyModifierShift)
+        mods |= TerminalModShift;
+    if (flags & UIKeyModifierAlternate)
+        mods |= TerminalModAlt;
+    if (flags & UIKeyModifierControl)
+        mods |= TerminalModControl;
+    return mods;
+}
+
+- (NSString *)sequenceForKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    char sequence[32];
+    size_t length = terminal_key_sequence(key, modifiers, self.terminal.applicationCursor, sequence, sizeof(sequence));
+    if (length == 0)
+        return nil;
+    return [[NSString alloc] initWithBytes:sequence length:length encoding:NSASCIIStringEncoding];
+}
+
+// Sends bytes as they are, without the sticky modifiers and newline
+// translation insertText: applies to typed text.
+- (void)sendString:(NSString *)string {
+    self.markedText = nil;
+    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 0)
+        [self.terminal sendInput:data];
+}
+
 - (void)handleKeyCommand:(UIKeyCommand *)command {
     NSString *key = command.input;
+    unsigned modifiers = terminalModifiers(command.modifierFlags);
+    TerminalKey special = terminalKeyForInput(key);
+    // Plain Tab keeps going through insertText: so the bar's Control key
+    // still applies to it.
+    if (special != TerminalKeyNone && !(special == TerminalKeyTab && modifiers == 0)) {
+        NSString *sequence = [self sequenceForKey:special modifiers:modifiers];
+        if (sequence != nil)
+            [self sendString:sequence];
+        return;
+    }
     if (command.modifierFlags == 0) {
         if ([key isEqualToString:@"`"] && UserPreferences.shared.backtickMapEscape)
             key = UIKeyInputEscape;
         if ([key isEqualToString:UIKeyInputEscape])
             key = @"\x1b";
-        else if ([key isEqualToString:UIKeyInputUpArrow])
-            key = [self.terminal arrow:'A'];
-        else if ([key isEqualToString:UIKeyInputDownArrow])
-            key = [self.terminal arrow:'B'];
-        else if ([key isEqualToString:UIKeyInputLeftArrow])
-            key = [self.terminal arrow:'D'];
-        else if ([key isEqualToString:UIKeyInputRightArrow])
-            key = [self.terminal arrow:'C'];
         [self insertText:key];
     } else if (command.modifierFlags & UIKeyModifierShift) {
         [self insertText:[key uppercaseString]];
@@ -618,9 +683,33 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
         return _keyCommands;
     _keyCommands = [NSMutableArray new];
     [self addKeys:controlKeys withModifiers:UIKeyModifierControl];
-    for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow,
-                                   UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
+    for (NSString *specialKey in @[UIKeyInputEscape, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
+    }
+    [self addKey:@"\t" withModifiers:UIKeyModifierShift];
+    [self addKey:@"\r" withModifiers:UIKeyModifierShift];
+    [self addKey:@"\r" withModifiers:UIKeyModifierAlternate];
+    // Navigation and function keys with every Shift/Alt/Control combination,
+    // so that e.g. Control+Right reaches the program as CSI 1;5C instead of
+    // being taken by the system. UIKeyInputDelete is left out on purpose: it
+    // matches Backspace, which must keep going through deleteBackward.
+    NSArray<NSString *> *navigationKeys = @[
+        UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow,
+        UIKeyInputHome, UIKeyInputEnd, UIKeyInputPageUp, UIKeyInputPageDown,
+        UIKeyInputF1, UIKeyInputF2, UIKeyInputF3, UIKeyInputF4, UIKeyInputF5, UIKeyInputF6,
+        UIKeyInputF7, UIKeyInputF8, UIKeyInputF9, UIKeyInputF10, UIKeyInputF11, UIKeyInputF12,
+    ];
+    for (NSString *navigationKey in navigationKeys) {
+        for (unsigned combination = 0; combination < 8; combination++) {
+            UIKeyModifierFlags flags = 0;
+            if (combination & 1)
+                flags |= UIKeyModifierShift;
+            if (combination & 2)
+                flags |= UIKeyModifierAlternate;
+            if (combination & 4)
+                flags |= UIKeyModifierControl;
+            [self addKey:navigationKey withModifiers:flags];
+        }
     }
     if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
         if (@available(iOS 13, *)); else {
