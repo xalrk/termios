@@ -6,6 +6,7 @@
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -622,12 +623,43 @@ static void install_drop(UIView *view) {
         install_drop(subview);
 }
 
+// Each terminal session has its own web view, swapped in when the session
+// changes; the drop target follows the controller's terminal property.
+@interface TermiosTerminalWatcher : NSObject
+@property (weak) UIViewController *controller;
+@end
+
+@implementation TermiosTerminalWatcher
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change
+                       context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *controller = self.controller;
+        if (controller.isViewLoaded)
+            install_drop(controller.view);
+    });
+}
+
+@end
+
+static char terminal_watcher_key;
+
 static void install_drops_in_scene(UIScene *scene) {
     if (![scene isKindOfClass:UIWindowScene.class])
         return;
     for (UIWindow *window in ((UIWindowScene *) scene).windows) {
         UIViewController *root = window.rootViewController;
-        if ([root isKindOfClass:TerminalViewController.class] && root.isViewLoaded)
+        if (![root isKindOfClass:TerminalViewController.class])
+            continue;
+        if (objc_getAssociatedObject(root, &terminal_watcher_key) == nil) {
+            // Kept as long as the controller; observations of a released
+            // object are removed by the system (iOS 11 and later).
+            TermiosTerminalWatcher *watcher = [TermiosTerminalWatcher new];
+            watcher.controller = root;
+            objc_setAssociatedObject(root, &terminal_watcher_key, watcher, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [root addObserver:watcher forKeyPath:@"terminal" options:0 context:NULL];
+        }
+        if (root.isViewLoaded)
             install_drop(root.view);
     }
 }
