@@ -117,6 +117,7 @@ struct hostbus_chan {
 
 struct hb_conn {
     int refs; // atomic
+    uint64_t id;
     lock_t lock;
     cond_t cond;
     struct fd *fd;  // NULL once the last descriptor closed
@@ -789,6 +790,8 @@ static int hb_open(int major, int minor, struct fd *fd) {
     if (conn == NULL)
         return _ENOMEM;
     conn->refs = 1;
+    static uint64_t next_conn_id;
+    conn->id = __atomic_add_fetch(&next_conn_id, 1, __ATOMIC_RELAXED);
     lock_init(&conn->lock);
     cond_init(&conn->cond);
     list_init(&conn->chans);
@@ -973,6 +976,7 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 // it without the connection lock.
                 unlock(&conn->lock);
                 capture_caller(&caller);
+                caller.conn_id = conn->id;
                 have_caller = true;
                 lock(&conn->lock);
                 continue;
@@ -1340,6 +1344,7 @@ static int decide(struct hb_work *w, const char *operation, const char *request)
     struct hostbus_policy_request req = {
         .caller = &w->caller, .service = chan->svc->name, .method = chan->method_name,
         .operation = operation, .request = request, .token = token,
+        .params = w->data, .params_len = w->len, .binary = w->binary,
     };
     int d = fn(ctx, &req);
     if (d == HOSTBUS_DEFER) {

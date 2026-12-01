@@ -23,11 +23,15 @@
 
 struct hostbus_chan;
 
-// Who wrote the frame: thread-group id, effective ids, executable path.
+// Who wrote the frame: thread-group id, effective ids, executable path, and
+// the connection (one open of /dev/termios-bus) it came through. conn_id is
+// unique for the life of the process, so a provider can tie the calls of one
+// client connection together.
 struct hostbus_caller {
     int32_t pid;
     uint32_t uid, gid;
     char exe[256];
+    uint64_t conn_id;
 };
 
 enum hostbus_method_kind {
@@ -129,6 +133,12 @@ struct hostbus_policy_request {
     const char *operation; // "open", "call" or "request"
     const char *request;   // method named by a REQUEST frame, else NULL
     uint64_t token;
+    // The params of the OPEN or REQUEST, for a prompt that names what is
+    // asked (JSON text, or raw bytes when binary). Valid during the call only;
+    // a policy that defers copies what it needs.
+    const void *params;
+    size_t params_len;
+    bool binary;
 };
 
 typedef int (*hostbus_policy_fn)(void *ctx, const struct hostbus_policy_request *req);
