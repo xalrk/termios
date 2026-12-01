@@ -317,6 +317,7 @@ void guest_commands_init(void) {
         }
         native_command_install_stub(guest_commands[i].name);
     }
+    guest_web_prepare();
     native_offload_set_context_accept("termios", termios_accept);
     install_guest_files();
 }
