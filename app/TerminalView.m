@@ -43,6 +43,7 @@ struct rowcol {
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
 @property (nullable) NSString *linkAtPress;
+@property BOOL capsLockHeld;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -849,6 +850,7 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     if (UserPreferences.shared.backtickMapEscape) {
         [self addKey:@"`" withModifiers:0];
     }
+    [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand propertyList:nil]];
     [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand|UIKeyModifierShift propertyList:nil]];
     return _keyCommands;
 }
@@ -869,17 +871,88 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     [_keyCommands addObject:command];
 }
 
+// Keys no UIKeyCommand can match: Forward Delete, Control+Space when the
+// preference asks for it, and Caps Lock remapped to Escape or Control.
+- (BOOL)handlePress:(UIPress *)press API_AVAILABLE(ios(13.4)) {
+    UIKey *key = press.key;
+    if (key == nil)
+        return NO;
+    UIKeyModifierFlags flags = key.modifierFlags;
+    unsigned modifiers = terminalModifiers(flags);
+    if (flags & UIKeyModifierCommand)
+        return NO;
+    if (UserPreferences.shared.overrideControlSpace &&
+        key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar && (flags & UIKeyModifierControl)) {
+        [self sendCharacter:@" " modifiers:modifiers];
+        return YES;
+    }
+    if (key.keyCode == UIKeyboardHIDUsageKeyboardDeleteForward) {
+        [self sendKey:TerminalKeyDelete modifiers:modifiers];
+        return YES;
+    }
+
+    CapsLockMapping mapping = UserPreferences.shared.capsLockMapping;
+    if (mapping == CapsLockMapNone)
+        return NO;
+    if (key.keyCode == UIKeyboardHIDUsageKeyboardCapsLock) {
+        if (mapping == CapsLockMapEscape)
+            [self sendKey:TerminalKeyEscape modifiers:modifiers];
+        else
+            self.capsLockHeld = YES;
+        return YES;
+    }
+    NSString *characters = key.charactersIgnoringModifiers.lowercaseString;
+    if (characters.length == 0)
+        return NO;
+    if (self.capsLockHeld) {
+        TerminalKey special = terminalKeyForInput(characters);
+        if (special != TerminalKeyNone)
+            [self sendKey:special modifiers:modifiers | TerminalModControl];
+        else
+            [self sendCharacter:characters modifiers:modifiers | TerminalModControl];
+        return YES;
+    }
+    // The system may still toggle the Caps Lock state; with Caps Lock
+    // remapped, letters ignore it.
+    if ((flags & UIKeyModifierAlphaShift) && !(modifiers & (TerminalModControl | TerminalModAlt)) &&
+        characters.length == 1 && [characters characterAtIndex:0] >= 'a' && [characters characterAtIndex:0] <= 'z') {
+        [self insertText:(modifiers & TerminalModShift) ? characters.uppercaseString : characters];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     if (@available(iOS 13.4, *)) {
-        UIKey *key = presses.anyObject.key;
-        if (UserPreferences.shared.overrideControlSpace &&
-            key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar &&
-            key.modifierFlags & UIKeyModifierControl) {
-            [self sendCharacter:@" " modifiers:terminalModifiers(key.modifierFlags)];
+        NSMutableSet<UIPress *> *unhandled = [NSMutableSet new];
+        for (UIPress *press in presses) {
+            if (![self handlePress:press])
+                [unhandled addObject:press];
+        }
+        if (unhandled.count == 0)
             return;
+        presses = unhandled;
+    }
+    [super pressesBegan:presses withEvent:event];
+}
+
+- (void)releaseCapsLockInPresses:(NSSet<UIPress *> *)presses {
+    if (@available(iOS 13.4, *)) {
+        for (UIPress *press in presses) {
+            if (press.key.keyCode == UIKeyboardHIDUsageKeyboardCapsLock)
+                self.capsLockHeld = NO;
         }
     }
-    return [super pressesBegan:presses withEvent:event];
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self releaseCapsLockInPresses:presses];
+    [super pressesEnded:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    [self releaseCapsLockInPresses:presses];
+    [super pressesCancelled:presses withEvent:event];
 }
 
 #pragma mark UITextInput stubs
