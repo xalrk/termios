@@ -994,6 +994,7 @@ static BOOL previousRunEndedUncleanly(void) {
             control.tintColor = tintColor;
         }
         self.sessionStrip.tintColor = tintColor;
+        [self reloadSessionStrip];
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
     if (UserPreferences.shared.hideExtraKeysWithExternalKeyboard && self.hasExternalKeyboard) {
