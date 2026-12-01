@@ -99,31 +99,45 @@ rotate() {
     rmdir "$dir/.rotating"
 }
 
+# Prints "UPTIME BTIME START": seconds since boot, the boot time, and field
+# 22 of /proc/PID/stat (when process PID started, in clock ticks); 0 for what
+# cannot be read. Files under /proc are read with awk, never with the
+# shell's read: BusyBox ash's read polls the file first, and the TermiOS
+# guest never reports a /proc file as ready, so it blocks for good
+# (workaround; see tools/session-journal/tests/guest-hang-repro.sh).
+proc_info() {
+    set -- /proc/uptime /proc/stat "/proc/$1/stat"
+    files=
+    for f in "$@"; do
+        [ -r "$f" ] && files="$files $f"
+    done
+    # shellcheck disable=SC2086
+    [ -n "$files" ] && awk '
+        FILENAME == "/proc/uptime" { up = $1 }
+        FILENAME == "/proc/stat" && $1 == "btime" { bt = $2 }
+        FILENAME != "/proc/stat" && FILENAME ~ /\/stat$/ { l = $0; sub(/.*\) /, "", l); split(l, f, " "); st = f[20] }
+        END { print (up == "" ? 0 : up), (bt == "" ? 0 : bt), (st == "" ? 0 : st) }' $files 2>/dev/null ||
+        echo "0 0 0"
+}
+
 # Boot marker: the guest's boot time. A process ID from another boot of the
 # guest (another launch of the app) is never the same process.
 boot_marker() {
-    bt=
-    if [ -r /proc/stat ]; then
-        while read -r k v _; do
-            [ "$k" = btime ] && { bt=$v; break; }
-        done </proc/stat
+    # shellcheck disable=SC2046
+    set -- $(proc_info self)
+    if [ "$2" != 0 ]; then
+        echo "$2"
+    elif [ "$1" != 0 ]; then
+        echo $(($(now) - ${1%.*}))
+    else
+        echo 0
     fi
-    if [ -z "$bt" ] && [ -r /proc/uptime ]; then
-        read -r up _ </proc/uptime
-        bt=$(($(now) - ${up%.*}))
-    fi
-    echo "${bt:-0}"
 }
 
-# Field 22 of /proc/PID/stat: when the process started, in clock ticks.
 proc_start() {
-    [ -r "/proc/$1/stat" ] || { echo 0; return; }
-    read -r line <"/proc/$1/stat" || { echo 0; return; }
-    rest=${line##*) }
-    # shellcheck disable=SC2086
-    set -- $rest
-    shift 19 2>/dev/null || { echo 0; return; }
-    echo "${1:-0}"
+    # shellcheck disable=SC2046
+    set -- $(proc_info "$1")
+    echo "$3"
 }
 
 session_alive() {
@@ -169,18 +183,27 @@ cmd_start() {
     [ -f "$log" ] || rotate
     rotate --if-needed
     t=$(now)
-    up=
-    [ -r /proc/uptime ] && read -r up _ </proc/uptime
-    boot=$(boot_marker)
-    pstart=$(proc_start "$pid")
+    # shellcheck disable=SC2046
+    set -- $(proc_info "$pid")
+    up=$1
+    [ "$up" != 0 ] || up=
+    boot=$2
+    [ "$boot" != 0 ] || boot=$(boot_marker)
+    pstart=$3
+    # ash's prompt hook reads /proc/uptime with the shell's read. Where that
+    # blocks (the TermiOS guest, see proc_info), the hook leaves the time out.
+    uptime_ok=
+    if [ "$shell" = ash ] && [ -n "$up" ]; then
+        timeout 1 sh -c 'read -r x _ </proc/uptime' 2>/dev/null && uptime_ok=1
+    fi
     sid=$pid-$t
     tty=$(tty 2>/dev/null) || tty=-
     report_dead
     append "S$tab$sid$tab$t$tab$boot$tab$pid$tab$shell$tab$(esc "$tty")$tab$(esc "$PWD")$tab${up:-}"
     (umask 077 && printf '%s %s %s %s\n' "$pid" "$boot" "$pstart" "$shell" >"$dir/sessions/$sid")
-    printf "_tj_sid='%s'; _tj_log='%s'; _tj_dir='%s'; _tj_up0='%s'; _tj_t0='%s'\n" \
+    printf "_tj_sid='%s'; _tj_log='%s'; _tj_dir='%s'; _tj_up0='%s'; _tj_t0='%s'; _tj_uptime_ok='%s'\n" \
         "$sid" "$(printf '%s' "$log" | sed "s/'/'\\\\''/g")" "$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")" \
-        "${up:-}" "$t"
+        "${up:-}" "$t" "$uptime_ok"
 }
 
 cmd_end() {
@@ -236,7 +259,7 @@ function unesc(s,   out, i, c, n) {
 }
 function walltime(sid, t) {
     if (substr(t, 1, 1) == "u") {
-        if (!(sid in up0) || up0[sid] == "") return ""
+        if (t == "u" || !(sid in up0) || up0[sid] == "") return ""
         return t0[sid] + (substr(t, 2) - up0[sid])
     }
     return t

@@ -278,7 +278,9 @@ ash)
     _tj_ash_prompt() {
         _tj_s=$?
         _tj_u=
-        read -r _tj_u _tj_x </proc/uptime 2>/dev/null
+        # termios-journal start checked that this read returns (it blocks
+        # in the TermiOS guest; then the time is left out).
+        [ -z "$_tj_uptime_ok" ] || read -r _tj_u _tj_x </proc/uptime 2>/dev/null
         _tj_r=
         if [ "${TERMIOS_JOURNAL_ASH_TEXT:-none}" = tail ] && [ -f "$_tj_hist" ]; then
             _tj_h=$(tail -n 1 "$_tj_hist" 2>/dev/null)

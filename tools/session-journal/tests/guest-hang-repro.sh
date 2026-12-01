@@ -29,7 +29,11 @@ limit=${LIMIT:-90}
 [ $# -gt 0 ] || set -- sh bash zsh
 report=$out/hang-report.md
 
-# name|operation; the loop body runs N times.
+# name|operation[|iterations]; the loop body runs N times unless given.
+# The last two cases are the smallest reproductions: one read of a /proc
+# file by BusyBox's read builtin, and poll(2) on a /proc file from Python
+# (Linux reports a regular or /proc file readable at once; the case prints
+# what poll returned within 2 seconds).
 # shellcheck disable=SC2016
 ops='builtin|:
 cmdsub|x=$(:)
@@ -39,7 +43,9 @@ exec|/bin/true
 pipe|: | :
 subshell|( : )
 tail|x=$(tail -n 1 /etc/passwd)
-background|: & wait'
+background|: & wait
+read-once|read x </proc/uptime|1
+poll-proc|python3 -c "import select; f = open(\"/proc/uptime\"); p = select.poll(); p.register(f, select.POLLIN); print(\"poll:\", p.poll(2000))"|1'
 
 ticks() {
     # utime+stime of every host thread of process $1: "tid ticks wchan"
@@ -66,9 +72,13 @@ ticks() {
 } >"$report"
 
 for shell in "$@"; do
-    printf '%s\n' "$ops" | while IFS='|' read -r name op; do
+    printf '%s\n' "$ops" | while IFS='|' read -r name op iters; do
+        iters=${iters:-$n}
+        if [ "$name" = poll-proc ] && [ "$shell" != sh ]; then
+            continue
+        fi
         case_log=$out/hang-$shell-$name.log
-        script="i=0; while [ \$i -lt $n ]; do $op; i=\$((i+1)); done; echo LOOP_DONE"
+        script="i=0; while [ \$i -lt $iters ]; do $op; i=\$((i+1)); done; echo LOOP_DONE"
         start=$(date +%s.%N)
         : | "$ish" -f "$rootfs" "/bin/$shell" -c "$script" >"$case_log" 2>&1 &
         pid=$!
@@ -107,7 +117,10 @@ for shell in "$@"; do
         if [ "$result" = ok ] && ! grep -q LOOP_DONE "$case_log"; then
             result="exited early: $(grep -v '^GUEST_SHUTDOWN' "$case_log" | tail -n 1)"
         fi
-        per=$(echo "scale=1; $secs * 1000 / $n" | bc)
+        per=$(echo "scale=1; $secs * 1000 / $iters" | bc)
+        if [ "$name" = poll-proc ]; then
+            result="$result; $(grep '^poll:' "$case_log" | head -n 1)"
+        fi
         # shellcheck disable=SC2016
         printf '| %s | `%s` | %s | %.1f | %s |\n' "$shell" "$op" "$result" "$secs" "$per" >>"$report"
         echo "$shell $name: $result (${secs}s)"
