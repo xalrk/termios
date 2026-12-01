@@ -267,6 +267,34 @@ async function main() {
             }
         });
 
+        await check('keyboard protocols are negotiated on request', async () => {
+            await write(`${ESC}[?u`);
+            await waitFor('kitty query reply', async () => (await inputs()) === `${ESC}[?0u`);
+            await clear();
+            await write(`${ESC}[>1u${ESC}[?u`);
+            await waitFor('kitty flags', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await waitFor('kitty reply', async () => (await inputs()) === `${ESC}[?1u`);
+            await write(`${ESC}[?1049h`);
+            await waitFor('alternate screen flags', async () => (await props('kittyKeyboardFlags')).includes(0));
+            await write(`${ESC}[>5u`);
+            await waitFor('alternate flags', async () => (await props('kittyKeyboardFlags')).includes(5));
+            await clear();
+            await write(`${ESC}[?1049l`);
+            await waitFor('main flags back', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await write(`${ESC}[>4;2m`);
+            await waitFor('modifyOtherKeys', async () => (await props('modifyOtherKeys')).includes(2));
+            await write(`${ESC}[?4m`);
+            await waitFor('modifyOtherKeys reply', async () => (await inputs()).includes(`${ESC}[>4;2m`));
+            await clear();
+            await write(`${ESC}c`);
+            await waitFor('reset', async () => (await props('kittyKeyboardFlags')).includes(0) &&
+                (await props('modifyOtherKeys')).includes(0));
+            // SGR and cursor restore are untouched.
+            await write(`${ESC}[1mbold${ESC}[0m${ESC}[u`);
+            await settle();
+            expectEqual(await inputs(), '', 'no reply');
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

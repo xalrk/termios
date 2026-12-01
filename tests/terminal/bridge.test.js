@@ -114,3 +114,67 @@ test('links are found by inclusive, possibly multi-row ranges', () => {
     assert.equal(helpers.linkContaining([{text: 'bad'}], 1, 1), null);
     assert.equal(helpers.linkContaining(undefined, 1, 1), null);
 });
+
+test('kitty keyboard flags push, pop, set and query per screen', () => {
+    const state = helpers.createKeyboardProtocol();
+    const csi = (prefix, params, screen = 'normal') => helpers.kittyKeyboardCsi(state, prefix, params, screen);
+    assert.equal(csi('?', [0]), `${ESC}[?0u`);
+    csi('>', [1]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+    assert.equal(csi('?', [0]), `${ESC}[?1u`);
+    // Unsupported flags (event types, all keys, associated text) are dropped.
+    csi('>', [31]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 5);
+    csi('<', [0]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+    // The alternate screen has its own stack.
+    assert.equal(helpers.kittyFlags(state, 'alternate'), 0);
+    csi('>', [5], 'alternate');
+    assert.equal(helpers.kittyFlags(state, 'alternate'), 5);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+    assert.equal(csi('?', [0], 'alternate'), `${ESC}[?5u`);
+    // Popping more than was pushed resets everything.
+    csi('<', [9], 'alternate');
+    assert.equal(helpers.kittyFlags(state, 'alternate'), 0);
+    csi('<', [1]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 0);
+});
+
+test('kitty keyboard set modes replace, add and remove bits', () => {
+    const state = helpers.createKeyboardProtocol();
+    const csi = (prefix, params) => helpers.kittyKeyboardCsi(state, prefix, params, 'normal');
+    csi('=', [1, 1]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+    csi('=', [4, 2]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 5);
+    csi('=', [1, 3]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 4);
+    csi('=', [1]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+    csi('=', [[5], 0]);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 5);
+});
+
+test('kitty keyboard stack is bounded', () => {
+    const state = helpers.createKeyboardProtocol();
+    for (let i = 0; i < 40; i++)
+        helpers.kittyKeyboardCsi(state, '>', [i % 2 ? 1 : 4], 'normal');
+    assert.ok(state.kitty.normal.length <= 16);
+    assert.equal(helpers.kittyFlags(state, 'normal'), 1);
+});
+
+test('modifyOtherKeys is set, reset, disabled and queried', () => {
+    const state = helpers.createKeyboardProtocol();
+    assert.equal(helpers.modifyOtherKeysCsi(state, '>', 'm', [4, 2]), '');
+    assert.equal(state.modifyOtherKeys, 2);
+    assert.equal(helpers.modifyOtherKeysCsi(state, '?', 'm', [4]), `${ESC}[>4;2m`);
+    helpers.modifyOtherKeysCsi(state, '>', 'm', [4, 9]);
+    assert.equal(state.modifyOtherKeys, 2);
+    helpers.modifyOtherKeysCsi(state, '>', 'm', [4]);
+    assert.equal(state.modifyOtherKeys, 0);
+    helpers.modifyOtherKeysCsi(state, '>', 'm', [4, 1]);
+    helpers.modifyOtherKeysCsi(state, '>', 'n', [4]);
+    assert.equal(state.modifyOtherKeys, 0);
+    assert.equal(helpers.modifyOtherKeysCsi(state, '>', 'm', [1, 2]), null);
+    assert.equal(state.modifyOtherKeys, 0);
+});

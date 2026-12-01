@@ -99,7 +99,86 @@ const TerminalBridgeHelpers = (() => {
         return null;
     }
 
-    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining};
+    // Keyboard protocols a program can ask for: the kitty keyboard protocol
+    // (CSI > u push, CSI < u pop, CSI = u set, CSI ? u query; one stack per
+    // screen) and xterm's modifyOtherKeys (CSI > 4 ; level m). The native key
+    // path encodes keys from the active state (app/TerminalKeys.h).
+    const KITTY_SUPPORTED = 0b101; // disambiguate, alternate keys
+    const KITTY_STACK_LIMIT = 16;
+
+    function createKeyboardProtocol() {
+        return {kitty: {normal: [0], alternate: [0]}, modifyOtherKeys: 0};
+    }
+
+    function firstParam(params, index, fallback) {
+        const value = params?.[index];
+        const number = Array.isArray(value) ? value[0] : value;
+        return Number.isInteger(number) && number >= 0 ? number : fallback;
+    }
+
+    function kittyStack(state, screen) {
+        return state.kitty[screen === 'alternate' ? 'alternate' : 'normal'];
+    }
+
+    function kittyFlags(state, screen) {
+        const stack = kittyStack(state, screen);
+        return stack[stack.length - 1] || 0;
+    }
+
+    // Handles CSI <prefix> ... u. Returns the reply to send, or ''.
+    function kittyKeyboardCsi(state, prefix, params, screen) {
+        const stack = kittyStack(state, screen);
+        switch (prefix) {
+            case '>':
+                stack.push(firstParam(params, 0, 0) & KITTY_SUPPORTED);
+                if (stack.length > KITTY_STACK_LIMIT)
+                    stack.shift();
+                return '';
+            case '<': {
+                const count = Math.max(1, firstParam(params, 0, 1));
+                if (count >= stack.length)
+                    stack.splice(0, stack.length, 0);
+                else
+                    stack.length -= count;
+                return '';
+            }
+            case '=': {
+                const flags = firstParam(params, 0, 0) & KITTY_SUPPORTED;
+                const mode = firstParam(params, 1, 1) || 1;
+                const top = stack.length - 1;
+                if (mode === 1)
+                    stack[top] = flags;
+                else if (mode === 2)
+                    stack[top] |= flags;
+                else if (mode === 3)
+                    stack[top] &= ~flags;
+                return '';
+            }
+            case '?':
+                return `\x1b[?${kittyFlags(state, screen)}u`;
+            default:
+                return '';
+        }
+    }
+
+    // Handles CSI > Pp ; Pv m, CSI > Pp n and CSI ? Pp m for Pp = 4.
+    // Returns the reply to send, '' for none, or null for another Pp.
+    function modifyOtherKeysCsi(state, prefix, final, params) {
+        if (firstParam(params, 0, -1) !== 4)
+            return null;
+        if (prefix === '>' && final === 'm')
+            state.modifyOtherKeys = Math.min(2, firstParam(params, 1, 0));
+        else if (prefix === '>' && final === 'n')
+            state.modifyOtherKeys = 0;
+        else if (prefix === '?' && final === 'm')
+            return `\x1b[>4;${state.modifyOtherKeys}m`;
+        return '';
+    }
+
+    return {
+        preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
+        createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
+    };
 })();
 
 if (typeof module === 'object' && module.exports)
@@ -197,6 +276,7 @@ if (typeof module === 'object' && module.exports)
     let replaying = 0;
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
+    let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -246,6 +326,33 @@ if (typeof module === 'object' && module.exports)
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    for (const prefix of ['>', '<', '=', '?']) {
+        term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
+            const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    for (const [prefix, final] of [['>', 'm'], ['>', 'n'], ['?', 'm']]) {
+        term.parser.registerCsiHandler({prefix, final}, (params) => {
+            const reply = TerminalBridgeHelpers.modifyOtherKeysCsi(keyboardProtocol, prefix, final, params);
+            if (reply === null)
+                return false;
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    // A full reset (RIS, as sent by `reset`) drops keyboard protocol state, so
+    // a program that crashed with the protocol on cannot leave keys garbled.
+    term.parser.registerEscHandler({final: 'c'}, () => {
+        keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+        syncModes();
+        return false;
+    });
     term.parser.registerOscHandler(52, (data) => {
         // Clipboard writes only. Read requests are ignored so that output
         // cannot pull the clipboard contents into the terminal.
@@ -602,6 +709,8 @@ if (typeof module === 'object' && module.exports)
         syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
         syncProp('applicationScroll',
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
+        syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
+        syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
     }
 
     function syncProp(name, value) {
