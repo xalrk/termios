@@ -1,0 +1,31 @@
+#!/bin/sh
+# termios-jit TOOL [ARGS...]: run TOOL in the JIT lane when it is available,
+# otherwise the guest's own copy. The work is done by termios_jit.py; without
+# python3 this wrapper runs the guest tool directly.
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+here=$(cd "$(dirname "$self")" && pwd)
+if command -v python3 >/dev/null 2>&1 && [ -f "$here/termios_jit.py" ]; then
+    exec python3 "$here/termios_jit.py" "$@"
+fi
+if [ $# -lt 1 ]; then
+    echo "usage: termios-jit TOOL [ARGS...]" >&2
+    exit 2
+fi
+tool=$1
+shift
+dir=$(pwd)
+while :; do
+    if [ -x "$dir/node_modules/.bin/$tool" ]; then
+        exec "$dir/node_modules/.bin/$tool" "$@"
+    fi
+    [ "$dir" = / ] && break
+    dir=$(dirname "$dir")
+done
+exec "$tool" "$@"
