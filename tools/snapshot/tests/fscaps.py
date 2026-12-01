@@ -12,6 +12,7 @@ import errno
 import fcntl
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -263,14 +264,20 @@ def probe(base):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             pid = os.fork()
             if pid == 0:
+                signal.alarm(30)
                 fd2 = os.open(lockf, os.O_RDWR)
                 try:
                     fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    os._exit(1)
-                except OSError:
-                    os._exit(0)
+                    os._exit(200)
+                except OSError as e:
+                    os._exit(min(e.errno or 199, 199))
             _, status = os.waitpid(pid, 0)
-            row("flock excludes another process", os.WEXITSTATUS(status) == 0, "")
+            code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1
+            ok = code not in (200, -1)
+            expected = code in (errno.EWOULDBLOCK, errno.EAGAIN)
+            row("flock excludes another process", ok and (True if expected else "partial"),
+                "second LOCK_NB got %s" % ("success" if code == 200 else "no answer" if code == -1
+                                           else errno.errorcode.get(code, str(code))))
         except OSError as e:
             row("flock excludes another process", False, _err(e))
         finally:
@@ -317,6 +324,7 @@ def _rename_race(d):
         f.write(b"A" * 4096)
     pid = os.fork()
     if pid == 0:
+        signal.alarm(120)
         try:
             for i in range(300):
                 tmp = os.path.join(d, ".race.%d" % i)
