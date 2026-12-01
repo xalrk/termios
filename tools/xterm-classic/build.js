@@ -20,6 +20,7 @@ const sources = [
     'addon-fit.mjs',
     'addon-web-links.mjs',
     'addon-ligatures.mjs',
+    'addon-unicode-graphemes.mjs',
 ];
 
 function classic(name, source) {

@@ -125,7 +125,7 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
     if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
@@ -258,6 +258,7 @@ if (typeof module === 'object' && module.exports)
     term.open(terminalElement);
     installNativeFocusAdapter();
     installLigatures();
+    installUnicodeWidths();
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
@@ -295,6 +296,9 @@ if (typeof module === 'object' && module.exports)
         },
         getSize() {
             return [term.cols, term.rows];
+        },
+        cursorPosition() {
+            return [term.buffer.active.cursorX, term.buffer.active.cursorY];
         },
         copy() {
             return term.getSelection();
@@ -473,6 +477,22 @@ if (typeof module === 'object' && module.exports)
         }, {capture: true});
         terminalElement.addEventListener('focus', () => native.syncFocus());
         terminalElement.addEventListener('blur', () => native.syncFocus());
+    }
+
+    // Unicode 15 widths with grapheme clusters, so emoji (including ZWJ
+    // sequences and flags) and combining marks take the cells programs that
+    // measure strings as graphemes expect. The default tables are Unicode 6.
+    function installUnicodeWidths() {
+        if (!UnicodeGraphemesAddon) {
+            native.log('terminal unicode graphemes addon was not loaded');
+            return;
+        }
+        try {
+            term.loadAddon(new UnicodeGraphemesAddon());
+            term.unicode.activeVersion = '15-graphemes';
+        } catch (error) {
+            native.log(`terminal unicode graphemes addon failed: ${error?.stack || error}`);
+        }
     }
 
     function installLigatures() {

@@ -245,6 +245,28 @@ async function main() {
             expectEqual(await devtools.evaluate(`exports.linkAt(${x3}, ${y3})`), 'https://osc.example/x', 'OSC 8');
         });
 
+        await check('Unicode widths follow grapheme clusters', async () => {
+            const widths = [
+                ['a', 1],
+                ['\u6f22\u5b57', 4],                     // CJK
+                ['\u2500\u2502\u250c', 3],               // box drawing
+                ['e\u0301', 1],                           // combining acute
+                ['\u{1F642}', 2],                         // emoji
+                ['\u{1F468}\u200d\u{1F469}\u200d\u{1F467}', 2], // ZWJ family
+                ['\u{1F1EF}\u{1F1F5}', 2],                // flag
+                ['\u2764\ufe0f', 2],                      // emoji presentation selector
+                ['\u2714', 1],                            // text presentation
+                ['\u{1F44D}\u{1F3FD}', 2],                // skin tone modifier
+            ];
+            for (const [text, width] of widths) {
+                const utf8 = Buffer.from(text, 'utf8').toString('latin1');
+                await write(`${ESC}[2J${ESC}[H${utf8}`);
+                await settle();
+                const [x] = await devtools.evaluate('exports.cursorPosition()');
+                expectEqual(x, width, `width of ${JSON.stringify(text)}`);
+            }
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));
