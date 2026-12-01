@@ -155,7 +155,8 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
 // is retrying for the lock the chance to get it: wait while one is, but at
 // most about a millisecond, so a writer that cannot win (one waiting for this
 // very thread to reach a GC safepoint, say) never holds this thread up for
-// long; a writer-preferring lock that blocked here deadlocked bun and claude.
+// long; a writer-preferring lock that blocked here deadlocked Bun and other
+// JIT-heavy runtimes.
 static inline void read_wrlock_behind_writer(wrlock_t *lock) {
     const struct timespec pause = {0, 20000};
     for (int i = 0; i < 50 && atomic_load_explicit(&lock->writers, memory_order_relaxed); i++)
