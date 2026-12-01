@@ -201,6 +201,18 @@ echo "terminal details:"
     echo "stty -a: $(stty -a 2>&1 | head -n 1)"
     ls -l /dev/pts 2>&1
 } | sed 's/^/    | /'
+# The same requests on the terminal opened by name rather than inherited.
+pts=/dev/pts/$(ls /dev/pts | head -n 1)
+name=$(tty <"$pts" 2>&1)
+case $name in
+    /dev/pts/*) result PASS ttyname-reopened "tty <$pts prints $name" ;;
+    *) result FAIL ttyname-reopened "tty <$pts prints '$name'" ;;
+esac
+size=$(stty size <"$pts" 2>&1)
+case $size in
+    [1-9]*' '[1-9]*) result PASS stty-size-reopened "stty size <$pts: $size" ;;
+    *) result FAIL stty-size-reopened "stty size <$pts gave '$size'" ;;
+esac
 check proc-version 0 20 cat /proc/version
 check meminfo 0 20 head -n 3 /proc/meminfo
 check ps 0 20 ps
@@ -236,7 +248,13 @@ case $elapsed in
     1.*|2.0*) result PASS sleep-duration "sleep 1 took ${elapsed}s" ;;
     *) result WARN sleep-duration "sleep 1 took ${elapsed}s" ;;
 esac
-check proc-self-stat 0 20 sh -c 'read pid rest < /proc/self/stat && [ "$pid" -gt 1 ]'
+check proc-stat-cat 0 10 cat /proc/self/stat
+show proc-stat-cat 2
+check proc-stat-bytewise 0 15 sh -c 'n=$(dd if=/proc/self/stat bs=1 count=100000 2>/dev/null | wc -c); echo "$n bytes"; [ "$n" -lt 100000 ]'
+show proc-stat-bytewise 2
+check proc-version-read 0 10 sh -c 'read a < /proc/version && echo "$a"'
+check regular-file-read 0 10 sh -c 'read a < /etc/alpine-release && echo "$a"'
+check proc-self-stat 0 10 sh -c 'read pid rest < /proc/self/stat && [ "$pid" -gt 1 ]'
 if [ -e /proc/self/status ]; then
     result INFO proc-self-status "/proc/self/status exists"
 else
