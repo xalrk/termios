@@ -134,6 +134,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"load"];
         [config.userContentController addScriptMessageHandler:self name:@"log"];
         [config.userContentController addScriptMessageHandler:self name:@"sendInput"];
+        [config.userContentController addScriptMessageHandler:self name:@"sendBinary"];
         [config.userContentController addScriptMessageHandler:self name:@"resize"];
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
         [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
@@ -289,6 +290,13 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         if (data == nil)
             return;
         [self sendInput:data];
+    } else if ([message.name isEqualToString:@"sendBinary"]) {
+        // One byte per character, as xterm.js sends default-encoding mouse reports
+        if (![message.body isKindOfClass:NSString.class])
+            return;
+        NSData *data = [message.body dataUsingEncoding:NSISOLatin1StringEncoding];
+        if (data != nil)
+            [self sendInput:data];
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"clipboardWrite"]) {

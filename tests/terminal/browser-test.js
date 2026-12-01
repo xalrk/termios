@@ -124,7 +124,7 @@ async function main() {
 
         const clear = () => devtools.evaluate('window.__messages.length = 0');
         const write = (data) => devtools.evaluate(`exports.write(${JSON.stringify(data)})`);
-        const inputs = async () => (await named('sendInput')).join('');
+        const inputs = async () => (await messages()).filter(([n]) => n === 'sendInput' || n === 'sendBinary').map(([, body]) => body).join('');
         const props = async (name) => (await named('propUpdate')).filter(([n]) => n === name).map(([, v]) => v);
 
         async function check(name, body) {
@@ -210,6 +210,11 @@ async function main() {
             await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
             await devtools.evaluate(`exports.applicationScroll(${h}, ${x}, ${y})`);
             expectEqual(await inputs(), `${ESC}[<64;10;5M${ESC}[<65;10;5M`, 'wheel reports');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[M${String.fromCharCode(32 + 64, 32 + 10, 32 + 5)}`, 'default encoding wheel report');
             await write(`${ESC}[?1006l${ESC}[?1000l`);
             await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
         });

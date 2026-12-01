@@ -318,6 +318,11 @@ if (typeof module === 'object' && module.exports)
         native.sendInput(data);
         syncModes();
     });
+    // Mouse reports in the default encoding are bytes, not text.
+    term.onBinary((data) => {
+        if (!replaying)
+            native.sendBinary(data);
+    });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
