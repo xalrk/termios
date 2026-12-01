@@ -308,6 +308,7 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [-l LANGUAGE]\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "say", target "voices", after parsing.
     NSMutableArray *voices = [NSMutableArray array];
     for (AVSpeechSynthesisVoice *voice in AVSpeechSynthesisVoice.speechVoices) {
         if (language != nil && ![voice.language.lowercaseString hasPrefix:language.lowercaseString])
