@@ -143,7 +143,7 @@ and newer actions:
 | Capability | Coarse name | Default | Other levels | Uses |
 |---|---|---|---|---|
 | `files.pick` | `files` | always | off | `termios files` copying in |
-| `files.mount` | `files` | always | off | `termios files --in-place`, `termios mounts` |
+| `files.mount` | `files` | always | off | `termios files --in-place` and `--git`, `termios mounts` |
 | `files.export` | `export` | always | off | `termios export` |
 | `quicklook` | `quicklook` | always | off | `termios quicklook` |
 | `busy` | `busy` | always | off | `termios keepalive job begin` (`termios-busy`) |

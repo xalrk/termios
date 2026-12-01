@@ -162,7 +162,8 @@ void guest_command_plan(const struct guest_command_rule *rule, int argc, char **
         enum guest_capability capability = rule->capability;
         if (capability == GUEST_CAP_NOTIFY && has_argument(argc, argv, "--ask"))
             capability = GUEST_CAP_NOTIFY_ASK;
-        else if (capability == GUEST_CAP_FILES_PICK && has_argument(argc, argv, "--in-place"))
+        else if (capability == GUEST_CAP_FILES_PICK && (has_argument(argc, argv, "--in-place") ||
+                has_argument(argc, argv, "--git")))
             capability = GUEST_CAP_FILES_MOUNT;
         ask(plan, capability);
         return;

@@ -225,6 +225,7 @@ int main(int argc, char **argv) {
         {"notify", {"--", "--ask"}, true, GUEST_CAP_NOTIFY, ""},
         {"files", {"--in-place"}, true, GUEST_CAP_FILES_MOUNT, ""},
         {"files", {"--to", "x"}, true, GUEST_CAP_FILES_PICK, ""},
+        {"files", {"--git"}, true, GUEST_CAP_FILES_MOUNT, ""},
         {"files", {"-h"}, true, GUEST_CAP_COUNT, ""},
         {"download", {"--list"}, true, GUEST_CAP_DOWNLOAD, ""},
         {"download", {"--collect"}, true, GUEST_CAP_DOWNLOAD, ""},
