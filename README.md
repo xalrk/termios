@@ -11,7 +11,7 @@ Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), whi
 
 ## Status
 
-Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable and home-screen name are Termios; the default bundle identifier in `app/iSH.xcconfig` and the Xcode scheme and target names still carry the upstream names.
+Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app bundle, executable, home-screen name, icon and default bundle identifier (`dev.termios.app`) are Termios; the Xcode scheme and target names still carry the upstream names.
 
 What this fork adds to ios-linuxkit:
 

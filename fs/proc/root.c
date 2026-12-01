@@ -63,6 +63,7 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     uint64_t used_bytes = (uint64_t)(used_pages > 0 ? used_pages : 0) * 4096;
     usage.free = used_bytes < usage.total ? usage.total - used_bytes : 0;
 #else
+    uint64_t used_bytes = 0;
     if (usage.free > MEMINFO_MAX_RAM)
         usage.free = MEMINFO_MAX_RAM;
 #endif
@@ -77,7 +78,9 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "SwapFree:       ", 0);
     show_kb(buf, "Dirty:          ", 0);
     show_kb(buf, "Writeback:      ", 0);
-    show_kb(buf, "AnonPages:      ", 0);
+    // Written anonymous pages of all guest processes (the anonymous page
+    // cap's counter), like Linux's system-wide AnonPages.
+    show_kb(buf, "AnonPages:      ", used_bytes);
     show_kb(buf, "Mapped:         ", 0);
     show_kb(buf, "Slab:           ", 0);
     return 0;

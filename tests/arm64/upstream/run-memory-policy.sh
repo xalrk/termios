@@ -24,7 +24,7 @@ done
 "$CC" "${FLAGS[@]}" "$HERE/memory-policy.c" -Wl,--wrap=clock_gettime -Wl,--wrap=malloc -Wl,--wrap=mmap64 -Wl,--wrap=mprotect -Wl,--wrap=munmap "${LIBS[@]}" -o "$TMP/memory-policy"
 timeout 20 "$TMP/memory-policy" > "$TMP/memory-policy.log" 2>&1
 grep -q 'memory-policy-actual-core-ok' "$TMP/memory-policy.log"
-"$CC" "${FLAGS[@]}" "$HERE/anon-accounting.c" -Wl,--wrap=malloc -Wl,--wrap=mmap64 -Wl,--wrap=mprotect "${LIBS[@]}" -o "$TMP/anon-accounting"
+"$CC" "${FLAGS[@]}" "$HERE/anon-accounting.c" -Wl,--wrap=malloc -Wl,--wrap=mmap64 -Wl,--wrap=mprotect -Wl,--wrap=anon_pages_reserve "${LIBS[@]}" -o "$TMP/anon-accounting"
 timeout 20 "$TMP/anon-accounting" > "$TMP/anon-accounting.log" 2>&1
 grep -q 'anon-accounting-actual-kernel-ok' "$TMP/anon-accounting.log"
 "$CC" "${FLAGS[@]}" "$HERE/cow-failure.c" -Wl,--wrap=malloc -Wl,--wrap=mmap64 -Wl,--wrap=munmap "${LIBS[@]}" -o "$TMP/cow-policy"

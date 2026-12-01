@@ -2,7 +2,7 @@
 # Runs the lazy reservation stress fixture natively once, then ROUNDS times in
 # the guest with ISH_TRACE_FAULTS=1, and reports every round that did not end
 # with the fixture's ok line. Then runs the anonymous page cap probe once
-# natively and once in the guest and prints both outcomes (informational).
+# natively and once in the guest; the guest run must succeed as well.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
@@ -70,12 +70,13 @@ env ISH_TRACE_FAULTS=1 timeout -k 5 600 "$ISH_BIN" -f "$ROOTFS" "$GUEST_WORK/laz
 cap_status=$?
 echo "guest: status=$cap_status"
 grep -E 'ANONCAP|LAZYDIAG|page fault on|lazy-stress' "$TMP/cap-guest.log" | head -n 20
-# Expected failure: the emulator charges untouched ordinary anonymous memory
-# against ANON_MMAP_LIMIT_PAGES, so the lazy write faults where Linux succeeds.
+# Anonymous pages are charged on first write, so the untouched mapping no
+# longer uses up the cap and the lazy writes succeed as on Linux.
 if grep -q '^lazy-stress-cap-ok' "$TMP/cap-guest.log"; then
-    echo "cap probe: UNEXPECTED PASS (the accounting defect looks fixed; make this probe a gate)"
+    echo "cap probe: ok"
 else
-    echo "cap probe: expected failure (untouched anonymous memory is charged at map time)"
+    echo "cap probe: FAILED (untouched anonymous memory counted against the cap)"
+    failed=$((failed + 1))
 fi
 
 echo "lazy-reservation-stress: $failed of $ROUNDS rounds failed"

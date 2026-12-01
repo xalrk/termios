@@ -102,13 +102,27 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned s
     return true;
 }
 
+// The miss for the second page may drop the memory lock (a lazy commit or a
+// CoW copy), and another thread may replace or discard the first page in that
+// gap. Translate both again until neither miss saw the mappings change.
+static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr2) {
+    for (int attempt = 0; ; attempt++) {
+        *ptr1 = __tlb_write_ptr(tlb, addr);
+        if (*ptr1 == NULL)
+            return false;
+        uint64_t changes = tlb->mem_changes;
+        *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+        if (*ptr2 == NULL)
+            return false;
+        if (tlb->mem_changes == changes || attempt >= 8)
+            return true;
+    }
+}
+
 bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
-    char *ptr1 = __tlb_write_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-    char *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
+    char *ptr1, *ptr2;
+    if (!tlb_write_pair(tlb, addr, &ptr1, &ptr2))
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     assert(part1 < size);
@@ -118,18 +132,17 @@ bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, uns
 }
 
 bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
-    char *ptr1 = __tlb_write_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     if (part1 >= size) {
+        char *ptr1 = __tlb_write_ptr(tlb, addr);
+        if (ptr1 == NULL)
+            return false;
         memset(ptr1, 0, size);
         return true;
     }
 
-    char *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
+    char *ptr1, *ptr2;
+    if (!tlb_write_pair(tlb, addr, &ptr1, &ptr2))
         return false;
     memset(ptr1, 0, part1);
     memset(ptr2, 0, size - part1);

@@ -131,22 +131,34 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
     if (flags & MMAP_ANONYMOUS) {
         // Central allocation owns logical accounting/admission. Lazy PROT_NONE
         // reservations remain distinct from committed anonymous backing.
+        // Pages are charged when first written, so the only refusal here is
+        // for a private writable request that could never fit, as Linux's
+        // heuristic overcommit does (MAP_NORESERVE is exempt there too).
+        if (!(flags & (MMAP_SHARED | MMAP_NORESERVE)) && (prot & P_WRITE) &&
+                !anon_range_can_fit(pages))
+            return _ENOMEM;
 #ifdef GUEST_ARM64
         if ((flags & MMAP_NORESERVE) && pages >= 0x10000) {
-            if (!caller_hint_used) {
-                pages_t align_pages = pages;
-                if (align_pages > 0x40000) align_pages = 0x40000;
-                page_t aligned = (page / align_pages) * align_pages;
-                if (aligned >= MMAP_HOLE_END && pt_is_hole(current->mem, aligned, pages) && !mem_range_has_reservation(current->mem, aligned, pages))
-                    page = aligned;
+            if (!(flags & MMAP_FIXED)) {
+                if (!caller_hint_used) {
+                    pages_t align_pages = pages;
+                    if (align_pages > 0x40000) align_pages = 0x40000;
+                    page_t aligned = (page / align_pages) * align_pages;
+                    if (aligned >= MMAP_HOLE_END && pt_is_hole(current->mem, aligned, pages) && !mem_range_has_reservation(current->mem, aligned, pages))
+                        page = aligned;
+                }
+                if (!pt_is_hole(current->mem, page, pages) || mem_range_has_reservation(current->mem, page, pages))
+                    return _ENOMEM;
             }
-            if (!pt_is_hole(current->mem, page, pages) || mem_range_has_reservation(current->mem, page, pages))
-                return _ENOMEM;
-            if ((err = pt_map_lazy(current->mem, page, pages, prot)) < 0)
+            // MAP_FIXED replaces whatever was there, reservations included,
+            // and gives back the charge of every written page it drops.
+            if ((err = pt_replace_lazy(current->mem, page, pages, prot)) < 0)
                 return err;
             return page << PAGE_BITS;
         }
 #endif
+        // On failure the old mapping stays: pt_map_nothing replaces old
+        // pages only once nothing can fail.
         if ((err = pt_map_nothing(current->mem, page, pages, prot)) < 0) {
 #ifdef GUEST_ARM64
             // A PROT_NONE reservation needs no host memory, only host address
@@ -159,14 +171,15 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             // mprotect'ed or mapped over. Only on failure: a lazy page differs
             // from a mapped PROT_NONE one on a stray write, so the normal path
             // stays as it was. A MAP_FIXED one replaces what was there.
-            if (err == _ENOMEM && !(prot & (P_RWX | P_SHARED))) {
-                pt_unmap_always(current->mem, page, pages);
-                if (pt_map_lazy(current->mem, page, pages, prot) == 0)
-                    return page << PAGE_BITS;
-            }
+            if (err == _ENOMEM && !(prot & (P_RWX | P_SHARED)) &&
+                    pt_replace_lazy(current->mem, page, pages, prot) == 0)
+                return page << PAGE_BITS;
 #endif
             return err;
         }
+        // Reservations under the new pages are replaced too.
+        if (flags & MMAP_FIXED)
+            mem_remove_reservations(current->mem, page, pages);
     } else {
         // fd must be valid
         struct fd *fd = f_get(fd_no);
@@ -174,6 +187,8 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             return _EBADF;
         if (fd->ops->mmap == NULL)
             return _ENODEV;
+        if (flags & MMAP_FIXED)
+            mem_remove_reservations(current->mem, page, pages);
         if ((err = fd->ops->mmap(fd, current->mem, page, pages, offset, prot, flags)) < 0)
             return err;
         mem_pt(current->mem, page)->data->fd = fd_retain(fd);
@@ -281,10 +296,11 @@ addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags) 
         result = _EFAULT;
         goto out;
     }
-    dword_t pt_flags = entry->flags;
+    // Pages of one mapping differ in P_CHARGED once some have been written.
+    dword_t pt_flags = entry->flags & ~P_CHARGED;
     for (page_t page = start; page < start + old_pages; page++) {
         entry = mem_pt(current->mem, page);
-        if (entry == NULL || entry->flags != pt_flags) {
+        if (entry == NULL || (entry->flags & ~P_CHARGED) != pt_flags) {
             result = _EFAULT;
             goto out;
         }
@@ -292,6 +308,10 @@ addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags) 
     if (!(pt_flags & P_ANONYMOUS)) {
         FIXME("mremap grow on file mappings");
         result = _EFAULT;
+        goto out;
+    }
+    if (!(pt_flags & P_SHARED) && (pt_flags & P_WRITE) && !anon_range_can_fit(new_pages)) {
+        result = _ENOMEM;
         goto out;
     }
     page_t extra_start = start + old_pages;
@@ -326,6 +346,14 @@ addr_t sys_mremap(addr_t addr, dword_t old_len, dword_t new_len, dword_t flags) 
             memcpy((char *)dst->data->data + dst->offset,
                    (char *)src->data->data + src->offset,
                    PAGE_SIZE);
+            // The charge moves with the contents; the old page gives its
+            // own back when it is unmapped below.
+            if (anon_page_is_charged(src->flags) && !anon_page_is_charged(dst->flags)) {
+                dst->flags |= P_CHARGED;
+#if ANON_MMAP_LIMIT_PAGES > 0
+                atomic_fetch_add(&anon_page_count, 1);
+#endif
+            }
         }
     }
     pt_unmap_always(current->mem, start, old_pages);
@@ -355,13 +383,19 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
         return _EINVAL;
     // Linux returns ENOMEM if any page in the range is unmapped. Lazy
     // reservations count as mappings because they represent PROT_NONE VMAs.
+    bool written = false;
     read_wrlock(&current->mem->lock);
     for (page_t page = PAGE(addr); page < PAGE(addr) + PAGE_ROUND_UP(len); page++) {
-        if (mem_pt(current->mem, page) == NULL &&
-                mem_find_reservation(current->mem, page) == NULL) {
+        struct pt_entry *pt = mem_pt(current->mem, page);
+        if (pt == NULL && mem_find_reservation(current->mem, page) == NULL) {
             read_wrunlock(&current->mem->lock);
             return _ENOMEM;
         }
+        // Only written anonymous pages (and writable pages without a file)
+        // can hold anything that MADV_DONTNEED must drop.
+        if (pt != NULL && (anon_page_is_charged(pt->flags) ||
+                (!(pt->flags & P_ANONYMOUS) && pt->data->fd == NULL)))
+            written = true;
     }
     read_wrunlock(&current->mem->lock);
 
@@ -375,29 +409,16 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     if (advice == 8 /* MADV_FREE */)
         return 0;
 
-    if (advice == 4 /* MADV_DONTNEED */) {
-        // Anonymous private pages become zero-fill. File-backed private pages
-        // must retain their file contents; zeroing those corrupts mapped
-        // executables and caches. Walk under a read lock and skip lazy pages so
-        // exit cannot hang behind repeated per-page write-lock acquisition.
-        addr_t end = addr + len;
-        bool any = false;
-        read_wrlock(&current->mem->lock);
-        for (addr_t p = addr; p < end; p += PAGE_SIZE) {
-            struct pt_entry *pt = mem_pt(current->mem, PAGE(p));
-            if (pt == NULL || pt->data == NULL)
-                continue;
-            if (!(pt->flags & P_ANONYMOUS) && pt->data->fd != NULL)
-                continue;
-            void *ptr = mem_ptr(current->mem, p, MEM_WRITE);
-            if (ptr != NULL) {
-                memset(ptr, 0, PAGE_SIZE);
-                any = true;
-            }
-        }
-        read_wrunlock(&current->mem->lock);
-        if (any)
-            mem_changed_pub(current->mem);
+    if (advice == 4 /* MADV_DONTNEED */ && written) {
+        // Anonymous private pages become zero-fill and give back their
+        // charge. File-backed private pages must retain their file contents;
+        // zeroing those corrupts mapped executables and caches. One write
+        // lock for the whole range: the uncharge must not race a write
+        // through another thread's TLB. A range nobody has written skips it.
+        write_wrlock(&current->mem->lock);
+        int err = mem_discard_pages(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
+        write_wrunlock(&current->mem->lock);
+        return err;
     }
     return 0;
 }
@@ -429,7 +450,7 @@ addr_t sys_brk(addr_t new_brk) {
         // if the brk is 0x2000, page 0x2000 shouldn't be mapped, but it should be if the brk is 0x2001.
         page_t start = PAGE_ROUND_UP(old_brk);
         pages_t size = PAGE_ROUND_UP(new_brk) - PAGE_ROUND_UP(old_brk);
-        if (!pt_is_hole(&mm->mem, start, size))
+        if (!pt_is_hole(&mm->mem, start, size) || !anon_range_can_fit(size))
             goto out;
         // pt_map_nothing owns admission and rollback, including brk growth.
         // A second caller-side charge would leak pages on subsequent shrink.

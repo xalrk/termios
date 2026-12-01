@@ -179,6 +179,29 @@ void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
     cpu_poke(&task->cpu);
 }
 
+void force_signal(struct task *task, int sig, struct siginfo_ info) {
+    struct sighand *sighand = task_sighand_retain(task);
+    if (sighand == NULL)
+        return;
+    lock(&sighand->lock);
+    if (task->sighand == sighand) {
+        // Like Linux's force_sig_fault(): a fault signal the task blocks or
+        // ignores would leave it re-executing the faulting instruction for
+        // ever, so take the default action instead.
+        struct sigaction_ *action = &sighand->action[sig];
+        bool blocked = sigset_has(task->blocked, sig);
+        if (blocked || action->handler == SIG_IGN_) {
+            action->handler = SIG_DFL_;
+            if (blocked)
+                sigset_del(&task->blocked, sig);
+        }
+        deliver_signal_unlocked(task, sighand, sig, info);
+    }
+    unlock(&sighand->lock);
+    sighand_release(sighand);
+    cpu_poke(&task->cpu);
+}
+
 void send_signal(struct task *task, int sig, struct siginfo_ info) {
     // signal zero is for testing whether a process exists
     if (sig == 0)

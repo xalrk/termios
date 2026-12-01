@@ -75,6 +75,7 @@ struct sigaction_ {
 #define TRAP_TRACE_ 2
 #define SEGV_MAPERR_ 1
 #define SEGV_ACCERR_ 2
+#define BUS_ADRERR_ 2
 
 union sigval_ {
     int_t sv_int;
@@ -150,6 +151,9 @@ struct sigevent_ {
 void send_signal(struct task *task, int sig, struct siginfo_ info);
 // send a signal without regard for whether the signal is blocked or ignored
 void deliver_signal(struct task *task, int sig, struct siginfo_ info);
+// Deliver a fault signal; if the task blocks or ignores it, unblock it and
+// reset it to the default action first (Linux force_sig_fault).
+void force_signal(struct task *task, int sig, struct siginfo_ info);
 // send a signal to current if it's not blocked or ignored, return whether that worked
 // exists specifically for sending SIGTTIN/SIGTTOU
 bool try_self_signal(int sig);

@@ -66,7 +66,9 @@ int main(int argc, char **argv) {
     tracking = false;
     entry = mem_pt(current->mem, 0x90);
     assert(!fail_map && !fail_data);
-    assert(atomic_load(&anon_page_count) == pages);
+    // The written private copy of a never-written page is charged; a failed
+    // copy leaves the count alone.
+    assert(atomic_load(&anon_page_count) == pages + success);
     if (!success) {
         assert(entry->data == original && entry->flags == old_flags);
         assert(current->mem->mmu.changes == changes && !live_copy && maps == unmaps);

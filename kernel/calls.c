@@ -293,7 +293,25 @@ void handle_interrupt(int interrupt) {
     } else if (interrupt == INT_GPF) {
         read_wrlock(&current->mem->lock);
         void *ptr = mem_ptr(current->mem, cpu->segfault_addr, cpu->segfault_was_write ? MEM_WRITE : MEM_READ);
+        bool charge_refused = ptr == NULL && mem_take_charge_refusal();
         read_wrunlock(&current->mem->lock);
+        if (charge_refused) {
+            // The first write to a mapped anonymous page found the anonymous
+            // page cap (or memory admission) exhausted. Linux reports a page
+            // fault it cannot back as SIGBUS (VM_FAULT_SIGBUS) or ends in the
+            // OOM killer; SIGBUS lets the program see the cause, and its
+            // default action still ends a program that does not handle it,
+            // or that blocks or ignores it (the store would repeat for ever).
+            struct siginfo_ info = {
+                .code = BUS_ADRERR_,
+                .fault.addr = cpu->segfault_addr,
+            };
+            if (g_trace_faults)
+                printk("%d anonymous page cap refused the first write to 0x%llx at 0x%llx\n", current->pid,
+                    (unsigned long long)cpu->segfault_addr, (unsigned long long)cpu->pc);
+            force_signal(current, SIGBUS_, info);
+            goto gpf_handled;
+        }
         // Read fault on unmapped page near a heap mapping: demand-map as
         // readable zeros. On native Linux, heap regions are contiguous so
         // out-of-bounds reads access adjacent allocations (no SIGSEGV). In iSH,

@@ -87,9 +87,9 @@
 
 - (void)testLanguages {
     [self runCommand:@"apk add build-base python3" timeout:120];
-    [self runCommand:@"printf '#include <stdio.h>\\nint main() { printf(\"Hello, iSH!\\\\n\"); }' > hello.c" timeout:5];
+    [self runCommand:@"printf '#include <stdio.h>\\nint main() { printf(\"Hello, Termios!\\\\n\"); }' > hello.c" timeout:5];
     [self runCommand:@"gcc hello.c && ./a.out" timeout:5];
-    [self runCommand:@"python3 -c 'print(\"Hello, iSH!\")'" timeout:5];
+    [self runCommand:@"python3 -c 'print(\"Hello, Termios!\")'" timeout:5];
     [self snapshot:@"languages" order:2];
 }
 
