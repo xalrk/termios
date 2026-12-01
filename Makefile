@@ -270,6 +270,12 @@ test-arm64-code-patch: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/codepatch/run-code-patch.sh
 
+.PHONY: test-arm64-anon-commit
+test-arm64-anon-commit: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	./tests/arm64/memory/run-anon-commit.sh
+
 .PHONY: test-arm64-load64-fault-pc
 test-arm64-load64-fault-pc: build-arm64-linux
 	ISH_BIN="$(CURDIR)/$(RELEASE_BUILD_DIR)/ish" \
