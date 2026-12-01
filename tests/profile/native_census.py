@@ -147,6 +147,7 @@ def elf_facts(path):
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
 FUNC = re.compile(r"^([0-9a-f]+) <(.*)>:$")
 X18 = re.compile(r"\b[xw]18\b")
+TEMPS = re.compile(r"\b[xw](9|1[0-7])\b")
 LSE = re.compile(r"^(?:(?:ld|st)(?:add|clr|eor|set|smax|smin|umax|umin)|swp|cas)(?:a|al|l)?[bh]?$|^casp(?:a|al|l)?$")
 EXCL = re.compile(r"^(?:ld|st)l?a?x[rp][bh]?$")
 PAC = re.compile(r"^(?:pac|aut|xpac|retaa|retab|braa|brab|blraa|blrab|ldraa|ldrab|eretaa|eretab)")
@@ -223,12 +224,25 @@ def scan(label, path, out_path, objdump="objdump"):
     fn_svc, fn_tp, fn_x18 = collections.Counter(), collections.Counter(), collections.Counter()
     svc_addrs, x18_fns, fn_count = [], set(), 0
     func, recent, pending_tp = "?", collections.deque(maxlen=8), None
+    region_x18, region_temps = 0, set()
+
+    def close_region():
+        # x18 is call-clobbered on Linux, so in a region that never names one
+        # of x9-x15 (or x16/x17) every x18 use can take that register instead.
+        if not region_x18:
+            return
+        free = {9, 10, 11, 12, 13, 14, 15} - region_temps
+        kind = "x9_15" if free else "x16_17" if {16, 17} - region_temps else "none"
+        c["x18_rename_" + kind] += region_x18
+        c["x18_rename_fns_" + kind] += 1
     proc = subprocess.Popen([objdump, "-d", "-C", "--no-show-raw-insn", path],
                             stdout=subprocess.PIPE, text=True, errors="replace", bufsize=1 << 20)
     for line in proc.stdout:
         if line.endswith(">:\n"):
             m = FUNC.match(line.rstrip("\n"))
             if m:
+                close_region()
+                region_x18, region_temps = 0, set()
                 func, fn_count = m.group(2)[:160], fn_count + 1
                 recent.clear()
                 pending_tp = None
@@ -294,7 +308,10 @@ def scan(label, path, out_path, objdump="objdump"):
             c["exclusive"] += 1
         if mn in SVE_MN or SVE_OPS.search(ops):
             c["sve_sme"] += 1
+        for t in TEMPS.findall(ops):
+            region_temps.add(int(t))
         if X18.search(ops):
+            region_x18 += 1
             kind, wrote, read = x18_role(mn, ops)
             c["x18"] += 1
             c["x18_" + kind] += 1
@@ -304,6 +321,7 @@ def scan(label, path, out_path, objdump="objdump"):
             fn_x18[func] += 1
             x18_fns.add(func)
         recent.append((mn, ops))
+    close_region()
     if proc.wait():
         raise SystemExit(f"objdump failed on {path}")
     code_mb = facts["code_bytes"] / 1e6 or 1
@@ -435,15 +453,16 @@ def summary(directory):
                    f"{'+'.join(e['gnu_property_aarch64'] or []) or '-'} | {mib(e['code_bytes'])} | "
                    f"{'yes' if e['has_symtab'] else 'no'} |")
     out += ["", "## Sites to rewrite", "",
-            "| binary | insns | svc | svc const x8 | svc var x8 | mrs tpidr | msr tpidr | x18 sites | x18 /MB | x18 fns / sym regions | x18 max/fn | x18 write | x18 read | x18 spill | x18 SCS |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"]
+            "| binary | insns | svc | svc const x8 | svc var x8 | mrs tpidr | msr tpidr | x18 sites | x18 /MB | x18 fns / sym regions | x18 max/fn | x18 write | x18 read | x18 spill | x18 SCS | rename x9-15 | rename x16/17 | no free temp |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for s in scans:
         c = s["counts"]
         g = c.get
         out.append(f"| {s['label']} | {g('insns', 0)} | {g('svc', 0)} | {g('svc_const_x8', 0)} | {g('svc_var_x8', 0)} | "
                    f"{g('tpidr_mrs', 0)} | {g('tpidr_msr', 0)} | {g('x18', 0)} | {s['x18_per_mb_code']} | "
                    f"{s['x18_function_count']} / {s['symbol_regions']} | {s['x18_max_per_function']} | "
-                   f"{g('x18_writes', 0)} | {g('x18_reads', 0)} | {g('x18_spill_to_stack', 0)} | {g('x18_shadow_call_stack', 0)} |")
+                   f"{g('x18_writes', 0)} | {g('x18_reads', 0)} | {g('x18_spill_to_stack', 0)} | {g('x18_shadow_call_stack', 0)} | "
+                   f"{g('x18_rename_x9_15', 0)} | {g('x18_rename_x16_17', 0)} | {g('x18_rename_none', 0)} |")
     out += ["", "## Other instructions", "",
             "| binary | ID-reg mrs | dc zva | ic ivau | dc cvau | brk | udf | PAC | BTI | LSE | excl | SVE/SME | data B (objdump) | undecodable | $d bytes |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
