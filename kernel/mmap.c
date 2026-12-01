@@ -15,8 +15,17 @@ bool anon_pages_reserve(long pages) {
     if (pages < 0) return false;
     long count = atomic_load(&anon_page_count);
     do {
-        if (count < 0 || pages > ANON_MMAP_LIMIT_PAGES || count > ANON_MMAP_LIMIT_PAGES - pages)
+        if (count < 0 || pages > ANON_MMAP_LIMIT_PAGES || count > ANON_MMAP_LIMIT_PAGES - pages) {
+            // A refusal turns into ENOMEM or a SIGSEGV on first touch far from
+            // here. Log the first one and every 1024th after it.
+            extern volatile bool g_trace_faults;
+            static _Atomic unsigned long refusals;
+            unsigned long n = atomic_fetch_add(&refusals, 1);
+            if (g_trace_faults && n % 1024 == 0)
+                printk("ANONCAP refused %ld pages: count=%ld limit=%ld refusals=%lu\n",
+                    pages, count, (long)ANON_MMAP_LIMIT_PAGES, n + 1);
             return false;
+        }
     } while (!atomic_compare_exchange_weak(&anon_page_count, &count, count + pages));
     return true;
 }

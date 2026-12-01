@@ -10278,187 +10278,197 @@ make_rounding_sra ursra, "urshl v3.8b, v0.8b, v1.8b", "urshl v3.16b, v0.16b, v1.
     gret
 
 /*
- * SCVTF (scalar, fixed-point) - Signed integer to FP with fractional bits
- * Code stream: [gadget addr][rd | rn<<8 | fbits<<16 | esize<<24]
- * Converts signed int in Dn/Sn to FP in Dd/Sd, dividing by 2^fbits
+ * Fixed-point conversions (SCVTF, UCVTF, FCVTZS, FCVTZU with #fbits).
+ *
+ * The host instruction takes fbits as an immediate, so these gadgets use the
+ * integer form of the host instruction and scale by an exact power of two,
+ * under the guest FPCR/FPSR:
+ *   int -> FP: convert (rounded per FPCR), then multiply by 2^-fbits
+ *   FP -> int: multiply by 2^fbits, then convert toward zero (saturating)
+ * Scaling by a power of two is exact here: 2^-fbits >= 2^-64 keeps every
+ * nonzero int -> FP result normal, and an FP -> int product that overflows to
+ * infinity saturates exactly as the out-of-range input would. Only IOC and
+ * IDC raised by the scaling multiply are kept, so an overflowing product
+ * leaves the FPSR as the single instruction would (IOC only). fbits is 1..32
+ * for single and 1..64 for double, so the scale factor is a normal number
+ * built directly from its exponent field.
+ *
+ * Scalar code stream: [gadget addr][rd | rn<<8 | fbits<<16 | esize<<24]
+ * (esize 2 = S, 3 = D). Vector code stream:
+ * [gadget addr][rd | rn<<8 | fbits<<16 | sz<<24 | Q<<28] (sz 1 = 2D).
+ * Registers: x9/x10 hold the host FPCR/FPSR while the guest state is active.
  */
-.gadget scvtf_fixpt_scalar
+
+// w16 = 2^(+-fbits) as single-precision bits.
+.macro fixpt_scale_s sign
+    mov w16, #127
+.ifc \sign,neg
+    sub w16, w16, w11
+.else
+    add w16, w16, w11
+.endif
+    lsl w16, w16, #23
+.endm
+
+// x16 = 2^(+-fbits) as double-precision bits.
+.macro fixpt_scale_d sign
+    mov x16, #1023
+.ifc \sign,neg
+    sub x16, x16, x11
+.else
+    add x16, x16, x11
+.endif
+    lsl x16, x16, #52
+.endm
+
+.macro fixpt_operands
     ldr x8, [_pc]
     add _pc, _pc, #8
-
     and x9, x8, #0x1f       // rd
     ubfx x10, x8, #8, #5    // rn
     ubfx x11, x8, #16, #8   // fbits
-    ubfx x12, x8, #24, #4   // esize
-
+    ubfx x12, x8, #24, #4   // esize (scalar) or sz (vector, bit 24)
+    ubfx x17, x8, #28, #1   // Q (vector)
     add x13, _cpu, #CPU_fp
-    lsl x14, x9, #4
-    add x14, x13, x14       // &Dd/Sd
-    lsl x15, x10, #4
-    add x15, x13, x15       // &Dn/Sn
+    add x14, x13, x9, lsl #4    // &Vd
+    add x15, x13, x10, lsl #4   // &Vn
+    ldr q0, [x15]
+    fp_guest_enter x9, x10, x8, w8
+.endm
 
+// Run the scaling multiply \mul and keep only its IOC/IDC flags.
+.macro fixpt_scale_mul mul:vararg
+    mrs x12, fpsr
+    \mul
+    mrs x13, fpsr
+    mov x11, #0x81          // IDC | IOC
+    and x13, x13, x11
+    orr x12, x12, x13
+    msr fpsr, x12
+.endm
+
+// Integer (in a SIMD register) to FP, scalar.
+.macro make_fixpt_to_fp_scalar name, insn
+.gadget \name\()_fixpt_scalar
+    fixpt_operands
     cmp x12, #3
     b.eq 1f
-    // 32-bit: SCVTF Sd, Sn, #fbits
-    ldr s0, [x15]
-    // We need to build the SCVTF instruction dynamically since fbits is variable
-    // Instead, convert integer to float then divide by 2^fbits
-    fmov w16, s0
-    scvtf s0, w16
-    // Now divide by 2^fbits: multiply by 2^(-fbits)
-    mov w17, #1
-    lsl w17, w17, w11
-    scvtf s1, w17
-    fdiv s0, s0, s1
+    fixpt_scale_s neg
+    fmov s1, w16
+    \insn s0, s0
+    fmul s0, s0, s1
+    fp_guest_leave x9, x10, x8, w8
     str s0, [x14]
     str wzr, [x14, #4]
     str xzr, [x14, #8]
     gret
-
-1:  // 64-bit: SCVTF Dd, Dn, #fbits
-    ldr x16, [x15]
-    scvtf d0, x16
-    // Divide by 2^fbits
-    mov x17, #1
-    lsl x17, x17, x11
-    ucvtf d1, x17
-    fdiv d0, d0, d1
+1:
+    fixpt_scale_d neg
+    fmov d1, x16
+    \insn d0, d0
+    fmul d0, d0, d1
+    fp_guest_leave x9, x10, x8, w8
     str d0, [x14]
     str xzr, [x14, #8]
     gret
+.endm
 
-/*
- * UCVTF (scalar, fixed-point) - Unsigned integer to FP with fractional bits
- * Code stream: [gadget addr][rd | rn<<8 | fbits<<16 | esize<<24]
- */
-.gadget ucvtf_fixpt_scalar
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #8
-    ubfx x12, x8, #24, #4
-
-    add x13, _cpu, #CPU_fp
-    lsl x14, x9, #4
-    add x14, x13, x14
-    lsl x15, x10, #4
-    add x15, x13, x15
-
+// FP to integer (in a SIMD register) toward zero, scalar.
+.macro make_fp_to_fixpt_scalar name, insn
+.gadget \name\()_fixpt_scalar
+    fixpt_operands
     cmp x12, #3
     b.eq 1f
-    // 32-bit
-    ldr w16, [x15]
-    ucvtf s0, w16
-    mov w17, #1
-    lsl w17, w17, w11
-    scvtf s1, w17
-    fdiv s0, s0, s1
+    fixpt_scale_s pos
+    fmov s1, w16
+    fixpt_scale_mul fmul s0, s0, s1
+    \insn s0, s0
+    fp_guest_leave x9, x10, x8, w8
     str s0, [x14]
     str wzr, [x14, #4]
     str xzr, [x14, #8]
     gret
-
-1:  // 64-bit
-    ldr x16, [x15]
-    ucvtf d0, x16
-    mov x17, #1
-    lsl x17, x17, x11
-    ucvtf d1, x17
-    fdiv d0, d0, d1
+1:
+    fixpt_scale_d pos
+    fmov d1, x16
+    fixpt_scale_mul fmul d0, d0, d1
+    \insn d0, d0
+    fp_guest_leave x9, x10, x8, w8
     str d0, [x14]
     str xzr, [x14, #8]
     gret
+.endm
 
-/*
- * FCVTZS (scalar, fixed-point) - FP to signed integer with fractional bits
- * Code stream: [gadget addr][rd | rn<<8 | fbits<<16 | esize<<24]
- * Multiplies FP value by 2^fbits, then converts to signed int (round toward zero)
- */
-.gadget fcvtzs_fixpt_scalar
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #8
-    ubfx x12, x8, #24, #4
-
-    add x13, _cpu, #CPU_fp
-    lsl x14, x9, #4
-    add x14, x13, x14
-    lsl x15, x10, #4
-    add x15, x13, x15
-
-    cmp x12, #3
-    b.eq 1f
-    // 32-bit
-    ldr s0, [x15]
-    mov w17, #1
-    lsl w17, w17, w11
-    scvtf s1, w17
-    fmul s0, s0, s1
-    fcvtzs w16, s0
-    str w16, [x14]
-    str wzr, [x14, #4]
+// Integer to FP, vector (2S, 4S, 2D).
+.macro make_fixpt_to_fp_vec name, insn
+.gadget \name\()_fixpt_vec
+    fixpt_operands
+    tbnz x12, #0, 2f
+    fixpt_scale_s neg
+    cbz x17, 1f
+    dup v1.4s, w16
+    \insn v0.4s, v0.4s
+    fmul v0.4s, v0.4s, v1.4s
+    fp_guest_leave x9, x10, x8, w8
+    str q0, [x14]
+    gret
+1:
+    dup v1.2s, w16
+    \insn v0.2s, v0.2s
+    fmul v0.2s, v0.2s, v1.2s
+    fp_guest_leave x9, x10, x8, w8
+    str d0, [x14]
     str xzr, [x14, #8]
     gret
+2:
+    fixpt_scale_d neg
+    dup v1.2d, x16
+    \insn v0.2d, v0.2d
+    fmul v0.2d, v0.2d, v1.2d
+    fp_guest_leave x9, x10, x8, w8
+    str q0, [x14]
+    gret
+.endm
 
-1:  // 64-bit
-    ldr d0, [x15]
-    mov x17, #1
-    lsl x17, x17, x11
-    ucvtf d1, x17
-    fmul d0, d0, d1
-    fcvtzs x16, d0
-    str x16, [x14]
+// FP to integer toward zero, vector (2S, 4S, 2D).
+.macro make_fp_to_fixpt_vec name, insn
+.gadget \name\()_fixpt_vec
+    fixpt_operands
+    tbnz x12, #0, 2f
+    fixpt_scale_s pos
+    cbz x17, 1f
+    dup v1.4s, w16
+    fixpt_scale_mul fmul v0.4s, v0.4s, v1.4s
+    \insn v0.4s, v0.4s
+    fp_guest_leave x9, x10, x8, w8
+    str q0, [x14]
+    gret
+1:
+    dup v1.2s, w16
+    fixpt_scale_mul fmul v0.2s, v0.2s, v1.2s
+    \insn v0.2s, v0.2s
+    fp_guest_leave x9, x10, x8, w8
+    str d0, [x14]
     str xzr, [x14, #8]
     gret
-
-/*
- * FCVTZU (scalar, fixed-point) - FP to unsigned integer with fractional bits
- * Code stream: [gadget addr][rd | rn<<8 | fbits<<16 | esize<<24]
- */
-.gadget fcvtzu_fixpt_scalar
-    ldr x8, [_pc]
-    add _pc, _pc, #8
-
-    and x9, x8, #0x1f
-    ubfx x10, x8, #8, #5
-    ubfx x11, x8, #16, #8
-    ubfx x12, x8, #24, #4
-
-    add x13, _cpu, #CPU_fp
-    lsl x14, x9, #4
-    add x14, x13, x14
-    lsl x15, x10, #4
-    add x15, x13, x15
-
-    cmp x12, #3
-    b.eq 1f
-    // 32-bit
-    ldr s0, [x15]
-    mov w17, #1
-    lsl w17, w17, w11
-    scvtf s1, w17
-    fmul s0, s0, s1
-    fcvtzu w16, s0
-    str w16, [x14]
-    str wzr, [x14, #4]
-    str xzr, [x14, #8]
+2:
+    fixpt_scale_d pos
+    dup v1.2d, x16
+    fixpt_scale_mul fmul v0.2d, v0.2d, v1.2d
+    \insn v0.2d, v0.2d
+    fp_guest_leave x9, x10, x8, w8
+    str q0, [x14]
     gret
+.endm
 
-1:  // 64-bit
-    ldr d0, [x15]
-    mov x17, #1
-    lsl x17, x17, x11
-    ucvtf d1, x17
-    fmul d0, d0, d1
-    fcvtzu x16, d0
-    str x16, [x14]
-    str xzr, [x14, #8]
-    gret
+make_fixpt_to_fp_scalar scvtf, scvtf
+make_fixpt_to_fp_scalar ucvtf, ucvtf
+make_fp_to_fixpt_scalar fcvtzs, fcvtzs
+make_fp_to_fixpt_scalar fcvtzu, fcvtzu
+make_fixpt_to_fp_vec scvtf, scvtf
+make_fixpt_to_fp_vec ucvtf, ucvtf
+make_fp_to_fixpt_vec fcvtzs, fcvtzs
+make_fp_to_fixpt_vec fcvtzu, fcvtzu
 
 /*
  * SRI (vector, immediate) - Shift right and insert

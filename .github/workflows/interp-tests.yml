@@ -1,0 +1,60 @@
+name: Interpreter tests
+
+# Builds the command-line runtime on an AArch64 Linux runner and runs the
+# focused interpreter fixtures: the fixed-point SIMD conversion oracle and
+# the lazy reservation stress fixture, in an Alpine guest.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/interp-simd-mmap
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interp-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Same pin as app/GuestARM64.xcconfig and tests/arm64/hostbus/run.sh.
+  ALPINE_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
+  ALPINE_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+
+jobs:
+  test:
+    name: Build and run interpreter fixtures
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar \
+            libsqlite3-dev libarchive-dev musl-tools
+          clang --version
+
+      - name: Build release
+        run: make build-arm64-linux
+
+      - name: Build Alpine fakefs
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/alpine.tar.gz" "$ALPINE_URL"
+          echo "$ALPINE_SHA256  $RUNNER_TEMP/alpine.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/alpine.tar.gz" alpine-arm64-fakefs
+
+      - name: Fixed-point SIMD conversions
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/fp/run-fixpt-convert.sh
+
+      - name: Lazy reservation stress
+        if: ${{ !cancelled() }}
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" ROUNDS=12 ROUND_SECONDS=10 bash tests/arm64/memory/run-lazy-reservation-stress.sh
