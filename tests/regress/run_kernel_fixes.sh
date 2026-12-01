@@ -10,6 +10,12 @@ PROJECT="$(cd "$HERE/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$PROJECT/build-arm64-linux}"
 ISH_BIN="${ISH_BIN:-$BUILD_DIR/ish}"
 CC="${CC:-clang}"
+# Guest fixtures are static musl binaries, like the Alpine userland iSH runs
+# (and the toolchain these tests were first written against).
+if [ -z "${GUEST_CC:-}" ]; then
+    GUEST_CC=$(command -v musl-gcc || true)
+fi
+test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC to a static-capable C compiler)' >&2; exit 1; }
 TIMEOUT_S="${TIMEOUT_S:-60}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -23,7 +29,7 @@ failed=0
 
 build() {
     local name=$1; shift
-    "$CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$TMP/root/$name"
+    "$GUEST_CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$TMP/root/$name"
 }
 
 # check <fixture> <marker line> [args...]
@@ -136,6 +142,18 @@ fi
 
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
+
+# Informational, not a pass condition: whether a static glibc binary can
+# start a thread under iSH (a Debian userland needs this).
+if "$CC" -O0 -static -pthread "$HERE/regress_init_thread_exit.c" -o "$TMP/root/glibc_thread_probe" 2>/dev/null; then
+    if timeout -k 5 20 "$ISH_BIN" -r "$TMP/root" /glibc_thread_probe 2>/dev/null | grep -qx init-thread-exit-ok; then
+        echo 'note: a static glibc binary starts threads under iSH'
+    else
+        echo 'note: a static glibc binary cannot start a thread under iSH; its last system calls:'
+        ISH_SYSTRACE=1 timeout -k 5 20 "$ISH_BIN" -r "$TMP/root" /glibc_thread_probe 2>&1 |
+            grep '^\[sc\]' | tail -n 12 || true
+    fi
+fi
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'

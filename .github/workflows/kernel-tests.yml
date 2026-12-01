@@ -33,7 +33,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang make meson ninja-build pkg-config file tar dash \
-            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring
+            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring \
+            musl-tools
           clang --version
           meson --version
 

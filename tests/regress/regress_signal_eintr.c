@@ -21,7 +21,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/futex.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -39,6 +38,10 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+// The futex ops used here (linux/futex.h is not in every libc's headers).
+#define FUTEX_WAIT_PRIVATE 128
+#define FUTEX_WAKE_PRIVATE 129
 
 #define GAP_MS 300   // a helper waits this long so the caller is blocked first
 
