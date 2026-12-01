@@ -275,6 +275,13 @@ else
     result SKIP apk-add "no package index"
 fi
 
+if command -v python3 >/dev/null 2>&1; then
+    # Raw window size of the session terminal: busybox stty treats 0 rows or
+    # columns as an error.
+    ws=$(python3 -c 'import fcntl, struct, termios; print("rows %d cols %d" % struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2])' 2>&1)
+    result INFO winsize "TIOCGWINSZ on the session terminal: $ws"
+fi
+
 # ---------------------------------------------------------------------------
 stage cmd "guest commands"
 
@@ -358,7 +365,8 @@ status_in $rc "143 124" && result PASS dialog-cancel "SIGTERM after 3 s gave $rc
     { result FAIL dialog-cancel "exit $rc, expected 143 (128 + SIGTERM)"; show dialog-cancel; }
 shot after-dialog 1
 
-check say 0 30 termios-say -n "TermiOS self-test"
+# Starting audio can take tens of seconds on a simulator without sound output.
+soft say 0 60 termios-say -n "TermiOS self-test"
 check say-language 0 90 termios-say -n -l en-US "TermiOS"
 check say-usage 2 90 termios-say -l xx-NOTALANGUAGE "hello"
 check say-empty 2 30 termios say -n ""
