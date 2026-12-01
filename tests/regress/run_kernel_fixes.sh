@@ -79,6 +79,9 @@ check regress_unix_connect 'unix-connect: 0 failure(s)'
 build regress_writer_starve
 check regress_writer_starve 'writer-starve: 0 failure(s)'
 
+build regress_signal_thread
+check regress_signal_thread 'signal-thread: 0 failure(s)'
+
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
 
