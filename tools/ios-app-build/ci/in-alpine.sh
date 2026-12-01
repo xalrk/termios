@@ -8,7 +8,8 @@
 #   in-alpine.sh build SAMPLE VARIANT OUT     build one sample (VARIANT: device or simulator)
 set -eu
 
-packages="clang lld llvm python3"
+# coreutils provides a date command with sub-second resolution for the step times.
+packages="clang lld llvm python3 coreutils"
 work=/work/ios-app-build
 
 now() {

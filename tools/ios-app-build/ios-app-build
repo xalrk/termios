@@ -15,6 +15,7 @@
 # Output: PROJECT_DIR/build/NAME.ipa (device) or NAME-simulator.ipa, with the
 # unpacked bundle under PROJECT_DIR/build/device or build/simulator.
 # Needs: clang, lld (ld64.lld) and python3; on Alpine: apk add clang lld python3
+# (with coreutils installed, the step times have sub-second resolution).
 set -eu
 
 die() { echo "ios-app-build: $*" >&2; exit 2; }
