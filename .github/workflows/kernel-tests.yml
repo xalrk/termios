@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/kernel-fixes
+      - integration
 
 permissions:
   contents: read
