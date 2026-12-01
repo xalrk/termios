@@ -13,8 +13,10 @@ void keepalive_on_main(dispatch_block_t block);
 // --- Busy jobs (KeepAlive.m) ---
 
 // Marks work in progress; the keep-alive holds the app while any job is busy.
-// pid, when not 0, is a guest process whose exit ends the job. Any thread.
-long keepalive_busy_begin(NSString *label, int pid);
+// pid, when not 0, is a guest process whose exit ends the job; notify: post a
+// completion notification when the job ends that way or by its deadline;
+// max_seconds (0: no limit) ends a forgotten job. Any thread.
+long keepalive_busy_begin(NSString *label, int pid, bool notify, double max_seconds);
 // Ends a job; status is its exit status or -1 when unknown. With notify, posts
 // a completion notification with the status and the duration. Any thread.
 bool keepalive_busy_end(long job, int status, bool notify);
@@ -24,16 +26,27 @@ void keepalive_hold_briefly(NSString *reason);
 
 // --- Session journal (SessionJournal.m) ---
 
-// Host directory mounted at /run/termios; created on first use.
-NSString *journal_run_directory(void);
-// Mounts the run directory at /run/termios. Call from -boot only.
-void journal_mount(void);
+// The app's private state directory (Library/Application Support/TermiOS/
+// state); never reachable from the guest. Created on first use.
+NSString *journal_state_directory(void);
+// Device minors of the read-only /run/termios nodes (dynamic char devices).
+#define JOURNAL_EXPORT_MINOR_BASE 32
+// Registers the export devices and creates /run/termios with one read-only
+// node per exported file. Call from -boot only (guest context).
+void journal_install_exports(void);
+// Sets the bytes an export node returns (for exports with no private copy).
+void journal_export_set(NSString *name, NSData *data);
+// Launch guard: counts launches that did not finish; true when more than
+// limit in a row failed (the counter then starts again).
+bool journal_launch_guard_begin(int limit);
+void journal_launch_guard_end(void);
 // Reads the previous run's journal, writes last-exit.json and starts a new
 // journal. Call once at startup.
 void journal_start(void);
 // Records a field of the current run's journal (main thread) and writes it.
 void journal_set(NSString *key, id value);
-// Writes JSON atomically to NAME under the run directory.
+// Writes JSON atomically to NAME in the private state directory and updates
+// the export of the same name.
 void journal_write_json(NSString *name, NSDictionary *object);
 // Appends "TIME EVENT DETAIL" to events.log and wakes `termios-keepalive
 // wait-event` waiters. Any thread.
@@ -66,8 +79,12 @@ NSDictionary *journal_memory_status(void);
 void journal_start_memory_monitor(void);
 // Registers a guest process to get signal on memory pressure; 0 removes it.
 // Returns false when the list is full.
-bool journal_memory_watch(int pid, int signal);
+// parent is the watched process's parent pid at registration: a later
+// process reusing the pid under another parent is not signalled.
+bool journal_memory_watch(int pid, int signal, int parent);
 NSArray<NSDictionary *> *journal_memory_watchers(void);
+// Forgets watchers whose process has exited (checked off the main thread).
+void journal_memory_prune_watchers(void);
 // Marks the run as ended cleanly.
 void journal_clean_exit(void);
 

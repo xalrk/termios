@@ -383,6 +383,8 @@
 		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
 		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
+		BA5E000E00000000000000B1 /* SafeFile.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000E00000000000000A1 /* SafeFile.c */; };
+		BA5E001000000000000000B1 /* JournalRecord.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E001000000000000000A1 /* JournalRecord.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -972,6 +974,10 @@
 		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
 		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
+		BA5E000E00000000000000A1 /* SafeFile.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SafeFile.c; sourceTree = "<group>"; };
+		BA5E000F00000000000000A1 /* SafeFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SafeFile.h; sourceTree = "<group>"; };
+		BA5E001000000000000000A1 /* JournalRecord.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = JournalRecord.m; sourceTree = "<group>"; };
+		BA5E001100000000000000A1 /* JournalRecord.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = JournalRecord.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1579,6 +1585,10 @@
 				5EC011010000000000A00004 /* GuestActivity.m */,
 				5EC011010000000000A00005 /* GuestPolicyViewController.m */,
 				5EC011010000000000A00006 /* GuestPermissionsCommand.m */,
+				BA5E000E00000000000000A1 /* SafeFile.c */,
+				BA5E000F00000000000000A1 /* SafeFile.h */,
+				BA5E001000000000000000A1 /* JournalRecord.m */,
+				BA5E001100000000000000A1 /* JournalRecord.h */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
@@ -2733,6 +2743,8 @@
 				5EC011020000000000A00004 /* GuestActivity.m in Sources */,
 				5EC011020000000000A00005 /* GuestPolicyViewController.m in Sources */,
 				5EC011020000000000A00006 /* GuestPermissionsCommand.m in Sources */,
+				BA5E000E00000000000000B1 /* SafeFile.c in Sources */,
+				BA5E001000000000000000B1 /* JournalRecord.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,

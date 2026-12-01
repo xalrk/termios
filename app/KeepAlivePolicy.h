@@ -26,7 +26,8 @@ struct keepalive_settings {
     bool always;              // hold even when no job is busy ("on")
     bool persist;             // restore "on" at the next launch
     int low_battery_percent;  // release at or below this level unless charging; 0 never
-    int thermal_limit;        // release at or above this thermal state; KEEPALIVE_THERMAL_NEVER never
+    int thermal_limit;        // release at or above this thermal state, until two states lower;
+                              // KEEPALIVE_THERMAL_NEVER never
 };
 
 struct keepalive_conditions {
@@ -68,9 +69,9 @@ void keepalive_policy_init(struct keepalive_policy *policy, const struct keepali
 void keepalive_policy_update(struct keepalive_policy *policy, const struct keepalive_conditions *conditions,
         struct keepalive_decision *decision);
 
-// Parses "off", "auto", "location", "audio", "continued", "both" (location and
-// audio) or a comma-separated list of mechanism names. Returns false for
-// anything else.
+// Parses "off", "auto" (audio, and location once permitted), "location",
+// "audio", "continued", "both" (location and audio) or a comma-separated list
+// of these names, such as "auto,continued". Returns false for anything else.
 bool keepalive_parse_mode(const char *text, unsigned *mechanisms, bool *automatic);
 // Formats the mode in the form keepalive_parse_mode accepts.
 void keepalive_format_mode(unsigned mechanisms, bool automatic, char *buffer, size_t size);
