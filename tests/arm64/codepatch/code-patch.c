@@ -199,24 +199,27 @@ static uint32_t filter_slot(uintptr_t addr) {
 }
 
 static void neighbour(void) {
-    // 4096 pages give some 250 pairs of pages with equal slots; take one.
-    const size_t pages = 4096;
-    char *area = map_code(pages * PAGE);
-    static uint16_t first[1 << 15];
-    memset(first, 0, sizeof(first));
-    uint32_t *a = NULL, *b = NULL;
-    for (size_t i = 1; i < pages && a == NULL; i++) {
-        uint32_t slot = filter_slot((uintptr_t) (area + i * PAGE));
-        if (first[slot] != 0) {
-            a = (uint32_t *) (area + first[slot] * PAGE);
-            b = (uint32_t *) (area + i * PAGE);
-        } else {
-            first[slot] = (uint16_t) i;
-        }
+    // Consecutive pages never share a slot (the hash spreads them evenly), so
+    // look for a page number with the same slot further away and ask for a
+    // mapping there.
+    uint32_t *a = map_code(PAGE), *b = NULL;
+    uintptr_t pa = (uintptr_t) a >> 12;
+    int tries = 0;
+    for (uintptr_t k = 1; k < ((uintptr_t) 1 << 24) && b == NULL && tries < 64; k++) {
+        uintptr_t q = pa + k;
+        if (filter_slot(q << 12) != filter_slot((uintptr_t) a))
+            continue;
+        tries++;
+        void *got = mmap((void *) (q << 12), PAGE, PROT_READ | PROT_WRITE | PROT_EXEC,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (got == (void *) (q << 12))
+            b = got;
+        else if (got != MAP_FAILED)
+            munmap(got, PAGE);
     }
-    if (a == NULL) {
-        printf("  SKIP  no two pages share a slot in this mapping\n");
-        munmap(area, pages * PAGE);
+    if (b == NULL) {
+        printf("  SKIP  no mapping was placed at a page that shares the hash bucket\n");
+        munmap(a, PAGE);
         return;
     }
     a[0] = MOVZ_W0(7); a[1] = RET;
@@ -232,7 +235,8 @@ static void neighbour(void) {
     int ra3 = call(a), rb3 = call(b);
     check(ra == 7 && rb == 9 && ra2 == 70 && rb2 == 9 && ra3 == 70 && rb3 == 90,
           "patching one of two pages that share a hash bucket");
-    munmap(area, pages * PAGE);
+    munmap(a, PAGE);
+    munmap(b, PAGE);
 }
 
 // --- remap
