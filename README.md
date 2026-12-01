@@ -6,16 +6,13 @@ TermiOS is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), whi
 
 ## Status
 
-TermiOS is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app product and bundle identifiers still carry the upstream names; expect them to change.
+TermiOS is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The home-screen name is TermiOS; the Xcode product, executable and default bundle identifier still carry the upstream names.
 
 The changes in this fork so far:
 
-- a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required.
-
-In development:
-
-- running native programs bundled with the app alongside the Linux userland;
-- TermiOS naming for the app product and identifiers.
+- a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
+- the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
+- [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
 
 ## How it works
 
@@ -29,9 +26,14 @@ The interpreter works within iOS's restrictions on executable memory, which make
 
 ### On GitHub Actions
 
-The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device and uploads `LinuxKit.ipa` as an artifact. Start it from the Actions tab with **Run workflow**.
+The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device. It runs on pushes to the `dev` and `feature/` branches, or from the Actions tab with **Run workflow**, and uploads two artifacts:
 
-The package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it.
+| Artifact | Contents |
+|---|---|
+| `TermiOS.ipa` | The app. |
+| `TermiOS-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
+
+Workflow builds use the bundle identifier `dev.termios.app` and the app group `group.dev.termios.app`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
 
 ### With Xcode
 

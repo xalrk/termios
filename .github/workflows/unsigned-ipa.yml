@@ -22,7 +22,7 @@ jobs:
     env:
       SCHEME: iSH-ARM64
       CONFIGURATION: Release
-      BUNDLE_ID: dev.linuxkit.ci
+      BUNDLE_ID: dev.termios.app
       DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
     steps:
       - name: Check out
@@ -164,8 +164,8 @@ jobs:
             ls -la "build/$ipa"
             shasum -a 256 "build/$ipa"
           }
-          package plain LinuxKit.ipa
-          package probe LinuxKit-probe.ipa
+          package plain TermiOS.ipa
+          package probe TermiOS-probe.ipa
 
       - name: Inspect app
         run: |
@@ -185,13 +185,13 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/LinuxKit.ipa
+          path: build/TermiOS.ipa
           archive: false
           if-no-files-found: error
 
       - name: Upload probe IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/LinuxKit-probe.ipa
+          path: build/TermiOS-probe.ipa
           archive: false
           if-no-files-found: error
