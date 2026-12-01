@@ -60,6 +60,7 @@ static struct task *construct_task(struct task *parent) {
     *group = (struct tgroup) {};
     list_init(&group->threads);
     lock_init(&group->lock);
+    lock_init(&group->timers_lock);
     cond_init(&group->child_exit);
     cond_init(&group->stopped_cond);
     memcpy(group->limits, init_rlimits, sizeof(init_rlimits));

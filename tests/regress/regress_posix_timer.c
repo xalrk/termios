@@ -358,6 +358,33 @@ static void case_thread_tid(void) {
     waitpid(child, NULL, 0);
 }
 
+// A fast SIGCONT timer while this thread keeps rearming and reading it. The
+// timer thread held the timer's lock and took the group lock to send
+// SIGCONT, while timer_settime held the group lock and took the timer's lock:
+// a lock-order inversion that froze the process.
+static void case_lock_order(void) {
+    puts("rearming a fast SIGCONT timer while it fires");
+    struct ksigevent sev = { .notify = SIGEV_SIGNAL_, .signo = SIGCONT };
+    int id = -1;
+    check(k_timer_create(CLOCK_MONOTONIC, &sev, &id) == 0, "timer_create");
+    const struct itimerspec fast = { .it_value = { 0, 100 * 1000 }, .it_interval = { 0, 100 * 1000 } };
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    long rounds = 0;
+    int bad = 0;
+    do {
+        struct itimerspec v;
+        if (k_timer_settime(id, 0, &fast, NULL) != 0 || k_timer_gettime(id, &v) != 0)
+            bad++;
+        rounds++;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    } while ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 < 2000);
+    char what[96];
+    snprintf(what, sizeof what, "%ld rearms in 2 s without a hang, %d failed", rounds, bad);
+    check(bad == 0, what);
+    check(k_timer_delete(id) == 0, "timer_delete");
+}
+
 int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     if (!strcmp(which, "normal")) case_normal();
@@ -368,8 +395,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "stale")) case_stale();
     else if (!strcmp(which, "exit")) case_exit();
     else if (!strcmp(which, "thread_tid")) case_thread_tid();
+    else if (!strcmp(which, "lock_order")) case_lock_order();
     else {
-        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id|stale|exit|thread_tid\n", argv[0]);
+        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id|stale|exit|thread_tid|lock_order\n", argv[0]);
         return 2;
     }
     printf("%s: %d failure(s)\n", which, failures);

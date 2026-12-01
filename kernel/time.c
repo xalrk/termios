@@ -146,9 +146,9 @@ int_t sys_setitimer(int_t which, addr_t new_val_addr, addr_t old_val_addr) {
     struct timer_spec old_spec;
 
     struct tgroup *group = current->group;
-    lock(&group->lock);
+    lock(&group->timers_lock);
     int err = itimer_set(group, which, spec, &old_spec);
-    unlock(&group->lock);
+    unlock(&group->timers_lock);
     if (err < 0)
         return err;
 
@@ -173,9 +173,9 @@ uint_t sys_alarm(uint_t seconds) {
     struct timer_spec old_spec;
 
     struct tgroup *group = current->group;
-    lock(&group->lock);
+    lock(&group->timers_lock);
     int err = itimer_set(group, ITIMER_REAL_, spec, &old_spec);
-    unlock(&group->lock);
+    unlock(&group->timers_lock);
     if (err < 0)
         return err;
 
@@ -450,18 +450,18 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
     }
 
     struct tgroup *group = current->group;
-    lock(&group->lock);
+    lock(&group->timers_lock);
     unsigned timer_id;
     for (timer_id = 0; timer_id < TIMERS_MAX; timer_id++) {
         if (group->posix_timers[timer_id].timer == NULL)
             break;
     }
     if (timer_id >= TIMERS_MAX) {
-        unlock(&group->lock);
+        unlock(&group->timers_lock);
         return _ENOMEM;
     }
     if (user_put(timer_addr, timer_id)) {
-        unlock(&group->lock);
+        unlock(&group->timers_lock);
         return _EFAULT;
     }
 
@@ -484,7 +484,7 @@ int_t sys_timer_create(dword_t clock, addr_t sigevent_addr, addr_t timer_addr) {
         timer->tgroup = group;
         timer->thread_pid = sigev.tid;
     }
-    unlock(&group->lock);
+    unlock(&group->timers_lock);
     return 0;
 }
 
@@ -496,10 +496,10 @@ int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, ad
     if (timer_id >= TIMERS_MAX)
         return _EINVAL;
 
-    lock(&current->group->lock);
+    lock(&current->group->timers_lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
     if (timer->timer == NULL) {
-        unlock(&current->group->lock);
+        unlock(&current->group->timers_lock);
         return _EINVAL;
     }
     struct timer_spec spec = timer_spec_to_real(value);
@@ -509,7 +509,7 @@ int_t sys_timer_settime(dword_t timer_id, int_t flags, addr_t new_value_addr, ad
         spec.value = timespec_subtract(spec.value, now);
     }
     int err = timer_set(timer->timer, spec, &old_spec);
-    unlock(&current->group->lock);
+    unlock(&current->group->timers_lock);
     if (err < 0)
         return err;
 
@@ -526,10 +526,10 @@ int_t sys_timer_gettime(dword_t timer_id, addr_t curr_value_addr) {
     if (timer_id >= TIMERS_MAX)
         return _EINVAL;
 
-    lock(&current->group->lock);
+    lock(&current->group->timers_lock);
     struct posix_timer *pt = &current->group->posix_timers[timer_id];
     if (pt->timer == NULL) {
-        unlock(&current->group->lock);
+        unlock(&current->group->timers_lock);
         return _EINVAL;
     }
 
@@ -544,7 +544,7 @@ int_t sys_timer_gettime(dword_t timer_id, addr_t curr_value_addr) {
     } else {
         spec.value = (struct timespec) {0, 0};
     }
-    unlock(&current->group->lock);
+    unlock(&current->group->timers_lock);
 
     struct itimerspec_ value = timer_spec_from_real(spec);
     if (user_put(curr_value_addr, value))
@@ -557,13 +557,13 @@ int_t sys_timer_getoverrun(dword_t timer_id) {
     if (timer_id >= TIMERS_MAX)
         return _EINVAL;
 
-    lock(&current->group->lock);
+    lock(&current->group->timers_lock);
     struct posix_timer *pt = &current->group->posix_timers[timer_id];
     if (pt->timer == NULL) {
-        unlock(&current->group->lock);
+        unlock(&current->group->timers_lock);
         return _EINVAL;
     }
-    unlock(&current->group->lock);
+    unlock(&current->group->timers_lock);
     return 0;
 }
 
@@ -571,15 +571,15 @@ int_t sys_timer_delete(dword_t timer_id) {
     STRACE("timer_delete(%d)\n", timer_id);
     if (timer_id >= TIMERS_MAX)
         return _EINVAL;
-    lock(&current->group->lock);
+    lock(&current->group->timers_lock);
     struct posix_timer *timer = &current->group->posix_timers[timer_id];
     if (timer->timer == NULL) {
-        unlock(&current->group->lock);
+        unlock(&current->group->timers_lock);
         return _EINVAL;
     }
     timer_free(timer->timer);
     timer->timer = NULL;
-    unlock(&current->group->lock);
+    unlock(&current->group->timers_lock);
     return 0;
 }
 
