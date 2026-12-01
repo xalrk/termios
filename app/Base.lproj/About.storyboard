@@ -980,7 +980,6 @@
     <resources>
         <image name="Checkbox" width="117" height="119"/>
         <image name="Saddam Hussein" width="79" height="17"/>
-        <image name="icon.png" width="1024" height="1024"/>
         <systemColor name="groupTableViewBackgroundColor">
             <color red="0.94901960784313721" green="0.94901960784313721" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
         </systemColor>
