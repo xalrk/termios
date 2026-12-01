@@ -149,8 +149,9 @@ static bool json_escaped(unichar c) {
 }
 
 NSString *guest_clean_line(NSString *text, NSUInteger limit) {
-    NSString *flat = [[text componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:
-            @"\n\t\r\u2028\u2029\u0085"]] componentsJoinedByString:@" "];
+    NSMutableCharacterSet *breaks = [NSMutableCharacterSet characterSetWithCharactersInString:@"\n\t\r\u2028\u2029"];
+    [breaks addCharactersInRange:NSMakeRange(0x85, 1)];
+    NSString *flat = [[text componentsSeparatedByCharactersInSet:breaks] componentsJoinedByString:@" "];
     NSString *clean = guest_clean_text(flat, true, 0);
     NSArray *words = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     clean = [[words filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]]
