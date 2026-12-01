@@ -13,7 +13,7 @@ The changes in this fork so far:
 - a GitHub Actions workflow that builds the iOS app on a hosted macOS runner and packages it as an `.ipa`, so a Mac is not required;
 - the TermiOS display name, and the bundle identifier `dev.termios.app` for workflow builds;
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands, with a probe program for checking a device.
-- [guest commands](docs/GUEST_COMMANDS.md) for opening web links, posting notifications and keeping the app running in the background.
+- [guest commands](docs/GUEST_COMMANDS.md) that give Linux programs access to the phone: links and other apps, notifications, the share sheet, dialogs, speech and haptics, Shortcuts, device information, background keep-alive, and a web preview for pages served from the guest.
 
 ## How it works
 

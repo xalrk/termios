@@ -53,15 +53,18 @@ Prints device and app facts as one JSON object:
 ## termios-open, xdg-open
 
 ```sh
-termios-open URL
-xdg-open URL
+termios-open [-a] URL
+xdg-open [-a] URL
 ```
 
 Opens an `http` or `https` URL in the system browser. Programs that open a
-sign-in page through `xdg-open` reach the same handler. Other schemes, file
-paths and malformed URLs are refused with exit status 2. The command returns 0
-when the system opens the link, 1 when it declines, and 0 with a message when
-the system gives no answer within 10 seconds.
+sign-in page through `xdg-open` reach the same handler. With `-a`, a URL with
+another app's scheme, such as `mailto:` or `shortcuts:`, is opened as well, in
+the app registered for it; `file:` and `javascript:` URLs are always refused.
+Other schemes without `-a`, file paths and malformed URLs are refused with exit
+status 2. The command returns 0 when the system opens the URL, 1 when it
+declines (for example when no app handles the scheme), and 0 with a message
+when the system gives no answer within 10 seconds.
 
 ## termios-notify
 

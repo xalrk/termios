@@ -27,18 +27,28 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s URL\nOpens an http or https URL in the system browser.\n", name);
+        dprintf(stdout_fd, "usage: %s [-a] URL\nOpens an http or https URL in the system browser;\n"
+                "-a also allows other apps' URL schemes, except file: and javascript:.\n", name);
         return 0;
     }
-    if (argc != 2) {
-        dprintf(stderr_fd, "usage: %s URL\n", name);
+    bool any_scheme = argc == 3 && strcmp(argv[1], "-a") == 0;
+    if (argc != 2 + any_scheme) {
+        dprintf(stderr_fd, "usage: %s [-a] URL\n", name);
         return GUEST_EXIT_USAGE;
     }
+    const char *address = argv[argc - 1];
     @autoreleasepool {
-        NSURL *url = [NSURL URLWithString:guest_string(argv[1])];
+        NSURL *url = [NSURL URLWithString:guest_string(address)];
         NSString *scheme = url.scheme.lowercaseString;
-        if (url == nil || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) {
-            dprintf(stderr_fd, "%s: only http and https URLs can be opened: %s\n", name, argv[1]);
+        bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+        bool forbidden = scheme.length == 0 || [scheme isEqualToString:@"file"] ||
+                [scheme isEqualToString:@"javascript"];
+        if (url == nil || forbidden || !(web || any_scheme)) {
+            if (any_scheme)
+                dprintf(stderr_fd, "%s: not a URL that can be opened (file: and javascript: are refused): %s\n",
+                        name, address);
+            else
+                dprintf(stderr_fd, "%s: only http and https URLs can be opened without -a: %s\n", name, address);
             return GUEST_EXIT_USAGE;
         }
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -54,7 +64,7 @@ static int open_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             return 0;
         }
         if (!opened) {
-            dprintf(stderr_fd, "%s: the system did not open %s\n", name, argv[1]);
+            dprintf(stderr_fd, "%s: the system did not open %s\n", name, address);
             return 1;
         }
     }
