@@ -48,7 +48,57 @@ type-checks a generated, service-shaped project of 410 TypeScript files plus
 `@types/node` 24.19.2 (`tsc --noEmit -p .`, 16 seeded errors) on three
 runners. Ratios are against Node with its JIT on the same machine.
 
-MEASUREMENTS_TABLE
+Run [46581225129](https://github.com/xalrk/termios/actions/runs/46581225129)
+(medians of three runs, two on macOS; wall time in milliseconds, ratio to
+Node with its JIT in parentheses):
+
+| Run | `ubuntu-latest` x86-64, Chrome 158 | `macos-26` arm64, Safari 27.2 | `ubuntu-24.04-arm` |
+|---|---:|---:|---:|
+| `tsc` 6.0.3 under Node, JIT | 2,126 (1.00) | 2,693 (1.00) | 3,132 (1.00) |
+| `tsc` 6.0.3 under `node --jitless` | 7,375 (3.47) | 13,118 (4.87) | 8,361 (2.67) |
+| TypeScript 7.0.2 native binary | 451 (0.21) | | 470 (0.15) |
+| Lane, cold | 2,036 (0.96) | 4,810 (1.79) | |
+| Lane, warm | 1,299 (0.61) | 2,706 (1.00) | |
+| Lane, one file changed | 1,138 (0.54) | 3,432 (1.27) | |
+| Guest: `tsc` 6.0.3 under guest Node | | | 307,983 (98) |
+| Guest: TypeScript 7.0.2 binary | | | 30,790 (9.8) |
+| Guest: TypeScript 7.0.2 binary, `--singleThreaded` | | | 23,237 (7.4) |
+| Guest: `termios-jit` collecting and hashing the file set | | | 4,073 |
+
+Over three workflow runs the guest's `tsc` 6 took 308, 331 and 429 seconds
+(98 to 134 times Node with its JIT on the same runner). Diagnostics were
+identical in every engine and in the guest.
+
+What the numbers say:
+
+- In WebKit the lane type-checks at about the speed of Node with its JIT (1.0
+  to 1.8 times), and in Chrome slightly faster. The guest's own `tsc` is about
+  100 times slower than that. If WebKit on a phone keeps the same ratio to
+  the phone's native speed, the lane turns a five-minute check into seconds.
+- The TypeScript 7 binary, which `npm install typescript` now installs, is a
+  native Go program; interpreted in the guest it is about 10 times slower than
+  `tsc` under a JIT, so the lane is still 4 to 10 times faster than the
+  guest's best option, but no longer 100 times.
+- `node --jitless`, which the guest uses, costs 2.7 to 4.9 times. The
+  interpreter multiplies that by a further 30 to 40.
+- The front end costs about 4 seconds in the guest for this project (Python
+  start-up, listing 595 entries and hashing 3 MB under the interpreter). With
+  the lane's run at about 3 seconds, collection is a large share of the total;
+  the app could list and hash natively instead (see [the contract](#contract-for-the-app)).
+
+The same project bundled with esbuild (`src/main.ts --bundle
+--platform=node`):
+
+| Run | `ubuntu-latest`, Chrome | `macos-26`, Safari | `ubuntu-24.04-arm` |
+|---|---:|---:|---:|
+| esbuild-wasm 0.28.2 under Node | 947 (1.00) | 2,434 (1.00) | 1,517 (1.00) |
+| Lane, cold | 832 (0.88) | 893 (0.37) | |
+| Lane, warm | 230 (0.24) | 422 (0.17) | |
+| Guest: Alpine's native `esbuild` 0.27.1 | | | 1,496 (0.99) |
+
+esbuild is a Go program, and its native build interpreted in the guest is
+already as fast as its WebAssembly build under Node; the lane is 4 to 6 times
+faster than either once warm.
 
 Notes on the table:
 
@@ -63,7 +113,9 @@ Notes on the table:
 - `node --jitless` is the guest's JavaScript engine mode without the
   interpreter's cost; the guest rows add the interpreter. The guest runs Node
   as the runtime launches it: `kernel/exec.c` injects `--jitless --no-lazy
-  --max-old-space-size=512` into every Node `execve`.
+  --max-old-space-size=512` into every Node `execve` (plus `--require`
+  polyfills when the root filesystem has them; the plain minirootfs used here
+  has none), and the guest's `process.execArgv` showed exactly those flags.
 - TypeScript 7, the current `typescript` release on npm, is a native Go
   program. In the guest it runs as an interpreted AArch64 binary, which is the
   comparison that matters for a user who runs `npm install typescript` today.
@@ -71,11 +123,29 @@ Notes on the table:
 The file transfer cost was measured by shipping generated file sets of 3, 20
 and 100 MB into the page with a trivial run:
 
-TRANSFER_TABLE
+| Engine | Set | Inline base64: host ms | Page ms | Binary pack: host ms | Page ms | Already cached: host ms |
+|---|---|---:|---:|---:|---:|---:|
+| Chrome 158 | 400 files, 3.2 MB | 162 | 22 | 7 | 26 | 3 |
+| Chrome 158 | 2,000 files, 20 MB | 927 | 133 | 30 | 152 | 14 |
+| Chrome 158 | 5,000 files, 100 MB | 4,601 | 649 | 103 | 721 | 33 |
+| Safari 27.2 | 400 files, 3.2 MB | 151 | 31 | 18 | 44 | 10 |
+| Safari 27.2 | 2,000 files, 20 MB | 1,122 | 244 | 91 | 271 | 19 |
 
-Hashing and caching in the page take about 5 ms per MB. Base64 inside
-WebDriver or DevTools messages is the test driver's cost; the app's transport
-reads one binary request through its URL scheme handler instead.
+"Page" is the page's own work: decoding, checking each SHA-256 and caching.
+
+Checking and caching in the page take about 7 ms per MB in Chrome and 13 ms
+in Safari; once the files are cached a run costs only the manifest. Base64
+inside WebDriver or DevTools messages is the test driver's cost; the app's
+transport can hand the page one binary pack through its URL scheme handler
+instead, which the "binary pack" columns approximate.
+
+The incremental strategy follows from these figures: content hashes in the
+manifest, a content cache in the page that outlives jobs, a warm worker per
+tool, and only the contents the page asks for on the wire. A warm run of the
+mid-sized project sends 91 KB (the manifest) and a run with one changed file
+182 KB; keeping the page alive between jobs saves the 0.2 to 0.5 s of loading
+the compiler as well. TypeScript's own `--incremental` mode works on top of
+this but was not measured.
 
 ## Supply chain
 
@@ -359,6 +429,10 @@ web view, page failed to load); 128 plus the signal number when cancelled.
 
 - Read the request through the guest filesystem; refuse requests above 512 MiB
   with exit 2.
+- Optionally accept a request whose manifest the front end left empty with a
+  `collect` option naming the project root and tool, and list and hash the
+  files natively; the front end's collection costs about 4 seconds in the guest
+  for a 600-file project. This is not built and not part of version 1.
 - Keep one hidden runner per app process between jobs, so the worker stays
   warm and the content cache holds; run one job at a time and queue others.
 - Deliver the request: either serve it to the page as `pack` from the URL

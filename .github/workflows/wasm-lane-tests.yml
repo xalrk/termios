@@ -7,7 +7,6 @@ on:
       - feature/wasm-lane
     paths:
       - 'tools/wasm-lane/**'
-      - 'docs/JIT_LANE.md'
       - '.github/workflows/wasm-lane-tests.yml'
 
 permissions:
