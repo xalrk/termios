@@ -227,7 +227,7 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
     if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
@@ -329,8 +329,11 @@ if (typeof module === 'object' && module.exports)
     });
 
     const fitAddon = new FitAddon();
+    const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
     term.loadAddon(new CanvasAddon());
     term.loadAddon(fitAddon);
+    if (serializeAddon)
+        term.loadAddon(serializeAddon);
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
@@ -551,6 +554,29 @@ if (typeof module === 'object' && module.exports)
                     cancelable: true,
                 }));
             }
+        },
+        // The normal screen and up to maxLines of scrollback as escape
+        // sequences, for restoring after the app is closed. Modes and the
+        // alternate screen are left out: the programs that set them will
+        // not be running when this is restored.
+        serialize(maxLines) {
+            if (!serializeAddon)
+                return null;
+            return serializeAddon.serialize({
+                scrollback: Math.max(0, Math.min(Number(maxLines) || 0, 100000)),
+                excludeModes: true,
+                excludeAltBuffer: true,
+            });
+        },
+        // Writes a snapshot from serialize(), then a dim line saying what
+        // happened since. Queries in it are not answered.
+        restore(snapshot, note) {
+            replaying++;
+            const line = String(note || 'Restored from the previous session').replace(/[\x00-\x1f\x7f]/g, ' ');
+            term.write(`${String(snapshot || '')}\x1b[0m\r\n\x1b[2m-- ${line} --\x1b[0m\r\n`, () => {
+                replaying--;
+                afterWrite();
+            });
         },
         // Output shown before the web content process was restarted.
         replay(data) {

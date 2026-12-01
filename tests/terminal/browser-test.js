@@ -354,6 +354,31 @@ async function main() {
             await settle();
         });
 
+        await check('the screen serializes and restores with a marker line', async () => {
+            await write(`${ESC}[2J${ESC}[H${ESC}[31mred line${ESC}[0m\r\nplain line\r\n`);
+            await settle();
+            const snapshot = await devtools.evaluate('exports.serialize(100)');
+            if (!snapshot.includes('red line') || !snapshot.includes('plain line') || !snapshot.includes(`${ESC}[31m`))
+                throw new Error(`snapshot lacks the screen: ${JSON.stringify(snapshot)}`);
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await devtools.evaluate(`exports.restore(${JSON.stringify(snapshot + `${ESC}[6n`)}, 'Session ended\u0007 at 10:00')`);
+            await settle();
+            const text = await devtools.evaluate('exports.serialize(100)');
+            if (!text.includes('red line') || !text.includes('-- Session ended  at 10:00 --'))
+                throw new Error(`restored screen is wrong: ${JSON.stringify(text)}`);
+            expectEqual(await inputs(), '', 'no answers to restored queries');
+            // The alternate screen and modes are not part of a snapshot.
+            await write(`${ESC}[?2004h${ESC}[?1049hALT`);
+            await settle();
+            const withAlt = await devtools.evaluate('exports.serialize(100)');
+            if (withAlt.includes('ALT') || withAlt.includes('2004'))
+                throw new Error('snapshot includes the alternate screen or modes');
+            await write(`${ESC}[?1049l${ESC}[?2004l`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

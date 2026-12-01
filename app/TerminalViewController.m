@@ -109,6 +109,10 @@
                    name:UIKeyboardDidChangeFrameNotification
                  object:nil];
     [self installExtraKeys];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(sceneDidEnterBackground:)
+                                               name:UISceneDidEnterBackgroundNotification
+                                             object:nil];
     [self _updateStyleFromPreferences:NO];
     
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
@@ -207,6 +211,7 @@
     }
     self.sessionTerminal = terminal;
     [self setInitialWindowSizeForTerminal:terminal];
+    [self restorePreviousScreenIntoTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
     if (err < 0)
@@ -261,10 +266,77 @@
     if (err < 0)
         return err;
     self.sessionTerminal = terminal;
+    [self restorePreviousScreenIntoTerminal:terminal];
     self.sessionPid = sessionPid;
     NSLog(@"started terminal session pid %d", self.sessionPid);
 #endif
     return 0;
+}
+
+#pragma mark Screen restore
+
+// Guest programs cannot outlive the app, but what was on screen can: the
+// screen and recent scrollback are saved when the window goes to the
+// background and shown again, under a note, in the first session of the
+// next launch.
+static const int kSnapshotScrollback = 2000;
+static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
+
+- (NSURL *)snapshotURL {
+    NSString *identifier = self.sceneSession.persistentIdentifier ?: @"default";
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+                               @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"];
+    identifier = [[identifier componentsSeparatedByCharactersInSet:allowed.invertedSet] componentsJoinedByString:@""];
+    NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                                                 appropriateForURL:nil create:YES error:nil];
+    NSURL *directory = [support URLByAppendingPathComponent:@"terminal-snapshots" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    return [directory URLByAppendingPathComponent:[identifier stringByAppendingPathExtension:@"txt"]];
+}
+
+- (void)sceneDidEnterBackground:(NSNotification *)notification {
+    if (notification.object != self.view.window.windowScene || self.sessionTerminal == nil)
+        return;
+    NSURL *url = self.snapshotURL;
+    UIApplication *application = UIApplication.sharedApplication;
+    __block UIBackgroundTaskIdentifier task = [application beginBackgroundTaskWithName:@"Save terminal screen" expirationHandler:^{
+        [application endBackgroundTask:task];
+        task = UIBackgroundTaskInvalid;
+    }];
+    [self.sessionTerminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
+        NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
+        if (data.length > 0 && data.length <= kSnapshotLimit)
+            [data writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil];
+        if (task != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }
+    }];
+}
+
+- (void)restorePreviousScreenIntoTerminal:(Terminal *)terminal {
+    // Only the first session of a launch: a shell that exits starts clean.
+    static NSMutableSet<NSString *> *restored;
+    if (restored == nil)
+        restored = [NSMutableSet new];
+    NSURL *url = self.snapshotURL;
+    if (url == nil || [restored containsObject:url.path])
+        return;
+    [restored addObject:url.path];
+    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
+    NSData *data = attributes.fileSize <= kSnapshotLimit ? [NSData dataWithContentsOfURL:url] : nil;
+    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+    NSString *snapshot = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (snapshot.length == 0)
+        return;
+    NSString *saved = [NSDateFormatter localizedStringFromDate:attributes.fileModificationDate ?: NSDate.date
+                                                     dateStyle:NSDateFormatterShortStyle
+                                                     timeStyle:NSDateFormatterShortStyle];
+    NSString *ending = TerminalPreviousRunEndDescription ? TerminalPreviousRunEndDescription() : nil;
+    NSString *note = ending.length > 0 ?
+        [NSString stringWithFormat:@"Previous session ended: %@. Screen saved %@; its programs are no longer running", ending, saved] :
+        [NSString stringWithFormat:@"Previous session ended. Screen saved %@; its programs are no longer running", saved];
+    [terminal restoreSnapshot:snapshot note:note];
 }
 
 // The web view reports the real size once it has loaded; until then the

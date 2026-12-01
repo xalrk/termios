@@ -21,6 +21,7 @@ const sources = [
     'addon-web-links.mjs',
     'addon-ligatures.mjs',
     'addon-unicode-graphemes.mjs',
+    'addon-serialize.mjs',
 ];
 
 function classic(name, source) {

@@ -50,6 +50,8 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *replayData;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
+@property (nonatomic, copy) NSString *pendingSnapshot;
+@property (nonatomic, copy) NSString *pendingSnapshotNote;
 // Bumped when the web content process restarts, so a write still in flight
 // to the old page does not release the next one early
 @property (nonatomic) NSUInteger outputGeneration;
@@ -78,6 +80,8 @@ typedef struct linux_tty *tty_t;
     return [super canPerformAction:action withSender:sender];
 }
 @end
+
+NSString *(^TerminalPreviousRunEndDescription)(void) = nil;
 
 @implementation Terminal
 @synthesize webView = _webView;
@@ -268,6 +272,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     if ([message.name isEqualToString:@"load"]) {
         NSLog(@"terminal frontend loaded");
         self.loaded = YES;
+        [self flushPendingSnapshot];
         if (self.needsReplay) {
             self.needsReplay = NO;
             [self replayOutput];
@@ -378,6 +383,37 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     tty_set_winsize(tty, (struct winsize_) {.col = columns, .row = rows});
     unlock(&tty->lock);
 #endif
+}
+
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.serialize?.(%d) ?? null", maxLines]
+                   completionHandler:^(id result, NSError *error) {
+        completion(error == nil && [result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
+    self.pendingSnapshot = snapshot;
+    self.pendingSnapshotNote = note;
+    if (self.loaded)
+        [self flushPendingSnapshot];
+}
+
+// Runs before the first output is sent to a newly loaded page.
+- (void)flushPendingSnapshot {
+    if (self.pendingSnapshot == nil)
+        return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.pendingSnapshot, self.pendingSnapshotNote ?: @""] options:0 error:nil];
+    self.pendingSnapshot = nil;
+    self.pendingSnapshotNote = nil;
+    if (json == nil)
+        return;
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.restore?.apply(null, %@)", args] completionHandler:nil];
 }
 
 - (void)setEnableVoiceOverAnnounce:(BOOL)enableVoiceOverAnnounce {

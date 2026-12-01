@@ -10,6 +10,11 @@
 
 struct tty;
 
+// How the previous run of the app ended, for the line under a restored
+// screen, e.g. "iOS closed the app". Whatever records that can set this at
+// launch; nil, or a nil result, means unknown.
+extern NSString *(^TerminalPreviousRunEndDescription)(void);
+
 @interface Terminal : NSObject
 
 + (Terminal *)terminalWithType:(int)type number:(int)number;
@@ -28,6 +33,12 @@ struct tty;
 // Gives the guest a window size before the web view can report one, so the
 // first program does not start with a 0x0 window. Ignored once a size is set.
 - (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows;
+
+// The screen and up to maxLines of scrollback as escape sequences, or nil.
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *snapshot))completion;
+// Shows a snapshot from serializeWithScrollback: and a note line under it,
+// before any output from the guest.
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note;
 
 - (NSString *)arrow:(char)direction;
 // Whether the program turned on application cursor keys (DECCKM)
