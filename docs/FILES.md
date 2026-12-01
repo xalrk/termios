@@ -244,7 +244,9 @@ name is taken, and its owner is that user. A notice at the top of the screen
 shows the guest path; tapping it copies the path. Nothing is typed into the
 running program.
 
-Text dropped on the terminal is not inserted. Paste it instead.
+Text dropped on the terminal is pasted, as with the Paste command: in
+bracketed paste mode when the running program asked for it, so a shell does
+not run the lines as they arrive.
 
 The `termios://` URL scheme carries only the callbacks that `termios shortcut`
 waits for. It does not accept files, text or commands, because any web page or
