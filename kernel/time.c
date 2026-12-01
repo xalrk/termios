@@ -387,7 +387,20 @@ static void posix_timer_callback(struct posix_timer *timer) {
         .timer.overrun = 0,
         .timer.value = timer->sig_value,
     };
-    lock(&pids_lock);
+    // This runs on the timer's thread under timer->lock. When its process
+    // dies, exit_tgroup frees the timer while holding pids_lock, and
+    // timer_free waits for timer->lock: never block on pids_lock here.
+    // exit_tgroup clears tgroup first, and a callback that sees it gives up.
+    const struct timespec pause = {0, 20 * 1000};
+    while (trylock(&pids_lock) != 0) {
+        if (__atomic_load_n(&timer->tgroup, __ATOMIC_ACQUIRE) == NULL)
+            return;
+        nanosleep(&pause, NULL);
+    }
+    if (timer->tgroup == NULL) {
+        unlock(&pids_lock);
+        return;
+    }
     struct task *thread = pid_get_task(timer->thread_pid);
     // TODO: solve pid reuse. currently we have two ways of referring to a task: pid_t_ and struct task *. pids get reused. task struct pointers get freed on exit or reap. need a third option for cases like this, like a refcount layer.
     if (thread != NULL)

@@ -32,6 +32,18 @@ static bool exit_tgroup(struct task *task) {
         // - locking pids_lock first, which do_exit did
         if (group->itimer)
             timer_free(group->itimer);
+        // POSIX timers live inside the group, which reap frees: stop them
+        // now so none fires into freed memory. posix_timer_callback stops
+        // waiting for pids_lock (held here) once tgroup is cleared, so
+        // timer_free's wait for a running callback ends.
+        for (int i = 0; i < TIMERS_MAX; i++) {
+            struct posix_timer *timer = &group->posix_timers[i];
+            if (timer->timer == NULL)
+                continue;
+            __atomic_store_n(&timer->tgroup, NULL, __ATOMIC_RELEASE);
+            timer_free(timer->timer);
+            timer->timer = NULL;
+        }
 
         // The group will be removed from its group and session by reap_if_zombie,
         // because fish tries to set the pgid to that of an exited but not reaped

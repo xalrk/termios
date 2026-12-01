@@ -225,6 +225,95 @@ static void case_thread_id(void) {
     check(kill(getpid(), 0) == 0, "kill(self, 0) afterwards");
 }
 
+// A process exits with a POSIX timer armed. Its group is freed at reap, but
+// iSH left the timer's thread running into the slot inside it. The next fork
+// usually got the same block back, and the stale fire read a pid and SIGALRM
+// out of it and signalled a process that has no timer at all. On Linux a
+// dead process's timers die with it.
+static void case_stale(void) {
+    puts("a timer of a process that exited never fires into another process");
+    catch_alrm();
+    // Leave this slot 0 holding our pid and SIGALRM, with no timer in it.
+    struct ksigevent sev = { .signo = SIGALRM, .notify = SIGEV_SIGNAL_ };
+    int id = -1;
+    k_timer_create(CLOCK_MONOTONIC, &sev, &id);
+    k_timer_delete(id);
+    int fired = 0;
+    for (int round = 0; round < 5 && !fired; round++) {
+        fflush(stdout);
+        pid_t a = fork();
+        if (a == 0) {
+            // Takes a free slot, arms 200 ms, exits at once.
+            int cid = -1;
+            k_timer_create(CLOCK_MONOTONIC, &sev, &cid);
+            struct itimerspec in_200ms = { .it_value = { 0, 200 * 1000 * 1000 } };
+            k_timer_settime(cid, 0, &in_200ms, NULL);
+            _exit(0);
+        }
+        int status;
+        waitpid(a, &status, 0);
+        // Reaped: a's group is freed. b is the next fork: its group is
+        // likely a's block.
+        pid_t b = fork();
+        if (b == 0) {
+            usleep(600 * 1000);
+            _exit(0);
+        }
+        for (int i = 0; i < 60 && !got_sig; i++)
+            usleep(10 * 1000);
+        fired = got_sig != 0;
+        waitpid(b, &status, 0);
+    }
+    check(!fired, "no SIGALRM reached a process without a timer");
+}
+
+// Children exit while fast interval timers fire into them, so the timer
+// thread races the group's death. Nothing may crash or hang, and no signal
+// may leak to the parent.
+static volatile sig_atomic_t child_ticks;
+static void on_child_alrm(int sig) { (void) sig; child_ticks++; }
+static void case_exit(void) {
+    puts("processes exit with fast interval timers armed");
+    catch_alrm();
+    int bad = 0, done = 0;
+    for (int round = 0; round < 40; round++) {
+        fflush(stdout);
+        pid_t kids[4];
+        for (int k = 0; k < 4; k++) {
+            kids[k] = fork();
+            if (kids[k] == 0) {
+                signal(SIGALRM, on_child_alrm);
+                struct ksigevent sev = { .signo = SIGALRM, .notify = SIGEV_SIGNAL_ };
+                for (int t = 0; t < 3; t++) {
+                    int cid = -1;
+                    if (k_timer_create(CLOCK_MONOTONIC, &sev, &cid) != 0)
+                        _exit(3);
+                    struct itimerspec fast = { .it_value = { 0, 1000 * 1000 }, .it_interval = { 0, 1000 * 1000 } };
+                    if (k_timer_settime(cid, 0, &fast, NULL) != 0)
+                        _exit(4);
+                }
+                for (volatile int spin = 0; spin < 200000 + (getpid() % 7) * 5000; spin++) {}
+                _exit(0);
+            }
+        }
+        for (int k = 0; k < 4; k++) {
+            int status = -1;
+            if (kids[k] > 0 && waitpid(kids[k], &status, 0) == kids[k]) {
+                done++;
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                    bad++;
+            } else {
+                bad++;
+            }
+        }
+    }
+    char what[96];
+    snprintf(what, sizeof what, "%d children exited cleanly, %d did not", done - bad, bad);
+    check(bad == 0, what);
+    usleep(100 * 1000);
+    check(got_sig == 0, "no SIGALRM reached the parent");
+}
+
 int main(int argc, char **argv) {
     const char *which = argc > 1 ? argv[1] : "";
     if (!strcmp(which, "normal")) case_normal();
@@ -232,8 +321,10 @@ int main(int argc, char **argv) {
     else if (!strcmp(which, "signo")) case_signo();
     else if (!strcmp(which, "ids")) case_ids();
     else if (!strcmp(which, "thread_id")) case_thread_id();
+    else if (!strcmp(which, "stale")) case_stale();
+    else if (!strcmp(which, "exit")) case_exit();
     else {
-        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id\n", argv[0]);
+        fprintf(stderr, "usage: %s normal|fork|signo|ids|thread_id|stale|exit\n", argv[0]);
         return 2;
     }
     printf("%s: %d failure(s)\n", which, failures);
