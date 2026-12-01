@@ -292,7 +292,8 @@ bool guest_policy_decode(NSData *data, struct guest_policy *value) {
         return false;
     NSDictionary *root = object;
     id version = root[@"version"], safe = root[@"safe_mode"], levels = root[@"levels"], lists = root[@"lists"];
-    if (![version isKindOfClass:NSNumber.class] || [version intValue] != POLICY_FORMAT_VERSION ||
+    if (![version isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef) version) == CFBooleanGetTypeID() ||
+            [version intValue] != POLICY_FORMAT_VERSION ||
             ![safe isKindOfClass:NSNumber.class] || (levels != nil && ![levels isKindOfClass:NSDictionary.class]) ||
             (lists != nil && ![lists isKindOfClass:NSDictionary.class]))
         return false;
