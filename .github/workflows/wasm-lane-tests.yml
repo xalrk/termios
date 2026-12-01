@@ -46,12 +46,14 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends busybox
           mkdir -p "$RUNNER_TEMP/bb"
-          busybox --install -s "$RUNNER_TEMP/bb"
+          bb=$(command -v busybox)
+          "$bb" --install -s "$RUNNER_TEMP/bb"
           home="$RUNNER_TEMP/jit-home"
-          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" busybox sh \
-            app/RootfsPatch.bundle/files/usr/local/bin/termios-jit setup --from "$RUNNER_TEMP/tarballs"
-          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" busybox sh \
-            app/RootfsPatch.bundle/files/usr/local/bin/termios-jit setup --check
+          # Only BusyBox applets on PATH; the scripts' /bin/sh is replaced by BusyBox sh.
+          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" TERMIOS_JIT_LIB="$PWD/app/RootfsPatch.bundle/files/usr/local/lib/termios-jit" \
+            "$bb" sh app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/setup.sh --from "$RUNNER_TEMP/tarballs"
+          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" \
+            "$bb" sh app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/setup.sh --check
           cmp "$home/vendor/typescript/lib/typescript.js" tools/wasm-lane/vendor/typescript/lib/typescript.js
           cmp "$home/vendor/esbuild-wasm/esbuild.wasm" tools/wasm-lane/vendor/esbuild-wasm/esbuild.wasm
           find "$home/vendor" -type f | wc -l

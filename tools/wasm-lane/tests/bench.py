@@ -125,7 +125,7 @@ def lane_runs(browser_kind, project, runs, results, max_mb=100):
                     f.write((line * (size // len(line) + 1))[:size])
             fileset, root, options = termios_jit.build_job("tsc", ["--version"], folder)
             request = {"tool": "tsc", "args": ["--version"], "cwd": folder, "files": fileset.files(),
-                       "roots": fileset.roots, "options": {}}
+                       "roots": fileset.roots, "options": options}
             row = {"files": count, "mb": round(fileset.supplied / 1e6, 1)}
             for mode in ("inline", "pack"):
                 reset()
