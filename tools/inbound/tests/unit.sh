@@ -38,6 +38,10 @@ EOF
 cat > "$TMP/bin/dropbear" <<'EOF'
 #!/bin/sh
 echo "dropbear $*" >> "$STUB_LOG"
+if [ -n "${STUB_DROPBEAR_RUN:-}" ]; then
+    trap 'echo dropbear-got-term >> "$STUB_LOG"; exit 0' TERM
+    while :; do sleep 1; done
+fi
 EOF
 cat > "$TMP/bin/ip" <<'EOF'
 #!/bin/sh
@@ -129,8 +133,8 @@ case_ 'sshd: help'; run termios-sshd help; expect_rc 0; expect_out 'add-key'
 case_ 'sshd: -h'; run termios-sshd -h; expect_rc 0
 case_ 'sshd: unknown command'; run termios-sshd frobnicate; expect_rc 2; expect_err 'unknown command'
 case_ 'sshd: start before setup'; run termios-sshd start; expect_rc 1; expect_err 'not set up'
-case_ 'sshd: status before setup'; run termios-sshd status; expect_rc 1; expect_out 'Not set up'
-case_ 'sshd: start takes no arguments'; run termios-sshd start now; expect_rc 2
+case_ 'sshd: status before setup'; run termios-sshd status; expect_rc 4; expect_out 'Not set up'
+case_ 'sshd: start takes only --foreground'; run termios-sshd start now; expect_rc 2
 
 # Password authentication can never be switched on.
 for opt in --password --password-auth --allow-password --kbd-interactive --permit-root-login; do
@@ -166,6 +170,24 @@ expect_no 'stub-private-key-material'
 case_ 'sshd: setup keeps an existing host key'; run termios-sshd setup --no-install --port 2222
 expect_rc 0; expect_nofile "$STUB_LOG" 'dropbearkey -t'
 expect_file "$TMP/state/config" 'PORT=2222'
+# Foreground mode for a supervisor: TERM reaches the server and the pid file
+# goes away.
+case_ 'sshd: start --foreground stops cleanly on TERM'
+: > "$STUB_LOG"
+env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERMIOS_SSHD_DIR="$TMP/state" STUB_DROPBEAR_RUN=1 \
+    $RUN_SHELL "$KIT/termios-sshd" start --foreground > "$TMP/fg.out" 2>&1 < /dev/null &
+fg=$!
+i=0
+while ! grep -q 'dropbear -F -E -s -p 127.0.0.1:2222' "$STUB_LOG" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+[ -s "$TMP/state/server.pid" ] && ok || no
+kill -TERM $fg
+wait $fg
+RC=$? OUT=$(cat "$TMP/fg.out") ERR=
+expect_rc 0; expect_out 'running in the foreground'
+expect_file "$STUB_LOG" dropbear-got-term
+[ ! -e "$TMP/state/server.pid" ] && ok || no
+case_ 'sshd: start refuses unknown options'; run termios-sshd start --daemon; expect_rc 2
+
 case_ 'sshd: setup with missing packages'; run termios-sshd setup --port 2222
 if [ "$(id -u)" = 0 ]; then expect_rc 0; expect_file "$STUB_LOG" 'apk add'
 else expect_rc 1; expect_err 'install them as root with: apk add'; fi
@@ -189,8 +211,8 @@ if [ $HAVE_KEYGEN = 1 ]; then
         cp "$TMP/sshd_config.good" "$TMP/state/sshd_config"
     done
 
-    case_ 'sshd: status for a fixed address'; run termios-sshd status
-    expect_rc 0; expect_out 'ssh -p 2200 '; expect_out '@192.0.2.7'; expect_out 'HostKeyAlias termios'
+    case_ 'sshd: status for a fixed address, stopped'; run termios-sshd status
+    expect_rc 3; expect_out 'ssh -p 2200 '; expect_out '@192.0.2.7'; expect_out 'HostKeyAlias termios'
     expect_out 'SHA256:'; expect_out 'termios ssh-ed25519 '; expect_no 'PRIVATE KEY'
 
     # Every address listed when listening on all interfaces.

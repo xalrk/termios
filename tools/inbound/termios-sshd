@@ -21,10 +21,13 @@ Commands:
         Install the server, create host keys and write a key-only config.
         WHERE is loopback (default), lan (every interface), an IP address
         or an interface name. PORT is 1025-65535 (default $DEFAULT_PORT).
-  start                 Start the server.
+  start [--foreground]  Start the server. With --foreground it stays attached,
+                        logs to standard error and stops on TERM, for a
+                        service supervisor.
   stop                  Stop the server.
   restart               Stop, then start.
   status                Show state, host key fingerprints and how to connect.
+                        Exit status 0 running, 3 stopped, 4 not set up.
   add-key [-y] [FILE|-] Add public keys from FILE or standard input.
   add-key [-y] --github USER
                         Add the public keys GitHub publishes for USER.
@@ -420,8 +423,43 @@ cmd_setup() {
     say "Then run: $PROG start"
 }
 
+# run_foreground ADDRESS: run the server as a child of this shell, logging to
+# standard error, for a supervisor. TERM, INT and HUP are passed on to the
+# server; the pid file is removed when it exits, and its status is returned.
+run_foreground() {
+    local addr=$1 bind rc
+    case $SERVER in
+        dropbear)
+            bind="$addr:$PORT"
+            case $addr in *:*) bind="[$addr]:$PORT" ;; esac
+            dropbear -F -E -s -p "$bind" -r "$(host_key)" -P "$PIDFILE" < /dev/null &
+            ;;
+        openssh)
+            /usr/sbin/sshd -D -e -f "$(sshd_config_path)" < /dev/null &
+            ;;
+    esac
+    FG_PID=$!
+    printf '%s\n' "$FG_PID" > "$PIDFILE"
+    trap 'kill -TERM "$FG_PID" 2>/dev/null' TERM INT HUP
+    say "$SERVER running in the foreground on $addr port $PORT (pid $FG_PID)"
+    while :; do
+        wait "$FG_PID"
+        rc=$?
+        kill -0 "$FG_PID" 2>/dev/null || break
+    done
+    rm -f "$PIDFILE"
+    exit $rc
+}
+
 cmd_start() {
-    [ $# = 0 ] || usage_error "start takes no arguments"
+    local foreground=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -f|--foreground) foreground=1 ;;
+            *) usage_error "unknown start option: $1" ;;
+        esac
+        shift
+    done
     require_setup
     if config_allows_passwords; then
         die "$(sshd_config_path) is missing, allows passwords or includes other files; refusing to start (run $PROG setup to rewrite it)"
@@ -435,9 +473,14 @@ cmd_start() {
     addr=$(resolve_listen "$LISTEN") || die "cannot resolve listen address '$LISTEN' (has the interface gone away?)"
     [ -f "$(host_key)" ] || die "missing host key; run: $PROG setup"
     [ "$(key_count)" != 0 ] || warn "no keys in $AUTH_KEYS yet: nobody can log in until one is added"
+    rm -f "$PIDFILE"
+    if [ "$SERVER" = openssh ]; then
+        write_sshd_config "$addr"
+        /usr/sbin/sshd -t -f "$(sshd_config_path)" >&2 || die "sshd rejected its configuration"
+    fi
+    [ $foreground = 1 ] && run_foreground "$addr"
     : >> "$LOG"
     chmod 600 "$LOG"
-    rm -f "$PIDFILE"
     case $SERVER in
         dropbear)
             local bind="$addr:$PORT"
@@ -448,9 +491,6 @@ cmd_start() {
                 < /dev/null >> "$LOG" 2>&1 &
             ;;
         openssh)
-            write_sshd_config "$addr"
-            /usr/sbin/sshd -t -f "$(sshd_config_path)" >> "$LOG" 2>&1 ||
-                die "sshd rejected its configuration; see $LOG"
             setsid /usr/sbin/sshd -f "$(sshd_config_path)" -E "$LOG" < /dev/null > /dev/null 2>&1
             ;;
     esac
@@ -539,10 +579,10 @@ cmd_status() {
     [ $# = 0 ] || usage_error "status takes no arguments"
     if [ ! -f "$CONF" ]; then
         say "Not set up. Run: $PROG setup"
-        return 1
+        return 4
     fi
     require_setup
-    local pid addr state=stopped
+    local pid='' addr state=stopped
     pid=$(server_pid) && state="running (pid $pid)"
     addr=$(resolve_listen "$LISTEN") || addr="unresolved ($LISTEN)"
     say "Server:  $SERVER, $state"
@@ -564,6 +604,7 @@ cmd_status() {
     fi
     is_loopback "$addr" || lan_warning "$addr"
     connect_lines "$addr"
+    [ -n "$pid" ] || return 3
 }
 
 cmd_add_key() {
