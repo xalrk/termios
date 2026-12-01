@@ -170,6 +170,8 @@ def render(data):
 
     by_id = {r['id']: r for r in rows}
     pairs = [t for t in TUNING if t[1] in by_id and t[2] in by_id]
+    # A git baseline that already ran with feature.manyFiles measured nothing.
+    pairs = [t for t in pairs if 'feature.manyFiles=true' not in by_id[t[1]].get('guest', {}).get('output', '')]
     if pairs:
         w('## Phone defaults')
         w('')
