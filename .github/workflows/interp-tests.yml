@@ -54,3 +54,7 @@ jobs:
 
       - name: Fixed-point SIMD conversions
         run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/fp/run-fixpt-convert.sh
+
+      - name: Lazy reservation stress
+        if: ${{ !cancelled() }}
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" ROUNDS=20 ROUND_SECONDS=15 bash tests/arm64/memory/run-lazy-reservation-stress.sh
