@@ -88,6 +88,20 @@ WORKLOADS = [
     ("threads-bun", "threads", "bun workers.js 4 600", None, 600),
 ]
 
+# JavaScriptCore tier choices under the interpreter, run only when named
+# (--only): the JIT tiers compile in the guest, so their cost and payoff differ
+# from native. Not part of the default profile run.
+JSC_VARIANTS = [("nojit", "BUN_JSC_useJIT=0"), ("nodfg", "BUN_JSC_useDFGJIT=0"),
+                ("noftl", "BUN_JSC_useFTLJIT=0"), ("noconc", "BUN_JSC_useConcurrentJIT=0")]
+OPTIONAL_WORKLOADS = [
+    (f"jsc-{kind}-{name}", "jsc", f"{env} {cmd}", None, timeout)
+    for kind, cmd, timeout in (("cpu", "bun cpu.js 400", 600),
+                               ("parse", "bun load.mjs /bench/bundle.mjs", 900),
+                               ("threads", "bun workers.js 4 600", 600))
+    for name, env in JSC_VARIANTS
+]
+ALL_WORKLOADS = WORKLOADS + OPTIONAL_WORKLOADS
+
 
 # Smaller runs for the exact block profile (every block entry goes through the
 # C dispatcher there, so it is several times slower).
@@ -203,7 +217,7 @@ def cmd_reps(args):
     env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
            "LANG": "C.UTF-8", "TERM": "dumb"}
     wanted = args.only.split(",")
-    table = {w[0]: w for w in WORKLOADS}
+    table = {w[0]: w for w in ALL_WORKLOADS}
     samples = collections.defaultdict(list)
     fails = collections.Counter()
     for rep_i in range(args.reps + 1):
@@ -241,7 +255,7 @@ def cmd_multi(args):
     env = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
            "LANG": "C.UTF-8", "TERM": "dumb"}
     bins = [b.split("=", 1) for b in args.bins]
-    table = {w[0]: w for w in WORKLOADS}
+    table = {w[0]: w for w in ALL_WORKLOADS}
     wanted = args.only.split(",")
     samples = collections.defaultdict(list)
     fails = collections.Counter()
@@ -285,7 +299,7 @@ def cmd_ab(args):
            "LANG": "C.UTF-8", "TERM": "dumb"}
     binaries = {"a": args.a, "b": args.b}
     rows = {}
-    for wid, group, cmd, _, timeout in WORKLOADS:
+    for wid, group, cmd, _, timeout in (ALL_WORKLOADS if only else WORKLOADS):
         if only and wid not in only:
             continue
         samples = {"a": [], "b": [], "a_cpu": [], "b_cpu": []}
