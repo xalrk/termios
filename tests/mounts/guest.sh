@@ -103,6 +103,29 @@ t_chmod_exec() {
     test "$m" = 755 && test "$($M/s.sh)" = run
 }
 t_host_exec_bit() { m=$(stat -c %a $M/hostexec.sh); echo "mode $m"; test "$m" = 755 && $M/hostexec.sh > /dev/null; }
+# Running host files from a mount, read-write ($M) and read-only ($R): a
+# script with a shebang through ./file and through sh, a static binary, and a
+# file without an execute bit on the host, which must fail with EACCES.
+# access(X_OK) has to agree with what execve does.
+t_exec() { # DIR
+    cd "$1" || return 1
+    a=$(./run-script.sh) && b=$(sh run-script.sh) && c=$(./probe-bin mtime run-script.sh) || { echo "a='$a' b='$b'"; return 1; }
+    test "$a" = script && test "$b" = script && echo "./script, sh script and a static binary ran; $($P access run-script.sh)" &&
+        $P access run-script.sh > /dev/null && $P access probe-bin > /dev/null
+}
+t_noexec() { # DIR
+    cd "$1" || return 1
+    if out=$(./noexec.sh 2>&1); then echo "ran: $out"; return 1; fi
+    status=$?
+    acc=$($P access noexec.sh)
+    echo "status $status, $acc"
+    test "$status" = 126 && case $acc in *"access Permission denied, faccessat Permission denied"*) return 0 ;; esac
+    return 1
+}
+t_exec_rw() { t_exec $M; }
+t_exec_ro() { t_exec $R; }
+t_noexec_rw() { t_noexec $M; }
+t_noexec_ro() { t_noexec $R; }
 t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
 t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
 t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
@@ -285,7 +308,7 @@ elif [ "$PHASE" = 1 ]; then
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
-            chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
+            chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
             symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \

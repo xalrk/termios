@@ -64,6 +64,13 @@ echo ro > "$RODIR/existing"
 echo one > "$FILE"
 printf '#!/bin/sh\necho host\n' > "$HOSTDIR/hostexec.sh"
 chmod 755 "$HOSTDIR/hostexec.sh"
+for dir in "$HOSTDIR" "$RODIR"; do
+    printf '#!/bin/sh\necho script\n' > "$dir/run-script.sh"
+    printf '#!/bin/sh\necho ran\n' > "$dir/noexec.sh"
+    cp "$WORK/mounts-probe" "$dir/probe-bin"
+    chmod 755 "$dir/run-script.sh" "$dir/probe-bin"
+    chmod 644 "$dir/noexec.sh"
+done
 echo host > "$HOSTDIR/a-host.txt"
 ln -s a-host.txt "$HOSTDIR/hostlink"
 # Host links that point out of the mounted folder must not reach host files.
