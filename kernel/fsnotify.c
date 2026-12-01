@@ -1197,6 +1197,12 @@ static struct list host_targets = {&host_targets, &host_targets};
 static bool host_worker_started;
 static bool host_suspended;
 
+// host_cond is notified by reports and by suspension even before the first
+// target starts the worker, so it is ready from load time.
+__attribute__((constructor)) static void host_cond_init(void) {
+    cond_init(&host_cond);
+}
+
 void fsnotify_set_host_backend(const struct fsnotify_host_backend *backend) {
     lock(&host_lock);
     host_backend = backend;
@@ -1444,7 +1450,6 @@ static enum host_start host_target_start(struct fsnotify_host_target *t) {
         return HOST_NOT_STARTED;
     lock(&host_lock);
     if (!host_worker_started) {
-        cond_init(&host_cond);
         pthread_t thread;
         if (pthread_create(&thread, NULL, host_worker_main, NULL) == 0) {
             pthread_detach(thread);
