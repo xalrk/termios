@@ -1075,7 +1075,15 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
             }
             int r = admit(conn, &caller);
             if (r == HB_BLOCK) {
-                conn->held_blocked = true;
+                if (frame_here) {
+                    // Give the frame back unconsumed; the guest writes it
+                    // again, so no reported byte waits unadmitted.
+                    drop_assembly(conn);
+                    consumed = frame_begin;
+                    frame_here = false;
+                } else {
+                    conn->held_blocked = true;
+                }
                 if (consumed) {
                     ret = (ssize_t) consumed;
                     break;

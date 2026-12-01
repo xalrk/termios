@@ -576,6 +576,21 @@ static void test_frame_identity(void) {
     free(b);
 }
 
+// H5: a frame blocked at admission in the write that began it is handed
+// back, not kept until some later write.
+static void test_frame_handed_back(void) {
+    struct fd *fd = h_open(true);
+    for (uint32_t i = 1; i <= 64; i++)
+        CHECK(h_open_chan(fd, i, true, "no.such", "x", "{}", 0) > 0, "error %u", i);
+    ssize_t r = h_open_chan(fd, 100, true, "no.such", "x", "{}", 0);
+    CHECK(r == _EAGAIN, "65th unread error: EAGAIN, got %zd", r);
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_recv(fd, f, 1000) == 0 && f->hdr.type == TB_ERROR, "read one error");
+    CHECK(h_open_chan(fd, 100, true, "no.such", "x", "{}", 0) > 0, "accepted after reading");
+    free(f);
+    h_close(fd);
+}
+
 static void test_open_close_balance(void) {
     for (int i = 0; i < 400; i++) {
         if (atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed))
@@ -607,6 +622,7 @@ int main(void) {
     test_defer_timing();
     test_work_bound();
     test_frame_identity();
+    test_frame_handed_back();
     test_open_close_balance();
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));
