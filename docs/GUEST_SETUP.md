@@ -11,24 +11,42 @@ Which tools work under the emulator, how long they take and how much memory
 they use is recorded in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md), which
 the `setup-tests` workflow generates.
 
-## Install
+## First steps
 
-The guest's `wget` handles HTTPS, so the tool can be fetched before anything
-else is installed. Download the repository at a commit or branch, then run
-the installer as root:
+TermiOS installs `termios-setup` in the guest: the script as
+`/usr/local/bin/termios-setup`, its profiles and checks under
+`/usr/local/share/termios/setup/`. Until the base profile has been applied,
+each login prints a one-line hint (from `/etc/profile.d/termios-setup.sh`).
+On a new phone, run:
+
+```sh
+termios-setup base
+```
+
+These files are managed by the app: an app update that ships a newer
+`termios-setup` replaces them, so local edits there do not last. Custom
+profiles belong in `~/.config/termios-setup/profiles` (see
+[Custom profiles](#custom-profiles)).
+
+### A newer version
+
+To use a newer `termios-setup` than the app ships, download the repository
+at a branch or commit and install that copy into `~/.local`, which the app
+does not touch and which comes first on `PATH` after `termios-setup base`:
 
 ```sh
 cd /tmp
 wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/dev.tar.gz
 tar -xzf termios.tar.gz
 sh termios-dev/tools/setup/install.sh
-termios-setup base
+~/.local/bin/termios-setup list
 ```
 
-`install.sh` copies the script and its profiles to
-`/usr/local/lib/termios-setup` and links `/usr/local/bin/termios-setup`.
-Rerun it after downloading a newer copy. The script also runs in place, as
-`sh termios-dev/tools/setup/termios-setup`, without installing.
+`install.sh` copies the script to `~/.local/bin` and the profiles to
+`~/.local/share/termios/setup`; `sh install.sh /usr/local/other` installs
+elsewhere. The script also runs in place, as
+`sh termios-dev/tools/setup/termios-setup`, without installing. Remove
+`~/.local/bin/termios-setup` to return to the app's copy.
 
 ## Commands
 
@@ -41,6 +59,7 @@ Rerun it after downloading a newer copy. The script also runs in place, as
 | `termios-setup status [PROFILE...]` | Check applied profiles; exit status 1 when one is incomplete. |
 | `termios-setup test PROFILE...` | Run a profile's smoke test. |
 | `termios-setup doctor` | Check DNS, HTTPS, clock, free space, repositories, `PATH` and the terminal, and print fixes. |
+| `termios-setup doctor agent` | Also check what AI coding-agent tools rely on; see [Agent tools](#agent-tools). |
 | `termios-setup run-file FILE\|URL` | Show a profile from a file or an `https://` URL, then apply it after confirmation. |
 
 Options:
@@ -193,6 +212,30 @@ Notes on individual profiles:
   `__isoc23_strtol`, which gcompat does not provide, and some older names such
   as `gamma` are missing too. The same failure occurs natively on Alpine:
   the limit lies in gcompat.
+
+## Agent tools
+
+AI coding-agent command-line tools are installed separately, usually with
+`npm` or as a native binary from their publisher. The `agent-cli` profile
+installs what such tools expect to find, without installing any of them:
+`bash`, GNU `coreutils`, `findutils`, `grep`, `sed`, `diffutils`, `patch`,
+`procps`, `file`, Git, ripgrep, `less`, the OpenSSH client, `curl`, CA
+certificates, `libgcc` and `libstdc++` for native binaries, tmux, the ncurses
+tools and `inotify-tools`. Add the `node` profile for tools distributed
+through npm.
+
+`termios-setup doctor agent` adds checks for what these tools rely on:
+
+| Check | Passes when |
+|---|---|
+| `HOME` | A file can be created in the home directory. |
+| `TMPDIR` | A script can be written to and run from `TMPDIR` (default `/tmp`). |
+| TTY | `stty raw -echo` succeeds and the previous settings come back. |
+| Colours | `tput colors` reports 256 or more, and `COLORTERM` is `truecolor` or `24bit`. |
+| HTTPS | `https://api.github.com` answers, besides the DNS, HTTPS and clock checks of the plain `doctor`. |
+| Memory | At least 1 GiB is available; less gives a warning. |
+| inotify | `inotifywait` reports a file created in a temporary directory within 10 seconds. |
+| ripgrep | `rg --version \| cat` prints the version: Rust programs fail this under runtimes with the `poll()` fault listed in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#failures-and-hangs). |
 
 ## Custom profiles
 
