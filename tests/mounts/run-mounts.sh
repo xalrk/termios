@@ -174,7 +174,8 @@ spec="/mnt/anc-parent=$PARENT:ro,/mnt/anc-fakefs=$FAKEFS:ro,/mnt/anc-data=$FAKEF
 spec="$spec,/mnt/same=$FAKEFS/data/mnt:ro,/mnt/sibling=$SIBLING:ro,/mnt/desc=$DESCENDANT:ro"
 spec="$spec,/mnt/trail/=$SIBLING/sub/:ro,/mnt/./dot=$SIBLING/./dotted/.:ro,/mnt/../etc/escape=$SIBLING:ro"
 spec="$spec,/mnt/ro-paths=$RODIR:ro"
-ISH_BIND_MOUNTS=$spec timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" /bin/sh /mnt/ro-paths/guest.sh paths \
+ISH_BIND_MOUNTS=$spec timeout -k 10 "$PHASE_TIMEOUT" "$ISH" -f "$FAKEFS" /bin/sh -c \
+    'ls -la /mnt/ /mnt/ro-paths/ >&2; exec /bin/sh /mnt/ro-paths/guest.sh paths' \
     > "$WORK/guest-paths.out" 2> "$WORK/guest-paths.err"
 grep '^check ' "$WORK/guest-paths.out" >> "$RESULTS"
 for id in "${!TARGETS[@]}"; do rm -f "${TARGETS[$id]}/.mounts-where"; done
