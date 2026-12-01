@@ -57,65 +57,70 @@ type-checks a generated, service-shaped project of 410 TypeScript files plus
 `@types/node` 24.19.2 (`tsc --noEmit -p .`, 16 seeded errors) on three
 runners. Ratios are against Node with its JIT on the same machine.
 
-Run [46581225129](https://github.com/xalrk/termios/actions/runs/46581225129)
+Run [46590473296](https://github.com/xalrk/termios/actions/runs/46590473296)
 (medians of three runs, two on macOS; wall time in milliseconds, ratio to
-Node with its JIT in parentheses):
+Node with its JIT in parentheses). The tools' own files travel with the job,
+as they do on a phone:
 
 | Run | `ubuntu-latest` x86-64, Chrome 158 | `macos-26` arm64, Safari 27.2 | `ubuntu-24.04-arm` |
 |---|---:|---:|---:|
-| `tsc` 6.0.3 under Node, JIT | 2,126 (1.00) | 2,693 (1.00) | 3,132 (1.00) |
-| `tsc` 6.0.3 under `node --jitless` | 7,375 (3.47) | 13,118 (4.87) | 8,361 (2.67) |
-| TypeScript 7.0.2 native binary | 451 (0.21) | | 470 (0.15) |
-| Lane, cold | 2,036 (0.96) | 4,810 (1.79) | |
-| Lane, warm | 1,299 (0.61) | 2,706 (1.00) | |
-| Lane, one file changed | 1,138 (0.54) | 3,432 (1.27) | |
-| Guest: `tsc` 6.0.3 under guest Node | | | 307,983 (98) |
-| Guest: TypeScript 7.0.2 binary | | | 30,790 (9.8) |
-| Guest: TypeScript 7.0.2 binary, `--singleThreaded` | | | 23,237 (7.4) |
-| Guest: `termios-jit` collecting and hashing the file set | | | 4,073 |
+| `tsc` 6.0.3 under Node, JIT | 3,337 (1.00) | 3,815 (1.00) | 3,079 (1.00) |
+| `tsc` 6.0.3 under `node --jitless` | 11,636 (3.49) | 11,307 (2.96) | 8,419 (2.73) |
+| TypeScript 7.0.2 native binary | 711 (0.21) | | 477 (0.15) |
+| Lane, cold | 3,752 (1.12) | 5,737 (1.50) | |
+| Lane, warm | 2,007 (0.60) | 3,682 (0.97) | |
+| Lane, one file changed | 1,662 (0.50) | 3,818 (1.00) | |
+| Guest: `tsc` 6.0.3 under guest Node | | | 338,684 (110) |
+| Guest: TypeScript 7.0.2 binary | | | 31,907 (10.4) |
+| Guest: TypeScript 7.0.2 binary, `--singleThreaded` | | | 25,709 (8.3) |
+| Guest: Python front end listing and hashing (706 entries, 16 MB) | | | 3,250 first run, 347 with its hash cache |
 
-Over three workflow runs the guest's `tsc` 6 took 308, 331 and 429 seconds
-(98 to 134 times Node with its JIT on the same runner). Diagnostics were
-identical in every engine and in the guest.
+Over four workflow runs the guest's `tsc` 6 took 308, 331, 339 and 429
+seconds (98 to 134 times Node with its JIT on the same runner). Diagnostics
+were identical in every engine and in the guest.
 
 What the numbers say:
 
-- In WebKit the lane type-checks at about the speed of Node with its JIT (1.0
-  to 1.8 times), and in Chrome slightly faster. The guest's own `tsc` is about
-  100 times slower than that. If WebKit on a phone keeps the same ratio to
-  the phone's native speed, the lane turns a five-minute check into seconds.
+- In WebKit the lane type-checks at about the speed of Node with its JIT
+  (warm 1.0 times, cold 1.5 times with the 16 MB of compiler and library
+  files sent once), and in Chrome slightly faster. The guest's own `tsc` is
+  about 100 times slower than that. If WebKit on a phone keeps the same ratio
+  to the phone's native speed, the lane turns a five-minute check into
+  seconds.
 - The TypeScript 7 binary, which `npm install typescript` now installs, is a
-  native Go program; interpreted in the guest it is about 10 times slower than
-  `tsc` under a JIT, so the lane is still 4 to 10 times faster than the
-  guest's best option, but no longer 100 times.
-- `node --jitless`, which the guest uses, costs 2.7 to 4.9 times. The
-  interpreter multiplies that by a further 30 to 40.
-- The front end costs about 4 seconds in the guest for this project (Python
-  start-up, listing 595 entries and hashing 3 MB under the interpreter). With
-  the lane's run at about 3 seconds, collection is a large share of the total;
-  `termios jit-exec` therefore lists and hashes natively (see
+  native Go program; interpreted in the guest it is about 8 to 10 times
+  slower than `tsc` under a JIT, so the lane is still about 8 to 10 times
+  faster than the guest's best option once warm, but no longer 100 times.
+- `node --jitless`, which the guest uses, costs 2.7 to 3.5 times. The
+  interpreter multiplies that by a further 40.
+- Listing and hashing the job's files in interpreted Python takes 3.3 seconds
+  the first time and 0.35 seconds once the hash cache knows the files.
+  `termios jit-exec` lists and hashes natively instead (see
   [termios jit-exec](#termios-jit-exec)); its cost on a phone is one of the
   [first device session](#first-device-session) measurements.
+- `termios-jit setup` ran in the guest in 6.4 seconds (BusyBox `wget` over
+  HTTPS under the interpreter, two downloads and their sha512 checks), and a
+  lock entry with a wrong sha512 was refused with status 1.
 
 The same project bundled with esbuild (`src/main.ts --bundle
 --platform=node`):
 
 | Run | `ubuntu-latest`, Chrome | `macos-26`, Safari | `ubuntu-24.04-arm` |
 |---|---:|---:|---:|
-| esbuild-wasm 0.28.2 under Node | 947 (1.00) | 2,434 (1.00) | 1,517 (1.00) |
-| Lane, cold | 832 (0.88) | 893 (0.37) | |
-| Lane, warm | 230 (0.24) | 422 (0.17) | |
-| Guest: Alpine's native `esbuild` 0.27.1 | | | 1,496 (0.99) |
+| esbuild-wasm 0.28.2 under Node | 1,425 (1.00) | 1,643 (1.00) | 1,509 (1.00) |
+| Lane, cold (sends the 14 MB `esbuild.wasm` once) | 2,333 (1.64) | 2,723 (1.66) | |
+| Lane, warm | 366 (0.26) | 480 (0.29) | |
+| Guest: Alpine's native `esbuild` 0.27.1 | | | 1,552 (1.03) |
 
 esbuild is a Go program, and its native build interpreted in the guest is
-already as fast as its WebAssembly build under Node; the lane is 4 to 6 times
+already as fast as its WebAssembly build under Node; the lane is 3 to 4 times
 faster than either once warm.
 
 Notes on the table:
 
 - "Lane cold" starts a new tool worker and an empty content cache: it includes
-  loading the 9 MB compiler and its library files into the page, sending every
-  file and the run. "Warm" repeats the run with the worker alive and every file
+  sending the compiler (9 MB) and its library files, loading them into the
+  worker, sending every project file and the run. "Warm" repeats the run with the worker alive and every file
   cached; only the manifest travels. "One file changed" edits one file between
   runs, so one file's contents travel.
 - Times for the lane are wall times from the front end's call to its result,
@@ -131,8 +136,10 @@ Notes on the table:
   program. In the guest it runs as an interpreted AArch64 binary, which is the
   comparison that matters for a user who runs `npm install typescript` today.
 
-The file transfer cost was measured by shipping generated file sets of 3, 20
-and 100 MB into the page with a trivial run:
+The file transfer cost was measured in run
+[46581225129](https://github.com/xalrk/termios/actions/runs/46581225129) by
+shipping generated file sets of 3, 20 and 100 MB into the page with a trivial
+run:
 
 | Engine | Set | Inline base64: host ms | Page ms | Binary pack: host ms | Page ms | Already cached: host ms |
 |---|---|---:|---:|---:|---:|---:|
@@ -153,9 +160,10 @@ instead, which the "binary pack" columns approximate.
 The incremental strategy follows from these figures: content hashes in the
 manifest, a content cache in the page that outlives jobs, a warm worker per
 tool, and only the contents the page asks for on the wire. A warm run of the
-mid-sized project sends 91 KB (the manifest) and a run with one changed file
-182 KB; keeping the page alive between jobs saves the 0.2 to 0.5 s of loading
-the compiler as well. TypeScript's own `--incremental` mode works on top of
+mid-sized project sends 112 KB (the manifest, the tool's files included) and
+a run with one changed file 225 KB, against 16 MB for a cold run; keeping the
+page alive between jobs saves the 0.2 to 0.5 s of loading the compiler as
+well. TypeScript's own `--incremental` mode works on top of
 this but was not measured.
 
 ## Supply chain
