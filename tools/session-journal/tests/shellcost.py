@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 
+# Seconds allowed for one loop; a loop that hangs is reported as "timeout".
+TIMEOUT = int(os.environ.get("SHELLCOST_TIMEOUT") or 120)
 LOOP = 'i=0; while [ $i -lt %d ]; do %s; i=$((i+1)); done'
 
 
@@ -22,7 +24,7 @@ def timed(argv, env=None):
     t0 = time.monotonic()
     try:
         subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, check=False,
-                       timeout=900)
+                       timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return float("nan")
     return time.monotonic() - t0
@@ -58,6 +60,8 @@ def main():
         if not path:
             continue
         for label, op in ops:
+            sys.stderr.write("shellcost: %s: %s\n" % (shell, label))
+            sys.stderr.flush()
             rows.append((shell, label, per_op(path, op, n)))
         if shell in ("bash", "zsh"):
             setup = "zmodload zsh/datetime" if shell == "zsh" else ":"
@@ -72,7 +76,7 @@ def main():
     print("| Shell | Operation | ms per operation |")
     print("|---|---|---|")
     for shell, label, ms in rows:
-        print("| %s | %s | %.3f |" % (shell, label, ms))
+        print("| %s | %s | %s |" % (shell, label, "timeout" if ms != ms else "%.3f" % ms))
 
 
 if __name__ == "__main__":

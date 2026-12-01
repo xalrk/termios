@@ -6,7 +6,7 @@ on:
       guest_steps:
         description: Guest steps to run (space-separated)
         required: false
-        default: packages probe snapshot journal
+        default: packages snapshot journal probe
   push:
     branches:
       - feature/snapshots
@@ -104,7 +104,7 @@ jobs:
 
       - name: Run the tests inside the guest
         env:
-          STEPS: ${{ github.event.inputs.guest_steps || 'packages probe snapshot journal' }}
+          STEPS: ${{ github.event.inputs.guest_steps || 'packages snapshot journal probe' }}
         run: |
           # shellcheck disable=SC2086
           sh tools/snapshot/tests/guest-run.sh "$RUNNER_TEMP/guest" $STEPS

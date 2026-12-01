@@ -8,7 +8,7 @@
 # Alpine fakefs in alpine-arm64-fakefs (override with ISH_BIN and ROOTFS).
 # The two tool directories are copied to WORKDIR/src, which is bind-mounted
 # read-only at /mnt/src, and WORKDIR/out read-write at /mnt/out. Reports
-# land in WORKDIR/out. Default steps: packages probe snapshot journal.
+# land in WORKDIR/out. Default steps: packages snapshot journal probe.
 #
 # The repository itself is not bind-mounted: the fakefs lives inside it, and
 # a bind mount of an ancestor of the fakefs resolves one directory too high
@@ -27,7 +27,7 @@ ish=${ISH_BIN:-$repo/build-arm64-linux/ish}
 rootfs=${ROOTFS:-$repo/alpine-arm64-fakefs}
 timeout_s=${GUEST_STEP_TIMEOUT:-2400}
 shift
-[ $# -gt 0 ] || set -- packages probe snapshot journal
+[ $# -gt 0 ] || set -- packages snapshot journal probe
 
 nameserver=$(awk '/^nameserver/ { print $2; exit }' /run/systemd/resolve/resolv.conf 2>/dev/null)
 [ -n "$nameserver" ] || nameserver=1.1.1.1

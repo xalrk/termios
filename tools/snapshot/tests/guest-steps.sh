@@ -39,7 +39,7 @@ step_probe() {
     {
         echo "## Shell operation costs in the guest"
         echo
-        python3 "$src/tools/session-journal/tests/shellcost.py" 200
+        python3 "$src/tools/session-journal/tests/shellcost.py" 50
     } >"$out/shellcost.md" || rc=1
     cat "$out/shellcost.md"
     return "$rc"
