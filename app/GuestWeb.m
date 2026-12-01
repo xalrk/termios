@@ -1088,12 +1088,17 @@ int guest_web_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         NSSet *valued = [NSSet setWithArray:@[@"--session", @"--viewport", @"--user-agent", @"-T", @"--selector",
                 @"--text", @"--ms", @"--at", @"--by", @"--since", @"--scale", @"--limit"]];
         @autoreleasepool {
-            TermiosWebArguments *args = parse_web_arguments(argc, argv, 2, flags, valued);
-            if (args == nil) {
+            // The subcommand is the first argument that is not an option, so
+            // --session may come before it.
+            TermiosWebArguments *args = parse_web_arguments(argc, argv, 1, flags, valued);
+            if (args == nil || args.positional.count == 0) {
                 web_usage(stderr_fd, name);
-                return web_fail(stdout_fd, @"usage", @"unknown option or missing value", GUEST_EXIT_USAGE);
+                return web_fail(stdout_fd, @"usage", args == nil ? @"unknown option or missing value" :
+                        @"no subcommand", GUEST_EXIT_USAGE);
             }
-            return web_command(guest_string(argv[1]), args, stdout_fd, stderr_fd, name);
+            NSString *sub = args.positional.firstObject;
+            [args.positional removeObjectAtIndex:0];
+            return web_command(sub, args, stdout_fd, stderr_fd, name);
         }
     }
     return web_fail(stdout_fd, @"unsupported", @"termios web needs iOS 14 or later", 1);
