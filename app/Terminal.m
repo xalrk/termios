@@ -21,6 +21,8 @@ typedef struct tty *tty_t;
 typedef struct linux_tty *tty_t;
 #endif
 
+@class TerminalMessageRelay;
+
 @interface Terminal () <WKScriptMessageHandler, WKNavigationDelegate> {
 #if !ISH_LINUX
     lock_t _dataLock;
@@ -58,6 +60,7 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
 @property (nonatomic, copy) NSString *pendingSnapshot;
+@property (nonatomic) TerminalMessageRelay *messageRelay;
 @property (nonatomic, copy) NSString *pendingSnapshotNote;
 // Bumped when the web content process restarts, so a write still in flight
 // to the old page does not release the next one early
@@ -125,6 +128,35 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
     }];
 }
 
+// Forwards the page's messages to its Terminal. A web view made ahead of
+// time has no Terminal yet; its messages wait here until one adopts it.
+@interface TerminalMessageRelay : NSObject <WKScriptMessageHandler>
+@property (weak, nonatomic) Terminal *target;
+@property NSMutableArray<WKScriptMessage *> *queued;
+@end
+
+@implementation TerminalMessageRelay
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (self.target != nil) {
+        [self.target userContentController:controller didReceiveScriptMessage:message];
+        return;
+    }
+    if (self.queued == nil)
+        self.queued = [NSMutableArray new];
+    // The page reports its size again once it is in a view; an early report
+    // would be for the big off-screen frame.
+    if (![message.name isEqualToString:@"resize"] && self.queued.count < 1000)
+        [self.queued addObject:message];
+}
+- (void)setTarget:(Terminal *)target {
+    _target = target;
+    NSArray<WKScriptMessage *> *queued = self.queued;
+    self.queued = nil;
+    for (WKScriptMessage *message in queued)
+        [target userContentController:message.webView.configuration.userContentController didReceiveScriptMessage:message];
+}
+@end
+
 @implementation Terminal
 @synthesize webView = _webView;
 
@@ -157,50 +189,80 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }
 }
 
+static NSString *const kTerminalMessageNames[] = {
+    @"load", @"log", @"sendInput", @"sendBinary", @"resize", @"propUpdate",
+    @"clipboardWrite", @"notify", @"clipboardRead",
+};
+
+static WKWebView *spareWebView;
+static TerminalMessageRelay *spareRelay;
+
++ (WKWebView *)newWebViewWithStyle:(NSString *)bootstrapStyleJSON relay:(TerminalMessageRelay *)relay {
+    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    NSString *bootstrapStyleScript = [NSString stringWithFormat:
+        @"(() => {"
+         "const style = %@;"
+         "window.__terminalInitialStyle = style;"
+         "const apply = () => {"
+            "const root = document.documentElement;"
+            "if (!root) return;"
+            "if (style.backgroundColor) root.style.setProperty('--terminal-background', style.backgroundColor);"
+            "if (style.foregroundColor) root.style.setProperty('--terminal-foreground', style.foregroundColor);"
+         "};"
+         "apply();"
+         "document.addEventListener('DOMContentLoaded', apply, {once: true});"
+        "})();", bootstrapStyleJSON];
+    WKUserScript *bootstrapStyleUserScript = [[WKUserScript alloc] initWithSource:bootstrapStyleScript
+                                                                    injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                                 forMainFrameOnly:YES];
+    [config.userContentController addUserScript:bootstrapStyleUserScript];
+    for (size_t i = 0; i < sizeof(kTerminalMessageNames) / sizeof(kTerminalMessageNames[0]); i++)
+        [config.userContentController addScriptMessageHandler:relay name:kTerminalMessageNames[i]];
+    // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
+    CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
+    WKWebView *webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
+    if (@available(macOS 13.3, iOS 16.4, tvOS 16.4, *))
+        webView.inspectable = YES;
+    webView.layer.drawsAsynchronously = YES;
+    webView.scrollView.scrollEnabled = NO;
+    return webView;
+}
+
+// Starts loading a terminal page while the guest boots, so the first
+// session's terminal is ready sooner.
++ (void)prewarmWebView {
+    if (spareWebView != nil)
+        return;
+    spareRelay = [TerminalMessageRelay new];
+    spareWebView = [self newWebViewWithStyle:[self defaultBootstrapStyleJSON] relay:spareRelay];
+    [self loadTerminalPageInto:spareWebView];
+}
+
 - (WKWebView *)webView {
     if (_webView == nil) {
-        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-        NSString *bootstrapStyleJSON = [self bootstrapStyleJSONForNewWebView];
-        NSString *bootstrapStyleScript = [NSString stringWithFormat:
-            @"(() => {"
-             "const style = %@;"
-             "window.__terminalInitialStyle = style;"
-             "const apply = () => {"
-                "const root = document.documentElement;"
-                "if (!root) return;"
-                "if (style.backgroundColor) root.style.setProperty('--terminal-background', style.backgroundColor);"
-                "if (style.foregroundColor) root.style.setProperty('--terminal-foreground', style.foregroundColor);"
-             "};"
-             "apply();"
-             "document.addEventListener('DOMContentLoaded', apply, {once: true});"
-            "})();", bootstrapStyleJSON];
-        WKUserScript *bootstrapStyleUserScript = [[WKUserScript alloc] initWithSource:bootstrapStyleScript
-                                                                        injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                                     forMainFrameOnly:YES];
-        [config.userContentController addUserScript:bootstrapStyleUserScript];
-        [config.userContentController addScriptMessageHandler:self name:@"load"];
-        [config.userContentController addScriptMessageHandler:self name:@"log"];
-        [config.userContentController addScriptMessageHandler:self name:@"sendInput"];
-        [config.userContentController addScriptMessageHandler:self name:@"sendBinary"];
-        [config.userContentController addScriptMessageHandler:self name:@"resize"];
-        [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
-        [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
-        [config.userContentController addScriptMessageHandler:self name:@"notify"];
-        [config.userContentController addScriptMessageHandler:self name:@"clipboardRead"];
-        // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
-        CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
-        _webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
-        if (@available(macOS 13.3, iOS 16.4, tvOS 16.4, *))
-            _webView.inspectable = YES;
-        _webView.layer.drawsAsynchronously = YES;
-        _webView.scrollView.scrollEnabled = NO;
+        TerminalMessageRelay *relay;
+        if (spareWebView != nil) {
+            _webView = spareWebView;
+            relay = spareRelay;
+            spareWebView = nil;
+            spareRelay = nil;
+        } else {
+            relay = [TerminalMessageRelay new];
+            _webView = [Terminal newWebViewWithStyle:[self bootstrapStyleJSONForNewWebView] relay:relay];
+            [Terminal loadTerminalPageInto:_webView];
+        }
+        self.messageRelay = relay;
         _webView.navigationDelegate = self;
-        [self loadTerminalPage];
+        relay.target = self;
     }
     return _webView;
 }
 
 - (void)loadTerminalPage {
+    [Terminal loadTerminalPageInto:_webView];
+}
+
++ (void)loadTerminalPageInto:(WKWebView *)webView {
 #if USE_XTERM_RENDERER
     NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
 #else
@@ -208,7 +270,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
     // Give WebKit access to the containing bundle directory so the
     // terminal frontend can load adjacent classic scripts and assets.
-    [_webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
+    [webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
 }
 
 // iOS ends the web content process under memory pressure, most often while
@@ -270,7 +332,10 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 - (NSString *)bootstrapStyleJSONForNewWebView {
     if (self.bootstrapStyleJSON.length > 0)
         return self.bootstrapStyleJSON;
+    return [Terminal defaultBootstrapStyleJSON];
+}
 
++ (NSString *)defaultBootstrapStyleJSON {
     UserPreferences *prefs = UserPreferences.shared;
     Palette *palette = prefs.palette;
     NSMutableDictionary<NSString *, id> *themeInfo = [@{

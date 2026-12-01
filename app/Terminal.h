@@ -35,6 +35,9 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 #endif
 
 + (Terminal *)terminalWithUUID:(NSUUID *)uuid;
+// Starts loading a terminal page before any session exists; the first
+// Terminal that needs a web view takes it.
++ (void)prewarmWebView;
 @property (readonly) NSUUID *uuid;
 
 + (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;

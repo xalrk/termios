@@ -348,6 +348,7 @@ void SyncHostname(void) {
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"recovery"])
         return YES;
 
+    [Terminal prewarmWebView];
     bootError = [self boot];
 
 #if ISH_LINUX
