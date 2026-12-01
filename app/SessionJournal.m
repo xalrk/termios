@@ -110,6 +110,7 @@ void journal_mount(void) {
 
 // Main thread only.
 static NSMutableDictionary *journal;
+static long launch_id; // identifies this run in events
 static NSDictionary *last_exit;
 static NSTimer *heartbeat_timer;
 
@@ -285,7 +286,6 @@ void journal_clean_exit(void) {
 
 #define EVENT_HISTORY 256
 
-static long launch_id;
 static NSCondition *event_condition;
 static unsigned long event_sequence;
 static NSMutableArray<NSDictionary *> *event_history;
