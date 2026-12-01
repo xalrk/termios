@@ -384,6 +384,11 @@
 		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
 		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
+		B0B05000000000000000B001 /* HostBusCore.c in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A001 /* HostBusCore.c */; };
+		B0B05000000000000000B002 /* HostBusAgentProto.c in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A002 /* HostBusAgentProto.c */; };
+		B0B05000000000000000B003 /* HostBus.m in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A003 /* HostBus.m */; };
+		B0B05000000000000000B004 /* HostBusClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A004 /* HostBusClipboard.m */; };
+		B0B05000000000000000B005 /* HostBusAgent.m in Sources */ = {isa = PBXBuildFile; fileRef = B0B05000000000000000A005 /* HostBusAgent.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -974,6 +979,11 @@
 		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
 		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
+		B0B05000000000000000A001 /* HostBusCore.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = HostBusCore.c; sourceTree = "<group>"; };
+		B0B05000000000000000A002 /* HostBusAgentProto.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = HostBusAgentProto.c; sourceTree = "<group>"; };
+		B0B05000000000000000A003 /* HostBus.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HostBus.m; sourceTree = "<group>"; };
+		B0B05000000000000000A004 /* HostBusClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HostBusClipboard.m; sourceTree = "<group>"; };
+		B0B05000000000000000A005 /* HostBusAgent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HostBusAgent.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1548,6 +1558,11 @@
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
 				A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */,
+				B0B05000000000000000A001 /* HostBusCore.c */,
+				B0B05000000000000000A002 /* HostBusAgentProto.c */,
+				B0B05000000000000000A003 /* HostBus.m */,
+				B0B05000000000000000A004 /* HostBusClipboard.m */,
+				B0B05000000000000000A005 /* HostBusAgent.m */,
 				A1000052B7C3D2E1F0A9B801 /* GuestServe.m */,
 				A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */,
 				A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */,
@@ -2714,6 +2729,11 @@
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
 				A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */,
+				B0B05000000000000000B001 /* HostBusCore.c in Sources */,
+				B0B05000000000000000B002 /* HostBusAgentProto.c in Sources */,
+				B0B05000000000000000B003 /* HostBus.m in Sources */,
+				B0B05000000000000000B004 /* HostBusClipboard.m in Sources */,
+				B0B05000000000000000B005 /* HostBusAgent.m in Sources */,
 				A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */,
 				A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */,
 				A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */,
