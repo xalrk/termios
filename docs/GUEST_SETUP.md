@@ -235,7 +235,7 @@ through npm.
 | Colours | `tput colors` reports 256 or more, and `COLORTERM` is `truecolor` or `24bit`. |
 | HTTPS | `https://api.github.com` answers, besides the DNS, HTTPS and clock checks of the plain `doctor`. |
 | Memory | At least 1 GiB is available; less gives a warning. |
-| inotify | `inotifywait` reports a file created in a temporary directory within 10 seconds. The current runtime accepts the watch but delivers no event, so this check warns and file watchers have to poll. |
+| inotify | `inotifywait` reports a file created in a temporary directory within 10 seconds. Runtimes from before [inotify support](FSNOTIFY.md) accept the watch but deliver no event; there the check warns and file watchers have to poll. |
 | ripgrep | `rg --version \| cat` prints the version: Rust programs fail this under runtimes with the `poll()` fault listed in [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md#failures-and-hangs). |
 
 ## Custom profiles
