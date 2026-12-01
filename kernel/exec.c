@@ -809,17 +809,15 @@ dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
         }
     }
 
-    // Inject V8 flags for Node.js to work around scope corruption in emulation.
-    // --jitless: disable JIT (avoids V8 code generation incompatible with our JIT)
-    // --predictable: disable concurrent GC/compilation (avoids race conditions)
+    // Inject V8 flags when a file named exactly "node" is executed, to work
+    // around scope corruption seen under emulation; ISH_NODE_NO_ARG_INJECTION=1
+    // in the environment turns this off. Injected right after argv[0], unless
+    // already present:
+    // --jitless: no V8 machine-code generation (Ignition interpreter only)
     // --no-lazy: eager compilation (avoids Zone reuse patterns that corrupt scopes)
-    // --single-generation: skip young generation (reduces GC-triggered Zone resets)
-    // --lite-mode: reduces Zone churn by disabling feedback vectors & optimizer
-    // --no-compilation-cache: prevent stale cached compilations from reusing Zones
-    // --no-flush-bytecode: keep compiled bytecode alive, avoid recompilation churn
-    // --no-lazy-compile-dispatcher: single-thread parsing to reduce concurrent Zones
-    // --no-parallel-compile-tasks: single-thread compilation to reduce concurrent Zones
-    // --no-concurrent-recompilation: disable background recompilation
+    // --max-old-space-size=512: cap the old generation at 512 MiB
+    // --require=/lib/wasm-polyfill.js, --require=/lib/fetch-polyfill.js: only
+    //   when those files exist in the guest
     {
         const char *base = strrchr(filename, '/');
         base = base ? base + 1 : filename;
