@@ -498,8 +498,13 @@ static void deliver_locked(struct fsn_inode *in, uint32_t mask, uint32_t cookie,
             continue;
         if (group_queue(w->group, w->wd, mask, cookie, name))
             after_wake(a, w->group);
-        if (w->mask & IN_ONESHOT_)
+        if (w->mask & IN_ONESHOT_) {
+            // Removing the last watch frees `in`; the loop must not step on.
+            bool last = w->inode_link.next == &in->watches;
             watch_remove_locked(w, true, a);
+            if (last)
+                break;
+        }
     }
 }
 

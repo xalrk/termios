@@ -11,13 +11,15 @@ OUT=${OUT:-$(mktemp -d)}
 mkdir -p "$OUT"
 cd "$PROJECT"
 defs=(-D_XOPEN_SOURCE=700 -D_DARWIN_C_SOURCE -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1 -I"$PROJECT")
+# The unit tests run under AddressSanitizer: use-after-free in the core fails them.
+if [ "${1:-events}" = unit ]; then defs+=(-fsanitize=address -fno-omit-frame-pointer); fi
 for src in kernel/fsnotify.c util/sync.c tests/arm64/fsnotify/harness-stubs.c tests/arm64/fsnotify/macos-backend.c; do
     clang -std=gnu11 -O1 -g -Wall -Wno-unused-parameter "${defs[@]}" -c "$src" -o "$OUT/$(basename "$src").o"
 done
 if [ "${1:-events}" = unit ]; then
     for t in queue host-core; do
         clang -std=gnu11 -O1 -g -Wall -Wno-unused-parameter "${defs[@]}" -c "$HERE/$t.c" -o "$OUT/$t.test.o"
-        clang "$OUT/fsnotify.c.o" "$OUT/sync.c.o" "$OUT/harness-stubs.c.o" "$OUT/$t.test.o" -o "$OUT/$t"
+        clang -fsanitize=address "$OUT/fsnotify.c.o" "$OUT/sync.c.o" "$OUT/harness-stubs.c.o" "$OUT/$t.test.o" -o "$OUT/$t"
         "$OUT/$t"
     done
     exit 0
