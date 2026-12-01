@@ -49,7 +49,11 @@ typedef _Bool BOOL;
 #define YES ((BOOL)1)
 #define NO ((BOOL)0)
 #ifndef nil
-#define nil ((id)0)
+#ifdef __cplusplus
+#define nil __null
+#else
+#define nil ((void *)0)
+#endif
 #endif
 #endif
 
