@@ -582,10 +582,14 @@ def cmd_plan(args):
         upstream_version = upstream_marketing_version(f.read())
     existing = versions_from_tags(tags)
     previous_tag = tag_for(format_version(existing[-1])) if existing else ""
-    base = previous_tag
-    if not base:
-        base = _run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"],
-                    check=False).strip()
+    if previous_tag:
+        base, label = previous_tag, previous_tag
+    else:
+        # Before the first release, list the changes since the commit that
+        # set the upstream version.
+        base = _run(["git", "log", "-1", "--format=%H", "-G", "^MARKETING_VERSION",
+                     "--", args.xcconfig]).strip()
+        label = f"ios-linuxkit {upstream_version}"
     _write_outputs({
         "version": version,
         "build": build_number(upstream_build, args.run_number),
@@ -593,6 +597,7 @@ def cmd_plan(args):
         "asset": asset_name(version),
         "previous_tag": previous_tag,
         "notes_base": base,
+        "notes_label": label,
         "upstream_version": upstream_version,
     })
 
@@ -633,7 +638,7 @@ def cmd_source(args):
     facts = _read_json(args.facts)
     previous = _read_json(args.previous) if args.previous and os.path.exists(args.previous) else None
     subjects = git_subjects(args.notes_base)
-    base_label = args.notes_base or "the start of the history"
+    base_label = args.notes_label or args.notes_base or "the start of the history"
     source = generate_source(
         template, facts, previous, repo=args.repo, tag=args.tag, commit=args.commit,
         date=iso_date(datetime.datetime.now(datetime.timezone.utc)),
@@ -712,6 +717,7 @@ def main(argv=None):
     p.add_argument("--tag", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--notes-base", default="")
+    p.add_argument("--notes-label", default="")
     p.add_argument("--upstream-version", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--notes-output", required=True)
