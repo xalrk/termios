@@ -60,6 +60,9 @@ typedef struct linux_tty *tty_t;
 @property int progressValue;
 @property BOOL hasPromptMarks;
 @property (copy) NSString *shellState;
+// Escape sequences that restore the program's terminal modes (bridge
+// modePrefix), kept for replaying after the web process restarts.
+@property (copy) NSString *modePrefix;
 @property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
@@ -419,7 +422,8 @@ static CFAbsoluteTime spareCreated;
     NSString *string = [[NSString alloc] initWithBytes:(const char *) data.bytes + start
                                                 length:data.length - start
                                               encoding:NSISOLatin1StringEncoding];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @""] options:0 error:nil];
+    // Then the modes the program had, which the recent part may not set.
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @"", self.modePrefix ?: @""] options:0 error:nil];
     if (json == nil)
         return;
     NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
@@ -565,6 +569,8 @@ static CFAbsoluteTime spareCreated;
             [self changeProperty:^{ self.progressState = [body[1] intValue]; }];
         else if ([property isEqualToString:@"progressValue"] && [body[1] isKindOfClass:NSNumber.class])
             [self changeProperty:^{ self.progressValue = [body[1] intValue]; }];
+        else if ([property isEqualToString:@"modePrefix"] && [body[1] isKindOfClass:NSString.class])
+            self.modePrefix = body[1];
         else if ([property isEqualToString:@"shellState"] && [body[1] isKindOfClass:NSString.class])
             [self changeProperty:^{ self.shellState = body[1]; }];
         else if ([property isEqualToString:@"hasPromptMarks"] && [body[1] isKindOfClass:NSNumber.class])

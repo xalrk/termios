@@ -472,6 +472,43 @@ async function main() {
             await settle();
         });
 
+        await check('modes come back after a page reload from the reported prefix', async () => {
+            await write(`${ESC}c${ESC}[?1049h${ESC}[?1h${ESC}[?2004h${ESC}[?1002h${ESC}[?1006h${ESC}[>1u`);
+            await settle();
+            const prefix = (await props('modePrefix')).pop();
+            // A fresh page: reset, then the replay with the prefix.
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await devtools.evaluate(`exports.replay(${JSON.stringify('some old output\r\n')}, ${JSON.stringify(prefix)})`);
+            await settle();
+            const modes = await devtools.evaluate('[exports.rendererName() && document.querySelector(".xterm") ? 1 : 0]');
+            expectEqual(modes, [1], 'page alive');
+            expectEqual((await props('applicationScroll')).pop(), true, 'alternate screen or mouse');
+            expectEqual((await props('applicationCursor')).pop(), true, 'cursor keys');
+            expectEqual((await props('bracketedPaste')).pop(), true, 'bracketed paste');
+            expectEqual((await props('kittyKeyboardFlags')).pop(), 1, 'kitty flags on the main screen stack');
+            expectEqual(await inputs(), '', 'restoring modes sends nothing');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
+        await check('a hidden page parses output inside the write call', async () => {
+            await write(`${ESC}c`);
+            await settle();
+            const result = await devtools.evaluate(`(() => {
+                Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+                exports.write('${ESC}[2J${ESC}[4;9Hx${ESC}]2;hidden title\x07');
+                const position = exports.cursorPosition();
+                delete document.hidden;
+                return position;
+            })()`);
+            expectEqual(result, [9, 3], 'parsed before the call returned');
+            await waitFor('title from the hidden page', async () => (await props('title')).includes('hidden title'));
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

@@ -272,6 +272,41 @@ const TerminalBridgeHelpers = (() => {
         };
     }
 
+    // Escape sequences that put a fresh terminal back into the modes a
+    // program had set, for after the page was reloaded: the replayed output
+    // is only the recent part and may not contain them. Each is idempotent.
+    function modePrefix(state) {
+        let out = '';
+        const set = (mode) => { out += `\x1b[?${mode}h`; };
+        if (state.kittyNormal)
+            out += `\x1b[=${state.kittyNormal};1u`;
+        if (state.alternate) {
+            set(1049);
+            if (state.kittyAlternate)
+                out += `\x1b[=${state.kittyAlternate};1u`;
+        }
+        if (state.applicationCursor)
+            set(1);
+        if (state.applicationKeypad)
+            out += '\x1b=';
+        if (state.bracketedPaste)
+            set(2004);
+        const mouse = {x10: 9, vt200: 1000, drag: 1002, any: 1003}[state.mouse];
+        if (mouse) {
+            set(mouse);
+            const encoding = {SGR: 1006, SGR_PIXELS: 1016}[state.mouseEncoding];
+            if (encoding)
+                set(encoding);
+        }
+        if (state.focus)
+            set(1004);
+        if (state.modifyOtherKeys)
+            out += `\x1b[>4;${state.modifyOtherKeys}m`;
+        if (state.cursorHidden)
+            out += '\x1b[?25l';
+        return out;
+    }
+
     // Watermark flow control: add() resolves at once while the bytes waiting
     // are at or below highWater, otherwise once done() brings them down to
     // lowWater.
@@ -330,7 +365,7 @@ const TerminalBridgeHelpers = (() => {
     }
 
     return {
-        createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
+        modePrefix, createFlowControl, cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -642,6 +677,14 @@ if (typeof module === 'object' && module.exports)
         // without bound in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
+            // A hidden page may get its timers throttled or stopped, and
+            // xterm.js parses from a timer; parse inside this call instead,
+            // so titles, bells and modes keep up while the app waits for it.
+            if (document.hidden && typeof term._core?.writeSync === 'function') {
+                term._core.writeSync(bytes);
+                afterWrite();
+                return Promise.resolve();
+            }
             const ready = outputFlow.add(bytes.length);
             term.write(bytes, () => {
                 afterWrite();
@@ -860,9 +903,11 @@ if (typeof module === 'object' && module.exports)
             return linesText(range.start, range.end);
         },
         // Output shown before the web content process was restarted.
-        replay(data) {
+        // Recent output, then the modes the program had set (modePrefix),
+        // after the web content process was restarted.
+        replay(data, modes) {
             replaying++;
-            term.write(latin1StringToBytes(data), () => {
+            term.write(latin1StringToBytes(String(data || '') + String(modes || '')), () => {
                 replaying--;
                 afterWrite();
             });
@@ -1218,6 +1263,19 @@ if (typeof module === 'object' && module.exports)
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
         syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
         syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
+        syncProp('modePrefix', TerminalBridgeHelpers.modePrefix({
+            alternate: term.buffer.active.type === 'alternate',
+            applicationCursor: modes?.applicationCursorKeysMode,
+            applicationKeypad: modes?.applicationKeypadMode,
+            bracketedPaste: modes?.bracketedPasteMode,
+            mouse: modes?.mouseTrackingMode,
+            mouseEncoding: term._core?.coreMouseService?.activeEncoding,
+            focus: modes?.sendFocusMode,
+            kittyNormal: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'normal'),
+            kittyAlternate: TerminalBridgeHelpers.kittyFlags(keyboardProtocol, 'alternate'),
+            modifyOtherKeys: keyboardProtocol.modifyOtherKeys,
+            cursorHidden: term._core?.coreService?.isCursorHidden,
+        }));
     }
 
     function syncProp(name, value) {

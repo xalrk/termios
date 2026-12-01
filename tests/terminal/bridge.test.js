@@ -311,3 +311,14 @@ test('flow control holds writers above the high-water mark until the low one', a
     flow.done(1000);
     assert.equal(flow.pending, 0);
 });
+
+test('the mode prefix restores modes idempotently', () => {
+    assert.equal(helpers.modePrefix({}), '');
+    assert.equal(helpers.modePrefix({
+        alternate: true, applicationCursor: true, applicationKeypad: true, bracketedPaste: true,
+        mouse: 'any', mouseEncoding: 'SGR', focus: true, kittyNormal: 1, kittyAlternate: 5,
+        modifyOtherKeys: 2, cursorHidden: true,
+    }), `${ESC}[=1;1u${ESC}[?1049h${ESC}[=5;1u${ESC}[?1h${ESC}=${ESC}[?2004h${ESC}[?1003h${ESC}[?1006h${ESC}[?1004h${ESC}[>4;2m${ESC}[?25l`);
+    assert.equal(helpers.modePrefix({mouse: 'vt200', mouseEncoding: 'DEFAULT'}), `${ESC}[?1000h`);
+    assert.equal(helpers.modePrefix({mouse: 'none', mouseEncoding: 'SGR'}), '');
+});
