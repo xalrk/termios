@@ -237,7 +237,7 @@ static void print_help(int fd, const char *name) {
     dprintf(fd, USAGE, name, name, name, name);
     dprintf(fd, "Posts a local notification, or asks a question answered from the lock screen.\n"
             "  -t, --title TITLE      title (default TermiOS)\n"
-            "  --subtitle TEXT        subtitle\n"
+            "  --subtitle TEXT        subtitle, after the fixed \"From a Linux program\"\n"
             "  --id ID                replace the notification with this id, or name a question\n"
             "  --group NAME           group notifications with the same name\n"
             "  --sound default|none   sound (default: default); --silent is --sound none\n"
@@ -631,8 +631,11 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = guest_string(o.title);
-        if (o.subtitle != NULL)
-            content.subtitle = guest_string(o.subtitle);
+        // A fixed subtitle marks the notification as coming from the guest;
+        // a subtitle the program gives follows it.
+        content.subtitle = o.subtitle != NULL ?
+                [@"From a Linux program: " stringByAppendingString:guest_string(o.subtitle)] :
+                @"From a Linux program";
         content.body = body;
         if (!quiet)
             content.sound = UNNotificationSound.defaultSound;
