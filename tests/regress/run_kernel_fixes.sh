@@ -29,7 +29,8 @@ build() {
 # check <fixture> <marker line> [args...]
 # With MAX_MS set, each lane must also finish within that many milliseconds.
 # LANES may add guest-sigusr1-blocked (iSH started with SIGUSR1 blocked) and
-# guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes.
+# guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes,
+# and guest-as-limit (iSH under a host address-space limit of AS_LIMIT_KB).
 # With SAME_AS_NATIVE set, each guest lane's stdout must equal the native one.
 check() {
     local name=$1 marker=$2; shift 2
@@ -40,6 +41,8 @@ check() {
         case "$lane" in
             guest) cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
             guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+            guest-as-limit) cmd=(bash -c 'ulimit -v "$1"; shift; exec "$@"' _ "$AS_LIMIT_KB" \
+                "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
             guest-fakefs)
                 test -d "${ROOTFS:-}" || { echo "FAIL $name ($lane): set ROOTFS to a fakefs"; failed=1; continue; }
                 # Stage through the guest; never write into the fakefs directly.
@@ -112,6 +115,24 @@ LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=900 check regress_signal_
 
 build regress_unlink_dir
 LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
+
+# PROT_NONE reservations once the host cannot back them: give iSH 1 GiB of
+# host address space beyond what it uses at rest, and reserve 3 GiB.
+build regress_prot_none_reserve
+check regress_prot_none_reserve 'prot-none-reserve: 0 failure(s)'
+"$ISH_BIN" -r "$TMP/root" /regress_prot_none_reserve wait > /dev/null 2>&1 &
+ish_pid=$!
+sleep 1
+rest_kb=$(awk '/^VmSize:/ { print $2 }' "/proc/$ish_pid/status" 2>/dev/null || echo 0)
+wait "$ish_pid" || true
+if [ "${rest_kb:-0}" -gt 0 ]; then
+    echo "iSH at rest: ${rest_kb} KiB of host address space"
+    AS_LIMIT_KB=$((rest_kb + 1048576)) LANES=guest-as-limit \
+        check regress_prot_none_reserve 'prot-none-reserve: 0 failure(s)'
+else
+    echo 'FAIL regress_prot_none_reserve (guest-as-limit): could not read the resting size'
+    failed=1
+fi
 
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
