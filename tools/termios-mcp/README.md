@@ -8,7 +8,7 @@ the share sheet, Shortcuts, an in-app web view and others) through tools with
 JSON Schema inputs, instead of running the commands through a shell.
 
 The server is a single Python 3 file that uses only the standard library. It
-runs the `termios-*` executables it finds on `PATH` and nothing else.
+runs the TermiOS commands it finds on `PATH` and nothing else.
 
 ## Protocol
 
@@ -43,8 +43,9 @@ install -m 755 termios-mcp /usr/local/bin/termios-mcp
 termios-mcp --list-tools
 ```
 
-`--list-tools` prints each tool and whether it is available, disabled, or
-unavailable because the command it needs is missing.
+`--list-tools` prints each tool and whether it is available, disabled, turned
+off by the permission policy, or unavailable because the command it needs is
+missing, followed by how the commands are reached and the TermiOS version.
 
 Clients register stdio servers with a command and its arguments. Most use a
 JSON configuration of this shape; see the client's documentation for the file
@@ -68,32 +69,67 @@ To pass options, add them to `args`, for example
 
 | Tool | Command | Effect |
 |---|---|---|
-| `phone_notify` | `termios-notify` | Posts a local notification. |
-| `phone_open_url` | `termios-open` | Opens an http or https URL in the browser; with `allow_app_scheme`, another app's URL scheme. |
+| `phone_notify` | `termios notify` | Posts a local notification. |
+| `phone_open_url` | `termios open` | Opens an http or https URL in the browser; with `allow_app_scheme`, another app's URL scheme. |
 | `phone_clipboard_read` | `/dev/clipboard` | Returns the clipboard text. |
 | `phone_clipboard_write` | `/dev/clipboard` | Replaces the clipboard text. |
-| `phone_device_info` | `termios-info` | Device and app facts; outside TermiOS, says so and reports guest system facts. |
-| `phone_ask_confirm` | `termios-dialog confirm` | Yes/No alert. |
-| `phone_ask_input` | `termios-dialog input` | Alert with a text field. |
-| `phone_ask_choice` | `termios-dialog choose` | Alert with one button per option. |
-| `phone_share` | `termios-share` | Share sheet for text or files. |
-| `phone_open_in` | `termios-open-in` | Hands a file to another app. |
-| `phone_speak` | `termios-say` | Speaks text with the system voice. |
-| `phone_haptic` | `termios-haptic` | Plays a haptic pattern. |
-| `phone_run_shortcut` | `termios-shortcut` | Runs a Shortcut and returns its text output. |
-| `phone_web_preview` | `termios-preview` | Loads a page in a web view; returns the load summary, script result, console messages and a PNG snapshot as an image. |
-| `phone_keepalive` | `termios-keepalive` | Reports, enables or disables keep-alive. |
+| `phone_device_info` | `termios info` | Device and app facts; outside TermiOS, says so and reports guest system facts. |
+| `phone_ask_confirm` | `termios dialog confirm` | Yes/No alert. |
+| `phone_ask_input` | `termios dialog input` | Alert with a text field. |
+| `phone_ask_choice` | `termios dialog choose` | Alert with one button per option. |
+| `phone_share` | `termios share` | Share sheet for text or files. |
+| `phone_open_in` | `termios open-in` | Hands a file to another app. |
+| `phone_speak` | `termios say` | Speaks text with the system voice. |
+| `phone_haptic` | `termios haptic` | Plays a haptic pattern. |
+| `phone_run_shortcut` | `termios shortcut` | Runs a Shortcut and returns its text output. |
+| `phone_web_preview` | `termios preview` | Loads a page in a web view; returns the load summary, a PNG snapshot as an image, and the page title, script result and console messages. |
+| `phone_keepalive` | `termios keepalive` | Reports, enables or disables keep-alive. |
+| `phone_permissions` | `termios permissions` | Reports the user's permission policy (read-only). |
 
-At startup the server looks up each command on `PATH`, and the clipboard
-device, and lists only the tools that can work. `phone_device_info` is always
-listed. Each tool carries the MCP annotations `readOnlyHint`,
-`destructiveHint`, `idempotentHint` and `openWorldHint`; for example
-`phone_run_shortcut` is marked destructive and open-world, and
-`phone_device_info` read-only.
+`termios install-ipa` has no tool: installing an app stays a deliberate
+action by the user.
+
+Each tool carries the MCP annotations `readOnlyHint`, `destructiveHint`,
+`idempotentHint` and `openWorldHint`; for example `phone_run_shortcut` is
+marked destructive and open-world, and `phone_device_info` read-only.
 
 Dialogs, share sheets, haptics, Shortcuts and web previews need TermiOS in the
 foreground. When it is not, the tool reports that the user has to switch back
-to TermiOS.
+to TermiOS. TermiOS shows one sheet or alert at a time; a command started
+while another one is showing exits with status 6, which the tool reports as
+"wait until the user has closed it, then try again".
+
+## Finding the commands
+
+At startup the server runs `termios help` and uses `termios NAME` for every
+subcommand it lists, and `termios version` for the app version that
+`phone_device_info` and `--list-tools` report. For a subcommand that
+`termios help` does not list, or on TermiOS versions without the `termios`
+command, it uses the hyphenated command (`termios-NAME`) when one is on
+`PATH`. Only tools whose commands exist, and the clipboard tools when the
+clipboard device exists, are listed; `phone_device_info` is always listed.
+
+Options that only newer versions accept are used after checking the
+subcommand's usage line (`termios NAME -h`), read once on first use: `-T`
+for `termios share` and `termios open-in`.
+
+## Permission policy
+
+TermiOS can refuse a request under the user's permission policy; the command
+then exits with status 5. Every tool reports that as a final error result: the
+policy denied the request, the model is not to retry it or reach the same
+result another way, and only the user can change the policy.
+
+When `termios permissions` exists, the server reads the capability levels it
+prints, at most every 10 seconds, and does not list tools whose capability is
+`off`; calling such a tool gives the same denial without running anything.
+`phone_permissions` returns the policy and the tools it turns off. The levels
+are read from `{"capabilities": {"NAME": LEVEL}}` (or the same map at the top
+level), where `LEVEL` is a string such as `off`, or an object with a `level`
+string. The capability names are the subcommand names (`notify`, `open`,
+`info`, `dialog`, `share`, `open-in`, `say`, `haptic`, `shortcut`, `preview`,
+`keepalive`) and `clipboard` for the clipboard tools. If the policy cannot be
+read, the server lists every tool and leaves enforcement to the commands.
 
 ## Calls, timeouts and cancellation
 
@@ -105,9 +141,10 @@ error result. A long tool call, such as a dialog waiting for the user, does
 not delay `ping`, `tools/list` or cancellation.
 
 Every command runs with a timeout. Commands that accept one get it as an
-option (`-T` for `termios-dialog` and `termios-preview`, `-w` for
-`termios-shortcut`), and the server stops waiting a margin after that.
-`termios-share` and `termios-open-in` wait for the user for up to 10 minutes.
+option (`-T` for `termios dialog`, `termios preview`, and `termios share` and
+`termios open-in` where supported; `-w` for `termios shortcut`), and the
+server stops waiting a margin after that. The share sheet and the Open In
+menu wait for the user for up to 10 minutes.
 When a timeout expires the server sends the command `SIGTERM`, which makes a
 waiting TermiOS command close the alert or sheet it shows and exit, then
 `SIGKILL` after 1 second, and reports the timeout. If the process still has
@@ -121,29 +158,34 @@ rest and exits.
 
 ## Safety model
 
-- The server runs only the fixed `termios-*` executables resolved on `PATH` at
-  startup, by absolute path, with an argument vector built from validated
-  inputs. It never uses a shell. TermiOS handles a command only when it runs
-  as exactly `/usr/local/bin/NAME`, so `/usr/local/bin` has to come before any
-  other directory holding a program of the same name.
+- The server runs only the `termios` command and the fixed `termios-*`
+  commands resolved on `PATH` at startup, by absolute path, with an argument
+  vector built from validated inputs. It never uses a shell. TermiOS handles a
+  command only when it runs as exactly `/usr/local/bin/NAME`, so
+  `/usr/local/bin` has to come before any other directory holding a program of
+  the same name.
 - Every input is checked against the tool's schema: types, enumerations,
   ranges, string and list size limits, and unknown properties. Text arguments
   may not contain NUL characters.
-- Values are never mistaken for options. Free text follows `--` for the
-  commands that accept it (`termios-notify`, `termios-share`,
-  `termios-dialog`); text for `termios-say` goes through stdin and input for
-  `termios-shortcut` through a private temporary file. Values that cannot be
-  protected that way are restricted: Shortcut names may not begin with `-` or
-  `/`, language codes and haptic styles must match fixed patterns, and URLs
-  must be absolute with a scheme.
+- Values are never mistaken for options. Free text and file names follow
+  `--` for the commands that accept it (`termios notify`, `termios share`,
+  `termios dialog`, and `termios open-in` where supported); text for
+  `termios say` goes through stdin and input for `termios shortcut` through a
+  private temporary file. Values that cannot be protected that way are
+  restricted: Shortcut names may not begin with `-`, language codes and haptic
+  styles must match fixed patterns, and URLs must be absolute with a scheme,
+  which also keeps them from looking like options to `termios open` and
+  `termios preview`.
 - `phone_open_url` opens http and https URLs only, unless the caller sets
   `allow_app_scheme`; `file:`, `javascript:`, `data:` and `vbscript:` URLs are
   always refused. `phone_web_preview` accepts http and https only.
-- TermiOS rewrites command arguments that begin with `/` into host paths. Text
-  that begins with `/` (a notification, a dialog message or option, a title)
-  is sent behind an invisible word joiner (U+2060) so that it arrives
-  unchanged, and the joiner is removed from answers. A script for
-  `phone_web_preview` that begins with `/` is sent with a leading space.
+- Content from outside the conversation (clipboard text, Shortcut output,
+  and a web page's title, script result and console messages) is returned in
+  an `untrusted_content` field that names its source and says not to follow
+  instructions in it; in the text block it appears as JSON after the same
+  label. Tool descriptions tell the model to open only URLs the user asked for
+  or its own task created, to run only Shortcuts the user named, and never to
+  ask for passwords or codes in dialogs.
 - The server reads no files except the clipboard device and its own
   temporary files. `phone_share` and `phone_open_in`, whose purpose is to hand
   named files to the system, resolve each path with symbolic links followed,
@@ -153,12 +195,13 @@ rest and exits.
 - Web snapshots are written to a private temporary directory (mode 0700),
   checked to be PNG files of at most 16 MiB, encoded into the result and
   deleted.
-- Command output is capped (1 MiB, 8 MiB for `termios-preview`, 64 KiB of
+- Command output is capped (1 MiB, 8 MiB for `termios preview`, 64 KiB of
   stderr), as are messages from the client (8 MiB per line).
 
 MCP clients are expected to ask the user before running tools. Tools that act
 outside the guest (`phone_open_url`, `phone_run_shortcut`, `phone_share`) can
-be turned off entirely, as described below.
+be turned off entirely, by the TermiOS permission policy or as described
+below.
 
 ## Configuration
 

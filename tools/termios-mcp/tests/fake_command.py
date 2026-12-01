@@ -1,9 +1,11 @@
 """Stand-in for the TermiOS guest commands, used by the tests.
 
-Every script in fake-bin runs main(). It appends its name, argv, stdin and the
-contents of any -f input file to the JSON-lines file named by
-TERMIOS_FAKE_LOG, then behaves as told by the JSON object in the file named by
-TERMIOS_FAKE_CONTROL, keyed by command name:
+Every script in fake-bin runs main(). `termios SUBCOMMAND ...` behaves as
+`termios-SUBCOMMAND ...`. A command appends its name (always the hyphenated
+one), argv, stdin, the contents of any -f input file and how it was invoked
+("termios" or "hyphenated") to the JSON-lines file named by TERMIOS_FAKE_LOG,
+then behaves as told by the JSON object in the file named by
+TERMIOS_FAKE_CONTROL, keyed by hyphenated command name:
 
   exit     exit status (default 0)
   stdout   text to print instead of the default output
@@ -13,6 +15,17 @@ TERMIOS_FAKE_CONTROL, keyed by command name:
   png      termios-preview: write a PNG for -s (default true)
   bad_png  termios-preview: write a file that is not a PNG for -s
   on_term  log SIGTERM and exit 143, as TermiOS commands do
+  old_usage  termios-share, termios-open-in: print the usage of app versions
+           without -T
+
+and under the key "termios":
+
+  subcommands  the subcommands `termios help` lists (default: all fakes)
+  version      what `termios version` prints
+  exit         exit status of `termios help` and `termios version`
+
+Usage requests (-h), `termios help`, `termios version` and
+termios-permissions, which the server reads on its own, are not logged.
 """
 
 import json
@@ -52,7 +65,22 @@ def option(argv, flag):
     return None
 
 
+SUBCOMMANDS = ["info", "open", "notify", "keepalive", "share", "open-in", "dialog", "say", "haptic", "shortcut",
+               "preview", "install-ipa", "permissions"]
+
+PERMISSIONS = {"capabilities": {name: "ask" for name in (
+    "notify", "open", "clipboard", "info", "dialog", "share", "open-in", "say", "haptic", "shortcut", "preview",
+    "keepalive")}}
+
+USAGE = {
+    "termios-share": ("usage: %s [-t TITLE] [-T SECONDS] [FILE...]\n", "usage: %s [-t TITLE] [FILE...]\n"),
+    "termios-open-in": ("usage: %s [-T SECONDS] FILE\n", "usage: %s FILE\n"),
+}
+
+
 def default_output(name, argv, spec):
+    if name == "termios-permissions":
+        return json.dumps(PERMISSIONS) + "\n"
     if name == "termios-info":
         return json.dumps(INFO) + "\n"
     if name == "termios-keepalive":
@@ -90,7 +118,29 @@ def main():
     if control_path and os.path.exists(control_path):
         with open(control_path, encoding="utf-8") as handle:
             control = json.load(handle)
+    via = "hyphenated"
+    if name == "termios":
+        settings = control.get("termios", {})
+        subcommands = settings.get("subcommands", SUBCOMMANDS)
+        sub = argv[0] if argv else ""
+        if sub in ("help", "-h", "--help"):
+            sys.stdout.write("usage: termios SUBCOMMAND [ARGUMENTS]\n\n")
+            for item in subcommands:
+                sys.stdout.write("  %-12s %s\n" % (item, "does " + item))
+            sys.stdout.write("  %-12s %s\n  %-12s %s\n\n" % ("version", "print the version", "help", "print this"))
+            sys.exit(settings.get("exit", 0))
+        if sub == "version":
+            sys.stdout.write(settings.get("version", "TermiOS 1.2 (120)") + "\n")
+            sys.exit(settings.get("exit", 0))
+        if sub not in subcommands:
+            sys.stderr.write("termios: unknown subcommand '%s'\n" % sub)
+            sys.exit(2)
+        name, argv, via = "termios-" + sub, argv[1:], "termios"
     spec = control.get(name, {})
+    if argv[:1] == ["-h"]:
+        usage = USAGE.get(name, ("usage: %s ...\n", "usage: %s ...\n"))[1 if spec.get("old_usage") else 0]
+        sys.stdout.write(usage % name)
+        sys.exit(0)
 
     stdin = sys.stdin.buffer.read().decode("utf-8", "replace") if not sys.stdin.isatty() else ""
     files = {}
@@ -105,7 +155,8 @@ def main():
             with open(log_path, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry) + "\n")
 
-    record({"name": name, "argv": argv, "stdin": stdin, "files": files})
+    if name != "termios-permissions":
+        record({"name": name, "argv": argv, "stdin": stdin, "files": files, "via": via})
     if spec.get("on_term"):
         def terminated(number, frame):
             record({"name": name + ":signal", "argv": [str(number)], "stdin": "", "files": {}})
