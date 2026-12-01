@@ -49,6 +49,9 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *replayData;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
+// Bumped when the web content process restarts, so a write still in flight
+// to the old page does not release the next one early
+@property (nonatomic) NSUInteger outputGeneration;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -165,6 +168,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     NSLog(@"terminal web content process terminated, reloading");
     self.loaded = NO;
     self.needsReplay = YES;
+    self.outputGeneration++;
 #if !ISH_LINUX
     lock(&_dataLock);
     _outputInProgress = NO;
@@ -538,10 +542,17 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 
     [self rememberOutput:data];
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:@[dataString ?: @""] options:0 error:nil];
-    NSString *jsonArgs = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
-    NSString *jsToEvaluate = [NSString stringWithFormat:@"exports.write.apply(null, %@)", jsonArgs ?: @"[\"\"]"];
-    [self.webView evaluateJavaScript:jsToEvaluate completionHandler:^(id result, NSError *error) {
+    NSUInteger generation = self.outputGeneration;
+    // The xterm.js bridge returns a promise that settles when the data has
+    // been parsed; waiting for it is the flow control between the guest and
+    // the web view.
+    [self.webView callAsyncJavaScript:@"return await exports.write(data);"
+                            arguments:@{@"data": dataString ?: @""}
+                              inFrame:nil
+                       inContentWorld:WKContentWorld.pageWorld
+                    completionHandler:^(id result, NSError *error) {
+        if (generation != self.outputGeneration)
+            return;
         BOOL needsRefresh = NO;
 #if !ISH_LINUX
         lock(&self->_dataLock);

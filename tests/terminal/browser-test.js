@@ -311,6 +311,19 @@ async function main() {
             expectEqual(await inputs(), '', 'no reply');
         });
 
+        await check('write settles only after the data is parsed', async () => {
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+            const position = await devtools.evaluate(`(async () => {
+                const chunk = 'y'.repeat(16384);
+                for (let i = 0; i < 64; i++)
+                    await exports.write(chunk);
+                await exports.write('${ESC}[2J${ESC}[3;7H');
+                return exports.cursorPosition();
+            })()`);
+            expectEqual(position, [6, 2], 'cursor after the last chunk');
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

@@ -397,9 +397,17 @@ if (typeof module === 'object' && module.exports)
     }
 
     window.exports = {
+        // Resolves once xterm.js has parsed the data, which is when the app
+        // sends the next chunk, so a flood of output waits for the terminal
+        // instead of queueing in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            term.write(bytes, afterWrite);
+            return new Promise((resolve) => {
+                term.write(bytes, () => {
+                    afterWrite();
+                    resolve();
+                });
+            });
         },
         getSize() {
             return [term.cols, term.rows];
