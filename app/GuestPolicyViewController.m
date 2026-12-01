@@ -397,7 +397,7 @@ static const enum guest_capability listed_capabilities[] = {
 };
 #define LISTED_COUNT (sizeof(listed_capabilities) / sizeof(listed_capabilities[0]))
 
-@interface GuestPolicyViewController () <UIAdaptivePresentationControllerDelegate>
+@interface GuestPolicyViewController () <UIAdaptivePresentationControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic) BOOL inertOnAppear;
 @property (nonatomic, copy) void (^closed)(void);
 @end
@@ -453,6 +453,17 @@ static const enum guest_capability listed_capabilities[] = {
     _safeSwitch.on = value->safe_mode;
     _testSwitch.on = guest_policy_test_requests_enabled();
     [self.tableView reloadData];
+}
+
+// A sheet a program opened ignores taps for a moment on every screen shown.
+- (void)navigationController:(UINavigationController *)navigation didShowViewController:(UIViewController *)shown
+        animated:(BOOL)animated {
+    UIView *view = navigation.view;
+    view.userInteractionEnabled = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (SETTINGS_INERT * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        view.userInteractionEnabled = YES;
+    });
 }
 
 - (void)done {
@@ -647,6 +658,8 @@ UIViewController *guest_policy_settings_controller(BOOL from_guest, BOOL activit
     settings.inertOnAppear = from_guest;
     settings.closed = closed;
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:settings];
+    if (from_guest)
+        navigation.delegate = settings;
     navigation.presentationController.delegate = settings;
     settings.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
             initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:settings action:@selector(done)];
