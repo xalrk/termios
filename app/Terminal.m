@@ -14,6 +14,13 @@
 #include "fs/devices.h"
 #include "fs/tty.h"
 
+// The app's permission broker for guest requests, where this build has it.
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX && __has_include("GuestPolicy.h")
+#import "GuestPolicy.h"
+#include "kernel/task.h"
+#define TERMINAL_GUEST_POLICY 1
+#endif
+
 extern struct tty_driver ios_pty_driver;
 
 #if !ISH_LINUX
@@ -112,9 +119,42 @@ NSString *const TerminalBellNotification = @"TerminalBellNotification";
 }
 @end
 
+BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail) {
+#if TERMINAL_GUEST_POLICY
+    enum guest_capability guestCapability;
+    switch (capability) {
+        case TerminalCapabilityClipboardWrite: guestCapability = GUEST_CAP_CLIPBOARD_WRITE; break;
+        case TerminalCapabilityClipboardRead: guestCapability = GUEST_CAP_CLIPBOARD_READ; break;
+        case TerminalCapabilityNotify: guestCapability = GUEST_CAP_NOTIFY; break;
+        default: return NO;
+    }
+    // On the main thread the broker never prompts: a request that would ask
+    // is refused, so terminal output cannot raise a permission prompt. It
+    // applies safe mode, levels and rate limits and records the activity
+    // log. The request is the app's own, not the last task started from
+    // this thread.
+    __block BOOL allowed = NO;
+    void (^ask)(void) = ^{
+        struct task *saved = current;
+        current = NULL;
+        allowed = guest_policy_request(guestCapability, "", detail.UTF8String) == 0;
+        current = saved;
+    };
+    if (NSThread.isMainThread)
+        ask();
+    else
+        dispatch_sync(dispatch_get_main_queue(), ask);
+    return allowed;
+#else
+    return YES;
+#endif
+}
+
 void TerminalPostGuestNotification(NSString *title, NSString *body) {
     // Same labelling as termios-notify. Terminal output never triggers the
     // permission prompt; termios-notify asks for it.
+    if (!TerminalOutputMayUse(TerminalCapabilityNotify, @"notification from terminal output"))
+        return;
     static TerminalNotificationPresenter *presenter;
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     if (center.delegate == nil) {
@@ -475,14 +515,22 @@ static CFAbsoluteTime spareCreated;
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"clipboardWrite"]) {
-        // OSC 52 from a program, such as a copy in tmux or an editor
-        if ([message.body isKindOfClass:NSString.class] && [message.body length] > 0)
+        // OSC 52 from a program, such as a copy in tmux or an editor: only
+        // from the session on screen while the app is in front, and only as
+        // the permission policy allows.
+        if (![message.body isKindOfClass:NSString.class] || [message.body length] == 0 || !self.onScreen ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return;
+        NSString *detail = [NSString stringWithFormat:@"OSC 52 from terminal output (%lu characters)",
+                            (unsigned long) [message.body length]];
+        if (TerminalOutputMayUse(TerminalCapabilityClipboardWrite, detail))
             UIPasteboard.generalPasteboard.string = message.body;
     } else if ([message.name isEqualToString:@"clipboardRead"]) {
         // OSC 52 read: off unless the user allowed it, and only while the
         // app is in front, so a program cannot read the clipboard unseen.
-        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] ||
-            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"Allow Clipboard Reads"] || !self.onScreen ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            !TerminalOutputMayUse(TerminalCapabilityClipboardRead, @"OSC 52 read from terminal output"))
             return;
         NSString *text = UIPasteboard.generalPasteboard.string ?: @"";
         NSData *utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
