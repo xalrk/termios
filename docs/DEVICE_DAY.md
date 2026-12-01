@@ -111,7 +111,7 @@ Each group is independent. Run the commands exactly as written.
 | Id | Do | Expected |
 |---|---|---|
 | P1 | `termios-permissions` | JSON with `"schema": 1` and `"storage": "defaults"`. |
-| P2 | Settings > Permissions, turn on **Test Requests**; then `termios-permissions test open.web example.com` and tap **Deny** | A TermiOS permission window naming `example.com`; output with `"allowed": false`; exit status 5. |
+| P2 | Settings > Permissions, turn on **Test Requests**; then `termios-permissions test open.web example.com` and tap **Deny** | A TermiOS consent prompt naming `example.com`; output with `"allowed": false`; exit status 5. |
 | P3 | Repeat P2, tap **Allow Once** immediately as the window appears, then again after a second | The first tap does nothing; the second allows; exit status 0. |
 | P4 | Settings > Permissions, turn **Safe Mode** on, then off | Turning it off asks for Face ID, Touch ID or the passcode. |
 | P5 | Close TermiOS from the app switcher, open it, run `termios-permissions` | `"storage": "keychain"`, and safe mode off. |

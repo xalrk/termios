@@ -233,7 +233,7 @@ exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
 files, 2 for a missing file, 3 when TermiOS was not in the foreground, 4
 after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
-## The inbox
+## The Inbox
 
 TermiOS is listed in the Open in menu and offers Copy to TermiOS in the share
 sheet for any file. It registers as an alternate handler, so apps that own a
