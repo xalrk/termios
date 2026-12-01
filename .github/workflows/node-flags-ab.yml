@@ -26,6 +26,8 @@ jobs:
       DEBIAN_SUITE: trixie
       NODE_VERSION: 24.14.1
       BUN_VERSION: 1.3.13
+      # sha256 of bun-linux-aarch64.zip in the bun-v1.3.13 release
+      BUN_SHA256: 70bae41b3908b0a120e1e58c5c8af30e74afae3b8d11b0d3fdd8e787ddfb4b22
       LARGE_PKG: typescript@5.6.3
     steps:
       - name: Check out
@@ -53,7 +55,7 @@ jobs:
           curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/$node_tar"
           curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " $node_tar\$" | sha256sum -c -
           curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-aarch64.zip"
-          curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/SHASUMS256.txt" | grep ' bun-linux-aarch64.zip$' | sha256sum -c -
+          echo "$BUN_SHA256  bun-linux-aarch64.zip" | sha256sum -c -
           tar -xf "$node_tar"
           unzip -q bun-linux-aarch64.zip
           cd "$GITHUB_WORKSPACE"
