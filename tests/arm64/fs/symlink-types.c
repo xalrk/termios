@@ -103,35 +103,37 @@ static void list(int dirfd, const char *label) {
     }
 }
 
-static double now(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
 // openat that must not wait: an O_DIRECTORY or O_PATH open of a FIFO
 // returns at once on Linux. Should it wait for a writer instead, a child opens
-// the FIFO for writing after two seconds so that the run goes on, and the
-// result is "blocked".
+// the FIFO for writing after two seconds so that the run goes on; that open
+// succeeds only while a reader waits, and the child then reports it through a
+// pipe, so the result is "blocked" only when the open really waited.
 static int open_no_wait(int dirfd, const char *name, int flags, bool fifo, bool *blocked) {
     pid_t helper = -1;
-    if (fifo) {
+    int report[2] = {-1, -1};
+    if (fifo && pipe(report) == 0) {
         helper = fork();
         if (helper == 0) {
             sleep(2);
             int w = openat(dirfd, name, O_WRONLY | O_NONBLOCK);
-            if (w >= 0)
+            if (w >= 0) {
+                if (write(report[1], "w", 1) != 1)
+                    _exit(1);
                 close(w);
+            }
             _exit(0);
         }
     }
-    double start = now();
     int fd = openat(dirfd, name, flags);
     int saved = errno;
-    *blocked = now() - start > 1.0;
+    *blocked = false;
     if (helper > 0) {
         kill(helper, SIGKILL);
         waitpid(helper, NULL, 0);
+        close(report[1]);
+        char c;
+        *blocked = read(report[0], &c, 1) == 1;
+        close(report[0]);
     }
     errno = saved;
     return fd;
