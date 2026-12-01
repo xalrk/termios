@@ -89,7 +89,8 @@ static int permissions_command(void *context, const char *guest_file, int argc, 
         int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) context;
     (void) guest_file;
-    return guest_run_cancellable(guest_permissions_main, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    int denied = guest_policy_command_gate("termios-permissions", argc, argv, stderr_fd);
+    return denied ? denied : guest_run_cancellable(guest_permissions_main, argc, argv, stdin_fd, stdout_fd, stderr_fd);
 }
 
 void guest_permissions_command_init(void);

@@ -13,6 +13,7 @@
 #import "GuestCommandsSupport.h"
 #import "KeepAlive.h"
 #import "GuestFiles.h"
+#import "GuestPolicy.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
 
@@ -224,7 +225,10 @@ static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         snprintf(name, sizeof(name), "termios %s", subcommands[i].name);
         char *saved = argv[1];
         argv[1] = name;
-        int status = subcommands[i].handler(argc - 1, argv + 1, stdin_fd, stdout_fd, stderr_fd);
+        int status = guest_policy_command_gate(subcommands[i].name, argc - 1, argv + 1, stderr_fd);
+        if (status == 0)
+            status = guest_policy_command_done(subcommands[i].name,
+                    subcommands[i].handler(argc - 1, argv + 1, stdin_fd, stdout_fd, stderr_fd));
         argv[1] = saved;
         return status;
     }
@@ -266,7 +270,9 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
         dprintf(stderr_fd, "%s: more than %d arguments\n", command->name, GUEST_ARGUMENT_LIMIT);
         return GUEST_EXIT_USAGE;
     }
-    return guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    int denied = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
+    return denied ? denied : guest_policy_command_done(command->name,
+            guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
 }
 
 // Output is forwarded byte for byte (JSON and files written to stdout stay

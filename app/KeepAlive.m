@@ -19,6 +19,7 @@
 #import "KeepAlive.h"
 #import "KeepAliveInternal.h"
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 #import "NativeProgram.h"
 #if __has_include("Terminal.h")
 #import "Terminal.h"
@@ -1610,7 +1611,9 @@ static int command_entry(void *context, const char *guest_file, int argc, char *
         int stderr_fd) {
     (void) guest_file;
     const struct keepalive_command *command = context;
-    return guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    int denied = guest_policy_command_gate(command->name, argc, argv, stderr_fd);
+    return denied ? denied : guest_policy_command_done(command->name,
+            guest_run_cancellable(command->handler, argc, argv, stdin_fd, stdout_fd, stderr_fd));
 }
 
 static const char busy_script[] =
