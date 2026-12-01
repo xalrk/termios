@@ -222,6 +222,66 @@ static int keepalive_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     return 0;
 }
 
+// --- termios: one command with subcommands ---
+
+static const struct {
+    const char *name;
+    native_handler_func handler;
+    const char *summary;
+} subcommands[] = {
+    {"info", guest_info_main, "print device and app facts as JSON"},
+    {"open", open_main, "open a URL in the browser or, with -a, in another app"},
+    {"notify", notify_main, "post a notification"},
+    {"keepalive", keepalive_main, "keep TermiOS running in the background (on|off|status)"},
+    {"share", guest_share_main, "share files or stdin with the share sheet"},
+    {"open-in", guest_open_in_main, "offer a file to another app"},
+    {"dialog", guest_dialog_main, "ask with an alert (confirm|input|choose)"},
+    {"say", guest_say_main, "speak text"},
+    {"haptic", guest_haptic_main, "play a haptic pattern"},
+    {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
+    {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
+    {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
+};
+
+static void termios_usage(int fd) {
+    dprintf(fd, "usage: termios SUBCOMMAND [ARGUMENTS]\n\n");
+    for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++)
+        dprintf(fd, "  %-12s %s\n", subcommands[i].name, subcommands[i].summary);
+    dprintf(fd, "  %-12s %s\n  %-12s %s\n\n", "version", "print the TermiOS version and build",
+            "help", "print this list");
+    dprintf(fd, "termios SUBCOMMAND -h shows the options of a subcommand.\n");
+}
+
+static int termios_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    const char *subcommand = argc >= 2 ? argv[1] : "";
+    if (strcmp(subcommand, "help") == 0 || strcmp(subcommand, "-h") == 0 || strcmp(subcommand, "--help") == 0) {
+        termios_usage(stdout_fd);
+        return 0;
+    }
+    if (strcmp(subcommand, "version") == 0) {
+        NSDictionary *bundle = NSBundle.mainBundle.infoDictionary;
+        dprintf(stdout_fd, "TermiOS %s (%s)\n", [bundle[@"CFBundleShortVersionString"] UTF8String] ?: "?",
+                [bundle[@"CFBundleVersion"] UTF8String] ?: "?");
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
+        if (strcmp(subcommand, subcommands[i].name) != 0)
+            continue;
+        // The subcommand sees "termios NAME" as its own name in messages.
+        char name[64];
+        snprintf(name, sizeof(name), "termios %s", subcommands[i].name);
+        char *saved = argv[1];
+        argv[1] = name;
+        int status = subcommands[i].handler(argc - 1, argv + 1, stdin_fd, stdout_fd, stderr_fd);
+        argv[1] = saved;
+        return status;
+    }
+    if (subcommand[0] != '\0')
+        dprintf(stderr_fd, "termios: unknown subcommand '%s'\n", subcommand);
+    termios_usage(stderr_fd);
+    return GUEST_EXIT_USAGE;
+}
+
 // --- Registration ---
 
 struct guest_command {
@@ -230,6 +290,7 @@ struct guest_command {
 };
 
 static const struct guest_command guest_commands[] = {
+    {"termios", termios_main},
     {"termios-open", open_main},
     {"xdg-open", open_main},
     {"termios-notify", notify_main},
