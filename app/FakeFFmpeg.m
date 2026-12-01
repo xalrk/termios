@@ -30,7 +30,7 @@ static int fake_ffmpeg_main(int argc, char **argv,
 
     // ffmpeg -version: real ffmpeg outputs to stdout
     if (argc >= 2 && strcmp(argv[1], "-version") == 0) {
-        dprintf(stdout_fd, "ffmpeg version 8.0-fake (iSH native builtin)\n");
+        dprintf(stdout_fd, "ffmpeg version 8.0-fake (Termios native builtin)\n");
         dprintf(stdout_fd, "built with Apple clang, native offload handler\n");
         dprintf(stdout_fd, "configuration: --enable-native-offload\n");
         dprintf(stdout_fd, "libavutil      59.  0.100\n");
