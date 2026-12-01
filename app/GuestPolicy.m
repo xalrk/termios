@@ -618,6 +618,14 @@ void guest_policy_copy(struct guest_policy *out) {
     pthread_mutex_unlock(&policy_lock);
 }
 
+bool guest_policy_safe_mode(void) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    bool result = policy.safe_mode;
+    pthread_mutex_unlock(&policy_lock);
+    return result;
+}
+
 bool guest_policy_apply(const struct guest_policy *value) {
     NSData *data = guest_policy_encode(value);
     pthread_mutex_lock(&policy_lock);

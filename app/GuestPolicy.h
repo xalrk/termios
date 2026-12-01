@@ -93,6 +93,9 @@ enum guest_policy_storage {
 
 // Copies the current policy.
 void guest_policy_copy(struct guest_policy *policy);
+// Whether safe mode is on; for code that skips work in safe mode, such as
+// restoring Files folder mounts at launch.
+bool guest_policy_safe_mode(void);
 // Replaces the policy and saves it. The caller authenticates first when
 // guest_policy_change_needs_auth says so. Returns false when saving failed;
 // the change then applies until TermiOS quits.

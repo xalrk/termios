@@ -319,7 +319,7 @@ static void test_safe_mode_and_status(void) {
     }) == 0);
     status = guest_policy_status();
     capabilities = status[@"capabilities"];
-    CHECK([status[@"safe_mode"] isEqual:@YES]);
+    CHECK([status[@"safe_mode"] isEqual:@YES] && guest_policy_safe_mode());
     CHECK([capabilities[@"open"] isEqual:@"off"] && [capabilities[@"notify"][@"level"] isEqual:@"off"]);
     CHECK([capabilities[@"info"][@"level"] isEqual:@"always"]);
     policy->safe_mode = false;
