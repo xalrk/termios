@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#import "TerminalView.h"
 #import "TerminalViewController.h"
 #import "UserPreferences.h"
 #include "kernel/calls.h"
@@ -496,21 +497,26 @@ static NSString *file_type_for_provider(NSItemProvider *provider) {
 
 #define DROP_TEXT_LIMIT ((NSUInteger) 1 << 20)
 
-// The one place dropped text reaches the terminal: as a paste, in bracketed
-// paste mode when the program asked for it, never as keystrokes. The terminal
-// page's exports.paste applies the mode; with a page that has no such
-// function the text is dropped. When the terminal view has a method that
-// pastes given text, the integration calls it here instead.
+// The one place dropped text reaches the terminal: as a paste through the
+// terminal view, which uses bracketed paste mode when the program asked for
+// it and applies the same checks as a paste from the clipboard, never as
+// keystrokes. The drop target is the terminal's web view, inside the
+// TerminalView.
 static void paste_dropped_text(UIView *web_view, NSString *text) {
-    if (text.length == 0 || text.length > DROP_TEXT_LIMIT || ![web_view isKindOfClass:WKWebView.class])
+    if (text.length == 0 || text.length > DROP_TEXT_LIMIT)
         return;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:@[text] options:0 error:nil];
-    if (json == nil)
-        return;
-    NSString *arguments = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    [(WKWebView *) web_view evaluateJavaScript:[NSString stringWithFormat:
-            @"typeof exports.paste === 'function' && exports.paste.apply(null, %@)", arguments]
-            completionHandler:nil];
+    dispatch_block_t paste = ^{
+        for (UIView *view = web_view; view != nil; view = view.superview) {
+            if ([view isKindOfClass:TerminalView.class]) {
+                [(TerminalView *) view pasteText:text];
+                return;
+            }
+        }
+    };
+    if (NSThread.isMainThread)
+        paste();
+    else
+        dispatch_async(dispatch_get_main_queue(), paste);
 }
 
 @interface TermiosDropTarget : NSObject <UIDropInteractionDelegate>
