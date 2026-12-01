@@ -9,6 +9,7 @@
 #import "TerminalView.h"
 #import "TerminalKeys.h"
 #import "TerminalGeometry.h"
+#import "TerminalPaste.h"
 #import <CoreText/CoreText.h>
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
@@ -703,6 +704,58 @@ static BOOL consumeStickyKey(UIButton *key) {
 - (void)pasteText:(NSString *)string {
     if (string.length == 0)
         return;
+    // A program without bracketed paste takes line breaks as Enter, so a
+    // multi-line paste could run commands; ask first unless turned off.
+    NSData *utf8 = [string dataUsingEncoding:NSUTF8StringEncoding];
+    id confirm = [NSUserDefaults.standardUserDefaults objectForKey:@"Confirm Multi-line Paste"];
+    if (!self.terminal.bracketedPaste && (confirm == nil || [confirm boolValue]) &&
+        terminal_paste_needs_confirmation(utf8.bytes, utf8.length)) {
+        [self confirmPaste:string utf8:utf8];
+        return;
+    }
+    [self deliverPaste:string];
+}
+
+- (void)confirmPaste:(NSString *)string utf8:(NSData *)utf8 {
+    const size_t previewChars = 300;
+    NSMutableData *preview = [NSMutableData dataWithLength:4 * previewChars + 4];
+    size_t previewLength = terminal_paste_preview(utf8.bytes, utf8.length, previewChars, preview.mutableBytes);
+    preview.length = previewLength;
+    NSString *previewText = [[NSString alloc] initWithData:preview encoding:NSUTF8StringEncoding] ?: @"";
+    NSUInteger lines = [string componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet].count;
+    NSString *title = lines > 1 ? [NSString stringWithFormat:@"Paste %lu Lines?", (unsigned long) lines] : @"Paste Control Characters?";
+    NSString *message = [NSString stringWithFormat:
+                         @"The program has not asked for pasted text, so line breaks act as Enter and may run commands.\n\n%@",
+                         previewText];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak TerminalView *weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Paste" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf deliverPaste:string];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Paste as One Line" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSMutableData *line = [NSMutableData dataWithLength:utf8.length];
+        line.length = terminal_paste_one_line(utf8.bytes, utf8.length, line.mutableBytes);
+        NSString *oneLine = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+        if (oneLine.length > 0)
+            [weakSelf deliverPaste:oneLine];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    UIViewController *presenter = nil;
+    for (UIResponder *responder = self; responder != nil; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            presenter = (UIViewController *) responder;
+            break;
+        }
+    }
+    while (presenter.presentedViewController != nil)
+        presenter = presenter.presentedViewController;
+    if (presenter == nil)
+        return;
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)deliverPaste:(NSString *)string {
     // The web view knows whether the program asked for bracketed paste.
     NSData *json = self.terminal.loaded ? [NSJSONSerialization dataWithJSONObject:@[string] options:0 error:nil] : nil;
     if (json == nil) {
