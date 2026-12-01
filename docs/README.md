@@ -19,6 +19,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [GUEST_COMMANDS.md](GUEST_COMMANDS.md) | The `termios` guest command: links, notifications, sharing, dialogs, speech, Shortcuts, web preview, app installation, keep-alive, clipboard and location. |
 | [FILES.md](FILES.md) | Mounting folders from the Files app, importing, exporting and the inbox. |
 | [termios-mcp](../tools/termios-mcp/README.md) | MCP server that exposes the guest commands as tools to MCP clients in the guest. |
+| [BUILDING_IOS_APPS.md](BUILDING_IOS_APPS.md) | Building iOS apps in the guest with `tools/ios-app-build`: toolchain, mini-SDK, packaging and limits. |
 | [NATIVE_PROGRAMS.md](NATIVE_PROGRAMS.md) | Native programs bundled as frameworks: bundle keys, loading, rebound imports and limits. |
 | [NETLINK_TAILSCALE.md](NETLINK_TAILSCALE.md) | Opt-in read-only interface discovery, isolated Tailscale probe and networking limits. |
 | [VALIDATION.md](VALIDATION.md) | Build and runtime tests, results and failure rules. |
