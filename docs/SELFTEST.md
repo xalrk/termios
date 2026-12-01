@@ -86,7 +86,7 @@ checks and new fields can appear within `termios-selftest/1`.
 | Ids | What |
 |---|---|
 | `app.*` | `termios facts` works; device model, iOS, app version and bundle identifier as installed. |
-| `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves; the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups. |
+| `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves (skipped in the simulator when the group is missing there); the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups. |
 | `memory.now` | Available memory, footprint and the limit they imply. |
 | `state.*` | Data protection of the root filesystems and their databases (complete protection would make them unreadable while the phone is locked); debugger attached; thermal state and low-power mode; notification and location authorisation (read only, no prompt); the background download session identifier; keep-alive status. |
 | `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`, which would ask); `info` lists `features`; a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
@@ -134,10 +134,12 @@ termios facts
 ```
 
 Prints, as one JSON object, what the app knows about itself: `device` (model
-identifier, iOS version, processors), `app` (bundle identifier, version,
+identifier, iOS version, processors, whether it is the simulator), `app` (bundle identifier, version,
 build), `signature` (whether there is a code signature, team identifier,
 application identifier, `get-task-allow`, app groups, keychain access groups,
-the two memory entitlements and every entitlement in the signature),
+the two memory entitlements, every entitlement, and `entitlements_source`:
+`signature`, or `executable section` in the simulator, which keeps them in the
+executable's `__entitlements` section),
 `app_group_container`, `data_protection`, `memory` (physical, available,
 footprint, the limit they imply and, when the system reports it, the bytes left
 under the limit), `debugger_attached`, `thermal_state`, `low_power_mode`,

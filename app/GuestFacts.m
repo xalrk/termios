@@ -13,6 +13,8 @@
 #import <UserNotifications/UserNotifications.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <os/proc.h>
 #include <stdio.h>
@@ -73,6 +75,19 @@ static NSDictionary *signed_entitlements(bool *signature) {
     return result;
 }
 
+// The simulator keeps an app's entitlements in the __TEXT,__entitlements
+// section of the executable rather than in its code signature.
+static NSDictionary *section_entitlements(void) {
+    unsigned long size = 0;
+    const uint8_t *bytes = getsectiondata((const struct mach_header_64 *) _dyld_get_image_header(0), "__TEXT",
+            "__entitlements", &size);
+    if (bytes == NULL || size == 0)
+        return nil;
+    id parsed = [NSPropertyListSerialization propertyListWithData:[NSData dataWithBytes:bytes length:size]
+            options:0 format:nil error:nil];
+    return [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
+}
+
 static NSString *protection_of(NSString *path) {
     NSString *value = [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] objectForKey:NSFileProtectionKey];
     return value ?: @"unknown";
@@ -121,6 +136,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         size_t machine_length = sizeof(machine);
         sysctlbyname("hw.machine", machine, &machine_length, NULL, 0);
         facts[@"device"] = @{@"model": @(machine), @"os": NSProcessInfo.processInfo.operatingSystemVersionString,
+                @"simulator": @(TARGET_OS_SIMULATOR != 0),
                 @"processors": @(NSProcessInfo.processInfo.activeProcessorCount)};
         facts[@"app"] = @{@"bundle_id": NSBundle.mainBundle.bundleIdentifier ?: [NSNull null],
                 @"app_version": bundle[@"CFBundleShortVersionString"] ?: [NSNull null],
@@ -129,6 +145,11 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 
         bool signature = false;
         NSDictionary *entitlements = signed_entitlements(&signature);
+        NSString *entitlement_source = entitlements.count > 0 ? @"signature" : nil;
+        if (entitlements.count == 0) {
+            entitlements = section_entitlements();
+            entitlement_source = entitlements != nil ? @"executable section" : nil;
+        }
         NSString *application = entitlements[@"application-identifier"];
         NSString *team = entitlements[@"com.apple.developer.team-identifier"];
         if (![team isKindOfClass:NSString.class] && [application isKindOfClass:NSString.class] &&
@@ -150,6 +171,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             @"extended_virtual_addressing":
                     @([entitlements[@"com.apple.developer.kernel.extended-virtual-addressing"] boolValue]),
             @"entitlements": summary,
+            @"entitlements_source": entitlement_source ?: [NSNull null],
         };
 
         NSURL *container = ContainerURL();
