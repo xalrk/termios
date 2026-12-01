@@ -9,6 +9,14 @@ on:
   push:
     branches:
       - ci/linux-tests
+      - integration
+    paths:
+      - 'kernel/**'
+      - 'fs/**'
+      - 'emu/**'
+      - 'asbestos/**'
+      - 'tests/**'
+      - '.github/workflows/linux-tests.yml'
 
 permissions:
   contents: read
