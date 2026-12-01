@@ -910,6 +910,9 @@ static BOOL previousRunEndedUncleanly(void) {
         NSString *note = ending.length > 0 ?
             [NSString stringWithFormat:@"Previous session ended: %@. Screen saved %@; its programs are no longer running", ending, saved] :
             [NSString stringWithFormat:@"Previous session ended. Screen saved %@; its programs are no longer running", saved];
+        // Back in the directory it was in, if that still exists (the login
+        // profile checks).
+        self.pendingStartDirectory = [entry[@"cwd"] isKindOfClass:NSString.class] ? entry[@"cwd"] : nil;
         TerminalSession *session = [self openSessionPreparing:^(TerminalSession *opened) {
             if (custom)
                 opened.customTitle = title;
@@ -918,6 +921,7 @@ static BOOL previousRunEndedUncleanly(void) {
             if (snapshot.length > 0)
                 [opened.terminal restoreSnapshot:snapshot note:note];
         }];
+        self.pendingStartDirectory = nil;
         if ([entry[@"id"] isEqual:index[@"active"]])
             active = session;
     }
