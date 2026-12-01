@@ -7,12 +7,11 @@
 #   ISH       path to the ish binary (default build-arm64-linux/ish)
 #   FAKEFS    Alpine fakefs directory (default alpine-arm64-fakefs)
 #   WORK      scratch directory (default a new temporary directory)
-#   EXPECTED  file naming the checks that must work (default expected-works)
 #   ONLY      space-separated phase names to run (default all)
 #
 # Every check is recorded as works, fails or skipped in $WORK/results.tsv with
-# the last lines of its log. The exit status is 1 when a check named in
-# EXPECTED did not work.
+# the last lines of its log; check-expected.sh compares them with the list
+# of checks that must work.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,7 +20,6 @@ REPO=$(cd "$KIT/../.." && pwd)
 ISH=${ISH:-$REPO/build-arm64-linux/ish}
 FAKEFS=${FAKEFS:-$REPO/alpine-arm64-fakefs}
 WORK=${WORK:-$(mktemp -d)}
-EXPECTED=${EXPECTED:-$HERE/expected-works}
 ONLY=${ONLY:-}
 ISH=$(realpath "$ISH")
 FAKEFS=$(realpath "$FAKEFS")
@@ -561,20 +559,6 @@ sleep 30; tail -20 /tmp/smb/smbd.out' > "$LOGS/smb.log" 2>&1
 
 # ---------------------------------------------------------------------------
 
-check_expected() {
-    local missing=0 name result
-    [ -f "$EXPECTED" ] || return 0
-    while read -r name _; do
-        case $name in ''|'#'*) continue ;; esac
-        result=$(awk -F'\t' -v n="$name" '$1 == n {print $2}' "$RESULTS" | tail -1)
-        if [ "$result" != works ]; then
-            echo "regression: $name expected to work, got ${result:-not run}" >&2
-            missing=1
-        fi
-    done < "$EXPECTED"
-    return $missing
-}
-
 summary() {
     {
         echo '| Check | Result | Detail |'
@@ -611,7 +595,6 @@ main() {
     want servers && phase_servers
     console_stop
     summary
-    check_expected
 }
 
 main "$@"
