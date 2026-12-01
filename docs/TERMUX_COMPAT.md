@@ -11,8 +11,8 @@ holds them all, and `/usr/local/bin/termux-NAME` (and `/usr/local/bin/pkg`)
 are small launchers for it. TermiOS writes these files at every start while
 they still carry their `TermiOS-managed` line; a file of the same name that
 you wrote yourself is never replaced. `termux-clipboard-get` and
-`termux-clipboard-set` come with the terminal's clipboard commands, and
-keep-alive has its own commands, so they are not part of this set.
+`termux-clipboard-set` come with the terminal's clipboard commands, so they
+are not part of this set.
 
 Options, defaults and output formats were checked against Termux's own
 sources: the scripts of `termux/termux-api-package` at commit `24e3583`
