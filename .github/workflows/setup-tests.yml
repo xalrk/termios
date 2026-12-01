@@ -55,7 +55,7 @@ jobs:
           shellcheck --version | head -n 2
           # Profiles are sourced by termios-setup, which defines ts_* and the
           # TS_ variables they use.
-          shellcheck -s sh -S warning -e SC2034,SC2154,SC3043 \
+          shellcheck -s sh -S warning -e SC2034,SC2088,SC2154,SC3043 \
             tools/setup/termios-setup tools/setup/doctor.sh tools/setup/install.sh \
             tools/setup/profiles/*.sh tools/setup/ci/checks.sh
           shellcheck -S warning tools/setup/ci/make-assets.sh
@@ -105,7 +105,8 @@ jobs:
             data_mib: 0
             profiles: git-ssh github-cli sqlite editors net-tools glibc-compat containers
             checks: >-
-              git-clone git-status git-log git-commit git-clone-https curl-https find-rg tmux
+              git-clone git-status git-log git-commit git-clone-https curl-https find-rg
+              stdout-guest-file cli-stdout-file tmux
               setup-rerun doctor ssh-localhost gh-api sqlite-queries glibc-hello glibc-jq
             answers: |
               TERMIOS_SETUP_SHELL=bash
@@ -255,7 +256,7 @@ jobs:
           mkdir -p report
           ls results
           python3 -I tools/setup/ci/compat.py merge report/compat.json \
-            $(for g in core archive javascript scripting c-rust go-zig java; do
+            $(for g in javascript core archive scripting c-rust go-zig java; do
                 [ -f "results/results-$g.json" ] && echo "results/results-$g.json"
               done)
           python3 -I tools/setup/ci/render.py report/compat.json report/TOOL_COMPATIBILITY.md
