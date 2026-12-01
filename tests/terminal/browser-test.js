@@ -387,6 +387,57 @@ async function main() {
             await settle();
         });
 
+        await check('OSC title, directory, progress and notifications reach the app', async () => {
+            await write(`${ESC}]2;vim  README ${ESC}\\${ESC}]7;file://phone/root/my%20dir\x07`);
+            await waitFor('title', async () => (await props('title')).includes('vim README'));
+            await waitFor('directory', async () => (await props('workingDirectory')).includes('/root/my dir'));
+            await write(`${ESC}]9;4;1;40\x07`);
+            await waitFor('progress', async () => (await props('progressValue')).includes(40) && (await props('progressState')).includes(1));
+            await write(`${ESC}]9;4;0\x07`);
+            await waitFor('progress cleared', async () => (await props('progressState')).includes(0));
+            await write(`${ESC}]777;notify;Agent;Waiting for input\x07${ESC}]9;Build done\x07`);
+            await waitFor('notifications', async () => (await named('notify')).length === 2);
+            expectEqual(await named('notify'), [['Agent', 'Waiting for input'], ['', 'Build done']], 'notifications');
+            // Rate limited: a flood gives one more at most.
+            await clear();
+            for (let i = 0; i < 10; i++)
+                await write(`${ESC}]9;spam ${i}\x07`);
+            await settle();
+            if ((await named('notify')).length > 1)
+                throw new Error('notifications were not rate limited');
+        });
+
+        await check('shell marks jump between prompts and copy the last output', async () => {
+            const prompt = (n) => `${ESC}]133;A\x07$ ${ESC}]133;B\x07cmd${n}\r\n${ESC}]133;C\x07`;
+            let text = `${ESC}c`;
+            for (let n = 1; n <= 3; n++) {
+                text += prompt(n);
+                for (let i = 0; i < 30; i++)
+                    text += `out${n}-${i}\r\n`;
+                text += `${ESC}]133;D;0\x07`;
+            }
+            text += `${ESC}]133;A\x07$ `;
+            await write(text);
+            await waitFor('marks', async () => (await props('hasPromptMarks')).includes(true));
+            const output = await devtools.evaluate('exports.lastCommandOutput()');
+            expectEqual(output.split('\n'), Array.from({length: 30}, (_, i) => `out3-${i}`), 'last output');
+            await clear();
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(-1)'), true, 'previous prompt');
+            await settle();
+            const scrolled = (await named('newScrollTop')).pop();
+            if (!(scrolled >= 0))
+                throw new Error('jumping did not scroll');
+            expectEqual(await devtools.evaluate('exports.jumpToPrompt(1)'), true, 'next prompt');
+            await settle();
+            if (!((await named('newScrollTop')).pop() > scrolled))
+                throw new Error('next prompt is not further down');
+            const selected = await devtools.evaluate('exports.selectLastCommandOutput()');
+            expectEqual(selected, output, 'selection text');
+            expectEqual((await named('selectionChanged')).pop(), output, 'selection reported');
+            await write(`${ESC}c`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

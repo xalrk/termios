@@ -19,6 +19,8 @@
 - (NSString *)displayTitle {
     if (self.customTitle.length > 0)
         return self.customTitle;
+    if (self.terminal.title.length > 0)
+        return self.terminal.title;
     if (self.restoredTitle.length > 0)
         return self.restoredTitle;
     return [NSString stringWithFormat:@"Shell %lu", (unsigned long) self.number];
@@ -146,8 +148,34 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     }
 }
 
-// Hook for per-session decorations such as progress.
+// A thin bar along the tab's bottom edge for OSC 9;4 progress.
 - (void)decorateTab:(UIButton *)tab forSession:(TerminalSession *)session {
+    int state = session.terminal.progressState;
+    if (state == 0)
+        return;
+    UIView *track = [UIView new];
+    track.translatesAutoresizingMaskIntoConstraints = NO;
+    track.userInteractionEnabled = NO;
+    UIView *bar = [UIView new];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.backgroundColor = state == 2 ? UIColor.systemRedColor : state == 4 ? UIColor.systemOrangeColor : UIColor.tintColor;
+    [track addSubview:bar];
+    [tab addSubview:track];
+    CGFloat fraction = state == 3 ? 1 : MAX(0.02, MIN(1, session.terminal.progressValue / 100.0));
+    if (state == 3)
+        bar.alpha = 0.5;
+    [NSLayoutConstraint activateConstraints:@[
+        [track.leadingAnchor constraintEqualToAnchor:tab.leadingAnchor constant:4],
+        [track.trailingAnchor constraintEqualToAnchor:tab.trailingAnchor constant:-4],
+        [track.bottomAnchor constraintEqualToAnchor:tab.bottomAnchor],
+        [track.heightAnchor constraintEqualToConstant:2],
+        [bar.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
+        [bar.topAnchor constraintEqualToAnchor:track.topAnchor],
+        [bar.bottomAnchor constraintEqualToAnchor:track.bottomAnchor],
+        [bar.widthAnchor constraintEqualToAnchor:track.widthAnchor multiplier:fraction],
+    ]];
+    tab.accessibilityValue = state == 3 ? @"In progress" : [NSString stringWithFormat:@"%d percent%@", session.terminal.progressValue,
+                                                            state == 2 ? @", error" : state == 4 ? @", paused" : @""];
 }
 
 - (void)select:(UIButton *)tab {

@@ -197,7 +197,114 @@ const TerminalBridgeHelpers = (() => {
         };
     }
 
+    // Text from a program for the app's own UI: control and bidirectional
+    // override characters removed, trimmed, capped.
+    function cleanText(text, limit = 200) {
+        const clean = String(text ?? '')
+            .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return Array.from(clean).slice(0, limit).join('');
+    }
+
+    // OSC 7 "file://host/path": the decoded path, or null.
+    function parseOsc7(data) {
+        const match = /^file:\/\/[^/]*(\/.*)$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        try {
+            const path = decodeURIComponent(match[1]);
+            return /[\u0000-\u001f]/.test(path) || path.length > 4096 ? null : path;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // OSC 9;4;state;value (ConEmu progress): state 0 clears, 1 normal, 2
+    // error, 3 indeterminate, 4 paused. Returns {state, value} or null when
+    // data is not a progress report.
+    function parseProgress(data) {
+        const match = /^4(?:;(\d*)(?:;(\d*))?)?$/.exec(String(data ?? ''));
+        if (!match)
+            return null;
+        const state = match[1] ? Number(match[1]) : 0;
+        if (state > 4)
+            return null;
+        const value = match[2] ? Math.min(100, Number(match[2])) : 0;
+        return {state, value: state === 0 || state === 3 ? 0 : value};
+    }
+
+    // A desktop notification: OSC 9 ; body (iTerm2) or OSC 777 ; notify ;
+    // title ; body (urxvt, foot). Returns {title, body} or null.
+    function parseNotification(code, data) {
+        const text = String(data ?? '');
+        if (code === 9) {
+            if (parseProgress(text) || /^\d+;/.test(text))
+                return null;
+            const body = cleanText(text);
+            return body ? {title: '', body} : null;
+        }
+        if (code === 777) {
+            const parts = text.split(';');
+            if (parts[0] !== 'notify' || parts.length < 2)
+                return null;
+            const title = cleanText(parts[1], 80);
+            const body = cleanText(parts.slice(2).join(';'));
+            return title || body ? {title, body} : null;
+        }
+        return null;
+    }
+
+    // Allows `burst` events at once and then one per `interval` ms.
+    function createRateLimiter(burst, interval) {
+        let tokens = burst;
+        let last = null;
+        return (now) => {
+            if (last !== null)
+                tokens = Math.min(burst, tokens + (now - last) / interval);
+            last = now;
+            if (tokens < 1)
+                return false;
+            tokens -= 1;
+            return true;
+        };
+    }
+
+    // Shell integration (OSC 133): A prompt start, B command start, C
+    // output start, D command end. Marks are {type, line} in buffer lines.
+    // The prompt line above or below `from`, or null.
+    function adjacentPrompt(marks, from, direction) {
+        const prompts = marks.filter((mark) => mark.type === 'A' && mark.line >= 0).map((mark) => mark.line);
+        if (direction < 0)
+            return prompts.filter((line) => line < from).pop() ?? null;
+        return prompts.find((line) => line > from) ?? null;
+    }
+
+    // The lines [start, end] of the last command's output: from its C mark
+    // to the line before its D mark or the next prompt, or null.
+    function lastOutputRange(marks, lastLine) {
+        let index = -1;
+        for (let i = marks.length - 1; i >= 0; i--) {
+            if (marks[i].type === 'C' && marks[i].line >= 0) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return null;
+        const start = marks[index].line;
+        let end = lastLine;
+        for (let i = index + 1; i < marks.length; i++) {
+            if ((marks[i].type === 'D' || marks[i].type === 'A') && marks[i].line >= start) {
+                end = marks[i].type === 'D' && marks[i].column === 0 ? marks[i].line - 1 : marks[i].line - (marks[i].type === 'A' ? 1 : 0);
+                break;
+            }
+        }
+        return end >= start ? {start, end} : null;
+    }
+
     return {
+        cleanText, parseOsc7, parseProgress, parseNotification, createRateLimiter, adjacentPrompt, lastOutputRange,
         isTap, cellAtPoint,
         preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
         createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
@@ -300,6 +407,8 @@ if (typeof module === 'object' && module.exports)
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+    let shellMarks = [];
+    const notificationLimiter = TerminalBridgeHelpers.createRateLimiter(3, 20000);
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -383,6 +492,44 @@ if (typeof module === 'object' && module.exports)
         keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
         syncModes();
         return false;
+    });
+    // Window title (OSC 0 and 2), for the session's tab.
+    term.onTitleChange((title) => syncProp('title', TerminalBridgeHelpers.cleanText(title, 100)));
+    // Current directory (OSC 7), kept per session.
+    term.parser.registerOscHandler(7, (data) => {
+        const path = TerminalBridgeHelpers.parseOsc7(data);
+        if (path !== null)
+            syncProp('workingDirectory', path);
+        return true;
+    });
+    // Shell integration marks (OSC 133): prompts and command output.
+    term.parser.registerOscHandler(133, (data) => {
+        const type = String(data).charAt(0);
+        if (!'ABCD'.includes(type) || !type)
+            return true;
+        const marker = term.registerMarker(0);
+        if (marker) {
+            shellMarks.push({type, marker, column: term.buffer.active.cursorX});
+            shellMarks = shellMarks.filter((mark) => !mark.marker.isDisposed).slice(-2000);
+            syncProp('hasPromptMarks', true);
+        }
+        return true;
+    });
+    // Progress (OSC 9;4) for the tab, and notifications (OSC 9, OSC 777)
+    // for the app to show when the session is not on screen.
+    term.parser.registerOscHandler(9, (data) => {
+        const progress = TerminalBridgeHelpers.parseProgress(data);
+        if (progress) {
+            syncProp('progressState', progress.state);
+            syncProp('progressValue', progress.value);
+            return true;
+        }
+        postNotification(TerminalBridgeHelpers.parseNotification(9, data));
+        return true;
+    });
+    term.parser.registerOscHandler(777, (data) => {
+        postNotification(TerminalBridgeHelpers.parseNotification(777, data));
+        return true;
     });
     term.parser.registerOscHandler(52, (data) => {
         // Clipboard writes only. Read requests are ignored so that output
@@ -587,6 +734,28 @@ if (typeof module === 'object' && module.exports)
                 replaying--;
                 afterWrite();
             });
+        },
+        // Scrolls to the previous (-1) or next (1) shell prompt; false if
+        // there is none.
+        jumpToPrompt(direction) {
+            const line = TerminalBridgeHelpers.adjacentPrompt(currentMarks(), term.buffer.active.viewportY, direction);
+            if (line === null)
+                return false;
+            term.scrollToLine(line);
+            scheduleScrollSync();
+            return true;
+        },
+        // The text of the last command's output, or null without marks.
+        lastCommandOutput() {
+            const range = lastOutputRange();
+            return range ? linesText(range.start, range.end) : null;
+        },
+        selectLastCommandOutput() {
+            const range = lastOutputRange();
+            if (!range)
+                return null;
+            term.selectLines(range.start, range.end);
+            return linesText(range.start, range.end);
         },
         // Output shown before the web content process was restarted.
         replay(data) {
@@ -802,6 +971,40 @@ if (typeof module === 'object' && module.exports)
         reportedFocus = focused;
         if (term.modes.sendFocusMode)
             native.sendInput(focused ? '\x1b[I' : '\x1b[O');
+    }
+
+    function currentMarks() {
+        return shellMarks.map((mark) => ({type: mark.type, line: mark.marker.isDisposed ? -1 : mark.marker.line, column: mark.column}));
+    }
+
+    function lastOutputRange() {
+        const buffer = term.buffer.active;
+        if (buffer.type !== 'normal')
+            return null;
+        return TerminalBridgeHelpers.lastOutputRange(currentMarks(), buffer.baseY + buffer.cursorY);
+    }
+
+    function linesText(start, end) {
+        const lines = [];
+        const buffer = term.buffer.active;
+        for (let y = start; y <= end; y++) {
+            const line = buffer.getLine(y);
+            if (!line)
+                break;
+            const text = line.translateToString(true);
+            if (line.isWrapped && lines.length > 0)
+                lines[lines.length - 1] += text;
+            else
+                lines.push(text);
+        }
+        while (lines.length > 0 && lines[lines.length - 1] === '')
+            lines.pop();
+        return lines.join('\n');
+    }
+
+    function postNotification(notification) {
+        if (notification && !replaying && notificationLimiter(Date.now()))
+            native.notify([notification.title, notification.body]);
     }
 
     function afterWrite() {

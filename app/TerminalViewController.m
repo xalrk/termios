@@ -69,6 +69,7 @@
 @property int lastStartedPid;
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
+@property BOOL sessionStripReloadPending;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -118,6 +119,10 @@
                  object:nil];
     [self installExtraKeys];
     [self installSessionStrip];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
+                                               name:TerminalDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
+                                               name:TerminalNotificationRequestNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(sceneDidEnterBackground:)
                                                name:UISceneDidEnterBackgroundNotification
@@ -464,6 +469,54 @@ static const NSUInteger kMaximumSessions = 9;
         navigation.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent,
                                                             UISheetPresentationControllerDetent.largeDetent];
     [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (TerminalSession *)sessionForTerminal:(Terminal *)terminal {
+    for (TerminalSession *session in self.sessions) {
+        if (session.terminal == terminal)
+            return session;
+    }
+    return nil;
+}
+
+// Titles and progress change often; redraw the tabs once per turn.
+- (void)terminalDidChange:(NSNotification *)notification {
+    if ([self sessionForTerminal:notification.object] == nil || self.sessionStripReloadPending)
+        return;
+    self.sessionStripReloadPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.sessionStripReloadPending = NO;
+        [self reloadSessionStrip];
+    });
+}
+
+// Notifications from programs show only when their session is not on
+// screen: another session is, or the app is in the background.
+- (void)terminalRequestedNotification:(NSNotification *)notification {
+    TerminalSession *session = [self sessionForTerminal:notification.object];
+    if (session == nil)
+        return;
+    BOOL onScreen = self.terminal == session.terminal && self.view.window.windowScene != nil &&
+        self.view.window.windowScene.activationState == UISceneActivationStateForegroundActive;
+    if (onScreen)
+        return;
+    NSString *title = notification.userInfo[@"title"];
+    TerminalPostGuestNotification(title.length > 0 ? title : session.displayTitle, notification.userInfo[@"body"]);
+}
+
+- (void)previousPromptCommand:(UIKeyCommand *)command {
+    [self.terminal jumpToPrompt:-1];
+}
+
+- (void)nextPromptCommand:(UIKeyCommand *)command {
+    [self.terminal jumpToPrompt:1];
+}
+
+- (void)copyLastOutputCommand:(UIKeyCommand *)command {
+    [self.terminal lastCommandOutputSelecting:NO completion:^(NSString *output) {
+        if (output.length > 0)
+            UIPasteboard.generalPasteboard.string = output;
+    }];
 }
 
 - (void)newSessionCommand:(UIKeyCommand *)command {
@@ -1142,6 +1195,12 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
          [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"Compose" image:nil action:@selector(toggleCompose:) input:@"e" modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Previous Prompt" image:nil action:@selector(previousPromptCommand:) input:UIKeyInputUpArrow modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Next Prompt" image:nil action:@selector(nextPromptCommand:) input:UIKeyInputDownArrow modifierFlags:UIKeyModifierCommand propertyList:nil]];
+        [commands addObject:
+         [UIKeyCommand commandWithTitle:@"Copy Last Output" image:nil action:@selector(copyLastOutputCommand:) input:@"c" modifierFlags:UIKeyModifierCommand | UIKeyModifierShift propertyList:nil]];
         [commands addObject:
          [UIKeyCommand commandWithTitle:@"New Session" image:nil action:@selector(newSessionCommand:) input:@"t" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:

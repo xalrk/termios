@@ -739,15 +739,32 @@ static NSString *terminalLinkRefusal(NSURL *url) {
     __weak TerminalView *view = self;
     UIAction *copy = [UIAction actionWithTitle:@"Copy" image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) { [view copy:nil]; }];
     UIAction *selectAll = [UIAction actionWithTitle:@"Select All" image:nil identifier:nil handler:^(UIAction *action) { [view selectAll:nil]; }];
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObjects:copy, selectAll, nil];
+    if (self.terminal.hasPromptMarks) {
+        Terminal *terminal = self.terminal;
+        [items addObject:[UIAction actionWithTitle:@"Copy Last Output" image:[UIImage systemImageNamed:@"text.append"] identifier:nil handler:^(UIAction *action) {
+            [terminal lastCommandOutputSelecting:YES completion:^(NSString *output) {
+                if (output.length > 0)
+                    UIPasteboard.generalPasteboard.string = output;
+            }];
+        }]];
+        [items addObject:[UIAction actionWithTitle:@"Previous Prompt" image:[UIImage systemImageNamed:@"arrow.up.to.line"] identifier:nil handler:^(UIAction *action) {
+            [terminal jumpToPrompt:-1];
+        }]];
+        [items addObject:[UIAction actionWithTitle:@"Next Prompt" image:[UIImage systemImageNamed:@"arrow.down.to.line"] identifier:nil handler:^(UIAction *action) {
+            [terminal jumpToPrompt:1];
+        }]];
+    }
     NSString *link = self.linkAtPress;
     if (link == nil)
-        return [UIMenu menuWithChildren:@[copy, selectAll]];
+        return [UIMenu menuWithChildren:items];
     UIAction *open = [UIAction actionWithTitle:@"Open Link" image:[UIImage systemImageNamed:@"safari"] identifier:nil handler:^(UIAction *action) {
         [view clearTerminalSelection];
         if (terminalLinkRefusal([NSURL URLWithString:link]) == nil)
             [UIApplication openURL:link];
     }];
-    return [UIMenu menuWithChildren:@[open, copy, selectAll]];
+    [items insertObject:open atIndex:0];
+    return [UIMenu menuWithChildren:items];
 }
 
 - (void)clearTerminalSelection {
