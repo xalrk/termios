@@ -76,6 +76,9 @@ LANES='native guest guest-sigusr1-blocked' check regress_kill_blocked 'kill-bloc
 build regress_unix_connect
 check regress_unix_connect 'unix-connect: 0 failure(s)'
 
+build regress_writer_starve
+check regress_writer_starve 'writer-starve: 0 failure(s)'
+
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
 

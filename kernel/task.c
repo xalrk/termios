@@ -228,7 +228,7 @@ void task_run_current() {
             pthread_exit(NULL);
         }
         struct mem *mem = self->mem;
-        read_wrlock(&mem->lock);
+        read_wrlock_behind_writer(&mem->lock);
 #ifdef GUEST_ARM64
         tlb_attach(tlb, &mem->mmu);
 #endif
