@@ -304,7 +304,7 @@ except OSError as e:
 "' > "$LOGS/kernel-pty-drain.log" 2>&1
     check kernel.pty-output-kept-after-slave-close "$LOGS/kernel-pty-drain.log" \
         has "$LOGS/kernel-pty-drain.log" "master-read-after-slave-close b'last-words"
-    # OpenSSH's sftp-server and sshd make themselves undumpable and exit when
+    # OpenSSH's sftp-server makes itself undumpable and exits when
     # prctl(PR_SET_DUMPABLE) fails.
     gx -t 60 'python3 -I -c "
 import ctypes

@@ -18,7 +18,7 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t UNUSED(arg3), addr_t UNUSED(
         }
         case PRCTL_SET_DUMPABLE_:
             // Linux accepts SUID_DUMP_DISABLE (0) and SUID_DUMP_USER (1).
-            // OpenSSH's sftp-server and sshd exit when this fails.
+            // OpenSSH's sftp-server exits when this fails.
             STRACE("prctl(PR_SET_DUMPABLE, %d)", (int) arg2);
             if (arg2 != 0 && arg2 != 1)
                 return _EINVAL;
