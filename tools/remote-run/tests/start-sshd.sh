@@ -25,6 +25,9 @@ if [ -n "$remote_user" ]; then
     if ! id "$remote_user" >/dev/null 2>&1; then
         sudo useradd --create-home --shell /bin/bash "$remote_user"
     fi
+    # No PAM, so the runner's /etc/environment does not leak into sessions;
+    # sshd then refuses locked ("!") accounts, so set an unusable password.
+    sudo usermod -p '*' "$remote_user"
     remote_home=$(getent passwd "$remote_user" | cut -d: -f6)
     sudo install -d -m 700 -o "$remote_user" "$remote_home/.ssh"
     sudo install -m 600 -o "$remote_user" "$work/client_key.pub" "$remote_home/.ssh/authorized_keys"
@@ -39,7 +42,7 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 PermitRootLogin no
 AllowUsers $remote_user
-UsePAM yes
+UsePAM no
 MaxSessions 64
 MaxStartups 64:30:128
 PidFile $work/sshd.pid
