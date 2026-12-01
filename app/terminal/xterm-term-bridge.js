@@ -179,6 +179,7 @@ if (typeof module === 'object' && module.exports)
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    let replaying = 0;
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
 
@@ -215,6 +216,10 @@ if (typeof module === 'object' && module.exports)
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
+        // Replayed output was answered once already; do not answer its
+        // queries again.
+        if (replaying)
+            return;
         native.sendInput(data);
         syncModes();
     });
@@ -230,7 +235,7 @@ if (typeof module === 'object' && module.exports)
         // Clipboard writes only. Read requests are ignored so that output
         // cannot pull the clipboard contents into the terminal.
         const request = TerminalBridgeHelpers.parseOsc52(data);
-        if (request && typeof request.text === 'string' && request.text.length > 0)
+        if (request && typeof request.text === 'string' && request.text.length > 0 && !replaying)
             native.clipboardWrite(request.text);
         return true;
     });
@@ -362,6 +367,14 @@ if (typeof module === 'object' && module.exports)
                     cancelable: true,
                 }));
             }
+        },
+        // Output shown before the web content process was restarted.
+        replay(data) {
+            replaying++;
+            term.write(latin1StringToBytes(data), () => {
+                replaying--;
+                afterWrite();
+            });
         },
         paste(text) {
             const data = TerminalBridgeHelpers.preparePaste(text, !!term.modes.bracketedPasteMode);

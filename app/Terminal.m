@@ -20,7 +20,7 @@ typedef struct tty *tty_t;
 typedef struct linux_tty *tty_t;
 #endif
 
-@interface Terminal () <WKScriptMessageHandler> {
+@interface Terminal () <WKScriptMessageHandler, WKNavigationDelegate> {
 #if !ISH_LINUX
     lock_t _dataLock;
     cond_t _dataConsumed;
@@ -42,6 +42,11 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *pendingInput;
 @property (nonatomic) NSUInteger pendingInputOffset;
 @property (nonatomic) BOOL inputRetryScheduled;
+// Recent output, replayed if the web content process has to be restarted;
+// main thread only
+@property (nonatomic) NSMutableData *replayData;
+@property (nonatomic) BOOL replayTrimmed;
+@property (nonatomic) BOOL needsReplay;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -72,6 +77,7 @@ typedef struct linux_tty *tty_t;
 @synthesize webView = _webView;
 
 static const int BUF_SIZE = 1<<14;
+static const NSUInteger REPLAY_SIZE = 256 * 1024;
 
 static NSMapTable<NSNumber *, Terminal *> *terminals;
 static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
@@ -133,16 +139,76 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
             _webView.inspectable = YES;
         _webView.layer.drawsAsynchronously = YES;
         _webView.scrollView.scrollEnabled = NO;
-#if USE_XTERM_RENDERER
-        NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
-#else
-        NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"term" withExtension:@"html"];
-#endif
-        // Give WebKit access to the containing bundle directory so the
-        // terminal frontend can load adjacent classic scripts and assets.
-        [_webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
+        _webView.navigationDelegate = self;
+        [self loadTerminalPage];
     }
     return _webView;
+}
+
+- (void)loadTerminalPage {
+#if USE_XTERM_RENDERER
+    NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
+#else
+    NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"term" withExtension:@"html"];
+#endif
+    // Give WebKit access to the containing bundle directory so the
+    // terminal frontend can load adjacent classic scripts and assets.
+    [_webView loadFileURL:xtermHtmlFile allowingReadAccessToURL:xtermHtmlFile.URLByDeletingLastPathComponent];
+}
+
+// iOS ends the web content process under memory pressure, most often while
+// the app is in the background, which leaves the terminal blank. Load the
+// page again and replay recent output into it.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    NSLog(@"terminal web content process terminated, reloading");
+    self.loaded = NO;
+    self.needsReplay = YES;
+#if !ISH_LINUX
+    lock(&_dataLock);
+    _outputInProgress = NO;
+    unlock(&_dataLock);
+#else
+    @synchronized (self) {
+        _outputInProgress = NO;
+    }
+#endif
+    [self loadTerminalPage];
+}
+
+- (void)rememberOutput:(NSData *)data {
+    if (self.replayData == nil)
+        self.replayData = [NSMutableData new];
+    [self.replayData appendData:data];
+    if (self.replayData.length > 2 * REPLAY_SIZE) {
+        NSUInteger drop = self.replayData.length - REPLAY_SIZE;
+        [self.replayData replaceBytesInRange:NSMakeRange(0, drop) withBytes:NULL length:0];
+        self.replayTrimmed = YES;
+    }
+}
+
+- (void)replayOutput {
+    NSData *data = self.replayData;
+    NSUInteger start = 0;
+    if (self.replayTrimmed) {
+        // Start on a new line, not partway through a character or an
+        // escape sequence.
+        const char *bytes = data.bytes;
+        const char *newline = memchr(bytes, '\n', data.length);
+        if (newline == NULL)
+            return;
+        start = (NSUInteger) (newline - bytes) + 1;
+    }
+    if (data.length <= start)
+        return;
+    NSString *string = [[NSString alloc] initWithBytes:(const char *) data.bytes + start
+                                                length:data.length - start
+                                              encoding:NSISOLatin1StringEncoding];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[string ?: @""] options:0 error:nil];
+    if (json == nil)
+        return;
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.replay?.apply(null, %@)", args]
+                   completionHandler:nil];
 }
 
 - (NSString *)bootstrapStyleJSONForNewWebView {
@@ -194,6 +260,17 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     if ([message.name isEqualToString:@"load"]) {
         NSLog(@"terminal frontend loaded");
         self.loaded = YES;
+        if (self.needsReplay) {
+            self.needsReplay = NO;
+            [self replayOutput];
+            // The size is likely unchanged, but setting it still sends
+            // SIGWINCH, which makes full-screen programs redraw.
+            @synchronized (self) {
+                _lastWindowCols = 0;
+                _lastWindowRows = 0;
+            }
+            [self syncWindowSize];
+        }
         [self.refreshTask schedule];
         // make sure this setting works if it's set before loading
         self.enableVoiceOverAnnounce = self.enableVoiceOverAnnounce;
@@ -437,6 +514,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }
 #endif
 
+    [self rememberOutput:data];
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:@[dataString ?: @""] options:0 error:nil];
     NSString *jsonArgs = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
