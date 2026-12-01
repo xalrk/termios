@@ -15,6 +15,7 @@
 #import "TerminalView.h"
 #import "TerminalViewController.h"
 #import "UserPreferences.h"
+#import "GuestConsent.h"
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
@@ -391,6 +392,8 @@ static UIWindow *foreground_window(void) {
                 ![scene isKindOfClass:UIWindowScene.class])
             continue;
         for (UIWindow *window in ((UIWindowScene *) scene).windows) {
+            if (guest_policy_owns_window(window))
+                continue;
             if (window.isKeyWindow || found == nil)
                 found = window;
         }
