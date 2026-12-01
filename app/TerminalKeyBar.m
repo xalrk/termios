@@ -8,6 +8,7 @@
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
 NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
+NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -109,6 +110,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
           @"default": @YES},
         @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
           @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
+          @"default": @NO},
+        @{@"key": TerminalWebGLRendererKey, @"title": @"WebGL Renderer",
+          @"footer": @"Draws the terminal with WebGL instead of Canvas. It can be faster with a lot of output; it falls back to Canvas where WebGL fails.",
           @"default": @NO},
     ];
 }

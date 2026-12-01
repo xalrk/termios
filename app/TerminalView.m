@@ -54,6 +54,7 @@ struct rowcol {
 @property UILabel *findCount;
 @property UIButton *findCase;
 @property CGFloat pinchStartFontSize;
+@property (copy) NSString *appliedTerminalSettings;
 
 @property (nullable) NSString *markedText;
 @property (nullable) NSString *selectedText;
@@ -136,6 +137,11 @@ struct rowcol {
             [self _updateStyle];
         });
     }];
+
+    // Terminal settings that live outside UserPreferences.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDefaultsChanged:)
+                                               name:NSUserDefaultsDidChangeNotification object:nil];
+    self.appliedTerminalSettings = [self terminalSettingsSignature];
 
     self.markedRange = [UITextRange new];
     self.selectedRange = [UITextRange new];
@@ -253,6 +259,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
         @"cursorColor": palette.cursorColor ?: palette.foregroundColor,
         @"blinkCursor": @(prefs.blinkCursor),
         @"cursorShape": prefs.htermCursorShape,
+        @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
     } mutableCopy];
     if (palette.colorPaletteOverrides) {
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
@@ -278,6 +285,20 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     CGFloat size = round(MIN(36, MAX(6, self.pinchStartFontSize * pinch.scale)));
     if (size != round(self.effectiveFontSize))
         self.overrideFontSize = size;
+}
+
+- (NSString *)terminalSettingsSignature {
+    return [NSString stringWithFormat:@"%d", [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"]];
+}
+
+- (void)terminalDefaultsChanged:(NSNotification *)notification {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *signature = [self terminalSettingsSignature];
+        if (![signature isEqualToString:self.appliedTerminalSettings]) {
+            self.appliedTerminalSettings = signature;
+            [self _updateStyle];
+        }
+    });
 }
 
 - (void)setOverrideFontSize:(CGFloat)overrideFontSize {

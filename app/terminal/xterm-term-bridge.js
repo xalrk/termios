@@ -432,6 +432,7 @@ if (typeof module === 'object' && module.exports)
     const applicationScrollState = {remainder: 0};
     let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
     let shellMarks = [];
+    const loadedScripts = new Map();
     // Up to 512 KiB may wait in xterm.js's parser before the app is told to
     // hold further output; it goes on below 128 KiB.
     const outputFlow = TerminalBridgeHelpers.createFlowControl(512 * 1024, 128 * 1024);
@@ -467,7 +468,9 @@ if (typeof module === 'object' && module.exports)
     const fitAddon = new FitAddon();
     const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
     const searchAddon = SearchAddon ? new SearchAddon() : null;
-    term.loadAddon(new CanvasAddon());
+    let rendererAddon = new CanvasAddon();
+    let rendererName = 'canvas';
+    term.loadAddon(rendererAddon);
     term.loadAddon(fitAddon);
     if (serializeAddon)
         term.loadAddon(serializeAddon);
@@ -584,6 +587,8 @@ if (typeof module === 'object' && module.exports)
     fitAddon.fit();
     syncModes();
     scheduleScrollSync();
+    if (styleState.renderer === 'webgl')
+        useRenderer('webgl');
 
     // ── Resize handling ──────────────────────────────────────────────────────
     function fitTerminal() {
@@ -718,10 +723,15 @@ if (typeof module === 'object' && module.exports)
             term.options.cursorBlink = !!styleState.blinkCursor;
             term.options.cursorStyle = cursorStyleForXterm(styleState.cursorShape);
             term.options.theme = themeForXterm(styleState);
+            if ((styleState.renderer === 'webgl' ? 'webgl' : 'canvas') !== rendererName)
+                await useRenderer(styleState.renderer);
 
             fitTerminal();
             term.refresh(0, term.rows - 1);
             scheduleScrollSync();
+        },
+        rendererName() {
+            return rendererName;
         },
         getCharacterSize() {
             const size = getCellSize();
@@ -935,6 +945,63 @@ if (typeof module === 'object' && module.exports)
         } catch (error) {
             native.log(`terminal unicode graphemes addon failed: ${error?.stack || error}`);
         }
+    }
+
+    // Loads a classic script from next to this page once.
+    function loadScript(src) {
+        if (!loadedScripts.has(src)) {
+            loadedScripts.set(src, new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = src;
+                script.onload = resolve;
+                script.onerror = () => reject(new Error(`could not load ${src}`));
+                document.head.appendChild(script);
+            }));
+        }
+        return loadedScripts.get(src);
+    }
+
+    // Canvas is the default. WebGL is optional and falls back to Canvas if
+    // it cannot start or loses its context.
+    async function useRenderer(name) {
+        const wanted = name === 'webgl' ? 'webgl' : 'canvas';
+        if (wanted === rendererName)
+            return;
+        if (wanted === 'webgl') {
+            let previousDisposed = false;
+            try {
+                await loadScript('xterm-vendor/addon-webgl-classic.js');
+                const { WebglAddon } = window.xtermModules || {};
+                const webgl = new WebglAddon();
+                rendererAddon.dispose();
+                previousDisposed = true;
+                rendererAddon = webgl;
+                rendererName = 'webgl';
+                term.loadAddon(webgl);
+                webgl.onContextLoss?.(() => {
+                    native.log('terminal WebGL context lost, using Canvas');
+                    useRenderer('canvas');
+                });
+            } catch (error) {
+                native.log(`terminal WebGL renderer failed, using Canvas: ${error?.stack || error}`);
+                if (previousDisposed) {
+                    try {
+                        rendererAddon.dispose();
+                    } catch (disposeError) {
+                    }
+                    rendererAddon = new CanvasAddon();
+                    rendererName = 'canvas';
+                    term.loadAddon(rendererAddon);
+                }
+            }
+        } else {
+            rendererAddon.dispose();
+            rendererAddon = new CanvasAddon();
+            rendererName = 'canvas';
+            term.loadAddon(rendererAddon);
+        }
+        fitTerminal();
+        term.refresh(0, term.rows - 1);
     }
 
     function installLigatures() {
