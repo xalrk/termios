@@ -356,20 +356,35 @@ static ssize_t group_read_locked(struct fsnotify_group *g, void *buf, size_t siz
     return used;
 }
 
+// The reader holds its own reference to the group, so that the group, its
+// lock and its condition variable outlive a close by another thread; a
+// reader that is waiting when the group closes returns EBADF. (Through
+// read(2) the open file is held for the whole call, so the group cannot
+// close under a guest reader; this covers every other caller.)
 ssize_t fsnotify_group_read(struct fsnotify_group *g, void *buf, size_t size, bool nonblock) {
+    group_retain(g);
     lock(&g->lock);
-    while (list_empty(&g->events)) {
+    ssize_t res;
+    for (;;) {
+        if (g->dead) {
+            res = _EBADF;
+            break;
+        }
+        if (!list_empty(&g->events)) {
+            res = group_read_locked(g, buf, size);
+            break;
+        }
         if (nonblock) {
-            unlock(&g->lock);
-            return _EAGAIN;
+            res = _EAGAIN;
+            break;
         }
         if (wait_for(&g->cond, &g->lock, NULL)) {
-            unlock(&g->lock);
-            return _EINTR;
+            res = _EINTR;
+            break;
         }
     }
-    ssize_t res = group_read_locked(g, buf, size);
     unlock(&g->lock);
+    group_release(g);
     return res;
 }
 

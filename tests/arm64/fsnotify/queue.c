@@ -3,6 +3,7 @@
 // watch lifetime and concurrent delivery. Guest behaviour is covered by
 // guest-watch.c.
 #include <assert.h>
+#include <stdint.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -318,6 +319,34 @@ static void test_concurrency(void) {
     printf("concurrency ok\n");
 }
 
+// A reader blocked in the queue while another thread closes the group: the
+// reader must wake and return EBADF, and nothing may be freed under it.
+static struct fsnotify_group *closing;
+static atomic_bool reader_waiting;
+static void *blocked_reader(void *arg) {
+    (void) arg;
+    char buf[64];
+    atomic_store(&reader_waiting, true);
+    ssize_t r = fsnotify_group_read(closing, buf, sizeof(buf), false);
+    return (void *) (intptr_t) r;
+}
+
+static void test_close_under_reader(void) {
+    closing = fsnotify_group_new();
+    add(closing, &mnt, 70, false, IN_MODIFY_);
+    pthread_t t;
+    pthread_create(&t, NULL, blocked_reader, NULL);
+    while (!atomic_load(&reader_waiting))
+        usleep(1000);
+    usleep(50000); // let it block in the wait
+    fsnotify_group_close(closing);
+    void *r;
+    pthread_join(t, &r);
+    assert((intptr_t) r == _EBADF);
+    assert(atomic_load(&fsnotify_watch_count) == 0);
+    printf("close under a blocked reader ok\n");
+}
+
 static void test_closed_group(void) {
     // Closing a group with queued events and live watches frees everything.
     struct fsnotify_group *g = fsnotify_group_new();
@@ -340,6 +369,7 @@ int main(void) {
     test_delete_self();
     test_overflow_and_limits();
     test_closed_group();
+    test_close_under_reader();
     test_concurrency();
     printf("fsnotify-queue-ok\n");
     return 0;
