@@ -1,4 +1,4 @@
-name: Self-test script
+name: Guest scripts
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   busybox:
-    name: Self-test script under busybox ash (Alpine)
+    name: Guest scripts under busybox ash (Alpine)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,6 +38,21 @@ jobs:
 
       - name: Check the report
         run: python3 -I tests/selftest-script/check_report.py "$RUNNER_TEMP/out"
+
+      # The Termux:API compatibility commands: the exact termios calls they
+      # make and their statuses, under busybox ash, plus shellcheck from
+      # Alpine's own repository.
+      - name: Run the Termux compatibility tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/termux"
+          docker run --rm \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/termux:/out" \
+            alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
+            sh -c 'apk add --no-cache --quiet shellcheck && shellcheck -s sh -S warning /src/app/termux-compat.sh &&
+              sh /src/tests/termux-compat/run.sh /out'
+
+      - name: Check the Termux compatibility output
+        run: python3 -I tests/termux-compat/check_json.py "$RUNNER_TEMP/termux"
 
       - name: Show the logs
         if: always()
