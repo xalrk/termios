@@ -70,21 +70,30 @@ printf '\005\001\000' | nc -w 5 127.0.0.1 11055 | od -An -tx1 | tr -d ' \n' | se
 # HTTP proxy: a CONNECT to a closed local port must get an HTTP status line.
 printf 'CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n' | nc -w 10 127.0.0.1 11056 | head -n 1 | tr -d '\r' | sed 's/^/http-proxy-reply=/'
 # An SSH login through the SOCKS5 proxy with OpenSSH's ProxyCommand, to a
-# dropbear server on this guest's loopback.
+# dropbear server on this guest, by loopback and by the host's LAN address.
 mkdir -p /root/.ssh /tmp/tsd-ssh && chmod 700 /root/.ssh
 [ -f /tmp/tsd-ssh/id ] || ssh-keygen -q -t ed25519 -N '' -f /tmp/tsd-ssh/id
 [ -f /tmp/tsd-ssh/host ] || dropbearkey -t ed25519 -f /tmp/tsd-ssh/host > /dev/null 2>&1
 cp /tmp/tsd-ssh/id.pub /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
-dropbear -F -E -s -p 127.0.0.1:18022 -r /tmp/tsd-ssh/host -P /tmp/tsd-ssh/pid > /tmp/tsd-ssh/dropbear.log 2>&1 &
+dropbear -F -E -s -p 18022 -r /tmp/tsd-ssh/host -P /tmp/tsd-ssh/pid > /tmp/tsd-ssh/dropbear.log 2>&1 &
 sleep 3
-timeout 120 ssh -F /dev/null -i /tmp/tsd-ssh/id -o BatchMode=yes -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-    -o 'ProxyCommand=nc -X 5 -x 127.0.0.1:11055 %h %p' -p 18022 root@127.0.0.1 'echo via-socks5-ok' 2>&1 | tail -n 3
+for target in 127.0.0.1 __LAN__; do
+    [ -n "$target" ] || continue
+    timeout 90 ssh -v -F /dev/null -i /tmp/tsd-ssh/id -o BatchMode=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=60 \
+        -o 'ProxyCommand=nc -X 5 -x 127.0.0.1:11055 %h %p' -p 18022 "root@$target" "echo via-socks5-ok-$target" \
+        > /tmp/tsd-ssh/client.log 2>&1
+    echo "proxycommand-$target-rc=$?"
+    grep -E "via-socks5-ok|debug1: (Connecting|Executing proxy|Remote protocol|Authenticated)|Connection|timed out|refused" /tmp/tsd-ssh/client.log | head -n 8
+done
 kill "$(cat /tmp/tsd-ssh/pid)" 2>/dev/null
 kill "$daemon" 2>/dev/null; sleep 2; kill -9 "$daemon" 2>/dev/null
 echo '--- tailscaled log'
 tail -n 40 /tmp/tailscaled.log
 EOF
+
+LAN=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+PROBE=${PROBE//__LAN__/$LAN}
 
 run_mode() {
     local mode=$1 stub=$2 log=$OUT/$1.log
@@ -94,7 +103,7 @@ run_mode() {
         ISH_NETLINK_STUB=$stub ISH_SYSTRACE=1 guest 900 "$PROBE" 2>&1 >/dev/null |
             python3 -I "$REPO/tools/inbound/tests/systrace-errors.py" - > "$OUT/$mode.errors" 2>&1
     fi
-    grep -E '^(backend-state|socks5-reply|http-proxy-reply)=|via-socks5' "$log" > "$OUT/$mode.short"
+    grep -E '^(backend-state|socks5-reply|http-proxy-reply|proxycommand-.*-rc)=|^via-socks5' "$log" > "$OUT/$mode.short"
     # Logged out and waiting for a login is the expected state without an account.
     if grep -Eq '^backend-state=(NeedsLogin|Stopped)$' "$log"; then
         record "tailscale.$mode.daemon" works "$OUT/$mode.short"
@@ -106,8 +115,10 @@ run_mode() {
         record "tailscale.$mode.socks5" fails "$OUT/$mode.short"
     grep -q '^http-proxy-reply=HTTP/' "$log" && record "tailscale.$mode.http-proxy" works "$OUT/$mode.short" ||
         record "tailscale.$mode.http-proxy" fails "$OUT/$mode.short"
-    grep -q 'via-socks5-ok' "$log" && record "tailscale.$mode.ssh-proxycommand" works "$OUT/$mode.short" ||
-        record "tailscale.$mode.ssh-proxycommand" fails "$OUT/$mode.short"
+    grep -q '^via-socks5-ok-127.0.0.1' "$log" && record "tailscale.$mode.ssh-proxycommand-loopback" works "$OUT/$mode.short" ||
+        record "tailscale.$mode.ssh-proxycommand-loopback" fails "$OUT/$mode.short"
+    grep -q "^via-socks5-ok-$LAN" "$log" && record "tailscale.$mode.ssh-proxycommand-lan" works "$OUT/$mode.short" ||
+        record "tailscale.$mode.ssh-proxycommand-lan" fails "$OUT/$mode.short"
 }
 
 run_mode netlink-stub 1

@@ -44,6 +44,9 @@ run() {
 run tmux-attached 120 'echo typed-into-tmux\r' 'tmux new-session -s trace'
 run tmux-detached 90 '' 'tmux new-session -d -s trace2 "sleep 30"; tmux ls; tmux kill-server'
 run screen-attached 120 'echo typed-into-screen\r' 'screen -S trace'
+# The app creates /dev/tty1 for its console; the CLI does not, and screen
+# needs ttyname() to resolve. Again with the node, as in the app.
+run screen-attached-tty1 120 'echo typed-into-screen\r' '[ -e /dev/tty1 ] || mknod /dev/tty1 c 4 1; ls -l /dev/tty1; screen -S trace'
 run dtach-attached 90 'echo typed-into-dtach\r' 'dtach -c /tmp/trace.dtach -z sh'
 run abduco-attached 90 'echo typed-into-abduco\r' 'abduco -c trace sh'
 cat "$OUT/summary.txt"
