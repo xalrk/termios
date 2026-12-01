@@ -61,6 +61,60 @@
 .endm
 
 /*
+ * Macro: indirect_lookup miss
+ * Indirect branch to the guest PC in x10, which the caller has already stored
+ * in CPU_pc: look it up in the per-thread block cache the way the run loop
+ * does (cpu_step_to_interrupt: same hash, same staleness check) and enter the
+ * block on a hit, with the bookkeeping of a chained branch. Everything else
+ * goes to \miss, which returns to the run loop: a stale or missing entry, the
+ * periodic timer exit, a pending poke, and a target on the page this thread
+ * wrote last (the run loop drops that page's blocks first, see
+ * tlb->dirty_page). Uses x8, x9, x11, x12, x13.
+ */
+.macro indirect_lookup miss
+#if defined(DISABLE_BLOCK_CHAINING) || defined(DISABLE_INDIRECT_LOOKUP)
+    b \miss
+#else
+    // Stale cache: tlb->block_cache_gen != mmu->asbestos->invalidate_gen
+    ldr x12, [_tlb, #(-TLB_entries + TLB_mmu)]
+    ldr x12, [x12, #MMU_asbestos]
+    ldr w12, [x12, #ASBESTOS_invalidate_gen]
+    add x13, _tlb, #((((TLB_block_cache_gen - TLB_entries) >> 12) & 0xfff)), lsl #12
+    add x13, x13, #((TLB_block_cache_gen - TLB_entries) & 0xfff)
+    ldr w11, [x13]
+    cmp w11, w12
+    b.ne \miss
+    // Target on the page written last: let the run loop invalidate it first.
+    and x11, x10, #0xfffffffffffff000
+    ldr x12, [_tlb, #(-TLB_entries + TLB_dirty_page)]
+    cmp x11, x12
+    b.eq \miss
+    // x9 = block_cache[(ip ^ (ip >> 12)) & (FIBER_CACHE_SIZE - 1)]
+    eor x11, x10, x10, lsr #12
+    and x11, x11, #0xfff
+    add x13, _tlb, #((((TLB_block_cache - TLB_entries) >> 12) & 0xfff)), lsl #12
+    add x13, x13, #((TLB_block_cache - TLB_entries) & 0xfff)
+    ldr x9, [x13, x11, lsl #3]
+    cbz x9, \miss
+    ldr x12, [x9, #FIBER_BLOCK_addr]
+    cmp x12, x10
+    b.ne \miss
+    // Hit: count the transition and check for a poke as inline_chain does.
+    ldr w8, [_cpu, #CPU_cycle]
+    add w8, w8, #1
+    str w8, [_cpu, #CPU_cycle]
+    tst w8, #0x3ff
+    b.eq \miss
+    ldr x8, [_cpu, #CPU_poked_ptr]
+    ldrb w8, [x8]
+    cbnz w8, \miss
+    str x9, [_cpu, #LOCAL_last_block]
+    add _pc, x9, #FIBER_BLOCK_code
+    gret
+#endif
+.endm
+
+/*
  * Internal continue for future true-superblock segments.
  * Code stream: [gadget addr][guest_pc (64-bit)][internal_code_ptr (64-bit)]
  *
@@ -140,8 +194,8 @@
 
     // Store guest PC (full 48-bit address)
     str x10, [_cpu, #CPU_pc]
-    // Indirect branch: always return to main loop
-    b fiber_ret
+    indirect_lookup 1f
+1:  b fiber_ret
 
 /*
  * Branch to register with link (BLR)
@@ -168,7 +222,8 @@
     // Mask to 48-bit (see branch_reg for rationale)
     and x10, x10, #0xffffffffffff
     str x10, [_cpu, #CPU_pc]
-    b fiber_ret
+    indirect_lookup 1f
+1:  b fiber_ret
 
 /*
  * Return (RET)
@@ -214,6 +269,8 @@ ret_unchained:
     str x8, [_cpu, #LOCAL_last_block]
     b fiber_ret
 ret_no_cache:
+    indirect_lookup 1f
+1:
 #endif
     b fiber_ret
 

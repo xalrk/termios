@@ -98,4 +98,6 @@ void cpu() {
     OFFSET(TLB_ENTRY, tlb_entry, gen);
     OFFSET(MMU, mmu, changes);
 #endif
+    OFFSET(MMU, mmu, asbestos);
+    OFFSET(ASBESTOS, asbestos, invalidate_gen);
 }
