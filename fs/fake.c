@@ -263,9 +263,10 @@ static bool is_bind_mount_point(const char *path, bool ancestors) {
  * host filesystem does not report a birth time. */
 struct host_identity {
     sqlite3_int64 dev, ino, size, mtime_ns, birth_ns;
-    sqlite3_int64 type; // S_IFMT bits; compared, not stored
+    sqlite3_int64 type, ctime_ns; // compared, not stored
 };
 static void host_identity(const struct stat *host, int fd, const char *host_path, struct host_identity *id);
+static void host_identity_add_birth(int fd, const char *host_path, struct host_identity *id);
 static void bind_meta_put_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id);
 static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id,
         char *old_path, size_t size);
@@ -307,8 +308,10 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
     bool recorded = mount == g_fakefs_mount && is_under_bind_mount(path);
     struct host_identity id;
-    if (recorded)
+    if (recorded) {
         host_identity(&host_stat, -1, host_abs, &id);
+        host_identity_add_birth(-1, host_abs, &id);
+    }
     char old_path[MAX_PATH];
     db_begin_write(fs);
     /* A host file another app renamed keeps the entry of its old name. */
@@ -359,10 +362,15 @@ static struct {
 /* A leaf lock, like g_bind_lock. */
 static pthread_mutex_t g_bind_meta_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* A hit needs no birth time: any change to a file, recreating it included,
+ * changes its ctime, so equal type, device, inode, size, mtime and ctime mean
+ * the file confirmed earlier. */
 static bool bind_meta_cached(inode_t inode, const struct host_identity *id) {
     pthread_mutex_lock(&g_bind_meta_cache_lock);
-    bool hit = g_bind_meta_cache[inode % BIND_META_CACHE_SIZE].inode == inode &&
-            memcmp(&g_bind_meta_cache[inode % BIND_META_CACHE_SIZE].id, id, sizeof(*id)) == 0;
+    const struct host_identity *cached = &g_bind_meta_cache[inode % BIND_META_CACHE_SIZE].id;
+    bool hit = g_bind_meta_cache[inode % BIND_META_CACHE_SIZE].inode == inode && cached->type == id->type &&
+            cached->dev == id->dev && cached->ino == id->ino && cached->size == id->size &&
+            cached->mtime_ns == id->mtime_ns && cached->ctime_ns == id->ctime_ns;
     pthread_mutex_unlock(&g_bind_meta_cache_lock);
     return hit;
 }
@@ -381,11 +389,18 @@ static void host_identity(const struct stat *host, int fd, const char *host_path
     id->ino = (sqlite3_int64) host->st_ino;
     id->size = (sqlite3_int64) host->st_size;
     id->mtime_ns = (sqlite3_int64) platform_stat_mtime_sec(host) * 1000000000 + platform_stat_mtime_nsec(host);
+    id->ctime_ns = (sqlite3_int64) platform_stat_ctime_sec(host) * 1000000000 + platform_stat_ctime_nsec(host);
 #if defined(__APPLE__)
     id->birth_ns = (sqlite3_int64) host->st_birthtimespec.tv_sec * 1000000000 + host->st_birthtimespec.tv_nsec;
+#endif
     (void) fd;
     (void) host_path;
-#elif defined(__linux__) && defined(STATX_BTIME)
+}
+
+/* Where the birth time costs another system call (Linux), it is read only
+ * when the cache cannot confirm the file. */
+static void host_identity_add_birth(int fd, const char *host_path, struct host_identity *id) {
+#if defined(__linux__) && defined(STATX_BTIME)
     struct statx sx;
     int err = fd >= 0 ? statx(fd, "", AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW, STATX_BTIME, &sx) :
             statx(AT_FDCWD, host_path, AT_SYMLINK_NOFOLLOW, STATX_BTIME, &sx);
@@ -394,6 +409,7 @@ static void host_identity(const struct stat *host, int fd, const char *host_path
 #else
     (void) fd;
     (void) host_path;
+    (void) id;
 #endif
 }
 
@@ -501,7 +517,7 @@ static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, 
  * there (id) and corrects it as described above. *inode and, if given,
  * *ishstat are updated to what the guest should see. */
 static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *inode, struct ish_stat *ishstat,
-        const struct host_identity *id) {
+        struct host_identity *id, int fd, const char *host_path) {
     struct fakefs_db *fs = &mount->fakefs;
     if (mount != g_fakefs_mount || *inode == 0)
         return;
@@ -512,6 +528,7 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
             !(S_ISLNK(ishstat->mode) && id->type == S_IFREG);
     if (!type_changed && bind_meta_cached(*inode, id))
         return;
+    host_identity_add_birth(fd, host_path, id);
     db_begin_read(fs);
     enum bind_meta_verdict verdict = type_changed ? BIND_META_OTHER : bind_meta_verdict_locked(fs, *inode, id);
     db_commit(fs);
@@ -659,7 +676,7 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         struct host_identity id;
         host_identity(&opened, fd->real_fd, NULL, &id);
         inode_t checked = fd->fake_inode;
-        bind_meta_reconcile(mount, path, &checked, NULL, &id);
+        bind_meta_reconcile(mount, path, &checked, NULL, &id, fd->real_fd, NULL);
         fd->fake_inode = checked;
     }
     // Retain the inode before generic_openat's fstat, keeping its expensive
@@ -905,7 +922,7 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         struct host_identity id;
         host_identity(&real_stat, -1, host_stat_path, &id);
         inode_t checked = inode;
-        bind_meta_reconcile(mount, path, &checked, &ishstat, &id);
+        bind_meta_reconcile(mount, path, &checked, &ishstat, &id, -1, host_stat_path);
         inode = checked;
     }
     if (stale_link && bind_mount_note_symlink(fs, path))
