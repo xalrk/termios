@@ -26,6 +26,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -35,7 +36,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(SETUP_DIR))
 
 GUEST_PATH = '/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 EMULATOR_PATTERNS = re.compile(
-    r'missing syscall|stub syscall|illegal instruction|FIXME|TODO:|SAFETY-VALVE|page fault|'
+    r'GUEST_FATAL|missing syscall|stub syscall|illegal instruction|FIXME|TODO:|SAFETY-VALVE|page fault|'
     r'HOST CRASH|Assertion failed|halt_system: timeout|unimplemented|NETDIAG|native_offload')
 IGNORED_LINES = re.compile(r'^GUEST_SHUTDOWN|^init: failed to chmod /dev/shm')
 STATUS_MARK = '__TS_STATUS:'
@@ -122,11 +123,27 @@ def session_processes(sid):
     return sorted(procs)
 
 
-def execute(argv, env, timeout, inspect_threads):
+def _drain(fd, sink):
+    while True:
+        try:
+            block = os.read(fd, 65536)
+        except OSError:
+            break
+        if not block:
+            break
+        sink.append(block)
+    os.close(fd)
+
+
+def execute(argv, env, timeout, inspect_threads, stdout_file=False):
     """Run argv in a new session; return a dict with timing, peak RSS of the
-    direct child (and its reaped descendants), output and hang details."""
-    out_f = tempfile.TemporaryFile()
-    err_f = tempfile.TemporaryFile()
+    direct child (and its reaped descendants), output and hang details.
+
+    Output goes through pipes, as it would to the app's terminal; with
+    stdout_file the command's stdout is a regular host file instead."""
+    out_r, out_w = os.pipe()
+    err_r, err_w = os.pipe()
+    out_file = tempfile.TemporaryFile() if stdout_file else None
     start = time.monotonic()
     pid = os.fork()
     if pid == 0:
@@ -134,11 +151,18 @@ def execute(argv, env, timeout, inspect_threads):
             os.setsid()
             devnull = os.open('/dev/null', os.O_RDONLY)
             os.dup2(devnull, 0)
-            os.dup2(out_f.fileno(), 1)
-            os.dup2(err_f.fileno(), 2)
+            os.dup2(out_file.fileno() if out_file else out_w, 1)
+            os.dup2(err_w, 2)
             os.execvpe(argv[0], argv, env)
         finally:
             os._exit(127)
+    os.close(out_w)
+    os.close(err_w)
+    out_chunks, err_chunks = [], []
+    readers = [threading.Thread(target=_drain, args=(out_r, out_chunks), daemon=True),
+               threading.Thread(target=_drain, args=(err_r, err_chunks), daemon=True)]
+    for t in readers:
+        t.start()
     samples = []
     timed_out = False
     hang = None
@@ -150,7 +174,7 @@ def execute(argv, env, timeout, inspect_threads):
         ticks = cpu_ticks(pid)
         if ticks is not None:
             samples.append((elapsed, ticks))
-            samples = [s for s in samples if elapsed - s[0] <= 30]
+            samples = [x for x in samples if elapsed - x[0] <= 30]
         if elapsed > timeout:
             timed_out = True
             hz = os.sysconf('SC_CLK_TCK')
@@ -167,25 +191,27 @@ def execute(argv, env, timeout, inspect_threads):
                 pass
             _, status, rusage = os.wait4(pid, 0)
             break
-        time.sleep(0.2 if elapsed < 5 else 1.0)
+        time.sleep(0.05)
     seconds = time.monotonic() - start
     # Kill anything the command left behind in its session.
     try:
         os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
-    out_f.seek(0)
-    err_f.seek(0)
-    out = out_f.read().decode('utf-8', 'replace')
-    err = err_f.read().decode('utf-8', 'replace')
+    for t in readers:
+        t.join(10)
+    out = b''.join(out_chunks)
+    if out_file:
+        out_file.seek(0)
+        out = out_file.read() + out
     return {
         'seconds': round(seconds, 2),
         'rss_kib': rusage.ru_maxrss,
         'host_status': status,
         'timed_out': timed_out,
         'hang': hang,
-        'stdout': out,
-        'stderr': err,
+        'stdout': out.decode('utf-8', 'replace'),
+        'stderr': b''.join(err_chunks).decode('utf-8', 'replace'),
     }
 
 
@@ -209,7 +235,9 @@ def classify(res, slow_s):
         if not line or IGNORED_LINES.search(line):
             continue
         if EMULATOR_PATTERNS.search(line):
-            key = describe_emulator_line(re.sub(r'\b(pid=|^)\d+\b', r'\1N', line, count=1))
+            key = re.sub(r'\b(pid=|fd=|^)\d+\b', r'\1N', line)
+            key = describe_emulator_line(re.sub(r'comm=[^ ]+( [^ =]+)*? fd=', 'comm=* fd=', key)
+                                         if key.startswith('NETDIAG') else key)
             emulator[key] = emulator.get(key, 0) + 1
         else:
             errors.append(line)
@@ -260,10 +288,10 @@ class Guest(Side):
         self.ish = ish
         self.fakefs = fakefs
 
-    def run(self, cmd, timeout, env=None):
+    def run(self, cmd, timeout, env=None, stdout_file=False):
         argv = [self.ish, '-f', self.fakefs, '/bin/sh', '-c', self.script(cmd, env or {})]
         host_env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'TERM': 'xterm-256color'}
-        return execute(argv, host_env, timeout, inspect_threads=True)
+        return execute(argv, host_env, timeout, inspect_threads=True, stdout_file=stdout_file)
 
     def root(self):
         return self.fakefs
@@ -274,13 +302,14 @@ class Native(Side):
         super().__init__('native')
         self.rootdir = root
 
-    def run(self, cmd, timeout, env=None):
+    def run(self, cmd, timeout, env=None, stdout_file=False):
         r = shlex.quote(self.rootdir)
         inner = (f'mount --rbind /dev {r}/dev && mount -t proc proc {r}/proc && '
                  f'mount -t sysfs sys {r}/sys 2>/dev/null; '
                  f'exec chroot {r} /usr/bin/env -i /bin/sh -c {shlex.quote(self.script(cmd, env or {}))}')
         argv = ['unshare', '--mount', '--pid', '--fork', '--propagation', 'private', '/bin/sh', '-c', inner]
-        return execute(argv, {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, timeout, inspect_threads=False)
+        return execute(argv, {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, timeout, inspect_threads=False,
+                       stdout_file=stdout_file)
 
     def root(self):
         return self.rootdir
@@ -392,7 +421,7 @@ def cmd_run(args):
     prep = json.load(open(os.path.join(work, 'prepare.json')))
     answers = dict(a.split('=', 1) for a in args.answer)
     profiles = args.profiles.split()
-    if profiles[0] != 'base':
+    if not profiles or profiles[0] != 'base':
         profiles.insert(0, 'base')
     all_checks = load_checks()
     wanted = [c for c in args.checks.replace(',', ' ').split() if c]
@@ -485,7 +514,10 @@ def cmd_run(args):
                     p = classify(prep_res, 1e9)
                     row[side.name] = {'status': 'skipped', 'error': 'prepare failed: ' + p.get('error', '')}
                     continue
-                res = side.run(f'sh /mnt/assets/checks.sh run {cid}', c['timeout'], answers)
+                # cli-stdout-file gives the command a regular host file as
+                # stdout instead of a pipe.
+                res = side.run(f'sh /mnt/assets/checks.sh run {cid}', c['timeout'], answers,
+                               stdout_file=(cid == 'cli-stdout-file'))
                 row[side.name] = classify(res, c['slow'])
         record(row_i)
         record(row_t)
@@ -507,7 +539,8 @@ def cmd_merge(args):
         seen = {r['id'] for r in merged['rows']}
         for row in data['rows']:
             if row['id'] in seen:
-                # base is installed in every group; keep the first result.
+                # base is installed in every group; keep the first result,
+                # which the workflow takes from a group with default answers.
                 continue
             row['group'] = data['group']
             merged['rows'].append(row)

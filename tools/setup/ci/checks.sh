@@ -29,6 +29,8 @@ gzip|base|2400|600|gzip -6 of the 256 MiB tar
 gunzip-extract|base|1800|300|tar -xzf of the gzip archive
 xz|base|3600|900|xz -1 -T1 of the 256 MiB tar
 zstd|base|1800|300|zstd -3 of the 256 MiB tar, then zstd -d
+stdout-guest-file|base|120|10|Rust programs (rg, fd) with stdout redirected to a file in the guest
+cli-stdout-file|base|120|10|the same with the ish process's own stdout redirected to a host file (Linux CLI)
 tmux|base|300|30|tmux: start a server, run a command in a pane, read the pane
 setup-rerun|base|900|300|termios-setup base --yes again (nothing to change)
 doctor|base|300|60|termios-setup doctor
@@ -141,6 +143,9 @@ run() {
         gunzip-extract) mkdir -p "$W/extract" && tar -xzf "$W/data.tar.gz" -C "$W/extract" && du -s "$W/extract" ;;
         xz) xz -1 -T1 -k "$W/data.tar" && ls -l "$W/data.tar.xz" | awk '{ print $5 " bytes" }' ;;
         zstd) zstd -q -3 -k "$W/data.tar" && zstd -q -d -o "$W/data.tar.out" "$W/data.tar.zst" && cmp "$W/data.tar" "$W/data.tar.out" && ls -l "$W/data.tar.zst" | awk '{ print $5 " bytes" }' ;;
+        stdout-guest-file)
+            mkdir -p "$W" && rg --version > "$W/rg.txt" && fd --version > "$W/fd.txt" && head -n 1 "$W/rg.txt" "$W/fd.txt" ;;
+        cli-stdout-file) rg --version | head -n 1 >&2 && rg --version && fd --version ;;
         tmux)
             _s=termios-check-$$
             tmux -L "$_s" new-session -d -s main -x 80 -y 24 'echo pane-says-hello; sleep 60' || return 1
