@@ -5,6 +5,7 @@
 
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #import "GuestPure.h"
@@ -70,8 +71,12 @@ NSString *guest_url_refusal(NSURL *url, bool other_apps) {
     static NSSet<NSString *> *denied;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        // Shortcuts, the settings, this app, and every installer's
+        // install link (TrollStore's apple-magnifier, TestFlight and the
+        // sideloading apps): installing goes through termios install-ipa.
         denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
+                @"livecontainer3", @"sidestore", @"altstore", @"altstore-classic", @"itms-services", @"itms-beta",
+                @"apple-magnifier", @"esign", @"scarlet", @"feather", @"ksign", @"gbox", @"prefs", @"app-prefs",
                 @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
     });
     NSString *scheme = url.scheme.lowercaseString;
@@ -112,31 +117,102 @@ NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit) {
     return clean;
 }
 
+// NaN and infinities have no JSON form: they become null instead of making
+// the whole line invalid.
+static id json_safe(id value) {
+    if ([value isKindOfClass:NSNumber.class]) {
+        double number = [value doubleValue];
+        return isfinite(number) ? value : [NSNull null];
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:[value count]];
+        [value enumerateKeysAndObjectsUsingBlock:^(id key, id item, BOOL *stop) {
+            copy[key] = json_safe(item);
+        }];
+        return copy;
+    }
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableArray *copy = [NSMutableArray arrayWithCapacity:[value count]];
+        for (id item in value)
+            [copy addObject:json_safe(item)];
+        return copy;
+    }
+    return value;
+}
+
+// Characters a terminal or text viewer may act on, written as \uXXXX
+// escapes: DEL and the C1 controls (U+009B starts a control sequence in
+// xterm), the line and paragraph separators and the bidirectional controls.
+static bool json_escaped(unichar c) {
+    return (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 || c == 0x061c || c == 0x200e || c == 0x200f ||
+            (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+}
+
+NSString *guest_clean_line(NSString *text, NSUInteger limit) {
+    NSMutableCharacterSet *breaks = [NSMutableCharacterSet characterSetWithCharactersInString:@"\n\t\r\u2028\u2029"];
+    [breaks addCharactersInRange:NSMakeRange(0x85, 1)];
+    NSString *flat = [[text componentsSeparatedByCharactersInSet:breaks] componentsJoinedByString:@" "];
+    NSString *clean = guest_clean_text(flat, true, 0);
+    NSArray *words = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    clean = [[words filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]]
+            componentsJoinedByString:@" "];
+    return limit > 0 ? guest_clean_text(clean, false, limit) : clean;
+}
+
 NSData *guest_json_line(NSDictionary *object) {
     NSJSONWritingOptions options = NSJSONWritingSortedKeys;
     if (@available(iOS 13.0, macOS 10.15, *))
         options |= NSJSONWritingWithoutEscapingSlashes;
-    NSData *data = [NSJSONSerialization isValidJSONObject:object] ?
-            [NSJSONSerialization dataWithJSONObject:object options:options error:nil] : nil;
+    id safe = json_safe(object);
+    NSData *data = [NSJSONSerialization isValidJSONObject:safe] ?
+            [NSJSONSerialization dataWithJSONObject:safe options:options error:nil] : nil;
     if (data == nil)
         data = [@"{\"error\":\"output is not valid JSON\"}" dataUsingEncoding:NSUTF8StringEncoding];
-    NSMutableData *line = [data mutableCopy];
+    // These characters can only occur inside strings, where an escape is
+    // equivalent.
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSUInteger length = text.length;
+    NSMutableString *escaped = nil;
+    for (NSUInteger i = 0; i < length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (!json_escaped(c)) {
+            if (escaped != nil)
+                [escaped appendFormat:@"%C", c];
+            continue;
+        }
+        if (escaped == nil)
+            escaped = [[text substringToIndex:i] mutableCopy];
+        [escaped appendFormat:@"\\u%04x", c];
+    }
+    NSMutableData *line = escaped != nil ? [[escaped dataUsingEncoding:NSUTF8StringEncoding] mutableCopy] :
+            [data mutableCopy];
     [line appendBytes:"\n" length:1];
     return line;
 }
 
+// Loopback, private, link-local, unspecified and shared (100.64.0.0/10,
+// used by Tailscale and carrier NAT) addresses.
 static bool private_ipv4(struct in_addr address) {
     uint32_t a = ntohl(address.s_addr);
     return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xac1 || (a >> 16) == 0xc0a8 ||
-            (a >> 16) == 0xa9fe || a == 0;
+            (a >> 16) == 0xa9fe || (a >> 24) == 0 || (a >> 22) == 0x191;
 }
 
 bool guest_local_host(NSString *host) {
     NSString *name = host.lowercaseString;
+    // No host is treated as local, so it is never classed as public.
+    if (name.length == 0)
+        return true;
     if ([name hasPrefix:@"["] && [name hasSuffix:@"]"])
         name = [name substringWithRange:NSMakeRange(1, name.length - 2)];
+    // "localhost." and "printer.local." name the same hosts as without the dot.
+    while ([name hasSuffix:@"."] && name.length > 1)
+        name = [name substringToIndex:name.length - 1];
     struct in_addr v4;
-    if (inet_pton(AF_INET, name.UTF8String, &v4) == 1)
+    // inet_aton also reads the short and hexadecimal forms (127.1,
+    // 0x7f.0.0.1) that WebKit canonicalises to dotted addresses.
+    if ([name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefx."]
+            invertedSet]].location == NSNotFound && inet_aton(name.UTF8String, &v4) == 1)
         return private_ipv4(v4);
     struct in6_addr v6;
     if (inet_pton(AF_INET6, name.UTF8String, &v6) == 1) {
@@ -146,7 +222,8 @@ bool guest_local_host(NSString *host) {
             memcpy(&mapped, b + 12, 4);
             return private_ipv4(mapped);
         }
-        return IN6_IS_ADDR_LOOPBACK(&v6) || (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
+        return IN6_IS_ADDR_LOOPBACK(&v6) || IN6_IS_ADDR_UNSPECIFIED(&v6) || (b[0] & 0xfe) == 0xfc ||
+                (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
     }
     return [name isEqualToString:@"localhost"] || [name hasSuffix:@".localhost"] || [name hasSuffix:@".local"] ||
             ![name containsString:@"."];
@@ -159,7 +236,7 @@ bool guest_parse_viewport(const char *text, int *width, int *height) {
         return false;
     const char *rest = end + 1;
     long h = strtol(rest, &end, 10);
-    if (end == rest || *end != '\0' || w < 100 || h < 100 || w > 4096 || h > 4096)
+    if (end == rest || *end != '\0' || w < 100 || h < 100 || w > GUEST_VIEWPORT_MAX || h > GUEST_VIEWPORT_MAX)
         return false;
     *width = (int) w;
     *height = (int) h;

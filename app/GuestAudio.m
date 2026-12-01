@@ -5,6 +5,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #include <stdio.h>
@@ -53,22 +54,79 @@ static bool parse_duration(const char *text, double limit, double *seconds) {
     return guest_parse_timeout(text, seconds) && *seconds <= limit;
 }
 
+// While the microphone is open, a native alert says so and offers Stop.
+// Returns 0 when ended() turned true or Stop was tapped (then *stopped is
+// set), or the status of guest_run_ui (3, 4, 6 or a cancellation).
+static int show_recording(double seconds, int stderr_fd, const char *name, NSString *message,
+        bool (^ended)(void), bool *stopped) {
+    // Main-thread state.
+    __block UIAlertController *shown = nil;
+    __block void (^close)(int) = nil;
+    __block BOOL end_requested = NO, tapped = NO;
+    __block bool closing = false; // guest thread only
+    int status = guest_run_ui(seconds + 10, stderr_fd, name,
+            ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        if (end_requested) {
+            finish(0);
+            return nil;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"A Linux program is recording"
+                message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Stop" style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *action) {
+            tapped = YES;
+            finish(0);
+        }]];
+        shown = alert;
+        close = finish;
+        [presenter presentViewController:alert animated:YES completion:nil];
+        return alert;
+    }, ^{
+        if (closing || !ended())
+            return;
+        closing = true;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            end_requested = YES;
+            UIAlertController *alert = shown;
+            void (^finish)(int) = close;
+            if (finish == nil)
+                return;
+            UIViewController *presenting = alert.presentingViewController;
+            if (presenting == nil)
+                finish(0);
+            else
+                [presenting dismissViewControllerAnimated:YES completion:^{ finish(0); }];
+        });
+    });
+    *stopped = tapped;
+    return status;
+}
+
+static double audio_file_seconds(NSURL *url) {
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:nil];
+    double rate = file.fileFormat.sampleRate;
+    return file != nil && rate > 0 ? (double) file.length / rate : 0;
+}
+
 // --- termios record ---
 
 @interface TermiosRecorderDelegate : NSObject <AVAudioRecorderDelegate>
 @property dispatch_semaphore_t done;
 @property BOOL ok;
+@property (atomic) BOOL ended;
 @end
 
 @implementation TermiosRecorderDelegate
 
 - (void)audioRecorderDidFinishRecording:(AVAudioRecorder *)recorder successfully:(BOOL)flag {
     self.ok = flag;
+    self.ended = YES;
     dispatch_semaphore_signal(self.done);
 }
 
 - (void)audioRecorderEncodeErrorDidOccur:(AVAudioRecorder *)recorder error:(NSError *)error {
     self.ok = NO;
+    self.ended = YES;
     dispatch_semaphore_signal(self.done);
 }
 
@@ -79,7 +137,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dprintf(stdout_fd, "usage: %s [-d SECONDS] FILE.m4a|FILE.wav\nRecords from the microphone (default %d s, "
-                "at most %d).\n", name, AUDIO_DEFAULT_SECONDS, AUDIO_MAX_SECONDS);
+                "at most %d) while an alert with Stop is shown.\n", name, AUDIO_DEFAULT_SECONDS, AUDIO_MAX_SECONDS);
         return 0;
     }
     __block double seconds = AUDIO_DEFAULT_SECONDS;
@@ -93,6 +151,11 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "usage: %s [-d SECONDS] FILE.m4a|FILE.wav\n", name);
         return GUEST_EXIT_USAGE;
     }
+    NSString *parent = path.stringByDeletingLastPathComponent;
+    if (!guest_is_directory(parent.length > 0 ? parent.UTF8String : ".")) {
+        dprintf(stderr_fd, "%s: %s: no such directory for the recording\n", name, positional[0]);
+        return GUEST_EXIT_USAGE;
+    }
     // Permission check point: capability "microphone", target the output
     // file and duration, after parsing and before the microphone opens.
     if (!guest_foreground(3)) {
@@ -103,8 +166,13 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
         return 1;
     }
+    if (!guest_audio_claim(true)) {
+        dprintf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
+        return GUEST_EXIT_BUSY;
+    }
     NSString *error = nil;
     if (!activate_recording(&error)) {
+        guest_audio_release();
         dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
         return 1;
     }
@@ -122,18 +190,27 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     recorder.delegate = delegate;
     if (recorder == nil || ![recorder recordForDuration:seconds]) {
         deactivate_recording();
+        guest_audio_release();
         dprintf(stderr_fd, "%s: cannot record: %s\n", name, failure.localizedDescription.UTF8String ?: "unknown error");
         return 1;
     }
-    bool finished = guest_wait(delegate.done, seconds + 5);
-    if (!finished)
+    bool stopped = false;
+    int status = show_recording(seconds, stderr_fd, name,
+            [NSString stringWithFormat:@"Audio from the microphone, for up to %g s. Stop ends the recording.", seconds],
+            ^bool { return delegate.ended; }, &stopped);
+    // A call, Siri or a move to the background stops the recorder without a
+    // delegate call, so the end is not waited for indefinitely.
+    if (!delegate.ended)
         [recorder stop];
+    guest_wait(delegate.done, 2);
     deactivate_recording();
-    if (guest_cancelled()) {
+    guest_audio_release();
+    if (guest_cancelled() || status != 0) {
         [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
-        return 1;
+        return guest_cancelled() ? 1 : status;
     }
-    bool ok = guest_copy_into_guest(temporary, path.UTF8String, &error);
+    double recorded = audio_file_seconds(temporary);
+    bool ok = guest_copy_into_guest(temporary, positional[0], &error);
     NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:temporary.path error:nil]
             objectForKey:NSFileSize];
     [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
@@ -141,7 +218,9 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
         return 1;
     }
-    guest_print_json(stdout_fd, @{@"file": path, @"seconds": @(seconds), @"bytes": size ?: @0});
+    bool interrupted = !stopped && recorded + 0.5 < seconds;
+    guest_print_json(stdout_fd, @{@"file": path, @"seconds": @(recorded), @"requested_seconds": @(seconds),
+            @"stopped": @(stopped), @"interrupted": @(interrupted), @"bytes": size ?: @0});
     return 0;
 }
 
@@ -151,30 +230,33 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o] [AUDIO-FILE]\n"
+        dprintf(stdout_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]\n"
                 "Transcribes speech from the microphone (default %d s) or an audio file.\n"
-                "-o requires recognition on the device, without sending audio to Apple.\n", name, AUDIO_DEFAULT_SECONDS);
+                "Recognition runs on the device when the language supports it; -o requires\n"
+                "that, and -n allows sending the audio to Apple's servers.\n", name, AUDIO_DEFAULT_SECONDS);
         return 0;
     }
     __block double seconds = AUDIO_DEFAULT_SECONDS;
     __block NSString *language = nil;
-    __block bool on_device = false;
+    __block bool require_device = false, allow_network = false;
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "d:l:o", ^bool(char option, const char *value) {
+    int count = guest_parse_options(argc, argv, "d:l:on", ^bool(char option, const char *value) {
         switch (option) {
             case 'd': return parse_duration(value, LISTEN_MAX_SECONDS, &seconds);
             case 'l': language = guest_string(value); return true;
-            case 'o': on_device = true; return true;
+            case 'o': require_device = true; return true;
+            case 'n': allow_network = true; return true;
         }
         return false;
     }, positional);
-    if (count > 1) {
-        dprintf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o] [AUDIO-FILE]\n", name);
+    if (count < 0 || count > 1 || (require_device && allow_network)) {
+        dprintf(stderr_fd, "usage: %s [-d SECONDS] [-l LANGUAGE] [-o | -n] [AUDIO-FILE]\n", name);
         return GUEST_EXIT_USAGE;
     }
     bool from_file = count == 1;
     // Permission check point: capability "speech" (and "microphone" without a
-    // file), target the file or duration, after parsing and before any audio.
+    // file), target the file or duration and whether audio may leave the
+    // device (-n), after parsing and before any audio.
     SFSpeechRecognizer *recognizer = language != nil ?
             [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:language]] :
             [SFSpeechRecognizer new];
@@ -182,8 +264,10 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         dprintf(stderr_fd, "%s: no speech recognition for this language\n", name);
         return GUEST_EXIT_USAGE;
     }
-    if (on_device && !recognizer.supportsOnDeviceRecognition) {
-        dprintf(stderr_fd, "%s: recognition on the device is not available for this language\n", name);
+    bool on_device = recognizer.supportsOnDeviceRecognition && !allow_network;
+    if (!on_device && !allow_network) {
+        dprintf(stderr_fd, "%s: recognition on the device is not available for this language; "
+                "-n allows Apple's servers\n", name);
         return 1;
     }
     if (!guest_foreground(3)) {
@@ -210,30 +294,58 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
+        NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:temporary.path error:nil]
+                objectForKey:NSFileSize];
+        if (size.unsignedLongLongValue > AUDIO_FILE_LIMIT) {
+            guest_remove_temporary(temporary);
+            dprintf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
+            return GUEST_EXIT_USAGE;
+        }
         request = [[SFSpeechURLRecognitionRequest alloc] initWithURL:temporary];
     } else {
         if (!microphone_allowed()) {
             dprintf(stderr_fd, "%s: microphone access is not allowed; enable it in Settings\n", name);
             return 1;
         }
+        if (!guest_audio_claim(true)) {
+            dprintf(stderr_fd, "%s: audio is in use by another command; try again when it ends\n", name);
+            return GUEST_EXIT_BUSY;
+        }
         NSString *error = nil;
         if (!activate_recording(&error)) {
+            guest_audio_release();
             dprintf(stderr_fd, "%s: cannot start audio: %s\n", name, error.UTF8String);
             return 1;
         }
         SFSpeechAudioBufferRecognitionRequest *buffers = [SFSpeechAudioBufferRecognitionRequest new];
         engine = [AVAudioEngine new];
         AVAudioInputNode *input = engine.inputNode;
-        [input installTapOnBus:0 bufferSize:4096 format:[input outputFormatForBus:0]
-                         block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-            [buffers appendAudioPCMBuffer:buffer];
-        }];
-        NSError *failure = nil;
-        [engine prepare];
-        if (![engine startAndReturnError:&failure]) {
-            [input removeTapOnBus:0];
+        AVAudioFormat *format = [input outputFormatForBus:0];
+        // Without an input route the format is empty, and installing a tap
+        // with it raises an exception that would end the app.
+        NSString *problem = nil;
+        if (format.sampleRate <= 0 || format.channelCount == 0) {
+            problem = @"no audio input is available";
+        } else {
+            @try {
+                [input installTapOnBus:0 bufferSize:4096 format:format
+                                 block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+                    [buffers appendAudioPCMBuffer:buffer];
+                }];
+                NSError *failure = nil;
+                [engine prepare];
+                if (![engine startAndReturnError:&failure]) {
+                    [input removeTapOnBus:0];
+                    problem = failure.localizedDescription ?: @"unknown error";
+                }
+            } @catch (NSException *exception) {
+                problem = exception.reason ?: exception.name;
+            }
+        }
+        if (problem != nil) {
             deactivate_recording();
-            dprintf(stderr_fd, "%s: cannot start the microphone: %s\n", name, failure.localizedDescription.UTF8String);
+            guest_audio_release();
+            dprintf(stderr_fd, "%s: cannot start the microphone: %s\n", name, problem.UTF8String);
             return 1;
         }
         request = buffers;
@@ -243,24 +355,39 @@ int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block SFSpeechRecognitionResult *final = nil;
     __block NSString *failure = nil;
+    __block bool answered = false;
     SFSpeechRecognitionTask *task = [recognizer recognitionTaskWithRequest:request
             resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         if (result.isFinal || error != nil) {
             if (final == nil && failure == nil) {
                 final = result;
                 failure = result == nil ? error.localizedDescription : nil;
+                answered = true;
                 dispatch_semaphore_signal(done);
             }
         }
     }];
     bool finished;
+    int ui_status = 0;
     if (engine != nil) {
-        // Listen for the given time, then let the recogniser finish.
-        finished = guest_wait(done, seconds);
+        // Listen for the given time, or until Stop, then let the recogniser
+        // finish.
+        CFAbsoluteTime begin = CFAbsoluteTimeGetCurrent();
+        bool stopped = false;
+        ui_status = show_recording(seconds, stderr_fd, name,
+                [NSString stringWithFormat:@"Speech from the microphone, for up to %g s%@. Stop ends listening.",
+                        seconds, on_device ? @", recognised on this device" : @", sent to Apple for recognition"],
+                ^bool { return answered || CFAbsoluteTimeGetCurrent() - begin >= seconds; }, &stopped);
+        finished = answered;
         [engine stop];
         [engine.inputNode removeTapOnBus:0];
         [(SFSpeechAudioBufferRecognitionRequest *) request endAudio];
         deactivate_recording();
+        guest_audio_release();
+        if (ui_status != 0 && !guest_cancelled()) {
+            [task cancel];
+            return ui_status;
+        }
         if (!finished && !guest_cancelled())
             finished = guest_wait(done, 15);
     } else {

@@ -16,9 +16,13 @@
 
 #define DOWNLOAD_SESSION_SUFFIX @".guest-downloads"
 #define DOWNLOAD_KEEP_SECONDS (7 * 24 * 3600)
+#define DOWNLOAD_SIZE_LIMIT ((int64_t) 2 << 30)
+#define DOWNLOAD_RUNNING_LIMIT 8
 
 // Job records live in Library/Application Support so they survive a restart:
-// {id: {url, state, error, file, bytes, finished}}. Main thread only.
+// {id: {url, state, error, bytes, started, finished, final_url}}. A job's
+// file is always the directory plus its id, so a container path that changes
+// with an update or a re-sign does not lose it. Main thread only.
 static NSMutableDictionary<NSString *, NSMutableDictionary *> *download_jobs;
 static NSMutableDictionary<NSString *, dispatch_semaphore_t> *download_waiters;
 static void (^background_completion)(void);
@@ -29,7 +33,14 @@ static NSString *download_directory(void) {
     NSString *directory = [support stringByAppendingPathComponent:@"TermiOSDownloads"];
     [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil
                                                   error:nil];
+    // Downloads waiting to be collected are not worth a place in backups.
+    [[NSURL fileURLWithPath:directory isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey
+                                                                  error:nil];
     return directory;
+}
+
+static NSString *job_file(NSString *identifier) {
+    return [download_directory() stringByAppendingPathComponent:identifier];
 }
 
 static NSString *jobs_file(void) {
@@ -49,15 +60,21 @@ static void load_jobs(void) {
     NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-DOWNLOAD_KEEP_SECONDS];
     for (NSString *key in saved) {
         NSMutableDictionary *job = [saved[key] mutableCopy];
-        // Old finished downloads are removed with their files.
-        NSDate *finished = job[@"finished"];
-        if ([finished isKindOfClass:NSDate.class] && [finished compare:cutoff] == NSOrderedAscending) {
-            if (job[@"file"] != nil)
-                [NSFileManager.defaultManager removeItemAtPath:job[@"file"] error:nil];
+        // Old downloads, finished or stuck, are removed with their files.
+        NSDate *when = job[@"finished"] ?: job[@"started"];
+        if (![when isKindOfClass:NSDate.class] || [when compare:cutoff] == NSOrderedAscending) {
+            [NSFileManager.defaultManager removeItemAtPath:job_file(key) error:nil];
             continue;
         }
+        [job removeObjectForKey:@"file"];
         download_jobs[key] = job;
     }
+    // Files no record mentions (a job forgotten while its transfer ran).
+    for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:download_directory() error:nil]) {
+        if (![entry isEqualToString:@"jobs.plist"] && download_jobs[entry] == nil)
+            [NSFileManager.defaultManager removeItemAtPath:job_file(entry) error:nil];
+    }
+    save_jobs();
 }
 
 @interface TermiosDownloads : NSObject <NSURLSessionDownloadDelegate>
@@ -67,8 +84,8 @@ static void load_jobs(void) {
 static TermiosDownloads *downloads;
 
 static void finish_job(NSString *identifier, NSString *state, NSString *error) {
-    NSMutableDictionary *job = download_jobs[identifier];
-    if (job == nil)
+    NSMutableDictionary *job = identifier != nil ? download_jobs[identifier] : nil;
+    if (job == nil || ![job[@"state"] isEqual:@"running"])
         return;
     job[@"state"] = state;
     job[@"finished"] = NSDate.date;
@@ -95,24 +112,45 @@ static void finish_job(NSString *identifier, NSString *state, NSString *error) {
 
 @implementation TermiosDownloads
 
+// Transfers larger than the limit are cancelled as soon as they pass it.
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
+        didWriteData:(int64_t)written totalBytesWritten:(int64_t)total totalBytesExpectedToWrite:(int64_t)expected {
+    if (total > DOWNLOAD_SIZE_LIMIT || expected > DOWNLOAD_SIZE_LIMIT) {
+        NSString *identifier = task.taskDescription;
+        [task cancel];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            finish_job(identifier, @"failed", @"larger than 2 GiB");
+        });
+    }
+}
+
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task
         didFinishDownloadingToURL:(NSURL *)location {
     // The file at location is removed when this method returns.
     NSString *identifier = task.taskDescription;
-    NSString *destination = [download_directory() stringByAppendingPathComponent:identifier ?: NSUUID.UUID.UUIDString];
+    if (identifier.length == 0)
+        return;
+    NSString *destination = job_file(identifier);
     [NSFileManager.defaultManager removeItemAtPath:destination error:nil];
     NSError *error = nil;
     bool moved = [NSFileManager.defaultManager moveItemAtURL:location toURL:[NSURL fileURLWithPath:destination]
                                                        error:&error];
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ?
             ((NSHTTPURLResponse *) task.response).statusCode : 0;
+    // Background sessions follow redirects without asking; the final URL is
+    // recorded so the host that actually answered can be checked.
+    NSString *final_url = task.response.URL.absoluteString;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableDictionary *job = download_jobs[identifier];
-        if (job == nil)
+        if (job == nil || ![job[@"state"] isEqual:@"running"]) {
+            // Forgotten, or already failed: the file has no owner.
+            [NSFileManager.defaultManager removeItemAtPath:destination error:nil];
             return;
-        job[@"file"] = destination;
+        }
         job[@"status"] = @(status);
         job[@"bytes"] = @(task.countOfBytesReceived);
+        if (final_url != nil)
+            job[@"final_url"] = final_url;
         if (!moved)
             finish_job(identifier, @"failed", error.localizedDescription);
         else if (status >= 400)
@@ -154,13 +192,46 @@ static void start_downloads(void) {
             stringByAppendingString:DOWNLOAD_SESSION_SUFFIX];
     NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:identifier];
     configuration.sessionSendsLaunchEvents = YES;
+    // No cookies, credentials or cache carried from one guest download to the
+    // next.
+    configuration.HTTPCookieStorage = nil;
+    configuration.HTTPShouldSetCookies = NO;
+    configuration.URLCredentialStorage = nil;
+    configuration.URLCache = nil;
     downloads.session = [NSURLSession sessionWithConfiguration:configuration delegate:downloads delegateQueue:nil];
+    // Jobs still marked running whose transfer no longer exists (a force
+    // quit cancels transfers) are marked failed.
+    [downloads.session getTasksWithCompletionHandler:^(NSArray *data, NSArray *uploads, NSArray *tasks) {
+        NSMutableSet *alive = [NSMutableSet set];
+        for (NSURLSessionTask *task in tasks)
+            if (task.taskDescription != nil)
+                [alive addObject:task.taskDescription];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (NSString *key in download_jobs.allKeys) {
+                if ([download_jobs[key][@"state"] isEqual:@"running"] && ![alive containsObject:key] &&
+                        download_waiters[key] == nil)
+                    finish_job(key, @"failed", @"the transfer was lost (TermiOS was force-quit or ended)");
+            }
+        });
+    }];
+}
+
+static void cancel_task(NSString *identifier) {
+    [downloads.session getTasksWithCompletionHandler:^(NSArray *data, NSArray *uploads, NSArray *tasks) {
+        for (NSURLSessionTask *task in tasks)
+            if ([task.taskDescription isEqualToString:identifier])
+                [task cancel];
+    }];
 }
 
 BOOL guest_downloads_handle_events(NSString *identifier, void (^completion)(void)) {
     if (![identifier hasSuffix:DOWNLOAD_SESSION_SUFFIX])
         return NO;
+    // One completion at a time: an earlier one still stored is called now.
+    void (^previous)(void) = background_completion;
     background_completion = completion;
+    if (previous != nil)
+        previous();
     start_downloads();
     return YES;
 }
@@ -188,15 +259,21 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_USAGE;
         }
         NSString *identifier = list ? nil : guest_string(argv[2]);
+        // Permission check point: capability "download", target "list" (it
+        // prints every URL, query strings included), or the job id with the
+        // URL's host for --collect and --forget, before any record is read.
         __block NSDictionary *jobs = nil;
         __block NSDictionary *job = nil;
+        __block NSString *file = nil;
         guest_on_main(5, ^{
             start_downloads();
             jobs = [[NSDictionary alloc] initWithDictionary:download_jobs copyItems:YES];
             job = identifier != nil ? jobs[identifier] : nil;
+            file = identifier != nil ? job_file(identifier) : nil;
             if (!list && !collect && job != nil) {
-                if (job[@"file"] != nil)
-                    [NSFileManager.defaultManager removeItemAtPath:job[@"file"] error:nil];
+                if ([job[@"state"] isEqual:@"running"])
+                    cancel_task(identifier);
+                [NSFileManager.defaultManager removeItemAtPath:file error:nil];
                 [download_jobs removeObjectForKey:identifier];
                 save_jobs();
             }
@@ -205,7 +282,8 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             NSMutableArray *out = [NSMutableArray array];
             for (NSString *key in jobs)
                 [out addObject:@{@"id": key, @"url": jobs[key][@"url"] ?: @"", @"state": jobs[key][@"state"] ?: @"",
-                        @"bytes": jobs[key][@"bytes"] ?: @0, @"error": jobs[key][@"error"] ?: [NSNull null]}];
+                        @"bytes": jobs[key][@"bytes"] ?: @0, @"error": jobs[key][@"error"] ?: [NSNull null],
+                        @"final_url": jobs[key][@"final_url"] ?: [NSNull null]}];
             guest_print_json(stdout_fd, @{@"downloads": out});
             return 0;
         }
@@ -222,7 +300,7 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return 1;
         }
         NSString *error = nil;
-        if (!guest_copy_into_guest([NSURL fileURLWithPath:job[@"file"]], argv[3], &error)) {
+        if (!guest_copy_into_guest([NSURL fileURLWithPath:file], argv[3], &error)) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
@@ -247,19 +325,42 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     NSString *file = output != NULL ? guest_string(output) :
             (url.lastPathComponent.length > 0 && ![url.lastPathComponent isEqualToString:@"/"] ?
                     url.lastPathComponent : @"download");
+    // A name taken from the URL never replaces an existing file (it could be
+    // .profile in the home directory); -o is an explicit choice.
+    if (output == NULL && guest_exists(file.UTF8String)) {
+        dprintf(stderr_fd, "%s: %s already exists; name the output with -o\n", name, file.UTF8String);
+        return GUEST_EXIT_USAGE;
+    }
     // Permission check point: capability "download", target the URL's host,
-    // after parsing and before the transfer starts.
-    NSString *identifier = [[NSUUID.UUID.UUIDString substringToIndex:8] lowercaseString];
+    // after parsing and before the transfer starts. Redirects are followed
+    // without asking; the final URL is in the result (final_url) for a
+    // broker that must compare hosts before the file is handed over.
+    NSString *identifier = NSUUID.UUID.UUIDString.lowercaseString;
     dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+    __block BOOL busy = NO;
     guest_on_main(5, ^{
         start_downloads();
-        download_jobs[identifier] = [@{@"url": url.absoluteString, @"state": @"running"} mutableCopy];
+        NSUInteger running = 0;
+        for (NSDictionary *job in download_jobs.allValues)
+            if ([job[@"state"] isEqual:@"running"])
+                running++;
+        if (running >= DOWNLOAD_RUNNING_LIMIT) {
+            busy = YES;
+            return;
+        }
+        download_jobs[identifier] = [@{@"url": url.absoluteString, @"state": @"running", @"started": NSDate.date}
+                mutableCopy];
         download_waiters[identifier] = finished;
         save_jobs();
         NSURLSessionDownloadTask *task = [downloads.session downloadTaskWithURL:url];
         task.taskDescription = identifier;
         [task resume];
     });
+    if (busy) {
+        dprintf(stderr_fd, "%s: %d downloads are already running; wait or --forget one\n", name,
+                DOWNLOAD_RUNNING_LIMIT);
+        return 1;
+    }
     if (!guest_wait(finished, timeout)) {
         // Still running: it continues in the background.
         guest_on_main(5, ^{
@@ -277,18 +378,23 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         dprintf(stderr_fd, "%s: %s\n", name, [job[@"error"] UTF8String] ?: "the download failed");
         return 1;
     }
+    __block NSString *stored = nil;
+    guest_on_main(5, ^{
+        stored = job_file(identifier);
+    });
     NSString *error = nil;
-    if (!guest_copy_into_guest([NSURL fileURLWithPath:job[@"file"]], file.UTF8String, &error)) {
+    // The guest's own bytes for -o, so a name that is not UTF-8 is kept.
+    if (!guest_copy_into_guest([NSURL fileURLWithPath:stored], output != NULL ? output : file.UTF8String, &error)) {
         dprintf(stderr_fd, "%s: %s (the download is kept as %s)\n", name, error.UTF8String, identifier.UTF8String);
         return 1;
     }
     guest_on_main(5, ^{
-        [NSFileManager.defaultManager removeItemAtPath:job[@"file"] error:nil];
+        [NSFileManager.defaultManager removeItemAtPath:stored error:nil];
         [download_jobs removeObjectForKey:identifier];
         save_jobs();
     });
     guest_print_json(stdout_fd, @{@"id": identifier, @"file": file, @"bytes": job[@"bytes"] ?: @0,
-            @"status": job[@"status"] ?: [NSNull null]});
+            @"status": job[@"status"] ?: [NSNull null], @"final_url": job[@"final_url"] ?: [NSNull null]});
     return 0;
 }
 

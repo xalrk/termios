@@ -36,6 +36,10 @@ NSString *guest_query_value(NSString *value);
 // bidi true also the bidirectional formatting characters; then shortens the
 // text to at most limit characters (0 for no limit).
 NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit);
+// For one field of a consent or confirmation prompt: controls, line breaks,
+// tabs and bidirectional characters become spaces or go, runs of spaces
+// collapse to one, and the text is shortened to limit characters (0: none).
+NSString *guest_clean_line(NSString *text, NSUInteger limit);
 // One JSON object with sorted keys and a trailing newline; an error object if
 // the value cannot be encoded.
 NSData *guest_json_line(NSDictionary *object);
@@ -43,6 +47,7 @@ NSData *guest_json_line(NSDictionary *object);
 // public name that resolves to such an address is not detected.
 bool guest_local_host(NSString *host);
 // "WIDTHxHEIGHT", each 100 to 4096.
+#define GUEST_VIEWPORT_MAX 1920
 bool guest_parse_viewport(const char *text, int *width, int *height);
 // key, code and keyCode for a key name (Enter, Tab, ArrowUp...) or a single
 // character; nil when unknown.

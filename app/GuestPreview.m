@@ -304,26 +304,11 @@ static NSString *const console_script =
         [self takeSnapshot];
         return;
     }
-    if (@available(iOS 14.0, *)) {
-        // Awaits a returned Promise; a script that is not an expression falls
-        // back to plain evaluation.
-        NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);", self.run.script];
-        [self.webView callAsyncJavaScript:body arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
-                completionHandler:^(id result, NSError *error) {
-            NSString *message = error.userInfo[@"WKJavaScriptExceptionMessage"];
-            if (error != nil && [message containsString:@"SyntaxError"]) {
-                [self.webView evaluateJavaScript:self.run.script completionHandler:^(id plain, NSError *plainError) {
-                    [self scriptFinished:plain error:plainError];
-                }];
-                return;
-            }
-            [self scriptFinished:result error:error];
-        }];
-        return;
-    }
-    [self.webView evaluateJavaScript:self.run.script completionHandler:^(id result, NSError *error) {
+    // Awaits a returned Promise when the script is an expression; it runs
+    // exactly once either way.
+    guest_web_evaluate(self.webView, self.run.script, ^(id result, NSError *error) {
         [self scriptFinished:result error:error];
-    }];
+    });
 }
 
 - (void)takeSnapshot {
