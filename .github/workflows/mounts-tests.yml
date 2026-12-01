@@ -16,6 +16,7 @@ on:
       - 'main.c'
       - 'xX_main_Xx.h'
       - 'tests/mounts/**'
+      - 'app/MountPointPolicy.h'
       - '.github/workflows/mounts-tests.yml'
 
 permissions:
@@ -51,6 +52,11 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             clang make meson ninja-build pkg-config git curl file tar \
             libsqlite3-dev libarchive-dev
+
+      - name: Check mount point rules
+        run: |
+          cc -Wall -Wextra -Werror -I app tests/mounts/mount-point-policy.c -o "$RUNNER_TEMP/mount-point-policy"
+          "$RUNNER_TEMP/mount-point-policy"
 
       - name: Build
         run: make build-arm64-linux
