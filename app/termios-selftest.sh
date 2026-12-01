@@ -346,10 +346,16 @@ c_clipboard() {
 clip_round_trip() {
     cat /dev/clipboard > "$W/clip.saved" 2>/dev/null
     marker="termios selftest $RUN é"
-    printf '%s' "$marker" > /dev/clipboard || { fail "write failed"; return; }
+    printf '%s' "$marker" > /dev/clipboard || { fail "device write failed"; return; }
     back=$(cat /dev/clipboard)
+    termios clipboard set -- "$marker command" 2> "$W/cmd.err"
+    set_status=$?
+    command_back=$(termios clipboard get 2>> "$W/cmd.err")
     cat "$W/clip.saved" > /dev/clipboard
-    if [ "$back" = "$marker" ]; then pass "wrote, read back and restored"; else fail "read back '$back'"; fi
+    if [ "$back" != "$marker" ]; then fail "the device read back '$back'"
+    elif [ "$set_status" -ne 0 ] || [ "$command_back" != "$marker command" ]; then
+        fail "termios clipboard: set exited $set_status, get printed '$command_back': $(head -c 120 "$W/cmd.err")"
+    else pass "device and command round trips agree; previous contents restored"; fi
 }
 
 c_pipe_exact() {
@@ -453,11 +459,14 @@ c_web_loopback_rule() {
     if ! termios web open --headless --session selftest-public https://example.com/ > "$W/cmd.out" 2>&1; then
         skip "no network for a public page: $(head -c 120 "$W/cmd.out")"; return
     fi
-    termios web --session selftest-public goto "$(URL second.html)" > "$W/cmd.out" 2>&1
-    code=$?
+    # The page itself tries to reach the loopback server; an explicit goto by
+    # the guest would be allowed.
+    termios web --session selftest-public eval "location.href = '$(URL second.html)'; 1" > /dev/null 2>&1
+    sleep 2
+    termios web --session selftest-public eval 'location.href' > "$W/cmd.out" 2>&1
     termios web --session selftest-public close > /dev/null 2>&1
-    if [ "$code" -eq 1 ] && grep -q blocked "$W/cmd.out"; then pass "public page cannot load the loopback page"
-    else fail "exit $code: $(head -c 200 "$W/cmd.out")"; fi
+    if grep -q 'example.com' "$W/cmd.out"; then pass "a public page cannot navigate to the loopback page"
+    else fail "the page moved: $(head -c 200 "$W/cmd.out")"; fi
 }
 c_preview() {
     need_server || { skip "no local server"; return; }
@@ -607,6 +616,7 @@ automatic() {
     check commands.brightness 15 expect 0 termios brightness
     check commands.sensor 30 expect 0 termios sensor
     check commands.clipboard 30 c_clipboard
+    check commands.features 15 expect_text 0 '"features"' termios info
 
     check policy.open-needs-url 15 expect 2 termios open
     check policy.open-refuses-shortcuts 15 expect 2 termios open -a 'shortcuts://run-shortcut?name=x'
@@ -623,6 +633,7 @@ automatic() {
     check policy.preview-refuses-file 15 expect 2 termios preview file:///etc/passwd
     check policy.web-no-session 15 expect 1 termios web --session no-such-session text
     check policy.serve-bad-port 15 expect 2 termios serve -p 0
+    check policy.clipboard-usage 15 expect 2 termios clipboard paste
     check policy.no-offload 15 expect 127 env NO_OFFLOAD=1 termios help
 
     check io.pipe-exact 30 c_pipe_exact

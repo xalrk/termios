@@ -6,7 +6,7 @@ exit statuses and cancellation rules are described.
 ## termios open, xdg-open
 
 ```sh
-termios open [-a] URL
+termios open [-a] [--] URL
 xdg-open [-a] URL
 ```
 
@@ -60,7 +60,7 @@ can read it.
 ## termios shortcut
 
 ```sh
-termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] NAME
+termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME
 ```
 
 Runs the shortcut called `NAME` in the Shortcuts app with the documented

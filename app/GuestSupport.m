@@ -2,6 +2,7 @@
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
+#include <pthread.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,28 @@ void guest_print_json(int fd, NSDictionary *object) {
     }
 }
 
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_users;
+static bool audio_recording;
+
+bool guest_audio_claim(bool recording) {
+    pthread_mutex_lock(&audio_lock);
+    bool ok = audio_users == 0 || (!recording && !audio_recording);
+    if (ok) {
+        audio_users++;
+        audio_recording = recording;
+    }
+    pthread_mutex_unlock(&audio_lock);
+    return ok;
+}
+
+void guest_audio_release(void) {
+    pthread_mutex_lock(&audio_lock);
+    if (audio_users > 0 && --audio_users == 0)
+        audio_recording = false;
+    pthread_mutex_unlock(&audio_lock);
+}
+
 NSData *guest_read_fd(int fd, size_t limit) {
     NSMutableData *data = [NSMutableData data];
     char buffer[GUEST_IO_CHUNK];
@@ -152,7 +175,11 @@ static UIWindow *foreground_window(bool *inactive) {
         if (scene.activationState != UISceneActivationStateForegroundActive ||
                 ![scene isKindOfClass:UIWindowScene.class])
             continue;
+        // Windows below the normal level (the headless web sessions) never
+        // present anything.
         for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
+            if (candidate.windowLevel < UIWindowLevelNormal)
+                continue;
             if (candidate.isKeyWindow || window == nil)
                 window = candidate;
         }
@@ -218,7 +245,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // Main-thread state: the first of finish and the timeout wins.
     __block int status = 0;
-    __block BOOL finished = NO, owner = NO;
+    __block BOOL finished = NO, owner = NO, verified = NO;
     __block UIViewController *shown = nil;
     void (^finish)(int) = ^(int result) {
         if (finished)
@@ -253,7 +280,9 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
                     dispatch_get_main_queue(), ^{
                 if (!finished && shown == presented && presented.presentingViewController == nil) {
                     finish(GUEST_EXIT_UI_FAILED);
+                    return;
                 }
+                verified = YES;
             });
         });
     });
@@ -263,6 +292,15 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GUEST_UI_POLL * NSEC_PER_SEC))) == 0)
             break;
         waited += GUEST_UI_POLL;
+        // An alert torn down from outside (another command dismissing what
+        // it was presented on) never calls its handlers; end the command
+        // instead of waiting for its timeout. Only alerts: other sheets may
+        // legitimately finish some time after they are dismissed.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!finished && verified && [shown isKindOfClass:UIAlertController.class] &&
+                    shown.presentingViewController == nil)
+                finish(GUEST_EXIT_UI_LOST);
+        });
         if (tick != NULL)
             tick();
         if (guest_cancelled() || (seconds > 0 && waited >= seconds)) {
@@ -306,6 +344,10 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
             break;
         case GUEST_EXIT_UI_FAILED:
             dprintf(stderr_fd, "%s: the system did not show the sheet\n", name);
+            status = 1;
+            break;
+        case GUEST_EXIT_UI_LOST:
+            dprintf(stderr_fd, "%s: the sheet was closed without an answer\n", name);
             status = 1;
             break;
     }

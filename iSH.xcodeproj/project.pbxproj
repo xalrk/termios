@@ -362,6 +362,7 @@
 		A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */; };
 		A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000052B7C3D2E1F0A9B801 /* GuestServe.m */; };
 		A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */; };
+		A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */; };
 		5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */; };
 /* End PBXBuildFile section */
 
@@ -923,6 +924,7 @@
 		A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDownload.m; sourceTree = "<group>"; };
 		A1000052B7C3D2E1F0A9B801 /* GuestServe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestServe.m; sourceTree = "<group>"; };
 		A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestFacts.m; sourceTree = "<group>"; };
+		A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestClipboard.m; sourceTree = "<group>"; };
 		5E1F7E50B7C3D2E1F0A9B801 /* SelfTest.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SelfTest.h; sourceTree = "<group>"; };
 		5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SelfTest.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -1498,6 +1500,7 @@
 				49FF844A2A06249F00850B7A /* ExceptionExfiltrator.m */,
 				4E5A11A6B7C3D2E1F0A9B801 /* GuestCommands.h */,
 				4E5A11A7B7C3D2E1F0A9B801 /* GuestCommands.m */,
+				A1000058B7C3D2E1F0A9B801 /* GuestClipboard.m */,
 				A1000052B7C3D2E1F0A9B801 /* GuestServe.m */,
 				A1000054B7C3D2E1F0A9B801 /* GuestFacts.m */,
 				A1000050B7C3D2E1F0A9B801 /* GuestDownload.m */,
@@ -2633,6 +2636,7 @@
 				4E5A11A4B7C3D2E1F0A9B801 /* NativeProgram.m in Sources */,
 				4E5A11A5B7C3D2E1F0A9B801 /* NativeRebind.c in Sources */,
 				4E5A11A8B7C3D2E1F0A9B801 /* GuestCommands.m in Sources */,
+				A1000059B7C3D2E1F0A9B801 /* GuestClipboard.m in Sources */,
 				A1000053B7C3D2E1F0A9B801 /* GuestServe.m in Sources */,
 				A1000055B7C3D2E1F0A9B801 /* GuestFacts.m in Sources */,
 				A1000051B7C3D2E1F0A9B801 /* GuestDownload.m in Sources */,

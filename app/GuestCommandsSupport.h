@@ -16,6 +16,7 @@
 // 5 is reserved for a request denied by policy.
 #define GUEST_EXIT_BUSY 6
 #define GUEST_EXIT_UI_FAILED 100 // internal: reported as 1
+#define GUEST_EXIT_UI_LOST 101   // internal: reported as 1
 #define GUEST_UI_DEFAULT_TIMEOUT 600
 
 // Handlers (legacy native offload signature).
@@ -48,9 +49,19 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+// Compiles the web sessions' content rules; call once at startup.
+void guest_web_prepare(void);
+@class WKWebView;
+// Main thread: runs a guest script once in the page's world (see GuestWeb.m).
+void guest_web_evaluate(WKWebView *view, NSString *script, void (^done)(id value, NSError *error));
 
 // Interface versions of the guest commands, by subcommand name.
 NSDictionary<NSString *, NSNumber *> *guest_command_versions(void);
+NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void);
+#define GUEST_FEATURES_VERSION 1
+// Commands refuse more arguments than this (status 2).
+#define GUEST_ARGUMENT_LIMIT 1024
 // Waits on a semaphore; seconds <= 0 waits without a limit. Returns false on
 // timeout, and early when a guest signal cancels the command.
 bool guest_wait(dispatch_semaphore_t semaphore, double seconds);
@@ -67,6 +78,11 @@ int guest_open_url(NSURL *url, double seconds);
 bool guest_stdout_is_terminal(void);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
+// The app's audio session has one kind of user at a time: speech (any number
+// of queued utterances) or one recording. A claim fails while the other kind,
+// or another recording, holds it; each successful claim is released once.
+bool guest_audio_claim(bool recording);
+void guest_audio_release(void);
 // Reads a host descriptor to the end, up to limit bytes; nil on error or overflow.
 NSData *guest_read_fd(int fd, size_t limit);
 
