@@ -195,6 +195,17 @@ fi
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
 
+# clone3 per the Linux ABI, and threads under musl and glibc (glibc starts
+# threads with clone3 only). The dynamic glibc binary needs the fakefs's libc.
+build regress_clone3
+check regress_clone3 'clone3: 0 failure(s)'
+build regress_threads
+check regress_threads 'threads: 0 failure(s)'
+build_glibc regress_threads_glibc_static regress_threads static
+check regress_threads_glibc_static 'threads: 0 failure(s)'
+build_glibc regress_threads_glibc_dynamic regress_threads dynamic
+LANES='native guest-fakefs' check regress_threads_glibc_dynamic 'threads: 0 failure(s)'
+
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
     exit 1

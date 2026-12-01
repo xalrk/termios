@@ -172,15 +172,23 @@ fail_free_mem:
     return err;
 }
 
-dword_t sys_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t ctid) {
-    STRACE("clone(0x%x, 0x%x, 0x%x, 0x%x, 0x%x)", flags, stack, ptid, tls, ctid);
-    if (flags & ~CSIGNAL_ & ~IMPLEMENTED_FLAGS) {
-        FIXME("unimplemented clone flags 0x%x", flags & ~CSIGNAL_ & ~IMPLEMENTED_FLAGS);
+#define CLONE_PIDFD_ 0x00001000
+// clone3-only flags, above the 32 bits clone() can pass
+#define CLONE_CLEAR_SIGHAND_ 0x100000000ULL
+#define CLONE_INTO_CGROUP_ 0x200000000ULL
+
+// The part clone() and clone3() share. flags holds clone3's 64-bit flags and
+// the exit signal in CSIGNAL; pidfd_addr is where CLONE_PIDFD stores the pidfd.
+static int_t do_clone(uint64_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t ctid, addr_t pidfd_addr) {
+    if ((dword_t) flags & ~CSIGNAL_ & ~(IMPLEMENTED_FLAGS | CLONE_PIDFD_)) {
+        FIXME("unimplemented clone flags 0x%x", (dword_t) flags & ~CSIGNAL_ & ~IMPLEMENTED_FLAGS);
         return _EINVAL;
     }
     if (flags & CLONE_SIGHAND_ && !(flags & CLONE_VM_))
         return _EINVAL;
     if (flags & CLONE_THREAD_ && !(flags & CLONE_SIGHAND_))
+        return _EINVAL;
+    if ((flags & CLONE_PIDFD_) && (flags & (CLONE_THREAD_ | CLONE_DETACHED_)))
         return _EINVAL;
 
     struct task *task = task_create_(current);
@@ -198,6 +206,27 @@ dword_t sys_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t c
         return err;
     }
     CPU_RETVAL(task->cpu) = 0;
+    if (flags & CLONE_CLEAR_SIGHAND_) {
+        // Like Linux's flush_signal_handlers(): every handler goes back to
+        // SIG_DFL, ignored signals stay ignored. The sighand is the child's
+        // own copy (CLONE_SIGHAND is refused with this flag).
+        for (int sig = 0; sig < NUM_SIGS; sig++) {
+            struct sigaction_ *action = &task->sighand->action[sig];
+            if (action->handler != SIG_IGN_)
+                *action = (struct sigaction_) {.handler = SIG_DFL_};
+        }
+    }
+    if (flags & CLONE_PIDFD_) {
+        // Made before the child runs, so it names the child even if the
+        // child has already exited by the time the caller looks.
+        int_t pidfd = sys_pidfd_open(task->pid, 0);
+        if (pidfd < 0 || user_put(pidfd_addr, pidfd)) {
+            if (pidfd >= 0)
+                f_close(pidfd);
+            task_discard_unstarted(task);
+            return pidfd < 0 ? pidfd : _EFAULT;
+        }
+    }
 
     struct vfork_info vfork;
     if (flags & CLONE_VFORK_) {
@@ -242,6 +271,14 @@ dword_t sys_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t c
     return pid;
 }
 
+dword_t sys_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, addr_t ctid) {
+    STRACE("clone(0x%x, 0x%x, 0x%x, 0x%x, 0x%x)", flags, stack, ptid, tls, ctid);
+    // clone() has one pointer for both the parent's tid and the pidfd.
+    if ((flags & CLONE_PIDFD_) && (flags & CLONE_PARENT_SETTID_))
+        return _EINVAL;
+    return do_clone(flags, stack, ptid, tls, ctid, ptid);
+}
+
 struct clone_args_ {
     qword_t flags;
     qword_t pidfd;
@@ -256,29 +293,66 @@ struct clone_args_ {
     qword_t cgroup;
 };
 
+// Sizes of the published struct clone_args versions: 64 (Linux 5.3), 80 (adds
+// set_tid and set_tid_size, 5.5) and 88 (adds cgroup, 5.7).
+#define CLONE_ARGS_SIZE_VER0 64
+#define CLONE_ARGS_SIZE_VER2 88
+
 dword_t sys_clone3(addr_t args_addr, size_t size) {
     STRACE("clone3(%#llx, %llu)", (unsigned long long)args_addr, (unsigned long long)size);
 
-    if (size < offsetof(struct clone_args_, exit_signal) + sizeof(qword_t))
+    // As Linux's copy_struct_from_user: smaller than the first version is
+    // EINVAL; a newer, larger struct is fine as long as everything this
+    // kernel does not know is zero, else E2BIG.
+    if (size < CLONE_ARGS_SIZE_VER0)
         return _EINVAL;
-    if (size > sizeof(struct clone_args_))
-        size = sizeof(struct clone_args_);
-
+    if (size > PAGE_SIZE)
+        return _E2BIG;
     struct clone_args_ args = {};
-    if (user_read(args_addr, &args, size))
+    size_t known = size < sizeof(args) ? size : sizeof(args);
+    if (user_read(args_addr, &args, known))
         return _EFAULT;
+    for (size_t off = known; off < size; off++) {
+        char byte;
+        if (user_get(args_addr + off, byte))
+            return _EFAULT;
+        if (byte != 0)
+            return _E2BIG;
+    }
 
-    if (args.pidfd != 0 || args.set_tid != 0 || args.set_tid_size != 0 || args.cgroup != 0)
+    // clone3_args_valid(). The pidfd, child_tid and parent_tid words are only
+    // used with their flags (glibc fills them in regardless).
+    uint64_t flags = args.flags;
+    if (flags & ~(0xffffffffULL | CLONE_CLEAR_SIGHAND_ | CLONE_INTO_CGROUP_))
         return _EINVAL;
-    if (args.exit_signal & ~0xffULL)
+    if (flags & (CLONE_DETACHED_ | CSIGNAL_))
         return _EINVAL;
+    if ((flags & CLONE_SIGHAND_) && (flags & CLONE_CLEAR_SIGHAND_))
+        return _EINVAL;
+    // Linux takes 1..64; iSH has no slot for signal 64.
+    if (args.exit_signal & ~(uint64_t) CSIGNAL_ || args.exit_signal >= NUM_SIGS)
+        return _EINVAL;
+    if ((flags & (CLONE_THREAD_ | CLONE_PARENT_)) && args.exit_signal != 0)
+        return _EINVAL;
+    if ((args.stack == 0) != (args.stack_size == 0))
+        return _EINVAL;
+    if (args.set_tid_size > 32 /* MAX_PID_NS_LEVEL */ ||
+            (args.set_tid == 0) != (args.set_tid_size == 0))
+        return _EINVAL;
+    // Choosing the child's pid needs CAP_CHECKPOINT_RESTORE on Linux; iSH
+    // cannot choose pids at all, so it refuses as for an unprivileged caller.
+    if (args.set_tid_size != 0)
+        return _EPERM;
+    // There are no cgroup2 directories to name, so no descriptor is one.
+    if (flags & CLONE_INTO_CGROUP_)
+        return _EBADF;
 
-    addr_t stack = (addr_t) args.stack;
-    if (args.stack_size != 0)
-        stack += (addr_t) args.stack_size;
-
-    dword_t flags = (dword_t) args.flags | (dword_t) args.exit_signal;
-    return sys_clone(flags, stack, (addr_t) args.parent_tid, (addr_t) args.tls, (addr_t) args.child_tid);
+    // clone3 takes the lowest address and size of the stack; clone wants
+    // the initial stack pointer.
+    addr_t stack = (addr_t) (args.stack + args.stack_size);
+    return do_clone((flags & ~CLONE_INTO_CGROUP_) | args.exit_signal, stack,
+            (addr_t) args.parent_tid, (addr_t) args.tls, (addr_t) args.child_tid,
+            (addr_t) args.pidfd);
 }
 
 dword_t sys_fork() {
