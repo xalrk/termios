@@ -71,11 +71,6 @@ jobs:
       - name: Build
         run: make -C "$EMU" build-arm64-linux
 
-      - name: Build with system call tracing
-        run: |
-          CC=clang meson setup "$EMU/build-strace" -Dguest_arch=arm64 -Dlog=strace --buildtype=release
-          ninja -C "$EMU/build-strace" ish
-
       - name: Create Alpine fakefs
         run: |
           set -eu
@@ -116,9 +111,8 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ISH_STRACE="$EMU/build-strace/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
             bash tools/inbound/tests/trace-multiplexers.sh
-          cat "$WORK/traces/index.txt"
 
       - name: Upload logs
         if: always()

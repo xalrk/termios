@@ -1,36 +1,48 @@
 #!/usr/bin/env bash
-# Run tmux, screen, dtach and abduco attached to a terminal under a CLI built
-# with -Dlog=strace, keeping each trace for diagnosis.
+# Run tmux, screen, dtach and abduco attached to a terminal with every guest
+# system call traced (ISH_SYSTRACE=1), and summarise the calls that failed.
 #
-# Environment: ISH_STRACE (traced ish binary), FAKEFS (Alpine fakefs with the
-# multiplexers installed), OUT (directory for the traces).
+# Environment: ISH (ish binary), FAKEFS (Alpine fakefs with the multiplexers
+# installed), OUT (directory for the results).
+#
+# The terminal is the CLI's console, as in the app; the trace goes to the
+# host's standard error, kept apart from the terminal output.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-ISH_STRACE=$(realpath "${ISH_STRACE:?}")
+ISH=$(realpath "${ISH:?}")
 FAKEFS=$(realpath "${FAKEFS:?}")
 OUT=${OUT:?}
 mkdir -p "$OUT"
+OUT=$(realpath "$OUT")
 export TERM=xterm-256color
 
 # run NAME SECONDS KEYS GUEST-COMMAND: start the command on a terminal, type
-# KEYS after a pause, stop after SECONDS.
+# KEYS halfway through, stop after SECONDS.
 run() {
     local name=$1 t=$2 keys=$3 cmd=$4 in=$OUT/$1.in
     rm -f "$in"; mkfifo "$in"
-    : > "$OUT/$name.trace"
-    python3 -I "$HERE/ptyrun.py" "$in" "$OUT/$name.trace" -- \
-        timeout -k 5 "$t" "$ISH_STRACE" -f "$FAKEFS" /bin/sh -c "cd /root; $cmd; echo exit-status=\$?" &
+    : > "$OUT/$name.screen"
+    ISH_SYSTRACE=1 python3 -I "$HERE/ptyrun.py" "$in" "$OUT/$name.screen" -- \
+        sh -c 'exec 2> "$1"; shift; exec "$@"' sh "$OUT/$name.trace" \
+        timeout -k 5 "$t" "$ISH" -f "$FAKEFS" /bin/sh -c "cd /root; $cmd; echo exit-status=\$?" &
     local p=$!
     sleep $((t / 2))
     [ -n "$keys" ] && printf '%b' "$keys" > "$in"
     wait "$p"
-    echo "$name: ptyrun exit $?" >> "$OUT/index.txt"
-    # Keep traces small enough to upload: the start, and every failing call.
-    grep -c . "$OUT/$name.trace" >> "$OUT/index.txt"
+    python3 -I "$HERE/systrace-errors.py" "$OUT/$name.trace" > "$OUT/$name.errors"
+    {
+        echo "== $name"
+        tr -d '\r' < "$OUT/$name.screen" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep -v '^\s*$' | tail -n 8
+        echo "-- failing system calls"
+        head -n 25 "$OUT/$name.errors"
+    } >> "$OUT/summary.txt"
+    gzip -f "$OUT/$name.trace"
 }
 
+: > "$OUT/summary.txt"
 run tmux-attached 120 'echo typed-into-tmux\r' 'tmux new-session -s trace'
 run tmux-detached 90 '' 'tmux new-session -d -s trace2 "sleep 30"; tmux ls; tmux kill-server'
 run screen-attached 120 'echo typed-into-screen\r' 'screen -S trace'
 run dtach-attached 90 'echo typed-into-dtach\r' 'dtach -c /tmp/trace.dtach -z sh'
 run abduco-attached 90 'echo typed-into-abduco\r' 'abduco -c trace sh'
+cat "$OUT/summary.txt"
