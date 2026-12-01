@@ -124,7 +124,7 @@ async function main() {
 
         const clear = () => devtools.evaluate('window.__messages.length = 0');
         const write = (data) => devtools.evaluate(`exports.write(${JSON.stringify(data)})`);
-        const inputs = async () => (await named('sendInput')).join('');
+        const inputs = async () => (await messages()).filter(([n]) => n === 'sendInput' || n === 'sendBinary').map(([, body]) => body).join('');
         const props = async (name) => (await named('propUpdate')).filter(([n]) => n === name).map(([, v]) => v);
 
         async function check(name, body) {
@@ -149,6 +149,22 @@ async function main() {
             const rect = document.querySelector('.xterm-screen').getBoundingClientRect();
             return [rect.left + (${col} + 0.5) * w, rect.top + (${row} + 0.5) * h, h];
         })()`);
+
+        await check('grid size matches the formula in app/TerminalGeometry.h', async () => {
+            const [expected, actual] = await devtools.evaluate(`(() => {
+                const canvas = document.createElement('canvas').getContext('2d');
+                canvas.font = '12px ' + ${JSON.stringify('"JetBrainsMono Nerd Font Mono", "FiraCode Nerd Font Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, monospace')};
+                const m = canvas.measureText('W');
+                const scale = window.devicePixelRatio || 1;
+                const cellWidth = Math.floor(m.width * scale) / scale;
+                const cellHeight = Math.ceil((m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) * scale) / scale;
+                const view = document.getElementById('terminal');
+                const cols = Math.max(2, Math.floor(Math.floor(view.clientWidth) / cellWidth));
+                const rows = Math.max(1, Math.floor(Math.floor(view.clientHeight) / cellHeight));
+                return [[cols, rows], exports.getSize()];
+            })()`);
+            expectEqual(actual, expected, 'cols and rows');
+        });
 
         await check('hidden textarea cannot take typing', async () => {
             expectEqual(await devtools.evaluate('document.querySelector(".xterm-helper-textarea").readOnly'), true, 'readOnly');
@@ -194,6 +210,11 @@ async function main() {
             await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
             await devtools.evaluate(`exports.applicationScroll(${h}, ${x}, ${y})`);
             expectEqual(await inputs(), `${ESC}[<64;10;5M${ESC}[<65;10;5M`, 'wheel reports');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await devtools.evaluate(`exports.applicationScroll(${-h}, ${x}, ${y})`);
+            expectEqual(await inputs(), `${ESC}[M${String.fromCharCode(32 + 64, 32 + 10, 32 + 5)}`, 'default encoding wheel report');
             await write(`${ESC}[?1006l${ESC}[?1000l`);
             await waitFor('applicationScroll off', async () => (await props('applicationScroll')).includes(false));
         });
@@ -243,6 +264,119 @@ async function main() {
             expectEqual(await devtools.evaluate(`exports.linkAt(${x2}, ${y2})`), null, 'no link');
             const [x3, y3] = await cellPoint(2, 1);
             expectEqual(await devtools.evaluate(`exports.linkAt(${x3}, ${y3})`), 'https://osc.example/x', 'OSC 8');
+        });
+
+        await check('Unicode widths follow grapheme clusters', async () => {
+            const widths = [
+                ['a', 1],
+                ['\u6f22\u5b57', 4],                     // CJK
+                ['\u2500\u2502\u250c', 3],               // box drawing
+                ['e\u0301', 1],                           // combining acute
+                ['\u{1F642}', 2],                         // emoji
+                ['\u{1F468}\u200d\u{1F469}\u200d\u{1F467}', 2], // ZWJ family
+                ['\u{1F1EF}\u{1F1F5}', 2],                // flag
+                ['\u2764\ufe0f', 2],                      // emoji presentation selector
+                ['\u2714', 1],                            // text presentation
+                ['\u{1F44D}\u{1F3FD}', 2],                // skin tone modifier
+            ];
+            for (const [text, width] of widths) {
+                const utf8 = Buffer.from(text, 'utf8').toString('latin1');
+                await write(`${ESC}[2J${ESC}[H${utf8}`);
+                await settle();
+                const [x] = await devtools.evaluate('exports.cursorPosition()');
+                expectEqual(x, width, `width of ${JSON.stringify(text)}`);
+            }
+        });
+
+        await check('keyboard protocols are negotiated on request', async () => {
+            await write(`${ESC}[?u`);
+            await waitFor('kitty query reply', async () => (await inputs()) === `${ESC}[?0u`);
+            await clear();
+            await write(`${ESC}[>1u${ESC}[?u`);
+            await waitFor('kitty flags', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await waitFor('kitty reply', async () => (await inputs()) === `${ESC}[?1u`);
+            await write(`${ESC}[?1049h`);
+            await waitFor('alternate screen flags', async () => (await props('kittyKeyboardFlags')).includes(0));
+            await write(`${ESC}[>5u`);
+            await waitFor('alternate flags', async () => (await props('kittyKeyboardFlags')).includes(5));
+            await clear();
+            await write(`${ESC}[?1049l`);
+            await waitFor('main flags back', async () => (await props('kittyKeyboardFlags')).includes(1));
+            await write(`${ESC}[>4;2m`);
+            await waitFor('modifyOtherKeys', async () => (await props('modifyOtherKeys')).includes(2));
+            await write(`${ESC}[?4m`);
+            await waitFor('modifyOtherKeys reply', async () => (await inputs()).includes(`${ESC}[>4;2m`));
+            await clear();
+            await write(`${ESC}c`);
+            await waitFor('reset', async () => (await props('kittyKeyboardFlags')).includes(0) &&
+                (await props('modifyOtherKeys')).includes(0));
+            // SGR and cursor restore are untouched.
+            await write(`${ESC}[1mbold${ESC}[0m${ESC}[u`);
+            await settle();
+            expectEqual(await inputs(), '', 'no reply');
+        });
+
+        await check('write settles only after the data is parsed', async () => {
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+            const position = await devtools.evaluate(`(async () => {
+                const chunk = 'y'.repeat(16384);
+                for (let i = 0; i < 64; i++)
+                    await exports.write(chunk);
+                await exports.write('${ESC}[2J${ESC}[3;7H');
+                return exports.cursorPosition();
+            })()`);
+            expectEqual(position, [6, 2], 'cursor after the last chunk');
+        });
+
+        await check('a tap clicks when mouse reporting is on, and only then', async () => {
+            await devtools.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
+            const tap = async (x, y) => {
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+                await devtools.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+                await settle();
+            };
+            const [x, y] = await cellPoint(4, 2);
+            await tap(x, y);
+            expectEqual(await inputs(), '', 'no click without mouse reporting');
+            expectEqual((await named('focus')).length, 1, 'tap still focuses');
+            await write(`${ESC}[?1000h${ESC}[?1006h`);
+            await settle();
+            await clear();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[<0;5;3M${ESC}[<0;5;3m`, 'SGR click');
+            await clear();
+            await write(`${ESC}[?1006l`);
+            await settle();
+            await tap(x, y);
+            expectEqual(await inputs(), `${ESC}[M ${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}${ESC}[M#${String.fromCharCode(32 + 5)}${String.fromCharCode(32 + 3)}`, 'X10 encoding click');
+            await write(`${ESC}[?1000l`);
+            await settle();
+        });
+
+        await check('the screen serializes and restores with a marker line', async () => {
+            await write(`${ESC}[2J${ESC}[H${ESC}[31mred line${ESC}[0m\r\nplain line\r\n`);
+            await settle();
+            const snapshot = await devtools.evaluate('exports.serialize(100)');
+            if (!snapshot.includes('red line') || !snapshot.includes('plain line') || !snapshot.includes(`${ESC}[31m`))
+                throw new Error(`snapshot lacks the screen: ${JSON.stringify(snapshot)}`);
+            await write(`${ESC}c`);
+            await settle();
+            await clear();
+            await devtools.evaluate(`exports.restore(${JSON.stringify(snapshot + `${ESC}[6n`)}, 'Session ended\u0007 at 10:00')`);
+            await settle();
+            const text = await devtools.evaluate('exports.serialize(100)');
+            if (!text.includes('red line') || !text.includes('-- Session ended  at 10:00 --'))
+                throw new Error(`restored screen is wrong: ${JSON.stringify(text)}`);
+            expectEqual(await inputs(), '', 'no answers to restored queries');
+            // The alternate screen and modes are not part of a snapshot.
+            await write(`${ESC}[?2004h${ESC}[?1049hALT`);
+            await settle();
+            const withAlt = await devtools.evaluate('exports.serialize(100)');
+            if (withAlt.includes('ALT') || withAlt.includes('2004'))
+                throw new Error('snapshot includes the alternate screen or modes');
+            await write(`${ESC}[?1049l${ESC}[?2004l`);
+            await settle();
         });
 
         await check('application cursor mode is reported', async () => {

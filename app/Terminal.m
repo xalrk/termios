@@ -37,6 +37,9 @@ typedef struct linux_tty *tty_t;
 @property DelayedUITask *refreshTask;
 @property BOOL applicationCursor;
 @property BOOL applicationScroll;
+@property unsigned kittyKeyboardFlags;
+@property int modifyOtherKeys;
+@property BOOL bracketedPaste;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
 @property (nonatomic) NSMutableData *pendingInput;
@@ -47,6 +50,11 @@ typedef struct linux_tty *tty_t;
 @property (nonatomic) NSMutableData *replayData;
 @property (nonatomic) BOOL replayTrimmed;
 @property (nonatomic) BOOL needsReplay;
+@property (nonatomic, copy) NSString *pendingSnapshot;
+@property (nonatomic, copy) NSString *pendingSnapshotNote;
+// Bumped when the web content process restarts, so a write still in flight
+// to the old page does not release the next one early
+@property (nonatomic) NSUInteger outputGeneration;
 @property (nonatomic) int lastWindowCols;
 @property (nonatomic) int lastWindowRows;
 
@@ -72,6 +80,8 @@ typedef struct linux_tty *tty_t;
     return [super canPerformAction:action withSender:sender];
 }
 @end
+
+NSString *(^TerminalPreviousRunEndDescription)(void) = nil;
 
 @implementation Terminal
 @synthesize webView = _webView;
@@ -129,6 +139,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         [config.userContentController addScriptMessageHandler:self name:@"load"];
         [config.userContentController addScriptMessageHandler:self name:@"log"];
         [config.userContentController addScriptMessageHandler:self name:@"sendInput"];
+        [config.userContentController addScriptMessageHandler:self name:@"sendBinary"];
         [config.userContentController addScriptMessageHandler:self name:@"resize"];
         [config.userContentController addScriptMessageHandler:self name:@"propUpdate"];
         [config.userContentController addScriptMessageHandler:self name:@"clipboardWrite"];
@@ -166,6 +177,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     NSLog(@"terminal web content process terminated, reloading");
     self.loaded = NO;
     self.needsReplay = YES;
+    self.outputGeneration++;
 #if !ISH_LINUX
     lock(&_dataLock);
     _outputInProgress = NO;
@@ -263,6 +275,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     if ([message.name isEqualToString:@"load"]) {
         NSLog(@"terminal frontend loaded");
         self.loaded = YES;
+        [self flushPendingSnapshot];
         if (self.needsReplay) {
             self.needsReplay = NO;
             [self replayOutput];
@@ -286,6 +299,13 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         if (data == nil)
             return;
         [self sendInput:data];
+    } else if ([message.name isEqualToString:@"sendBinary"]) {
+        // One byte per character, as xterm.js sends default-encoding mouse reports
+        if (![message.body isKindOfClass:NSString.class])
+            return;
+        NSData *data = [message.body dataUsingEncoding:NSISOLatin1StringEncoding];
+        if (data != nil)
+            [self sendInput:data];
     } else if ([message.name isEqualToString:@"resize"]) {
         [self syncWindowSize];
     } else if ([message.name isEqualToString:@"clipboardWrite"]) {
@@ -301,6 +321,12 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         NSString *property = body[0];
         if ([property isEqualToString:@"applicationCursor"] && [body[1] isKindOfClass:NSNumber.class])
             self.applicationCursor = [body[1] boolValue];
+        else if ([property isEqualToString:@"kittyKeyboardFlags"] && [body[1] isKindOfClass:NSNumber.class])
+            self.kittyKeyboardFlags = [body[1] unsignedIntValue];
+        else if ([property isEqualToString:@"bracketedPaste"] && [body[1] isKindOfClass:NSNumber.class])
+            self.bracketedPaste = [body[1] boolValue];
+        else if ([property isEqualToString:@"modifyOtherKeys"] && [body[1] isKindOfClass:NSNumber.class])
+            self.modifyOtherKeys = [body[1] intValue];
         else if ([property isEqualToString:@"applicationScroll"] && [body[1] isKindOfClass:NSNumber.class] &&
                  self.applicationScroll != [body[1] boolValue])
             self.applicationScroll = [body[1] boolValue];
@@ -344,6 +370,53 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         });
 #endif
     }];
+}
+
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows {
+#if !ISH_LINUX
+    tty_t tty;
+    @synchronized (self) {
+        tty = _tty;
+        if (tty == NULL || _lastWindowCols != 0 || columns <= 0 || rows <= 0)
+            return;
+        _lastWindowCols = columns;
+        _lastWindowRows = rows;
+    }
+    lock(&tty->lock);
+    tty_set_winsize(tty, (struct winsize_) {.col = columns, .row = rows});
+    unlock(&tty->lock);
+#endif
+}
+
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *))completion {
+    if (!self.loaded) {
+        completion(nil);
+        return;
+    }
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.serialize?.(%d) ?? null", maxLines]
+                   completionHandler:^(id result, NSError *error) {
+        completion(error == nil && [result isKindOfClass:NSString.class] ? result : nil);
+    }];
+}
+
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note {
+    self.pendingSnapshot = snapshot;
+    self.pendingSnapshotNote = note;
+    if (self.loaded)
+        [self flushPendingSnapshot];
+}
+
+// Runs before the first output is sent to a newly loaded page.
+- (void)flushPendingSnapshot {
+    if (self.pendingSnapshot == nil)
+        return;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@[self.pendingSnapshot, self.pendingSnapshotNote ?: @""] options:0 error:nil];
+    self.pendingSnapshot = nil;
+    self.pendingSnapshotNote = nil;
+    if (json == nil)
+        return;
+    NSString *args = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.restore?.apply(null, %@)", args] completionHandler:nil];
 }
 
 - (void)setEnableVoiceOverAnnounce:(BOOL)enableVoiceOverAnnounce {
@@ -519,10 +592,17 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 
     [self rememberOutput:data];
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:@[dataString ?: @""] options:0 error:nil];
-    NSString *jsonArgs = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
-    NSString *jsToEvaluate = [NSString stringWithFormat:@"exports.write.apply(null, %@)", jsonArgs ?: @"[\"\"]"];
-    [self.webView evaluateJavaScript:jsToEvaluate completionHandler:^(id result, NSError *error) {
+    NSUInteger generation = self.outputGeneration;
+    // The xterm.js bridge returns a promise that settles when the data has
+    // been parsed; waiting for it is the flow control between the guest and
+    // the web view.
+    [self.webView callAsyncJavaScript:@"return await exports.write(data);"
+                            arguments:@{@"data": dataString ?: @""}
+                              inFrame:nil
+                       inContentWorld:WKContentWorld.pageWorld
+                    completionHandler:^(id result, NSError *error) {
+        if (generation != self.outputGeneration)
+            return;
         BOOL needsRefresh = NO;
 #if !ISH_LINUX
         lock(&self->_dataLock);

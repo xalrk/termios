@@ -32,6 +32,13 @@ enum OverrideAppearance {
 // Takes the sticky Control and Alt keys of the bar as TerminalMod* flags,
 // releasing them unless they are being held down.
 - (unsigned)consumeStickyModifiers;
+// The grid the web view's terminal will fit into a view of this size, from
+// the current font preferences; NO if it cannot be worked out.
++ (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
+                    columns:(int *)columns rows:(int *)rows;
+// Sends one character with modifiers in the program's keyboard protocol;
+// NO if text is not a single character.
+- (BOOL)sendCharacter:(NSString *)text modifiers:(unsigned)modifiers;
 // Sends the sequence for a key, without applying the sticky keys.
 - (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers;
 

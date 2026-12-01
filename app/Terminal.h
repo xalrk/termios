@@ -10,6 +10,11 @@
 
 struct tty;
 
+// How the previous run of the app ended, for the line under a restored
+// screen, e.g. "iOS closed the app". Whatever records that can set this at
+// launch; nil, or a nil result, means unknown.
+extern NSString *(^TerminalPreviousRunEndDescription)(void);
+
 @interface Terminal : NSObject
 
 + (Terminal *)terminalWithType:(int)type number:(int)number;
@@ -25,6 +30,15 @@ struct tty;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
+// Gives the guest a window size before the web view can report one, so the
+// first program does not start with a 0x0 window. Ignored once a size is set.
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows;
+
+// The screen and up to maxLines of scrollback as escape sequences, or nil.
+- (void)serializeWithScrollback:(int)maxLines completion:(void (^)(NSString *snapshot))completion;
+// Shows a snapshot from serializeWithScrollback: and a note line under it,
+// before any output from the guest.
+- (void)restoreSnapshot:(NSString *)snapshot note:(NSString *)note;
 
 - (NSString *)arrow:(char)direction;
 // Whether the program turned on application cursor keys (DECCKM)
@@ -32,6 +46,12 @@ struct tty;
 // Whether the program handles scrolling itself, because it turned on mouse
 // reporting or is on the alternate screen. Use KVO on this
 @property (readonly) BOOL applicationScroll;
+// Keyboard protocols the program asked for: kitty keyboard flags of the
+// active screen and xterm's modifyOtherKeys level
+@property (readonly) unsigned kittyKeyboardFlags;
+@property (readonly) int modifyOtherKeys;
+// Whether the program turned on bracketed paste (DECSET 2004)
+@property (readonly) BOOL bracketedPaste;
 
 // Make this terminal no longer be the singleton terminal with its type and number. Will happen eventually if all references go away, but sometimes you want it to happen now.
 - (void)destroy;

@@ -13,6 +13,7 @@
 #import "UserPreferences.h"
 #import "iOSFS.h"
 #import "MountsViewController.h"
+#import "TerminalKeyBar.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
 
@@ -26,6 +27,7 @@
 @property (weak, nonatomic) IBOutlet UITableViewCell *sendFeedback;
 
 @property (weak, nonatomic) IBOutlet UITableViewCell *mountsCell;
+@property (weak, nonatomic) IBOutlet UITableViewCell *keyBarCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *exportContainerCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *resetMountsCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *resetRootfsCell;
@@ -101,6 +103,8 @@
         [UIApplication openURL:@"https://github.com/rcarmo/ios-linuxkit/issues"];
     } else if (cell == self.mountsCell) {
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
+    } else if (cell == self.keyBarCell) {
+        [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
     } else if (cell == self.exportContainerCell) {
         // copy the files to the app container so they can be extracted from iTunes file sharing
         NSURL *container = ContainerURL();

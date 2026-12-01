@@ -99,7 +99,109 @@ const TerminalBridgeHelpers = (() => {
         return null;
     }
 
-    return {preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining};
+    // Keyboard protocols a program can ask for: the kitty keyboard protocol
+    // (CSI > u push, CSI < u pop, CSI = u set, CSI ? u query; one stack per
+    // screen) and xterm's modifyOtherKeys (CSI > 4 ; level m). The native key
+    // path encodes keys from the active state (app/TerminalKeys.h).
+    const KITTY_SUPPORTED = 0b101; // disambiguate, alternate keys
+    const KITTY_STACK_LIMIT = 16;
+
+    function createKeyboardProtocol() {
+        return {kitty: {normal: [0], alternate: [0]}, modifyOtherKeys: 0};
+    }
+
+    function firstParam(params, index, fallback) {
+        const value = params?.[index];
+        const number = Array.isArray(value) ? value[0] : value;
+        return Number.isInteger(number) && number >= 0 ? number : fallback;
+    }
+
+    function kittyStack(state, screen) {
+        return state.kitty[screen === 'alternate' ? 'alternate' : 'normal'];
+    }
+
+    function kittyFlags(state, screen) {
+        const stack = kittyStack(state, screen);
+        return stack[stack.length - 1] || 0;
+    }
+
+    // Handles CSI <prefix> ... u. Returns the reply to send, or ''.
+    function kittyKeyboardCsi(state, prefix, params, screen) {
+        const stack = kittyStack(state, screen);
+        switch (prefix) {
+            case '>':
+                stack.push(firstParam(params, 0, 0) & KITTY_SUPPORTED);
+                if (stack.length > KITTY_STACK_LIMIT)
+                    stack.shift();
+                return '';
+            case '<': {
+                const count = Math.max(1, firstParam(params, 0, 1));
+                if (count >= stack.length)
+                    stack.splice(0, stack.length, 0);
+                else
+                    stack.length -= count;
+                return '';
+            }
+            case '=': {
+                const flags = firstParam(params, 0, 0) & KITTY_SUPPORTED;
+                const mode = firstParam(params, 1, 1) || 1;
+                const top = stack.length - 1;
+                if (mode === 1)
+                    stack[top] = flags;
+                else if (mode === 2)
+                    stack[top] |= flags;
+                else if (mode === 3)
+                    stack[top] &= ~flags;
+                return '';
+            }
+            case '?':
+                return `\x1b[?${kittyFlags(state, screen)}u`;
+            default:
+                return '';
+        }
+    }
+
+    // Handles CSI > Pp ; Pv m, CSI > Pp n and CSI ? Pp m for Pp = 4.
+    // Returns the reply to send, '' for none, or null for another Pp.
+    function modifyOtherKeysCsi(state, prefix, final, params) {
+        if (firstParam(params, 0, -1) !== 4)
+            return null;
+        if (prefix === '>' && final === 'm')
+            state.modifyOtherKeys = Math.min(2, firstParam(params, 1, 0));
+        else if (prefix === '>' && final === 'n')
+            state.modifyOtherKeys = 0;
+        else if (prefix === '?' && final === 'm')
+            return `\x1b[>4;${state.modifyOtherKeys}m`;
+        return '';
+    }
+
+    // Whether a touch from start to end is a tap: one finger, short, still.
+    function isTap(start, end, maxMove = 10, maxDuration = 500) {
+        if (!start || !end)
+            return false;
+        return Math.hypot(end.x - start.x, end.y - start.y) <= maxMove && end.time - start.time <= maxDuration;
+    }
+
+    // The 0-based viewport cell under a point, clamped to the grid, with the
+    // point in pixels from the screen's top left (for SGR pixel mode).
+    function cellAtPoint(x, y, rect, cellWidth, cellHeight, cols, rows) {
+        if (!rect || !(cellWidth > 0) || !(cellHeight > 0) || !Number.isFinite(x) || !Number.isFinite(y))
+            return null;
+        const px = Math.max(0, x - rect.left);
+        const py = Math.max(0, y - rect.top);
+        return {
+            col: Math.max(0, Math.min(cols - 1, Math.floor(px / cellWidth))),
+            row: Math.max(0, Math.min(rows - 1, Math.floor(py / cellHeight))),
+            x: Math.round(px),
+            y: Math.round(py),
+        };
+    }
+
+    return {
+        isTap, cellAtPoint,
+        preparePaste, wantsApplicationScroll, scrollLines, parseOsc52, linkContaining,
+        createKeyboardProtocol, kittyKeyboardCsi, kittyFlags, modifyOtherKeysCsi,
+    };
 })();
 
 if (typeof module === 'object' && module.exports)
@@ -125,7 +227,7 @@ if (typeof module === 'object' && module.exports)
     };
 
     const terminalElement = document.getElementById('terminal');
-    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon } = window.xtermModules || {};
+    const { Terminal, FitAddon, WebLinksAddon, LigaturesAddon, UnicodeGraphemesAddon, SerializeAddon } = window.xtermModules || {};
     const { CanvasAddon } = window.CanvasAddon || {};
     if (!Terminal || !FitAddon || !WebLinksAddon || !LigaturesAddon) {
         window.__terminalBootstrapLog?.('terminal xterm modules were not loaded');
@@ -197,6 +299,7 @@ if (typeof module === 'object' && module.exports)
     let replaying = 0;
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
+    let keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
 
     // ── Terminal setup ────────────────────────────────────────────────────────
     const term = new Terminal({
@@ -226,8 +329,11 @@ if (typeof module === 'object' && module.exports)
     });
 
     const fitAddon = new FitAddon();
+    const serializeAddon = SerializeAddon ? new SerializeAddon() : null;
     term.loadAddon(new CanvasAddon());
     term.loadAddon(fitAddon);
+    if (serializeAddon)
+        term.loadAddon(serializeAddon);
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
@@ -238,6 +344,11 @@ if (typeof module === 'object' && module.exports)
         native.sendInput(data);
         syncModes();
     });
+    // Mouse reports in the default encoding are bytes, not text.
+    term.onBinary((data) => {
+        if (!replaying)
+            native.sendBinary(data);
+    });
     term.onResize(() => {
         native.resize();
         scheduleScrollSync();
@@ -246,6 +357,33 @@ if (typeof module === 'object' && module.exports)
     term.onCursorMove(syncModes);
     term.buffer.onBufferChange(syncModes);
     term.onSelectionChange(() => native.selectionChanged(term.getSelection()));
+    for (const prefix of ['>', '<', '=', '?']) {
+        term.parser.registerCsiHandler({prefix, final: 'u'}, (params) => {
+            const reply = TerminalBridgeHelpers.kittyKeyboardCsi(keyboardProtocol, prefix, params, term.buffer.active.type);
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    for (const [prefix, final] of [['>', 'm'], ['>', 'n'], ['?', 'm']]) {
+        term.parser.registerCsiHandler({prefix, final}, (params) => {
+            const reply = TerminalBridgeHelpers.modifyOtherKeysCsi(keyboardProtocol, prefix, final, params);
+            if (reply === null)
+                return false;
+            if (reply && !replaying)
+                native.sendInput(reply);
+            syncModes();
+            return true;
+        });
+    }
+    // A full reset (RIS, as sent by `reset`) drops keyboard protocol state, so
+    // a program that crashed with the protocol on cannot leave keys garbled.
+    term.parser.registerEscHandler({final: 'c'}, () => {
+        keyboardProtocol = TerminalBridgeHelpers.createKeyboardProtocol();
+        syncModes();
+        return false;
+    });
     term.parser.registerOscHandler(52, (data) => {
         // Clipboard writes only. Read requests are ignored so that output
         // cannot pull the clipboard contents into the terminal.
@@ -258,6 +396,7 @@ if (typeof module === 'object' && module.exports)
     term.open(terminalElement);
     installNativeFocusAdapter();
     installLigatures();
+    installUnicodeWidths();
     disableWebTextInput();
     installFocusBridge();
     fitAddon.fit();
@@ -289,12 +428,23 @@ if (typeof module === 'object' && module.exports)
     }
 
     window.exports = {
+        // Resolves once xterm.js has parsed the data, which is when the app
+        // sends the next chunk, so a flood of output waits for the terminal
+        // instead of queueing in the web view.
         write(data) {
             const bytes = typeof data === 'string' ? latin1StringToBytes(data) : new Uint8Array(data);
-            term.write(bytes, afterWrite);
+            return new Promise((resolve) => {
+                term.write(bytes, () => {
+                    afterWrite();
+                    resolve();
+                });
+            });
         },
         getSize() {
             return [term.cols, term.rows];
+        },
+        cursorPosition() {
+            return [term.buffer.active.cursorX, term.buffer.active.cursorY];
         },
         copy() {
             return term.getSelection();
@@ -405,6 +555,29 @@ if (typeof module === 'object' && module.exports)
                 }));
             }
         },
+        // The normal screen and up to maxLines of scrollback as escape
+        // sequences, for restoring after the app is closed. Modes and the
+        // alternate screen are left out: the programs that set them will
+        // not be running when this is restored.
+        serialize(maxLines) {
+            if (!serializeAddon)
+                return null;
+            return serializeAddon.serialize({
+                scrollback: Math.max(0, Math.min(Number(maxLines) || 0, 100000)),
+                excludeModes: true,
+                excludeAltBuffer: true,
+            });
+        },
+        // Writes a snapshot from serialize(), then a dim line saying what
+        // happened since. Queries in it are not answered.
+        restore(snapshot, note) {
+            replaying++;
+            const line = String(note || 'Restored from the previous session').replace(/[\x00-\x1f\x7f]/g, ' ');
+            term.write(`${String(snapshot || '')}\x1b[0m\r\n\x1b[2m-- ${line} --\x1b[0m\r\n`, () => {
+                replaying--;
+                afterWrite();
+            });
+        },
         // Output shown before the web content process was restarted.
         replay(data) {
             replaying++;
@@ -455,16 +628,28 @@ if (typeof module === 'object' && module.exports)
     }
 
     function installFocusBridge() {
+        let touchStart = null;
         terminalElement.addEventListener('touchstart', (event) => {
+            const touch = event.touches.length === 1 ? event.touches[0] : null;
+            touchStart = touch ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
             if (!term.hasSelection())
                 event.preventDefault();
         }, {capture: true});
         terminalElement.addEventListener('touchend', (event) => {
+            const touch = event.changedTouches[0];
+            const end = touch && event.touches.length === 0 ? {x: touch.clientX, y: touch.clientY, time: Date.now()} : null;
+            const tap = TerminalBridgeHelpers.isTap(touchStart, end);
+            touchStart = null;
             if (term.hasSelection())
                 term.clearSelection();
+            else if (tap)
+                clickAt(end.x, end.y);
             event.preventDefault();
             event.stopImmediatePropagation();
             native.focus();
+        }, {capture: true});
+        terminalElement.addEventListener('touchcancel', () => {
+            touchStart = null;
         }, {capture: true});
         terminalElement.addEventListener('mousedown', (event) => {
             event.preventDefault();
@@ -473,6 +658,43 @@ if (typeof module === 'object' && module.exports)
         }, {capture: true});
         terminalElement.addEventListener('focus', () => native.syncFocus());
         terminalElement.addEventListener('blur', () => native.syncFocus());
+    }
+
+    // A tap is a left click for a program with mouse reporting on, sent in
+    // the program's mouse encoding. Long-press still selects text.
+    function clickAt(x, y) {
+        if (term.modes.mouseTrackingMode === 'none')
+            return false;
+        const mouse = term._core?.coreMouseService;
+        const screen = terminalElement.querySelector('.xterm-screen');
+        const size = getCellSize();
+        const cell = TerminalBridgeHelpers.cellAtPoint(x, y, screen?.getBoundingClientRect(),
+            size.width, size.height, term.cols, term.rows);
+        if (!mouse || !cell)
+            return false;
+        for (const action of [1, 0]) { // press, release
+            mouse.triggerMouseEvent({
+                col: cell.col, row: cell.row, x: cell.x, y: cell.y,
+                button: 0, action, ctrl: false, alt: false, shift: false,
+            });
+        }
+        return true;
+    }
+
+    // Unicode 15 widths with grapheme clusters, so emoji (including ZWJ
+    // sequences and flags) and combining marks take the cells programs that
+    // measure strings as graphemes expect. The default tables are Unicode 6.
+    function installUnicodeWidths() {
+        if (!UnicodeGraphemesAddon) {
+            native.log('terminal unicode graphemes addon was not loaded');
+            return;
+        }
+        try {
+            term.loadAddon(new UnicodeGraphemesAddon());
+            term.unicode.activeVersion = '15-graphemes';
+        } catch (error) {
+            native.log(`terminal unicode graphemes addon failed: ${error?.stack || error}`);
+        }
     }
 
     function installLigatures() {
@@ -580,8 +802,11 @@ if (typeof module === 'object' && module.exports)
     function syncModes() {
         const modes = term.modes;
         syncProp('applicationCursor', !!modes?.applicationCursorKeysMode);
+        syncProp('bracketedPaste', !!modes?.bracketedPasteMode);
         syncProp('applicationScroll',
             TerminalBridgeHelpers.wantsApplicationScroll(modes?.mouseTrackingMode, term.buffer.active.type));
+        syncProp('kittyKeyboardFlags', TerminalBridgeHelpers.kittyFlags(keyboardProtocol, term.buffer.active.type));
+        syncProp('modifyOtherKeys', keyboardProtocol.modifyOtherKeys);
     }
 
     function syncProp(name, value) {

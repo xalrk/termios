@@ -9,8 +9,12 @@ on:
       - 'feature/**'
     paths:
       - 'app/TerminalKeys.h'
+      - 'app/TerminalGeometry.h'
+      - 'app/TerminalKeySpec.h'
+      - 'app/TerminalPaste.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
+      - 'tools/xterm-classic/**'
       - '.github/workflows/terminal-tests.yml'
 
 permissions:
