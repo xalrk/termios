@@ -55,6 +55,8 @@ int guest_info_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         dprintf(stderr_fd, "usage: %s\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Permission check point: capability "info", target "device", after
+    // parsing and before anything is read.
     @autoreleasepool {
         NSMutableDictionary *info = [NSMutableDictionary dictionary];
         NSProcessInfo *process = NSProcessInfo.processInfo;
@@ -126,6 +128,8 @@ int guest_haptic_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         if (strcmp(kind, kinds[i]) == 0)
             index = i;
     }
+    // Permission check point: capability "haptic", target the pattern, after
+    // parsing (just below) and before anything is played.
     if (count < 0 || count > 1 || index < 0) {
         dprintf(stderr_fd, "usage: %s [light|medium|heavy|success|warning|error]\n", name);
         return GUEST_EXIT_USAGE;

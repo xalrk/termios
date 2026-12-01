@@ -456,13 +456,17 @@ static int confirm_install(NSString *installer, NSDictionary *details, bool laun
     }, NULL);
 }
 
+// The block builds its own dictionary and hands it over complete, so a late
+// run after a timeout never changes what the guest thread is printing.
 static NSDictionary<NSString *, NSNumber *> *installed_handlers(void) {
-    NSMutableDictionary *found = [NSMutableDictionary dictionary];
+    __block NSDictionary *found = @{};
     guest_on_main(5, ^{
+        NSMutableDictionary *result = [NSMutableDictionary dictionary];
         for (NSString *scheme in @[@"livecontainer", @"livecontainer2", @"livecontainer3", @"sidestore"]) {
             NSURL *url = [NSURL URLWithString:[scheme stringByAppendingString:@"://"]];
-            found[scheme] = @([UIApplication.sharedApplication canOpenURL:url]);
+            result[scheme] = @([UIApplication.sharedApplication canOpenURL:url]);
         }
+        found = [result copy];
     });
     return found;
 }

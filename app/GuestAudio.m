@@ -233,7 +233,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return guest_cancelled() ? 1 : status;
     }
     double recorded = audio_file_seconds(temporary);
-    bool ok = guest_copy_into_guest(temporary, path.UTF8String, &error);
+    bool ok = guest_copy_into_guest(temporary, positional[0], &error);
     NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:temporary.path error:nil]
             objectForKey:NSFileSize];
     [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
