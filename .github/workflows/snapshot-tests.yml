@@ -41,9 +41,7 @@ jobs:
       - name: Lint shell scripts
         run: |
           shellcheck -s sh tools/session-journal/termios-journal tools/snapshot/tests/*.sh
-          if ls tools/session-journal/tests/*.sh >/dev/null 2>&1; then
-            shellcheck -s sh tools/session-journal/tests/*.sh
-          fi
+          shellcheck tools/session-journal/journal.sh
 
       - name: Filesystem capabilities
         run: |
