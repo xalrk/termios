@@ -208,3 +208,28 @@ jobs:
         run: |
           bash head/tests/arm64/fsnotify/bench.sh "$PWD/base/build-arm64-linux/ish" \
             "$PWD/head/build-arm64-linux/ish" "$RUNNER_TEMP/fakefs" 5 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  macos-backend:
+    name: Dispatch-source backend (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Unit tests on the Darwin build of the core
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh unit
+
+      - name: Events through the core from real changes
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh events | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wake-ups with 1, 50 and 300 watched directories
+        run: |
+          set -o pipefail
+          bash tests/arm64/fsnotify/run-macos.sh wakeups | tee -a "$GITHUB_STEP_SUMMARY"
