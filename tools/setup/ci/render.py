@@ -6,6 +6,33 @@ Usage: render.py MERGED_JSON [OUTPUT_MD]
 import json
 import sys
 
+# Known causes, shown only while the row still fails.
+POLL_EVENTS_ZERO = (
+    'Rust programs abort at startup: the standard library polls descriptors 0 to 2 with `events = 0` '
+    '(`poll(fds, 3, 0)`) and calls `abort()` when that fails. The runtime returns -1 (EPERM) for such '
+    'entries on host-backed descriptors (pipes, sockets, host files): `real_poll_update()` in '
+    '`fs/poll.c` turns an empty event set into `EPOLL_CTL_DEL` for a descriptor that was never added. '
+    'The `Trace failing commands` job records the system calls.')
+NOTES = {
+    'test:base': POLL_EVENTS_ZERO + ' Here: `rg` and `fd`.',
+    'find-rg': POLL_EVENTS_ZERO,
+    'stdout-guest-file': POLL_EVENTS_ZERO,
+    'cli-stdout-file': POLL_EVENTS_ZERO,
+    'test:editors': POLL_EVENTS_ZERO + ' Here: Helix (`hx`).',
+    'test:net-tools': POLL_EVENTS_ZERO + ' Here: `websocat`.',
+    'test:python': POLL_EVENTS_ZERO + ' Here: `uv`.',
+    'uv-venv': POLL_EVENTS_ZERO,
+    'test:rust': POLL_EVENTS_ZERO + ' Here: `rustc`.',
+    'cargo-build': POLL_EVENTS_ZERO,
+    'ssh-localhost': (
+        'The OpenSSH server process polls `{3, POLLIN}, {3, 0}, {5, POLLOUT}`; the entry with no events makes '
+        'the whole call fail with EPERM ("poll: Operation not permitted") and the client sees the connection '
+        'reset. Same cause as the Rust aborts.'),
+    'glibc-jq': (
+        'Fails natively as well: Ubuntu 24.04 builds use glibc 2.38 C23 symbols such as `__isoc23_strtol`, '
+        'and `gamma`, which gcompat 1.1.0 does not provide.'),
+}
+
 LABEL = {
     'works': 'works',
     'slow': 'too slow',
@@ -27,6 +54,8 @@ def secs(side):
 def mib(kib):
     if kib is None or kib == '':
         return ''
+    if kib < 103:
+        return '<0.1'
     return f'{kib / 1024:.1f}' if kib < 10240 else f'{kib / 1024:.0f}'
 
 
@@ -130,6 +159,9 @@ def render(data):
     for r in problems:
         w(f"### `{r['id']}`")
         w('')
+        if r['id'] in NOTES:
+            w(NOTES[r['id']])
+            w('')
         for side_name in ('guest', 'native'):
             s = r.get(side_name, {})
             if s.get('status') in ('works', 'slow', None):
