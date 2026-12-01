@@ -117,8 +117,10 @@ jobs:
           mk test-arm64-offload-context
           mk test-arm64-offload-io
           if [ -x tests/regress/run_kernel_fixes.sh ]; then
-            run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" tests/regress/run_kernel_fixes.sh
-            run kernel-fixes-debug env BUILD_DIR="$PWD/build-arm64-linux-debug" ROOTFS="$rootfs" tests/regress/run_kernel_fixes.sh
+            run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" \
+              RESULTS="$LOG_DIR/kernel-fixes-release.results" tests/regress/run_kernel_fixes.sh
+            run kernel-fixes-debug env BUILD_DIR="$PWD/build-arm64-linux-debug" ROOTFS="$rootfs" \
+              RESULTS="$LOG_DIR/kernel-fixes-debug.results" tests/regress/run_kernel_fixes.sh
           fi
           exit "$failed"
 
@@ -128,5 +130,89 @@ jobs:
         with:
           name: kernel-test-logs
           path: test-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  before-fixes:
+    # The same fixtures against the runtime built from a commit without the
+    # fixes, to show each fixture fails there. Informational: never fails.
+    name: Fixtures against ${{ matrix.label }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: the base before any port
+            base: 9718c3cd4660cf496b9e5327232e97520e412269
+          - label: the first round of ports
+            base: 5ed1de37b43f53ecd4cc01621c62233750873c18
+    env:
+      CC: clang
+      DEBIAN_SUITE: trixie
+      BASE: ${{ matrix.base }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar \
+            libsqlite3-dev libarchive-dev debootstrap debian-archive-keyring \
+            musl-tools
+
+      - name: Build the runtime at the base commit
+        run: |
+          set -eu
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          make -C "$RUNNER_TEMP/base" build-arm64-linux
+
+      - name: Build Debian fakefs
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/debian-root"
+          sudo debootstrap --arch=arm64 --variant=minbase \
+            --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+            --include=busybox,python3 \
+            "$DEBIAN_SUITE" "$work" http://deb.debian.org/debian
+          sudo chroot "$work" /bin/sh -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/*'
+          sudo tar --numeric-owner -C "$work" -cf "$RUNNER_TEMP/debian.tar" .
+          sudo chmod a+r "$RUNNER_TEMP/debian.tar"
+          "$RUNNER_TEMP/base/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/debian.tar" debian-arm64-fakefs
+          sudo rm -rf "$work" "$RUNNER_TEMP/debian.tar"
+
+      - name: Run this commit's fixtures against the base runtime
+        run: |
+          set +e -u
+          mkdir -p before-logs
+          results="$PWD/before-logs/results.txt"
+          : > "$results"
+          env BUILD_DIR="$RUNNER_TEMP/base/build-arm64-linux" HOST_SRC="$RUNNER_TEMP/base" \
+            ROOTFS="$PWD/debian-arm64-fakefs" RESULTS="$results" TIMEOUT_S=45 EINTR_TIMEOUT_S=150 \
+            timeout -k 10 3600 tests/regress/run_kernel_fixes.sh > before-logs/run.log 2>&1
+          echo "runner exit status: $?"
+          tail -n 400 before-logs/run.log
+          {
+            echo "## Fixtures against $BASE"
+            echo
+            echo '| Fixture | Lane | Result on the base |'
+            echo '|---|---|---|'
+            while IFS='|' read -r label lane outcome; do
+              echo "| $label | $lane | $outcome |"
+            done < "$results"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: before-fixes-${{ matrix.base }}
+          path: before-logs
           if-no-files-found: ignore
           retention-days: 14

@@ -3,13 +3,16 @@
 # ish-app/ish. Each static fixture runs natively first (the host kernel is the
 # oracle), then under iSH on a disposable realfs root (or, for the guest-fakefs
 # lane, on the fakefs at ROOTFS). A fixture passes when it exits 0 and prints
-# its exact marker line on stdout.
+# its exact marker line on stdout. Host-linked fixtures link the build's
+# libraries (headers from HOST_SRC, default this tree). With RESULTS set, one
+# "label|lane|ok-or-FAIL" line per run is appended there.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$PROJECT/build-arm64-linux}"
 ISH_BIN="${ISH_BIN:-$BUILD_DIR/ish}"
 CC="${CC:-clang}"
+HOST_SRC="${HOST_SRC:-$PROJECT}"
 # Guest fixtures are static musl binaries, like the Alpine userland iSH runs
 # (and the toolchain these tests were first written against).
 if [ -z "${GUEST_CC:-}" ]; then
@@ -17,11 +20,15 @@ if [ -z "${GUEST_CC:-}" ]; then
 fi
 test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC to a static-capable C compiler)' >&2; exit 1; }
 TIMEOUT_S="${TIMEOUT_S:-60}"
+EINTR_TIMEOUT_S="${EINTR_TIMEOUT_S:-900}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 test "$(uname -m)" = aarch64 || { echo 'native AArch64 oracle required' >&2; exit 1; }
 test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
-mkdir -p "$TMP/root/tmp" "$TMP/root/proc"
+# The realfs root's host path contains "minis": release builds used to print
+# bind-mount diagnostics for such paths (regress_fd_path checks stderr).
+ROOT="$TMP/minis-root"
+mkdir -p "$ROOT/tmp" "$ROOT/proc"
 # iSH started with SIGUSR1 blocked, as inside an app that starts guest
 # processes from a GCD worker thread.
 "$CC" -O2 -Wall "$HERE/host_block_sigusr1.c" -o "$TMP/block-sigusr1"
@@ -29,7 +36,44 @@ failed=0
 
 build() {
     local name=$1; shift
-    "$GUEST_CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$TMP/root/$name"
+    "$GUEST_CC" -O0 -static -Wall -pthread "$@" "$HERE/$name.c" -o "$ROOT/$name"
+}
+
+# build_glibc <output name> <fixture> static|dynamic: the same fixture against
+# the host's glibc, for the Debian-style userland.
+build_glibc() {
+    local out=$1 name=$2 mode=$3
+    local flags=()
+    [ "$mode" = static ] && flags=(-static)
+    "$CC" -O0 -Wall -pthread "${flags[@]}" "$HERE/$name.c" -o "$ROOT/$out"
+}
+
+result() {
+    if [ -n "${RESULTS:-}" ]; then echo "$1|$2|$3" >> "$RESULTS"; fi
+}
+
+# host_check <fixture> <marker> [symbols to wrap...]: link the fixture with
+# the build's libraries and run it on the host.
+host_check() {
+    local name=$1 marker=$2; shift 2
+    local defs=(-DGUEST_ARM64=1 -DENGINE_ASBESTOS=1) wraps=() symbol status=0
+    if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then defs+=(-DISH_JIT=1); fi
+    for symbol in "$@"; do wraps+=("-Wl,--wrap=$symbol"); done
+    if ! "$CC" -O2 -Wall "${defs[@]}" -I"$HOST_SRC" -I"$BUILD_DIR" -pthread "$HERE/$name.c" "${wraps[@]}" \
+            -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" \
+            -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/$name" > "$TMP/$name.build" 2>&1; then
+        echo "FAIL $name (host, does not build)"; cat "$TMP/$name.build"; failed=1
+        result "$name" host FAIL
+        return
+    fi
+    timeout -k 5 "$TIMEOUT_S" "$TMP/$name" > "$TMP/$name.log" 2>&1 || status=$?
+    if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$TMP/$name.log"; then
+        echo "FAIL $name (host, exit $status)"; cat "$TMP/$name.log"; failed=1
+        result "$name" host FAIL
+    else
+        echo "ok   $name (host)"
+        result "$name" host ok
+    fi
 }
 
 # check <fixture> <marker line> [args...]
@@ -38,21 +82,23 @@ build() {
 # guest-fakefs (the fakefs at ROOTFS) to the default native and guest lanes,
 # and guest-as-limit (iSH under a host address-space limit of AS_LIMIT_KB).
 # With SAME_AS_NATIVE set, each guest lane's stdout must equal the native one.
+# With CLEAN_STDERR set, iSH may print nothing but its shutdown notice.
 check() {
     local name=$1 marker=$2; shift 2
+    local label="$name${*:+ $*}"
     local lane status log start ms
     for lane in ${LANES:-native guest}; do
         log="$TMP/$name-$lane.log"
-        local cmd=("$TMP/root/$name" "$@")
+        local cmd=("$ROOT/$name" "$@")
         case "$lane" in
-            guest) cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
-            guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+            guest) cmd=("$ISH_BIN" -r "$ROOT" "/$name" "$@") ;;
+            guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$ROOT" "/$name" "$@") ;;
             guest-as-limit) cmd=(bash -c 'ulimit -v "$1"; shift; exec "$@"' _ "$AS_LIMIT_KB" \
-                "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+                "$ISH_BIN" -r "$ROOT" "/$name" "$@") ;;
             guest-fakefs)
-                test -d "${ROOTFS:-}" || { echo "FAIL $name ($lane): set ROOTFS to a fakefs"; failed=1; continue; }
+                test -d "${ROOTFS:-}" || { echo "FAIL $label ($lane): set ROOTFS to a fakefs"; failed=1; continue; }
                 # Stage through the guest; never write into the fakefs directly.
-                tar -C "$TMP/root" -cf - "$name" | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
+                tar -C "$ROOT" -cf - "$name" | timeout -k 5 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
                     /bin/sh -c 'mkdir -p /tmp/kernel-fixes && tar -xf - -C /tmp/kernel-fixes' > /dev/null 2>&1
                 cmd=("$ISH_BIN" -f "$ROOTFS" "/tmp/kernel-fixes/$name" "$@") ;;
         esac
@@ -60,15 +106,19 @@ check() {
         start=$(date +%s%N)
         timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2> "$log.err" || status=$?
         ms=$(( ($(date +%s%N) - start) / 1000000 ))
-        local same=1
+        local same=1 clean=1
         if [ -n "${SAME_AS_NATIVE:-}" ] && [ "$lane" != native ] &&
                 ! cmp -s "$TMP/$name-native.log" "$log"; then
             same=0
         fi
-        if [ "$status" != 0 ] || [ "$same" = 0 ] ||
+        if [ -n "${CLEAN_STDERR:-}" ] && [ "$lane" != native ] &&
+                grep -qv '^GUEST_SHUTDOWN: ' "$log.err"; then
+            clean=0
+        fi
+        if [ "$status" != 0 ] || [ "$same" = 0 ] || [ "$clean" = 0 ] ||
                 { [ -n "$marker" ] && ! grep -Fxq -- "$marker" "$log"; } ||
                 { [ -n "${MAX_MS:-}" ] && [ "$ms" -ge "$MAX_MS" ]; }; then
-            echo "FAIL $name ($lane, exit $status, ${ms} ms)"
+            echo "FAIL $label ($lane, exit $status, ${ms} ms)"
             if [ "$same" = 0 ]; then
                 diff "$TMP/$name-native.log" "$log" || true
             else
@@ -76,8 +126,10 @@ check() {
             fi
             cat "$log.err"
             failed=1
+            result "$label" "$lane" FAIL
         else
-            echo "ok   $name ($lane, ${ms} ms)"
+            echo "ok   $label ($lane, ${ms} ms)"
+            result "$label" "$lane" ok
         fi
     done
 }
@@ -103,7 +155,6 @@ build regress_kill_blocked
 LANES='native guest guest-sigusr1-blocked' check regress_kill_blocked 'kill-blocked: 0 failure(s)'
 
 build regress_unix_connect
-# Socket files need a fakefs (realfs cannot create the guest's socket node).
 LANES='native guest-fakefs' check regress_unix_connect 'unix-connect: 0 failure(s)'
 
 build regress_writer_starve
@@ -114,11 +165,11 @@ check regress_signal_thread 'signal-thread: 0 failure(s)'
 
 # Signals against blocking calls: iSH must print what the host prints.
 build regress_signal_eintr
-if ! diff "$HERE/regress_signal_eintr.expected" - < <("$TMP/root/regress_signal_eintr" 2>/dev/null) > "$TMP/eintr-expected.diff"; then
+if ! diff "$HERE/regress_signal_eintr.expected" - < <("$ROOT/regress_signal_eintr" 2>/dev/null) > "$TMP/eintr-expected.diff"; then
     echo "note: this host differs from the recorded arm64 Alpine output:"
     cat "$TMP/eintr-expected.diff"
 fi
-LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=900 check regress_signal_eintr ''
+LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=$EINTR_TIMEOUT_S check regress_signal_eintr ''
 
 build regress_unlink_dir
 LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
@@ -127,7 +178,7 @@ LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failur
 # host address space beyond what it uses at rest, and reserve 3 GiB.
 build regress_prot_none_reserve
 check regress_prot_none_reserve 'prot-none-reserve: 0 failure(s)'
-"$ISH_BIN" -r "$TMP/root" /regress_prot_none_reserve wait > /dev/null 2>&1 &
+"$ISH_BIN" -r "$ROOT" /regress_prot_none_reserve wait > /dev/null 2>&1 &
 ish_pid=$!
 sleep 1
 rest_kb=$(awk '/^VmSize:/ { print $2 }' "/proc/$ish_pid/status" 2>/dev/null || echo 0)
@@ -143,18 +194,6 @@ fi
 
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
-
-# Informational, not a pass condition: whether a static glibc binary can
-# start a thread under iSH (a Debian userland needs this).
-if "$CC" -O0 -static -pthread "$HERE/regress_init_thread_exit.c" -o "$TMP/root/glibc_thread_probe" 2>/dev/null; then
-    if timeout -k 5 20 "$ISH_BIN" -r "$TMP/root" /glibc_thread_probe 2>/dev/null | grep -qx init-thread-exit-ok; then
-        echo 'note: a static glibc binary starts threads under iSH'
-    else
-        echo 'note: a static glibc binary cannot start a thread under iSH; its last system calls:'
-        ISH_SYSTRACE=1 timeout -k 5 20 "$ISH_BIN" -r "$TMP/root" /glibc_thread_probe 2>&1 |
-            grep '^\[sc\]' | tail -n 12 || true
-    fi
-fi
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
