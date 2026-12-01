@@ -85,7 +85,7 @@ they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
 | `/root` | The home directory of `root`. |
 | `~/Inbox` | Files sent to TermiOS from other apps ([Files in and out](files.md#the-inbox)). |
 | `/mnt/NAME` | Folders mounted from the Files app ([Files in and out](files.md#folders-from-the-files-app)). |
-| `/run/termios` | Status files of the app: keep-alive, events, memory, questions ([Keeping work alive](background.md#status-files)). |
+| `/run/termios` | Status files of the app: keep-alive, events, memory ([Keeping work alive](background.md#status-files)). |
 | `/usr/local/bin` | The `termios` commands. The app creates placeholder files here for them; a file of your own with the same name is never replaced. |
 
 The Linux system is kept in the app's storage, outside the Files app, and
