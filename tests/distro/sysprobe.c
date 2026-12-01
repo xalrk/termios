@@ -14,6 +14,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -146,6 +148,9 @@
 #endif
 
 static char detail[512];
+// Shared with the parent so a hung probe can say which step it was in.
+static char *progress = "";
+#define STEP(...) do { snprintf(progress, 120, " (last step: " __VA_ARGS__); strcat(progress, ")"); } while (0)
 #define SAY(...) snprintf(detail, sizeof detail, __VA_ARGS__)
 
 // Result codes returned by probe functions: 0 ok, -1 FAIL (detail explains),
@@ -941,21 +946,57 @@ static int p_peercred(void) {
     return c.pid == getpid() ? 0 : -1;
 }
 
+// connect_and_accept: listener s already bound; connect a new socket to the
+// same address without blocking, then wait for the listener to become
+// readable and accept. Reports the step that fails or stalls.
+static int connect_and_accept(int s, struct sockaddr *a, socklen_t len, const char *what) {
+    STEP("%s listen", what);
+    if (listen(s, 4) < 0) { SAY("%s: listen", what); return errno; }
+    int c = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    STEP("%s connect", what);
+    if (connect(c, a, len) < 0 && errno != EINPROGRESS && errno != EAGAIN) { SAY("%s: connect", what); return errno; }
+    STEP("%s poll on the listening socket", what);
+    struct pollfd pf = {s, POLLIN, 0};
+    int pr = poll(&pf, 1, 3000);
+    if (pr != 1) {
+        SAY("%s: listening socket not readable after connect (poll=%d); a blocking accept() would wait here", what, pr);
+        return -1;
+    }
+    STEP("%s accept4", what);
+    int x = accept4(s, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (x < 0) { SAY("%s: accept4", what); return errno; }
+    STEP("%s write/read", what);
+    struct pollfd pw = {c, POLLOUT, 0};
+    poll(&pw, 1, 3000);
+    if (write(c, "q", 1) != 1) { SAY("%s: write", what); return errno; }
+    struct pollfd pr2 = {x, POLLIN, 0};
+    if (poll(&pr2, 1, 3000) != 1) { SAY("%s: accepted socket not readable after write", what); return -1; }
+    char ch = 0;
+    if (read(x, &ch, 1) != 1 || ch != 'q') { SAY("%s: read", what); return -1; }
+    close(x); close(c);
+    return 0;
+}
+
 static int p_abstract_socket(void) {
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "/tmp/.X11-unix/Xprobe%d", getpid());
     socklen_t len = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(a.sun_path + 1);
-    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    STEP("abstract bind");
     if (bind(s, (struct sockaddr *)&a, len) < 0) { SAY("bind"); return errno; }
-    listen(s, 1);
+    return connect_and_accept(s, (struct sockaddr *)&a, len, "abstract");
+}
+
+static int p_abstract_nolistener(void) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "/tmp/.X11-unix/Xnone%d", getpid());
+    socklen_t len = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(a.sun_path + 1);
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (connect(c, (struct sockaddr *)&a, len) < 0) { SAY("connect"); return errno; }
-    int x = accept(s, NULL, NULL);
-    if (x < 0) return errno;
-    write(c, "q", 1);
-    char ch = 0;
-    read(x, &ch, 1);
-    return ch == 'q' ? 0 : -1;
+    STEP("connect to an abstract name nobody listens on");
+    if (connect(c, (struct sockaddr *)&a, len) == 0) { SAY("connect succeeded"); return -1; }
+    int e = errno;
+    SAY("connect -> %s (Linux: ECONNREFUSED; libxcb falls back to the path socket on ENOENT or ECONNREFUSED)", errname(e) ? errname(e) : "E?");
+    return (e == ECONNREFUSED || e == ENOENT) ? 0 : e;
 }
 
 static int p_unix_path_socket(void) {
@@ -963,6 +1004,18 @@ static int p_unix_path_socket(void) {
     snprintf(a.sun_path, sizeof a.sun_path, "/tmp/probe-sock-%d", getpid());
     unlink(a.sun_path);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    STEP("path bind");
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { SAY("bind"); return errno; }
+    int r = connect_and_accept(s, (struct sockaddr *)&a, sizeof a, "path");
+    unlink(a.sun_path);
+    return r;
+}
+
+static int p_unix_fd_pass(void) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "/tmp/probe-fdp-%d", getpid());
+    unlink(a.sun_path);
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { SAY("bind"); return errno; }
     listen(s, 4);
     pid_t pid = fork();
@@ -975,10 +1028,10 @@ static int p_unix_path_socket(void) {
         if (send_fd(c, fds[0]) < 0) _exit(3);
         _exit(0);
     }
-    struct pollfd pf = {s, POLLIN, 0};
-    poll(&pf, 1, 3000);
+    STEP("blocking accept with a child connecting");
     int x = accept4(s, NULL, NULL, SOCK_CLOEXEC);
     if (x < 0) { SAY("accept4"); return errno; }
+    STEP("recvmsg SCM_RIGHTS");
     int fd = recv_fd(x);
     int st;
     wait_child(pid, &st);
@@ -987,6 +1040,23 @@ static int p_unix_path_socket(void) {
     char ch = 0;
     read(fd, &ch, 1);
     return ch == 'z' ? 0 : (SAY("received pipe fd does not read back"), -1);
+}
+
+static int p_tcp_loopback(void) {
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    STEP("tcp bind");
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { SAY("bind"); return errno; }
+    socklen_t l = sizeof a;
+    getsockname(s, (struct sockaddr *)&a, &l);
+    if (listen(s, 4) < 0) return errno;
+    int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    connect(c, (struct sockaddr *)&a, sizeof a);
+    STEP("tcp poll on the listening socket");
+    struct pollfd pf = {s, POLLIN, 0};
+    if (poll(&pf, 1, 3000) != 1) { SAY("listening TCP socket not readable after connect"); return -1; }
+    int x = accept(s, NULL, NULL);
+    return x < 0 ? errno : 0;
 }
 
 static int p_netlink(void) {
@@ -1188,8 +1258,11 @@ static const struct probe probes[] = {
     {"guard_page", p_guard_page, "read a PROT_NONE page between two mapped pages expects SIGSEGV"},
     {"sigaltstack", p_sigaltstack, "sigaltstack(4*AT_MINSIGSTKSZ)"},
     {"so_peercred", p_peercred, "getsockopt(SO_PEERCRED) on a socketpair"},
-    {"abstract_socket", p_abstract_socket, "bind/connect AF_UNIX \"\\0/tmp/.X11-unix/X...\""},
-    {"unix_socket_fd_pass", p_unix_path_socket, "AF_UNIX path socket, accept4, SCM_RIGHTS pipe fd"},
+    {"abstract_socket", p_abstract_socket, "AF_UNIX abstract \"\\0/tmp/.X11-unix/X...\": bind, listen, nonblocking connect, poll(listener), accept4"},
+    {"abstract_no_listener", p_abstract_nolistener, "connect to an abstract AF_UNIX name with no listener expects ECONNREFUSED"},
+    {"unix_path_socket", p_unix_path_socket, "AF_UNIX path socket: bind, listen, nonblocking connect, poll(listener), accept4"},
+    {"unix_socket_fd_pass", p_unix_fd_pass, "AF_UNIX path socket, blocking accept4, SCM_RIGHTS pipe fd"},
+    {"tcp_loopback_poll", p_tcp_loopback, "TCP 127.0.0.1: bind, listen, connect, poll(listener), accept"},
     {"netlink_route", p_netlink, "socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE); getaddrinfo AI_ADDRCONFIG"},
     {"inet6", p_inet6, "socket(AF_INET6)+bind(::1)"},
     {"epoll_timerfd_signalfd_eventfd", p_eventfds, "epoll over timerfd, eventfd and signalfd"},
@@ -1202,6 +1275,9 @@ static const struct probe probes[] = {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    char *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    static char fallback[160];
+    progress = shared == MAP_FAILED ? fallback : shared;
     for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
         const struct probe *p = &probes[i];
         if (argc > 1 && !strstr(p->name, argv[1]))
@@ -1209,6 +1285,7 @@ int main(int argc, char **argv) {
         int pfd[2];
         if (pipe(pfd) < 0)
             return 1;
+        progress[0] = 0;
         pid_t pid = fork();
         if (pid == 0) {
             close(pfd[0]);
@@ -1228,11 +1305,28 @@ int main(int argc, char **argv) {
         close(pfd[1]);
         char buf[800];
         ssize_t n, total = 0;
-        while ((n = read(pfd[0], buf + total, sizeof buf - 1 - total)) > 0)
+        int hung = 0;
+        // The child's own alarm cannot interrupt a call that the kernel never
+        // returns from, so the parent also gives up after 25 s.
+        for (;;) {
+            struct pollfd pf = {pfd[0], POLLIN, 0};
+            int pr = poll(&pf, 1, 25000);
+            if (pr == 0) { hung = 1; break; }
+            if (pr < 0 && errno == EINTR) continue;
+            n = read(pfd[0], buf + total, sizeof buf - 1 - total);
+            if (n <= 0) break;
             total += n;
+        }
         buf[total] = 0;
         close(pfd[0]);
-        int st;
+        int st = 0;
+        if (hung) {
+            kill(pid, SIGKILL);
+            for (int w = 0; w < 50 && waitpid(pid, &st, WNOHANG) == 0; w++) usleep(100000);
+            printf("PROBE %s TIMEOUT hung in the kernel; the parent killed it after 25 s%s | repro: %s\n", p->name,
+                   progress[0] ? progress : "", p->repro);
+            continue;
+        }
         wait_child(pid, &st);
         if (total > 0)
             fputs(buf, stdout);
