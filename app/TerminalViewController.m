@@ -197,6 +197,7 @@
         return (int) PTR_ERR(tty);
     }
     self.sessionTerminal = terminal;
+    [self setInitialWindowSizeForTerminal:terminal];
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
     err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
     if (err < 0)
@@ -255,6 +256,26 @@
     NSLog(@"started terminal session pid %d", self.sessionPid);
 #endif
     return 0;
+}
+
+// The web view reports the real size once it has loaded; until then the
+// guest gets an estimate from the view, or the window, and the font.
+- (void)setInitialWindowSizeForTerminal:(Terminal *)terminal {
+    CGSize size = CGSizeZero;
+    if (self.isViewLoaded && self.view.window != nil) {
+        [self.view layoutIfNeeded];
+        size = self.termView.bounds.size;
+    }
+    UIWindowScene *scene = nil;
+    if ([self.sceneSession.scene isKindOfClass:UIWindowScene.class])
+        scene = (UIWindowScene *) self.sceneSession.scene;
+    if (size.width <= 0 || size.height <= 0)
+        size = scene ? scene.coordinateSpace.bounds.size : UIScreen.mainScreen.bounds.size;
+    CGFloat scale = scene ? scene.screen.scale : UIScreen.mainScreen.scale;
+    CGFloat fontSize = self.isViewLoaded ? self.termView.effectiveFontSize : UserPreferences.shared.fontSize.doubleValue;
+    int columns, rows;
+    if ([TerminalView estimateGridForSize:size scale:scale fontSize:fontSize columns:&columns rows:&rows])
+        [terminal setInitialWindowSizeColumns:columns rows:rows];
 }
 
 #if !ISH_LINUX

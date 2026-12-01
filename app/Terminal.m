@@ -349,6 +349,22 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     }];
 }
 
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows {
+#if !ISH_LINUX
+    tty_t tty;
+    @synchronized (self) {
+        tty = _tty;
+        if (tty == NULL || _lastWindowCols != 0 || columns <= 0 || rows <= 0)
+            return;
+        _lastWindowCols = columns;
+        _lastWindowRows = rows;
+    }
+    lock(&tty->lock);
+    tty_set_winsize(tty, (struct winsize_) {.col = columns, .row = rows});
+    unlock(&tty->lock);
+#endif
+}
+
 - (void)setEnableVoiceOverAnnounce:(BOOL)enableVoiceOverAnnounce {
     _enableVoiceOverAnnounce = enableVoiceOverAnnounce;
     [self.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.setAccessibilityEnabled(%@)",

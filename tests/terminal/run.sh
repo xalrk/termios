@@ -8,6 +8,8 @@ out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/keys_test.c
 "$out"
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/geometry_test.c -lm
+"$out"
 
 node tools/xterm-classic/build.js --check
 node --test tests/terminal/bridge.test.js

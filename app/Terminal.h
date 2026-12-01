@@ -25,6 +25,9 @@ struct tty;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
+// Gives the guest a window size before the web view can report one, so the
+// first program does not start with a 0x0 window. Ignored once a size is set.
+- (void)setInitialWindowSizeColumns:(int)columns rows:(int)rows;
 
 - (NSString *)arrow:(char)direction;
 // Whether the program turned on application cursor keys (DECCKM)

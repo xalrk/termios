@@ -150,6 +150,22 @@ async function main() {
             return [rect.left + (${col} + 0.5) * w, rect.top + (${row} + 0.5) * h, h];
         })()`);
 
+        await check('grid size matches the formula in app/TerminalGeometry.h', async () => {
+            const [expected, actual] = await devtools.evaluate(`(() => {
+                const canvas = document.createElement('canvas').getContext('2d');
+                canvas.font = '12px ' + ${JSON.stringify('"JetBrainsMono Nerd Font Mono", "FiraCode Nerd Font Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, monospace')};
+                const m = canvas.measureText('W');
+                const scale = window.devicePixelRatio || 1;
+                const cellWidth = Math.floor(m.width * scale) / scale;
+                const cellHeight = Math.ceil((m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) * scale) / scale;
+                const view = document.getElementById('terminal');
+                const cols = Math.max(2, Math.floor(Math.floor(view.clientWidth) / cellWidth));
+                const rows = Math.max(1, Math.floor(Math.floor(view.clientHeight) / cellHeight));
+                return [[cols, rows], exports.getSize()];
+            })()`);
+            expectEqual(actual, expected, 'cols and rows');
+        });
+
         await check('hidden textarea cannot take typing', async () => {
             expectEqual(await devtools.evaluate('document.querySelector(".xterm-helper-textarea").readOnly'), true, 'readOnly');
         });

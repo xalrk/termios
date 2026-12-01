@@ -8,6 +8,8 @@
 #import "ScrollbarView.h"
 #import "TerminalView.h"
 #import "TerminalKeys.h"
+#import "TerminalGeometry.h"
+#import <CoreText/CoreText.h>
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
@@ -247,6 +249,48 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     if (self.overrideFontSize != 0)
         return self.overrideFontSize;
     return UserPreferences.shared.fontSize.doubleValue;
+}
+
+#pragma mark Grid estimate
+
+// The first family in the CSS font list, as a CoreText font. The bundled
+// web fonts are loaded from their files; they are not registered with UIKit.
+static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
+    NSString *family = [familyList componentsSeparatedByString:@","].firstObject ?: @"";
+    family = [family stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" \"'"]];
+    NSDictionary<NSString *, NSString *> *bundled = @{
+        @"JetBrainsMono Nerd Font Mono": @"JetBrainsMonoNerdFontMono-Regular",
+        @"FiraCode Nerd Font Mono": @"FiraCodeNerdFontMono-Regular",
+    };
+    NSURL *url = bundled[family] ? [NSBundle.mainBundle URLForResource:bundled[family] withExtension:@"ttf"] : nil;
+    if (url != nil) {
+        CGDataProviderRef provider = CGDataProviderCreateWithURL((__bridge CFURLRef) url);
+        CGFontRef graphicsFont = provider ? CGFontCreateWithDataProvider(provider) : NULL;
+        CTFontRef font = graphicsFont ? CTFontCreateWithGraphicsFont(graphicsFont, size, NULL, NULL) : NULL;
+        if (graphicsFont)
+            CGFontRelease(graphicsFont);
+        if (provider)
+            CGDataProviderRelease(provider);
+        if (font)
+            return font;
+    }
+    UIFont *font = [UIFont fontWithName:family size:size] ?: [UIFont monospacedSystemFontOfSize:size weight:UIFontWeightRegular];
+    return CTFontCreateWithName((__bridge CFStringRef) font.fontName, size, NULL);
+}
+
++ (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
+                    columns:(int *)columns rows:(int *)rows {
+    CTFontRef font = createTerminalFont(UserPreferences.shared.fontFamily, fontSize);
+    if (font == NULL)
+        return NO;
+    UniChar character = 'W';
+    CGGlyph glyph = 0;
+    double advance = 0;
+    if (CTFontGetGlyphsForCharacters(font, &character, &glyph, 1))
+        advance = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+    double height = CTFontGetAscent(font) + CTFontGetDescent(font);
+    CFRelease(font);
+    return terminal_grid_size(size.width, size.height, advance, height, scale, columns, rows);
 }
 
 #pragma mark Focus and scrolling
