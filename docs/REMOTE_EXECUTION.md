@@ -249,8 +249,8 @@ Arguments that are absolute paths inside the project, alone or after `--opt=`,
 are rewritten to the mirror's path; `[paths]` adds more prefixes. Other
 absolute paths that exist locally produce a warning, since the build host does
 not have them. Compiler messages name the remote paths. In container mode the
-project is mounted at its local absolute path, so paths in output match the
-device.
+project is mounted at its local absolute path (outside `/root`), so paths in
+output match the device.
 
 The build host can differ from the device in architecture, C library and
 operating system. `setup` records the host platform and prints a note when
@@ -263,11 +263,13 @@ from the local one.
 
 With `container.image` set (policy, host entry or `--image`), the helper runs
 `docker run --rm -i --init` (or `podman run`) with the mirror bind-mounted at
-the project's local absolute path, the
+the project's local absolute path (`container.mount` overrides it), the
 mirrored working directory, forwarded
 variables passed as `--env NAME`, `-t` in terminal mode, and for docker the
-remote user's uid and gid so outputs stay writable. The image pins the
-toolchain. An Alpine AArch64 image produces binaries that run in the guest:
+remote user's uid and gid so outputs stay writable. `/root` is private in most
+images and shells resolve `cd` through it, so for a non-root container user a
+project under `/root` (the guest's home directory) is mounted under
+`/home/termios-remote` instead. The image pins the toolchain. An Alpine AArch64 image produces binaries that run in the guest:
 
 ```dockerfile
 FROM alpine:3.24

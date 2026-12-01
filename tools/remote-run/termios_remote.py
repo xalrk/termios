@@ -868,7 +868,15 @@ def container_settings(policy, host, args):
     if rt not in ("docker", "podman"):
         raise ToolError("container.runtime must be docker or podman")
     user = c.get("user", "host" if rt == "docker" else "")
-    mount = policy.root
+    mount = c.get("mount")
+    if not mount:
+        mount = policy.root
+        if user not in ("", "root") and (mount == "/root" or mount.startswith("/root/")):
+            # /root is private in most images, and shells resolve `cd` through
+            # it, so a non-root container user could not enter the project.
+            mount = "/home/termios-remote" + mount[len("/root"):]
+    if not mount.startswith("/"):
+        raise ToolError("container.mount must be an absolute path")
     return {"runtime": rt, "image": str(c["image"]), "platform": str(c.get("platform", "")), "user": user,
             "mount": mount}
 
