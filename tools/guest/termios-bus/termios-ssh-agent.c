@@ -7,6 +7,12 @@
 // Without -D the agent detaches and prints shell commands that set
 // SSH_AUTH_SOCK and SSH_AGENT_PID, like ssh-agent(1). A refused or failed
 // bus call is answered with SSH_AGENT_FAILURE.
+//
+// ssh sends session-bind@openssh.com with the server's host key after key
+// exchange. The shim forwards it as the "session-bind" call, preceded by a
+// host name hint: the first name of the matching line in ~/.ssh/known_hosts
+// or /etc/ssh/ssh_known_hosts (not hashed entries). The host shows the hint as
+// the guest's claim; the host key fingerprint is what it can check.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -54,6 +60,83 @@ static int write_full(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+static const char b64_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static void base64(const uint8_t *in, size_t len, char *out) {
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = (uint32_t) in[i] << 16 | (i + 1 < len ? (uint32_t) in[i + 1] << 8 : 0) |
+                (i + 2 < len ? in[i + 2] : 0);
+        out[o++] = b64_alphabet[(v >> 18) & 63];
+        out[o++] = b64_alphabet[(v >> 12) & 63];
+        out[o++] = i + 1 < len ? b64_alphabet[(v >> 6) & 63] : '=';
+        out[o++] = i + 2 < len ? b64_alphabet[v & 63] : '=';
+    }
+    out[o] = 0;
+}
+
+static uint32_t be32(const uint8_t *p) {
+    return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+// The host key of a session-bind@openssh.com message, or NULL.
+static const uint8_t *session_bind_host_key(const uint8_t *msg, size_t len, size_t *key_len) {
+    static const char name[] = "session-bind@openssh.com";
+    if (len < 5 || msg[0] != 27 || be32(msg + 1) != sizeof(name) - 1 || len < 5 + sizeof(name) - 1 + 4 ||
+            memcmp(msg + 5, name, sizeof(name) - 1) != 0)
+        return NULL;
+    const uint8_t *p = msg + 5 + sizeof(name) - 1;
+    uint32_t n = be32(p);
+    if (n > len - (size_t) (p + 4 - msg))
+        return NULL;
+    *key_len = n;
+    return p + 4;
+}
+
+// First host name of a known_hosts line whose key matches, into hint.
+static bool known_host_hint(const char *path, const char *key_b64, char *hint, size_t cap) {
+    FILE *f = fopen(path, "r");
+    if (f == NULL)
+        return false;
+    char line[16384];
+    bool found = false;
+    while (!found && fgets(line, sizeof(line), f)) {
+        if (line[0] == '#' || line[0] == '@' || line[0] == '|' || line[0] == '\n')
+            continue;
+        char *save = NULL;
+        char *hosts = strtok_r(line, " \t\r\n", &save);
+        char *type = strtok_r(NULL, " \t\r\n", &save);
+        char *key = strtok_r(NULL, " \t\r\n", &save);
+        if (hosts == NULL || type == NULL || key == NULL || strcmp(key, key_b64) != 0)
+            continue;
+        char *comma = strchr(hosts, ',');
+        if (comma)
+            *comma = 0;
+        if (hosts[0] == '!' || strlen(hosts) >= cap)
+            continue;
+        snprintf(hint, cap, "%s", hosts);
+        found = true;
+    }
+    fclose(f);
+    return found;
+}
+
+static void host_hint(const uint8_t *key, size_t key_len, char *hint, size_t cap) {
+    hint[0] = 0;
+    if (key_len > 4096)
+        return;
+    char b64[5600];
+    base64(key, key_len, b64);
+    char path[512];
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(path, sizeof(path), "%s/.ssh/known_hosts", home);
+        if (known_host_hint(path, b64, hint, cap))
+            return;
+    }
+    known_host_hint("/etc/ssh/ssh_known_hosts", b64, hint, cap);
+}
+
 static const char *method_for(uint8_t type) {
     switch (type) {
         case 11: return "request-identities";
@@ -77,9 +160,26 @@ static void serve_client(int client) {
             break;
         struct tb_frame reply = {0};
         int err = -EPIPE;
-        if (have_bus && len <= TB_MAX_PAYLOAD - 2 * (TB_MAX_NAME + 1))
+        size_t key_len;
+        const uint8_t *host_key = session_bind_host_key(msg, len, &key_len);
+        if (have_bus && host_key != NULL && len + 4 + 255 <= TB_MAX_PAYLOAD - 2 * (TB_MAX_NAME + 1)) {
+            char hint[256];
+            host_hint(host_key, key_len, hint, sizeof(hint));
+            uint8_t *params = malloc(4 + strlen(hint) + len);
+            if (params != NULL) {
+                size_t h = strlen(hint);
+                params[0] = (uint8_t) (h >> 24); params[1] = (uint8_t) (h >> 16);
+                params[2] = (uint8_t) (h >> 8); params[3] = (uint8_t) h;
+                memcpy(params + 4, hint, h);
+                memcpy(params + 4 + h, msg, len);
+                err = tb_call(&bus, service, "session-bind", params, 4 + h + len, TB_F_BINARY,
+                        timeout_s * 1000, &reply);
+                free(params);
+            }
+        } else if (have_bus && len <= TB_MAX_PAYLOAD - 2 * (TB_MAX_NAME + 1)) {
             err = tb_call(&bus, service, method_for(msg[0]), msg, len, TB_F_BINARY,
                     timeout_s * 1000, &reply);
+        }
         if (err == -EPIPE || err == -EPROTO) {
             // The bus connection is unusable; reopen for the next message.
             if (have_bus)
