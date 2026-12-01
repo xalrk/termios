@@ -403,6 +403,7 @@ def main():
     failed = [r for r in results if not r["ok"]]
     report = {"engine": engine, "results": results, "passed": len(results) - len(failed), "failed": len(failed)}
     if args.report:
+        os.makedirs(os.path.dirname(os.path.abspath(args.report)), exist_ok=True)
         with open(args.report, "w") as f:
             json.dump(report, f, indent=1)
     print("%d passed, %d failed" % (report["passed"], report["failed"]))
