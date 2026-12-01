@@ -744,6 +744,8 @@ cat > /tmp/smb/smb.conf <<CFG
   server min protocol = SMB2_10
   disable netbios = yes
   load printers = no
+  change notify = no
+  kernel change notify = no
 [share]
   path = /root/share
   read only = no
