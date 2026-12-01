@@ -1,0 +1,48 @@
+name: Self-test script
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - 'feature/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selftest-script-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  busybox:
+    name: Self-test script under busybox ash (Alpine)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The guest's shell and tools are busybox, as in the official Alpine
+      # image (alpine:3.24.4, pinned by digest). No network: the network
+      # checks must degrade to warnings and skips.
+      - name: Run the self-test script against stub commands
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --network none \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" \
+            alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
+            sh /src/tests/selftest-script/run.sh /out
+
+      - name: Check the report
+        run: python3 -I tests/selftest-script/check_report.py "$RUNNER_TEMP/out"
+
+      - name: Show the logs
+        if: always()
+        run: |
+          for log in crash resume interactive; do
+            echo "== $log"
+            cat "$RUNNER_TEMP/out/$log.log" 2>/dev/null || true
+          done

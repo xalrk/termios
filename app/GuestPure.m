@@ -208,7 +208,7 @@ bool guest_local_host(NSString *host) {
     // "localhost." and "printer.local." name the same hosts as without the dot.
     while ([name hasSuffix:@"."] && name.length > 1)
         name = [name substringToIndex:name.length - 1];
-    struct in_addr v4;
+    struct in_addr v4 = {0};
     // inet_aton also reads the short and hexadecimal forms (127.1,
     // 0x7f.0.0.1) that WebKit canonicalises to dotted addresses.
     if ([name rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefx."]
