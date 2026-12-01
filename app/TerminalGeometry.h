@@ -33,4 +33,26 @@ static inline bool terminal_grid_size(double viewWidth, double viewHeight, doubl
     return true;
 }
 
+// One frame of scroll momentum, decelerating like UIScrollView's normal
+// rate (0.998 per millisecond). Returns the distance to scroll for a frame of
+// dt seconds and updates *velocity (points per second); *velocity becomes 0
+// when it drops below the stop speed.
+static inline double terminal_momentum_step(double *velocity, double dt) {
+    const double rate = 0.998;
+    const double stopSpeed = 30;
+    if (!(dt > 0) || !(fabs(*velocity) >= stopSpeed)) {
+        *velocity = 0;
+        return 0;
+    }
+    if (dt > 0.1)
+        dt = 0.1;
+    double decay = pow(rate, dt * 1000);
+    // Distance covered while the speed decays exponentially over the frame.
+    double distance = *velocity * (decay - 1) / log(decay) * dt;
+    *velocity *= decay;
+    if (fabs(*velocity) < stopSpeed)
+        *velocity = 0;
+    return distance;
+}
+
 #endif

@@ -1,5 +1,6 @@
 // Tests for app/TerminalGeometry.h. Build and run with tests/terminal/run.sh.
 
+#include <math.h>
 #include <stdio.h>
 #include "TerminalGeometry.h"
 
@@ -37,6 +38,41 @@ int main(void) {
     expect_none("no font", 390, 600, 0, 15.84, 3);
     expect_none("no scale", 390, 600, 7.2, 15.84, 0);
     expect_none("nan", 390, 600, 0.0 / 0.0, 15.84, 3);
+    // Momentum: decays, keeps direction, stops, and covers about v / k
+    // (k = -ln 0.998 * 1000) in total.
+    double velocity = 2000, total = 0;
+    int frames = 0;
+    while (velocity != 0 && frames < 10000) {
+        double step = terminal_momentum_step(&velocity, 1.0 / 60);
+        if (step <= 0) {
+            printf("FAIL momentum step not forward: %f\n", step);
+            failures++;
+            break;
+        }
+        total += step;
+        frames++;
+    }
+    double expected = (2000 - 30) / (-log(0.998) * 1000);
+    if (frames >= 10000 || fabs(total - expected) > expected * 0.05) {
+        printf("FAIL momentum total %f after %d frames, expected about %f\n", total, frames, expected);
+        failures++;
+    }
+    velocity = -500;
+    if (terminal_momentum_step(&velocity, 1.0 / 60) >= 0 || velocity >= 0 || velocity < -500) {
+        printf("FAIL momentum upward\n");
+        failures++;
+    }
+    velocity = 10;
+    if (terminal_momentum_step(&velocity, 1.0 / 60) != 0 || velocity != 0) {
+        printf("FAIL momentum stop speed\n");
+        failures++;
+    }
+    velocity = 1000;
+    if (terminal_momentum_step(&velocity, 0) != 0 || velocity != 0) {
+        printf("FAIL momentum zero time\n");
+        failures++;
+    }
+
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

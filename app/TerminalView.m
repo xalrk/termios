@@ -41,6 +41,9 @@ struct rowcol {
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
 @property UIPanGestureRecognizer *applicationScrollRecognizer;
+@property CADisplayLink *momentumLink;
+@property double momentumVelocity;
+@property CGPoint momentumLocation;
 @property (nonatomic) BOOL terminalFocused;
 @property (nonatomic) BOOL updatingTerminalScroll;
 @property UIEditMenuInteraction *terminalEditMenu API_AVAILABLE(ios(16.0));
@@ -409,19 +412,65 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
     BOOL applicationScroll = self.terminal.applicationScroll;
     self.scrollbarView.scrollEnabled = !applicationScroll;
     self.applicationScrollRecognizer.enabled = applicationScroll;
+    if (!applicationScroll)
+        [self stopMomentum];
 }
 
 - (void)handleApplicationScroll:(UIPanGestureRecognizer *)recognizer {
-    if (recognizer.state != UIGestureRecognizerStateChanged || !self.terminal.loaded)
-        return;
     WKWebView *webView = self.terminal.webView;
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan:
+            [self stopMomentum];
+            return;
+        case UIGestureRecognizerStateChanged:
+            break;
+        case UIGestureRecognizerStateEnded:
+            // Dragging the content up scrolls down, as in the scroll view.
+            [self startMomentumWithVelocity:-[recognizer velocityInView:webView].y
+                                   location:[recognizer locationInView:webView]];
+            return;
+        default:
+            [self stopMomentum];
+            return;
+    }
     CGPoint translation = [recognizer translationInView:webView];
     [recognizer setTranslation:CGPointZero inView:webView];
-    CGPoint location = [recognizer locationInView:webView];
-    // Dragging the content up scrolls down, as in the scroll view.
-    [webView evaluateJavaScript:[NSString stringWithFormat:@"exports.applicationScroll?.(%f, %f, %f)",
-                                 -translation.y, location.x, location.y]
-              completionHandler:nil];
+    [self sendApplicationScroll:-translation.y location:[recognizer locationInView:webView]];
+}
+
+- (void)sendApplicationScroll:(double)deltaY location:(CGPoint)location {
+    if (!self.terminal.loaded)
+        return;
+    [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.applicationScroll?.(%f, %f, %f)",
+                                               deltaY, location.x, location.y]
+                            completionHandler:nil];
+}
+
+// Keeps scrolling after a flick, slowing down like a scroll view.
+- (void)startMomentumWithVelocity:(double)velocity location:(CGPoint)location {
+    [self stopMomentum];
+    self.momentumVelocity = velocity;
+    self.momentumLocation = location;
+    if (fabs(velocity) < 100)
+        return;
+    self.momentumLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(momentumFrame:)];
+    [self.momentumLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)momentumFrame:(CADisplayLink *)link {
+    double velocity = self.momentumVelocity;
+    double distance = terminal_momentum_step(&velocity, link.targetTimestamp - link.timestamp);
+    self.momentumVelocity = velocity;
+    if (distance != 0)
+        [self sendApplicationScroll:distance location:self.momentumLocation];
+    if (velocity == 0)
+        [self stopMomentum];
+}
+
+- (void)stopMomentum {
+    [self.momentumLink invalidate];
+    self.momentumLink = nil;
+    self.momentumVelocity = 0;
 }
 
 - (void)setKeyboardAppearance:(UIKeyboardAppearance)keyboardAppearance {
@@ -623,8 +672,10 @@ static BOOL consumeStickyKey(UIButton *key) {
     CGPoint point = [gesture locationInView:self.terminal.webView];
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         self.scrollbarView.scrollEnabled = NO;
-        if (gesture.state == UIGestureRecognizerStateBegan)
+        if (gesture.state == UIGestureRecognizerStateBegan) {
+            [self stopMomentum];
             [self findLinkAtPoint:point];
+        }
         NSString *method = gesture.state == UIGestureRecognizerStateBegan ? @"beginSelection" : @"extendSelection";
         NSString *script = [NSString stringWithFormat:@"exports.%@(%f,%f)", method, point.x, point.y];
         [self.terminal.webView evaluateJavaScript:script completionHandler:nil];
