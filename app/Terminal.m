@@ -13,6 +13,9 @@
 #include "LinuxInterop.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#if !ISH_LINUX
+#include "kernel/signal.h"
+#endif
 
 // The app's permission broker for guest requests, where this build has it.
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX && __has_include("GuestPolicy.h")
@@ -999,8 +1002,21 @@ static CFAbsoluteTime spareCreated;
 #if !ISH_LINUX
         if (tty != NULL) {
             lock(&tty->lock);
+            pid_t_ session = tty->session;
+            pid_t_ foreground = tty->fg_group;
             tty_hangup(tty);
             unlock(&tty->lock);
+            // A hang-up, as when a real terminal goes away: SIGHUP (and
+            // SIGCONT for stopped jobs) to the foreground group and to the
+            // session leader's group, so jobs that are not reading the
+            // terminal stop too.
+            for (int i = 0; i < 2; i++) {
+                pid_t_ group = i == 0 ? foreground : session;
+                if (group <= 0 || (i == 1 && group == foreground))
+                    continue;
+                send_group_signal(group, SIGHUP_, SIGINFO_NIL);
+                send_group_signal(group, SIGCONT_, SIGINFO_NIL);
+            }
         }
 #else
         tty->ops->hangup(tty);
