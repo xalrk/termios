@@ -184,7 +184,7 @@ LAN=$(lan_address)
 
 PACKAGES="openssh-keygen openssh-client-default dropbear openssh-server openssh-sftp-server
 rsync tmux screen dtach abduco mosh-server python3 busybox-extras rclone dufs samba-server
-samba-common-tools samba-client gcompat ncurses-terminfo-base"
+samba-common-tools samba-client gcompat ncurses-terminfo-base apache2-utils"
 
 phase_setup() {
     log "guest setup"
@@ -304,6 +304,19 @@ except OSError as e:
 "' > "$LOGS/kernel-pty-drain.log" 2>&1
     check kernel.pty-output-kept-after-slave-close "$LOGS/kernel-pty-drain.log" \
         has "$LOGS/kernel-pty-drain.log" "master-read-after-slave-close b'last-words"
+    # OpenSSH's sftp-server and sshd make themselves undumpable and exit when
+    # prctl(PR_SET_DUMPABLE) fails.
+    gx -t 60 'python3 -I -c "
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+print(\"set-0\", libc.prctl(4, 0, 0, 0, 0))
+print(\"get\", libc.prctl(3, 0, 0, 0, 0))
+print(\"set-1\", libc.prctl(4, 1, 0, 0, 0))
+print(\"get\", libc.prctl(3, 0, 0, 0, 0))
+print(\"set-7\", libc.prctl(4, 7, 0, 0, 0), ctypes.get_errno())
+"' > "$LOGS/kernel-prctl.log" 2>&1
+    check kernel.prctl-dumpable "$LOGS/kernel-prctl.log" eval \
+        "[ \"\$(tr '\n' ' ' < '$LOGS/kernel-prctl.log')\" = 'set-0 0 get 0 set-1 0 get 1 set-7 -1 22 ' ]"
     # Interface enumeration (getifaddrs) without the route-netlink switch.
     gx -t 60 'python3 -I -c "
 import socket
@@ -668,6 +681,13 @@ sleep 20; cat /tmp/rclone.log' > "$LOGS/webdav-rclone.log" 2>&1
 timeout 60 rclone lsf :http: --http-url http://${LAN:-127.0.0.1}:18081/ 2>&1 | head -n 3" > "$LOGS/go-outbound.log" 2>&1
     check kernel.go-outbound-connect "$LOGS/go-outbound.log" has "$LOGS/go-outbound.log" '^lan.txt'
 
+    gx -t 30 'pkill rclone' >/dev/null 2>&1
+    # The documented form: a bcrypt htpasswd file instead of a password on
+    # the command line.
+    gx -t 120 'mkdir -p /root/.config/rclone && htpasswd -B -b -c /root/.config/rclone/htpasswd dav davpass 2>&1
+rclone serve webdav /root/share --addr 127.0.0.1:18092 --htpasswd /root/.config/rclone/htpasswd > /tmp/rclone-ht.log 2>&1 &
+sleep 20; cat /tmp/rclone-ht.log' > "$LOGS/webdav-rclone-htpasswd.log" 2>&1
+    dav_check files.webdav-rclone-htpasswd 18092 "$LOGS/webdav-rclone-htpasswd.log"
     gx -t 30 'pkill rclone' >/dev/null 2>&1
 
     # dufs needs interface addresses; see the netlink phase.

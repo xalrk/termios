@@ -66,3 +66,6 @@ tailscale.netlink-stub.daemon
 tailscale.netlink-stub.socks5
 tailscale.netlink-stub.http-proxy
 files.webdav-rclone
+kit.session.new-and-list
+mosh.session-no-ssh-pty
+kernel.go-outbound-connect
