@@ -3,9 +3,11 @@
 // as the command "native-probe" through its Info.plist.
 //
 // Each check prints one line and reports errno on failure; no check is fatal.
-// The default run ends by calling exit(7) from a secondary thread, or returns
-// 3 from main when given --return. Other modes, each returning from main:
+// The default run ends by calling exit(7) from a secondary thread; --return
+// returns 3 from main and --exit calls exit(5) from main instead. Other modes,
+// each returning from main:
 //
+//   --sleep SECONDS           print a line every second (for Ctrl-C tests)
 //   --symbols NAME...         report whether dlsym finds each name
 //   --heartbeat SECONDS FILE  append a timestamp to FILE every second, then
 //                             report the largest gap between lines
@@ -146,20 +148,40 @@ static void check_terminal(void) {
     }
 }
 
+// Each step of the POSIX pseudo-terminal sequence, reported separately.
 static void check_pty(void) {
-    int (*open_pty)(int *, int *, char *, struct termios *, struct winsize *) =
-            (int (*)(int *, int *, char *, struct termios *, struct winsize *)) lookup("openpty");
-    if (open_pty == NULL) {
-        report("openpty", "symbol not found");
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) {
+        report_errno("posix_openpt", "posix_openpt", errno);
         return;
     }
-    int master = -1, slave = -1;
-    char name[PATH_MAX] = "";
-    if (open_pty(&master, &slave, name, NULL, NULL) != 0) {
-        report_errno("openpty", "openpty", errno);
+    report("posix_openpt", "ok, fd %d", master);
+    if (grantpt(master) != 0) {
+        report_errno("grantpt", "grantpt", errno);
+        close(master);
         return;
     }
-    report("openpty", "ok, slave %s", name);
+    report("grantpt", "ok");
+    if (unlockpt(master) != 0) {
+        report_errno("unlockpt", "unlockpt", errno);
+        close(master);
+        return;
+    }
+    report("unlockpt", "ok");
+    const char *name = ptsname(master);
+    if (name == NULL) {
+        report_errno("ptsname", "ptsname", errno);
+        close(master);
+        return;
+    }
+    report("ptsname", "%s", name);
+    int slave = open(name, O_RDWR | O_NOCTTY);
+    if (slave < 0) {
+        report_errno("open slave", "open", errno);
+        close(master);
+        return;
+    }
+    report("open slave", "ok, fd %d", slave);
     const char message[] = "ping\n";
     if (write(master, message, sizeof(message) - 1) < 0) {
         report_errno("pty round trip", "write", errno);
@@ -176,8 +198,8 @@ static void check_pty(void) {
                 report("pty round trip", "%s", strncmp(buffer, "ping", 4) == 0 ? "ok" : "mismatch");
         }
     }
-    close(master);
     close(slave);
+    close(master);
 }
 
 static void check_spawn(void) {
@@ -188,10 +210,12 @@ static void check_spawn(void) {
     uint32_t size = sizeof(self);
     if (_NSGetExecutablePath(self, &size) != 0)
         self[0] = '\0';
+    // Only a permission error says something about the sandbox: iOS has no
+    // /bin/sh, and the probe's own file is a library, which cannot be spawned.
     const char *targets[] = {"/bin/sh", self};
+    const char *labels[] = {"spawn /bin/sh", "spawn own dylib"};
     for (size_t i = 0; i < 2; i++) {
-        char name[32];
-        snprintf(name, sizeof(name), "posix_spawn %s", i == 0 ? "/bin/sh" : "self");
+        const char *name = labels[i];
         if (spawn == NULL) {
             report(name, "symbol not found");
             continue;
@@ -200,7 +224,10 @@ static void check_spawn(void) {
         char *argv[] = {(char *) targets[i], "--version", NULL};
         int result = spawn(&pid, targets[i], NULL, NULL, argv, *_NSGetEnviron());
         if (result != 0) {
-            report(name, "returned %d (%s)", result, strerror(result));
+            const char *meaning = result == EPERM || result == EACCES ? "denied: process creation is blocked" :
+                    i == 0 && result == ENOENT ? "no such file; says nothing about the sandbox" :
+                    i == 1 ? "expected: a dylib is not an executable" : "inconclusive";
+            report(name, "returned %d (%s); %s", result, strerror(result), meaning);
             continue;
         }
         int status = 0;
@@ -293,9 +320,9 @@ static void check_memory(void) {
     }
     void *rx = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (rx == MAP_FAILED) {
-        report_errno("mmap RX", "mmap", errno);
+        report_errno("mmap RX anonymous", "mmap", errno);
     } else {
-        report("mmap RX", "ok at %p", rx);
+        report("mmap RX anonymous", "mapped at %p (not a test of whether code there can run)", rx);
         munmap(rx, size);
     }
 
@@ -475,8 +502,12 @@ static void check_image(void) {
     report("getsectbyname marker", "%s", section != NULL ? "found" : "not found");
     const char *image = _dyld_get_image_name(0);
     report("_dyld_get_image_name(0)", "%s", image != NULL ? image : "(null)");
-    report("_dyld_get_image_header(0)", "%s",
-            (const void *) _dyld_get_image_header(0) == (const void *) header ? "matches executable header" : "differs");
+    Dl_info self;
+    if (dladdr((const void *) &probe_marker, &self) == 0)
+        report("_dyld_get_image_header(0)", "dladdr failed");
+    else
+        report("_dyld_get_image_header(0)", "%s", (const void *) _dyld_get_image_header(0) == self.dli_fbase ?
+                "is this image (per dladdr)" : "is another image");
 }
 
 static void check_file(const char *name, const char *directory) {
@@ -632,6 +663,19 @@ static int allocate(int argc, char **argv) {
     return 0;
 }
 
+static int sleep_loop(int argc, char **argv) {
+    long seconds = argc == 1 ? strtol(argv[0], NULL, 10) : 0;
+    if (seconds <= 0) {
+        report("sleep", "usage: --sleep SECONDS");
+        return 2;
+    }
+    for (long i = 1; i <= seconds; i++) {
+        sleep(1);
+        report("sleep", "%ld of %ld s", i, seconds);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     report("native-probe", "start");
     if (argc > 1 && strcmp(argv[1], "--symbols") == 0)
@@ -640,8 +684,11 @@ int main(int argc, char **argv) {
         return heartbeat(argc - 2, argv + 2);
     if (argc > 1 && strcmp(argv[1], "--alloc") == 0)
         return allocate(argc - 2, argv + 2);
-    if (argc > 1 && strcmp(argv[1], "--return") != 0) {
-        report("usage", "native-probe [--return | --symbols NAME... | --heartbeat SECONDS FILE | --alloc MIB]");
+    if (argc > 1 && strcmp(argv[1], "--sleep") == 0)
+        return sleep_loop(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--return") != 0 && strcmp(argv[1], "--exit") != 0) {
+        report("usage", "native-probe [--return | --exit | --symbols NAME... | --heartbeat SECONDS FILE | "
+                "--alloc MIB | --sleep SECONDS]");
         return 2;
     }
     check_arguments(argc, argv);
@@ -661,6 +708,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--return") == 0) {
         report("return", "returning 3 from main");
         return 3;
+    }
+    if (argc > 1 && strcmp(argv[1], "--exit") == 0) {
+        report("exit", "calling exit(5) from main");
+        exit(5);
     }
     pthread_t thread;
     if (pthread_create(&thread, NULL, exit_thread, NULL) != 0) {
