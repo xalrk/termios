@@ -399,14 +399,14 @@ static UIWindow *foreground_window(void) {
 
 @interface TermiosNoticeView : UIView
 @property UILabel *label;
-@property NSString *copyText;
+@property NSString *pathToCopy;
 @end
 
 @implementation TermiosNoticeView
 
-- (instancetype)initWithText:(NSString *)text copyText:(NSString *)copyText {
+- (instancetype)initWithText:(NSString *)text pathToCopy:(NSString *)pathToCopy {
     if (self = [super initWithFrame:CGRectZero]) {
-        self.copyText = copyText;
+        self.pathToCopy = pathToCopy;
         self.backgroundColor = UIColor.secondarySystemBackgroundColor;
         self.layer.cornerRadius = 12;
         self.layer.borderWidth = 1;
@@ -419,7 +419,7 @@ static UIWindow *foreground_window(void) {
         [self addSubview:self.label];
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = text;
-        if (copyText != nil) {
+        if (pathToCopy != nil) {
             self.accessibilityHint = @"Copies the path.";
             [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(copyPath)]];
         }
@@ -428,8 +428,8 @@ static UIWindow *foreground_window(void) {
 }
 
 - (void)copyPath {
-    UIPasteboard.generalPasteboard.string = self.copyText;
-    self.label.text = [NSString stringWithFormat:@"Copied %@", self.copyText];
+    UIPasteboard.generalPasteboard.string = self.pathToCopy;
+    self.label.text = [NSString stringWithFormat:@"Copied %@", self.pathToCopy];
 }
 
 - (void)layoutInWindow:(UIWindow *)window {
@@ -443,14 +443,14 @@ static UIWindow *foreground_window(void) {
 
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    NSString *copyText = nil;
+    NSString *pathToCopy = nil;
     if (landed.count == 1) {
-        copyText = landed[0];
-        [lines addObject:[NSString stringWithFormat:@"Saved to %@ (tap to copy the path)", copyText]];
+        pathToCopy = landed[0];
+        [lines addObject:[NSString stringWithFormat:@"Saved to %@ (tap to copy the path)", pathToCopy]];
     } else if (landed.count > 1) {
-        copyText = landed[0].stringByDeletingLastPathComponent;
+        pathToCopy = landed[0].stringByDeletingLastPathComponent;
         [lines addObject:[NSString stringWithFormat:@"Saved %lu files to %@ (tap to copy the path)",
-                (unsigned long) landed.count, copyText]];
+                (unsigned long) landed.count, pathToCopy]];
     }
     for (NSString *failure in failures)
         [lines addObject:[NSString stringWithFormat:@"Not imported: %@", failure]];
@@ -459,7 +459,7 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     UIWindow *window = foreground_window();
     if (window == nil || text.length == 0)
         return;
-    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text copyText:copyText];
+    TermiosNoticeView *notice = [[TermiosNoticeView alloc] initWithText:text pathToCopy:pathToCopy];
     [notice layoutInWindow:window];
     notice.alpha = 0;
     [window addSubview:notice];
