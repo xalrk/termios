@@ -18,6 +18,9 @@
 #include "kernel/fs.h"
 #include "kernel/errno.h"
 #include "fs/path.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestPolicy.h"
+#endif
 #include "fs/real.h"
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
@@ -420,6 +423,10 @@ static void unbind_external_mount(NSString *name) {
 }
 
 void iosfs_init(void) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    if (guest_policy_safe_mode()) // safe mode: Files folders stay unmounted
+        return;
+#endif
     ensure_ios_mount_bookmarks_loaded();
 
     mount_from_bookmarks = true;
