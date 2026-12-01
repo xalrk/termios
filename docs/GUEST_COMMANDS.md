@@ -9,6 +9,7 @@ termios version               # print the TermiOS version and build (also termio
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
+termios web open --headless http://127.0.0.1:8000/ && termios web text h1
 termios SUBCOMMAND -h         # options of a subcommand
 ```
 
@@ -358,6 +359,91 @@ out, and 6 when another sheet is open.
 ```sh
 python3 -m http.server 8000 &
 termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
+```
+
+## termios web
+
+```sh
+termios web SUBCOMMAND [--session NAME] [OPTIONS] [ARGUMENTS]
+```
+
+A scriptable web view for testing a web app built in the guest. A named
+session (default `default`) keeps one page open between commands, so a
+program can load a page, act on it and check the result step by step. Every
+subcommand prints one JSON object; failures have `"ok": false`, an `error`
+code and a `message`.
+
+| Subcommand | Effect |
+|---|---|
+| `open [--headless] [--persistent] [--viewport WxH] [--user-agent UA] URL` | Start a session (or reuse it) and load `URL`. `UA` is `phone`, `desktop` or a string. |
+| `goto URL`, `back`, `forward`, `reload` | Navigate and wait for the load. |
+| `wait --selector CSS`, `wait --text STRING` | Wait until a visible element matches. |
+| `wait --idle` | Wait until the page has loaded and no fetch or XMLHttpRequest has been active for 0.5 s. |
+| `wait --ms N` | Sleep (up to 60,000 ms). |
+| `click TARGET`, `click --text STRING`, `click --at X,Y` | Scroll the element into view and click it. |
+| `type TARGET TEXT [--submit]` | Type into a field one character at a time; `--submit` submits its form. |
+| `fill TARGET VALUE` | Set a field's value at once and send `input` and `change` events. |
+| `select TARGET VALUE...` | Choose options of a `<select>` by value or label. |
+| `scroll [TARGET] [--by DX,DY]` | Scroll an element into view, or the page by an offset (one screen down by default). |
+| `press KEY` | Send a key to the focused element: `Enter`, `Tab`, `Escape`, `Backspace`, an arrow key or one character. |
+| `eval SCRIPT` | Evaluate an expression in the page and print its value; a Promise is awaited. |
+| `text [TARGET]`, `html [TARGET]` | The visible text or the HTML of an element or the page (up to 4 MiB). |
+| `query TARGET [--limit N]` | Matching elements with tag, text, attributes, box, visibility and a reference. |
+| `snapshot FILE.png [--full-page] [--selector CSS]` | Save a PNG of the view, the whole page (up to 16,384 points high) or one element. |
+| `console [--since N]`, `network [--since N]` | Logged console messages or requests after sequence number `N`. |
+| `viewport WxH [--scale S] [--user-agent UA]` | Resize the view and zoom the page. |
+| `cookies [--clear]`, `storage [--clear]` | Show or clear the session's cookies, or the page's local and session storage. |
+| `show`, `hide` | Move the session into a sheet, or behind the terminal. |
+| `close [--all]`, `sessions` | End sessions, or list them. |
+
+`TARGET` is a CSS selector, or `@N` for an element reference printed by
+`query`, `click` and the other element commands. References stay valid until
+the page navigates. Element commands fail with `no-such-element`,
+`not-visible`, `bad-selector` or `timeout`; navigation fails with
+`navigation-failed` or, for a status of 400 or more, `http-error`. Waits
+default to 10 seconds and loads to 30, changed with `-T SECONDS`.
+
+Behaviour and limits:
+
+- A session is shown in a sheet with Close and Hide buttons, or, with
+  `--headless`, kept in a window behind the terminal, where it still renders.
+  Either way the page runs only while TermiOS is in the foreground: iOS
+  suspends web content in the background. At most four sessions exist at once.
+- Each session has its own empty, non-persistent data store unless opened with
+  `--persistent`, and the navigation rules of `termios preview` apply: a
+  session whose first URL is public cannot navigate to loopback or private
+  addresses.
+- Clicks, typing and key presses are synthetic events. Pages see them as
+  untrusted, so features that need a real user gesture (pop-ups, full screen,
+  clipboard access, autoplay with sound) may not react.
+- `alert`, `confirm` and `prompt` are answered automatically (dismissed, true,
+  default text) and logged as console entries.
+- The driver's helpers run in an isolated script world that page scripts
+  cannot see. Console and network logs come from wrappers in the page's own
+  world around `console`, `fetch` and `XMLHttpRequest`, plus resource timing
+  and the main document's response; they are best-effort, and a page can add
+  entries of its own. Each log keeps the newest 1,000 entries and counts what
+  it dropped.
+
+Exit statuses: 0 success, 1 a page-level failure (as reported in `error`), 2
+usage, 3 TermiOS not in the foreground, 4 timeout.
+
+A worked example, testing a small form served from the guest:
+
+```sh
+mkdir -p /tmp/site
+printf '%s\n' '<form id="f"><input name="name"> <button>Greet</button></form><p id="out"></p>' \
+  '<script>f.onsubmit = e => { e.preventDefault(); out.textContent = "Hello, " + f.name.value; };</script>' \
+  > /tmp/site/index.html
+(cd /tmp/site && python3 -m http.server 8000) &
+termios web open --headless http://127.0.0.1:8000/
+termios web fill 'input[name=name]' Ada
+termios web click --text Greet
+termios web wait --text 'Hello, Ada'
+termios web text '#out' | jq -e '.text == "Hello, Ada"'
+termios web snapshot greeting.png
+termios web console
+termios web close
 ```
 
 ## termios install-ipa
