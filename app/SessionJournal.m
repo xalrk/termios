@@ -636,6 +636,8 @@ bool journal_memory_watch(int pid, int signal, int parent) {
     }
 }
 
+static void signal_watchers(bool send);
+
 void journal_memory_prune_watchers(void) {
     if (journal_memory_watchers().count == 0)
         return;
