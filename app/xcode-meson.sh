@@ -46,6 +46,10 @@ if [[ $? -ne 0 ]]; then
         arch_args="'-arch', '$arch', $arch_args"
     done
     arch_args="${arch_args%%, }"
+    # Name the simulator platform explicitly instead of leaving clang to infer it.
+    if [[ ${PLATFORM_NAME:-} == iphonesimulator ]]; then
+        arch_args="'-target', '${ARCHS%% *}-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator'"
+    fi
     meson_arch=${ARCHS%% *}
     case "$meson_arch" in
         arm64) meson_arch=aarch64 ;;

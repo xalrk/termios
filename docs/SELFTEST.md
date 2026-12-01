@@ -148,6 +148,52 @@ under the limit), `debugger_attached`, `thermal_state`, `low_power_mode`,
 read without the paste prompt) and `commands` (the subcommand versions). It
 shows no prompt and changes nothing.
 
+## In the iOS simulator
+
+`.github/workflows/sim-tests.yml` runs the app in the iOS simulator on a
+macOS runner. Two hooks let it drive the app without a person:
+
+- **The launch command for one launch.** The workflow passes `-Init Command`
+  with a command array as a launch argument. It lands in the
+  `NSUserDefaults` argument domain, so the first terminal session runs
+  [`tests/sim/launch-checks.sh`](../tests/sim/launch-checks.sh) instead of the
+  login shell, and nothing is saved to the settings. The script writes
+  `/root/.termios-launch-check` at once, which tells the workflow that the
+  shell started, records a few terminal checks in
+  `/root/.termios-launch-results.txt` and then starts the usual login shell.
+- **Self-test mode** (`app/SelfTest.m`). It does nothing unless the app is
+  launched with the argument `--termios-self-test` and the app's data
+  container holds `Documents/SelfTest/script.sh`; a launch from the home
+  screen passes no arguments. For that launch the app copies the script to
+  `/var/tmp/termios-selftest` in the guest, with any files from
+  `Documents/SelfTest/files` in its `files` directory, and the terminal
+  session runs it before the login shell. The results are copied back to
+  `Documents/SelfTest`:
+
+| File | Contents |
+|---|---|
+| `started` | The boot status and the host path of the guest directory. |
+| `output.txt` | The script's combined output. |
+| `status` | The script's exit status. |
+| `done` | Written last: `status N`, or `error ...` when the script could not run. |
+| `screens/NAME.png` | The app's windows, captured when the script creates the file `shots/NAME` in the guest directory. |
+
+With `--termios-self-test-exit-after SECONDS` the app exits that many
+seconds after writing `done`. The workflow uses this mode to run
+[`tests/sim/selftest.sh`](../tests/sim/selftest.sh), which checks the boot,
+files and processes, the guest commands, a native program
+(`NativeProbe.framework`, embedded for the run) and `termios selftest
+--quick`; each check prints one `CHECK` line.
+
+The job fails when the build fails, when the shell does not start, when the
+app is not running 15 seconds after the shell started, or when it is not
+running 25 seconds after a relaunch that follows an out-of-range font size.
+The self-test's pass and fail counts and the names of the failed checks go to
+the job summary. While the self-test has known failures, a failed check is
+reported as a warning and does not fail the job. Setting `SELFTEST_BLOCKING`
+at the top of `.github/workflows/sim-tests.yml` to `'true'` makes failed
+checks fail the job again.
+
 ## Testing the script
 
 `.github/workflows/selftest-script.yml` runs `app/termios-selftest.sh` under

@@ -1,4 +1,9 @@
-# Termios
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/termios-wordmark-dark.svg">
+    <img src="docs/images/termios-wordmark-light.svg" alt="Termios" width="440">
+  </picture>
+</h1>
 
 Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
@@ -29,7 +34,7 @@ What this fork adds to ios-linuxkit:
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
 - [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
 
-The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI does not launch the app, and nothing that needs iPhone hardware or iOS services has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
+The Linux side of the runtime and the app's platform-independent parts are tested in CI on Linux and macOS runners, and CI builds the app for a device. CI also launches the app in the iOS simulator and runs its quick self-test there. Nothing has been tested on a device; [First session on a device](docs/DEVICE_DAY.md) lists what to check.
 
 ## How it works
 
@@ -49,6 +54,8 @@ The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH
 |---|---|
 | `Termios.ipa` | The app. |
 | `Termios-probe.ipa` | The app with the `NativeProbe.framework` test program, run in the terminal as `native-probe`. |
+
+The `Simulator tests` workflow in `.github/workflows/sim-tests.yml` builds the same scheme for the arm64 iOS simulator on one macOS runner, launches the app, checks that the shell starts and that the app is still running 15 seconds later, and then runs [`tests/sim/selftest.sh`](tests/sim/selftest.sh) in the guest through the app's [self-test mode](docs/SELFTEST.md#in-the-ios-simulator), including `termios selftest --quick`. A failed self-test check is reported as a warning for now; the launch and the relaunch decide whether the job passes. It runs on pushes to `integration` that change the app, the Xcode project, the kernel and emulator sources or the workflow, or from the Actions tab with **Run workflow**, where the `ref` input builds another branch or commit with the workflow's test scripts.
 
 Workflow builds use the bundle identifier `dev.termios.app` and the app group `group.dev.termios.app`. Each package is signed ad hoc and carries the app-group entitlement the app reads at startup. It needs to be signed again with your own Apple development identity before a device accepts it; sideloading tools usually replace the identifiers with ones registered to your account.
 
@@ -133,3 +140,5 @@ Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxki
 ## Licence
 
 Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+
+The Termios wordmark is drawn from a modified [Major Mono Display](https://fonts.google.com/specimen/Major+Mono+Display), a typeface licensed under the SIL Open Font License 1.1.
