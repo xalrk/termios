@@ -82,7 +82,8 @@ libraries the program loads, keep their bindings.
 
 | Imports | Behaviour in the program |
 |---|---|
-| `exit`, `_exit`, `_Exit` | Flush stdio, record the status and finish the run. The entry thread ends with `pthread_exit`; another calling thread is parked. |
+| `exit`, `_exit`, `_Exit` | Record the status and finish the run. `exit` flushes `stdout` and `stderr`; `_exit` and `_Exit` discard their buffered output. The entry thread ends with `pthread_exit`; another calling thread is parked. |
+| `fclose` | Closing `stdin`, `stdout` or `stderr` only flushes the stream, since the streams and their descriptors belong to the app. Other streams close normally. |
 | `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
 | `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
@@ -107,6 +108,10 @@ The app logs the number of pointer slots matched for each symbol.
   or a socket backed by a host descriptor. A terminal, device or in-memory file
   as stdin gives the program `/dev/null`.
 - `LKNativeEnvironment` values stay set in the app's environment after the run.
+- The C `stdin`, `stdout` and `stderr` streams are the app's. Each run starts
+  with the buffered input of `stdin` discarded and the error and end-of-file
+  state of all three cleared, unless a thread left behind by an earlier run
+  holds a stream's lock.
 - Only arm64 images are supported; pointers are written without arm64e
   authentication.
 

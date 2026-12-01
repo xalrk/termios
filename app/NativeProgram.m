@@ -77,6 +77,7 @@ struct native_run {
     pthread_t thread;
     bool done;
     bool entry_finished;
+    bool discard_output; // ended through _exit or _Exit
     int status;
 };
 
@@ -131,13 +132,20 @@ static void park_thread(void) {
 
 // --- Replacements for the program's imports ---
 
-static void native_exit_common(int status, const void *caller) __attribute__((__noreturn__));
-static void native_exit_common(int status, const void *caller) {
+static void native_exit_common(int status, const void *caller, bool flush) __attribute__((__noreturn__));
+static void native_exit_common(int status, const void *caller, bool flush) {
     // stdio buffers are shared with the app and descriptors 0-2 are restored
-    // when the run completes, so flush now while they still reach the guest.
-    // atexit handlers and static destructors of the program do not run.
-    fflush(NULL);
+    // when the run completes, so exit flushes now while they still reach the
+    // guest; _exit and _Exit discard instead. Only stdout and stderr: flushing
+    // every stream would wait for the lock of a stream another thread is
+    // blocked reading. atexit handlers and static destructors do not run.
     struct native_run *run = run_for_caller(caller);
+    if (flush) {
+        fflush(stdout);
+        fflush(stderr);
+    } else if (run != NULL) {
+        run->discard_output = true;
+    }
     bool from_entry = run != NULL && entry_thread_run == run;
     if (run != NULL)
         finish_run(run, status, from_entry);
@@ -152,17 +160,25 @@ static void native_exit_common(int status, const void *caller) {
 
 static void native_exit(int status) __attribute__((__noreturn__));
 static void native_exit(int status) {
-    native_exit_common(status, __builtin_return_address(0));
+    native_exit_common(status, __builtin_return_address(0), true);
 }
 
 static void native__exit(int status) __attribute__((__noreturn__));
 static void native__exit(int status) {
-    native_exit_common(status, __builtin_return_address(0));
+    native_exit_common(status, __builtin_return_address(0), false);
 }
 
 static void native__Exit(int status) __attribute__((__noreturn__));
 static void native__Exit(int status) {
-    native_exit_common(status, __builtin_return_address(0));
+    native_exit_common(status, __builtin_return_address(0), false);
+}
+
+// The standard streams are the app's; closing them must not close the app's
+// descriptors or leave the streams unusable for later runs.
+static int native_fclose(FILE *stream) {
+    if (stream == stdin || stream == stdout || stream == stderr)
+        return stream == stdin ? 0 : fflush(stream);
+    return fclose(stream);
 }
 
 static struct mach_header_64 *native_NSGetMachExecuteHeader(void) {
@@ -341,27 +357,68 @@ static void *entry_thread(void *arg) {
     entry_thread_run = run;
     pthread_setname_np(run->program->name);
     int status = run->entry(run->argc, run->argv, run->envp, run->apple);
-    fflush(NULL);
+    fflush(stdout);
+    fflush(stderr);
     finish_run(run, status, true);
     return NULL;
+}
+
+// Runs a stdio operation only if the stream's lock is free, so that a thread
+// left behind by an earlier run, blocked inside the stream, cannot hang us.
+static void stream_operation(FILE *stream, int (*operation)(FILE *)) {
+    if (ftrylockfile(stream) != 0)
+        return;
+    operation(stream);
+    funlockfile(stream);
+}
+
+static int clear_stream(FILE *stream) {
+    clearerr(stream);
+    return 0;
 }
 
 // Descriptors 0, 1 and 2 are process-wide: while a program runs, anything else
 // in the app that writes to stdout or stderr goes to the guest as well.
 static bool redirect_stdio(const int fds[3], int saved[3]) {
-    fflush(NULL);
-    for (int i = 0; i < 3; i++)
+    stream_operation(stdout, fflush);
+    stream_operation(stderr, fflush);
+    for (int i = 0; i < 3; i++) {
+        // A closed descriptor (EBADF) is restored as closed; any other failure
+        // stops here, before a descriptor is replaced.
         saved[i] = fcntl(i, F_DUPFD_CLOEXEC, 3);
+        if (saved[i] < 0 && errno != EBADF) {
+            int error = errno;
+            for (int j = 0; j < i; j++) {
+                if (saved[j] >= 0)
+                    close(saved[j]);
+                saved[j] = -2;
+            }
+            saved[i] = -2;
+            for (int j = i + 1; j < 3; j++)
+                saved[j] = -2;
+            errno = error;
+            return false;
+        }
+    }
     for (int i = 0; i < 3; i++) {
         if (dup2(fds[i], i) < 0)
             return false;
     }
+    // Earlier runs may have left buffered input, end-of-file or error state.
+    stream_operation(stdin, fpurge);
+    stream_operation(stdin, clear_stream);
+    stream_operation(stdout, clear_stream);
+    stream_operation(stderr, clear_stream);
     return true;
 }
 
-static void restore_stdio(int saved[3]) {
-    fflush(NULL);
+// saved[i] == -2 means nothing was replaced; -1 means it was closed before.
+static void restore_stdio(int saved[3], bool discard) {
+    stream_operation(stdout, discard ? fpurge : fflush);
+    stream_operation(stderr, discard ? fpurge : fflush);
     for (int i = 0; i < 3; i++) {
+        if (saved[i] == -2)
+            continue;
         if (saved[i] >= 0) {
             dup2(saved[i], i);
             close(saved[i]);
@@ -436,6 +493,7 @@ static int run_program(struct native_program *program, const char *command,
         {"exit", (void *) native_exit, NULL, 0},
         {"_exit", (void *) native__exit, NULL, 0},
         {"_Exit", (void *) native__Exit, NULL, 0},
+        {"fclose", (void *) native_fclose, NULL, 0},
         {"_NSGetMachExecuteHeader", (void *) native_NSGetMachExecuteHeader, NULL, 0},
         {"_NSGetExecutablePath", (void *) native_NSGetExecutablePath, NULL, 0},
         {"_NSGetArgc", (void *) native_NSGetArgc, NULL, 0},
@@ -474,7 +532,7 @@ static int run_program(struct native_program *program, const char *command,
     int saved[3];
     if (!redirect_stdio(fds, saved)) {
         int error = errno;
-        restore_stdio(saved);
+        restore_stdio(saved, false);
         if (null_fd >= 0)
             close(null_fd);
         dprintf(stderr_fd, "%s: cannot redirect standard descriptors: %s\n", command, strerror(error));
@@ -487,7 +545,7 @@ static int run_program(struct native_program *program, const char *command,
     int err = pthread_create(&run->thread, &attr, entry_thread, run);
     pthread_attr_destroy(&attr);
     if (err != 0) {
-        restore_stdio(saved);
+        restore_stdio(saved, false);
         if (null_fd >= 0)
             close(null_fd);
         dprintf(stderr_fd, "%s: cannot start thread: %s\n", command, strerror(err));
@@ -501,13 +559,14 @@ static int run_program(struct native_program *program, const char *command,
         pthread_cond_wait(&run_cond, &run_lock);
     bool joinable = run->entry_finished;
     int status = run->status;
+    bool discard = run->discard_output;
     pthread_mutex_unlock(&run_lock);
     if (joinable)
         pthread_join(run->thread, NULL);
     else
         pthread_detach(run->thread);
 
-    restore_stdio(saved);
+    restore_stdio(saved, discard);
     if (null_fd >= 0)
         close(null_fd);
     return status & 0xff;
