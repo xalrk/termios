@@ -355,7 +355,7 @@ def main():
     parser.add_argument("--no-csp-header", action="store_true",
                         help="serve without the CSP header: the page's own policy must hold alone")
     args = parser.parse_args()
-    work = tempfile.mkdtemp(prefix="lane-tests-")
+    work = os.path.realpath(tempfile.mkdtemp(prefix="lane-tests-"))
     prepare(work)
     results = []
     frontend_unit_tests(results, work)

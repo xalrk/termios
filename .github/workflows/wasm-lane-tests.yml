@@ -100,7 +100,7 @@ jobs:
 
       - name: Timing
         run: |
-          python3 tools/wasm-lane/tests/bench.py --browser safari --runs 2 --label "macos-26 arm64" \
+          python3 tools/wasm-lane/tests/bench.py --browser safari --runs 2 --transfer-max-mb 20 --label "macos-26 arm64" \
             --json reports/bench-macos-safari.json --markdown "$GITHUB_STEP_SUMMARY"
 
       - name: Upload reports

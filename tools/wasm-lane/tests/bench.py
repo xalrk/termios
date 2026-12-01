@@ -69,7 +69,7 @@ def tsgo_binary():
     return copy
 
 
-def lane_runs(browser_kind, project, runs, results):
+def lane_runs(browser_kind, project, runs, results, max_mb=100):
     import lane_host
     from browsers import open_browser
     server = lane_host.LaneServer()
@@ -116,7 +116,9 @@ def lane_runs(browser_kind, project, runs, results):
         # Transfer cost alone: file sets of several sizes, a trivial run.
         transfer = []
         for count, size in ((400, 8000), (2000, 10000), (5000, 20000)):
-            folder = tempfile.mkdtemp(prefix="lane-ship-")
+            if count * size > max_mb * 1e6:
+                continue
+            folder = os.path.realpath(tempfile.mkdtemp(prefix="lane-ship-"))
             for i in range(count):
                 sub = os.path.join(folder, "src", "m%02d" % (i % 50))
                 os.makedirs(sub, exist_ok=True)
@@ -191,10 +193,11 @@ def main():
     parser.add_argument("--browser", default="chromium")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--label", default=platform.platform())
+    parser.add_argument("--transfer-max-mb", type=int, default=100)
     parser.add_argument("--json")
     parser.add_argument("--markdown")
     args = parser.parse_args()
-    work = tempfile.mkdtemp(prefix="lane-bench-")
+    work = os.path.realpath(tempfile.mkdtemp(prefix="lane-bench-"))
     project = make_project(work)
     r = {"label": args.label, "runs": args.runs, "machine": platform.machine(),
          "node_version": subprocess.run([NODE, "--version"], capture_output=True, text=True).stdout.strip(),
@@ -206,7 +209,7 @@ def main():
         r["tsgo"] = timed([tsgo] + TSC_ARGS, project, args.runs)
     r["esbuild_node_wasm"] = timed([NODE, ESBUILD] + ESBUILD_ARGS, project, args.runs)
     if args.browser != "none":
-        lane_runs(args.browser, project, args.runs, r)
+        lane_runs(args.browser, project, args.runs, r, args.transfer_max_mb)
     text = markdown(r)
     print(text)
     if args.json:

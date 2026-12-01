@@ -221,6 +221,8 @@ TOOLS = {
 
 
 def build_job(tool, args, cwd):
+    # A process's working directory is a real path; tools print paths from it.
+    cwd = os.path.realpath(cwd)
     spec = TOOLS[tool]
     root = project_root(cwd)
     fileset = FileSet(spec["policy"])
@@ -331,6 +333,7 @@ def exchange(transport, request_bytes, timeout):
 
 def run_lane(tool, args, cwd, transport, stats):
     t0 = time.perf_counter()
+    cwd = os.path.realpath(cwd)
     fileset, root, options = build_job(tool, args, cwd)
     t_collect = time.perf_counter()
     options.setdefault("timeout_ms", int(float(os.environ.get("TERMIOS_JIT_TIMEOUT", "600")) * 1000))

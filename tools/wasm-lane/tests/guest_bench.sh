@@ -100,7 +100,7 @@ if diff <(clean "$host_out") <(clean "$WORK/guest_tsc6_node.out") >"$WORK/tsc6.d
 cp -r "$stage/tsgo" "$WORK/tsgo-host"
 tsgo_host_status=0
 (cd "$stage/midsize" && "$WORK/tsgo-host/tsc" --noEmit -p . >"$WORK/host_tsgo.out") || tsgo_host_status=$?
-if diff <(clean "$WORK/host_tsgo.out") <(clean "$WORK/guest_tsgo.out") >/dev/null; then tsgo_same=true; else tsgo_same=false; fi
+if diff <(clean "$WORK/host_tsgo.out") <(clean "$WORK/guest_tsgo.out") >"$WORK/tsgo.diff"; then tsgo_same=true; else tsgo_same=false; head -20 "$WORK/tsgo.diff"; fi
 echo "tsc 6 output equal: $same; tsgo output equal: $tsgo_same; tsgo exit on host: $tsgo_host_status"
 
 python3 - "$OUT_JSON" "$OUT_MD" "$node_flags" "$versions" "$same" "$WORK" "$tsgo_same" "$tsgo_host_status" "${results[@]}" <<'EOF'
