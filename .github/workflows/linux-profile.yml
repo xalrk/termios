@@ -21,6 +21,10 @@ on:
         description: Workload ids for the A/B job
         required: false
         default: ''
+      upstream_repeat:
+        description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
+        required: false
+        default: '0'
   push:
     branches:
       - feature/perf-profile
@@ -52,6 +56,7 @@ env:
 
 jobs:
   profile:
+    if: ${{ !inputs.upstream_repeat || inputs.upstream_repeat == '0' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -228,8 +233,24 @@ jobs:
         if: steps.base.outputs.ref != ''
         run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
 
+      - name: Repeat the upstream gate
+        if: steps.base.outputs.ref != '' && inputs.upstream_repeat && inputs.upstream_repeat != '0'
+        env:
+          REPEAT: ${{ inputs.upstream_repeat }}
+        run: |
+          cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
+          for i in $(seq "$REPEAT"); do
+            for side in candidate base; do
+              dir=.; [ "$side" = base ] && dir="$RUNNER_TEMP/base"
+              if timeout 900 make -C "$dir" test-arm64-upstream RELEASE_BUILD_DIR="$([ "$side" = base ] && echo build || echo build-arm64-linux)" \
+                  DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" \
+                  >"$OUT/upstream-$side-$i.log" 2>&1; then r=PASS; else r="FAIL: $(grep -m1 -E 'workers clean|FAIL|failed' "$OUT/upstream-$side-$i.log")"; fi
+              echo "upstream $side run $i: $r" | tee -a "$OUT/upstream-repeat.txt"
+            done
+          done
+
       - name: Paired timing
-        if: steps.base.outputs.ref != ''
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
         env:
           ONLY: ${{ steps.base.outputs.only }}
         run: |
@@ -238,13 +259,13 @@ jobs:
             --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps "$AB_REPS" ${ONLY:+--only "$ONLY"}
 
       - name: Engine JIT on and off
-        if: steps.base.outputs.ref != ''
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
         run: |
           python3 -I tests/profile/profile.py reps --ish build-arm64-linux/ish --label "$(git rev-parse --short HEAD)" \
             --fakefs "$RUNNER_TEMP/guest/fakefs" --out "$OUT" --reps 3 --only "$JIT_ONLY"
 
       - name: Regression targets on the candidate
-        if: steps.base.outputs.ref != ''
+        if: steps.base.outputs.ref != '' && (!inputs.upstream_repeat || inputs.upstream_repeat == '0')
         run: |
           # Static-fixture targets with native oracles. They default to a
           # Debian fakefs; the fixtures are static, so the Alpine guest serves.
@@ -287,7 +308,7 @@ jobs:
             cat "$OUT/reps.md" 2>/dev/null || true
             echo
             echo '```'
-            cat "$OUT/regress.txt" 2>/dev/null || true
+            cat "$OUT/regress.txt" "$OUT/upstream-repeat.txt" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -301,6 +322,7 @@ jobs:
           retention-days: 30
 
   attribution:
+    if: ${{ !inputs.upstream_repeat || inputs.upstream_repeat == '0' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
