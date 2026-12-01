@@ -149,6 +149,9 @@ t_host_symlink_escape() {
     test -z "$leaked" && test -L $M/esc-abs && test -L $M/escdir
 }
 t_see_swap() { test "$(cat $M/swap)" = plain && echo "read plain file"; }
+# A hard link to a host file the guest has never looked up (no metadata yet)
+# must not abort the emulator.
+t_link_unseen() { $P link $M/unseen-host $M/unseen-link && test "$(cat $M/unseen-link)" = unseen && echo "linked"; }
 t_hardlink() { ln $M/a.txt $M/a-hard && n=$(stat -c %h $M/a.txt) && echo "links $n" && test "$n" = 2; }
 
 # --- Timestamps ---
@@ -309,7 +312,7 @@ elif [ "$PHASE" = 1 ]; then
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
             chmod_exec host_exec_bit exec_rw exec_ro noexec_rw noexec_ro new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
-            symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
+            symlink_outside host_symlink host_symlink_escape see_swap link_unseen hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \

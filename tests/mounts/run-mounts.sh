@@ -71,6 +71,7 @@ for dir in "$HOSTDIR" "$RODIR"; do
     chmod 755 "$dir/run-script.sh" "$dir/probe-bin"
     chmod 644 "$dir/noexec.sh"
 done
+echo unseen > "$HOSTDIR/unseen-host"
 echo host > "$HOSTDIR/a-host.txt"
 ln -s a-host.txt "$HOSTDIR/hostlink"
 # Host links that point out of the mounted folder must not reach host files.

@@ -37,6 +37,7 @@ symlink_outside ok Symbolic link from the mount to a guest file
 host_symlink ok A symbolic link made on the host is a link in the guest
 host_symlink_escape ok Host links pointing out of the folder, absolute or with .., do not reach host files
 see_swap ok Read a host file that the host later replaces with a link
+link_unseen ok A hard link to a host file the guest never looked up works and does not abort
 hardlink ok Hard link on the mount, link count 2
 mtime_set ok touch -d sets the modification time
 mtime_ns ok Nanoseconds of the modification time survive

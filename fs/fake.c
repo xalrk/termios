@@ -720,7 +720,16 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     /* A link to a file on a read-only mount would let it be written. */
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
+    /* A file in a mounted folder has no row until it is first looked up. */
+    if (is_under_bind_mount(src))
+        bind_mount_ensure_inode(fs, mount, src);
     db_begin_write(fs);
+    /* path_link aborts the process on a source without a row; refuse
+     * instead, before the host link exists. */
+    if (path_get_inode(fs, src) == 0) {
+        db_rollback(fs);
+        return _ENOENT;
+    }
     int err = realfs.link(mount, src, dst);
     if (err < 0) {
         db_rollback(fs);
@@ -1013,7 +1022,11 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
         return realfs.fsetattr(fd, attr);
     db_begin_write(fs);
     struct ish_stat ishstat;
-    inode_read_stat_or_die(fs, fd->fake_inode, &ishstat);
+    /* The entry may have been replaced since the open (bind_meta_reconcile). */
+    if (!inode_read_stat_if_exist(fs, fd->fake_inode, &ishstat)) {
+        db_rollback(fs);
+        return _ENOENT;
+    }
     fake_stat_setattr(&ishstat, attr);
     inode_write_stat(fs, fd->fake_inode, &ishstat);
     db_commit(fs);

@@ -8,6 +8,7 @@
 //   mounts-probe fcntl-try FILE          print "locked" or "free"
 //   mounts-probe mmap-write FILE         write "mmap" at offset 0 through MAP_SHARED
 //   mounts-probe fchmod FILE MODE        fchmod(2) through a read-only descriptor
+//   mounts-probe link SRC DST            link(2), with no lookup of SRC before it
 //   mounts-probe access FILE             access(X_OK) and faccessat(X_OK, AT_EACCESS)
 //   mounts-probe stat-loop DIR PASSES    lstat every entry of DIR PASSES times, print the time
 
@@ -110,6 +111,12 @@ int main(int argc, char **argv) {
         printf("fchmod ok\n");
         return 0;
     }
+    if (argc == 4 && strcmp(argv[1], "link") == 0) {
+        if (link(argv[2], argv[3]) < 0)
+            return fail("link");
+        printf("link ok\n");
+        return 0;
+    }
     if (argc == 3 && strcmp(argv[1], "access") == 0) {
         int plain = access(argv[2], X_OK) == 0 ? 0 : errno;
         int effective = faccessat(AT_FDCWD, argv[2], X_OK, AT_EACCESS) == 0 ? 0 : errno;
@@ -140,6 +147,6 @@ int main(int argc, char **argv) {
         printf("%ld stats in %ld ms\n", count, ms);
         return 0;
     }
-    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write|fchmod|access|stat-loop ...\n", argv[0]);
+    fprintf(stderr, "usage: %s rename|utimens|mtime|fcntl-hold|fcntl-try|mmap-write|fchmod|link|access|stat-loop ...\n", argv[0]);
     return 2;
 }
