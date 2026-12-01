@@ -2,20 +2,35 @@
 // blocks whenever the bytes under them change, also while other threads are
 // executing them, and never drop the wrong ones.
 //
-//   concurrent  one thread patches the immediate of `movz w0, #N; ret` and
-//               flushes it; two threads call the code through a function
-//               pointer and must see every new value. The page holds two
-//               such functions patched in turn, so the page often has no
-//               blocks left at the moment of a patch.
+//   concurrent  a patcher rewrites the immediate of `movz w0, #N; ret` at two
+//               sites on one page and flushes; it must see each patch itself at
+//               once, and EXECUTORS threads calling the code through function
+//               pointers must see it soon. A second patcher rewrites a third
+//               site on the same page in a loop and checks its own patches, so
+//               invalidations of that page often overlap.
 //   boundary    a function that starts on one page and ends on the next,
 //               patched with one unaligned store across the page boundary.
-//   neighbour   pages 1024 pages apart: patching one keeps the other intact.
+//   neighbour   two pages whose page numbers share the interpreter's page hash
+//               bucket and filter slot: patching one must update it and leave
+//               the other's code as it is.
 //   remap       code replaced by munmap and mmap(MAP_FIXED) of new code from
 //               a file, called with no flush (the kernel's job on Linux).
+//   read        code read() from a file into an executed page, then flushed.
+//   alias       one memfd mapped twice: written through the writable mapping,
+//               flushed and executed through the executable one.
+//   tagged      a patch stored through a pointer with a top-byte tag, flushed
+//               through the untagged address (skipped if tagged stores fault).
+//   unflushed   a patch with no cache flush at all. The architecture requires
+//               the flush (CTR_EL0.DIC is 0), so either result is allowed; the
+//               interpreter only guarantees that a flushed patch is seen. The
+//               result is printed, not checked.
 //
-// Prints code-patch-ok on success.
+// Usage: code-patch [ITERATIONS [EXECUTORS]]. Prints code-patch-ok on success.
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <sys/syscall.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -63,44 +78,71 @@ static void put(uint32_t *at, uint32_t insn) {
 }
 
 // --- concurrent
-#define EXECUTORS 2
-static uint32_t *sites[2];
-static _Atomic int seen[EXECUTORS][2];
+#define MAX_EXECUTORS 8
+static int executors = 2;
+static uint32_t *sites[3];
+static _Atomic int seen[MAX_EXECUTORS][2];
 static _Atomic int stop;
+static _Atomic int own_stale;
+
+static int call(uint32_t *code) {
+    return ((fn_t volatile) (fn_t) (void *) code)();
+}
 
 static void *executor(void *arg) {
     int me = (int) (intptr_t) arg;
-    fn_t f0 = (fn_t) (void *) sites[0], f1 = (fn_t) (void *) sites[1];
     while (!atomic_load(&stop)) {
-        atomic_store(&seen[me][0], ((fn_t volatile) f0)());
-        atomic_store(&seen[me][1], ((fn_t volatile) f1)());
+        atomic_store(&seen[me][0], call(sites[0]));
+        atomic_store(&seen[me][1], call(sites[1]));
+        call(sites[2]);
+    }
+    return NULL;
+}
+
+// Patches the third site on the same page in a loop; each patch must be
+// visible to this thread as soon as its flush returns.
+static void *second_patcher(void *arg) {
+    (void) arg;
+    for (int i = 0; !atomic_load(&stop); i++) {
+        int value = 1 + (i % 60000);
+        __atomic_store_n(&sites[2][0], MOVZ_W0(value), __ATOMIC_RELEASE);
+        __builtin___clear_cache((char *) sites[2], (char *) (sites[2] + 1));
+        if (call(sites[2]) != value) {
+            atomic_store(&own_stale, 1);
+            break;
+        }
     }
     return NULL;
 }
 
 static void concurrent(int iterations) {
     uint32_t *page = map_code(PAGE);
-    // Two functions on one page, the second 256 bytes into it.
-    sites[0] = page;
-    sites[1] = page + 64;
-    for (int s = 0; s < 2; s++) {
+    // Three functions on one page, 256 bytes apart.
+    for (int s = 0; s < 3; s++) {
+        sites[s] = page + 64 * s;
         sites[s][0] = MOVZ_W0(1);
         sites[s][1] = RET;
         __builtin___clear_cache((char *) sites[s], (char *) (sites[s] + 2));
     }
-    pthread_t t[EXECUTORS];
-    for (int i = 0; i < EXECUTORS; i++)
+    pthread_t t[MAX_EXECUTORS], p2;
+    for (int i = 0; i < executors; i++)
         pthread_create(&t[i], NULL, executor, (void *) (intptr_t) i);
-    int stale = 0;
+    pthread_create(&p2, NULL, second_patcher, NULL);
+    int stale = 0, own = 0;
     double worst = 0;
-    for (int i = 0; i < iterations && !stale; i++) {
+    for (int i = 0; i < iterations && !stale && !own; i++) {
         int s = i & 1;
         int value = 2 + (i % 60000);
         put(&sites[s][0], MOVZ_W0(value));
+        if (call(sites[s]) != value) {
+            fprintf(stderr, "iteration %d: the patching thread ran the old code at site %d\n", i, s);
+            own = 1;
+            break;
+        }
         double start = now();
         for (;;) {
             int all = 1;
-            for (int e = 0; e < EXECUTORS; e++)
+            for (int e = 0; e < executors; e++)
                 all &= atomic_load(&seen[e][s]) == value;
             if (all)
                 break;
@@ -115,9 +157,11 @@ static void concurrent(int iterations) {
             worst = now() - start;
     }
     atomic_store(&stop, 1);
-    for (int i = 0; i < EXECUTORS; i++)
+    for (int i = 0; i < executors; i++)
         pthread_join(t[i], NULL);
-    printf("  (concurrent: %d patches, slowest seen after %.3f s)\n", iterations, worst);
+    pthread_join(p2, NULL);
+    printf("  (concurrent: %d patches, %d executors, slowest seen after %.3f s)\n", iterations, executors, worst);
+    check(!own && !atomic_load(&own_stale), "a patching thread sees its own flushed patch at once");
     check(!stale, "concurrent patches are seen by every executing thread");
 }
 
@@ -146,18 +190,49 @@ static void boundary(void) {
 }
 
 // --- neighbour
+// The interpreter's page filter slot (asbestos/asbestos.h FIBER_PAGE_FILTER);
+// the page hash bucket is a prefix of the same product, so pages with equal
+// slots also share a bucket at every table size.
+static uint32_t filter_slot(uintptr_t addr) {
+    uint64_t page = (addr >> 12) & ((1ull << 36) - 1);
+    return (uint32_t) ((page * 0x9e3779b97f4a7c15ull) >> (64 - 15));
+}
+
 static void neighbour(void) {
-    char *area = map_code(1025 * PAGE);
-    uint32_t *a = (uint32_t *) area, *b = (uint32_t *) (area + 1024 * PAGE);
+    // 4096 pages give some 250 pairs of pages with equal slots; take one.
+    const size_t pages = 4096;
+    char *area = map_code(pages * PAGE);
+    static uint16_t first[1 << 15];
+    memset(first, 0, sizeof(first));
+    uint32_t *a = NULL, *b = NULL;
+    for (size_t i = 1; i < pages && a == NULL; i++) {
+        uint32_t slot = filter_slot((uintptr_t) (area + i * PAGE));
+        if (first[slot] != 0) {
+            a = (uint32_t *) (area + first[slot] * PAGE);
+            b = (uint32_t *) (area + i * PAGE);
+        } else {
+            first[slot] = (uint16_t) i;
+        }
+    }
+    if (a == NULL) {
+        printf("  SKIP  no two pages share a slot in this mapping\n");
+        munmap(area, pages * PAGE);
+        return;
+    }
     a[0] = MOVZ_W0(7); a[1] = RET;
     b[0] = MOVZ_W0(9); b[1] = RET;
     __builtin___clear_cache((char *) a, (char *) (a + 2));
     __builtin___clear_cache((char *) b, (char *) (b + 2));
-    int ra = ((fn_t) (void *) a)(), rb = ((fn_t) (void *) b)();
+    int ra = call(a), rb = call(b);
+    // Patch each in turn: the page that was not patched keeps its code and
+    // the patched one runs the new code, although both share a bucket.
     put(&a[0], MOVZ_W0(70));
-    int ra2 = ((fn_t) (void *) a)(), rb2 = ((fn_t) (void *) b)();
-    check(ra == 7 && rb == 9 && ra2 == 70 && rb2 == 9, "patching a page leaves a page 1024 pages away intact");
-    munmap(area, 1025 * PAGE);
+    int ra2 = call(a), rb2 = call(b);
+    put(&b[0], MOVZ_W0(90));
+    int ra3 = call(a), rb3 = call(b);
+    check(ra == 7 && rb == 9 && ra2 == 70 && rb2 == 9 && ra3 == 70 && rb3 == 90,
+          "patching one of two pages that share a hash bucket");
+    munmap(area, pages * PAGE);
 }
 
 // --- remap
@@ -199,13 +274,127 @@ static void remap(void) {
     close(fd);
 }
 
+// --- read
+static void read_into(void) {
+    char path[] = "/tmp/code-patch-read-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        perror("mkstemp");
+        exit(2);
+    }
+    unlink(path);
+    uint32_t code[2] = { MOVZ_W0(77), RET };
+    if (write(fd, code, sizeof(code)) != (ssize_t) sizeof(code)) {
+        perror("write");
+        exit(2);
+    }
+    uint32_t *p = map_code(PAGE);
+    p[0] = MOVZ_W0(33);
+    p[1] = RET;
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int before = call(p);
+    ssize_t got = pread(fd, p, sizeof(code), 0);
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int after = call(p);
+    check(got == (ssize_t) sizeof(code) && before == 33 && after == 77, "code read() into an executed page");
+    munmap(p, PAGE);
+    close(fd);
+}
+
+// --- alias
+static void alias(void) {
+    int fd = (int) syscall(SYS_memfd_create, "code-patch", 0);
+    if (fd < 0 || ftruncate(fd, PAGE) != 0) {
+        printf("  SKIP  memfd_create is not available\n");
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    uint32_t *w = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    uint32_t *x = mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+    if (w == MAP_FAILED || x == MAP_FAILED) {
+        check(0, "map one memfd writable and executable");
+        close(fd);
+        return;
+    }
+    w[0] = MOVZ_W0(11);
+    w[1] = RET;
+    __builtin___clear_cache((char *) x, (char *) (x + 2));
+    int first = call(x);
+    __atomic_store_n(&w[0], MOVZ_W0(12), __ATOMIC_RELEASE);
+    __builtin___clear_cache((char *) x, (char *) (x + 2));
+    int second = call(x);
+    check(first == 11 && second == 12, "code written through one mapping and run through another");
+    munmap(w, PAGE);
+    munmap(x, PAGE);
+    close(fd);
+}
+
+// --- tagged
+static sigjmp_buf tag_jump;
+static void tag_fault(int sig) {
+    (void) sig;
+    siglongjmp(tag_jump, 1);
+}
+
+static void tagged(void) {
+    uint32_t *p = map_code(PAGE);
+    p[0] = MOVZ_W0(21);
+    p[1] = RET;
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int before = call(p);
+    volatile uint32_t *tp = (uint32_t *) ((uintptr_t) p | (0x5aull << 56));
+    struct sigaction sa = {0}, old_segv, old_bus;
+    sa.sa_handler = tag_fault;
+    sigaction(SIGSEGV, &sa, &old_segv);
+    sigaction(SIGBUS, &sa, &old_bus);
+    int faulted = 1;
+    if (sigsetjmp(tag_jump, 1) == 0) {
+        tp[0] = MOVZ_W0(22);
+        faulted = 0;
+    }
+    sigaction(SIGSEGV, &old_segv, NULL);
+    sigaction(SIGBUS, &old_bus, NULL);
+    if (faulted) {
+        printf("  SKIP  stores through tagged pointers fault here\n");
+        munmap(p, PAGE);
+        return;
+    }
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int after = call(p);
+    check(before == 21 && after == 22, "a patch stored through a tagged pointer");
+    munmap(p, PAGE);
+}
+
+// --- unflushed
+static void unflushed(void) {
+    uint32_t *p = map_code(PAGE);
+    p[0] = MOVZ_W0(31);
+    p[1] = RET;
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int before = call(p);
+    __atomic_store_n(&p[0], MOVZ_W0(32), __ATOMIC_RELEASE);
+    int after = call(p);
+    printf("  INFO  an unflushed patch %s (either is allowed)\n",
+           before != 31 ? "broke the first call" : after == 32 ? "was seen" : "was not seen");
+    munmap(p, PAGE);
+}
+
 int main(int argc, char **argv) {
     int iterations = argc > 1 ? atoi(argv[1]) : 20000;
+    if (argc > 2)
+        executors = atoi(argv[2]);
+    if (executors < 1 || executors > MAX_EXECUTORS)
+        executors = 2;
     setvbuf(stdout, NULL, _IONBF, 0);
     concurrent(iterations);
     boundary();
     neighbour();
     remap();
+    read_into();
+    alias();
+    tagged();
+    unflushed();
     if (failures) {
         printf("code-patch: %d failure(s)\n", failures);
         return 1;
