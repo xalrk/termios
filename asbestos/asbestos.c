@@ -728,7 +728,7 @@ void asbestos_free(struct asbestos *asbestos) {
 
 static inline struct list *blocks_list(struct asbestos *asbestos, page_t page, int i) {
     // TODO is this a good hash function?
-    return &asbestos->page_hash[page % FIBER_PAGE_HASH_SIZE].blocks[i];
+    return &asbestos->page_hash[FIBER_PAGE(page) % FIBER_PAGE_HASH_SIZE].blocks[i];
 }
 
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
@@ -751,7 +751,7 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
                 // FIBER_PAGE_HASH_SIZE. Keep blocks of other pages: dropping
                 // them only forces recompilation and flushes every thread's
                 // block and return caches through invalidate_gen.
-                if (PAGE(i == 0 ? block->addr : block->end_addr) != page) {
+                if (FIBER_PAGE(PAGE(i == 0 ? block->addr : block->end_addr)) != FIBER_PAGE(page)) {
                     PROF_ADD(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
                     continue;
                 }
@@ -778,8 +778,15 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
     // this filter index. The counts change only under asbestos->lock and are
     // read here without it, with the same benign race as the bucket check
     // below. Data pages written by the guest almost never have blocks.
+    // A block being compiled has read its bytes but is not counted yet: then
+    // take the lock, which waits for the insert. The fence orders the guest
+    // store before these loads; the compiler raises `compiling` before reading
+    // code and lowers it after fiber_insert raised the count.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&asbestos->compiling, memory_order_seq_cst) != 0)
+        goto slow_path;
     if (asbestos->page_filter != NULL &&
-            atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_relaxed) == 0)
+            atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0)
         return;
     // page_hash is only modified under asbestos->lock, and list_null is a
     // single pointer read, so a racy false-negative just means we take
@@ -1221,6 +1228,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
             if (block == NULL) {
+                atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
                 block = fiber_block_compile(ip, tlb);
@@ -1230,11 +1238,13 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 block = fiber_block_compile(ip, tlb);
 #endif
                 if (block == NULL) {
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
                     unlock(&asbestos->lock);
                     interrupt = INT_OOM;
                     break;
                 }
                 fiber_insert(asbestos, block);
+                atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
             } else {
                 TRACE("%d %08x --- missed cache\n", current_pid(), ip);
             }
