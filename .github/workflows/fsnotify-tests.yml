@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Branch point of this work on dev: the "before" side of the comparison.
-  BASE_SHA: f68dc6ee5934f99db98a13b911c45f276b135e78
+  # The integration commit merged into this branch: the "before" side.
+  BASE_SHA: 77a47ea661144fdb1aa81a6463ecccbb35c70981
   ALPINE_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
   ALPINE_SHA256: 9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
   REGRESSION_TARGETS: >-
