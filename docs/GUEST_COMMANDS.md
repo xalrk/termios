@@ -26,7 +26,9 @@ The commands are registered at startup as in-process
 [native offload](NATIVE_OFFLOAD.md) handlers in the `iSH-ARM64` reference apps.
 For each command the app creates a placeholder file in `/usr/local/bin` when no
 file exists there, so the shell finds it through `PATH`; an existing file is
-never changed. Only running exactly `/usr/local/bin/NAME` reaches the app's
+never changed, except that `/usr/local/bin/termios` itself is a small script
+the app keeps up to date as long as it carries the `TermiOS-managed` marker
+(it starts the self-test, which runs as a guest script). Only running exactly `/usr/local/bin/NAME` reaches the app's
 command, so a program of the same name elsewhere in the guest is unaffected,
 and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
 only runs if the app could not handle the command, and then exits with status
@@ -668,6 +670,46 @@ behaviour come from reading the installers' source, not from their
 documentation. The launch-link folder name is normally the bundle identifier
 followed by `.app` but can differ. For an installer that is slow to start the
 download, turn on `termios keepalive` first.
+
+## termios serve
+
+```sh
+termios serve [-p PORT] [-a] [DIRECTORY]
+```
+
+Serves the files under `DIRECTORY` (by default the current directory) over
+HTTP on `127.0.0.1:PORT` (default 8000) until interrupted, so a page can be
+shown with `termios preview` or tested with `termios web` without installing
+a web server package. It prints one JSON line with `serving`, `url` and
+`all_interfaces` once it listens. `-a` listens on all interfaces instead,
+which makes the files reachable from other devices on the network.
+
+It answers `GET` and `HEAD` only, maps a path ending in `/` or naming a
+directory to its `index.html`, refuses paths containing `..`, sets the content
+type from the file extension, sends `Cache-Control: no-store` and closes each
+connection after one response. Files are read through the guest filesystem,
+up to 256 MiB each, so symbolic links resolve as they do for Linux programs.
+Ctrl-C or `kill` stops it.
+
+```sh
+termios serve ~/site &
+termios preview http://127.0.0.1:8000/
+```
+
+## termios facts, termios selftest
+
+```sh
+termios facts
+termios selftest [--interactive] [--resume] [--no-memory] [--quick]
+termios doctor ...
+```
+
+`termios facts` prints the app's own facts as one JSON object: device and iOS,
+the code signature and its entitlements as installed, the app-group container,
+data protection, memory, permission states and keep-alive. `termios selftest`,
+also `termios doctor`, checks what works on the device and writes a report to
+`~/termios-selftest-RUN.json` and `.txt`. Both are described in
+[SELFTEST.md](SELFTEST.md).
 
 ## Clipboard
 

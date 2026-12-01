@@ -70,6 +70,9 @@ int native_offload_add_context_handler(const char *name,
         native_context_handler_func handler, void *context, unsigned flags) {
     (void)name; (void)handler; (void)context; (void)flags; return -1;
 }
+int native_offload_set_context_accept(const char *name, native_context_accept_func accept) {
+    (void)name; (void)accept; return -1;
+}
 int native_offload_add(const char *spec) { (void)spec; return -1; }
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp, bool *generic_out) {
     (void)guest_path; (void)envp;
@@ -97,6 +100,7 @@ struct offload_entry {
     native_handler_func handler; // legacy in-process execution
     native_cooperative_handler_func cooperative;
     native_context_handler_func context_handler; // legacy, with context
+    native_context_accept_func context_accept;   // optional pre-commit decline
     void *context;
     unsigned flags;              // NATIVE_HANDLER_* for context handlers
 };
@@ -236,6 +240,16 @@ int native_offload_add_context_handler(const char *guest_name,
         .guest_name = name, .context_handler = handler, .context = context, .flags = flags,
     };
     fprintf(stderr, "native_offload: %s → [builtin]\n", guest_name);
+    return 0;
+}
+
+int native_offload_set_context_accept(const char *guest_name, native_context_accept_func accept) {
+    if (atomic_load_explicit(&registry_frozen, memory_order_acquire) || !guest_name)
+        return -1;
+    struct offload_entry *e = offload_find(guest_name);
+    if (!e || !e->context_handler)
+        return -1;
+    e->context_accept = accept;
     return 0;
 }
 
@@ -821,6 +835,12 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
                         size_t argc, const char *argv, const char *envp) {
     (void)envp;
     native_handler_func handler = entry ? entry->handler : NULL;
+    // Declined before anything is committed: the caller runs the guest file.
+    if (entry && entry->context_accept && argv && argc > 0) {
+        const char *first = argc > 1 ? argv + strlen(argv) + 1 : NULL;
+        if (!entry->context_accept(entry->context, first))
+            return _ENOEXEC;
+    }
     bool exact = entry && (entry->flags & NATIVE_HANDLER_EXACT_OUTPUT);
     bool guest_args = entry && (entry->flags & NATIVE_HANDLER_GUEST_ARGS);
     if (!entry || !(handler || entry->context_handler) || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
