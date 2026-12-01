@@ -103,6 +103,53 @@ static void check_features(const char *text, const char *where) {
     }
 }
 
+// Mounts the app makes itself bypass the guest mount policy, so each one is
+// listed here with what the app reads back from it (see "Host folders and
+// preferences" in docs/GUEST_POLICY.md). A new mount in app/ fails until it
+// is reviewed and added.
+static const struct {
+    const char *file, *call;
+} mount_sites[] = {
+    {"AppDelegate.m", "mount_root(&fakefs,"},     // the root filesystem
+    {"AppDelegate.m", "do_mount(&procfs,"},       // virtual
+    {"AppDelegate.m", "do_mount(&devptsfs,"},     // virtual
+    {"iOSFS.m", "do_mount(&iosfs,"},              // folders the user picked
+    {"iOSFS.m", "fakefs_bind_mount(point."},      // folders the user picked
+    {"iOSFS.m", "fakefs_bind_mount(mountPoint."}, // folders the user picked
+    {"SessionJournal.m", "do_mount(&realfs,"},    // /run/termios, being made export-only
+    {"LinuxPTY.c", "do_mount(\"devpts\","},       // Linux-kernel variant
+    {"LinuxRoot.c", "do_mount(fakefs_path,"},     // Linux-kernel variant
+    {"LinuxRoot.c", "do_mount(\"proc\","},        // Linux-kernel variant
+    {"LinuxRoot.c", "do_mount(\".\","},           // Linux-kernel variant
+};
+
+static void check_mount_sites(const char *file, const char *text, const char *path) {
+    static const char *const calls[] = {"do_mount(", "mount_root(", "fakefs_bind_mount(", NULL};
+    for (const char *const *call = calls; *call != NULL; call++) {
+        for (const char *p = strstr(text, *call); p != NULL; p = strstr(p + 1, *call)) {
+            char previous = p > text ? p[-1] : ' ';
+            if (previous == '_' || (previous >= 'a' && previous <= 'z'))
+                continue; // a longer name, such as sys_mount or fakefs_bind_mount_resolve
+            const char *line = p;
+            while (line > text && line[-1] != '\n')
+                line--;
+            if (strncmp(line, "int ", 4) == 0 || strncmp(line, "//", 2) == 0)
+                continue; // a declaration or a comment
+            char site[64];
+            snprintf(site, sizeof(site), "%.*s", (int) strcspn(p, " \n"), p);
+            bool listed = false;
+            for (size_t i = 0; i < sizeof(mount_sites) / sizeof(mount_sites[0]); i++)
+                listed = listed || (strcmp(file, mount_sites[i].file) == 0 && strncmp(p, mount_sites[i].call,
+                        strlen(mount_sites[i].call)) == 0);
+            checks++;
+            if (!listed) {
+                fprintf(stderr, "%s: mount %s is not in the reviewed list of app mounts\n", path, site);
+                failures++;
+            }
+        }
+    }
+}
+
 static void scan_registrations(const char *directory) {
     DIR *dir = opendir(directory);
     if (dir == NULL) {
@@ -113,7 +160,8 @@ static void scan_registrations(const char *directory) {
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL) {
         size_t length = strlen(entry->d_name);
-        if (length < 3 || strcmp(entry->d_name + length - 2, ".m") != 0)
+        bool objc = length > 2 && strcmp(entry->d_name + length - 2, ".m") == 0;
+        if (!objc && !(length > 2 && strcmp(entry->d_name + length - 2, ".c") == 0))
             continue;
         char path[2048];
         if (snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name) >= (int) sizeof(path))
@@ -121,6 +169,11 @@ static void scan_registrations(const char *directory) {
         char *text = read_file(path);
         if (text == NULL)
             continue;
+        check_mount_sites(entry->d_name, text, path);
+        if (!objc) {
+            free(text);
+            continue;
+        }
         // Rows of command tables, such as {"termios-notify", notify_command_main}.
         for (const char *p = strstr(text, "{\"termios-"); p != NULL; p = strstr(p + 1, "{\"termios-")) {
             const char *close = strchr(p + 2, '"');
