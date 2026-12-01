@@ -129,13 +129,15 @@ bool remove_user_default_impl(const char *name) {
     return true;
 }
 
-// Guest programs may change appearance through /proc/ish/defaults. The boot
+// Guest programs may change appearance and the key bar layout (key_bar, which
+// is validated when loaded) through /proc/ish/defaults. The boot
 // and launch commands, the hostname, the status bar (which carries the
 // location indicator) and every other key stay read-only for them.
 static bool user_default_guest_writable_impl(const char *name) {
     NSString *key = [NSString stringWithUTF8String:name];
     return key != nil && [@[kPreferenceFontFamilyKey, kPreferenceFontSizeKey, kPreferenceThemeKey,
-            kPreferenceColorSchemeKey, kPreferenceCursorStyleKey, kPreferenceBlinkCursorKey] containsObject:key];
+            kPreferenceColorSchemeKey, kPreferenceCursorStyleKey, kPreferenceBlinkCursorKey,
+            @"Key Bar"] containsObject:key];
 }
 
 // TODO: Move these to Linux
