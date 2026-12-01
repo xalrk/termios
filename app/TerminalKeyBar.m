@@ -12,6 +12,7 @@ NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
 NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
+NSString *const TerminalPreloadPageKey = @"Pre-load Terminal Page";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -172,6 +173,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
           @"default": @NO},
         @{@"key": TerminalInlineImagesKey, @"title": @"Inline Images",
           @"footer": @"Shows images that programs print with sixel or the iTerm2 image protocol, up to 4 megapixels each and 32 MB in all per session.",
+          @"default": @NO},
+        @{@"key": TerminalPreloadPageKey, @"title": @"Pre-load Terminal",
+          @"footer": @"Starts loading the terminal page while Linux boots, for a quicker first prompt. Takes effect at the next launch.",
           @"default": @NO},
         @{@"key": TerminalBellNotificationsKey, @"title": @"Notify on Bell",
           @"footer": @"Posts a notification when a session that is not on screen rings the bell, at most one per session every 30 seconds.",

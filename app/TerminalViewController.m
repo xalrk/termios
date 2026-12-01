@@ -445,7 +445,7 @@ static const NSUInteger kMaximumSessions = 9;
     [self.view addSubview:strip];
     // The terminal's top moves from the safe area to below the strip, which
     // has no height while there is one session.
-    for (NSLayoutConstraint *constraint in self.view.constraints) {
+    for (NSLayoutConstraint *constraint in [self.view.constraints copy]) {
         if ((constraint.firstItem == self.termView && constraint.firstAttribute == NSLayoutAttributeTop) ||
             (constraint.secondItem == self.termView && constraint.secondAttribute == NSLayoutAttributeTop))
             constraint.active = NO;
@@ -1273,11 +1273,13 @@ static BOOL previousRunEndedUncleanly(void) {
         button.keyAppearance = UserPreferences.shared.keyboardAppearance;
         [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
         CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
-        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
-        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
         if (button.toggleable && self.termView.altKey == nil)
             self.termView.altKey = button;
+        // In the hierarchy first: a constraint to the info button needs a
+        // common ancestor when it is activated, or UIKit throws.
         [stack addArrangedSubview:button];
+        [button.widthAnchor constraintGreaterThanOrEqualToAnchor:self.infoButton.widthAnchor].active = YES;
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:titleWidth].active = YES;
         [buttons addObject:button];
     }
     self.barButtons = [self.fixedBarButtons arrayByAddingObjectsFromArray:buttons];
