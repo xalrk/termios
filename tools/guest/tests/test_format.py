@@ -1,0 +1,214 @@
+# Job file parsing, validation, configuration and schedule arithmetic, tested
+# in process against the termios-jobd module.
+
+import calendar
+import json
+import os
+import unittest
+
+from helpers import jobd_module
+
+m = jobd_module()
+
+
+def job(**fields):
+    obj = {"format": "termios-job/1", "id": "j1", "argv": ["true"]}
+    obj.update(fields)
+    for k, v in list(obj.items()):
+        if v is None:
+            del obj[k]
+    return obj
+
+
+def parse(data):
+    return m.validate_job(m.loads_strict(data if isinstance(data, bytes) else data.encode()))
+
+
+class StrictJson(unittest.TestCase):
+    def reject(self, data, fragment=""):
+        with self.assertRaises(m.JobError) as cm:
+            parse(data)
+        self.assertIn(fragment, cm.exception.reason)
+
+    def test_minimal_job(self):
+        j = parse(json.dumps(job()))
+        self.assertEqual(j["argv"], ["true"])
+        self.assertEqual(j["id"], "j1")
+
+    def test_duplicate_keys(self):
+        self.reject('{"format":"termios-job/1","id":"a","id":"b","argv":["x"]}', "duplicate")
+
+    def test_unknown_field(self):
+        self.reject(json.dumps(job(shell="rm -rf /")), "unknown field")
+
+    def test_wrong_format_version(self):
+        self.reject(json.dumps(job(format="termios-job/2")), "format")
+
+    def test_nan_and_infinity(self):
+        self.reject('{"format":"termios-job/1","id":"a","argv":["x"],"timeout":NaN}', "NaN")
+        self.reject('{"format":"termios-job/1","id":"a","argv":["x"],"timeout":Infinity}', "Infinity")
+
+    def test_nul_bytes(self):
+        self.reject(b'{"format":"termios-job/1","id":"a","argv":["x\x00"]}', "NUL")
+        self.reject('{"format":"termios-job/1","id":"a","argv":["x\\u0000y"]}', "NUL")
+
+    def test_unpaired_surrogate(self):
+        self.reject('{"format":"termios-job/1","id":"a","argv":["\\ud800"]}', "surrogate")
+
+    def test_not_utf8(self):
+        self.reject(b'{"format":"termios-job/1","id":"a","argv":["\xff"]}', "UTF-8")
+
+    def test_oversize(self):
+        self.reject(json.dumps(job(label="x" * 70000)), "larger")
+
+    def test_deep_nesting(self):
+        self.reject("[" * 5000 + "]" * 5000)
+
+    def test_not_an_object(self):
+        self.reject('["termios-job/1"]', "object")
+        self.reject('"x"', "object")
+
+    def test_trailing_garbage(self):
+        self.reject(json.dumps(job()) + "{}", "invalid JSON")
+
+
+class Fields(unittest.TestCase):
+    def reject(self, fragment="", **fields):
+        with self.assertRaises(m.JobError) as cm:
+            m.validate_job(job(**fields))
+        self.assertIn(fragment, cm.exception.reason)
+
+    def test_id(self):
+        for bad in ("../x", "a/b", ".hidden", "", "x" * 65, "a b", "-x", 7):
+            self.reject("id", id=bad)
+
+    def test_command_choice(self):
+        self.reject("exactly one", argv=None)
+        self.reject("exactly one", script="/x.sh")
+        self.reject("list", argv="echo hi")
+        self.reject("strings", argv=["echo", 1])
+        self.reject("empty", argv=[""])
+        self.reject("list", argv=[])
+
+    def test_relative_and_traversal_paths(self):
+        for bad in ("bin/x", "./x", "/a/../etc/passwd", "/a/./b", "//net/x", "/a//b", "/a/"):
+            self.reject("path", stdin={"file": bad})
+            self.reject("", cwd=bad)
+        self.reject("absolute", argv=["bin/tool"])
+        self.reject("", script="../x.sh", argv=None)
+
+    def test_stdin_forms(self):
+        self.assertEqual(m.validate_job(job(stdin={"text": "hi"}))["stdin"], {"text": "hi"})
+        self.reject("exactly one", stdin={"text": "a", "file": "/x"})
+        self.reject("unknown field", stdin={"pipe": "/x"})
+
+    def test_env(self):
+        self.reject("valid variable", env={"A B": "x"})
+        self.reject("string", env={"A": 1})
+        self.reject("env_pass", env_pass=["A", "A"])
+        self.reject("env_pass", env_pass="PATH")
+
+    def test_numbers_are_checked(self):
+        self.reject("number", timeout=True)
+        self.reject("between", timeout=-1)
+        self.reject("between", timeout=10 ** 400)
+        self.reject("integer", nice=1.5)
+        self.reject("between", nice=20)
+        self.reject("retry.max", retry={"max": 101})
+        self.reject("retry.on", retry={"on": ["always"]})
+        self.reject("exit_codes", retry={"exit_codes": [0]})
+        self.reject("limits", limits={"memory": 5})
+
+    def test_text_fields_reject_control_characters(self):
+        self.reject("control", origin="evil\x1b[2J")
+        self.reject("control", label="a‮b")
+        self.reject("longer", origin="x" * 201)
+
+    def test_times(self):
+        t = m.validate_job(job(not_before="2030-01-02T03:04:05Z"))["not_before"]
+        self.assertEqual(t, calendar.timegm((2030, 1, 2, 3, 4, 5, 0, 0, 0)))
+        self.reject("form", not_before="2030-01-02 03:04:05")
+        self.reject("exist", not_before="2030-02-30T00:00:00Z")
+        self.reject("range", not_before=-5)
+
+    def test_template_rules(self):
+        self.assertEqual(m.validate_job(job(argv=None, template="sync", input="x", source="app"))["template"], "sync")
+        self.reject("together with template", argv=None, template="sync", cwd="/")
+        self.reject("template", argv=None, template="../x")
+        with self.assertRaises(m.JobError):
+            m.validate_job({"format": "termios-job/1", "argv": ["x"], "id": "a"}, template=True)
+
+    def test_schedule(self):
+        s = m.validate_job(job(schedule={"every": 3600}))["schedule"]
+        self.assertEqual(s["catch_up"], "once")
+        self.reject("every", schedule={"every": 10})
+        self.reject("exactly one", schedule={"every": 60, "cron": "* * * * *"})
+        self.reject("five fields", schedule={"cron": "* * *"})
+        self.reject("out of range", schedule={"cron": "61 * * * *"})
+        self.reject("40", id="x" * 41, schedule={"every": 60})
+        self.reject("not_before", schedule={"every": 60}, not_before=5)
+
+    def test_id_must_match_file_name(self):
+        with self.assertRaises(m.JobError):
+            m.validate_job(job(), expect_id="other")
+
+
+class ConfigFile(unittest.TestCase):
+    def test_defaults_and_lists(self):
+        c = m.Config(text="allow_command = /usr/bin/git\nallow_command = /opt/*\nmax_running = 1\nclass.build.max_running = 1\n")
+        self.assertEqual(c["max_running"], 1)
+        self.assertEqual(c.classes, {"build": 1})
+        self.assertEqual(c.lists["allow_command"], ["/usr/bin/git", "/opt/*"])
+        self.assertTrue(c.env_denied("LD_PRELOAD"))
+        self.assertTrue(c.env_denied("TERMIOS_JOB_ID"))
+        self.assertFalse(m.Config(text="").env_denied("LD_PRELOAD"))
+
+    def test_rejects_unknown_and_bad_values(self):
+        for text in ("bogus = 1\n", "max_running = -1\n", "watch = sometimes\n", "allow_command = git\n",
+                     "kill_leftovers = maybe\n", "no equals sign\n", "allow_dir = rel/dir\n"):
+            with self.assertRaises(m.JobError, msg=text):
+                m.Config(text=text)
+
+
+class Schedules(unittest.TestCase):
+    def test_every_counts_missed_slots(self):
+        s = {"every": 60.0}
+        st = {"last_slot": 1000.0, "anchor": 1000.0}
+        self.assertEqual(m.schedule_due(s, st, 1059, 1)[0], 0)
+        count, slots, nxt = m.schedule_due(s, st, 1000 + 60 * 10 + 5, 1)
+        self.assertEqual(count, 10)
+        self.assertEqual(slots, [1600.0])
+        self.assertEqual(nxt, 1660.0)
+        count, slots, _ = m.schedule_due(s, st, 1000 + 60 * 10 + 5, 3)
+        self.assertEqual(slots, [1480.0, 1540.0, 1600.0])
+
+    def test_cron_utc(self):
+        c = m.Cron("30 3 * * *", utc=True)
+        t0 = calendar.timegm((2026, 11, 30, 4, 0, 0, 0, 0, 0))
+        self.assertEqual(c.next_after(t0), calendar.timegm((2026, 12, 1, 3, 30, 0, 0, 0, 0)))
+        c = m.Cron("*/15 9-17 * * 1-5", utc=True)
+        sat = calendar.timegm((2026, 11, 28, 12, 0, 0, 0, 0, 0))
+        self.assertEqual(c.next_after(sat), calendar.timegm((2026, 11, 30, 9, 0, 0, 0, 0, 0)))
+        c = m.Cron("0 0 1 * 0", utc=True)  # day 1 or Sunday
+        self.assertEqual(c.next_after(sat), calendar.timegm((2026, 11, 29, 0, 0, 0, 0, 0, 0)))
+
+    def test_cron_due(self):
+        s = {"cron": "0 * * * *", "tz": "utc"}
+        base = calendar.timegm((2026, 11, 30, 0, 0, 0, 0, 0, 0))
+        count, slots, nxt = m.schedule_due(s, {"last_slot": base}, base + 5 * 3600 + 10, 2)
+        self.assertEqual(count, 5)
+        self.assertEqual(slots, [base + 4 * 3600, base + 5 * 3600])
+        self.assertEqual(nxt, base + 6 * 3600)
+
+
+class Durations(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(m.parse_duration("90"), 90)
+        self.assertEqual(m.parse_duration("5m"), 300)
+        self.assertEqual(m.parse_duration("1.5h"), 5400)
+        with self.assertRaises(m.JobError):
+            m.parse_duration("5 minutes")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,166 @@
+# Tests of termios-service, run with /bin/sh (dash on Ubuntu, BusyBox ash in
+# the TermiOS guest).
+
+import os
+import subprocess
+import time
+import unittest
+
+from helpers import SERVICE, SpoolTest, scaled
+
+# A single path; CI points it at an "ash" link to BusyBox for a second run.
+SH = os.environ.get("JOBSPOOL_TEST_SH", "/bin/sh")
+
+
+class Service(SpoolTest):
+    def setUp(self):
+        SpoolTest.setUp(self)
+        self.env["TERMIOS_SERVICE_SHELL"] = SH
+
+    def svc(self, *args, expect=0):
+        p = subprocess.run([SH, SERVICE] + list(args), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=scaled(120))
+        if expect is not None and p.returncode != expect:
+            self.fail("termios-service %s exited %d, expected %d\n%s%s" % (
+                " ".join(args), p.returncode, expect, p.stdout.decode(), p.stderr.decode()))
+        return p.stdout.decode()
+
+    def sdir(self, name):
+        return os.path.join(self.dir, "services", name)
+
+    def pid_of(self, name, what="supervisor"):
+        try:
+            with open(os.path.join(self.sdir(name), what + ".pid")) as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return None
+
+    def tearDown(self):
+        base = os.path.join(self.dir, "services")
+        if os.path.isdir(base):
+            for name in os.listdir(base):
+                self.svc("stop", name, expect=None)
+        SpoolTest.tearDown(self)
+
+    def test_start_stop_status_idempotent(self):
+        marker = os.path.join(self.dir, "term")
+        self.svc("add", "echoer", "--env", "GREETING=hi there", "--stop-timeout", "5", "--", "sh", "-c",
+                 'trap "echo stopping; touch %s; exit 0" TERM; echo "$GREETING"; while :; do sleep 1; done' % marker)
+        self.svc("status", "echoer", expect=3)
+        self.assertIn("started", self.svc("start", "echoer"))
+        first = self.pid_of("echoer")
+        self.assertIn("is running", self.svc("start", "echoer"))
+        self.assertEqual(self.pid_of("echoer"), first)
+        self.wait_until(lambda: "hi there" in self.svc("logs", "echoer"), scaled(10), "no output")
+        self.assertIn("running", self.svc("status", "echoer"))
+        self.svc("stop", "echoer")
+        self.assertTrue(os.path.exists(marker), "the service did not get SIGTERM")
+        self.svc("status", "echoer", expect=3)
+        self.assertIn("not running", self.svc("stop", "echoer"))
+
+    def test_restart_on_failure_with_backoff(self):
+        count = os.path.join(self.dir, "count")
+        self.svc("add", "flaky", "--backoff-min", "1", "--backoff-max", "2", "--", "sh", "-c",
+                 "date +%%s >> %s; exit 1" % count)
+        self.svc("start", "flaky")
+        time.sleep(scaled(1) + 6)
+        self.svc("stop", "flaky")
+        with open(count) as f:
+            times = [int(x) for x in f.read().split()]
+        self.assertGreaterEqual(len(times), 3)
+        self.assertLessEqual(len(times), 6, "backoff not applied")
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertGreaterEqual(max(gaps), 2)
+
+    def test_on_failure_stops_after_success(self):
+        self.svc("add", "oneshot", "--", "true")
+        self.svc("start", "oneshot", expect=None)
+        self.wait_until(lambda: "exited with status 0" in self.svc("logs", "oneshot"), scaled(10), "did not run")
+        self.wait_until(lambda: self.svc("status", "oneshot", expect=None).find("stopped") >= 0, scaled(10),
+                        "supervisor kept running")
+
+    def test_restart_always(self):
+        count = os.path.join(self.dir, "count")
+        self.svc("add", "always", "--restart", "always", "--backoff-min", "1", "--", "sh", "-c",
+                 "echo x >> %s; exit 0" % count)
+        self.svc("start", "always")
+        self.wait_until(lambda: os.path.exists(count) and len(open(count).read().split()) >= 2, scaled(15),
+                        "not restarted after a clean exit")
+        self.svc("stop", "always")
+
+    def test_stale_pid_file_is_ignored(self):
+        self.svc("add", "sleeper", "--", "sleep", "300")
+        os.makedirs(self.sdir("sleeper"), exist_ok=True)
+        with open(os.path.join(self.sdir("sleeper"), "supervisor.pid"), "w") as f:
+            f.write("%d\n" % os.getpid())
+        self.svc("status", "sleeper", expect=3)
+        self.assertIn("started", self.svc("start", "sleeper"))
+        self.assertNotEqual(self.pid_of("sleeper"), os.getpid())
+        self.svc("stop", "sleeper")
+
+    def test_stubborn_service_is_killed(self):
+        self.svc("add", "stubborn", "--stop-timeout", "1", "--", "sh", "-c", 'trap "" TERM; while :; do sleep 1; done')
+        self.svc("start", "stubborn")
+        self.wait_until(lambda: self.pid_of("stubborn", "child"), scaled(10), "no child")
+        child = self.pid_of("stubborn", "child")
+        self.svc("stop", "stubborn")
+        self.wait_until(lambda: not os.path.exists("/proc/%d" % child) or
+                        open("/proc/%d/stat" % child).read().rsplit(")", 1)[1].split()[0] == "Z",
+                        scaled(10), "child survived")
+
+    def test_enable_autostart_and_hook(self):
+        profile = os.path.join(self.dir, "profile")
+        with open(profile, "w") as f:
+            f.write("export EDITOR=vi\n")
+        self.svc("add", "daemon", "--", "sleep", "300")
+        self.svc("add", "manual", "--", "sleep", "300")
+        self.svc("enable", "daemon")
+        self.svc("enable", "daemon")
+        with open(profile) as f:
+            text = f.read()
+        self.assertEqual(text.count("termios-service autostart"), 1)
+        self.assertTrue(text.startswith("export EDITOR=vi\n"))
+        self.svc("autostart")
+        first = self.pid_of("daemon")
+        self.svc("autostart")
+        self.assertEqual(self.pid_of("daemon"), first)
+        self.svc("status", "manual", expect=3)
+        self.assertIn("daemon: running", self.svc("list"))
+        self.svc("hook", "remove")
+        self.svc("hook", "status", expect=3)
+        with open(profile) as f:
+            self.assertEqual(f.read(), "export EDITOR=vi\n")
+
+    def test_concurrent_autostart_starts_once(self):
+        self.svc("add", "single", "--", "sleep", "300")
+        self.svc("enable", "single")
+        procs = [subprocess.Popen([SH, SERVICE, "autostart"], env=self.env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) for _ in range(4)]
+        for p in procs:
+            p.wait(scaled(60))
+        time.sleep(0.5)
+        out = subprocess.run(["ps", "-eo", "args"], stdout=subprocess.PIPE).stdout.decode() if os.path.exists("/bin/ps") else ""
+        if out:
+            self.assertEqual(sum(1 for line in out.splitlines() if "__supervise single" in line), 1)
+
+    def test_manages_the_job_daemon(self):
+        from helpers import JOBD, PY
+        self.svc("add", "jobd", "--", PY, "-I", JOBD)
+        self.svc("start", "jobd")
+        self.wait_until(lambda: self.status_file() is not None, scaled(30), "termios-jobd did not start")
+        jid = self.add("--", "true")
+        self.wait_finished(jid)
+        self.svc("stop", "jobd")
+        self.assertIsNone(self.status_file())
+
+    def test_usage_errors(self):
+        self.svc("add", "../evil", "--", "true", expect=2)
+        self.svc("add", "x", expect=2)
+        self.svc("add", "x", "--", "-rf", expect=2)
+        self.svc("add", "x", "--env", "1BAD=x", "--", "true", expect=2)
+        self.svc("start", "missing", expect=4)
+        self.svc("bogus", expect=2)
+
+
+if __name__ == "__main__":
+    unittest.main()
