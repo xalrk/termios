@@ -85,15 +85,85 @@ static dev_t_ realfs_devnum_for_path(const char *path) {
     return 0;
 }
 
+// --- Host symbolic links ---
+//
+// The guest path walk resolves symbolic links itself (fs/path.c), so the host
+// never has to follow one. On every mount except fakefs, whose bind mounts are
+// host symbolic links it follows on purpose, each path is opened one
+// directory at a time with O_NOFOLLOW: a symbolic link swapped in after the
+// guest walk (a rename race) fails with ELOOP instead of leading out of the
+// mount.
+
+struct realfs_at {
+    int dirfd;        // the directory that holds the last component
+    const char *leaf; // the last component, relative to dirfd
+    int owned;        // dirfd when this call opened it, else -1
+    char buffer[MAX_PATH];
+};
+
+static bool realfs_strict(struct mount *mount) {
+    return mount->fs != &fakefs;
+}
+
+// Finds the directory that holds the last component of path below the
+// mount's root. Returns 0 or a negative errno; call realfs_at_done after.
+static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at) {
+    path = fix_path(path);
+    at->dirfd = mount->root_fd;
+    at->leaf = path;
+    at->owned = -1;
+    if (!realfs_strict(mount))
+        return 0;
+    size_t length = strlen(path);
+    if (length >= sizeof(at->buffer))
+        return _ENAMETOOLONG;
+    memcpy(at->buffer, path, length + 1);
+    char *component = at->buffer;
+    char *slash;
+    while ((slash = strchr(component, '/')) != NULL) {
+        *slash = '\0';
+        if (component[0] != '\0') {
+            int next = openat(at->dirfd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (next < 0) {
+                int err = errno_map();
+                if (at->owned >= 0)
+                    close(at->owned);
+                at->owned = -1;
+                return err;
+            }
+            if (at->owned >= 0)
+                close(at->owned);
+            at->dirfd = at->owned = next;
+        }
+        component = slash + 1;
+    }
+    at->leaf = component[0] != '\0' ? component : ".";
+    return 0;
+}
+
+static void realfs_at_done(struct realfs_at *at) {
+    if (at->owned >= 0)
+        close(at->owned);
+    at->owned = -1;
+}
+
 struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode) {
     int real_flags = open_flags_real_from_fake(flags);
     // Allocate before O_CREAT/O_TRUNC can change the backing filesystem.
     struct fd *fd = fd_create(&realfs_fdops);
     if (fd == NULL)
         return ERR_PTR(_ENOMEM);
-    int fd_no = openat(mount->root_fd, fix_path(path), real_flags, mode);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0) {
+        free(fd);
+        return ERR_PTR(err);
+    }
+    int fd_no = openat(at.dirfd, at.leaf, real_flags | (realfs_strict(mount) ? O_NOFOLLOW : 0), mode);
+    if (fd_no < 0)
+        err = errno_map();
+    realfs_at_done(&at);
     if (fd_no < 0) {
-        int err = errno_map();
         free(fd);
         return ERR_PTR(err);
     }
@@ -132,8 +202,15 @@ static void copy_stat(struct statbuf *fake_stat, struct stat *real_stat) {
 
 int realfs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
     struct stat real_stat;
-    if (fstatat(mount->root_fd, fix_path(path), &real_stat, AT_SYMLINK_NOFOLLOW) < 0)
-        return errno_map();
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (fstatat(at.dirfd, at.leaf, &real_stat, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    if (err < 0)
+        return err;
     copy_stat(fake_stat, &real_stat);
     // Override mode/rdev for well-known device paths backed by placeholder files
     dev_t_ devnum = realfs_devnum_for_path(path);
@@ -425,9 +502,14 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
 }
 
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
-    ssize_t size = readlinkat(mount->root_fd, fix_path(path), buf, bufsize);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    ssize_t size = readlinkat(at.dirfd, at.leaf, buf, bufsize);
     if (size < 0)
-        return errno_map();
+        size = errno_map();
+    realfs_at_done(&at);
     return size;
 }
 
@@ -474,74 +556,115 @@ int realfs_getpath(struct fd *fd, char *buf) {
 }
 
 int realfs_link(struct mount *mount, const char *src, const char *dst) {
-    int res = linkat(mount->root_fd, fix_path(src), mount->root_fd, fix_path(dst), 0);
+    struct realfs_at from, to;
+    int res = realfs_at(mount, src, &from);
     if (res < 0)
-        return errno_map();
+        return res;
+    res = realfs_at(mount, dst, &to);
+    if (res == 0) {
+        if (linkat(from.dirfd, from.leaf, to.dirfd, to.leaf, 0) < 0)
+            res = errno_map();
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
     return res;
 }
 
 int realfs_unlink(struct mount *mount, const char *path) {
-    int res = unlinkat(mount->root_fd, fix_path(path), 0);
+    struct realfs_at at;
+    int res = realfs_at(mount, path, &at);
+    if (res < 0)
+        return res;
+    res = unlinkat(at.dirfd, at.leaf, 0);
     if (res < 0) {
 #ifdef __APPLE__
         // Darwin uses EPERM for directory unlink; Linux callers expect EISDIR.
         int saved_errno = errno;
         struct stat statbuf;
         if (saved_errno == EPERM &&
-                fstatat(mount->root_fd, fix_path(path), &statbuf, AT_SYMLINK_NOFOLLOW) == 0 &&
-                S_ISDIR(statbuf.st_mode))
+                fstatat(at.dirfd, at.leaf, &statbuf, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISDIR(statbuf.st_mode)) {
+            realfs_at_done(&at);
             return _EISDIR;
+        }
         errno = saved_errno;
 #endif
-        return errno_map();
+        res = errno_map();
     }
+    realfs_at_done(&at);
     return res;
 }
 
 int realfs_rmdir(struct mount *mount, const char *path) {
-    int err = unlinkat(mount->root_fd, fix_path(path), AT_REMOVEDIR);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
     if (err < 0)
-        return errno_map();
-    return 0;
+        return err;
+    if (unlinkat(at.dirfd, at.leaf, AT_REMOVEDIR) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
 }
 
 int realfs_rename(struct mount *mount, const char *src, const char *dst) {
-    int err = renameat(mount->root_fd, fix_path(src), mount->root_fd, fix_path(dst));
+    struct realfs_at from, to;
+    int err = realfs_at(mount, src, &from);
     if (err < 0)
-        return errno_map();
+        return err;
+    err = realfs_at(mount, dst, &to);
+    if (err == 0) {
+        if (renameat(from.dirfd, from.leaf, to.dirfd, to.leaf) < 0)
+            err = errno_map();
+        realfs_at_done(&to);
+    }
+    realfs_at_done(&from);
     return err;
 }
 
 int realfs_symlink(struct mount *mount, const char *target, const char *link) {
-    int err = symlinkat(target, mount->root_fd, fix_path(link));
+    struct realfs_at at;
+    int err = realfs_at(mount, link, &at);
     if (err < 0)
-        return errno_map();
+        return err;
+    if (symlinkat(target, at.dirfd, at.leaf) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
     return err;
 }
 
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
-    int err;
+    if (!S_ISFIFO(mode) && !S_ISREG(mode))
+        return _EPERM;
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
     if (S_ISFIFO(mode)) {
-        lock_fchdir(mount->root_fd);
-        err = mkfifo(fix_path(path), mode & ~S_IFMT);
+        lock_fchdir(at.dirfd);
+        err = mkfifo(at.leaf, mode & ~S_IFMT);
         unlock_fchdir();
-    } else if (S_ISREG(mode)) {
-        err = openat(mount->root_fd, fix_path(path), O_CREAT|O_EXCL|O_RDONLY, mode & ~S_IFMT);
+    } else {
+        err = openat(at.dirfd, at.leaf, O_CREAT|O_EXCL|O_RDONLY|O_NOFOLLOW, mode & ~S_IFMT);
         if (err >= 0)
             err = close(err);
-    } else {
-        return _EPERM;
     }
     if (err < 0)
-        return errno_map();
+        err = errno_map();
+    realfs_at_done(&at);
     return err;
 }
 
 int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
-    int fd = openat(mount->root_fd, fix_path(path), O_RDWR);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int fd = openat(at.dirfd, at.leaf, O_RDWR | (realfs_strict(mount) ? O_NOFOLLOW : 0));
     if (fd < 0)
-        return errno_map();
-    int err = 0;
+        err = errno_map();
+    realfs_at_done(&at);
+    if (fd < 0)
+        return err;
     if (ftruncate(fd, size) < 0)
         err = errno_map();
     close(fd);
@@ -549,30 +672,34 @@ int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
 }
 
 int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
-    path = fix_path(path);
-    int root = mount->root_fd;
-    int err;
+    if (attr.type == attr_size)
+        return realfs_truncate(mount, path, attr.size);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int root = at.dirfd;
+    path = at.leaf;
     switch (attr.type) {
         case attr_uid:
             err = fchownat(root, path, attr.uid, -1, 0);
             if (err < 0 && errno == EPERM)
-                return 0; // silently ignore, we're not root on host
+                err = 0; // silently ignore, we're not root on host
             break;
         case attr_gid:
             err = fchownat(root, path, attr.gid, -1, 0);
             if (err < 0 && errno == EPERM)
-                return 0;
+                err = 0;
             break;
         case attr_mode:
             err = fchmodat(root, path, attr.mode, 0);
             break;
-        case attr_size:
-            return realfs_truncate(mount, path, attr.size);
         default:
             TODO("other attrs");
     }
     if (err < 0)
-        return errno_map();
+        err = errno_map();
+    realfs_at_done(&at);
     return err;
 }
 
@@ -605,17 +732,25 @@ int realfs_fsetattr(struct fd *fd, struct attr attr) {
 
 int realfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
     struct timespec times[2] = {atime, mtime};
-    int err = utimensat(mount->root_fd, fix_path(path), times, 0);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
     if (err < 0)
-        return errno_map();
-    return 0;
+        return err;
+    if (utimensat(at.dirfd, at.leaf, times, 0) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
 }
 
 int realfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
-    int err = mkdirat(mount->root_fd, fix_path(path), mode);
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
     if (err < 0)
-        return errno_map();
-    return 0;
+        return err;
+    if (mkdirat(at.dirfd, at.leaf, mode) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
 }
 
 int realfs_flock(struct fd *fd, int operation) {

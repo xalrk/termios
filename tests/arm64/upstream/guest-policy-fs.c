@@ -1,6 +1,7 @@
 // Actual mount(2) and /proc/ish/defaults paths with test-only app policies:
 // guest realfs mounts outside an allowed directory are refused, mounts the
-// app makes are not checked, and guests change only writable defaults.
+// app makes are not checked, guests change only writable defaults, and realfs
+// never follows a host symbolic link (one swapped in after the guest path walk).
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -167,6 +168,56 @@ static void test_mounts(const char *base) {
     realfs_guest_mount_policy = NULL;
 }
 
+static bool host_exists(const char *base, const char *name) {
+    char path[PATH_MAX];
+    host_path(path, base, name);
+    struct stat info;
+    return lstat(path, &info) == 0;
+}
+
+static void test_host_links(const char *base) {
+    char allowed_dir[PATH_MAX];
+    host_path(allowed_dir, base, "allowed");
+    assert(do_mount(&realfs, allowed_dir, "/mnt/b", "", 0) == 0);
+    struct mount *mount = mount_find("/mnt/b/escape");
+    assert(mount != NULL && mount->fs == &realfs);
+
+    // Plain paths still work.
+    struct fd *fd = realfs.open(mount, "/inner/value", O_RDONLY_, 0);
+    assert(!IS_ERR(fd));
+    fd_close(fd);
+    struct statbuf guest_stat;
+    assert(realfs.stat(mount, "/inner/value", &guest_stat) == 0);
+    assert(realfs.stat(mount, "/escape", &guest_stat) == 0 && S_ISLNK(guest_stat.mode)); // the link itself
+    char target[64];
+    assert(realfs.readlink(mount, "/escape", target, sizeof(target)) == (ssize_t) strlen("../denied"));
+
+    // "escape" is a host link to the denied directory, as if swapped in
+    // after the guest walk: every operation through it or on it refuses.
+    assert(PTR_ERR(realfs.open(mount, "/escape/secret", O_RDONLY_, 0)) == _ELOOP);
+    assert(PTR_ERR(realfs.open(mount, "/escape", O_RDONLY_, 0)) == _ELOOP);
+    assert(PTR_ERR(realfs.open(mount, "/escape/created", O_WRONLY_ | O_CREAT_, 0644)) == _ELOOP);
+    assert(realfs.stat(mount, "/escape/secret", &guest_stat) == _ELOOP);
+    assert(realfs.mkdir(mount, "/escape/dir", 0755) == _ELOOP);
+    assert(realfs.unlink(mount, "/escape/secret") == _ELOOP);
+    assert(realfs.rename(mount, "/inner/value", "/escape/moved") == _ELOOP);
+    assert(realfs.link(mount, "/inner/value", "/escape/linked") == _ELOOP);
+    assert(realfs.symlink(mount, "x", "/escape/made") == _ELOOP);
+    assert(realfs.setattr(mount, "/escape/secret", make_attr(mode, 0777)) == _ELOOP);
+    assert(realfs.setattr(mount, "/escape/secret", make_attr(size, 0)) == _ELOOP);
+    assert(realfs.readlink(mount, "/escape/secret", target, sizeof(target)) == _ELOOP);
+    assert(!host_exists(base, "denied/created") && !host_exists(base, "denied/dir") &&
+            !host_exists(base, "denied/moved") && !host_exists(base, "denied/linked") &&
+            !host_exists(base, "denied/made") && host_exists(base, "denied/secret"));
+    assert(host_exists(base, "allowed/inner/value"));
+    char secret[PATH_MAX];
+    host_path(secret, base, "denied/secret");
+    struct stat info;
+    assert(stat(secret, &info) == 0 && info.st_size == (off_t) strlen("secret") && (info.st_mode & 0777) != 0777);
+    mount_release(mount);
+    assert(do_umount("/mnt/b") == 0);
+}
+
 static void test_defaults(void) {
     get_all_defaults_keys = test_all_keys;
     get_friendly_name = test_friendly_name;
@@ -212,8 +263,10 @@ int main(int argc, char **argv) {
     assert(pt_map_nothing(current->mem, GUEST_STRINGS_PAGE, GUEST_STRINGS_PAGES, P_READ | P_WRITE) == 0);
     puts("guest-policy-fs: mounts");
     test_mounts(argv[1]);
+    puts("guest-policy-fs: host links");
+    test_host_links(argv[1]);
     puts("guest-policy-fs: defaults");
     test_defaults();
-    puts("guest-policy-fs-ok mount-policy/defaults-allow-list");
+    puts("guest-policy-fs-ok mount-policy/host-links/defaults-allow-list");
     return 0;
 }
