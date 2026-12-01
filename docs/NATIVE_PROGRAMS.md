@@ -1,0 +1,118 @@
+# Native programs
+
+The `iSH-ARM64` and `iSH-ARM64-ffmpeg` apps can run a native iOS Mach-O
+program that ships inside the app bundle as a framework. When the guest
+executes one of the program's command names, the app loads the framework into
+its own process and calls the program's `main`. The AOT bootstrap app and
+Linux builds do not include this feature.
+
+The loader is in `app/NativeProgram.m`; `app/NativeRebind.c` rebinds the
+program's imports. Both build on the legacy in-process contract described in
+[NATIVE_OFFLOAD.md](NATIVE_OFFLOAD.md).
+
+## Bundle convention
+
+Place the program in the app's `Frameworks` directory as `NAME.framework`,
+signed like any other embedded framework. Its `Info.plist` declares:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `CFBundleExecutable` | string | The program's Mach-O file inside the framework. |
+| `LKNativeCommands` | array of strings | Guest command names that run the program. |
+| `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` before the program starts. |
+
+Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
+characters, and must not start with `.`. A name already claimed by another
+framework is ignored. The registry holds 32 offload entries in total.
+
+The executable must be an arm64 dylib for iOS. It either exports `main` or has
+an `LC_MAIN` load command; the loader prefers `LC_MAIN`. The entry point is
+called as `int main(int argc, char **argv, char **envp, char **apple)`.
+
+Frameworks without `LKNativeCommands` are ignored. When no framework declares
+commands, startup and exec behave as before.
+
+## Startup
+
+At boot, after the root filesystem is mounted and before the first guest thread
+starts, the app scans `Frameworks/*.framework` and registers each command name
+with `native_offload_add_handler`. Registration closes when the first guest
+thread starts, so frameworks are only discovered at app launch.
+
+The guest shell finds a command through `PATH`, so a file must exist under that
+name. For each registered name the app creates `/usr/local/bin/NAME` in the
+booted root when no file exists there. The placeholder is a shell script
+without a `#!` line; it prints an error and exits with status 127 only if the
+native program could not be started and the guest ran the file instead. An
+existing file is left unchanged. Because the offload matches the command's
+basename, the program also runs when invoked under the same name from any
+other directory.
+
+## Running a program
+
+The handler identifies the program by the basename of `argv[0]`. It receives
+the legacy handler arguments: argv with guest absolute paths translated to host
+paths, the host equivalent of the guest working directory, and pipe-backed
+stdout and stderr. The guest environment is not passed. The program's
+environment is the app's environment plus `LKNativeEnvironment`.
+
+For each run the handler:
+
+1. refuses with status 125 if another native program is running, or if this
+   program already ran since the app launched, because many runtimes cannot be
+   initialised twice;
+2. loads the executable with `dlopen(RTLD_NOW | RTLD_LOCAL)`, returning 126
+   with the `dlerror()` text on failure;
+3. rebinds selected imports in the program's image only;
+4. points descriptors 0, 1 and 2 at the guest stdin (or `/dev/null` when it has
+   no host descriptor), stdout and stderr pipes;
+5. calls the entry point on a new thread with a 32 MiB stack and waits until it
+   returns or the program calls `exit`;
+6. flushes stdio, restores descriptors 0 to 2 and returns the status modulo 256
+   as the guest exit status.
+
+## Rebound imports
+
+The loader rewrites the program image's non-lazy (`__got`) and lazy symbol
+pointers, using the indirect symbol table. Other images, including the app and
+libraries the program loads, keep their bindings.
+
+| Imports | Behaviour in the program |
+|---|---|
+| `exit`, `_exit`, `_Exit` | Flush stdio, record the status and finish the run. The entry thread ends with `pthread_exit`; another calling thread is parked. |
+| `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
+| `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
+| `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
+| `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
+
+The app logs the number of pointer slots matched for each symbol.
+
+## Limits
+
+- The program runs in the app's process with the app's privileges, address
+  space, heap, signal handlers and sandbox. A crash or `abort()` ends the app.
+- Static initialisers run during `dlopen`, before the imports are rebound.
+- Threads the program leaves running, and threads parked by `exit`, are leaked
+  until the app exits. The image is never unloaded.
+- `atexit` handlers and static destructors do not run on `exit`.
+- Descriptors 0 to 2 are redirected for the whole process while the program
+  runs. Output written after the run by leaked threads goes to the app's own
+  descriptors.
+- Guest signals, including Ctrl-C, do not interrupt the program. The guest task
+  waits until the program finishes.
+- Guest stdin backed by the terminal has no host descriptor, so the program
+  reads `/dev/null`.
+- `LKNativeEnvironment` values stay set in the app's environment after the run.
+- Only arm64 images are supported; pointers are written without arm64e
+  authentication.
+
+## Probe
+
+`tools/native-probe/probe.c` is a test program that reports, one line per
+check, what an in-process program can do on a device: arguments and
+environment, terminal and PTY access, process creation, pipes and sockets, JIT
+and address-space reservations, memory facts, the rebound image queries, file
+access and threads. The workflow `.github/workflows/unsigned-ipa.yml` builds it
+as `NativeProbe.framework` with the command name `native-probe` and packages a
+second IPA containing it. Run `native-probe` in the app's terminal; it ends with
+`exit(7)` from a secondary thread, or returns 3 from `main` with `--return`.

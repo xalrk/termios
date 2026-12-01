@@ -35,6 +35,9 @@
 #include "DebugServer.h"
 #endif
 #include "kernel/native_offload.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+#import "NativeProgram.h"
+#endif
 #ifdef ISH_AOT_BOOTSTRAP
 #include "asbestos/guest-arm64/jit.h"
 #include "platform/native_fault.h"
@@ -185,6 +188,12 @@ static int bootError;
     
     // Permissions on / have been broken for a while, let's fix them
     generic_setattrat(AT_PWD, "/", (struct attr) {.type = attr_mode, .mode = 0755}, false);
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+    // Register native programs bundled as frameworks, if any, before the
+    // offload registry is frozen by the first guest thread.
+    native_programs_init();
+#endif
     
     // Register clipboard device driver and create device node for it
     err = dyn_dev_register(&clipboard_dev, DEV_CHAR, DYN_DEV_MAJOR, DEV_CLIPBOARD_MINOR);
