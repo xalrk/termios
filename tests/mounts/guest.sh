@@ -228,6 +228,18 @@ t_git_clone_to_mount() {
 }
 t_git_clone_links() { m=$(stat -c %a $M/clone2/tool.sh) && l=$(readlink $M/clone2/link0) && echo "tool.sh $m link0 -> $l" && test "$m" = 755 && test "$l" = dir0; }
 
+# The settings "termios files -d --git" writes into a repository on a mount.
+t_git_profile() {
+    cd $M && git init -q repo2 && cd repo2 || return 1
+    git config user.email ci@example.invalid && git config user.name ci || return 1
+    for setting in fileMode=false symlinks=false trustctime=false ignoreCase=false; do
+        git config "core.${setting%%=*}" "${setting#*=}" || return 1
+    done
+    make_tree . 30 && printf '#!/bin/sh\n' > tool.sh && chmod +x tool.sh && ln -s dir0 link0 || return 1
+    git add -A && git commit -qm init && echo edit >> dir1/f1.txt && git commit -qam edit || return 1
+    test -z "$(git status --porcelain)" && echo "committed with the git settings"
+}
+
 # --- Second session ---
 
 t_mode_persists() { m=$(stat -c %a $M/persist) && echo "mode $m" && test "$m" = 700; }
@@ -251,7 +263,7 @@ if [ "$PHASE" = 1 ]; then
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
             git_branch_merge git_checkout_many git_mode_kept git_gc_fsck git_clone_to_guest \
-            git_status_guest git_clone_to_mount git_clone_links file_mount_replace mount_point_unlink \
+            git_status_guest git_clone_to_mount git_clone_links git_profile file_mount_replace mount_point_unlink \
             mount_point_rmdir mount_point_rename mount_parent_rename; do
         check "$t" "t_$t"
     done

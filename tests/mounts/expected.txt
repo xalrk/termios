@@ -64,6 +64,7 @@ git_clone_to_guest ok Clone from the mount into the guest filesystem
 git_status_guest ok git status in the guest filesystem; detail is the time taken
 git_clone_to_mount ok Clone from the guest filesystem into the mount
 git_clone_links ok A clone on the mount keeps the executable bit and symbolic link
+git_profile ok Commit and edit in a repository with the settings of termios files -d --git
 host_sees_content ok The host reads what the guest wrote
 host_sees_many_files ok The host lists the 500 files
 host_large_file_intact ok The host's checksum of the 64 MiB file matches
@@ -78,6 +79,7 @@ host_sees_mmap_write ok The host sees the write through the mapping
 host_ro_file_unchanged ok The file on the read-only mount keeps its content and time
 host_file_mount_content ok The host file keeps its content after the refused rename
 host_git_fsck ok git fsck on the host accepts the repository written by the guest
+host_git_profile_clean ok git status on the host is clean for the repository with the git settings
 host_git_status_clean no git status on the host finds the guest's checkout clean
 host_sees_guest_flock ok The host cannot take a flock the guest holds
 mode_persists ok A mode set in the guest survives to the next session

@@ -102,6 +102,7 @@ host_check host_ro_file_unchanged bash -c "c=\$(cat '$RODIR/existing'); t=\$(sta
 host_check host_file_mount_content bash -c "c=\$(tr '\n' ' ' < '$FILE'); echo \"host file reads '\$c'\"; test \"\$c\" = 'one two '"
 if command -v git > /dev/null && [ -d "$HOSTDIR/repo" ]; then
     host_check host_git_fsck git -C "$HOSTDIR/repo" fsck --strict
+    host_check host_git_profile_clean bash -c "s=\$(git -C '$HOSTDIR/repo2' status --porcelain); echo \"\$s\" | tr '\n' ' '; test -z \"\$s\""
     host_check host_git_status_clean bash -c "s=\$(git -C '$HOSTDIR/repo' status --porcelain); echo \"\$s\" | tr '\n' ' '; test -z \"\$s\""
 fi
 
