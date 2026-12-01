@@ -626,29 +626,17 @@
                                         action:@selector(switchTerminal:)]];
         }
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"+"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(increaseFontSize:)
-                      discoverabilityTitle:@"Increase Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Increase Font Size" image:nil action:@selector(increaseFontSize:) input:@"+" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
          [UIKeyCommand keyCommandWithInput:@"="
                              modifierFlags:UIKeyModifierCommand
                                     action:@selector(increaseFontSize:)]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"-"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(decreaseFontSize:)
-                      discoverabilityTitle:@"Decrease Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Decrease Font Size" image:nil action:@selector(decreaseFontSize:) input:@"-" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@"0"
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(resetFontSize:)
-                      discoverabilityTitle:@"Reset Font Size"]];
+         [UIKeyCommand commandWithTitle:@"Reset Font Size" image:nil action:@selector(resetFontSize:) input:@"0" modifierFlags:UIKeyModifierCommand propertyList:nil]];
         [commands addObject:
-         [UIKeyCommand keyCommandWithInput:@","
-                             modifierFlags:UIKeyModifierCommand
-                                    action:@selector(showAbout:)
-                      discoverabilityTitle:@"Settings"]];
+         [UIKeyCommand commandWithTitle:@"Settings" image:nil action:@selector(showAbout:) input:@"," modifierFlags:UIKeyModifierCommand propertyList:nil]];
     }
     return commands;
 }

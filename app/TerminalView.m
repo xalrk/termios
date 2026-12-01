@@ -806,10 +806,7 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     if (UserPreferences.shared.backtickMapEscape) {
         [self addKey:@"`" withModifiers:0];
     }
-    [_keyCommands addObject:[UIKeyCommand keyCommandWithInput:@"k"
-                                                modifierFlags:UIKeyModifierCommand|UIKeyModifierShift
-                                                       action:@selector(clearScrollback:)
-                                         discoverabilityTitle:@"Clear Scrollback"]];
+    [_keyCommands addObject:[UIKeyCommand commandWithTitle:@"Clear Scrollback" image:nil action:@selector(clearScrollback:) input:@"k" modifierFlags:UIKeyModifierCommand|UIKeyModifierShift propertyList:nil]];
     return _keyCommands;
 }
 
