@@ -64,9 +64,9 @@ jobs:
             CODE_SIGN_IDENTITY= \
             build 2>&1 | tee build/xcodebuild.log
 
-      - name: Report warnings in native program sources
+      - name: Report warnings in TermiOS sources
         run: |
-          grep -E '/app/Native(Program|Rebind)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
+          grep -E '/app/(Native(Program|Rebind)|GuestCommands|LocationDevice|LocationKeepAlive)\.[chm]:[0-9]+:[0-9]+: (warning|error)' build/xcodebuild.log | sort -u || echo "none"
 
       - name: Locate app
         run: |
@@ -112,6 +112,7 @@ jobs:
           mkdir -p "$fw"
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
             -dynamiclib -O1 -Wall -Wextra \
+            -framework CoreFoundation -lobjc \
             -install_name @rpath/NativeProbe.framework/NativeProbe \
             -o "$fw/NativeProbe" tools/native-probe/probe.c
           python3 - "$fw/Info.plist" <<'EOF'

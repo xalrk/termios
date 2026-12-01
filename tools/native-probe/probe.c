@@ -3,8 +3,13 @@
 // as the command "native-probe" through its Info.plist.
 //
 // Each check prints one line and reports errno on failure; no check is fatal.
-// The probe ends by calling exit(7) from a secondary thread, or returns 3 from
-// main when given --return.
+// The default run ends by calling exit(7) from a secondary thread, or returns
+// 3 from main when given --return. Other modes, each returning from main:
+//
+//   --symbols NAME...         report whether dlsym finds each name
+//   --heartbeat SECONDS FILE  append a timestamp to FILE every second, then
+//                             report the largest gap between lines
+//   --alloc MIB               allocate and touch memory in 64 MiB steps
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -32,7 +37,15 @@
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
+#include <os/proc.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
 #ifndef MAP_JIT
 #define MAP_JIT 0x800
@@ -42,6 +55,9 @@
 #endif
 
 #define MARKER "native-probe-marker"
+#define MIB ((size_t) 1 << 20)
+#define ALLOC_STEP (64 * MIB)
+#define ALLOC_RESERVE (96 * MIB)
 
 __attribute__((used, section("__PROBE,__marker")))
 static const char probe_marker[] = MARKER;
@@ -252,6 +268,14 @@ static void check_ipc(void) {
     }
 }
 
+static uint64_t footprint(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &info, &count) != KERN_SUCCESS)
+        return 0;
+    return info.phys_footprint;
+}
+
 static void check_memory(void) {
     int (*jit_supported)(void) = (int (*)(void)) lookup("pthread_jit_write_protect_supported_np");
     if (jit_supported == NULL)
@@ -325,6 +349,115 @@ static void check_memory(void) {
         report("resident size", "%llu", (unsigned long long) info.resident_size);
     else
         report("resident size", "task_info failed: %d", kr);
+    report("available memory", "%zu MiB", os_proc_available_memory() / MIB);
+    report("physical footprint", "%llu MiB", (unsigned long long) (footprint() / MIB));
+}
+
+static void check_limits(void) {
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) == 0)
+        report("RLIMIT_NOFILE", "cur=%llu max=%llu", (unsigned long long) limit.rlim_cur,
+                (unsigned long long) limit.rlim_max);
+    else
+        report_errno("RLIMIT_NOFILE", "getrlimit", errno);
+    report("_SC_NPROCESSORS_ONLN", "%ld", sysconf(_SC_NPROCESSORS_ONLN));
+    const char *variables[] = {"HOME", "TMPDIR"};
+    for (size_t i = 0; i < 2; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "%s writable", variables[i]);
+        const char *directory = getenv(variables[i]);
+        if (directory == NULL)
+            report(name, "unset");
+        else if (access(directory, W_OK) == 0)
+            report(name, "yes");
+        else
+            report_errno(name, "access", errno);
+    }
+}
+
+// The app's entitlements, read from the code signature of the app executable
+// as the app itself does, and the app-group container they lead to.
+static void check_app_group(void) {
+    const char *(*image_name)(uint32_t) = (const char *(*)(uint32_t)) lookup("_dyld_get_image_name");
+    const char *path = image_name != NULL ? image_name(0) : NULL;
+    if (path == NULL) {
+        report("app group", "cannot find the app executable");
+        return;
+    }
+    int fd = open(path, O_RDONLY);
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) != 0) {
+        report_errno("app group", "open", errno);
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    size_t size = (size_t) info.st_size;
+    const uint8_t *file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (file == MAP_FAILED) {
+        report_errno("app group", "mmap", errno);
+        return;
+    }
+    char group[256] = "";
+    const char *problem = "no code signature";
+    const struct mach_header_64 *header = (const struct mach_header_64 *) file;
+    const struct load_command *command = (const struct load_command *) (header + 1);
+    for (uint32_t i = 0; size >= sizeof(*header) && header->magic == MH_MAGIC_64 && i < header->ncmds; i++) {
+        if (command->cmd == LC_CODE_SIGNATURE) {
+            const struct linkedit_data_command *signature = (const struct linkedit_data_command *) command;
+            if ((size_t) signature->dataoff + signature->datasize > size)
+                break;
+            const uint8_t *blob = file + signature->dataoff;
+            uint32_t count = ntohl(((const uint32_t *) blob)[2]);
+            problem = "no entitlements";
+            for (uint32_t j = 0; j < count && 12 + 8 * (j + 1) <= signature->datasize; j++) {
+                uint32_t offset = ntohl(((const uint32_t *) (blob + 12 + 8 * j))[1]);
+                if (offset + 8 > signature->datasize ||
+                        ntohl(*(const uint32_t *) (blob + offset)) != 0xfade7171)
+                    continue;
+                uint32_t length = ntohl(((const uint32_t *) (blob + offset))[1]);
+                if (length < 8 || offset + length > signature->datasize)
+                    continue;
+                char *plist = strndup((const char *) blob + offset + 8, length - 8);
+                const char *key = plist != NULL ? strstr(plist, "com.apple.security.application-groups") : NULL;
+                const char *start = key != NULL ? strstr(key, "<string>") : NULL;
+                const char *end = start != NULL ? strstr(start, "</string>") : NULL;
+                problem = "no application-groups entitlement";
+                if (start != NULL && end != NULL && (size_t) (end - start - 8) < sizeof(group)) {
+                    memcpy(group, start + 8, (size_t) (end - start - 8));
+                    group[end - start - 8] = '\0';
+                }
+                free(plist);
+            }
+            break;
+        }
+        command = (const struct load_command *) ((const char *) command + command->cmdsize);
+    }
+    munmap((void *) file, size);
+    if (group[0] == '\0') {
+        report("app group", "%s", problem);
+        return;
+    }
+    report("app group", "%s", group);
+
+    Class manager_class = objc_getClass("NSFileManager");
+    if (manager_class == Nil) {
+        report("app group container", "NSFileManager not loaded");
+        return;
+    }
+    id manager = ((id (*)(Class, SEL)) objc_msgSend)(manager_class, sel_registerName("defaultManager"));
+    CFStringRef identifier = CFStringCreateWithCString(NULL, group, kCFStringEncodingUTF8);
+    id url = ((id (*)(id, SEL, CFStringRef)) objc_msgSend)(manager,
+            sel_registerName("containerURLForSecurityApplicationGroupIdentifier:"), identifier);
+    CFRelease(identifier);
+    char container[PATH_MAX];
+    if (url == nil)
+        report("app group container", "does not resolve");
+    else if (CFURLGetFileSystemRepresentation((CFURLRef) (void *) url, true, (UInt8 *) container, sizeof(container)))
+        report("app group container", "%s", container);
+    else
+        report("app group container", "resolves, path unavailable");
 }
 
 static void check_image(void) {
@@ -396,8 +529,121 @@ static void *exit_thread(void *arg) {
     exit(7);
 }
 
+static double wall_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (double) now.tv_sec + (double) now.tv_nsec / 1e9;
+}
+
+static int check_symbols(int count, char **names) {
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        void *address = dlsym(RTLD_DEFAULT, name);
+        const char *found = name;
+        if (address == NULL && name[0] == '_') {
+            found = name + 1;
+            address = dlsym(RTLD_DEFAULT, found);
+        }
+        if (address != NULL)
+            report("symbol", "%s: found as %s at %p", name, found, address);
+        else
+            report("symbol", "%s: not found", name);
+    }
+    return 0;
+}
+
+// Wall-clock time keeps running while iOS suspends the app, so the largest
+// gap between lines shows how long the program was stopped.
+static int heartbeat(int argc, char **argv) {
+    long seconds = argc == 2 ? strtol(argv[0], NULL, 10) : 0;
+    if (seconds <= 0) {
+        report("heartbeat", "usage: --heartbeat SECONDS FILE");
+        return 2;
+    }
+    int fd = open(argv[1], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        report_errno("heartbeat", "open", errno);
+        return 1;
+    }
+    double start = wall_clock(), previous = start, largest = 0;
+    long lines = 0;
+    report("heartbeat", "writing to %s for %ld s", argv[1], seconds);
+    for (;;) {
+        double now = wall_clock();
+        if (lines > 0 && now - previous > largest)
+            largest = now - previous;
+        char line[64];
+        int length = snprintf(line, sizeof(line), "%.3f\n", now);
+        if (write(fd, line, (size_t) length) < 0) {
+            report_errno("heartbeat", "write", errno);
+            break;
+        }
+        previous = now;
+        lines++;
+        if (now - start >= (double) seconds)
+            break;
+        struct timespec pause = {.tv_sec = 1, .tv_nsec = 0};
+        while (nanosleep(&pause, &pause) != 0 && errno == EINTR)
+            ;
+    }
+    close(fd);
+    report("heartbeat", "%ld lines over %.0f s, largest gap %.1f s", lines, previous - start, largest);
+    return 0;
+}
+
+// Stops short of the cap when less than ALLOC_RESERVE would remain, so that a
+// measurement does not get the app terminated for exceeding its memory limit.
+static int allocate(int argc, char **argv) {
+    long cap = argc == 1 ? strtol(argv[0], NULL, 10) : 0;
+    if (cap <= 0) {
+        report("alloc", "usage: --alloc MIB");
+        return 2;
+    }
+    size_t steps = ((size_t) cap * MIB + ALLOC_STEP - 1) / ALLOC_STEP;
+    char **blocks = calloc(steps, sizeof(char *));
+    if (blocks == NULL) {
+        report_errno("alloc", "calloc", errno);
+        return 1;
+    }
+    report("alloc", "start: available %zu MiB, footprint %llu MiB",
+            os_proc_available_memory() / MIB, (unsigned long long) (footprint() / MIB));
+    size_t done = 0;
+    while (done < steps) {
+        size_t available = os_proc_available_memory();
+        if (available < ALLOC_STEP + ALLOC_RESERVE) {
+            report("alloc", "stopping at %zu MiB: only %zu MiB available", done * ALLOC_STEP / MIB, available / MIB);
+            break;
+        }
+        char *block = malloc(ALLOC_STEP);
+        if (block == NULL) {
+            report_errno("alloc", "malloc", errno);
+            break;
+        }
+        for (size_t offset = 0; offset < ALLOC_STEP; offset += 4096)
+            block[offset] = (char) offset;
+        blocks[done++] = block;
+        report("alloc", "%zu MiB touched, available %zu MiB, footprint %llu MiB", done * ALLOC_STEP / MIB,
+                os_proc_available_memory() / MIB, (unsigned long long) (footprint() / MIB));
+    }
+    for (size_t i = 0; i < done; i++)
+        free(blocks[i]);
+    free(blocks);
+    report("alloc", "freed; available %zu MiB", os_proc_available_memory() / MIB);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     report("native-probe", "start");
+    if (argc > 1 && strcmp(argv[1], "--symbols") == 0)
+        return check_symbols(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--heartbeat") == 0)
+        return heartbeat(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--alloc") == 0)
+        return allocate(argc - 2, argv + 2);
+    if (argc > 1 && strcmp(argv[1], "--return") != 0) {
+        report("usage", "native-probe [--return | --symbols NAME... | --heartbeat SECONDS FILE | --alloc MIB]");
+        return 2;
+    }
     check_arguments(argc, argv);
     check_terminal();
     check_pty();
@@ -407,6 +653,9 @@ int main(int argc, char **argv) {
     check_image();
     check_file("file in TMPDIR", getenv("TMPDIR"));
     check_file("file in cwd", ".");
+    check_file("file in HOME", getenv("HOME"));
+    check_limits();
+    check_app_group();
     check_threads();
 
     if (argc > 1 && strcmp(argv[1], "--return") == 0) {

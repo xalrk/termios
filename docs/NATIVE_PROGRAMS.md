@@ -114,8 +114,16 @@ The app logs the number of pointer slots matched for each symbol.
 `tools/native-probe/probe.c` is a test program that reports, one line per
 check, what an in-process program can do on a device: arguments and
 environment, terminal and PTY access, process creation, pipes and sockets, JIT
-and address-space reservations, memory facts, the rebound image queries, file
-access and threads. The workflow `.github/workflows/unsigned-ipa.yml` builds it
-as `NativeProbe.framework` with the command name `native-probe` and packages a
-second IPA containing it. Run `native-probe` in the app's terminal; it ends with
-`exit(7)` from a secondary thread, or returns 3 from `main` with `--return`.
+and address-space reservations, memory and descriptor limits, the rebound image
+queries, file access, threads and the app-group container. The workflow
+`.github/workflows/unsigned-ipa.yml` builds it as `NativeProbe.framework` with
+the command name `native-probe`, marks it `LKNativeRepeatable`, and packages a
+second IPA containing it.
+
+| Command | Effect |
+|---|---|
+| `native-probe` | Runs every check, then calls `exit(7)` from a secondary thread. |
+| `native-probe --return` | Runs every check and returns 3 from `main`. |
+| `native-probe --symbols NAME...` | Reports whether `dlsym` finds each name, with or without a leading underscore. |
+| `native-probe --heartbeat SECONDS FILE` | Appends a timestamp to `FILE` every second for `SECONDS`, then prints the largest gap between lines. |
+| `native-probe --alloc MIB` | Allocates and touches memory in 64 MiB steps up to `MIB`, printing the available memory after each step. It stops early when less than 96 MiB would remain. |
