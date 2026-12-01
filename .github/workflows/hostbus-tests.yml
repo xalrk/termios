@@ -173,6 +173,7 @@ jobs:
               echo "== $sdk $f"
               xcrun --sdk "$sdk" clang -arch arm64 -mios-version-min=15.0 "${lang[@]}" -std=gnu11 \
                 -DGUEST_ARM64=1 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+                -Wcomma -Wshorten-64-to-32 -Wstrict-prototypes -Wunreachable-code -Wconditional-uninitialized \
                 -I. -Iapp -c "$f" -o "build/app-compile/$sdk-$(basename "$f").o" 2>&1 | tee -a build/app-compile/log.txt \
                 || status=1
             done
