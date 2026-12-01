@@ -15,7 +15,10 @@ POLL_EVENTS_ZERO = (
     'The `Trace failing commands` job records the system calls.')
 NOTES = {
     'test:base': POLL_EVENTS_ZERO + ' Here: `rg` and `fd`.',
-    'find-rg': POLL_EVENTS_ZERO,
+    'find-rg': (
+        'In run 46745916504 rg stopped at a symbolic link to a directory in a test fixture of the clone '
+        '("Is a directory"), which rg skips natively. The `poll()` abort that this row showed before is fixed. '
+        'The cause has not been traced.'),
     'stdout-guest-file': POLL_EVENTS_ZERO,
     'cli-stdout-file': POLL_EVENTS_ZERO,
     'test:editors': POLL_EVENTS_ZERO + ' Here: Helix (`hx`).',
