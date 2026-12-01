@@ -217,7 +217,13 @@ jobs:
         run: |
           mkdir -p "$OUT/screens"
           results="$APP_DATA/Documents/SelfTest"
-          shoot() { xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/$1.png" > /dev/null 2>&1 || echo "screenshot $1 failed"; }
+          # A screenshot can take tens of seconds to return, so each runs in
+          # the background and the loop keeps polling.
+          shoot() {
+            : > "$OUT/screens/.$1"
+            (xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/$1.png" > /dev/null 2>&1 ||
+              echo "screenshot $1 failed") &
+          }
           running() {
             pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
               awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
@@ -239,7 +245,7 @@ jobs:
               for request in "$guest/shots"/*; do
                 [ -e "$request" ] || continue
                 name=$(basename "$request")
-                [ -e "$OUT/screens/$name.png" ] || shoot "$name"
+                [ -e "$OUT/screens/.$name" ] || shoot "$name"
               done
             fi
             if [ -n "$guest" ] && [ -f "$guest/output.txt" ]; then
@@ -271,6 +277,8 @@ jobs:
           echo "$outcome" > "$OUT/outcome"
           sleep 3
           shoot zz-final
+          wait
+          rm -f "$OUT"/screens/.[0-9a-z]*
           mkdir -p "$OUT/results"
           cp -R "$results"/. "$OUT/results/" 2>/dev/null || true
           if [ -n "$guest" ]; then
