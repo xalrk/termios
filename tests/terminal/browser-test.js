@@ -427,6 +427,20 @@ async function main() {
             await settle();
         });
 
+        await check('no grid size is reported from the 10000-point placeholder layout', async () => {
+            await devtools.send('Emulation.setDeviceMetricsOverride', {width: 10000, height: 10000, deviceScaleFactor: 1, mobile: false});
+            await settle();
+            await settle();
+            expectEqual(await devtools.evaluate('exports.getSize()'), [0, 0], 'placeholder size');
+            await clear();
+            await devtools.send('Emulation.clearDeviceMetricsOverride');
+            await waitFor('resize after the real size', async () => (await named('resize')).length > 0);
+            const [cols, rows] = await devtools.evaluate('exports.getSize()');
+            if (!(cols > 10 && cols < 300 && rows > 5 && rows < 200))
+                throw new Error(`size after layout: ${cols}x${rows}`);
+            expectEqual((await named('log')).filter((line) => /error|failed/i.test(line)), [], 'no errors');
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

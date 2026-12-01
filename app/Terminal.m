@@ -136,9 +136,12 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
 
 // Forwards the page's messages to its Terminal. A web view made ahead of
 // time has no Terminal yet; its messages wait here until one adopts it.
-@interface TerminalMessageRelay : NSObject <WKScriptMessageHandler>
+@interface TerminalMessageRelay : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @property (weak, nonatomic) Terminal *target;
 @property NSMutableArray<WKScriptMessage *> *queued;
+// A spare page whose content process ended or whose load failed before a
+// Terminal took it; it is discarded instead of adopted.
+@property BOOL failed;
 @end
 
 @implementation TerminalMessageRelay
@@ -153,6 +156,23 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
     // would be for the big off-screen frame.
     if (![message.name isEqualToString:@"resize"] && self.queued.count < 1000)
         [self.queued addObject:message];
+}
+- (BOOL)hasQueuedMessageNamed:(NSString *)name {
+    for (WKScriptMessage *message in self.queued) {
+        if ([message.name isEqualToString:name])
+            return YES;
+    }
+    return NO;
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    NSLog(@"terminal: spare web content process ended before use");
+    self.failed = YES;
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    self.failed = YES;
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    self.failed = YES;
 }
 - (void)setTarget:(Terminal *)target {
     _target = target;
@@ -206,6 +226,7 @@ static NSString *const kTerminalMessageNames[] = {
 
 static WKWebView *spareWebView;
 static TerminalMessageRelay *spareRelay;
+static CFAbsoluteTime spareCreated;
 
 + (WKWebView *)newWebViewWithStyle:(NSString *)bootstrapStyleJSON relay:(TerminalMessageRelay *)relay {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -243,23 +264,32 @@ static TerminalMessageRelay *spareRelay;
 
 // Starts loading a terminal page while the guest boots, so the first
 // session's terminal is ready sooner.
+// Off unless "Pre-load Terminal Page" is on: an optimisation that has not
+// been measured on a device yet, and the first launch should be plain.
 + (void)prewarmWebView {
-    if (spareWebView != nil)
+    if (spareWebView != nil || ![NSUserDefaults.standardUserDefaults boolForKey:@"Pre-load Terminal Page"])
         return;
     spareRelay = [TerminalMessageRelay new];
     spareWebView = [self newWebViewWithStyle:[self defaultBootstrapStyleJSON] relay:spareRelay];
+    spareWebView.navigationDelegate = spareRelay;
+    spareCreated = CFAbsoluteTimeGetCurrent();
     [self loadTerminalPageInto:spareWebView];
 }
 
 - (WKWebView *)webView {
     if (_webView == nil) {
         TerminalMessageRelay *relay;
-        if (spareWebView != nil) {
+        // A spare that failed, or has not loaded in 10 seconds, is replaced
+        // by a fresh page.
+        BOOL spareUsable = spareWebView != nil && !spareRelay.failed &&
+            ([spareRelay hasQueuedMessageNamed:@"load"] || CFAbsoluteTimeGetCurrent() - spareCreated < 10);
+        if (spareUsable) {
             _webView = spareWebView;
             relay = spareRelay;
-            spareWebView = nil;
-            spareRelay = nil;
-        } else {
+        }
+        spareWebView = nil;
+        spareRelay = nil;
+        if (!spareUsable) {
             relay = [TerminalMessageRelay new];
             _webView = [Terminal newWebViewWithStyle:[self bootstrapStyleJSONForNewWebView] relay:relay];
             [Terminal loadTerminalPageInto:_webView];
@@ -267,8 +297,23 @@ static TerminalMessageRelay *spareRelay;
         self.messageRelay = relay;
         _webView.navigationDelegate = self;
         relay.target = self;
+        [self watchForLoad:2];
     }
     return _webView;
+}
+
+// If the page has not said it loaded within 10 seconds (its content process
+// may have ended unseen, or the load stalled), load it again.
+- (void)watchForLoad:(int)attempts {
+    __weak Terminal *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Terminal *terminal = weakSelf;
+        if (terminal == nil || terminal.loaded || attempts <= 0)
+            return;
+        NSLog(@"terminal: page did not load, loading it again");
+        [terminal loadTerminalPage];
+        [terminal watchForLoad:attempts - 1];
+    });
 }
 
 - (void)loadTerminalPage {
@@ -487,6 +532,10 @@ static TerminalMessageRelay *spareRelay;
 }
 
 - (void)syncWindowSize {
+    // Only a page shown in a view at its real size knows the grid; one off
+    // screen is laid out at a placeholder size.
+    if (!self.onScreen)
+        return;
     NSUInteger requestID;
     @synchronized (self) {
         requestID = ++_windowSizeRequestID;
