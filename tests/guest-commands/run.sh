@@ -70,6 +70,9 @@ check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text
 check "open refuses a path" 2 termios open /not-a-url
 check "serve rejects port 0" 2 termios serve -p 0
+check "clipboard needs get or set" 2 termios clipboard
+check "info lists features" 0 termios info
+contains "info features name clipboard" '"clipboard":\["get"'
 check "facts exits 0" 0 termios facts
 contains "facts has the signature" '"signature"'
 check "selftest help reaches the script" 0 termios selftest -h

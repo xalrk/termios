@@ -13,11 +13,15 @@ termios web open --headless http://127.0.0.1:8000/ && termios web text h1
 termios SUBCOMMAND -h         # options of a subcommand
 ```
 
-An unknown subcommand prints the list and exits 2. Each subcommand is also
-available as a hyphenated command, `termios-info`, `termios-open`,
-`termios-notify`: and so on, and `xdg-open` reaches `termios open`; these take
-the same options and give the same exit statuses, but the subcommand form is
-the preferred one. No package in the Alpine repositories installs an
+An unknown subcommand prints the list and exits 2. The older subcommands are
+also available as hyphenated commands: `termios-version`, `termios-info`,
+`termios-open`, `termios-notify`, `termios-keepalive`, `termios-share`,
+`termios-open-in`, `termios-dialog`, `termios-say`, `termios-haptic`,
+`termios-shortcut`, `termios-preview` and `termios-install-ipa`, and
+`xdg-open` reaches `termios open`. These take the same options and give the
+same exit statuses; the newer subcommands exist only in the subcommand form,
+which is the preferred one everywhere. A command given more than 1,024
+arguments exits 2. No package in the Alpine repositories installs an
 executable named `termios`; the name otherwise belongs to the C header
 `<termios.h>` and its manual page, termios(3), which `man termios` still
 shows.
@@ -79,6 +83,7 @@ The subcommands are described on one page per area:
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` |
 | [Self-test](SELFTEST.md) | `selftest`, `doctor`, `facts` |
+| [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
 
 The sections below link each subcommand to its page.
@@ -194,13 +199,36 @@ files between the Files app and the guest; see [Files](FILES.md).
 
 ## Clipboard
 
-The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,
-so TermiOS adds no clipboard commands:
+The terminal exposes the iOS clipboard as the device `/dev/clipboard`, and
+`termios clipboard` does the same as a command:
 
 ```sh
 echo hello > /dev/clipboard   # copy
 cat /dev/clipboard            # paste
+
+termios clipboard set [--] [TEXT...]
+termios clipboard get
 ```
+
+`set` replaces the clipboard with the words of `TEXT` joined by spaces, or,
+without `TEXT`, with stdin exactly as read (a trailing newline included). The
+text must be UTF-8 and at most 8 MiB, the device's limit. `get` prints the
+text on the clipboard exactly, with no newline added, and nothing when it
+holds no text; when stdout is a terminal, control characters other than
+newline and tab are removed. iOS may ask whether TermiOS may paste text that
+another app copied.
+
+| Status | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | `get`: pasting was not allowed. |
+| 2 | Usage error; `set`: stdin unreadable, not UTF-8 or more than 8 MiB. |
+| 5 | Reserved for a request denied by policy. |
+
+The command form exists so that a refusal is reported as an exit status:
+reading or writing the device can only fail with an I/O error. Only text is
+supported; images on the clipboard are left alone by `get` and replaced by
+`set`.
 
 ## Location
 

@@ -27,6 +27,18 @@ Prints device and app facts as one JSON object:
 | `disk_available_for_important_usage` | Bytes iOS would make available for important data. |
 | `keepalive` | Whether any keep-alive mechanism holds the app. |
 | `commands` | The interface version of each subcommand, such as `{"open": 2, "preview": 2, ...}`. A version rises when options, output or exit statuses change in a way a caller may need to detect. |
+| `features_version` | The version of the `features` map, currently 1. |
+| `features` | The optional parts of each subcommand, such as `{"share": ["-t", "-T", "--", "stdin"], "preview": ["-s", "-e", "-w", "-T", "-c", "-k", "-p", "--"], ...}`. |
+
+`features` lets a caller check for an option before using it, instead of
+parsing usage text. In each list, an entry starting with `-` is an option,
+`--` means the end-of-options marker is accepted, `stdin` means the input can
+come from stdin, and any other word is an action or form, such as `get` and
+`set` for `clipboard` or `confirm` for `dialog`. Within one `features_version`
+entries are only added, never removed or changed in meaning; a removal or a
+change of meaning raises `features_version` and the subcommand's version in
+`commands`. A subcommand missing from `features` does not exist in that
+build.
 
 ## termios torch, termios brightness, termios audio
 
