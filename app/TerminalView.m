@@ -152,6 +152,12 @@ struct rowcol {
                selector:@selector(applicationDidBecomeActive:)
                    name:UIApplicationDidBecomeActiveNotification
                  object:UIApplication.sharedApplication];
+    // In the background WebKit soon stops the page, so the shown terminal
+    // counts as hidden there and its program never waits for the page.
+    [center addObserver:self selector:@selector(sceneDidEnterBackground:)
+                   name:UISceneDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(sceneWillEnterForeground:)
+                   name:UISceneWillEnterForegroundNotification object:nil];
     [center addObserver:self
                selector:@selector(applicationWillResignActive:)
                    name:UIApplicationWillResignActiveNotification
@@ -398,6 +404,20 @@ static CTFontRef createTerminalFont(NSString *familyList, CGFloat size) {
 - (void)windowDidResignKey:(NSNotification *)notif {
     [self syncTerminalRenderFocus];
 }
+- (BOOL)terminalInstalled {
+    return self.terminal != nil && self.terminal.webView.superview == self.scrollbarView;
+}
+
+- (void)sceneDidEnterBackground:(NSNotification *)notification {
+    if (notification.object == self.window.windowScene && self.terminalInstalled)
+        self.terminal.onScreen = NO;
+}
+
+- (void)sceneWillEnterForeground:(NSNotification *)notification {
+    if (notification.object == self.window.windowScene && self.terminalInstalled)
+        self.terminal.onScreen = YES;
+}
+
 - (void)applicationDidBecomeActive:(NSNotification *)notif {
     [self syncTerminalRenderFocus];
 }
