@@ -7,6 +7,7 @@
 
 #import "SceneDelegate.h"
 #import "AboutViewController.h"
+#import "InboundFiles.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestCommands.h"
 #endif
@@ -47,6 +48,7 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         [vc reconnectSessionFromTerminalUUID:
          [[NSUUID alloc] initWithUUIDString:self.terminalUUID]];
     }
+    inbound_files_scene_connected(scene, connectionOptions.URLContexts);
 }
 
 - (NSUserActivity *)stateRestorationActivityForScene:(UIScene *)scene {
@@ -66,6 +68,7 @@ static NSString *const TerminalUUID = @"TerminalUUID";
     for (UIOpenURLContext *context in URLContexts)
         guest_commands_handle_url(context.URL);
 #endif
+    inbound_files_open_url_contexts(URLContexts);
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {

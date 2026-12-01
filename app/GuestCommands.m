@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "GuestCommands.h"
 #import "GuestCommandsSupport.h"
+#import "GuestFiles.h"
 #include "LocationKeepAlive.h"
 #include "NativeProgram.h"
 #include "kernel/native_offload.h"
@@ -241,6 +242,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @1, @"listen": @1, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @1, @"secret": @1, @"download": @1,
+        @"files": @1, @"mounts": @1, @"export": @1, @"quicklook": @1,
     };
 }
 
@@ -298,6 +300,10 @@ static const struct {
     {"auth", guest_auth_main, "ask the device owner to authenticate"},
     {"secret", guest_secret_main, "store and read secrets in the Keychain"},
     {"download", guest_download_main, "download a URL in the background, even while suspended"},
+    {"files", guest_files_main, "copy in files the user picks in Files, or mount a folder"},
+    {"mounts", guest_mounts_main, "list, refresh or remove folders mounted from Files"},
+    {"export", guest_export_main, "save copies of files to a place the user picks in Files"},
+    {"quicklook", guest_quicklook_main, "preview files with Quick Look"},
 };
 
 static void termios_usage(int fd) {
