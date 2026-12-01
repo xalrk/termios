@@ -38,6 +38,16 @@ def jobd_module():
     return _module
 
 
+def load_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def read_text(path):
+    with open(path) as f:
+        return f.read()
+
+
 def scaled(seconds):
     return seconds * SCALE
 

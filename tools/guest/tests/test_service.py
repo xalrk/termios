@@ -6,7 +6,7 @@ import subprocess
 import time
 import unittest
 
-from helpers import SERVICE, SpoolTest, scaled
+from helpers import SERVICE, SpoolTest, read_text, scaled
 
 # A single path; CI points it at an "ash" link to BusyBox for a second run.
 SH = os.environ.get("JOBSPOOL_TEST_SH", "/bin/sh")
@@ -84,7 +84,7 @@ class Service(SpoolTest):
         self.svc("add", "always", "--restart", "always", "--backoff-min", "1", "--", "sh", "-c",
                  "echo x >> %s; exit 0" % count)
         self.svc("start", "always")
-        self.wait_until(lambda: os.path.exists(count) and len(open(count).read().split()) >= 2, scaled(15),
+        self.wait_until(lambda: os.path.exists(count) and len(read_text(count).split()) >= 2, scaled(15),
                         "not restarted after a clean exit")
         self.svc("stop", "always")
 

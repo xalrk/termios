@@ -329,6 +329,70 @@ def check_stop_freezes(work):
                len(during), max(gaps or [0]), seen), essential=True)
 
 
+@guarded
+def check_stop_daemon_like(work):
+    """As check_stop_freezes, but the stopped process looks like termios-jobd:
+    a SIGCHLD handler, a wakeup fd in its select set, and a child in its own
+    session that is stopped too (the job), stopped after the parent."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        sr, sw = os.pipe()
+        os.set_blocking(sr, False)
+        os.set_blocking(sw, False)
+        signal.set_wakeup_fd(sw)
+        signal.signal(signal.SIGCHLD, lambda *a: None)
+        job = os.fork()
+        if job == 0:
+            os.setsid()
+            time.sleep(30)
+            os._exit(0)
+        os.write(w, b"job %d\n" % job)
+        end = time.monotonic() + 9
+        worst = 0.0
+        while time.monotonic() < end:
+            m0 = time.monotonic()
+            ready, _, _ = select.select([sr], [], [], 1.0)
+            if ready:
+                try:
+                    os.read(sr, 512)
+                except BlockingIOError:
+                    pass
+            else:
+                worst = max(worst, time.monotonic() - m0 - 1.0)
+            os.write(w, b"%.3f\n" % time.monotonic())
+        os.kill(job, signal.SIGKILL)
+        os.write(w, b"late %.3f\n" % worst)
+        os._exit(0)
+    os.close(w)
+    first = os.read(r, 64)
+    job = int(first.split()[1])
+    time.sleep(2)
+    t_stop = time.monotonic()
+    os.kill(pid, signal.SIGSTOP)
+    os.killpg(job, signal.SIGSTOP)
+    time.sleep(4)
+    os.killpg(job, signal.SIGCONT)
+    os.kill(pid, signal.SIGCONT)
+    t_cont = time.monotonic()
+    data = first
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        data += b
+    child_exit(pid)
+    lines = data.splitlines()
+    stamps = [float(l) for l in lines if l and l[:1].isdigit()]
+    late = [float(l.split()[1]) for l in lines if l.startswith(b"late")]
+    during = [t for t in stamps if t_stop + 0.5 < t < t_cont - 0.5]
+    seen = late[0] if late else -1
+    report("stop_daemon_like", not during and seen >= 2.5,
+           "ticks while stopped: %d; lateness seen by the process %.2f s (stopped for 4 s)" % (len(during), seen),
+           essential=True)
+
+
 def limited(fn, res, value):
     import resource
     pid = os.fork()
@@ -413,7 +477,7 @@ def main():
     work = tempfile.mkdtemp(prefix="jobspool-probe-", dir=base)
     try:
         for fn in (check_rename_race, check_link_noclobber, check_flock, check_fifo, check_inotify, check_timers,
-                   check_wakeup_fd, check_process_group, check_stop_cont, check_stop_freezes, check_rlimits, check_proc_start_time,
+                   check_wakeup_fd, check_process_group, check_stop_cont, check_stop_freezes, check_stop_daemon_like, check_rlimits, check_proc_start_time,
                    check_nofollow):
             sub = os.path.join(work, fn.__name__)
             os.mkdir(sub)

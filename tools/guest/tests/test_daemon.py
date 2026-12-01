@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest
 
-from helpers import DEFAULT_PATH, JOB, PY, SpoolTest, jobd_module, scaled
+from helpers import DEFAULT_PATH, JOB, PY, SpoolTest, jobd_module, load_json, read_text, scaled
 
 
 def alive(pid):
@@ -145,14 +145,14 @@ class Timeouts(SpoolTest):
         p = self.start_daemon()
         jid = self.add("--timeout", "%g" % scaled(6), "--", "sleep", "%g" % scaled(3))
         self.wait_until(lambda: self.place(jid) == "running", scaled(15), "job did not start")
-        owner = json.load(open(os.path.join(self.spool, "running", jid + ".owner")))
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
         os.kill(p.pid, signal.SIGSTOP)
         os.killpg(owner["pgid"], signal.SIGSTOP)
         time.sleep(scaled(8))
         os.killpg(owner["pgid"], signal.SIGCONT)
         os.kill(p.pid, signal.SIGCONT)
         res = self.wait_finished(jid)
-        self.assertEqual(res["state"], "succeeded", res)
+        self.assertEqual(res["state"], "succeeded", "%s\n%s" % (res, self.daemon_output(p)))
         self.assertGreaterEqual(res["attempts"][0]["suspended_s"], scaled(4), self.daemon_output(p))
 
     def test_app_gap_log_is_attached(self):
@@ -225,7 +225,7 @@ class Recovery(SpoolTest):
         p = self.start_daemon()
         jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then echo second; exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
         self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
-        owner = json.load(open(os.path.join(self.spool, "running", jid + ".owner")))
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
         os.kill(p.pid, signal.SIGKILL)
         p.wait()
         self.assertTrue(alive(owner["pid"]), "the orphaned job should still be running")
@@ -425,7 +425,7 @@ class Hostile(SpoolTest):
         out = {}
         for n in os.listdir(os.path.join(self.spool, "failed")):
             if n.endswith(".result"):
-                r = json.load(open(os.path.join(self.spool, "failed", n)))
+                r = load_json(os.path.join(self.spool, "failed", n))
                 out[n[:-7]] = r
         return out
 
@@ -685,9 +685,9 @@ class Hooks(SpoolTest):
         bad = self.add("--notify", "failure", "--no-keepalive", "--", "sh", "-c", "exit 4")
         quiet = self.add("--notify", "failure", "--", "true")
         self.once()
-        self.wait_until(lambda: os.path.exists(calls) and open(calls).read().count("notify -t") == 2, scaled(10),
+        self.wait_until(lambda: os.path.exists(calls) and read_text(calls).count("notify -t") == 2, scaled(10),
                         "notifications not sent")
-        text = open(calls).read()
+        text = read_text(calls)
         self.assertIn("busy run --label build --no-notify --", text)
         self.assertEqual(text.count("busy run"), 2)
         self.assertIn("build finished", text)
