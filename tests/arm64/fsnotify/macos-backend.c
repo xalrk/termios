@@ -295,11 +295,13 @@ static uint64_t process_wakeups(void) {
 }
 
 static void measure(int dirs, unsigned cap) {
+    static int run;
+    run++;
     atomic_store(&fsnotify_max_host_watches, cap);
     struct fsnotify_group *g = fsnotify_group_new();
     char name[64];
     for (int i = 0; i < dirs; i++) {
-        snprintf(name, sizeof(name), "m%d-%d", dirs, i);
+        snprintf(name, sizeof(name), "m%d-%d", run, i);
         mkdir(P(name), 0755);
         watch_dir(g, P(name));
     }
@@ -307,7 +309,7 @@ static void measure(int dirs, unsigned cap) {
     collect(g, 0, 0);
     struct fsnotify_stats *s = &fsnotify_stats;
     uint64_t w0 = process_wakeups();
-    unsigned long h0 = atomic_load(&s->host_wakeups), r0 = atomic_load(&s->host_reports);
+    unsigned long h0 = atomic_load(&s->host_wakeups);
     double t0 = now_s();
     msleep(10000);
     double idle = now_s() - t0;
@@ -316,7 +318,7 @@ static void measure(int dirs, unsigned cap) {
     // Burst: 2,000 files spread over the directories in about two seconds.
     t0 = now_s();
     for (int i = 0; i < 2000; i++) {
-        snprintf(name, sizeof(name), "m%d-%d/x%d", dirs, i % dirs, i);
+        snprintf(name, sizeof(name), "m%d-%d/x%d", run, i % dirs, i);
         touch(P(name), NULL);
         if (i % 100 == 99)
             msleep(100);
