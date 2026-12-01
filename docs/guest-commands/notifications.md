@@ -55,9 +55,9 @@ termios keepalive location-data [on|off]
 silent audio session and, on iOS 26, a continued-processing task. MODE is auto
 (default: audio, and location once permitted), location, audio, continued,
 both, off or a list such as auto,continued. `doctor` explains
-why Termios is or is not protected. `termios-busy run -- COMMAND` holds the app
-while COMMAND runs and notifies when it ends; `termios-wake-lock` and
-`termios-wake-unlock` are aliases of on and off. Reading `/dev/location` needs
+why Termios is or is not protected. `termios busy run -- COMMAND` holds the app
+while COMMAND runs and notifies when it ends; `termios wake-lock` and
+`termios wake-unlock` are aliases of on and off. Reading `/dev/location` needs
 `location-data on`, confirmed in Termios. Status files and the event log are
 under `/run/termios`. Reading `/run/termios` files gives read-only snapshots.
 See [Background work](../BACKGROUND.md).

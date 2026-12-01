@@ -83,7 +83,7 @@ From Termux's own tools:
 | `termux-info` | Works | Termios version, `termios info` and the Alpine release. |
 | `termux-reload-settings` | Works | Nothing to reload; prints a message. |
 | `termux-change-repo` | Works | Explains `/etc/apk/repositories`. |
-| `termux-wake-lock`, `-unlock` | Works | Call `termios-wake-lock` and `termios-wake-unlock` where Termios ships them, otherwise `termios keepalive on` and `off`. |
+| `termux-wake-lock`, `-unlock` | Works | Call `termios wake-lock` and `termios wake-unlock` where Termios ships them, otherwise `termios keepalive on` and `off`. |
 | `pkg` | Partial | Runs Alpine's `apk`: `install`, `uninstall`, `reinstall` (`apk fix`), `update`, `upgrade` (update first), `search`, `show`, `list-installed`, `list-all`, `files` and `clean`. Package names follow Alpine, not Termux, for example `build-base` for build tools and `py3-pip` for pip. |
 
 ## Other conventions

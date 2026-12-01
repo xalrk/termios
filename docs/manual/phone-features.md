@@ -153,7 +153,7 @@ if the owner approves without reading.
 
 ## From programs that speak MCP
 
-`termios-mcp` is a Model Context Protocol server that offers many of these
+`termios mcp` is a Model Context Protocol server that offers many of these
 commands as tools to MCP clients running in the guest. It is not installed
 by default; [its README](../../tools/termios-mcp/README.md) shows how to copy
 it into the guest and register it.

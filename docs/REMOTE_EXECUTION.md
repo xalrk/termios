@@ -1,15 +1,15 @@
 # Remote execution
 
-`termios-remote` runs selected commands on a faster Linux or macOS machine over
+`termios remote` runs selected commands on a faster Linux or macOS machine over
 SSH while the project files, the editor or agent session and the terminal stay in
 the Termios guest. The guest interprets AArch64 code without a JIT, so compilers,
 bundlers and test runners are many times slower there than on a laptop, home
-server or cloud VM. When that machine answers, `termios-remote run -- make`
+server or cloud VM. When that machine answers, `termios remote run -- make`
 mirrors the project to it, runs `make` there and copies the outputs back. When it
 does not answer, the same command runs locally.
 
 The tool lives in [`tools/remote-run`](../tools/remote-run): a Python 3 client
-(the `termios-remote` launcher and `termios_remote.py`, standard library only)
+(the `termios remote` launcher and `termios_remote.py`, standard library only)
 and a POSIX sh helper (`remote-helper.sh`) that the client installs on the build
 host.
 
@@ -57,7 +57,7 @@ Host builder
 Then:
 
 ```sh
-termios-remote setup builder
+termios remote setup builder
 ```
 
 `setup` connects with `BatchMode=yes`, so it never asks for or handles a
@@ -281,7 +281,7 @@ Build it on the host (`docker build -t alpine-build .`, adding
 `--platform linux/arm64` on an x86-64 host) and set `image = "alpine-build"` and
 `platform = "linux/arm64"`. On an x86-64 host this needs QEMU user emulation
 registered in `binfmt_misc`. `setup` and `doctor` report whether an enabled
-AArch64 handler exists; `termios-remote` does not install or change it.
+AArch64 handler exists; `termios remote` does not install or change it.
 
 ## Signals, terminals and exit status
 
@@ -303,14 +303,14 @@ and error are merged, as in any terminal.
 ## Wrappers
 
 ```sh
-termios-remote wrap make cmake ninja cargo go npm pnpm yarn pytest tsc gcc clang
+termios remote wrap make cmake ninja cargo go npm pnpm yarn pytest tsc gcc clang
 export PATH="$HOME/.local/share/termios-remote/shims:$PATH"
 ```
 
 Each shim is a short sh script. Inside a project with a configured host it
-calls `termios-remote shim NAME ARGS`, which applies the policy (`local`,
+calls `termios remote shim NAME ARGS`, which applies the policy (`local`,
 `remote`) and then behaves like `run`. Outside a project, with
-`TERMIOS_REMOTE_OFF=1`, or inside a command that `termios-remote` is already
+`TERMIOS_REMOTE_OFF=1`, or inside a command that `termios remote` is already
 running locally (`TERMIOS_REMOTE_DEPTH` is set), the shim runs the next `NAME`
 on `PATH` directly, so a local fallback `make` does not send each `cc` it
 starts to the build host. Scripts and agent programs that call `make` or `npm`
@@ -401,9 +401,9 @@ Lua 5.4.7, `make -j4 linux`, 4-core `ubuntu-24.04-arm` runner:
 | Where | Seconds |
 |---|---|
 | Guest, local compile | 99.1 |
-| Guest, `termios-remote run`, first run (mirror upload, 37 files copied back) | 5.5 |
-| Guest, `termios-remote run` after changing one source file | 2.5 |
-| Guest, `termios-remote run` in an Alpine AArch64 container (musl binaries that run in the guest) | 6.7 |
+| Guest, `termios remote run`, first run (mirror upload, 37 files copied back) | 5.5 |
+| Guest, `termios remote run` after changing one source file | 2.5 |
+| Guest, `termios remote run` in an Alpine AArch64 container (musl binaries that run in the guest) | 6.7 |
 | Runner, native `make` | 1.8 |
 
 The first remote build is 18 times faster than the guest build. In the guest,
@@ -437,7 +437,7 @@ Turborepo, Nx, Bazel remote execution) can point at a cache server on the build
 host through an SSH tunnel (`ssh -L 8080:localhost:8080 builder`). Compilation
 still happens in the guest, so this helps only when most results are cache hits
 (CI and teammates already built the same inputs). Artefacts stay native to the
-guest. `termios-remote` does not manage tunnels; `ssh -fN -L` over the same
+guest. `termios remote` does not manage tunnels; `ssh -fN -L` over the same
 control connection works with these tools.
 
 **Reverse mount.** The build host could mount or pull the project from the
@@ -471,7 +471,7 @@ minirootfs pinned in `app/GuestARM64.xcconfig`, installs `openssh-client`,
 [`guest-e2e.sh`](../tools/remote-run/tests/guest-e2e.sh): the client runs under
 the interpreter against the runner's sshd, repeats a subset of the suite and
 compares a Lua 5.4.7 build in the guest with the same build sent through
-`termios-remote`, both directly and in an Alpine AArch64 container.
+`termios remote`, both directly and in an Alpine AArch64 container.
 
 To run the suite locally against a throwaway sshd as the current user:
 

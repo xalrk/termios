@@ -19,11 +19,11 @@ What this fork adds to ios-linuxkit:
 - [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
 - [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
 - [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
-- [guest setup](docs/GUEST_SETUP.md): `termios-setup` and its profiles for language toolchains and tools;
-- [remote execution](docs/REMOTE_EXECUTION.md): `termios-remote` runs selected commands on a faster machine over SSH;
-- [termios-mcp](tools/termios-mcp/README.md): the guest commands as an MCP server for agent programs in the guest;
-- the [host bus](docs/HOST_BUS.md): the kernel side, the `termios-bus` client and an SSH key agent shim; the app does not use it yet;
-- the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios-jit` front end for `tsc` and esbuild; the app side is not built yet;
+- [guest setup](docs/GUEST_SETUP.md): `termios setup` and its profiles for language toolchains and tools;
+- [remote execution](docs/REMOTE_EXECUTION.md): `termios remote` runs selected commands on a faster machine over SSH;
+- [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
+- the [host bus](docs/HOST_BUS.md): the kernel side, the `termios bus` client and an SSH key agent shim; the app does not use it yet;
+- the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios jit` front end for `tsc` and esbuild; the app side is not built yet;
 - [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources;
 - a [self-test](docs/SELFTEST.md), `termios selftest`, that checks what works on a device;
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
@@ -73,7 +73,7 @@ CC=clang make build-arm64-linux
 
 Termios is not distributed through the App Store or TestFlight, and no release has been published yet. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
-[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios-setup`.
+[Installing](docs/INSTALLING.md) describes how release packages and the SideStore and AltStore source will be installed and updated once the first release is published. After installing, [Guest setup](docs/GUEST_SETUP.md) turns the minimal Alpine system into a development machine with `termios setup`.
 
 ## Documentation
 
@@ -93,9 +93,9 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [Self-test](docs/SELFTEST.md) | Checking a device with `termios selftest` and reading its report. |
 | [Termux compatibility](docs/TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux. |
-| [Guest setup](docs/GUEST_SETUP.md) | Turning the minimal Alpine system into a development machine with `termios-setup`. |
+| [Guest setup](docs/GUEST_SETUP.md) | Turning the minimal Alpine system into a development machine with `termios setup`. |
 | [Tool compatibility](docs/TOOL_COMPATIBILITY.md) | Which tools work under the emulator, as measured in CI. |
-| [termios-mcp](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
+| [MCP server](tools/termios-mcp/README.md) | Calling the guest commands from MCP clients, such as agent programs, in the guest. |
 | [Limitations](docs/LIMITATIONS.md) | Security, compatibility and unsupported workloads. |
 
 ### Building and changing Termios

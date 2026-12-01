@@ -5,7 +5,7 @@ services. They are subcommands of one command, `termios`:
 
 ```sh
 termios help                  # list the subcommands
-termios version               # print the Termios version and build (also termios-version)
+termios version               # print the Termios version and build
 termios info | jq .battery_level
 termios open https://example.com
 termios notify -t build "finished"
@@ -13,14 +13,18 @@ termios web open --headless http://127.0.0.1:8000/ && termios web text h1
 termios SUBCOMMAND -h         # options of a subcommand
 ```
 
-An unknown subcommand prints the list and exits 2. The older subcommands are
-also available as hyphenated commands: `termios-version`, `termios-info`,
-`termios-open`, `termios-notify`, `termios-keepalive`, `termios-share`,
-`termios-open-in`, `termios-dialog`, `termios-say`, `termios-haptic`,
-`termios-shortcut`, `termios-preview` and `termios-install-ipa`, and
-`xdg-open` reaches `termios open`. These take the same options and give the
-same exit statuses; the newer subcommands exist only in the subcommand form,
-which is the preferred one everywhere. A command given more than 1,024
+Any other subcommand runs, git-style, the guest program `termios-NAME` found
+on `PATH`: `termios setup`, `termios remote`, `termios mcp`, `termios jit`,
+`termios bus`, `termios ssh-agent`, `termios busy`, `termios wake-lock` and
+`termios wake-unlock` are such programs, and `termios help` lists the ones
+installed. The program runs as an ordinary guest process with the arguments
+and exit status unchanged; it gains nothing from being started through
+`termios`. A name containing `/` or starting with `-` exits 2, and so does an
+unknown subcommand, with a message on stderr.
+
+Compatibility: the hyphenated names (`termios-notify`, `termios-setup` and so
+on) still work for existing scripts, with the same options and exit statuses,
+and `xdg-open` reaches `termios open`. A command given more than 1,024
 arguments exits 2. No package in the Alpine repositories installs an
 executable named `termios`; the name otherwise belongs to the C header
 `<termios.h>` and its manual page, termios(3), which `man termios` still
@@ -32,7 +36,8 @@ For each command the app creates a placeholder file in `/usr/local/bin` when no
 file exists there, so the shell finds it through `PATH`; an existing file is
 never changed, except that `/usr/local/bin/termios` itself is a small script
 the app keeps up to date as long as it carries the `Termios-managed` marker
-(it starts the self-test, which runs as a guest script). Only running exactly `/usr/local/bin/NAME` reaches the app's
+(it lists the subcommands, starts the self-test and runs the `termios-NAME`
+programs, as a guest script). Only running exactly `/usr/local/bin/NAME` reaches the app's
 command, so a program of the same name elsewhere in the guest is unaffected,
 and `NO_OFFLOAD=1` in the environment turns the commands off. The placeholder
 only runs if the app could not handle the command, and then exits with status

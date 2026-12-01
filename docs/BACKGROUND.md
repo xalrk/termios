@@ -11,15 +11,15 @@ notifications, extensions and entitlements that other apps use for this are
 not available. What remains is a set of background modes, each meant for a
 purpose other than running a Linux system, plus a few system services. This
 page describes each one, what it costs, how Termios combines them, and what
-to expect. The commands are `termios-keepalive`, `termios-busy` and
-`termios-notify`; `termios keepalive` and `termios notify` are the same
+to expect. The commands are `termios keepalive`, `termios busy` and
+`termios notify`; `termios keepalive` and `termios notify` are the same
 commands in subcommand form (see [Guest commands](GUEST_COMMANDS.md)).
 
 ```sh
-termios-keepalive on                 # keep running in the background (mode auto)
-termios-busy run -- make -j4         # hold the app only while the build runs, notify when done
-termios-notify --ask "Deploy?" --option yes --option no --wait 600
-termios-keepalive status             # what is holding the app, and since when
+termios keepalive on                 # keep running in the background (mode auto)
+termios busy run -- make -j4         # hold the app only while the build runs, notify when done
+termios notify --ask "Deploy?" --option yes --option no --wait 600
+termios keepalive status             # what is holding the app, and since when
 ```
 
 ## Mechanisms
@@ -38,7 +38,7 @@ termios-keepalive status             # what is holding the app, and since when
 Keeping the app alive with location does not give guest programs the
 coordinates: reading `/dev/location` is a separate permission, off at every
 launch. Opening the device fails with `Permission denied` (`EACCES`) until
-`termios-keepalive location-data on` is confirmed with a tap on an alert in
+`termios keepalive location-data on` is confirmed with a tap on an alert in
 Termios; it then lasts until the app quits. `location-data off` withdraws it
 at once, also from programs that already have the device open: their reads
 fail with `EIO`. A program reading `/dev/location` gets updates while Termios
@@ -67,12 +67,12 @@ Apple suggests for background use:
   `waiting for Termios in the foreground` meanwhile.
 
 The status bar shows the location indicator while it runs. With
-`termios-keepalive set location-accuracy 100m` the keep-alive asks for a
+`termios keepalive set location-accuracy 100m` the keep-alive asks for a
 hundred metres instead: some developers report that iOS 16.4 and later can
 suspend apps that ask for low accuracy, so this setting exists for devices
 where the gap log shows suspensions with the reduced setting.
 
-`termios-keepalive on` with mode `location` exits 1 with a message when
+`termios keepalive on` with mode `location` exits 1 with a message when
 location permission is denied or restricted, and prints `location: waiting
 for permission` while the prompt is open.
 
@@ -128,7 +128,7 @@ title, a subtitle and its progress in a system view with a stop button. Termios
 starts one when a busy job begins while the app is in the foreground and the
 mode includes `continued` (`auto,continued` for example; plain `auto` does not
 start it). The subtitle shows the job's label,
-and `termios-busy progress PERCENT` sets the progress.
+and `termios busy progress PERCENT` sets the progress.
 
 - Apple ends tasks that show little or no progress first. A job that never
   reports progress should rely on another mechanism as well.
@@ -157,14 +157,14 @@ are still busy and will pause.
 
 ### Scheduled launches
 
-`termios-keepalive schedule refresh MINUTES` and `schedule processing MINUTES
+`termios keepalive schedule refresh MINUTES` and `schedule processing MINUTES
 [--power]` ask iOS to launch Termios in the background now and then
 (`BGAppRefreshTask` and `BGProcessingTask`). The system chooses the time from
 how the phone is used and charged: the minutes are only the earliest start,
 and a launch can come hours later or not at all. A processing launch with
 `--power` waits for a charger. On each launch the event `refresh` or
 `processing` appears in `/run/termios/events.log` and wakes
-`termios-keepalive wait-event` (see [Events](#events)). Background App
+`termios keepalive wait-event` (see [Events](#events)). Background App
 Refresh must be on for Termios in Settings.
 
 Time budget of a scheduled launch:
@@ -176,7 +176,7 @@ Time budget of a scheduled launch:
   long as a job is busy, checking every 5 seconds, until iOS ends the launch;
 - iOS gives a refresh launch about 30 seconds in all, boot included, so a
   program has roughly 15 to 20 seconds for its work and must begin a busy job
-  (`termios-busy begin`) within 10 seconds of the event;
+  (`termios busy begin`) within 10 seconds of the event;
 - a processing launch usually gets minutes, while the phone is idle (and
   charging with `--power`), but iOS can end it at any moment, which posts
   `task-expired`;
@@ -214,12 +214,12 @@ the audio mechanism and adds no run time.
 
 | Command | Effect |
 |---|---|
-| `termios-keepalive on [MODE]` | Hold the app with MODE (default: the saved mode, initially `auto`). |
-| `termios-keepalive on [MODE] --for MINUTES` | The same, turning off by itself after MINUTES. |
-| `termios-keepalive off` | Stop holding the app; busy jobs still hold it. |
-| `termios-keepalive mode MODE` | Choose the mechanisms and turn on. |
-| `termios-keepalive mode MODE --while-busy` | Choose the mechanisms, holding only while a job is busy. |
-| `termios-keepalive mode off` | Hold nothing, not even for busy jobs. |
+| `termios keepalive on [MODE]` | Hold the app with MODE (default: the saved mode, initially `auto`). |
+| `termios keepalive on [MODE] --for MINUTES` | The same, turning off by itself after MINUTES. |
+| `termios keepalive off` | Stop holding the app; busy jobs still hold it. |
+| `termios keepalive mode MODE` | Choose the mechanisms and turn on. |
+| `termios keepalive mode MODE --while-busy` | Choose the mechanisms, holding only while a job is busy. |
+| `termios keepalive mode off` | Hold nothing, not even for busy jobs. |
 
 MODE is `auto`, `location`, `audio`, `continued`, `both` (location and audio)
 or a comma-separated list such as `location,audio` or `auto,continued`.
@@ -244,19 +244,19 @@ Termios itself can turn every mechanism off, for example in a safe mode: then
 `on` fails with a message, busy jobs hold nothing, location data for programs
 is withdrawn (from open readers too), scheduled background launches are
 cancelled, and the grace-period notice no longer suggests
-`termios-keepalive on`.
+`termios keepalive on`.
 
 ### Failed launches
 
 If three launches in a row stop before they finish (a crash or a hang while
 starting), the next launch opens Termios in its recovery mode, and
-`termios-keepalive on` does not come back by itself even with `persist on`.
+`termios keepalive on` does not come back by itself even with `persist on`.
 The counter lives in the app's private storage. A record of the previous run
 that cannot be used (wrong types, too large, not a regular file) is set
 aside as `journal.json.bad-SECONDS` in that storage, and `last-exit.json`
 then has a `problem` field saying what was wrong.
 
-`termios-keepalive doctor` explains in plain words whether Termios is
+`termios keepalive doctor` explains in plain words whether Termios is
 protected right now and why: the mode, permissions, battery and thermal
 releases, the audio session, continued processing, notification permission
 and the last suspension, each with what to change. It exits 0 when protected
@@ -265,11 +265,11 @@ and 1 when not.
 ## Busy jobs
 
 ```sh
-termios-busy run -- make test          # notify with exit status and duration when done
-termios-busy run --label deploy --no-notify -- ./deploy.sh
-id=$(termios-busy begin "long sync"); ...; termios-busy end "$id" --status $? --notify
-termios-busy progress 40               # lock-screen notification and continued processing
-termios-busy list
+termios busy run -- make test          # notify with exit status and duration when done
+termios busy run --label deploy --no-notify -- ./deploy.sh
+id=$(termios busy begin "long sync"); ...; termios busy end "$id" --status $? --notify
+termios busy progress 40               # lock-screen notification and continued processing
+termios busy list
 ```
 
 A busy job tells the keep-alive that work is in progress. With keep-alive off
@@ -277,22 +277,22 @@ and a mode chosen (the initial state), the app is held while any job is busy
 and released when the last one ends. A job ends when `end` is called, or when
 the process that began it exits: `run` uses its own shell, and `begin` the
 shell it was called from. A job that is never ended stops holding the app
-after 12 hours (`job begin --max-hours HOURS`, or `termios-keepalive set
+after 12 hours (`job begin --max-hours HOURS`, or `termios keepalive set
 job-max-hours HOURS` for the default; 0 never), which posts the `busy-expired`
-event. `termios-notify --ask --wait` counts as a busy job while it waits, for
+event. `termios notify --ask --wait` counts as a busy job while it waits, for
 the wait's length or at most 12 hours. Completion notifications appear only once notifications are
-allowed; the first `termios-notify` asks for that permission, `termios-busy`
+allowed; the first `termios notify` asks for that permission, `termios busy`
 never does.
 
-With `termios-keepalive set progress-notifications on` (off by default),
-`termios-busy progress PERCENT` also updates one quiet notification per job
+With `termios keepalive set progress-notifications on` (off by default),
+`termios busy progress PERCENT` also updates one quiet notification per job
 (no sound, passive level, so the screen stays dark), at most every 10 seconds
 except at 100 percent; the completion notification replaces it. This is the
 lock-screen progress available without a Live Activity, which needs an app
 extension.
 
-`termios-wake-lock` and `termios-wake-unlock` behave like the Termux commands
-of the same names: they run `termios-keepalive on` and `off`.
+`termios wake-lock` and `termios wake-unlock` behave like the Termux commands
+of the same names: they run `termios keepalive on` and `off`.
 
 ## When the phone is locked
 
@@ -322,7 +322,7 @@ suspension. The heartbeat costs nothing while iOS has suspended the app,
 since it does not run then:
 
 ```sh
-termios-keepalive gaps                 # suspensions since launch
+termios keepalive gaps                 # suspensions since launch
 cat /run/termios/gaps.log              # every suspension, with what held the app at the time
 ```
 
@@ -330,7 +330,7 @@ Each suspension also becomes a `resume` event (see [Events](#events)), so a
 long-running program can react, for example by reconnecting.
 
 When Termios was terminated, the next launch writes what is known about it to
-`/run/termios/last-exit.json` (also `termios-keepalive last-exit`): when the
+`/run/termios/last-exit.json` (also `termios keepalive last-exit`): when the
 previous run was last seen, whether it was in the foreground or the
 background, which mechanisms held it, whether it had memory warnings, which
 busy jobs were lost, and a likely reason. iOS does not tell an app why it was
@@ -344,7 +344,7 @@ the app's private storage; the latest ones are in
 
 ## Events
 
-`/run/termios/events.log` and `termios-keepalive wait-event` are a stable
+`/run/termios/events.log` and `termios keepalive wait-event` are a stable
 interface for guest programs such as a job runner. Format version 1, one line
 per event:
 
@@ -385,7 +385,7 @@ VERSION TIME LAUNCH SEQUENCE EVENT [DETAIL]
 | `suspending` | The grace period for busy jobs ran out. | |
 | `schedule-refused`, `metrickit` | A schedule request failed; MetricKit delivered a report. | |
 
-`termios-keepalive wait-event` blocks until an event arrives and prints it as
+`termios keepalive wait-event` blocks until an event arrives and prints it as
 a line of the format above, or as JSON with `--json` (keys `version`, `time`,
 `launch`, `seq`, `event`, `detail`). Without `--after` it waits for an event
 after the moment it starts. With `--after SEQUENCE` it returns the first event
@@ -400,11 +400,11 @@ nothing arrives.
 
 ```sh
 seq=0
-while line=$(termios-keepalive wait-event --after "$seq" --timeout 3600); do
+while line=$(termios keepalive wait-event --after "$seq" --timeout 3600); do
     set -- $line
     seq=$4
     case $5 in
-        refresh|processing) termios-busy run --no-notify -- run-queued-jobs ;;
+        refresh|processing) termios busy run --no-notify -- run-queued-jobs ;;
         notify-answer) handle-answer "$6" ;;
     esac
 done
@@ -413,12 +413,12 @@ done
 ## Notifications that ask
 
 ```sh
-answer=$(termios-notify --ask "Merge the branch?" --option yes --option no --wait 900) &&
+answer=$(termios notify --ask "Merge the branch?" --option yes --option no --wait 900) &&
   [ "$answer" = yes ] && git merge feature
-termios-notify --ask "Commit message?" --reply --wait 0
-id=$(termios-notify --ask "Approve the release?" --option approve --option reject)
-termios-notify --collect "$id" --wait 3600
-termios-notify --id build --progress 3/10 "Building"
+termios notify --ask "Commit message?" --reply --wait 0
+id=$(termios notify --ask "Approve the release?" --option approve --option reject)
+termios notify --collect "$id" --wait 3600
+termios notify --id build --progress 3/10 "Building"
 ```
 
 The buttons and the text field work from the lock screen. Answering needs the
@@ -430,10 +430,10 @@ answer reaches Termios in one of two ways:
 - when Termios was suspended or terminated, iOS launches it in the background
   to deliver the answer. A waiting command that was suspended continues and
   prints it; one that was terminated is gone, and the answer is kept for
-  `termios-notify --collect ID` for seven days.
+  `termios notify --collect ID` for seven days.
 
 Questions and answers are kept in the app's private storage; programs reach
-them only through `termios-notify`. Each question carries a random value that
+them only through `termios notify`. Each question carries a random value that
 its notification and its answer must match, so asking again with the same
 `--id` makes the earlier question stale: a command still waiting for it exits
 1 with a message instead of competing for the new answer.
@@ -449,9 +449,9 @@ iOS terminates an app that uses more memory than its limit, which depends on
 the device and is lower in the background. Termios publishes its budget:
 
 ```sh
-termios-keepalive memory               # footprint, what is left, the limit
+termios keepalive memory               # footprint, what is left, the limit
 cat /run/termios/memory.json           # the same, measured when the file is opened
-termios-keepalive memory watch "$$" USR1   # signal this process on memory pressure
+termios keepalive memory watch "$$" USR1   # signal this process on memory pressure
 ```
 
 On a memory warning the app adds a line to `memory.log`, records an event,
@@ -468,8 +468,8 @@ A Shortcuts personal automation (time of day, charger connected, arriving
 somewhere, a Focus turning on) can open Termios with the **Open App** action or
 by opening a `termios://` URL. The launch, or the return to the foreground,
 appears as a `foreground` event, so a program waiting in
-`termios-keepalive wait-event` (started from `/etc/inittab` or a terminal)
-can start the work and hold the app with `termios-busy`. Automations that
+`termios keepalive wait-event` (started from `/etc/inittab` or a terminal)
+can start the work and hold the app with `termios busy`. Automations that
 run without asking first are set in the Shortcuts app; iOS asks before some
 triggers run.
 
@@ -480,7 +480,7 @@ run commands in Termios.
 
 | File under `/run/termios` | Contents |
 |---|---|
-| `keepalive.json` | The keep-alive status, as `termios-keepalive status --json`. |
+| `keepalive.json` | The keep-alive status, as `termios keepalive status --json`. |
 | `events.log` | The latest 1000 events, including earlier runs, one per line. |
 | `gaps.log` | The latest 1000 suspensions and device sleeps. |
 | `last-exit.json` | How the previous run ended. |
@@ -491,7 +491,7 @@ run commands in Termios.
 Each of these is a read-only device node: opening it takes a snapshot of the
 app's own records, and reading returns that snapshot. They are not regular
 files (size 0 in `ls -l`, no modification time to watch, `tail -f` does not
-follow them); poll by reading again, or use `termios-keepalive wait-event`.
+follow them); poll by reading again, or use `termios keepalive wait-event`.
 Writing to them fails. Deleting or replacing them changes only the guest's own
 view: the app keeps its records in private storage that guest programs cannot
 reach, never reads anything back from `/run/termios`, and recreates the nodes
@@ -518,16 +518,16 @@ These behaviours depend on iOS and can only be confirmed on a phone:
 
 1. For each of `location`, `audio` and `auto`: start
    `while sleep 10; do date; done > /tmp/tick.log &`, lock the phone for 5, 30
-   and 120 minutes, then compare `tick.log` with `termios-keepalive gaps`. With
+   and 120 minutes, then compare `tick.log` with `termios keepalive gaps`. With
    keep-alive off, the same loop shows the suspension.
 2. Battery use per hour for each mode with the phone locked and idle, from the
    battery level before and after.
 3. A phone call and an alarm during `audio` mode: `status` shows the
    interruption and the restart, and `gaps.log` shows any suspension.
-4. `termios-notify --ask` answered from the lock screen, with Termios alive,
+4. `termios notify --ask` answered from the lock screen, with Termios alive,
    then after closing it from the app switcher followed by
-   `termios-notify --collect`.
-5. `termios-busy run -- sleep 120` started in the foreground on iOS 26: the
+   `termios notify --collect`.
+5. `termios busy run -- sleep 120` started in the foreground on iOS 26: the
    system progress view appears and ends with the job.
 6. A scheduled refresh launch, and `last-exit.json` after the app is closed
    from the app switcher and after a memory termination.

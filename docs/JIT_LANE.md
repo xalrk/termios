@@ -10,7 +10,7 @@ signing does not restrict. The JIT lane runs selected tools in a hidden web
 view and exchanges files with the guest:
 
 ```text
-guest: termios-jit tsc --noEmit -p .
+guest: termios jit tsc --noEmit -p .
    |  collects the project's files, builds a request (TLP1)
    v
 jit-exec REQUEST RESPONSE                (planned app subcommand; not built yet)
@@ -22,7 +22,7 @@ runner.html (no network, own URL scheme)
 tool adapter over an in-memory filesystem (tsc, esbuild)
    |  stdout, stderr, exit status, diagnostics, output files
    v
-termios-jit prints the output, writes outputs inside the project, exits
+termios jit prints the output, writes outputs inside the project, exits
 with the tool's status; with no lane it runs the guest's own tool
 ```
 
@@ -37,7 +37,7 @@ end, the contract for the app, security, limits and later phases.
 | Runner page, protocol, content cache, workers, limits | Built | CI: headless Chrome (DevTools and WebDriver) on `ubuntu-latest`, Safari through `safaridriver` on `macos-26` |
 | `tsc` adapter (TypeScript 6.0.3) | Built | Output equal to `tsc` under Node on every fixture, in both engines |
 | `esbuild` adapter (esbuild-wasm 0.28.2) | Built | Output, messages and output file bytes equal to esbuild-wasm under Node |
-| Guest front end `termios-jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
+| Guest front end `termios jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
 | App transport, the planned `jit-exec` subcommand | Contract only | Nothing: the app side is a later step |
 | Behaviour inside `WKWebView` on a device | Unknown | Nothing yet; see [What a device has to show](#what-a-device-has-to-show) |
 
@@ -63,7 +63,7 @@ Node with its JIT in parentheses):
 | Guest: `tsc` 6.0.3 under guest Node | | | 307,983 (98) |
 | Guest: TypeScript 7.0.2 binary | | | 30,790 (9.8) |
 | Guest: TypeScript 7.0.2 binary, `--singleThreaded` | | | 23,237 (7.4) |
-| Guest: `termios-jit` collecting and hashing the file set | | | 4,073 |
+| Guest: `termios jit` collecting and hashing the file set | | | 4,073 |
 
 Over three workflow runs the guest's `tsc` 6 took 308, 331 and 429 seconds
 (98 to 134 times Node with its JIT on the same runner). Diagnostics were
@@ -336,13 +336,13 @@ within the time limit.
 
 ## Guest front end
 
-[`termios-jit`](../tools/wasm-lane/termios-jit) is a POSIX shell wrapper around
+[`termios jit`](../tools/wasm-lane/termios-jit) is a POSIX shell wrapper around
 [`termios_jit.py`](../tools/wasm-lane/termios_jit.py) (Python standard library).
 Without `python3` the wrapper runs the guest's own tool.
 
 ```sh
-termios-jit tsc --noEmit -p .
-termios-jit esbuild src/main.ts --bundle --platform=node --outfile=dist/main.js
+termios jit tsc --noEmit -p .
+termios jit esbuild src/main.ts --bundle --platform=node --outfile=dist/main.js
 ```
 
 It finds the project root (the nearest directory with `.git`, else the

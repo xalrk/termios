@@ -61,7 +61,7 @@ The manual uses one term for each concept.
 | host | iOS and the Termios app around the guest. "Host path" means a path in the app's iOS storage. |
 | session | One shell in the terminal, shown as a tab. A window holds up to nine. |
 | keep-alive | What Termios does to keep running while it is not on screen: location updates, a silent audio session or a continued-processing task. Controlled by `termios keepalive`. |
-| busy job | A piece of work that a guest program declares with `termios-busy`, so the keep-alive holds the app only while it runs. |
+| busy job | A piece of work that a guest program declares with `termios busy`, so the keep-alive holds the app only while it runs. |
 | capability | One phone feature that the permission policy controls, such as `open.web` or `clipboard.read`. |
 | consent prompt | The native Termios window that asks whether a Linux program may use a capability. |
 | mount | A folder or file from the Files app made visible inside the guest, usually under `/mnt`. |
@@ -72,8 +72,8 @@ the whole self-test (`termios selftest`), and `termios keepalive doctor`
 explains only whether the keep-alive protects Termios right now.
 
 Most phone commands exist in two spellings. `termios notify` and
-`termios-notify` are the same command; the hyphenated names exist for the
+`termios notify` are the same command; the hyphenated names exist for the
 older commands only (see [Guest commands](../GUEST_COMMANDS.md)). The manual
-uses the subcommand form, except for `termios-busy`, `termios-wake-lock`,
-`termios-wake-unlock` and `termios-permissions`, which have no subcommand
+uses the subcommand form, except for `termios busy`, `termios wake-lock`,
+`termios wake-unlock` and `termios permissions`, which have no subcommand
 form.

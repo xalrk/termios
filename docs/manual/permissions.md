@@ -19,7 +19,7 @@ program, even one running as `root`, cannot read or change the decision.
 | Part | State |
 |---|---|
 | Settings > Permissions: a level for each capability, allow-lists, safe mode, the activity list | In place. |
-| `termios-permissions`: print the policy as JSON, open the settings, send a test request | In place. |
+| `termios permissions`: print the policy as JSON, open the settings, send a test request | In place. |
 | Storage of the policy in the iOS Keychain, outside the guest | In place. |
 | Linux programs can mount only folders inside the app's Documents folder with `mount -t real` | In place. |
 | Linux programs can change only appearance settings and the key bar through `/proc/ish/defaults` | In place. |
@@ -80,14 +80,14 @@ the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
 terminal, and never in an alert titled by a Linux program.
 
-`termios-permissions test CAPABILITY [TARGET]` shows the real prompt for a
+`termios permissions test CAPABILITY [TARGET]` shows the real prompt for a
 test request, which grants nothing. It works only while **Test Requests** is
 on in Settings > Permissions; that switch is off at every launch.
 
 ```sh
-termios-permissions                       # the policy as JSON
-termios-permissions open                  # open Settings > Permissions
-termios-permissions test open.web example.com
+termios permissions                       # the policy as JSON
+termios permissions open                  # open Settings > Permissions
+termios permissions test open.web example.com
 ```
 
 ## Reviewing activity

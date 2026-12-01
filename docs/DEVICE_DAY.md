@@ -110,11 +110,11 @@ Each group is independent. Run the commands exactly as written.
 
 | Id | Do | Expected |
 |---|---|---|
-| P1 | `termios-permissions` | JSON with `"schema": 1` and `"storage": "defaults"`. |
-| P2 | Settings > Permissions, turn on **Test Requests**; then `termios-permissions test open.web example.com` and tap **Deny** | A Termios consent prompt naming `example.com`; output with `"allowed": false`; exit status 5. |
+| P1 | `termios permissions` | JSON with `"schema": 1` and `"storage": "defaults"`. |
+| P2 | Settings > Permissions, turn on **Test Requests**; then `termios permissions test open.web example.com` and tap **Deny** | A Termios consent prompt naming `example.com`; output with `"allowed": false`; exit status 5. |
 | P3 | Repeat P2, tap **Allow Once** immediately as the window appears, then again after a second | The first tap does nothing; the second allows; exit status 0. |
 | P4 | Settings > Permissions, turn **Safe Mode** on, then off | Turning it off asks for Face ID, Touch ID or the passcode. |
-| P5 | Close Termios from the app switcher, open it, run `termios-permissions` | `"storage": "keychain"`, and safe mode off. |
+| P5 | Close Termios from the app switcher, open it, run `termios permissions` | `"storage": "keychain"`, and safe mode off. |
 
 ## Optional extras (beyond 45 minutes)
 
@@ -137,7 +137,7 @@ Each group is independent. Run the commands exactly as written.
   `termios keepalive on location`.
 - A phone call or an alarm during `audio` mode, then
   `termios keepalive status` and `cat /run/termios/gaps.log`.
-- On iOS 26: `termios-busy run -- sleep 120` started with Termios on screen,
+- On iOS 26: `termios busy run -- sleep 120` started with Termios on screen,
   then leave the app. Expected: a system progress view that ends with the job.
 - `termios keepalive schedule refresh 15`, leave the phone for a few hours,
   then `grep refresh /run/termios/events.log`.

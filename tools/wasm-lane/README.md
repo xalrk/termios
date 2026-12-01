@@ -10,7 +10,7 @@ measurements, the protocol and the contract for the app.
 | `runner.html`, `lane/` | The runner page: message protocol, content cache, tool workers, in-memory filesystem, TLP1 container, SHA-256. |
 | `adapters/tsc.js` | TypeScript's own command-line driver over the in-memory filesystem. |
 | `adapters/esbuild.js` | The esbuild WebAssembly build run as the `esbuild` command. |
-| `termios-jit`, `termios_jit.py` | The guest-side front end. |
+| `termios jit`, `termios_jit.py` | The guest-side front end. |
 | `host/` | Test host: serves the page, drives Chromium (DevTools) or Safari and Chrome (WebDriver), and offers the front end's test transport. |
 | `vendor.lock.json`, `fetch_vendor.py` | Pinned npm tarballs with their registry integrity values, and the fetcher that checks them. |
 | `tests/` | Fixtures, equivalence and protocol tests, timing scripts. |

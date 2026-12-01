@@ -1,6 +1,6 @@
-# termios-mcp
+# MCP server
 
-`termios-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/specification)
+`termios mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/specification)
 (MCP) server that exposes the [Termios guest commands](../../docs/GUEST_COMMANDS.md)
 as tools. An MCP client running in the Linux guest, such as an agent program,
 starts it as a subprocess and calls phone features (notifications, dialogs,
@@ -40,7 +40,7 @@ In the guest:
 ```sh
 apk add python3
 install -m 755 termios-mcp /usr/local/bin/termios-mcp
-termios-mcp --list-tools
+termios mcp --list-tools
 ```
 
 `--list-tools` prints each tool and whether it is available, disabled, turned
@@ -55,8 +55,8 @@ it reads:
 {
   "mcpServers": {
     "termios": {
-      "command": "termios-mcp",
-      "args": []
+      "command": "termios",
+      "args": ["mcp"]
     }
   }
 }
@@ -84,7 +84,7 @@ To pass options, add them to `args`, for example
 | `phone_run_shortcut` | `termios shortcut` | Runs a Shortcut and returns its text output. |
 | `phone_web_preview` | `termios preview` | Loads a page in a web view; returns the load summary, a PNG snapshot as an image, and the page title, script result and console messages. |
 | `phone_keepalive` | `termios keepalive` | Reports, enables or disables keep-alive. |
-| `phone_permissions` | `termios-permissions` | Reports the user's permission policy (read-only). |
+| `phone_permissions` | `termios permissions` | Reports the user's permission policy (read-only). |
 
 `termios install-ipa` has no tool: installing an app stays a deliberate
 action by the user.
@@ -120,7 +120,7 @@ then exits with status 5. Every tool reports that as a final error result: the
 policy denied the request, the model is not to retry it or reach the same
 result another way, and only the user can change the policy.
 
-When `termios-permissions` exists, the server reads the capability levels it
+When `termios permissions` exists, the server reads the capability levels it
 prints, at most every 10 seconds, and does not list tools whose capability is
 `off`; calling such a tool gives the same denial without running anything.
 `phone_permissions` returns the policy and the tools it turns off. The levels

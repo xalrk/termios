@@ -1,7 +1,7 @@
 # Guest setup
 
 A new Termios installation starts in a bare Alpine Linux minirootfs: BusyBox,
-`apk` and little else. `termios-setup` turns it into a development machine:
+`apk` and little else. `termios setup` turns it into a development machine:
 package repositories, a shell with a prompt that fits a phone screen, Git,
 SSH, and profiles for language toolchains and tools. It is a POSIX shell
 script in [`tools/setup/`](../tools/setup/) and needs only BusyBox and `apk`
@@ -22,7 +22,7 @@ cd /tmp
 wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/dev.tar.gz
 tar -xzf termios.tar.gz
 sh termios-dev/tools/setup/install.sh
-termios-setup base
+termios setup base
 ```
 
 `install.sh` copies the script and its profiles to
@@ -34,14 +34,14 @@ Rerun it after downloading a newer copy. The script also runs in place, as
 
 | Command | Effect |
 |---|---|
-| `termios-setup base` | Apply the base profile. |
-| `termios-setup apply PROFILE...` | Apply profiles; a profile's `requires:` list is applied first. |
-| `termios-setup list` | List profiles and whether each has been applied. |
-| `termios-setup show PROFILE` | Print a profile's packages, plan and script. |
-| `termios-setup status [PROFILE...]` | Check applied profiles; exit status 1 when one is incomplete. |
-| `termios-setup test PROFILE...` | Run a profile's smoke test. |
-| `termios-setup doctor` | Check DNS, HTTPS, clock, free space, repositories, `PATH` and the terminal, and print fixes. |
-| `termios-setup run-file FILE\|URL` | Show a profile from a file or an `https://` URL, then apply it after confirmation. |
+| `termios setup base` | Apply the base profile. |
+| `termios setup apply PROFILE...` | Apply profiles; a profile's `requires:` list is applied first. |
+| `termios setup list` | List profiles and whether each has been applied. |
+| `termios setup show PROFILE` | Print a profile's packages, plan and script. |
+| `termios setup status [PROFILE...]` | Check applied profiles; exit status 1 when one is incomplete. |
+| `termios setup test PROFILE...` | Run a profile's smoke test. |
+| `termios setup doctor` | Check DNS, HTTPS, clock, free space, repositories, `PATH` and the terminal, and print fixes. |
+| `termios setup run-file FILE\|URL` | Show a profile from a file or an `https://` URL, then apply it after confirmation. |
 
 Options:
 
@@ -49,7 +49,7 @@ Options:
 |---|---|
 | `-n`, `--dry-run` | Print the plan and every command without changing anything. |
 | `-y`, `--yes` | Accept the plan and use the default for each unanswered question. |
-| `--keepalive` | Run `termios-keepalive on` for the duration of the run and `off` afterwards. |
+| `--keepalive` | Run `termios keepalive on` for the duration of the run and `off` afterwards. |
 | `--sha256 HASH` | With `run-file`: accept the script without a prompt when its SHA-256 matches. |
 | `--save` | With `run-file`: keep the profile in `~/.config/termios-setup/profiles`. |
 
@@ -68,7 +68,7 @@ says how to set it later.
 
 ```sh
 TERMIOS_SETUP_GIT_NAME='Ada Lovelace' TERMIOS_SETUP_GIT_EMAIL=ada@example.org \
-TERMIOS_SETUP_SHELL=zsh TERMIOS_SETUP_TZ=Europe/London termios-setup base --yes
+TERMIOS_SETUP_SHELL=zsh TERMIOS_SETUP_TZ=Europe/London termios setup base --yes
 ```
 
 Secrets are never taken from variables. The SSH key passphrase is typed into
@@ -126,7 +126,7 @@ once.
 |---|---|---|---:|
 | `base` | see above | see above | 37 MiB with the defaults; 93 MiB with bash, vim and man pages |
 | `git-ssh` | `git`, OpenSSH client, `ssh-keygen`; ed25519 key, `ssh-agent` block, host key check, connection test, optional SSH commit signing | `SSH_KEY`, `SSH_COMMENT`, `SSH_PASSPHRASE` (`ask` or `none`), `SSH_AGENT`, `GIT_HOST`, `GIT_SIGNING` | under 0.1 MiB |
-| `github-cli` | `gh`; browser set to `termios-open`, optional sign-in and `gh auth setup-git` | `GH_LOGIN`, `GH_PROTOCOL` | 40 MiB |
+| `github-cli` | `gh`; browser set to `termios open`, optional sign-in and `gh auth setup-git` | `GH_LOGIN`, `GH_PROTOCOL` | 40 MiB |
 | `node` | Node.js 24 LTS, npm; `~/.npmrc` with `prefix=~/.local`; pnpm and Yarn on request | `NODE_EXTRA` (`pnpm`, `yarn`, `both`, `none`) | 111 MiB |
 | `bun` | Bun 1.4.4 musl build, checksum-pinned, in `/usr/local/bin` |  | 95 MiB |
 | `python` | Python 3.14, pip, `~/.venv`, uv | `PY_VENV`, `PY_UV` | 94 MiB |
@@ -153,7 +153,7 @@ Notes on individual profiles:
   the host already knows the key, and the public key is printed for adding to
   the account. With signing on, Git signs commits and tags with the SSH key
   and gets an `allowed_signers` file for verifying them.
-- `github-cli` points `gh`'s browser setting at `termios-open` (or
+- `github-cli` points `gh`'s browser setting at `termios open` (or
   `xdg-open`), so `gh auth login --web` opens the sign-in page in Safari
   while `gh` shows the one-time code. The guest has no keyring, so `gh`
   stores its token in `~/.config/gh/hosts.yml`, which the profile restricts
@@ -204,7 +204,7 @@ looked up, first match first, in the directories listed in
 name.
 
 ```sh
-# termios-setup profile
+# termios setup profile
 # name: datasci
 # summary: Python with NumPy and pandas from Alpine
 # packages: python3 py3-numpy py3-pandas
@@ -258,8 +258,8 @@ who ran `doas` or `sudo`, otherwise the current user.
 ### Profiles from a file or a URL
 
 ```sh
-termios-setup run-file ./datasci.sh
-termios-setup run-file https://example.org/profiles/datasci.sh --save
+termios setup run-file ./datasci.sh
+termios setup run-file https://example.org/profiles/datasci.sh --save
 ```
 
 `run-file` accepts only `https://` URLs, prints the whole script with line
@@ -270,20 +270,20 @@ reviewed script.
 ## Phone tips
 
 - **Disk space.** Each profile's size is listed above; the JDK, Zig and the
-  C and Rust toolchains are the largest. `termios-setup doctor` reports the
-  device's free space through `termios-info`. Remove a toolchain with
+  C and Rust toolchains are the largest. `termios setup doctor` reports the
+  device's free space through `termios info`. Remove a toolchain with
   `apk del`, and clear `~/.cache`, `~/.npm` and `~/go/pkg/mod` when space runs
   low.
 - **Long installs.** iOS suspends Termios shortly after it leaves the
   foreground, which pauses every guest process, including `apk`. Run long
-  installs with `--keepalive`, or run `termios-keepalive on` before starting
-  and `termios-keepalive off` afterwards
+  installs with `--keepalive`, or run `termios keepalive on` before starting
+  and `termios keepalive off` afterwards
   (see [GUEST_COMMANDS.md](GUEST_COMMANDS.md#termios-keepalive)). Keep-alive
   shows the location indicator and uses more battery.
 - **Mirrors.** `TERMIOS_SETUP_MIRROR` selects a closer mirror from
   <https://mirrors.alpinelinux.org/>; it must be an HTTPS URL. Packages are
   verified against Alpine's signed indexes whatever the mirror.
-- **Network checks.** When `apk` cannot fetch, `termios-setup doctor` shows
+- **Network checks.** When `apk` cannot fetch, `termios setup doctor` shows
   whether DNS, HTTPS or the clock is at fault.
 - **Narrow screens.** The prompt keeps the command on its own line; landscape
   orientation or a smaller font gives tools that assume 80 columns more room.

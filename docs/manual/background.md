@@ -45,7 +45,7 @@ charging, and when the phone gets hot (thermal state serious), to protect the
 battery and the phone; `termios keepalive set low-battery 10` and
 `termios keepalive set thermal critical` change the limits. `on` is forgotten
 when the app ends unless `termios keepalive set persist on` was given.
-`termios-wake-lock` and `termios-wake-unlock` are other names for `on` and
+`termios wake-lock` and `termios wake-unlock` are other names for `on` and
 `off`.
 
 ## Busy jobs
@@ -53,11 +53,11 @@ when the app ends unless `termios keepalive set persist on` was given.
 Instead of keeping Termios awake all the time, mark the work that needs it:
 
 ```sh
-termios-busy run -- make -j2                 # held while make runs; a notification when it ends
-termios-busy run --label deploy -- ./deploy.sh
-id=$(termios-busy begin "sync photos"); rsync ...; termios-busy end "$id" --status $? --notify
-termios-busy progress 40                     # progress on the lock screen
-termios-busy list
+termios busy run -- make -j2                 # held while make runs; a notification when it ends
+termios busy run --label deploy -- ./deploy.sh
+id=$(termios busy begin "sync photos"); rsync ...; termios busy end "$id" --status $? --notify
+termios busy progress 40                     # progress on the lock screen
+termios busy list
 ```
 
 With keep-alive off, which is the initial state, Termios still holds itself
@@ -87,7 +87,7 @@ return to the foreground, a suspension ending or a question being answered.
 
 | File under `/run/termios` | Contents |
 |---|---|
-| `keepalive.json` | The keep-alive status, as `termios-keepalive status --json`. |
+| `keepalive.json` | The keep-alive status, as `termios keepalive status --json`. |
 | `events.log` | The latest 1000 events, including earlier runs, one per line. |
 | `gaps.log` | The latest 1000 suspensions and device sleeps. |
 | `last-exit.json` | How the previous run ended. |

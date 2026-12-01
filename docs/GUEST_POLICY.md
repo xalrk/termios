@@ -17,7 +17,7 @@ The parts:
 | `app/GuestConsent.m` | The native consent prompt and device owner authentication. |
 | `app/GuestActivity.m` | The activity log and the phone-action indicator. |
 | `app/GuestPolicyViewController.m` | Settings, allow-lists and the activity list. |
-| `app/GuestPermissionsCommand.m` | `termios-permissions`. |
+| `app/GuestPermissionsCommand.m` | `termios permissions`. |
 
 ## The broker
 
@@ -158,7 +158,7 @@ and newer actions:
 | `files.mount` | `files` | always | off | `termios files --in-place` and `--git`, `termios mounts` |
 | `files.export` | `export` | always | off | `termios export` |
 | `quicklook` | `quicklook` | always | off | `termios quicklook` |
-| `busy` | `busy` | always | off | `termios keepalive job begin` (`termios-busy`) |
+| `busy` | `busy` | always | off | `termios keepalive job begin` (`termios busy`) |
 | `notify.ask` | `notify` | always | off | `termios notify --ask` |
 | `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
 | `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
@@ -327,7 +327,7 @@ mounted at launch. Safe mode disables the keep-alive through its coordinator
 continued-processing hold is released and location data for programs is
 withdrawn; leaving safe mode restores the user's keep-alive settings. Turning
 safe mode on also forgets session grants, and turning it off needs device
-owner authentication after a confirmation. `termios-permissions open` does
+owner authentication after a confirmation. `termios permissions open` does
 not open the settings while safe mode is on; they open from Termios itself.
 Safe mode is deliberately absent from the Settings app, whose values live in
 `NSUserDefaults`.
@@ -342,12 +342,12 @@ not recorded. Settings, Permissions, Activity lists them. Allowed requests that 
 top of the screen, outside the terminal; tapping it opens the activity list.
 Other code shows the same strip with `guest_activity_flash()`.
 
-## termios-permissions
+## termios permissions
 
 ```sh
-termios-permissions            # print the policy as JSON (also: show)
-termios-permissions open       # open the settings; exits when they close
-termios-permissions test CAPABILITY [TARGET [DETAIL]]
+termios permissions            # print the policy as JSON (also: show)
+termios permissions open       # open the settings; exits when they close
+termios permissions test CAPABILITY [TARGET [DETAIL]]
 ```
 
 `termios permissions` runs the same command. The command cannot change the policy. `open` presents the native settings,
@@ -458,7 +458,7 @@ Other ways a guest program names host paths:
 ## Impossible regardless of settings
 
 - A guest program changing the policy, safe mode or session grants.
-  `termios-permissions` only prints, opens the native settings and runs test
+  `termios permissions` only prints, opens the native settings and runs test
   requests that grant nothing.
 - Opening a hard-denied scheme by link.
 - A grant from anything but a tap on the native prompt or settings, or
