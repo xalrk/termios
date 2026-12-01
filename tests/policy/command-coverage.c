@@ -63,6 +63,46 @@ static unsigned scan_table(const char *text, const char *marker, const char *whe
     return rows;
 }
 
+// Every action word that termios info lists as a feature of a command with
+// actions (guest_command_features in GuestCommands.m) must be in its rule.
+static void check_features(const char *text, const char *where) {
+    const char *features = strstr(text, "guest_command_features(void) {");
+    if (features == NULL) {
+        fprintf(stderr, "%s: guest_command_features not found\n", where);
+        failures++;
+        return;
+    }
+    for (const struct guest_command_rule *rule = guest_command_rules(); rule->name != NULL; rule++) {
+        if (rule->actions == NULL)
+            continue;
+        char key[96];
+        snprintf(key, sizeof(key), "@\"%s\": @[", rule->name);
+        const char *list = strstr(features, key);
+        if (list == NULL) {
+            fprintf(stderr, "%s: no features listed for %s\n", where, rule->name);
+            failures++;
+            continue;
+        }
+        const char *end = strchr(list + strlen(key), ']');
+        for (const char *p = strstr(list + strlen(key), "@\""); p != NULL && p < end; p = strstr(p + 2, "@\"")) {
+            const char *close = strchr(p + 2, '"');
+            char word[64];
+            snprintf(word, sizeof(word), "%.*s", (int) (close - p - 2), p + 2);
+            p = close;
+            if (word[0] == '-' || strcmp(word, "stdin") == 0 || strcmp(word, "LEVEL") == 0)
+                continue;
+            bool known = false;
+            for (const char *const *action = rule->actions; *action != NULL; action++)
+                known = known || strcmp(*action, word) == 0;
+            checks++;
+            if (!known) {
+                fprintf(stderr, "%s: action '%s %s' has no permission rule\n", where, rule->name, word);
+                failures++;
+            }
+        }
+    }
+}
+
 static void scan_registrations(const char *directory) {
     DIR *dir = opendir(directory);
     if (dir == NULL) {
@@ -126,6 +166,7 @@ int main(int argc, char **argv) {
     }
     unsigned subcommands = scan_table(commands, "subcommands[] = {", path);
     unsigned registered = scan_table(commands, "guest_commands[] = {", path);
+    check_features(commands, path);
     free(commands);
     snprintf(path, sizeof(path), "%s/app", project);
     scan_registrations(path);
@@ -211,6 +252,11 @@ int main(int argc, char **argv) {
         {"web", {"teleport"}, false, GUEST_CAP_COUNT, ""},
         {"web", {"--help"}, true, GUEST_CAP_COUNT, ""},
         {"version", {}, true, GUEST_CAP_COUNT, ""},
+        {"clipboard", {"get"}, true, GUEST_CAP_CLIPBOARD_READ, ""},
+        {"clipboard", {"set"}, true, GUEST_CAP_CLIPBOARD_WRITE, ""},
+        {"clipboard", {"wipe"}, false, GUEST_CAP_COUNT, ""},
+        {"facts", {}, true, GUEST_CAP_INFO, ""},
+        {"serve", {"-a", "."}, true, GUEST_CAP_SERVE, ""},
         {"open", {"https://example.com"}, true, GUEST_CAP_COUNT, ""},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
