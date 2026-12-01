@@ -102,9 +102,9 @@ code and a `message`.
 | `eval SCRIPT` | Evaluate an expression in the page and print its value; a Promise is awaited. |
 | `text [TARGET]`, `html [TARGET]` | The visible text or the HTML of an element or the page (up to 4 MiB). |
 | `query TARGET [--limit N]` | Matching elements with tag, text, attributes, box, visibility and a reference. |
-| `snapshot FILE.png [--full-page] [--selector CSS]` | Save a PNG of the view, the whole page (up to 16,384 points high) or one element. |
+| `snapshot FILE.png [--full-page] [--selector CSS]` | Save a PNG of the view, the whole page (up to 16,384 points high) or one element, scrolled into view and clipped to the view. Prints `width` and `height` in pixels. An image that would exceed 16,384 pixels on a side or 48 megapixels is scaled down to fit. For `--full-page` the view is made as tall as the page for a moment, so content sized to the viewport (`100vh`) grows with it. |
 | `console [--since N]`, `network [--since N]` | Logged console messages or requests after sequence number `N`. |
-| `viewport WxH [--scale S] [--user-agent UA]` | Resize the view and zoom the page. |
+| `viewport WxH [--scale S] [--user-agent UA]` | Resize the view (100 to 1,920 points each way, as for `--viewport`) and zoom the page (0.25 to 5). |
 | `cookies [--clear]`, `storage [--clear]` | Show or clear the session's cookies, or the page's local and session storage. |
 | `show`, `hide` | Move the session into a sheet, or behind the terminal. |
 | `close [--all]`, `sessions` | End sessions, or list them. |

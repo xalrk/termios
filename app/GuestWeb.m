@@ -814,23 +814,38 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
     NSDictionary *state = full_page ? web_driver_call(session, @"return __termios.state();", @{}, WEB_WAIT_TIMEOUT) : nil;
     if (state[@"error"] != nil)
         return web_print(stdout_fd, state, nil);
-    id png = on_main_async(30, ^(void (^done)(id)) {
+    __block CGRect original = CGRectNull;
+    id captured = on_main_async(30, ^(void (^done)(id)) {
         WKWebView *view = session.webView;
-        CGRect original = view.frame;
+        original = view.frame;
+        CGFloat scale = UIScreen.mainScreen.scale;
         void (^take)(CGRect) = ^(CGRect area) {
             WKSnapshotConfiguration *configuration = [WKSnapshotConfiguration new];
+            CGSize size = CGRectIsNull(area) ? view.bounds.size : area.size;
             if (!CGRectIsNull(area))
                 configuration.rect = area;
+            // Keep the bitmap within the largest surface iOS draws and a
+            // bounded number of pixels, scaling the image down if needed.
+            double factor = MIN(1.0, MIN(WEB_SNAPSHOT_MAX_PIXELS / (size.height * scale),
+                    WEB_SNAPSHOT_MAX_PIXELS / (size.width * scale)));
+            factor = MIN(factor, sqrt(WEB_SNAPSHOT_MAX_AREA / (size.width * size.height * scale * scale)));
+            if (factor < 1)
+                configuration.snapshotWidth = @(floor(size.width * factor));
             [view takeSnapshotWithConfiguration:configuration completionHandler:^(UIImage *image, NSError *error) {
                 if (!CGRectEqualToRect(view.frame, original))
                     view.frame = original;
-                NSData *data = image != nil ? UIImagePNGRepresentation(image) : nil;
-                done(data ?: (id) (error.localizedDescription ?: @"snapshot failed"));
+                done(image ?: (id) (error.localizedDescription ?: @"snapshot failed"));
             }];
         };
         if (rect != nil) {
-            take(CGRectMake([rect[@"x"] doubleValue], [rect[@"y"] doubleValue], [rect[@"width"] doubleValue],
-                    [rect[@"height"] doubleValue]));
+            // The element's rectangle in view coordinates, limited to what
+            // the view shows.
+            CGRect area = CGRectIntersection(CGRectMake([rect[@"x"] doubleValue], [rect[@"y"] doubleValue],
+                    [rect[@"width"] doubleValue], [rect[@"height"] doubleValue]), view.bounds);
+            if (CGRectIsNull(area) || area.size.width < 1 || area.size.height < 1)
+                done(@"the element is outside the view");
+            else
+                take(area);
         } else if (full_page) {
             // Grow the view to the page's height, let it lay out, then capture.
             double height = MIN(MAX([state[@"height"] doubleValue], original.size.height), WEB_PAGE_MAX_HEIGHT);
@@ -843,14 +858,28 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
             take(CGRectNull);
         }
     });
-    if (![png isKindOfClass:NSData.class])
-        return web_fail(stdout_fd, png == nil ? @"timeout" : @"snapshot-failed",
-                png == nil ? @"no snapshot within 30 s" : png, png == nil ? GUEST_EXIT_TIMEOUT : 1);
+    if (captured == nil) {
+        // Put the view back even if the snapshot never answered.
+        guest_on_main(5, ^{
+            if (!CGRectIsNull(original) && !CGRectEqualToRect(session.webView.frame, original))
+                session.webView.frame = original;
+        });
+    }
+    // Encoded here, on the guest thread, so a large image does not stall the
+    // interface.
+    NSData *png = [captured isKindOfClass:UIImage.class] ? UIImagePNGRepresentation(captured) : nil;
+    if (png == nil)
+        return web_fail(stdout_fd, captured == nil ? @"timeout" : @"snapshot-failed",
+                captured == nil ? @"no snapshot within 30 s" :
+                [captured isKindOfClass:NSString.class] ? captured : @"the image could not be encoded",
+                captured == nil ? GUEST_EXIT_TIMEOUT : 1);
     NSString *error = nil;
     if (!guest_write_file(path.UTF8String, png, &error))
         return web_fail(stdout_fd, @"write-failed", error, 1);
+    UIImage *image = captured;
     guest_print_json(stdout_fd, @{@"ok": @YES, @"session": session.name, @"snapshot": path,
-            @"bytes": @([png length])});
+            @"bytes": @([png length]), @"width": @((long) (image.size.width * image.scale)),
+            @"height": @((long) (image.size.height * image.scale))});
     return 0;
 }
 
