@@ -1,6 +1,6 @@
 # Security model
 
-`ios-linuxkit` runs Linux-compatible guest code inside one application process. The outer iOS sandbox is the security boundary; guest users, permissions and memory mappings do not isolate hostile code from the host application.
+Termios runs Linux-compatible guest code inside one application process. The outer iOS sandbox is the security boundary; guest users, permissions and memory mappings do not isolate hostile code from the host application.
 
 The runtime contains a large C and AArch64 assembly codebase. Memory corruption, permission-check gaps and thread-safety defects are correctness bugs unless they cross the outer sandbox or trigger host-side effects without user consent. Do not use the runtime as a secure container or expose it directly to untrusted workloads.
 
@@ -20,8 +20,12 @@ manifests detect file changes but provide no signature or archive sandbox. Use
 trusted archives, verify separately supplied checksums and run native import/build
 tools with normal user privileges.
 
-Report ordinary crashes, illegal instructions, syscall defects and compatibility failures through the repository's [GitHub issues](https://github.com/rcarmo/ios-linuxkit/issues). Include the source revision, host or iOS version, rootfs, reproduction command, exit status and relevant diagnostics.
+## Reporting a vulnerability
 
-This fork does not currently enable GitHub private vulnerability reporting. For a report that cannot safely be public, email [rui@carmo.io](mailto:rui@carmo.io) and request a private channel. Do not attach exploit details, credentials or private user data to a public issue.
+Report security problems privately through GitHub: open this repository's **Security** tab and choose **Report a vulnerability**, or go to <https://github.com/xalrk/termios/security/advisories/new>. The report stays visible only to the maintainers until an advisory is published.
 
-Use the contact above for this fork. Upstream iSH maintains its own policy and contacts.
+A report is a security problem when guest code crosses the outer iOS sandbox, or triggers a host-side effect without the user's consent. Include the source revision, the iOS version and device, the rootfs, the steps to reproduce it and what an attacker gains. Do not put exploit details, credentials or private user data anywhere public.
+
+Ordinary crashes, illegal instructions, syscall defects and compatibility failures are not security reports. This repository does not have a public issue tracker yet.
+
+Termios is an independent fork. Do not send reports about Termios to the ios-linuxkit or iSH maintainers. If you have confirmed the same problem in one of those projects, each maintains its own policy and contacts.
