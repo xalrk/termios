@@ -2,7 +2,7 @@
 
 The maintained documentation describes the current `master` branch. Dated evidence and superseded instructions are kept under `reports/` and `legacy/`.
 
-Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS tranche](reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64. Apple/device qualification remains blocked on the required environment.
+Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block hashing](reports/audits/AOT_PHASE_PROFILE_2026-11-16.md), following the [selected-image RSS changes](reports/audits/AOT_RSS_OPTIM_2026-11-16.md). Selected-image RSS is lower, but no AOT break-even is demonstrated through count64. Apple/device qualification is blocked until the required environment is available.
 
 ## Maintained guides
 
