@@ -120,12 +120,15 @@ jobs:
       - name: Launch
         run: |
           group="group.$BUNDLE_ID"
-          # For this launch only, the session runs a shell that leaves a
-          # marker in /root and then starts the usual login shell. The value
-          # goes to the NSUserDefaults argument domain and is not saved.
+          # For this launch only, the session runs tests/sim/launch-checks.sh
+          # from this branch, which leaves a marker in /root at once, runs the
+          # terminal checks and termios selftest, and then starts the usual
+          # login shell. The value goes to the NSUserDefaults argument domain
+          # and is not saved.
+          payload=$(base64 < harness/tests/sim/launch-checks.sh | tr -d '\n')
           xcrun simctl launch --stdout="$OUT/app-stdout.txt" --stderr="$OUT/app-stderr.txt" \
             "$SIM_UDID" "$BUNDLE_ID" "-Init Command" \
-            "(\"/bin/sh\", \"-c\", \"echo launch-ok > /root/$MARKER; exec /bin/login -f root\")"
+            "(\"/bin/sh\", \"-c\", \"echo $payload | base64 -d > /root/.launch-checks.sh; exec /bin/sh /root/.launch-checks.sh\")"
           running() {
             pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
               awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
@@ -133,6 +136,7 @@ jobs:
           }
           container=$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" "$group" 2>/dev/null || true)
           echo "app group container: ${container:-none}"
+          echo "GROUP_CONTAINER=$container" >> "$GITHUB_ENV"
           outcome=timeout
           for i in $(seq 1 60); do
             sleep 3
@@ -150,6 +154,41 @@ jobs:
           sleep 8
           xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/launch.png" >/dev/null 2>&1 || echo "no screenshot"
           running && echo "app running after the check" || echo "app not running after the check"
+          [ "$outcome" = shell ] || { echo "::error::launch check: $outcome"; exit 1; }
+
+      - name: Terminal checks, termios selftest and relaunch
+        run: |
+          running() {
+            pid=$(xcrun simctl spawn "$SIM_UDID" launchctl list 2>/dev/null |
+              awk -v label="UIKitApplication:$BUNDLE_ID" 'index($3, label) == 1 { print $1 }')
+            [ -n "$pid" ] && [ "$pid" != - ]
+          }
+          root=$(find "$GROUP_CONTAINER/roots" -type d -path '*/data/root' | head -n 1)
+          echo "guest /root: $root"
+          for i in $(seq 1 120); do
+            [ -f "$root/.termios-launch-done" ] && break
+            running || { echo "app ended during the checks"; break; }
+            sleep 10
+          done
+          sleep 5
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/prompt-after-checks.png" >/dev/null 2>&1 || true
+          echo "--- results"
+          cat "$root/.termios-launch-results.txt" 2>&1 || true
+          mkdir -p "$OUT/selftest-reports"
+          cp "$root"/.termios-launch-results.txt "$root"/.termios-selftest.log "$OUT/selftest-reports/" 2>/dev/null || true
+          cp "$root"/termios-selftest-*.json "$root"/termios-selftest-*.txt "$OUT/selftest-reports/" 2>/dev/null || true
+          ls -la "$OUT/selftest-reports"
+          for report in "$OUT"/selftest-reports/termios-selftest-*.txt; do
+            [ -f "$report" ] && { echo "::group::$(basename "$report")"; cat "$report"; echo "::endgroup::"; }
+          done
+          # Relaunch without arguments after the hostile font size.
+          xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
+          sleep 2
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
+          sleep 25
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/screens/relaunch-after-font-size.png" >/dev/null 2>&1 || true
+          if running; then echo "relaunch: app running 25 s after relaunch" | tee -a "$OUT/selftest-reports/.termios-launch-results.txt"
+          else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/selftest-reports/.termios-launch-results.txt"; fi
 
       - name: Collect logs and crash reports
         if: always()
@@ -183,14 +222,8 @@ jobs:
         with:
           name: launch-${{ github.run_id }}
           path: out
+          include-hidden-files: true
           if-no-files-found: warn
-
-      - name: Evaluate
-        run: |
-          outcome=$(cat "$OUT/outcome" 2>/dev/null || echo missing)
-          echo "## Launch check: $REF" >> "$GITHUB_STEP_SUMMARY"
-          echo "Outcome: \`$outcome\`" >> "$GITHUB_STEP_SUMMARY"
-          [ "$outcome" = shell ] || { echo "::error::launch check: $outcome"; exit 1; }
 
   simulator:
     needs: launch
@@ -460,6 +493,7 @@ jobs:
           rm -f "$OUT"/screens/.[0-9a-z]*
           mkdir -p "$OUT/results"
           cp -R "$results"/. "$OUT/results/" 2>/dev/null || true
+          echo "offscreen web view: $(cat "$results/offscreen-webview.txt" 2>/dev/null || echo 'no result')"
           for png in "$results"/screens/*.png; do
             if [ -f "$png" ]; then cp "$png" "$OUT/screens/app-$(basename "$png")"; fi
           done
