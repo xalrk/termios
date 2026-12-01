@@ -14,13 +14,29 @@ KEYRING="${KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}"
 # Packages beyond minbase that the chroot tests exercise.
 INCLUDE="${INCLUDE:-bash,ca-certificates,curl,git,python3,perl,gcc,libc6-dev,make,locales,procps,cron,bubblewrap,util-linux,strace,xz-utils,file,less}"
 
+# Debian's own debootstrap from the trixie archive (pinned digest from the
+# signed Packages index); the copy in Ubuntu's archive is older.
+. "$(dirname "$0")/lib.sh"
+DEBOOTSTRAP_DEB=debootstrap_1.0.141_all.deb
+DEBOOTSTRAP_SHA256=8c02cb8ad712eb67afb0d23fab175c562804cc97eda70b70cb0f3bc2a21732d7
+mkdir -p "$OUT/cache"
+fetch "https://deb.debian.org/debian/pool/main/d/debootstrap/$DEBOOTSTRAP_DEB" "$DEBOOTSTRAP_SHA256" "$OUT/cache/$DEBOOTSTRAP_DEB" ||
+    fetch "https://snapshot.debian.org/archive/debian/20261115T000000Z/pool/main/d/debootstrap/$DEBOOTSTRAP_DEB" \
+        "$DEBOOTSTRAP_SHA256" "$OUT/cache/$DEBOOTSTRAP_DEB"
+DB="$OUT/cache/debootstrap-pkg"
+rm -rf "$DB" && dpkg-deb -x "$OUT/cache/$DEBOOTSTRAP_DEB" "$DB"
+
 sudo rm -rf "$DEST"
 start=$(date +%s)
 # --force-check-gpg makes debootstrap fail instead of continuing unverified.
 # debootstrap checks the Release signature with gpgv and every package
 # against the SHA-256 listed in the signed Packages index.
-sudo debootstrap --arch=arm64 --variant=minbase --force-check-gpg \
-    --keyring="$KEYRING" --include="$INCLUDE" "$SUITE" "$DEST" "$MIRROR"
+if ! sudo DEBOOTSTRAP_DIR="$DB/usr/share/debootstrap" "$DB/usr/sbin/debootstrap" \
+    --arch=arm64 --variant=minbase --force-check-gpg \
+    --keyring="$KEYRING" --include="$INCLUDE" "$SUITE" "$DEST" "$MIRROR"; then
+    sudo tail -n 40 "$DEST/debootstrap/debootstrap.log" >&2
+    exit 1
+fi
 end=$(date +%s)
 
 # apt sources for later use inside the chroot (signed-by the same archive keys
@@ -37,7 +53,7 @@ inrelease="$DEST/var/lib/apt/lists/$(echo "${MIRROR#*://}" | tr / _)_dists_${SUI
     echo "mirror: $MIRROR"
     echo "variant: minbase"
     echo "include: $INCLUDE"
-    echo "debootstrap: $(dpkg-query -W -f '${Version}' debootstrap)"
+    echo "debootstrap: $DEBOOTSTRAP_DEB (sha256 $DEBOOTSTRAP_SHA256)"
     echo "keyring package: $(dpkg-query -W -f '${Package} ${Version}' debian-archive-keyring)"
     echo "keyring sha256: $(sha256sum "$KEYRING" | cut -d' ' -f1)"
     echo "debian_version: $(cat "$DEST/etc/debian_version")"

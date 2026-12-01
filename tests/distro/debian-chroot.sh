@@ -36,7 +36,7 @@ prepare() {
     if bash "$REPO/tests/distro/make-debian-rootfs.sh" "$STAGE$D" "$OUT/debian-manifest.txt" >"$LOGS/debootstrap.out" 2>&1; then
         record setup debian-rootfs works "$(tr '\n' ';' <"$OUT/debian-manifest.txt" | cut -c1-380)"
     else
-        record setup debian-rootfs fails "$(tail -n 3 "$LOGS/debootstrap.out" | tr '\n' ' ')"
+        record setup debian-rootfs fails "$(grep -E '^(E:|W:|dpkg)|rror' "$LOGS/debootstrap.out" | tail -n 6 | tr '\n' ' ')"
         exit 1
     fi
     log "toolchains"
