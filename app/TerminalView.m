@@ -364,19 +364,52 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 // implementing these makes a keyboard pop up when this view is first responder
 
+static BOOL consumeStickyKey(UIButton *key) {
+    if (key == nil)
+        return NO;
+    if (key.highlighted)
+        key.selected = YES;
+    if (!key.selected)
+        return NO;
+    if (!key.highlighted)
+        key.selected = NO;
+    return YES;
+}
+
+- (unsigned)consumeStickyModifiers {
+    unsigned modifiers = 0;
+    if (consumeStickyKey(self.controlKey))
+        modifiers |= TerminalModControl;
+    if (consumeStickyKey(self.altKey))
+        modifiers |= TerminalModAlt;
+    return modifiers;
+}
+
+- (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers {
+    NSString *sequence = [self sequenceForKey:key modifiers:modifiers];
+    if (sequence != nil)
+        [self sendString:sequence];
+}
+
 - (void)insertText:(NSString *)text {
     self.markedText = nil;
+    if (text.length == 0)
+        return;
 
-    if (self.controlKey.highlighted)
-        self.controlKey.selected = YES;
-    if (self.controlKey.selected) {
-        if (!self.controlKey.highlighted)
-            self.controlKey.selected = NO;
-        if (text.length == 1)
-            return [self insertControlChar:[text characterAtIndex:0]];
+    unsigned modifiers = [self consumeStickyModifiers];
+    if ((modifiers & TerminalModControl) && text.length == 1) {
+        int byte = terminal_control_byte([text characterAtIndex:0]);
+        if (byte < 0)
+            return;
+        char bytes[2] = {'\x1b', (char) byte};
+        BOOL alt = (modifiers & TerminalModAlt) != 0;
+        [self.terminal sendInput:[NSData dataWithBytes:bytes + (alt ? 0 : 1) length:alt ? 2 : 1]];
+        return;
     }
 
     text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
+    if (modifiers & TerminalModAlt)
+        text = [@"\x1b" stringByAppendingString:text];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     [self.terminal sendInput:data];
 }

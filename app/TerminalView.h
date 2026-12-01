@@ -7,6 +7,7 @@
 
 #import <UIKit/UIKit.h>
 #import "Terminal.h"
+#import "TerminalKeys.h"
 
 enum OverrideAppearance {
     OverrideAppearanceNone,
@@ -26,6 +27,13 @@ enum OverrideAppearance {
 
 @property (weak) IBOutlet UIInputView *inputAccessoryView;
 @property (weak) IBOutlet UIButton *controlKey;
+@property (weak) UIButton *altKey;
+
+// Takes the sticky Control and Alt keys of the bar as TerminalMod* flags,
+// releasing them unless they are being held down.
+- (unsigned)consumeStickyModifiers;
+// Sends the sequence for a key, without applying the sticky keys.
+- (void)sendKey:(TerminalKey)key modifiers:(unsigned)modifiers;
 
 @property (nonatomic) Terminal *terminal;
 
