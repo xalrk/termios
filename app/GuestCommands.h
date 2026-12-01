@@ -7,4 +7,11 @@
 // startup with the root mounted, before the first guest thread starts.
 void guest_commands_init(void);
 
+#ifdef __OBJC__
+@class NSURL;
+// Handles termios:// callback URLs opened by other apps. Returns YES when the
+// URL belongs to a guest command. Main thread only.
+BOOL guest_commands_handle_url(NSURL *url);
+#endif
+
 #endif

@@ -7,6 +7,9 @@
 
 #import "SceneDelegate.h"
 #import "AboutViewController.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestCommands.h"
+#endif
 
 TerminalViewController *currentTerminalViewController = NULL;
 
@@ -50,6 +53,13 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         }
     }
     return activity;
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    for (UIOpenURLContext *context in URLContexts)
+        guest_commands_handle_url(context.URL);
+#endif
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {

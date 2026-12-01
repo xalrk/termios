@@ -195,6 +195,32 @@ Plays an impact (`light`, `medium`, `heavy`; default `medium`) or notification
 (`success`, `warning`, `error`) haptic pattern. Haptics play only while
 TermiOS is in the foreground; otherwise the command exits 3.
 
+## termios-shortcut
+
+```sh
+termios-shortcut NAME [-i TEXT | -f FILE] [-w SECONDS]
+```
+
+Runs the shortcut called `NAME` in the Shortcuts app with the documented
+`shortcuts://x-callback-url/run-shortcut` URL, passing `TEXT`, or the contents
+of `FILE` (up to 1 MiB), as text input. Shortcuts switches to the foreground
+while it runs and returns to TermiOS through the app's `termios://` URL scheme
+when it finishes. The command then prints the shortcut's text output, which
+Shortcuts returns as the `result` parameter of its success callback.
+
+| Status | Meaning |
+|---|---|
+| 0 | The shortcut finished; its text output, if any, is printed. |
+| 1 | The user cancelled the shortcut. |
+| 2 | The shortcut reported an error (printed on stderr), Shortcuts could not be opened, or a usage error. |
+| 3 | TermiOS was not in the foreground. |
+| 4 | No callback within `SECONDS` (default 120). |
+
+Only text output comes back. A shortcut that should return a result has to end
+with an action that outputs text, such as Stop and Output. While Shortcuts is
+in front, TermiOS keeps running only if `termios-keepalive` is on; otherwise
+the waiting command resumes when TermiOS returns.
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,

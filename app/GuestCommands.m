@@ -229,6 +229,7 @@ static const struct {
     {"termios-dialog", guest_dialog_main},
     {"termios-say", guest_say_main},
     {"termios-haptic", guest_haptic_main},
+    {"termios-shortcut", guest_shortcut_main},
 };
 
 void guest_commands_init(void) {
