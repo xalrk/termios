@@ -26,15 +26,15 @@ jobs:
           persist-credentials: false
 
       # The guest's shell and tools are busybox, as in the official Alpine
-      # image (alpine:3.24.4, pinned by digest). No network: the network
-      # checks must degrade to warnings and skips.
+      # image (alpine:3.24.4, pinned by digest). busybox-extras, from
+      # Alpine's own repository, adds the httpd applet the stub server uses.
       - name: Run the self-test script against stub commands
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          docker run --rm --network none \
+          docker run --rm \
             -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" \
             alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
-            sh /src/tests/selftest-script/run.sh /out
+            sh -c 'apk add --no-cache --quiet busybox-extras && sh /src/tests/selftest-script/run.sh /out'
 
       - name: Check the report
         run: python3 -I tests/selftest-script/check_report.py "$RUNNER_TEMP/out"
