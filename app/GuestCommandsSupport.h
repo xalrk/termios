@@ -13,7 +13,7 @@
 #define GUEST_EXIT_USAGE 2
 #define GUEST_EXIT_BACKGROUND 3
 #define GUEST_EXIT_TIMEOUT 4
-// 5 is reserved for a request denied by policy.
+#define GUEST_EXIT_DENIED 5 // denied by policy (docs/GUEST_POLICY.md)
 #define GUEST_EXIT_BUSY 6
 #define GUEST_EXIT_UI_FAILED 100 // internal: reported as 1
 #define GUEST_EXIT_UI_LOST 101   // internal: reported as 1
