@@ -38,6 +38,7 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/poll.h"
+#include "fs/proc.h"
 #include "fs/real.h"
 #define ISH_INTERNAL
 #include "fs/fake.h"
@@ -892,6 +893,54 @@ void fsnotify_fd_event(struct fd *fd, uint32_t mask) {
     deliver_common(mount, obj.has_dir, obj.dir, obj.name, true, ino,
             mask | isdir_bit(S_ISDIR(fd->type)), 0, true);
 }
+
+// ---------------------------------------------------------------------------
+// /proc/sys/fs/inotify. The tables live here while inotify is the only
+// /proc/sys user; fs/proc/root.c links them in as "sys".
+
+static atomic_uint *limit_for(struct proc_entry *entry) {
+    const char *name = entry->meta->name;
+    if (strcmp(name, "max_queued_events") == 0)
+        return &fsnotify_max_queued_events;
+    if (strcmp(name, "max_user_instances") == 0)
+        return &fsnotify_max_user_instances;
+    return &fsnotify_max_user_watches;
+}
+
+static int limit_show(struct proc_entry *entry, struct proc_data *buf) {
+    proc_printf(buf, "%u\n", atomic_load(limit_for(entry)));
+    return 0;
+}
+
+static ssize_t limit_write(struct proc_entry *entry, struct proc_data *buf, off_t UNUSED(off)) {
+    char text[32];
+    size_t n = buf->size < sizeof(text) - 1 ? buf->size : sizeof(text) - 1;
+    memcpy(text, buf->data, n);
+    text[n] = '\0';
+    char *end;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, 10);
+    while (*end == '\n' || *end == ' ')
+        end++;
+    if (end == text || *end != '\0' || errno != 0 || value > INT_MAX || text[0] == '-')
+        return _EINVAL;
+    atomic_store(limit_for(entry), (unsigned) value);
+    return buf->size;
+}
+
+static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
+    {"max_queued_events", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+    {"max_user_instances", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+    {"max_user_watches", S_IFREG | 0644, .show = limit_show, .pwrite = limit_write},
+});
+
+static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
+    {"inotify", S_IFDIR, .children = &proc_sys_fs_inotify_children},
+});
+
+struct proc_children proc_sys_children = PROC_CHILDREN({
+    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+});
 
 // ---------------------------------------------------------------------------
 // Host-watch targets: directory/file snapshots compared on backend reports.
