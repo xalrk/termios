@@ -295,6 +295,20 @@ def proc_start_time(pid):
         return None
 
 
+def same_process(pid, start_ticks, cmd_hex):
+    """Whether pid is still the process recorded earlier. Uses the start time
+    when it is known (non-zero), otherwise the command line. The TermiOS
+    emulator reports a start time of 0 for every process."""
+    if not is_int(pid) or pid <= 1 or not pid_alive(pid):
+        return False
+    now = proc_start_time(pid)
+    if start_ticks and now:
+        return now == start_ticks
+    if cmd_hex:
+        return proc_cmdline(pid)[:512].hex() == cmd_hex
+    return False
+
+
 def proc_cmdline(pid):
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as f:
@@ -921,6 +935,15 @@ class Spool:
         except BlockingIOError:
             os.close(fd)
             return None
+        except PermissionError:
+            # flock(2) never fails with EPERM on Linux. The TermiOS emulator's
+            # realfs_flock returns the host's -1 instead of -errno, which the
+            # guest sees as EPERM, for a lock held elsewhere (EWOULDBLOCK).
+            if blocking:
+                os.close(fd)
+                raise
+            os.close(fd)
+            return None
         except OSError as e:
             if e.errno in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOLCK):
                 self.flock_ok = False
@@ -1358,6 +1381,7 @@ class Run:
         self.timeout = 0.0
         self.grace = 10.0
         self.wrapped = False
+        self.cmd_hex = None
 
     def active(self, now_mono):
         end = self.exit_mono if self.exit_mono is not None else now_mono
@@ -2018,6 +2042,7 @@ class Daemon:
         info = {
             "daemon_pid": os.getpid(), "daemon_start": proc_start_time(os.getpid()), "id": run.id,
             "class": run.cls, "pid": run.pid, "pgid": run.pgid, "start_ticks": run.start_ticks,
+            "cmdline": run.cmd_hex,
             "started": iso(run.start_wall) if run.start_wall else None, "phase": run.phase,
         }
         data = (json.dumps(info) + "\n").encode()
@@ -2096,6 +2121,7 @@ class Daemon:
             return
         run.pid = run.pgid = pid
         run.start_ticks = proc_start_time(pid)
+        run.cmd_hex = proc_cmdline(pid)[:512].hex() or None
         run.fds = {out: run.out, err: run.err}
         self.runs[jid] = run
         self.pids[pid] = run
@@ -2376,12 +2402,14 @@ class Daemon:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     dead = True
-                except BlockingIOError:
+                except (BlockingIOError, PermissionError):
+                    # PermissionError: see Spool.lock_fd (emulator flock bug).
                     dead = False
                 except OSError:
                     owner = read_json(owner_path) or {}
                     dpid = owner.get("daemon_pid")
-                    dead = not (pid_alive(dpid) and proc_start_time(dpid) == owner.get("daemon_start"))
+                    dead = not (pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
+                                (not owner.get("daemon_start") or proc_start_time(dpid) == owner.get("daemon_start")))
                 if not dead:
                     os.close(fd)
                     continue
@@ -2390,7 +2418,7 @@ class Daemon:
 
     def interrupted(self, jid, owner, fd):
         pgid = owner.get("pgid")
-        if is_int(pgid) and pgid > 1 and owner.get("start_ticks") is not None and proc_start_time(pgid) == owner.get("start_ticks"):
+        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline")):
             self.log("killing leftover process group %d of %s" % (pgid, jid))
             kill_group(pgid, signal.SIGKILL)
         with self.spool.locked():
