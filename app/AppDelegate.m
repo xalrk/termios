@@ -41,6 +41,7 @@
 #import "FsnotifyBackend.h"
 #import "GuestPolicy.h"
 #import "NativeProgram.h"
+#import "SelfTest.h"
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
 #include "asbestos/guest-arm64/jit.h"
@@ -377,6 +378,9 @@ void SyncHostname(void) {
 
     [Terminal prewarmWebView];
     bootError = [self boot];
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    SelfTestStartIfRequested(bootError);
+#endif
 
 #if ISH_LINUX
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:UIApplication.sharedApplication queue:nil usingBlock:^(NSNotification * _Nonnull note) {

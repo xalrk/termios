@@ -387,6 +387,7 @@
 		5EC011020000000000A00007 /* GuestCommandPolicy.c in Sources */ = {isa = PBXBuildFile; fileRef = 5EC011010000000000A00007 /* GuestCommandPolicy.c */; };
 		BA5E000E00000000000000B1 /* SafeFile.c in Sources */ = {isa = PBXBuildFile; fileRef = BA5E000E00000000000000A1 /* SafeFile.c */; };
 		BA5E001000000000000000B1 /* JournalRecord.m in Sources */ = {isa = PBXBuildFile; fileRef = BA5E001000000000000000A1 /* JournalRecord.m */; };
+		5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXBuildRule section */
@@ -983,6 +984,8 @@
 		BA5E000F00000000000000A1 /* SafeFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SafeFile.h; sourceTree = "<group>"; };
 		BA5E001000000000000000A1 /* JournalRecord.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = JournalRecord.m; sourceTree = "<group>"; };
 		BA5E001100000000000000A1 /* JournalRecord.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = JournalRecord.h; sourceTree = "<group>"; };
+		5E1F7E50B7C3D2E1F0A9B801 /* SelfTest.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SelfTest.h; sourceTree = "<group>"; };
+		5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SelfTest.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1619,6 +1622,8 @@
 				BBCED896255BB65A00CA0701 /* NSObject+SaneKVO.m */,
 				BB149E7E256DC97C00F57815 /* PassthroughView.h */,
 				BB149E7F256DC97C00F57815 /* PassthroughView.m */,
+				5E1F7E50B7C3D2E1F0A9B801 /* SelfTest.h */,
+				5E1F7E51B7C3D2E1F0A9B801 /* SelfTest.m */,
 				BBFB557A215878C600DFE6DE /* UIApplication+OpenURL.h */,
 				BBFB557B215878C600DFE6DE /* UIApplication+OpenURL.m */,
 				BBFB556F21586C4800DFE6DE /* UIViewController+Extras.h */,
@@ -2763,6 +2768,7 @@
 				A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */,
 				F11E5002B7C3D2E1F0A9B801 /* GuestFiles.m in Sources */,
 				F11E5005B7C3D2E1F0A9B801 /* InboundFiles.m in Sources */,
+				5E1F7E52B7C3D2E1F0A9B801 /* SelfTest.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
