@@ -1,0 +1,697 @@
+// Native programs: Mach-O programs bundled in the app's Frameworks directory
+// and run in-process when the guest executes one of their command names.
+//
+// A framework opts in with the Info.plist key LKNativeCommands (array of
+// command names) and may set LKNativeEnvironment (dictionary of strings).
+// Each name is registered as a legacy native offload handler, so the handler
+// receives host-translated argv, the host CWD and pipe-backed stdout/stderr.
+//
+// The program's image is loaded with dlopen and its own imports of exit and of
+// the process-introspection functions listed in run_program() are rebound to
+// answer for the program instead of the app. Nothing else is isolated: the
+// program shares the app's address space, heap, stdio streams and signal
+// handlers, and a crash or abort() in it terminates the app.
+
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+
+#import <Foundation/Foundation.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include <mach-o/loader.h>
+#include "NativeProgram.h"
+#include "NativeRebind.h"
+#include "kernel/calls.h"
+#include "kernel/fs.h"
+#include "kernel/native_offload.h"
+#include "fs/fd.h"
+#include "fs/path.h"
+
+#define NATIVE_ENTRY_STACK_SIZE ((size_t) 32 << 20)
+#define NATIVE_STUB_DIR "/usr/local/bin"
+#define NATIVE_EXIT_BUSY 125
+#define NATIVE_EXIT_CANNOT_RUN 126
+
+typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
+
+struct native_run;
+
+struct native_program {
+    char *name;           // framework name without extension
+    char *path;           // framework executable
+    char **environment;   // LKNativeEnvironment as KEY=VALUE, NULL-terminated
+    bool started;         // loaded in this app session; never loaded twice
+    struct native_run *run;
+};
+
+struct native_command {
+    char *name;
+    struct native_program *program;
+};
+
+// A run is never freed: threads the program leaves behind may still call the
+// rebound functions, which read it.
+struct native_run {
+    struct native_program *program;
+    const struct mach_header_64 *header;
+    intptr_t slide;
+    native_entry_func entry;
+    int argc;
+    char **argv;
+    char **envp;
+    char *progname;
+    char *apple[2];
+    pthread_t thread;
+    bool done;
+    bool entry_finished;
+    int status;
+};
+
+static struct native_program programs[NATIVE_OFFLOAD_MAX];
+static unsigned program_count;
+static struct native_command commands[NATIVE_OFFLOAD_MAX];
+static unsigned command_count;
+
+static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
+static bool program_running;
+static struct native_run *latest_run;
+static __thread struct native_run *entry_thread_run;
+
+// --- Run lookup and completion ---
+
+// Rebound functions are called from the program image, so the caller's image
+// identifies the run. Fall back to the most recent run for other callers.
+static struct native_run *run_for_caller(const void *caller) {
+    Dl_info info = {0};
+    struct native_run *run = NULL;
+    bool found = caller != NULL && dladdr(caller, &info) != 0;
+    pthread_mutex_lock(&run_lock);
+    for (unsigned i = 0; found && run == NULL && i < program_count; i++) {
+        struct native_run *candidate = programs[i].run;
+        if (candidate != NULL && (const void *) candidate->header == info.dli_fbase)
+            run = candidate;
+    }
+    if (run == NULL)
+        run = latest_run;
+    pthread_mutex_unlock(&run_lock);
+    return run;
+}
+
+static void finish_run(struct native_run *run, int status, bool from_entry) {
+    pthread_mutex_lock(&run_lock);
+    if (!run->done) {
+        run->done = true;
+        run->status = status;
+    }
+    if (from_entry)
+        run->entry_finished = true;
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+}
+
+static void park_thread(void) __attribute__((__noreturn__));
+static void park_thread(void) {
+    for (;;)
+        pause();
+}
+
+// --- Replacements for the program's imports ---
+
+static void native_exit_common(int status, const void *caller) __attribute__((__noreturn__));
+static void native_exit_common(int status, const void *caller) {
+    // stdio buffers are shared with the app and descriptors 0-2 are restored
+    // when the run completes, so flush now while they still reach the guest.
+    // atexit handlers and static destructors of the program do not run.
+    fflush(NULL);
+    struct native_run *run = run_for_caller(caller);
+    bool from_entry = run != NULL && entry_thread_run == run;
+    if (run != NULL)
+        finish_run(run, status, from_entry);
+    if (from_entry)
+        pthread_exit(NULL);
+    // pthread_exit aborts the process on dispatch worker threads, and there is
+    // no public way to tell those from threads the program created, so any
+    // other thread is parked instead. Parked threads, and any threads the
+    // program left running, are leaked until the app exits.
+    park_thread();
+}
+
+static void native_exit(int status) __attribute__((__noreturn__));
+static void native_exit(int status) {
+    native_exit_common(status, __builtin_return_address(0));
+}
+
+static void native__exit(int status) __attribute__((__noreturn__));
+static void native__exit(int status) {
+    native_exit_common(status, __builtin_return_address(0));
+}
+
+static void native__Exit(int status) __attribute__((__noreturn__));
+static void native__Exit(int status) {
+    native_exit_common(status, __builtin_return_address(0));
+}
+
+static struct mach_header_64 *native_NSGetMachExecuteHeader(void) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return (struct mach_header_64 *) (run != NULL ? run->header : &_mh_execute_header);
+}
+
+static int native_NSGetExecutablePath(char *buf, uint32_t *bufsize) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    if (run == NULL)
+        return _NSGetExecutablePath(buf, bufsize);
+    size_t length = strlen(run->program->path) + 1;
+    if (*bufsize < length) {
+        *bufsize = (uint32_t) length;
+        return -1;
+    }
+    memcpy(buf, run->program->path, length);
+    return 0;
+}
+
+static int *native_NSGetArgc(void) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return run != NULL ? &run->argc : _NSGetArgc();
+}
+
+static char ***native_NSGetArgv(void) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return run != NULL ? &run->argv : _NSGetArgv();
+}
+
+static char ***native_NSGetEnviron(void) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return run != NULL ? &run->envp : _NSGetEnviron();
+}
+
+static char **native_NSGetProgname(void) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return run != NULL ? &run->progname : _NSGetProgname();
+}
+
+static const struct mach_header_64 *program_header(const struct mach_header_64 *header,
+        const void *caller) {
+    if (header != &_mh_execute_header)
+        return header;
+    struct native_run *run = run_for_caller(caller);
+    return run != NULL ? run->header : header;
+}
+
+static uint8_t *native_getsectiondata(const struct mach_header_64 *header,
+        const char *segname, const char *sectname, unsigned long *size) {
+    return getsectiondata(program_header(header, __builtin_return_address(0)),
+            segname, sectname, size);
+}
+
+static uint8_t *native_getsegmentdata(const struct mach_header_64 *header,
+        const char *segname, unsigned long *size) {
+    return getsegmentdata(program_header(header, __builtin_return_address(0)),
+            segname, size);
+}
+
+static const struct segment_command_64 *find_segment(const struct mach_header_64 *header,
+        const char *segname) {
+    const struct load_command *command = (const struct load_command *) (header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *) command;
+            if (strncmp(segment->segname, segname, sizeof(segment->segname)) == 0)
+                return segment;
+        }
+        command = (const struct load_command *) ((const char *) command + command->cmdsize);
+    }
+    return NULL;
+}
+
+static const struct section_64 *find_section(const struct mach_header_64 *header,
+        const char *segname, const char *sectname) {
+    const struct segment_command_64 *segment = find_segment(header, segname);
+    if (segment == NULL)
+        return NULL;
+    const struct section_64 *sections = (const struct section_64 *) (segment + 1);
+    for (uint32_t i = 0; i < segment->nsects; i++) {
+        if (strncmp(sections[i].sectname, sectname, sizeof(sections[i].sectname)) == 0)
+            return &sections[i];
+    }
+    return NULL;
+}
+
+static const struct segment_command_64 *native_getsegbyname(const char *segname) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return find_segment(run != NULL ? run->header : &_mh_execute_header, segname);
+}
+
+static const struct section_64 *native_getsectbyname(const char *segname, const char *sectname) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    return find_section(run != NULL ? run->header : &_mh_execute_header, segname, sectname);
+}
+
+// Like the system getsectdata, this returns the section's unslid address.
+static char *native_getsectdata(const char *segname, const char *sectname, unsigned long *size) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    const struct section_64 *section = find_section(
+            run != NULL ? run->header : &_mh_execute_header, segname, sectname);
+    if (section == NULL)
+        return NULL;
+    *size = (unsigned long) section->size;
+    return (char *) (uintptr_t) section->addr;
+}
+
+static const struct mach_header *native_dyld_get_image_header(uint32_t index) {
+    struct native_run *run = index == 0 ? run_for_caller(__builtin_return_address(0)) : NULL;
+    return run != NULL ? (const struct mach_header *) run->header : _dyld_get_image_header(index);
+}
+
+static const char *native_dyld_get_image_name(uint32_t index) {
+    struct native_run *run = index == 0 ? run_for_caller(__builtin_return_address(0)) : NULL;
+    return run != NULL ? run->program->path : _dyld_get_image_name(index);
+}
+
+static intptr_t native_dyld_get_image_vmaddr_slide(uint32_t index) {
+    struct native_run *run = index == 0 ? run_for_caller(__builtin_return_address(0)) : NULL;
+    return run != NULL ? run->slide : _dyld_get_image_vmaddr_slide(index);
+}
+
+// --- Loading and running ---
+
+static bool find_image(const char *path, const struct mach_header_64 **header, intptr_t *slide) {
+    char wanted[PATH_MAX];
+    if (realpath(path, wanted) == NULL)
+        return false;
+    const char *wanted_base = strrchr(wanted, '/');
+    wanted_base = wanted_base != NULL ? wanted_base + 1 : wanted;
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (name == NULL)
+            continue;
+        const char *base = strrchr(name, '/');
+        if (strcmp(base != NULL ? base + 1 : name, wanted_base) != 0)
+            continue;
+        char resolved[PATH_MAX];
+        if (strcmp(realpath(name, resolved) != NULL ? resolved : name, wanted) != 0)
+            continue;
+        *header = (const struct mach_header_64 *) _dyld_get_image_header(i);
+        *slide = _dyld_get_image_vmaddr_slide(i);
+        return *header != NULL && (*header)->magic == MH_MAGIC_64;
+    }
+    return false;
+}
+
+static native_entry_func find_entry(void *handle, const struct mach_header_64 *header) {
+    const struct load_command *command = (const struct load_command *) (header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_MAIN) {
+            const struct entry_point_command *main_command = (const struct entry_point_command *) command;
+            return (native_entry_func) ((uintptr_t) header + (uintptr_t) main_command->entryoff);
+        }
+        command = (const struct load_command *) ((const char *) command + command->cmdsize);
+    }
+    return (native_entry_func) dlsym(handle, "main");
+}
+
+static char **copy_strings(char *const *strings, size_t count) {
+    char **copy = calloc(count + 1, sizeof(char *));
+    if (copy == NULL)
+        return NULL;
+    for (size_t i = 0; i < count; i++) {
+        copy[i] = strdup(strings[i]);
+        if (copy[i] == NULL)
+            return NULL; // leaked with the run on this unlikely path
+    }
+    return copy;
+}
+
+static void *entry_thread(void *arg) {
+    struct native_run *run = arg;
+    entry_thread_run = run;
+    pthread_setname_np(run->program->name);
+    int status = run->entry(run->argc, run->argv, run->envp, run->apple);
+    fflush(NULL);
+    finish_run(run, status, true);
+    return NULL;
+}
+
+// Descriptors 0, 1 and 2 are process-wide: while a program runs, anything else
+// in the app that writes to stdout or stderr goes to the guest as well.
+static bool redirect_stdio(const int fds[3], int saved[3]) {
+    fflush(NULL);
+    for (int i = 0; i < 3; i++)
+        saved[i] = fcntl(i, F_DUPFD_CLOEXEC, 3);
+    for (int i = 0; i < 3; i++) {
+        if (dup2(fds[i], i) < 0)
+            return false;
+    }
+    return true;
+}
+
+static void restore_stdio(int saved[3]) {
+    fflush(NULL);
+    for (int i = 0; i < 3; i++) {
+        if (saved[i] >= 0) {
+            dup2(saved[i], i);
+            close(saved[i]);
+        } else {
+            close(i);
+        }
+        saved[i] = -1;
+    }
+}
+
+static int run_program(struct native_program *program, const char *command,
+        int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    void *handle = dlopen(program->path, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+        const char *error = dlerror();
+        dprintf(stderr_fd, "%s: %s\n", command, error != NULL ? error : "cannot load native program");
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // Initialisers have run; most runtimes cannot be started a second time.
+    // The image is never closed, since leaked threads may still execute it.
+    pthread_mutex_lock(&run_lock);
+    program->started = true;
+    pthread_mutex_unlock(&run_lock);
+
+    struct native_run *run = calloc(1, sizeof(*run));
+    if (run == NULL) {
+        dprintf(stderr_fd, "%s: out of memory\n", command);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+    run->program = program;
+    if (!find_image(program->path, &run->header, &run->slide)) {
+        dprintf(stderr_fd, "%s: cannot find the loaded image of %s\n", command, program->path);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+    run->entry = find_entry(handle, run->header);
+    if (run->entry == NULL) {
+        dprintf(stderr_fd, "%s: %s has neither LC_MAIN nor an exported main\n", command, program->name);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+
+    for (char **variable = program->environment; variable != NULL && *variable != NULL; variable++) {
+        const char *equals = strchr(*variable, '=');
+        char *name = strndup(*variable, (size_t) (equals - *variable));
+        if (name == NULL || setenv(name, equals + 1, 1) != 0)
+            dprintf(stderr_fd, "%s: cannot set %s\n", command, *variable);
+        free(name);
+    }
+    char **environment = *_NSGetEnviron();
+    size_t environment_count = 0;
+    while (environment[environment_count] != NULL)
+        environment_count++;
+    run->argc = argc;
+    run->argv = copy_strings(argv, (size_t) argc);
+    run->envp = copy_strings(environment, environment_count);
+    const char *base = strrchr(argv[0], '/');
+    run->progname = strdup(base != NULL ? base + 1 : argv[0]);
+    if (asprintf(&run->apple[0], "executable_path=%s", program->path) < 0)
+        run->apple[0] = NULL;
+    if (run->argv == NULL || run->envp == NULL || run->progname == NULL || run->apple[0] == NULL) {
+        dprintf(stderr_fd, "%s: out of memory\n", command);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+
+    pthread_mutex_lock(&run_lock);
+    program->run = run;
+    latest_run = run;
+    pthread_mutex_unlock(&run_lock);
+
+    struct native_rebinding rebindings[] = {
+        {"exit", (void *) native_exit, NULL, 0},
+        {"_exit", (void *) native__exit, NULL, 0},
+        {"_Exit", (void *) native__Exit, NULL, 0},
+        {"_NSGetMachExecuteHeader", (void *) native_NSGetMachExecuteHeader, NULL, 0},
+        {"_NSGetExecutablePath", (void *) native_NSGetExecutablePath, NULL, 0},
+        {"_NSGetArgc", (void *) native_NSGetArgc, NULL, 0},
+        {"_NSGetArgv", (void *) native_NSGetArgv, NULL, 0},
+        {"_NSGetEnviron", (void *) native_NSGetEnviron, NULL, 0},
+        {"_NSGetProgname", (void *) native_NSGetProgname, NULL, 0},
+        {"getsectiondata", (void *) native_getsectiondata, NULL, 0},
+        {"getsegmentdata", (void *) native_getsegmentdata, NULL, 0},
+        {"getsectbyname", (void *) native_getsectbyname, NULL, 0},
+        {"getsegbyname", (void *) native_getsegbyname, NULL, 0},
+        {"getsectdata", (void *) native_getsectdata, NULL, 0},
+        {"_dyld_get_image_header", (void *) native_dyld_get_image_header, NULL, 0},
+        {"_dyld_get_image_name", (void *) native_dyld_get_image_name, NULL, 0},
+        {"_dyld_get_image_vmaddr_slide", (void *) native_dyld_get_image_vmaddr_slide, NULL, 0},
+    };
+    size_t rebinding_count = sizeof(rebindings) / sizeof(rebindings[0]);
+    int rebind_result = native_rebind_image(run->header, run->slide, rebindings, rebinding_count);
+    NSMutableString *summary = [NSMutableString string];
+    for (size_t i = 0; i < rebinding_count; i++)
+        [summary appendFormat:@" %s=%u", rebindings[i].name, rebindings[i].matched];
+    NSLog(@"native program %s: rebind %s:%@", program->name, rebind_result == 0 ? "ok" : "failed", summary);
+    if (rebind_result != 0) {
+        dprintf(stderr_fd, "%s: cannot rebind the imports of %s\n", command, program->name);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+
+    int null_fd = -1;
+    int fds[3] = {stdin_fd, stdout_fd, stderr_fd};
+    for (int i = 0; i < 3; i++) {
+        if (fds[i] >= 0)
+            continue;
+        if (null_fd < 0)
+            null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+        fds[i] = null_fd;
+    }
+    int saved[3];
+    if (!redirect_stdio(fds, saved)) {
+        int error = errno;
+        restore_stdio(saved);
+        if (null_fd >= 0)
+            close(null_fd);
+        dprintf(stderr_fd, "%s: cannot redirect standard descriptors: %s\n", command, strerror(error));
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, NATIVE_ENTRY_STACK_SIZE);
+    int err = pthread_create(&run->thread, &attr, entry_thread, run);
+    pthread_attr_destroy(&attr);
+    if (err != 0) {
+        restore_stdio(saved);
+        if (null_fd >= 0)
+            close(null_fd);
+        dprintf(stderr_fd, "%s: cannot start thread: %s\n", command, strerror(err));
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+
+    // Guest signals do not reach the program; the guest task waits here until
+    // main returns or the program calls exit.
+    pthread_mutex_lock(&run_lock);
+    while (!run->done)
+        pthread_cond_wait(&run_cond, &run_lock);
+    bool joinable = run->entry_finished;
+    int status = run->status;
+    pthread_mutex_unlock(&run_lock);
+    if (joinable)
+        pthread_join(run->thread, NULL);
+    else
+        pthread_detach(run->thread);
+
+    restore_stdio(saved);
+    if (null_fd >= 0)
+        close(null_fd);
+    return status & 0xff;
+}
+
+static struct native_program *find_command(const char *name) {
+    for (unsigned i = 0; i < command_count; i++) {
+        if (strcmp(commands[i].name, name) == 0)
+            return commands[i].program;
+    }
+    return NULL;
+}
+
+static int native_program_main(int argc, char **argv,
+                               int stdin_fd, int stdout_fd, int stderr_fd) {
+    const char *command = strrchr(argv[0], '/');
+    command = command != NULL ? command + 1 : argv[0];
+    struct native_program *program = find_command(command);
+    if (program == NULL) {
+        dprintf(stderr_fd, "%s: no native program has this name\n", command);
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
+    pthread_mutex_lock(&run_lock);
+    const char *refusal = NULL;
+    if (program_running)
+        refusal = "another native program is running";
+    else if (program->started)
+        refusal = "this native program already ran; restart the app to run it again";
+    else
+        program_running = true;
+    pthread_mutex_unlock(&run_lock);
+    if (refusal != NULL) {
+        dprintf(stderr_fd, "%s: %s\n", command, refusal);
+        return NATIVE_EXIT_BUSY;
+    }
+    int status = run_program(program, command, argc, argv, stdin_fd, stdout_fd, stderr_fd);
+    pthread_mutex_lock(&run_lock);
+    program_running = false;
+    pthread_mutex_unlock(&run_lock);
+    return status;
+}
+
+// --- Discovery at startup ---
+
+// The placeholder has no "#!" line on purpose: exec treats a shebang script
+// at a system path as the user's own program and would not offload it.
+static void install_stub(const char *name) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof(path), "%s/%s", NATIVE_STUB_DIR, name);
+    struct statbuf existing;
+    if (generic_statat(AT_PWD, path, &existing, false) == 0)
+        return;
+    if (generic_statat(AT_PWD, NATIVE_STUB_DIR, &existing, true) < 0) {
+        generic_mkdirat(AT_PWD, "/usr", 0755);
+        generic_mkdirat(AT_PWD, "/usr/local", 0755);
+        generic_mkdirat(AT_PWD, NATIVE_STUB_DIR, 0755);
+    }
+    struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0755);
+    if (IS_ERR(fd)) {
+        NSLog(@"native program: cannot create %s: %ld", path, (long) PTR_ERR(fd));
+        return;
+    }
+    char script[512];
+    int length = snprintf(script, sizeof(script),
+            "# Placeholder for the native program '%s' provided by the app.\n"
+            "# Reaching this script means the native program could not start.\n"
+            "echo '%s: native program unavailable' >&2\n"
+            "exit 127\n", name, name);
+    if (length > 0 && (size_t) length < sizeof(script))
+        fd->ops->write(fd, script, (size_t) length);
+    fd_close(fd);
+    generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = 0755}, false);
+}
+
+static bool valid_command_name(id object) {
+    if (![object isKindOfClass:NSString.class])
+        return false;
+    NSString *name = object;
+    if (name.length == 0 || name.length > 64 || [name hasPrefix:@"."])
+        return false;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-"];
+    return [name rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+static char **environment_from_plist(id object, NSString *framework) {
+    if (object == nil)
+        return NULL;
+    if (![object isKindOfClass:NSDictionary.class]) {
+        NSLog(@"native program %@: LKNativeEnvironment is not a dictionary", framework);
+        return NULL;
+    }
+    NSDictionary *dictionary = object;
+    NSArray *keys = dictionary.allKeys;
+    for (id key in keys) {
+        if (![key isKindOfClass:NSString.class]) {
+            NSLog(@"native program %@: LKNativeEnvironment has a non-string key", framework);
+            return NULL;
+        }
+    }
+    keys = [keys sortedArrayUsingSelector:@selector(compare:)];
+    char **environment = calloc(keys.count + 1, sizeof(char *));
+    if (environment == NULL)
+        return NULL;
+    size_t count = 0;
+    for (NSString *key in keys) {
+        id value = dictionary[key];
+        if (key.length == 0 || [key containsString:@"="] || ![value isKindOfClass:NSString.class]) {
+            NSLog(@"native program %@: ignoring environment entry %@", framework, key);
+            continue;
+        }
+        char *entry = strdup([NSString stringWithFormat:@"%@=%@", key, value].UTF8String);
+        if (entry != NULL)
+            environment[count++] = entry;
+    }
+    return environment;
+}
+
+void native_programs_init(void) {
+    @autoreleasepool {
+        NSString *directory = NSBundle.mainBundle.privateFrameworksPath;
+        if (directory == nil)
+            return;
+        NSArray<NSString *> *entries = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:nil]
+                sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *entry in entries) {
+            if (![entry.pathExtension isEqualToString:@"framework"])
+                continue;
+            NSString *bundle = [directory stringByAppendingPathComponent:entry];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                    [bundle stringByAppendingPathComponent:@"Info.plist"]];
+            id names = info[@"LKNativeCommands"];
+            if (names == nil)
+                continue;
+            NSString *framework = entry.stringByDeletingPathExtension;
+            if (![names isKindOfClass:NSArray.class]) {
+                NSLog(@"native program %@: LKNativeCommands is not an array", framework);
+                continue;
+            }
+            if (program_count >= NATIVE_OFFLOAD_MAX)
+                break;
+            NSString *executable = info[@"CFBundleExecutable"];
+            if (![executable isKindOfClass:NSString.class])
+                executable = framework;
+            struct native_program *program = &programs[program_count];
+            program->name = strdup(framework.UTF8String);
+            program->path = strdup([bundle stringByAppendingPathComponent:executable].fileSystemRepresentation);
+            program->environment = environment_from_plist(info[@"LKNativeEnvironment"], framework);
+            if (program->name == NULL || program->path == NULL)
+                break;
+
+            unsigned registered = 0;
+            for (id object in (NSArray *) names) {
+                if (!valid_command_name(object)) {
+                    NSLog(@"native program %@: ignoring command name %@", framework, object);
+                    continue;
+                }
+                NSString *name = object;
+                if (find_command(name.UTF8String) != NULL) {
+                    NSLog(@"native program %@: command %@ is already registered", framework, name);
+                    continue;
+                }
+                char *command = strdup(name.UTF8String);
+                if (command == NULL || command_count >= NATIVE_OFFLOAD_MAX ||
+                        native_offload_add_handler(command, native_program_main) != 0) {
+                    NSLog(@"native program %@: cannot register %@", framework, name);
+                    free(command);
+                    continue;
+                }
+                commands[command_count++] = (struct native_command) {
+                    .name = command, .program = program,
+                };
+                install_stub(command);
+                registered++;
+            }
+            if (registered == 0) {
+                free(program->name);
+                free(program->path);
+                for (char **variable = program->environment; variable != NULL && *variable != NULL; variable++)
+                    free(*variable);
+                free(program->environment);
+                *program = (struct native_program) {0};
+                continue;
+            }
+            NSLog(@"native program %@: %u command(s) from %s", framework, registered, program->path);
+            program_count++;
+        }
+    }
+}
+
+#endif
