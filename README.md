@@ -1,12 +1,12 @@
-# TermiOS
+# Termios
 
-TermiOS is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
+Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
-TermiOS is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
+Termios is a fork of [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which derives from [iSH](https://ish.app/). The repository, code and build targets use the lowercase name `termios`.
 
 ## Status
 
-TermiOS is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app product and bundle identifiers still carry the upstream names; expect them to change.
+Termios is at an early stage. It tracks ios-linuxkit 2.6.1 and has not yet been validated on a physical device. The app product and bundle identifiers still carry the upstream names; expect them to change.
 
 The changes in this fork so far:
 
@@ -15,7 +15,7 @@ The changes in this fork so far:
 In development:
 
 - running native programs bundled with the app alongside the Linux userland;
-- TermiOS naming for the app product and identifiers.
+- Termios naming for the app product and identifiers.
 
 ## How it works
 
@@ -52,7 +52,7 @@ CC=clang make build-arm64-linux
 
 ## Installing
 
-TermiOS is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
+Termios is not distributed through the App Store or TestFlight, and this repository publishes no release builds. Install a build you made yourself, either from Xcode with your own development team or with a sideloading tool that signs the `.ipa` with your Apple ID. Apps signed with a free Apple ID expire after seven days and have to be refreshed.
 
 ## Documentation
 
@@ -67,12 +67,12 @@ TermiOS is not distributed through the App Store or TestFlight, and this reposit
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |
 
-The documents under `docs/` come from ios-linuxkit and describe the shared runtime. Where they say `ios-linuxkit`, the same applies to TermiOS unless this README says otherwise. Dated reports under [`docs/reports/`](docs/reports/) record upstream measurements for the revisions they name.
+The documents under `docs/` come from ios-linuxkit and describe the shared runtime. Where they say `ios-linuxkit`, the same applies to Termios unless this README says otherwise. Dated reports under [`docs/reports/`](docs/reports/) record upstream measurements for the revisions they name.
 
 ## Upstream
 
-TermiOS builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. TermiOS is an independent fork and is not affiliated with or endorsed by either project.
+Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxkit 2.6.1 README](https://github.com/rcarmo/ios-linuxkit/blob/v2.6.1/README.md) explains the motivation for the runtime, its ahead-of-time translation experiments and its release history. Termios is an independent fork and is not affiliated with or endorsed by either project.
 
 ## Licence
 
-TermiOS contains work derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+Termios contains work derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
