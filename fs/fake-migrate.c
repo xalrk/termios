@@ -32,6 +32,18 @@ static struct migration {
     {
         "drop trigger delete_path"
     },
+    // version 4: what files under bind mounts looked like on the host when
+    // their guest metadata was last confirmed (see fs/fake.c). A table of its
+    // own rather than columns of stats: code from before this version copies
+    // stats with "select *" and ignores tables it does not know. The trigger
+    // lives in the database, so it also keeps the table clean under such code.
+    {
+        "create table if not exists bind_meta (inode integer primary key, host_dev integer, "
+            "host_ino integer, size integer, mtime_ns integer, birth_ns integer);"
+        "create index if not exists bind_meta_host on bind_meta (host_dev, host_ino);"
+        "create trigger if not exists bind_meta_cleanup after delete on stats "
+        "begin delete from bind_meta where inode = old.inode; end;"
+    },
 };
 
 int fakefs_migrate(struct fakefs_db *fs, int UNUSED(root_fd)) {

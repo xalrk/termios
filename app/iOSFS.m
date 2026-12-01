@@ -19,6 +19,7 @@
 #include "kernel/errno.h"
 #include "fs/path.h"
 #include "fs/real.h"
+#include "MountPointPolicy.h"
 
 int fakefs_bind_mount(const char *linux_path, const char *host_path, bool read_only);
 int fakefs_bind_unmount(const char *linux_path);
@@ -113,6 +114,7 @@ static NSString *const kExternalFolderMountDisplayNameKey = @"displayName";
 static NSString *const kExternalFolderMountReadOnlyKey = @"readOnly";
 static NSString *const kExternalFolderMountPointKey = @"mountPoint";
 static NSString *const kExternalFolderMountKindKey = @"kind";
+static NSString *const kExternalFolderMountConfirmedKey = @"pointConfirmed";
 #define BOOKMARK_PATH_ENCODING NSISOLatin1StringEncoding
 #define EXTERNAL_MOUNT_NAME_ATTEMPTS 1000
 // To avoid locking issues, only access from the main thread
@@ -231,6 +233,19 @@ static BOOL host_directory_is_empty(int dir_fd, const char *path) {
 // a new mount point must be absent (with a directory as parent) or an empty
 // directory, and must not be inside or around another mount: there it would
 // change the host folder of that mount. Returns 0 or a negative errno.
+// The rules of MountPointPolicy.h: system locations never, places outside
+// /mnt, /media and the home directories only when the user confirmed the
+// exact path. Returns 0, _EPERM or _EACCES.
+static int external_mount_point_policy(NSString *point, BOOL confirmed) {
+    if (!mount_point_normalized(point.fileSystemRepresentation))
+        return _EINVAL;
+    switch (mount_point_classify(point.fileSystemRepresentation, NULL)) {
+        case MOUNT_POINT_ALLOWED: return 0;
+        case MOUNT_POINT_NEEDS_WARNING: return confirmed ? 0 : _EACCES;
+        default: return _EPERM;
+    }
+}
+
 static int external_mount_point_check(NSString *point) {
     if (!guest_path_is_normalized(point))
         return _EINVAL;
@@ -268,7 +283,11 @@ static NSString *external_mount_point_failure(int err, NSString *point) {
         case _EBUSY:
             return [NSString stringWithFormat:@"%@ is inside another mount or contains one.", point];
         case _EINVAL:
-            return [NSString stringWithFormat:@"%@ is not an absolute path without \".\" or \"..\".", point];
+            return [NSString stringWithFormat:@"%@ is not an absolute ASCII path without \".\" or \"..\".", point];
+        case _EPERM:
+            return [NSString stringWithFormat:@"%@ is a system location; folders are never mounted there.", point];
+        case _EACCES:
+            return [NSString stringWithFormat:@"%@ is outside /mnt, /media and the home directories, so the user has to confirm it.", point];
         case _ENOENT:
         case _ENOTDIR:
             return [NSString stringWithFormat:@"The folder that would contain %@ does not exist.", point];
@@ -321,6 +340,21 @@ static NSDictionary<NSString *, id> *describe_external_mount(NSString *name) {
     return description;
 }
 
+// A mount that is not bound in this launch must not leave the link of an
+// earlier launch in the root filesystem: paths below it would reach the
+// folder without the bind table, its read-only flag included. The link is
+// replaced by an empty directory until the mount is bound again.
+static void park_unbound_mount_point(NSString *point) {
+    char translated[PATH_MAX];
+    if (g_fakefs_mount == NULL || fakefs_bind_mount_translate_path(point.fileSystemRepresentation, translated, sizeof(translated)))
+        return;
+    const char *relative = fix_path(point.fileSystemRepresentation);
+    struct stat st;
+    if (fstatat(g_fakefs_mount->root_fd, relative, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode) &&
+            unlinkat(g_fakefs_mount->root_fd, relative, 0) == 0)
+        mkdirat(g_fakefs_mount->root_fd, relative, 0755);
+}
+
 // Resolves the bookmark of one mount and binds it, keeping security-scoped
 // access for as long as it stays mounted. Returns YES when the stored entry
 // changed.
@@ -343,6 +377,7 @@ static BOOL restore_external_mount(NSString *name) {
     if (url == nil) {
         NSLog(@"restoring external folder mount %@ failed: %@", name, error);
         external_folder_mount_errors[name] = error.localizedDescription ?: @"The bookmark could not be resolved.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
     NSURL *bound = external_folder_mount_urls[name];
@@ -352,22 +387,34 @@ static BOOL restore_external_mount(NSString *name) {
     } else if (![url startAccessingSecurityScopedResource]) {
         NSLog(@"restoring external folder mount %@ failed: permission denied", name);
         external_folder_mount_errors[name] = @"Permission to access the item was denied.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
     if (![url checkResourceIsReachableAndReturnError:&error]) {
         if (!same)
             [url stopAccessingSecurityScopedResource];
         external_folder_mount_errors[name] = error.localizedDescription ?: @"The item cannot be reached.";
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         return NO;
     }
 
     NSString *point = mount_point_for_external_mount(name, entry);
-    int err = fakefs_bind_mount(point.fileSystemRepresentation, url.path.fileSystemRepresentation, external_mount_read_only(entry));
+    // Mounts made before the mount point rules are held to them as well.
+    int err = external_mount_point_policy(point, [entry[kExternalFolderMountConfirmedKey] isEqual:@YES]);
+    if (err < 0) {
+        if (!same)
+            [url stopAccessingSecurityScopedResource];
+        external_folder_mount_errors[name] = external_mount_point_failure(err, point);
+        park_unbound_mount_point(point);
+        return NO;
+    }
+    err = fakefs_bind_mount(point.fileSystemRepresentation, url.path.fileSystemRepresentation, external_mount_read_only(entry));
     if (err < 0) {
         NSLog(@"binding external folder mount %@ failed with error %d", name, err);
         if (!same)
             [url stopAccessingSecurityScopedResource];
         external_folder_mount_errors[name] = external_mount_bind_failure(err, point);
+        park_unbound_mount_point(point);
         return NO;
     }
     if (!same) {
@@ -457,7 +504,8 @@ NSArray<NSDictionary<NSString *, id> *> *iosfs_external_folder_mounts(void) {
     return mounts;
 }
 
-NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mountPoint, BOOL readOnly, NSError **error) {
+NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mountPoint, BOOL readOnly,
+        BOOL pointConfirmed, NSError **error) {
     ensure_external_folder_mounts_loaded();
 
     if (![url startAccessingSecurityScopedResource]) {
@@ -484,7 +532,9 @@ NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mou
         name = unique_external_folder_name(sanitized_external_folder_name(url.lastPathComponent), YES);
         mountPoint = mount_point_for_external_folder_name(name);
     }
-    int err = external_mount_point_check(mountPoint);
+    int err = external_mount_point_policy(mountPoint, pointConfirmed);
+    if (err == 0)
+        err = external_mount_point_check(mountPoint);
     NSString *message = err < 0 ? external_mount_point_failure(err, mountPoint) : nil;
     if (err == 0) {
         err = fakefs_bind_mount(mountPoint.fileSystemRepresentation, url.path.fileSystemRepresentation, readOnly);
@@ -505,6 +555,7 @@ NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mou
         kExternalFolderMountReadOnlyKey: @(readOnly),
         kExternalFolderMountPointKey: mountPoint,
         kExternalFolderMountKindKey: isDirectory != nil && !isDirectory.boolValue ? @"file" : @"folder",
+        kExternalFolderMountConfirmedKey: @(pointConfirmed),
     };
     external_folder_mount_urls[name] = url;
     [external_folder_mount_errors removeObjectForKey:name];
@@ -515,12 +566,14 @@ NSDictionary<NSString *, id> *iosfs_add_external_mount(NSURL *url, NSString *mou
 NSString *iosfs_external_mount_point_problem(NSString *mountPoint) {
     ensure_external_folder_mounts_loaded();
 
-    int err = external_mount_point_check(mountPoint);
+    int err = external_mount_point_policy(mountPoint, YES);
+    if (err == 0)
+        err = external_mount_point_check(mountPoint);
     return err < 0 ? external_mount_point_failure(err, mountPoint) : nil;
 }
 
 BOOL iosfs_add_external_folder_mount_url(NSURL *url, NSError **error) {
-    return iosfs_add_external_mount(url, nil, NO, error) != nil;
+    return iosfs_add_external_mount(url, nil, NO, NO, error) != nil;
 }
 
 BOOL iosfs_remove_external_folder_mount(NSString *name) {
