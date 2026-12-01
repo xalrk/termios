@@ -10,6 +10,7 @@ on:
       - 'app/TerminalKeys.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
+      - 'tools/xterm-classic/**'
       - '.github/workflows/terminal-tests.yml'
 
 permissions:
