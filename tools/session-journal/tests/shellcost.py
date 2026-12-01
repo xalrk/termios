@@ -34,6 +34,10 @@ def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 200
     tmp = tempfile.mkdtemp(prefix="shellcost.")
     log = os.path.join(tmp, "log")
+    hist = os.path.join(tmp, "hist")
+    with open(hist, "w") as f:
+        for i in range(500):
+            f.write("command number %d --with arguments\n" % i)
     rows = []
     ops = [
         ("command substitution of a builtin `$(:)`", "x=$(:)"),
@@ -41,6 +45,9 @@ def main():
         ("read /proc/uptime (builtin read)", "read u x </proc/uptime"),
         ("`[ FILE -nt FILE ]`", "[ %s -nt /etc/passwd ]" % log),
         ("run /bin/true (fork and exec)", "/bin/true"),
+        ("last line of a 500-line file (read loop)",
+         "while IFS= read -r l; do x=$l; done <%s" % hist),
+        ("last line of a 500-line file (`tail -n 1`)", "x=$(tail -n 1 %s)" % hist),
     ]
     for shell in ("sh", "bash", "zsh"):
         path = shutil.which(shell)

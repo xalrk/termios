@@ -1,0 +1,605 @@
+#!/bin/sh
+# termios-journal: what interactive and unattended sessions were doing, so
+# that work cut off by the app being killed can be understood and resumed.
+#
+# Copyright (C) 2026 the TermiOS contributors. GPLv3 with the additional
+# terms in LICENSE.IOS; see LICENSE.md.
+#
+# POSIX sh and awk (BusyBox is enough). The per-prompt half lives in
+# journal.sh, which shells source; this command runs once at session start
+# and end, and on demand. See docs/SESSION_JOURNAL.md.
+set -u
+
+TJ_VERSION=1
+dir=${TERMIOS_JOURNAL_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/journal}
+log=$dir/journal.log
+max_bytes=${TERMIOS_JOURNAL_MAX_BYTES:-262144}
+keep_files=${TERMIOS_JOURNAL_FILES:-5}
+gaps_file=${TERMIOS_GAPS_FILE:-/run/termios/gaps.log}
+last_exit_file=${TERMIOS_LAST_EXIT_FILE:-/run/termios/last-exit.json}
+tab=$(printf '\t')
+
+usage() {
+    cat <<'EOF'
+usage: termios-journal COMMAND [ARGS]
+
+  report [SESSION]       what ended sessions were doing (default: unreported ones)
+  sessions               list sessions
+  show [SESSION]         the commands of a session (default: the newest)
+  resume [SESSION] [--run | --attach]
+                         suggest (or run) the command a session was running
+                         when it ended; --attach reattaches tmux or screen
+  export [--session ID] [--since EPOCH]
+                         JSON lines for programs
+  status                 journal location, size and live sessions
+  rotate [--if-needed]   start a new log file now
+  project init [DIR]     keep a separate journal in DIR/.termios-journal
+  path                   print the journal directory
+
+Shells call "start" and "end" through journal.sh; they are not for direct use.
+EOF
+}
+
+die() {
+    echo "termios-journal: $*" >&2
+    exit 1
+}
+
+now() {
+    # Seconds since the epoch; BusyBox date has no %N, so whole seconds.
+    date +%s
+}
+
+ensure_dir() {
+    [ -d "$dir/sessions" ] && return 0
+    (umask 077 && mkdir -p "$dir/sessions") || die "cannot create $dir"
+    chmod 700 "$dir" "$dir/sessions" 2>/dev/null
+}
+
+# The newest log last, so awk reads records in order.
+logs_in_order() {
+    i=$keep_files
+    while [ "$i" -ge 1 ]; do
+        [ -f "$log.$i" ] && printf '%s\n' "$log.$i"
+        i=$((i - 1))
+    done
+    [ -f "$log" ] && printf '%s\n' "$log"
+}
+
+file_size() {
+    if [ -f "$1" ]; then
+        wc -c <"$1" | tr -d ' '
+    else
+        echo 0
+    fi
+}
+
+rotate() {
+    ensure_dir
+    if [ "${1:-}" = --if-needed ] && [ "$(file_size "$log")" -le "$max_bytes" ]; then
+        return 0
+    fi
+    # One writer rotates at a time; others skip (the next one will see a
+    # small file). mkdir is atomic.
+    mkdir "$dir/.rotating" 2>/dev/null || return 0
+    i=$keep_files
+    rm -f "$log.$i"
+    while [ "$i" -gt 1 ]; do
+        j=$((i - 1))
+        [ -f "$log.$j" ] && mv -f "$log.$j" "$log.$i"
+        i=$j
+    done
+    [ -f "$log" ] && mv -f "$log" "$log.1"
+    (umask 077 && printf '# termios-journal %s\n' "$TJ_VERSION" >>"$log")
+    chmod 600 "$log" 2>/dev/null
+    command -v fsync >/dev/null 2>&1 && fsync "$log" "$dir" 2>/dev/null
+    rmdir "$dir/.rotating"
+}
+
+# Boot marker: the guest's boot time. A process ID from another boot of the
+# guest (another launch of the app) is never the same process.
+boot_marker() {
+    bt=
+    if [ -r /proc/stat ]; then
+        while read -r k v _; do
+            [ "$k" = btime ] && { bt=$v; break; }
+        done </proc/stat
+    fi
+    if [ -z "$bt" ] && [ -r /proc/uptime ]; then
+        read -r up _ </proc/uptime
+        bt=$(($(now) - ${up%.*}))
+        bt=$((bt / 10 * 10))
+    fi
+    echo "${bt:-0}"
+}
+
+# Field 22 of /proc/PID/stat: when the process started, in clock ticks.
+proc_start() {
+    [ -r "/proc/$1/stat" ] || { echo 0; return; }
+    read -r line <"/proc/$1/stat" || { echo 0; return; }
+    rest=${line##*) }
+    # shellcheck disable=SC2086
+    set -- $rest
+    shift 19 2>/dev/null || { echo 0; return; }
+    echo "${1:-0}"
+}
+
+session_alive() {
+    # $1 pid, $2 boot marker, $3 process start
+    [ "$2" = "$(boot_marker)" ] || return 1
+    kill -0 "$1" 2>/dev/null || [ -d "/proc/$1" ] || return 1
+    [ "$3" = 0 ] || [ "$3" = "$(proc_start "$1")" ]
+}
+
+append() {
+    # One printf, one write: concurrent sessions do not interleave.
+    printf '%s\n' "$1" >>"$log"
+}
+
+# Escape a value for a record: backslash, tab, newline and CR.
+esc() {
+    printf '%s' "$1" | awk 'BEGIN { RS = "\001" } { gsub(/\\/, "\\\\"); gsub(/\t/, "\\t"); gsub(/\n/, "\\n"); gsub(/\r/, "\\r"); printf "%s", $0 }'
+}
+
+cmd_start() {
+    shell="sh"
+    pid=$PPID
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --shell) shell=$2; shift ;;
+            --pid) pid=$2; shift ;;
+        esac
+        shift
+    done
+    ensure_dir
+    [ -f "$log" ] || rotate
+    rotate --if-needed
+    t=$(now)
+    up=
+    [ -r /proc/uptime ] && read -r up _ </proc/uptime
+    boot=$(boot_marker)
+    pstart=$(proc_start "$pid")
+    sid=$pid-$t
+    tty=$(tty 2>/dev/null) || tty=-
+    report_dead
+    append "S$tab$sid$tab$t$tab$boot$tab$pid$tab$shell$tab$(esc "$tty")$tab$(esc "$PWD")$tab${up:-}"
+    (umask 077 && printf '%s %s %s %s\n' "$pid" "$boot" "$pstart" "$shell" >"$dir/sessions/$sid")
+    printf "_tj_sid='%s'; _tj_log='%s'; _tj_dir='%s'; _tj_up0='%s'; _tj_t0='%s'\n" \
+        "$sid" "$(printf '%s' "$log" | sed "s/'/'\\\\''/g")" "$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")" \
+        "${up:-}" "$t"
+}
+
+cmd_end() {
+    sid=$1
+    reason=${2:-exit}
+    ensure_dir
+    append "X$tab$sid$tab$(now)$tab$(esc "$reason")"
+    rm -f "$dir/sessions/$sid"
+    command -v fsync >/dev/null 2>&1 && fsync "$log" 2>/dev/null
+    return 0
+}
+
+# Sessions whose marker file is still there but whose shell is gone ended
+# without running their exit hook: the app was killed, or the shell was.
+dead_sessions() {
+    for f in "$dir"/sessions/*; do
+        [ -f "$f" ] || continue
+        read -r p b s _ <"$f" || continue
+        if ! session_alive "$p" "$b" "$s"; then
+            printf '%s\n' "${f##*/}"
+        fi
+    done
+}
+
+report_dead() {
+    dead=$(dead_sessions)
+    [ -n "$dead" ] || return 0
+    # shellcheck disable=SC2086
+    report $dead >&2
+    for dsid in $dead; do
+        append "R$tab$dsid$tab$(now)"
+        rm -f "$dir/sessions/$dsid"
+    done
+}
+
+# The awk program shared by every reader. Records are tab-separated with
+# escaped fields; times are epoch seconds or "u" + seconds of uptime, which
+# the session's start record converts.
+# shellcheck disable=SC2016
+AWK_COMMON='
+function unesc(s,   out, i, c, n) {
+    if (index(s, "\\") == 0) return s
+    out = ""; n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && i < n) {
+            i++; c = substr(s, i, 1)
+            if (c == "t") c = "\t"; else if (c == "n") c = "\n"; else if (c == "r") c = "\r"
+        }
+        out = out c
+    }
+    return out
+}
+function walltime(sid, t) {
+    if (substr(t, 1, 1) == "u") {
+        if (!(sid in up0) || up0[sid] == "") return ""
+        return t0[sid] + (substr(t, 2) - up0[sid])
+    }
+    return t
+}
+function dur(s,   h, m) {
+    if (s == "") return "?"
+    s = int(s + 0.5)
+    if (s < 60) return s "s"
+    m = int(s / 60); s = s % 60
+    if (m < 60) return m "m" sprintf("%02d", s) "s"
+    h = int(m / 60); m = m % 60
+    return h "h" sprintf("%02d", m) "m"
+}
+function clock(t) {
+    if (t == "") return "?"
+    return strftime("%Y-%m-%d %H:%M:%S", int(t))
+}
+function load(   sid) {
+    if ($0 ~ /^#/) return 0
+    sid = $2
+    if ($1 == "S") {
+        order[++nsess] = sid
+        t0[sid] = $3; boot[sid] = $4; spid[sid] = $5; shell[sid] = $6; stty[sid] = unesc($7)
+        scwd[sid] = unesc($8); up0[sid] = $9; last[sid] = $3; ncmd[sid] = 0
+    } else if ($1 == "B") {
+        ncmd[sid]++
+        n = ncmd[sid]
+        cstart[sid, n] = walltime(sid, $3); cno[sid, n] = $4; ccwd[sid, n] = unesc($5); ccmd[sid, n] = unesc($6)
+        cend[sid, n] = ""; cstat[sid, n] = ""
+        last[sid] = cstart[sid, n]
+    } else if ($1 == "E") {
+        n = ncmd[sid]
+        if (n > 0 && cno[sid, n] == $4) {
+            cend[sid, n] = walltime(sid, $3); cstat[sid, n] = $5; cdur[sid, n] = $6
+        }
+        last[sid] = walltime(sid, $3)
+    } else if ($1 == "C") {
+        # ash: one record per prompt, after the command; the command began
+        # at or after the previous prompt. The first prompt of a session
+        # follows no command. Later ones follow one if the history file
+        # changed, or the text, status or directory differs.
+        t = walltime(sid, $3)
+        prev = (sid in lastprompt) ? lastprompt[sid] : t0[sid]
+        if ((sid in lastprompt) && ($7 == "1" || $6 != lasttext[sid] || $4 != laststat[sid] || $5 != lastcwdraw[sid])) {
+            ncmd[sid]++
+            n = ncmd[sid]
+            cstart[sid, n] = prev; cend[sid, n] = t; cstat[sid, n] = $4; ccwd[sid, n] = unesc($5)
+            ccmd[sid, n] = ($6 == "") ? "(command text not recorded)" : unesc($6)
+            cdur[sid, n] = (t != "" && prev != "") ? t - prev : ""
+            cno[sid, n] = n; approx[sid, n] = 1
+        }
+        laststat[sid] = $4; lastcwdraw[sid] = $5; lasttext[sid] = $6
+        lastprompt[sid] = t
+        last[sid] = t
+    } else if ($1 == "X") {
+        xend[sid] = $3; xreason[sid] = unesc($4); last[sid] = $3
+        # The last command (often "exit" itself) ended with the shell.
+        n = ncmd[sid]
+        if (n > 0 && cend[sid, n] == "") cend[sid, n] = $3
+    } else if ($1 == "R") {
+        reported[sid] = $3
+    }
+    return 1
+}
+'
+
+all_records() {
+    files=$(logs_in_order)
+    [ -n "$files" ] || return 0
+    # shellcheck disable=SC2086
+    cat $files
+}
+
+gap_lines() {
+    for g in "$gaps_file.1" "$gaps_file"; do
+        [ -f "$g" ] && cat "$g"
+    done
+}
+
+last_exit_reason() {
+    [ -f "$last_exit_file" ] || return 0
+    sed -n 's/.*"reason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$last_exit_file" | head -n 1
+}
+
+# report [SID...]: what each session was doing when it ended.
+report() {
+    want=$*
+    gaps=$(gap_lines | awk '
+        # 2026-11-30T21:04:05Z 754.2 s (asleep 700.0 s) context
+        $1 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ {
+            d = $1; gsub(/[-T:Z]/, " ", d)
+            print mktime(d) "\t" $2
+        }' TZ=UTC0)
+    lx=$(last_exit_reason)
+    hist=${HISTFILE:-${HOME:-/root}/.ash_history}
+    hist_mtime=0
+    hist_last=
+    if [ -f "$hist" ]; then
+        hist_mtime=$(stat -c %Y "$hist" 2>/dev/null || echo 0)
+        hist_last=$(tail -n 1 "$hist" 2>/dev/null)
+    fi
+    all_records | TJ_WANT=$want TJ_GAPS=$gaps TJ_LASTEXIT=$lx TJ_HIST_LAST=$hist_last \
+        awk -F '\t' -v hist_mtime="$hist_mtime" -v now="$(now)" "$AWK_COMMON"'
+    { load() }
+    END {
+        want = ENVIRON["TJ_WANT"]; gaps = ENVIRON["TJ_GAPS"]
+        lastexit = ENVIRON["TJ_LASTEXIT"]; hist_last = ENVIRON["TJ_HIST_LAST"]
+        ng = split(gaps, gl, "\n")
+        nw = split(want, wl, " ")
+        for (w = 1; w <= nw; w++) {
+            sid = wl[w]
+            if (!(sid in t0)) { print "termios-journal: no record of session " sid; continue }
+            print "termios-journal: session " sid " (" shell[sid] ") ended without exiting."
+            print "  started " clock(t0[sid]) "; last activity " clock(last[sid]) " (" dur(now - last[sid]) " ago)"
+            n = ncmd[sid]
+            running = ""; rstart = ""; rcwd = ""
+            if (n > 0 && cend[sid, n] == "" && !approx[sid, n]) {
+                running = ccmd[sid, n]; rstart = cstart[sid, n]; rcwd = ccwd[sid, n]
+            } else if (shell[sid] == "ash" && hist_last != "" && hist_mtime + 1 >= last[sid]) {
+                running = hist_last " (from the shell history)"; rstart = last[sid]
+            }
+            if (running != "") {
+                print "  running: " running
+                print "    in " (rcwd != "" ? rcwd : "?") ", since " clock(rstart) ", at least " dur(last[sid] - rstart)
+            } else if (n > 0) {
+                print "  idle at the prompt; the last command was: " ccmd[sid, n] " (status " cstat[sid, n] ")"
+            } else {
+                print "  no commands recorded"
+            }
+            from = (rstart != "") ? rstart : last[sid]
+            cnt = 0; tot = 0
+            for (g = 1; g <= ng; g++) {
+                split(gl[g], f, "\t")
+                if (f[1] + 0 >= from - 1) { cnt++; tot += f[2] }
+            }
+            if (cnt > 0)
+                print "  the app was suspended " cnt " time" (cnt > 1 ? "s" : "") " (" dur(tot) " in total) after that point"
+            if (lastexit != "")
+                print "  the app reported its previous run ended: " lastexit
+            if (running != "")
+                print "  to resume: termios-journal resume " sid
+        }
+    }'
+}
+
+cmd_report() {
+    ensure_dir
+    if [ $# -gt 0 ]; then
+        report "$@"
+        return
+    fi
+    dead=$(dead_sessions)
+    if [ -z "$dead" ]; then
+        echo "no sessions ended without exiting since the last report"
+        return 0
+    fi
+    report_dead 2>&1
+}
+
+cmd_sessions() {
+    all_records | awk -F '\t' -v now="$(now)" "$AWK_COMMON"'
+    { load() }
+    END {
+        printf "%-24s %-5s %-19s %-9s %5s  %s\n", "SESSION", "SHELL", "STARTED", "LASTED", "CMDS", "END"
+        for (i = 1; i <= nsess; i++) {
+            sid = order[i]
+            if (sid in xend) e = xreason[sid]
+            else if (sid in reported) e = "cut off (reported)"
+            else e = "running or cut off"
+            printf "%-24s %-5s %-19s %-9s %5d  %s\n", sid, shell[sid], clock(t0[sid]), dur(last[sid] - t0[sid]), ncmd[sid], e
+        }
+    }'
+}
+
+newest_session() {
+    all_records | awk -F '\t' '$1 == "S" { s = $2 } END { print s }'
+}
+
+cmd_show() {
+    sid=${1:-$(newest_session)}
+    [ -n "$sid" ] || die "the journal is empty"
+    all_records | awk -F '\t' -v sid="$sid" "$AWK_COMMON"'
+    { load() }
+    END {
+        if (!(sid in t0)) { print "no session " sid > "/dev/stderr"; exit 1 }
+        print "session " sid " (" shell[sid] "), started " clock(t0[sid]) " in " scwd[sid]
+        for (n = 1; n <= ncmd[sid]; n++) {
+            st = (cend[sid, n] == "") ? "running" : "exit " cstat[sid, n]
+            printf "%s %8s %-9s %s$ %s\n", clock(cstart[sid, n]), (approx[sid, n] ? "~" : "") dur(cdur[sid, n]), st, ccwd[sid, n], ccmd[sid, n]
+        }
+        if (sid in xend) print "ended " clock(xend[sid]) " (" xreason[sid] ")"
+    }'
+}
+
+cmd_export() {
+    sid=
+    since=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --session) sid=$2; shift ;;
+            --since) since=$2; shift ;;
+            --json) ;;
+            *) die "unknown option $1" ;;
+        esac
+        shift
+    done
+    all_records | awk -F '\t' -v want="$sid" -v since="$since" "$AWK_COMMON"'
+    BEGIN { for (i = 1; i < 32; i++) ctl[sprintf("%c", i)] = sprintf("\\u%04x", i) }
+    function js(s,   out, i, c, n) {
+        if (s == "") return "\"\""
+        gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s)
+        if (s ~ /[\001-\037]/) {
+            out = ""; n = length(s)
+            for (i = 1; i <= n; i++) { c = substr(s, i, 1); out = out ((c in ctl) ? ctl[c] : c) }
+            s = out
+        }
+        return "\"" s "\""
+    }
+    function num(v) { return (v == "") ? "null" : v + 0 }
+    { load() }
+    END {
+        for (i = 1; i <= nsess; i++) {
+            sid = order[i]
+            if (want != "" && sid != want) continue
+            if (last[sid] < since) continue
+            end = (sid in xend) ? xend[sid] : ""
+            how = (sid in xend) ? js(xreason[sid]) : ((sid in reported) ? "\"cut-off\"" : "null")
+            printf "{\"type\":\"session\",\"session\":%s,\"shell\":%s,\"pid\":%s,\"start\":%s,\"end\":%s,\"end_reason\":%s,\"last_activity\":%s,\"cwd\":%s,\"tty\":%s,\"commands\":%d}\n", js(sid), js(shell[sid]), num(spid[sid]), num(t0[sid]), num(end), how, num(last[sid]), js(scwd[sid]), js(stty[sid]), ncmd[sid]
+            for (n = 1; n <= ncmd[sid]; n++) {
+                if (cstart[sid, n] != "" && cstart[sid, n] < since && cend[sid, n] != "" && cend[sid, n] < since) continue
+                printf "{\"type\":\"command\",\"session\":%s,\"n\":%d,\"start\":%s,\"end\":%s,\"duration\":%s,\"status\":%s,\"cwd\":%s,\"command\":%s,\"start_is_prompt_time\":%s}\n", js(sid), n, num(cstart[sid, n]), num(cend[sid, n]), num(cdur[sid, n]), num(cstat[sid, n]), js(ccwd[sid, n]), js(ccmd[sid, n]), approx[sid, n] ? "true" : "false"
+            }
+        }
+    }'
+}
+
+# The command a session was running when it ended, as cwd TAB command.
+interrupted_command() {
+    want=${1:-}
+    all_records | awk -F '\t' -v want="$want" "$AWK_COMMON"'
+    { load() }
+    END {
+        for (i = nsess; i >= 1; i--) {
+            sid = order[i]
+            if (want != "" && sid != want) continue
+            n = ncmd[sid]
+            if (n > 0 && cend[sid, n] == "" && !approx[sid, n] && !(sid in xend)) {
+                printf "%s\t%s\t%s\n", sid, ccwd[sid, n], ccmd[sid, n]
+                exit
+            }
+            if (want != "") exit
+        }
+    }'
+}
+
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Rewrites a download command so it continues where it stopped.
+resume_variant() {
+    cmd=$1
+    first=${cmd%% *}
+    case ${first##*/} in
+        curl)
+            case " $cmd " in
+                *" -C "*|*" --continue-at"*) ;;
+                *" -o "*|*" -O "*|*" --output "*|*" --remote-name"*|*" -"[a-zA-Z]*[oO]" "*)
+                    cmd="$first -C -${cmd#"$first"}" ;;
+            esac ;;
+        wget)
+            case " $cmd " in
+                *" -c "*|*" --continue "*) ;;
+                *) cmd="$first -c${cmd#"$first"}" ;;
+            esac ;;
+        rsync)
+            case " $cmd " in
+                *" --partial"*) ;;
+                *) cmd="$first --partial --append-verify${cmd#"$first"}" ;;
+            esac ;;
+    esac
+    printf '%s\n' "$cmd"
+}
+
+cmd_resume() {
+    sid=
+    mode=print
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --run) mode=run ;;
+            --attach) mode=attach ;;
+            --print) mode=print ;;
+            -*) die "unknown option $1" ;;
+            *) sid=$1 ;;
+        esac
+        shift
+    done
+    if [ "$mode" = attach ]; then
+        if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
+            exec tmux attach
+        elif command -v screen >/dev/null 2>&1 && screen -ls 2>/dev/null | grep -q '[0-9]\.'; then
+            exec screen -r
+        fi
+        die "no tmux or screen session to reattach (they end with the app, too)"
+    fi
+    line=$(interrupted_command "$sid")
+    [ -n "$line" ] || die "no interrupted command in ${sid:-the journal}"
+    isid=${line%%"$tab"*}
+    rest=${line#*"$tab"}
+    cwd=${rest%%"$tab"*}
+    cmd=${rest#*"$tab"}
+    case $cmd in
+        "(private)"|*"<redacted>"*)
+            die "the interrupted command was not recorded in full (private or redacted); run it again by hand" ;;
+    esac
+    new=$(resume_variant "$cmd")
+    if [ "$mode" = print ]; then
+        echo "session $isid was running, in $cwd:"
+        echo "  $cmd"
+        [ "$new" = "$cmd" ] || echo "to continue the transfer:"
+        echo "  cd $(shell_quote "$cwd") && $new"
+        echo "(termios-journal resume $isid --run runs it)"
+        return 0
+    fi
+    cd "$cwd" || die "cannot enter $cwd"
+    echo "termios-journal: running in $cwd: $new" >&2
+    exec "${SHELL:-/bin/sh}" -c "$new"
+}
+
+cmd_status() {
+    echo "journal:   $dir"
+    [ -d "$dir" ] || { echo "(empty)"; return 0; }
+    total=0
+    for f in $(logs_in_order); do
+        total=$((total + $(file_size "$f")))
+    done
+    echo "size:      $total bytes in $(logs_in_order | wc -l | tr -d ' ') files (rotates at $max_bytes, keeps $keep_files)"
+    live=0
+    for f in "$dir"/sessions/*; do
+        [ -f "$f" ] || continue
+        read -r p b s _ <"$f" || continue
+        if session_alive "$p" "$b" "$s"; then
+            live=$((live + 1))
+            echo "live:      ${f##*/}"
+        else
+            echo "cut off:   ${f##*/} (not reported yet: termios-journal report)"
+        fi
+    done
+    [ "$live" -gt 0 ] || echo "live:      none"
+}
+
+cmd_project() {
+    [ "${1:-}" = init ] || die "usage: termios-journal project init [DIR]"
+    d=${2:-.}
+    (umask 077 && mkdir -p "$d/.termios-journal" && : >>"$d/.termios-journal/journal.log") ||
+        die "cannot create $d/.termios-journal"
+    chmod 700 "$d/.termios-journal"
+    chmod 600 "$d/.termios-journal/journal.log"
+    echo "commands run under $(cd "$d" && pwd) are now also recorded in $d/.termios-journal/journal.log"
+    echo "(add .termios-journal/ to .gitignore)"
+}
+
+[ $# -gt 0 ] || { usage >&2; exit 2; }
+command=$1
+shift
+case $command in
+    start) cmd_start "$@" ;;
+    end) cmd_end "$@" ;;
+    report) cmd_report "$@" ;;
+    sessions|list) cmd_sessions ;;
+    show) cmd_show "$@" ;;
+    export) cmd_export "$@" ;;
+    resume) cmd_resume "$@" ;;
+    status) cmd_status ;;
+    rotate) rotate "$@" ;;
+    project) cmd_project "$@" ;;
+    path) echo "$dir" ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac
