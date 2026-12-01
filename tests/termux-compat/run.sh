@@ -50,7 +50,23 @@ STDIN=$HOME/content
 echo 'from stdin' > "$STDIN"
 t notification-stdin 0 'termios [notify] [--] [from stdin]' notification
 STDIN=
-t notification-remove 1 - notification-remove 7
+t notification-remove 1 'termios [info]' notification-remove 7
+export STUB_NOTIFY_V2=1
+t notification-v2 0 'termios [notify] [--sound] [none] [-t] [Build] [--id] [7] [--level] [passive] [--] [done]' \
+    notification -t Build -c done -i 7 --priority low --ongoing
+t notification-remove-v2 0 'termios [notify] [--remove] [7]' notification-remove 7
+t notification-buttons 0 'termios [*]' notification -c 'Deploy?' --button1 Yes --button1-action "touch $HOME/pressed" \
+    --button2 No
+sleep 1
+if [ -f "$HOME/pressed" ]; then echo "PASS notification button runs its action"; passed=$((passed + 1))
+else echo "FAIL notification button runs its action"; failed=$((failed + 1)); fi
+unset STUB_NOTIFY_V2
+t wake-lock 0 'termios [keepalive] [on]' wake-lock
+t wake-unlock 0 'termios [keepalive] [off]' wake-unlock
+mkdir -p "$HOME/wake-bin"
+printf '#!/bin/sh\necho termios-wake-lock >> "%s/calls"\n' "$STUB_STATE" > "$HOME/wake-bin/termios-wake-lock"
+chmod +x "$HOME/wake-bin/termios-wake-lock"
+PATH="$HOME/wake-bin:$PATH" t wake-lock-shipped 0 'termios-wake-lock' wake-lock
 t toast 0 - toast -g top hello
 t open-url 0 'termios [open] [--] [https://example.com/]' open-url https://example.com/
 t open-scheme 0 'termios [open] [-a] [--] [mailto:a@example.com]' open mailto:a@example.com
@@ -58,31 +74,37 @@ echo hi > "$HOME/note.txt"
 t open-file 0 'termios [open-in] [--] [note.txt]' open note.txt
 t open-send 0 'termios [share] [--] [note.txt]' open --send note.txt
 t open-missing 1 - open no-such-file
-t share 0 'termios [share] [-t] [Title] [--] [note.txt]' share -t Title note.txt
+t share 0 'termios [open-in] [--] [note.txt]' share -t Title note.txt
+t share-send 0 'termios [share] [-t] [Title] [--] [note.txt]' share -a send -t Title note.txt
+STDIN=$HOME/content
+t share-stdin 0 'termios [share] [--]' share
+STDIN=
 t share-view 0 'termios [open-in] [--] [note.txt]' share -a view note.txt
 t dialog-list 0 - dialog -l
 t dialog-confirm 0 'termios [dialog] [confirm] [--] [Proceed?]' dialog confirm -t Proceed?
 t dialog-text 0 'termios [dialog] [input] [--] [Name]' dialog -t Name
 STUB_ANSWER=b t dialog-radio 0 'termios [dialog] [choose] [--] [Pick] [a] [b] [c]' dialog radio -t Pick -v a,b,c
-t dialog-date 2 - dialog date
+t dialog-date 1 - dialog date
 t battery-status 0 'termios [info]' battery-status
 t brightness 0 'termios [brightness] [0.502]' brightness 128
 t brightness-auto 1 - brightness auto
 t vibrate 0 'termios [haptic] [heavy]' vibrate -d 500 -f
 t torch 0 'termios [torch] [on]' torch on
-t torch-bad 2 - torch maybe
+t torch-bad 1 - torch maybe
 t tts-engines 0 - tts-engines
 t tts-speak 0 'termios [say] [-r] [0.75] [-l] [en-GB] [--] [hello there]' tts-speak -l en -n GB -r 1.5 hello there
 t speech-to-text 0 'termios [listen]' speech-to-text
 echo '51.5,-0.12' > "$HOME/location"
 TERMIOS_LOCATION_DEVICE=$HOME/location t location 0 - location -r once
 t sensor-list 0 - sensor -l
-t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity
+t sensor 0 'termios [sensor]' sensor -s Accelerometer,Gyroscope,Proximity -n 1
 t camera-photo 0 'termios [camera] [--] [shot.jpg]' camera-photo -c 0 shot.jpg
+t camera-photo-name 0 'termios [camera] [--] [shot]' camera-photo shot
 t microphone-record 0 'termios [record] [-d] [5] [--] [memo.m4a]' microphone-record -f memo.m4a -l 5
 t microphone-quit 1 - microphone-record -q
 t download 0 'termios [download] [-o] [./file.tar.gz] [--] [https://example.com/file.tar.gz?x=1]' \
     download https://example.com/file.tar.gz?x=1
+t download-path 0 'termios [download] [-o] [/tmp/f.bin] [--] [https://example.com/x]' download -p /tmp/f.bin https://example.com/x
 t fingerprint 0 'termios [auth] [-b] [--] [Unlock]' fingerprint -t Unlock
 t storage-get 0 "termios [pick] [-a] [--] [${TMPDIR:-/tmp}/termux-storage.*]" storage-get picked.jpg
 t setup-storage 1 'termios [help]' setup-storage
@@ -94,7 +116,7 @@ for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo 
     t "$stub" 1 - "$stub"
 done
 t pkg-help 0 - pkg help
-t pkg-bad 2 - pkg frobnicate
+t pkg-bad 1 - pkg frobnicate
 
 # storage-get moves the picked file into place.
 if [ -f "$HOME/picked.jpg" ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))

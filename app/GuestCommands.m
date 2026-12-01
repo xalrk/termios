@@ -301,7 +301,8 @@ static const char *const termux_commands[] = {
     "camera-photo", "microphone-record", "download", "fingerprint", "storage-get", "setup-storage", "info",
     "reload-settings", "change-repo", "wifi-connectioninfo", "wifi-scaninfo", "wifi-enable", "telephony-call",
     "telephony-cellinfo", "telephony-deviceinfo", "sms-list", "sms-send", "sms-inbox", "contact-list",
-    "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb",
+    "call-log", "media-player", "infrared-frequencies", "infrared-transmit", "nfc", "usb", "wake-lock",
+    "wake-unlock",
 };
 
 static void install_launcher(const char *path, const char *command) {
