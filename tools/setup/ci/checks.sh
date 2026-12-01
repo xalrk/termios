@@ -136,8 +136,9 @@ run() {
             curl -fsS -o "$W/APKINDEX.tar.gz" "https://dl-cdn.alpinelinux.org/alpine/v$(cut -d. -f1,2 /etc/alpine-release)/main/$(apk --print-arch)/APKINDEX.tar.gz" &&
                 ls -l "$W/APKINDEX.tar.gz" | awk '{ print $5 " bytes" }' ;;
         find-rg)
-            echo "files: $(find "$W/repo" -type f | wc -l)" &&
-                echo "rg matches: $(rg -c -i syscall "$W/repo" | wc -l) files" ;;
+            # Command substitution keeps rg's exit status, which a pipe to wc would hide.
+            _found=$(find "$W/repo" -type f) && _matches=$(rg -c -i syscall "$W/repo") &&
+                echo "files: $(printf '%s\n' "$_found" | wc -l), rg matches in $(printf '%s\n' "$_matches" | wc -l) files" ;;
         tar-create) tar -cf "$W/data.tar" -C "$W" data && ls -l "$W/data.tar" | awk '{ print $5 " bytes" }' ;;
         gzip) gzip -6 -k "$W/data.tar" && ls -l "$W/data.tar.gz" | awk '{ print $5 " bytes" }' ;;
         gunzip-extract) mkdir -p "$W/extract" && tar -xzf "$W/data.tar.gz" -C "$W/extract" && du -s "$W/extract" ;;
