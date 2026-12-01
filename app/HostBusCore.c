@@ -269,8 +269,10 @@ int hb_ecdsa_der_to_ssh(const uint8_t *der, size_t der_len, const char *algorith
 }
 
 static size_t der_put_integer(uint8_t *out, const uint8_t *be, size_t len) {
-    while (len > 1 && be[0] == 0)
-        be++, len--;
+    while (len > 1 && be[0] == 0) {
+        be++;
+        len--;
+    }
     size_t pad = (be[0] & 0x80) ? 1 : 0;
     out[0] = 0x02;
     out[1] = (uint8_t) (len + pad);
