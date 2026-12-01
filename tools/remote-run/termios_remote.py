@@ -7,13 +7,11 @@ or newer, ssh and rsync; nothing else on this side and only sh, awk, ps and
 rsync on the build host.
 """
 
-import calendar
 import fcntl
 import hashlib
 import json
 import os
 import re
-import shutil
 import signal
 import socket
 import stat
@@ -695,6 +693,14 @@ def matches_any(path, regexes):
     return any(r.fullmatch(path) for r in regexes)
 
 
+def utc_epoch(text):
+    """Seconds since the epoch for rsync's UTC "YYYY/MM/DD-HH:MM:SS"."""
+    t = time.strptime(text, "%Y/%m/%d-%H:%M:%S")
+    y, m = (t.tm_year, t.tm_mon) if t.tm_mon > 2 else (t.tm_year - 1, t.tm_mon + 12)
+    days = 365 * y + y // 4 - y // 100 + y // 400 + (153 * (m - 3) + 2) // 5 + t.tm_mday - 719469
+    return days * 86400 + t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec
+
+
 RSYNC_ESC = re.compile(rb"\\#([0-7]{3})")
 
 
@@ -1007,7 +1013,7 @@ class Session:
                 continue
             try:
                 rsize = int(size)
-                rtime = calendar.timegm(time.strptime(mtime.decode(), "%Y/%m/%d-%H:%M:%S"))
+                rtime = utc_epoch(mtime.decode())
             except ValueError:
                 continue
             remote_changed = m is None or m[0] != rsize or int(m[1] // 1_000_000_000) != int(rtime)
@@ -1111,6 +1117,11 @@ class Session:
                      f"{here[1]} {here[0]} ({here[2]}) and may not run it")
 
 
+def _which(cmd, path=None):
+    import shutil  # only needed on the local path and in doctor
+    return shutil.which(cmd, path=path)
+
+
 def run_local(argv, reason=None):
     if reason:
         say(reason)
@@ -1120,7 +1131,7 @@ def run_local(argv, reason=None):
         shims.add(os.path.realpath(os.environ["TERMIOS_REMOTE_SHIM_DIR"]))
     env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
                                   if p and os.path.realpath(p) not in shims)
-    exe = shutil.which(argv[0], path=env["PATH"])
+    exe = _which(argv[0], path=env["PATH"])
     if exe is None:
         sys.stderr.write(f"{PROG}: {argv[0]}: command not found\n")
         return 127
@@ -1681,7 +1692,7 @@ def do_doctor(args):
 
     check(sys.version_info >= (3, 11), "python", sys.version.split()[0])
     for tool in ("ssh", "rsync"):
-        path = shutil.which(tool)
+        path = _which(tool)
         ver = ""
         if path:
             r = subprocess.run([tool, "-V" if tool == "ssh" else "--version"], capture_output=True, text=True)
