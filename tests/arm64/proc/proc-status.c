@@ -306,7 +306,9 @@ static void check_exit_race(void) {
         char *text = read_file(path);
         if (text != NULL)
             ok++;
-        else if (errno == ENOENT || errno == ESRCH)
+        // Linux gives EINVAL for the mountinfo of a process whose mount
+        // namespace is already gone.
+        else if (errno == ENOENT || errno == ESRCH || errno == EINVAL)
             gone++;
         else
             CHECK(false, "read %s: %s", path, strerror(errno));
