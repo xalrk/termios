@@ -2,13 +2,29 @@
 """Launcher for termios-remote.
 
 The code lives in termios_remote.py next to this file's resolved path, so
-Python caches its bytecode; compiling it on every start would cost seconds
-in the guest's interpreter.
+its bytecode can be cached; compiling it on every start costs about a second
+in the guest's interpreter. Python in the guest does not write the cache on
+import, so the launcher writes it when it is missing or older than the source.
 """
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+here = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, here)
+
+src = os.path.join(here, "termios_remote.py")
+cached = os.path.join(here, "__pycache__", f"termios_remote.{sys.implementation.cache_tag}.pyc")
+try:
+    stale = os.stat(cached).st_mtime < os.stat(src).st_mtime
+except OSError:
+    stale = True
+if stale and os.access(here, os.W_OK):
+    try:
+        import py_compile
+
+        py_compile.compile(src, cfile=cached, doraise=False, quiet=2)
+    except Exception:
+        pass
 
 from termios_remote import entry  # noqa: E402
 

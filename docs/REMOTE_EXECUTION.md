@@ -37,9 +37,10 @@ ln -sf /usr/local/lib/termios-remote/termios-remote /usr/local/bin/termios-remot
 ```
 
 The launcher loads `termios_remote.py` and `remote-helper.sh` from the directory
-of its resolved path. Keep that directory writable on the first run: Python
-stores the compiled module in `__pycache__` there, which saves about two
-seconds per start in the guest.
+of its resolved path. Keep that directory writable on the first run: the
+launcher stores the compiled module in `__pycache__` there (Python in the guest
+does not write it on import), which saves about one second per start in the
+guest.
 
 ## Set up a build host
 
