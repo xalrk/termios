@@ -1474,8 +1474,11 @@ static int location_data_command(const char *action, int stdout_fd, int stderr_f
         dprintf(stderr_fd, "%s: location data is turned off by TermiOS (safe mode)\n", name);
         return 1;
     }
-    // Permission check point: capability "location", target "data", before
-    // asking; the broker may replace the confirmation below.
+    // The dispatcher has asked the permission broker, which then decides.
+    if (location_data_permission != NULL) {
+        dprintf(stdout_fd, "location data for programs: %s\n", location_data_allowed() ? "on" : "off");
+        return 0;
+    }
     int status = guest_run_ui(120, stderr_fd, name, ^UIViewController *(UIViewController *presenter,
             void (^finish)(int)) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Share your location with programs?"
