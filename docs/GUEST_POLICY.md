@@ -38,6 +38,13 @@ these for URLs (`guest_policy_check_open_url`, `guest_policy_check_preview_url`)
 Shortcuts and files. The URL helpers return the canonical URL, which is the URL
 the prompt showed and the one to open.
 
+On this revision the handlers do not call the broker yet: each marks where
+the call belongs with a `Permission check point` comment, so the levels below
+are stored and shown in settings but no command is refused by them, and status
+5 is reserved. The settings screen, safe mode switch, `termios-permissions`,
+test requests, the mount policy and the preference restrictions described in
+[Host folders and preferences](#host-folders-and-preferences) are active.
+
 A denied request makes the command exit with status 5 ("denied by policy")
 and print `NAME: denied by policy (CAPABILITY TARGET: REASON)` on stderr.
 Programs should not retry a status 5 in a loop: the broker answers repeated
