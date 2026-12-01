@@ -36,6 +36,9 @@ enum OverrideAppearance {
 // the current font preferences; NO if it cannot be worked out.
 + (BOOL)estimateGridForSize:(CGSize)size scale:(CGFloat)scale fontSize:(CGFloat)fontSize
                     columns:(int *)columns rows:(int *)rows;
+// Pastes text as if it came from the clipboard, with the same safeguards
+// (bracketed paste, confirmation), without touching the clipboard.
+- (void)pasteText:(NSString *)text;
 // The find bar for searching the scrollback.
 - (void)showFindBar;
 - (void)hideFindBar;

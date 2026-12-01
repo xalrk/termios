@@ -11,6 +11,7 @@ NSString *const TerminalAllowClipboardReadsKey = @"Allow Clipboard Reads";
 NSString *const TerminalWebGLRendererKey = @"Use WebGL Renderer";
 NSString *const TerminalInlineImagesKey = @"Show Inline Images";
 NSString *const TerminalBellNotificationsKey = @"Notify on Bell in Hidden Sessions";
+NSString *const TerminalConfirmPasteKey = @"Confirm Multi-line Paste";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -160,6 +161,9 @@ static NSDictionary *key(NSString *label, NSString *sends) {
         @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
           @"footer": @"Keeps each session's screen in the app's storage and shows it again after the app is closed; programs do not keep running.",
           @"default": @NO},
+        @{@"key": TerminalConfirmPasteKey, @"title": @"Confirm Multi-line Paste",
+          @"footer": @"Asks before pasting line breaks or control characters into a program that has not turned on bracketed paste, where they would act as typed keys such as Enter.",
+          @"default": @YES},
         @{@"key": TerminalAllowClipboardReadsKey, @"title": @"Programs Can Read Clipboard",
           @"footer": @"Lets programs read the clipboard with OSC 52, as tmux and some editors do for paste. Only while the app is in front. Copying to the clipboard always works.",
           @"default": @NO},

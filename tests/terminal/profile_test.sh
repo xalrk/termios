@@ -32,11 +32,19 @@ got=$(env -i PATH="$PATH" TZ=UTC LANG=en_US.UTF-8 TERMIOS_SESSION_DIR="$dir" sh 
 	printf "%s|%s|%s" "$TZ" "$LANG" "$(pwd)"' sh "$profile")
 check "existing values" "$got" "UTC|en_US.UTF-8|/"
 
+# Stale files of finished sessions are removed; live ones are kept.
+printf 'TZ=UTC\n' > "$dir/session-999999"
+printf 'TZ=UTC\n' > "$dir/session-$$"
+env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '. "$1"' sh "$profile"
+check "stale file" "$( [ -e "$dir/session-999999" ] && echo kept || echo removed)" "removed"
+check "live file" "$( [ -e "$dir/session-$$" ] && echo kept || echo removed)" "kept"
+rm -f "$dir/session-$$"
+
 # No session file: nothing breaks, nothing is left in the environment.
 got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
 	. "$1"
-	printf "%s|%s" "${termios_key-unset}" "${TZ-unset}"' sh "$profile")
-check "no session file" "$got" "unset|unset"
+	printf "%s|%s|%s" "${termios_key-unset}" "${termios_stale-unset}" "${TZ-unset}"' sh "$profile")
+check "no session file" "$got" "unset|unset|unset"
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures failure(s)"
