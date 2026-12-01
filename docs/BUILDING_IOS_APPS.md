@@ -161,8 +161,9 @@ guest pinned in `app/GuestARM64.xcconfig`, installs `clang`, `lld`, `llvm`,
 builds the samples natively in the official `alpine:3.24.2` container. Both
 used Alpine clang 22.1.3 and LLD 22.1.3.
 
-Times for one run, in seconds, device variant (the simulator variant is within
-2 percent):
+Times in seconds for the device variant on a 4-core Neoverse-N2 runner. The
+simulator variant took about the same time, and a second run differed by less
+than 10 percent except for the native `apk add`:
 
 | Step | Native | Guest | Guest / native |
 |---|---:|---:|---:|
@@ -172,15 +173,15 @@ Times for one run, in seconds, device variant (the simulator variant is within
 | Shapes: compile 1 Objective-C and 1 C++ file | 0.15 | 3.59 | 24 |
 | Link, any sample | 0.02 | 0.29 to 0.31 | about 15 |
 | Package: three Python helper runs | 0.14 | 4.0 to 4.3 | about 30 |
-| Whole `ios-app-build` run, Hello | about 0.3 | 6.3 | about 20 |
-| Whole `ios-app-build` run, Lists | about 0.6 | 12.1 | about 20 |
+| Whole `ios-app-build` run, Hello | 0.28 | 6.4 | 23 |
+| Whole `ios-app-build` run, Lists | 0.51 | 12.2 | 24 |
 
 The peak resident set size of the host `ish` process was 161 MiB for Hello,
 165 MiB for Lists and 173 MiB for Shapes, and 111 MiB during `apk add`. Every
 guest process runs inside that one host process.
 
 Every object file, executable, `Info.plist` and `PkgInfo` built in the guest
-was byte-identical to the native build (38 files). Clang and lld ran under the
+was byte-identical to the native build (36 files). Clang and lld ran under the
 interpreter without a crash, hang or unimplemented system call.
 
 On the macOS runner, all six simulator builds from the guest and from the
