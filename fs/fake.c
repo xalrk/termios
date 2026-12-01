@@ -243,6 +243,7 @@ static bool is_bind_mount_point(const char *path, bool ancestors) {
  * host filesystem does not report a birth time. */
 struct host_identity {
     sqlite3_int64 dev, ino, size, mtime_ns, birth_ns;
+    sqlite3_int64 type; // S_IFMT bits; compared, not stored
 };
 static void host_identity(const struct stat *host, int fd, const char *host_path, struct host_identity *id);
 static void bind_meta_put_locked(struct fakefs_db *fs, inode_t inode, const struct host_identity *id);
@@ -355,6 +356,7 @@ static void bind_meta_cache(inode_t inode, const struct host_identity *id) {
 
 static void host_identity(const struct stat *host, int fd, const char *host_path, struct host_identity *id) {
     memset(id, 0, sizeof(*id));
+    id->type = (sqlite3_int64) (host->st_mode & S_IFMT);
     id->dev = (sqlite3_int64) host->st_dev;
     id->ino = (sqlite3_int64) host->st_ino;
     id->size = (sqlite3_int64) host->st_size;
@@ -481,10 +483,17 @@ static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, 
 static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *inode, struct ish_stat *ishstat,
         const struct host_identity *id) {
     struct fakefs_db *fs = &mount->fakefs;
-    if (mount != g_fakefs_mount || *inode == 0 || bind_meta_cached(*inode, id))
+    if (mount != g_fakefs_mount || *inode == 0)
+        return;
+    /* The host has another kind of file at the path, such as a folder where
+     * the entry describes a file; whatever is recorded, it is not the same
+     * file. Links made in the guest are regular files on the host. */
+    bool type_changed = ishstat != NULL && (sqlite3_int64) (ishstat->mode & S_IFMT) != id->type &&
+            !(S_ISLNK(ishstat->mode) && id->type == S_IFREG);
+    if (!type_changed && bind_meta_cached(*inode, id))
         return;
     db_begin_read(fs);
-    enum bind_meta_verdict verdict = bind_meta_verdict_locked(fs, *inode, id);
+    enum bind_meta_verdict verdict = type_changed ? BIND_META_OTHER : bind_meta_verdict_locked(fs, *inode, id);
     db_commit(fs);
     if (verdict == BIND_META_SAME)
         return;
@@ -492,7 +501,8 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
     inode_t old_inode = *inode, new_inode = *inode;
     db_begin_write(fs);
     /* Decide again: another thread may have corrected the entry. */
-    verdict = bind_meta_verdict_locked(fs, *inode, id);
+    if (!type_changed)
+        verdict = bind_meta_verdict_locked(fs, *inode, id);
     if (verdict == BIND_META_OTHER) {
         char old_path[MAX_PATH];
         struct stat host = {0};

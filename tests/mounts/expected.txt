@@ -25,6 +25,7 @@ new_file_mode ok A new file gets 644 under umask 022
 umask ok A new file gets 600 under umask 077
 chown ok chown on the mount
 prepare_later ok Set modes checked in the second session
+prepare_typeflip ok Create a file the host later replaces with a folder
 prepare_occupied ok Put a file in /root/occupied for the second session
 symlink ok Create a symbolic link on the mount and follow it
 symlink_dir ok Symbolic link to a directory
@@ -103,3 +104,4 @@ target_desc ok A mount of a folder inside the mount point's directory shows that
 target_trail ok Trailing slashes on both sides of a mount are ignored
 target_dot ok "." components on both sides of a mount are ignored
 target_dotdot_refused ok A mount point with ".." is refused
+type_change_seen ok A file replaced by a folder on the host is a folder in the guest

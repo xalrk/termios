@@ -124,6 +124,9 @@ wait "$LOCKER"
 # --- Changes made outside the guest between sessions ---
 
 mv "$HOSTDIR/s.sh" "$HOSTDIR/s2.sh"
+# A file the guest has seen becomes a folder.
+rm "$HOSTDIR/typeflip"
+mkdir "$HOSTDIR/typeflip"
 # A file the guest has seen becomes a link out of the folder.
 rm "$HOSTDIR/swap"
 ln -s "$WORK/outside/secret" "$HOSTDIR/swap"

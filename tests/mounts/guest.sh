@@ -106,6 +106,7 @@ t_host_exec_bit() { m=$(stat -c %a $M/hostexec.sh); echo "mode $m"; test "$m" = 
 t_new_file_mode() { (umask 022; echo x > $M/plain) && m=$(stat -c %a $M/plain) && echo "mode $m" && test "$m" = 644; }
 t_umask() { (umask 077; echo x > $M/private) && m=$(stat -c %a $M/private) && echo "mode $m" && test "$m" = 600; }
 t_chown() { chown 1000:1000 $M/a.txt && o=$(stat -c %u:%g $M/a.txt) && echo "$o" && test "$o" = 1000:1000; }
+t_prepare_typeflip() { echo file > $M/typeflip && test -f $M/typeflip && echo "a file for now"; }
 t_prepare_occupied() { mkdir -p /root/occupied && echo keep > /root/occupied/keep && echo prepared; }
 t_prepare_later() { echo m > $M/meta.txt && chmod 600 $M/meta.txt && echo p > $M/persist && chmod 700 $M/persist && echo prepared; }
 
@@ -263,6 +264,7 @@ t_host_edit_visible() { c=$(cat $M/a.txt) && echo "reads '$c'" && test "$c" = ho
 t_host_mtime_visible() { t=$(stat -c %Y $M/hostts) && e=$(cat $M/hostts.expected) && echo "mtime $t expected $e" && test "$t" = "$e"; }
 t_host_lock_seen() { if flock -n $M/hostlock2 true; then echo "lock granted"; return 1; fi; echo "lock refused"; }
 t_git_status_new_session() { cd $M/repo && s=$(git status --porcelain | wc -l) && echo "$s changed" && test "$s" -eq 0; }
+t_type_change_seen() { if [ -d $M/typeflip ] && ls $M/typeflip > /dev/null; then echo "a folder now"; else echo "type: $(stat -c %F $M/typeflip)"; return 1; fi; }
 t_stale_link_contained() { c=$(cat $M/swap 2>&1); echo "reads '$c', link $(readlink $M/swap)"; test "$c" != host-secret && test -L $M/swap; }
 t_busy_mount_point_kept() { c=$(cat /root/occupied/keep 2>&1); echo "keep reads '$c'"; test "$c" = keep && test ! -e /root/occupied/a.txt; }
 t_file_mount_rebound() { c=$(cat $F | tr '\n' ' ') && echo "reads '$c'" && test "$(head -n 1 $F)" = one; }
@@ -283,7 +285,7 @@ elif [ "$PHASE" = 1 ]; then
     for t in write_read many_files nested_dirs append exclusive_create case unicode large sparse mmap_write \
             fsync statfs rename_within rename_replace rename_dir rename_to_guest rename_from_guest \
             rename_other_fs_to_guest rename_between_mounts mv_between_mounts mv_other_fs_to_guest \
-            chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied symlink symlink_dir \
+            chmod_exec host_exec_bit new_file_mode umask chown prepare_later prepare_occupied prepare_typeflip symlink symlink_dir \
             symlink_outside host_symlink host_symlink_escape see_swap hardlink mtime_set mtime_ns mtime_advances mtime_matches_guest_fs \
             flock_guest fcntl_guest ro_read ro_write_refused ro_chmod_refused ro_touch_refused ro_hardlink_refused ro_fchmod_refused ro_file_mode \
             file_mount_read file_mount_append git_init git_commit git_status_mount git_modify \
@@ -294,7 +296,7 @@ elif [ "$PHASE" = 1 ]; then
     done
 else
     for t in mode_persists mode_after_host_rename mode_after_host_recreate host_edit_visible \
-            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained; do
+            host_mtime_visible host_lock_seen git_status_new_session file_mount_rebound busy_mount_point_kept stale_link_contained type_change_seen; do
         check "$t" "t_$t"
     done
 fi
