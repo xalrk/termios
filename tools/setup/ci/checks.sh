@@ -46,6 +46,7 @@ sqlite-queries|sqlite|600|60|sqlite3: 200k-row insert, index, group-by and join
 glibc-hello|glibc-compat|120|10|run a small C program built against glibc
 glibc-jq|glibc-compat|120|10|run Ubuntu's jq (glibc build with its libraries)
 npm-ci-default|node|1800|300|tuning: npm ci of the project with npm's default settings (cold cache)
+npm-ci-tuned|node|1800|300|tuning: npm ci of the project with the profile's ~/.npmrc (cold cache)
 npm-ci-test|node|1800|300|npm ci of a small pure-JavaScript project with the profile's ~/.npmrc (cold cache), then npm test
 npm-ci-warm|node|1800|300|tuning: npm ci again with the profile's ~/.npmrc and a warm cache (prefer-offline)
 pnpm-yarn|node|600|120|pnpm --version and yarn --version
@@ -127,21 +128,13 @@ prepare() {
             cat /root/.ssh/id_ed25519.pub > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
             ;;
         gh-api) [ -s "$ASSETS/gh-token" ] || { echo "no token supplied" >&2; return 1; } ;;
-        npm-ci-test|npm-ci-default) rm -rf "$W/npm-project" /root/.npm; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" ;;
+        npm-ci-test|npm-ci-default|npm-ci-tuned) rm -rf "$W/npm-project" /root/.npm; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" ;;
         npm-ci-warm) rm -rf "$W/npm-project" /root/.npm; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/npm-project" &&
             (cd "$W/npm-project" && npm ci --ignore-scripts > /dev/null) && rm -rf "$W/npm-project/node_modules" ;;
         bun-install-run) rm -rf "$W/bun-project"; mkdir -p "$W" && cp -r "$ASSETS/fixtures/npm-project" "$W/bun-project" && rm -f "$W/bun-project/package-lock.json" ;;
         pip-pure) rm -rf "$W/venv-pure"; mkdir -p "$W" && python3 -m venv "$W/venv-pure" ;;
         pip-wheel) rm -rf "$W/venv-wheel"; mkdir -p "$W" && python3 -m venv "$W/venv-wheel" ;;
         pip-compile|pip-nocompile) rm -rf "$W/venv-$1"; mkdir -p "$W" && python3 -m venv "$W/venv-$1" ;;
-        pip-compile|pip-nocompile)
-            _flag=
-            [ "$1" = pip-nocompile ] && _flag=--no-compile
-            # shellcheck disable=SC2086
-            "$W/venv-$1/bin/pip" install -q --disable-pip-version-check $_flag --require-hashes -r "$ASSETS/fixtures/pip-many-modules.txt" &&
-                for _i in 1 2; do
-                    "$W/venv-$1/bin/python" -c 'import pygments.lexers.python, pygments.formatters.terminal256, pygments.styles' || return 1
-                done && echo "pyc files: $(find "$W/venv-$1" -name '*.pyc' -path '*pygments*' | wc -l)" ;;
         uv-venv) rm -rf "$W/venv-uv"; mkdir -p "$W" ;;
         http-server) mkdir -p "$W/www" && head -c 1048576 /dev/zero | tr '\0' 'x' > "$W/www/blob.txt" ;;
         c-hello) rm -rf "$W/c-hello"; mkdir -p "$W/c-hello" && cp "$ASSETS/fixtures/hello.c" "$W/c-hello/" ;;
@@ -231,7 +224,7 @@ EOF
             : > "$W/empty-npmrc"
             cd "$W/npm-project" && npm ci --ignore-scripts --userconfig "$W/empty-npmrc" ;;
         npm-ci-test) cd "$W/npm-project" && npm ci --ignore-scripts && npm test ;;
-        npm-ci-warm) cd "$W/npm-project" && npm ci --ignore-scripts ;;
+        npm-ci-warm|npm-ci-tuned) cd "$W/npm-project" && npm ci --ignore-scripts ;;
         pnpm-yarn) pnpm --version && yarn --version ;;
         bun-install-run)
             cd "$W/bun-project" && bun install --ignore-scripts &&
@@ -243,13 +236,23 @@ EOF
             "$W/venv-wheel/bin/pip" install -q --disable-pip-version-check --only-binary=:all: --require-hashes -r "$ASSETS/fixtures/pip-wheel.txt" &&
                 "$W/venv-wheel/bin/python" -c 'import markupsafe; print(markupsafe.escape("<ok>"), markupsafe._speedups.__file__.rsplit("/", 1)[1])' ;;
         pip-compile|pip-nocompile)
-            _flag=
-            [ "$1" = pip-nocompile ] && _flag=--no-compile
-            # shellcheck disable=SC2086
-            "$W/venv-$1/bin/pip" install -q --disable-pip-version-check $_flag --require-hashes -r "$ASSETS/fixtures/pip-many-modules.txt" &&
-                for _i in 1 2; do
-                    "$W/venv-$1/bin/python" -c 'import pygments.lexers.python, pygments.formatters.terminal256, pygments.styles' || return 1
-                done && echo "pyc files: $(find "$W/venv-$1" -name '*.pyc' -path '*pygments*' | wc -l)" ;;
+            # Install, then start Python twice with the imports; print each time.
+            python3 - "$W/venv-$1" "$1" "$ASSETS/fixtures/pip-many-modules.txt" <<'PY'
+import subprocess, sys, time
+venv, kind, req = sys.argv[1:4]
+cmd = [venv + '/bin/pip', 'install', '-q', '--disable-pip-version-check', '--require-hashes', '-r', req]
+if kind == 'pip-nocompile':
+    cmd.insert(2, '--no-compile')
+t = time.time()
+subprocess.run(cmd, check=True)
+times = ['install %.1f s' % (time.time() - t)]
+for i in (1, 2):
+    t = time.time()
+    subprocess.run([venv + '/bin/python', '-c', 'import pygments.lexers.python, pygments.formatters.terminal256, pygments.styles'], check=True)
+    times.append('import %d %.1f s' % (i, time.time() - t))
+print(', '.join(times))
+PY
+            ;;
         uv-venv)
             export UV_PYTHON_DOWNLOADS=never
             uv venv -q --python /usr/bin/python3 "$W/venv-uv" &&
