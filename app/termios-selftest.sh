@@ -459,11 +459,14 @@ c_web_loopback_rule() {
     if ! termios web open --headless --session selftest-public https://example.com/ > "$W/cmd.out" 2>&1; then
         skip "no network for a public page: $(head -c 120 "$W/cmd.out")"; return
     fi
-    termios web --session selftest-public goto "$(URL second.html)" > "$W/cmd.out" 2>&1
-    code=$?
+    # The page itself tries to reach the loopback server; an explicit goto by
+    # the guest would be allowed.
+    termios web --session selftest-public eval "location.href = '$(URL second.html)'; 1" > /dev/null 2>&1
+    sleep 2
+    termios web --session selftest-public eval 'location.href' > "$W/cmd.out" 2>&1
     termios web --session selftest-public close > /dev/null 2>&1
-    if [ "$code" -eq 1 ] && grep -q blocked "$W/cmd.out"; then pass "public page cannot load the loopback page"
-    else fail "exit $code: $(head -c 200 "$W/cmd.out")"; fi
+    if grep -q 'example.com' "$W/cmd.out"; then pass "a public page cannot navigate to the loopback page"
+    else fail "the page moved: $(head -c 200 "$W/cmd.out")"; fi
 }
 c_preview() {
     need_server || { skip "no local server"; return; }

@@ -16,6 +16,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,10 @@
 #define WEB_HTML_LIMIT ((NSUInteger) 4 << 20)
 #define WEB_PAGE_MAX_HEIGHT 16384
 #define WEB_IDLE_QUIET 0.5
+#define WEB_MESSAGE_RATE 500
+#define WEB_MESSAGE_BYTES ((NSUInteger) 2 << 20)
+#define WEB_SNAPSHOT_MAX_PIXELS 16384.0
+#define WEB_SNAPSHOT_MAX_AREA (48.0 * 1024 * 1024)
 #define WEB_SLEEP_LIMIT_MS 60000
 
 static NSString *const web_handler_name = @"termiosWeb";
@@ -48,10 +53,61 @@ static NSString *resource_script(NSString *name) {
 
 // --- Session ---
 
+// The window behind the terminal that keeps a headless page rendering. It
+// never becomes key, so typing stays with the terminal, and assistive
+// technologies skip it.
+@interface TermiosHiddenWindow : UIWindow
+@end
+
+@implementation TermiosHiddenWindow
+
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+
+@end
+
+// Blocks loads of literal local addresses (frames, fetch, XHR, WebSocket,
+// images) from pages whose top-level URL is not local. Names that resolve to
+// local addresses are not covered. Compiled once at startup; main thread.
+static WKContentRuleList *local_rules;
+
+void guest_web_prepare(void) {
+    NSArray<NSString *> *hosts = @[@"127\\.", @"10\\.", @"0\\.", @"192\\.168\\.", @"169\\.254\\.",
+            @"172\\.1[6-9]\\.", @"172\\.2[0-9]\\.", @"172\\.3[01]\\.", @"100\\.6[4-9]\\.",
+            @"100\\.[7-9][0-9]\\.", @"100\\.1[01][0-9]\\.", @"100\\.12[0-7]\\.", @"localhost[.]?[:/]",
+            @"[^/:]*\\.localhost[.]?[:/]", @"[^/:]*\\.local[.]?[:/]", @"\\[::1?\\]", @"\\[f[cd]",
+            @"\\[fe[89ab]"];
+    NSMutableArray *patterns = [NSMutableArray array];
+    for (NSString *host in hosts)
+        [patterns addObject:[@"^[a-z]+://" stringByAppendingString:host]];
+    NSMutableArray *rules = [NSMutableArray array];
+    for (NSString *pattern in patterns)
+        [rules addObject:@{@"trigger": @{@"url-filter": pattern, @"unless-top-url": patterns},
+                @"action": @{@"type": @"block"}}];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
+    NSString *encoded = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [WKContentRuleListStore.defaultStore compileContentRuleListForIdentifier:@"termios-local-addresses"
+                encodedContentRuleList:encoded completionHandler:^(WKContentRuleList *list, NSError *error) {
+            if (list == nil)
+                NSLog(@"termios web: local address rules not compiled: %@", error);
+            local_rules = list;
+        }];
+    });
+}
+
 @class TermiosWebSession;
 
+// Page-world messages are untrusted: a page posting more than
+// WEB_MESSAGE_RATE messages or WEB_MESSAGE_BYTES in one second loses its
+// logging for the rest of the session, so it cannot load the main thread.
 @interface TermiosWebHandler : NSObject <WKScriptMessageHandler>
 @property (weak) TermiosWebSession *session;
+@property CFTimeInterval windowStart;
+@property NSUInteger messages;
+@property NSUInteger bytes;
+@property BOOL stopped;
 @end
 
 API_AVAILABLE(ios(14.0))
@@ -89,6 +145,10 @@ API_AVAILABLE(ios(14.0))
 - (void)close;
 - (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame;
 - (void)navigateWith:(void (^)(void))start done:(void (^)(NSString *error))done;
+- (void)loggingStopped;
+@property NSUInteger navigationSerial;
+@property WKContentMode contentMode;
+@property id disconnectObserver;
 @end
 
 // Sessions by name; main thread only.
@@ -99,7 +159,26 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (@available(iOS 14.0, *)) {
+        if (self.stopped)
+            return;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - self.windowStart >= 1) {
+            self.windowStart = now;
+            self.messages = 0;
+            self.bytes = 0;
+        }
+        self.messages++;
+        if ([message.body isKindOfClass:NSDictionary.class]) {
+            for (id value in [message.body allValues])
+                self.bytes += [value isKindOfClass:NSString.class] ? [value length] : 16;
+        }
         TermiosWebSession *session = self.session;
+        if (self.messages > WEB_MESSAGE_RATE || self.bytes > WEB_MESSAGE_BYTES) {
+            self.stopped = YES;
+            [controller removeScriptMessageHandlerForName:message.name contentWorld:WKContentWorld.pageWorld];
+            [session loggingStopped];
+            return;
+        }
         if (session != nil && [message.body isKindOfClass:NSDictionary.class])
             [session received:message.body frame:message.frameInfo];
     }
@@ -135,11 +214,29 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
             [content addUserScript:[[WKUserScript alloc] initWithSource:driver
                     injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES
                    inContentWorld:driver_world()]];
+        if (local_rules != nil)
+            [content addContentRuleList:local_rules];
+        self.contentMode = WKContentModeRecommended;
         self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, viewport.width, viewport.height)
                                           configuration:configuration];
         self.webView.navigationDelegate = self;
         self.webView.UIDelegate = self;
         [self applyUserAgent:userAgent];
+        // A session whose scene goes away (an iPad window closed, or iOS
+        // discarding a background scene) would render nothing; close it.
+        __weak TermiosWebSession *weak = self;
+        self.disconnectObserver = [NSNotificationCenter.defaultCenter
+                addObserverForName:UISceneDidDisconnectNotification object:nil queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification *note) {
+            TermiosWebSession *session = weak;
+            UIScene *scene = note.object;
+            if (session == nil || !(session.window.windowScene == scene ||
+                    session.sheet.view.window.windowScene == scene))
+                return;
+            [session close];
+            if (web_sessions[session.name] == session)
+                [web_sessions removeObjectForKey:session.name];
+        }];
     }
     return self;
 }
@@ -147,23 +244,25 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
 - (void)applyUserAgent:(NSString *)agent {
     if (agent == nil)
         return;
+    // webView.configuration is a copy, so the content mode is applied per
+    // navigation in decidePolicyForNavigationAction:preferences:.
     if ([agent isEqualToString:@"phone"]) {
         self.webView.customUserAgent = nil;
-        self.webView.configuration.defaultWebpagePreferences.preferredContentMode = WKContentModeMobile;
+        self.contentMode = WKContentModeMobile;
     } else if ([agent isEqualToString:@"desktop"]) {
         self.webView.customUserAgent = desktop_user_agent;
-        self.webView.configuration.defaultWebpagePreferences.preferredContentMode = WKContentModeDesktop;
+        self.contentMode = WKContentModeDesktop;
     } else {
         self.webView.customUserAgent = agent;
     }
 }
 
 - (BOOL)shown {
-    return self.sheet != nil;
+    return self.sheet.presentingViewController != nil;
 }
 
 - (NSString *)mode {
-    return self.sheet != nil ? @"shown" : @"headless";
+    return self.shown ? @"shown" : @"headless";
 }
 
 - (UIWindowScene *)scene {
@@ -194,10 +293,15 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
         return NO;
     [self.sheet.presentingViewController dismissViewControllerAnimated:YES completion:nil];
     self.sheet = nil;
+    if (self.window != nil && self.window.windowScene != scene) {
+        self.window.hidden = YES;
+        self.window = nil;
+    }
     if (self.window == nil) {
-        self.window = [[UIWindow alloc] initWithWindowScene:scene];
+        self.window = [[TermiosHiddenWindow alloc] initWithWindowScene:scene];
         self.window.windowLevel = UIWindowLevelNormal - 1;
         self.window.userInteractionEnabled = NO;
+        self.window.accessibilityElementsHidden = YES;
         self.window.rootViewController = [UIViewController new];
     }
     self.window.frame = CGRectMake(0, 0, self.viewport.width, self.viewport.height);
@@ -253,6 +357,13 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
     self.sheet = nil;
     self.window.hidden = YES;
     self.window = nil;
+    // The guest thread may hold the last reference; UIKit objects are let go
+    // here, on the main thread.
+    self.hostLabel = nil;
+    if (self.disconnectObserver != nil) {
+        [NSNotificationCenter.defaultCenter removeObserver:self.disconnectObserver];
+        self.disconnectObserver = nil;
+    }
     if (self.navigationDone != nil) {
         void (^done)(NSString *) = self.navigationDone;
         self.navigationDone = nil;
@@ -286,9 +397,22 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
     }
 }
 
+// Page-supplied values: only strings and numbers are read, and never
+// described in full before shortening.
 static NSString *string_value(id value, NSUInteger limit) {
-    NSString *text = [value isKindOfClass:NSString.class] ? value : [value description] ?: @"";
+    NSString *text = [value isKindOfClass:NSString.class] ? value :
+            [value isKindOfClass:NSNumber.class] ? [value stringValue] : @"";
     return text.length > limit ? [text substringToIndex:limit] : text;
+}
+
+static NSNumber *number_value(id value) {
+    return [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]) ? value : @0;
+}
+
+- (void)loggingStopped {
+    [self append:[@{@"level": @"termios", @"message": @"console and network logging stopped: the page sent too many "
+            "messages", @"origin": @"termios", @"frame": @"main"} mutableCopy] to:self.console console:YES];
+    [self.inflight removeAllObjects];
 }
 
 - (void)received:(NSDictionary *)body frame:(WKFrameInfo *)frame {
@@ -303,8 +427,21 @@ static NSString *string_value(id value, NSUInteger limit) {
                 @"origin": originText, @"frame": frame.isMainFrame ? @"main" : @"sub"} mutableCopy]
                   to:self.console console:YES];
     } else if ([kind isEqualToString:@"request"]) {
-        if (self.inflight.count >= WEB_QUEUE_LIMIT)
-            return;
+        // At the limit the oldest request is forgotten, so a page cannot
+        // stop request logging or wait --idle for good.
+        if (self.inflight.count >= WEB_QUEUE_LIMIT) {
+            NSString *oldest = nil;
+            double started = INFINITY;
+            for (NSString *key in self.inflight) {
+                double value = [self.inflight[key][@"started"] doubleValue];
+                if (value < started) {
+                    started = value;
+                    oldest = key;
+                }
+            }
+            if (oldest != nil)
+                [self.inflight removeObjectForKey:oldest];
+        }
         NSString *identifier = string_value(body[@"id"], 64);
         self.inflight[identifier] = [@{@"type": string_value(body[@"type"], 20),
                 @"method": string_value(body[@"method"], 16), @"url": string_value(body[@"url"], 2048),
@@ -317,16 +454,15 @@ static NSString *string_value(id value, NSUInteger limit) {
         [self.inflight removeObjectForKey:identifier];
         entry[@"duration_ms"] = @((long long) ((CACurrentMediaTime() - [entry[@"started"] doubleValue]) * 1000));
         [entry removeObjectForKey:@"started"];
-        entry[@"status"] = [body[@"status"] isKindOfClass:NSNumber.class] ? body[@"status"] : @0;
+        entry[@"status"] = number_value(body[@"status"]);
         entry[@"error"] = body[@"error"] != nil && body[@"error"] != [NSNull null] ? string_value(body[@"error"], 500) :
                 [NSNull null];
         [self append:entry to:self.network console:NO];
     } else if ([kind isEqualToString:@"resource"]) {
         [self append:[@{@"type": string_value(body[@"type"], 20), @"method": @"GET",
                 @"url": string_value(body[@"url"], 2048),
-                @"status": [body[@"status"] isKindOfClass:NSNumber.class] ? body[@"status"] : @0,
-                @"duration_ms": [body[@"duration_ms"] isKindOfClass:NSNumber.class] ? body[@"duration_ms"] : @0,
-                @"size": [body[@"size"] isKindOfClass:NSNumber.class] ? body[@"size"] : @0} mutableCopy]
+                @"status": number_value(body[@"status"]), @"duration_ms": number_value(body[@"duration_ms"]),
+                @"size": number_value(body[@"size"])} mutableCopy]
                   to:self.network console:NO];
     }
 }
@@ -344,7 +480,26 @@ static NSString *string_value(id value, NSUInteger limit) {
     [self.blocked removeAllObjects];
     self.navigationStarted = CACurrentMediaTime();
     self.navigationDone = done;
+    NSUInteger serial = ++self.navigationSerial;
     start();
+    [self watchNavigation:serial idle:0];
+}
+
+// Same-document navigations (fragments, pushState history) and navigations
+// the policy cancels before they start get no finish or fail callback. The
+// navigation counts as finished once the view has not been loading for two
+// checks in a row.
+- (void)watchNavigation:(NSUInteger)serial idle:(int)idle {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.navigationDone == nil || self.navigationSerial != serial)
+            return;
+        int quiet = self.webView.isLoading ? 0 : idle + 1;
+        if (quiet >= 2) {
+            [self finishNavigation:self.blocked.count > 0 ? @"navigation blocked by policy" : nil];
+            return;
+        }
+        [self watchNavigation:serial idle:quiet];
+    });
 }
 
 - (void)finishNavigation:(NSString *)error {
@@ -358,7 +513,9 @@ static NSString *string_value(id value, NSUInteger limit) {
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
-        decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+        preferences:(WKWebpagePreferences *)preferences
+        decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler {
+    preferences.preferredContentMode = self.contentMode;
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
     bool main_frame = action.targetFrame == nil || action.targetFrame.isMainFrame;
@@ -370,7 +527,21 @@ static NSString *string_value(id value, NSUInteger limit) {
         allowed = false;
     if (!allowed && self.blocked.count < 20)
         [self.blocked addObject:string_value(url.absoluteString, 200)];
-    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel, preferences);
+}
+
+// Camera, microphone and motion requests from the page: WebKit asks the user
+// in a shown session; a headless page has nobody to answer, so it is denied.
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
+    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
+}
+
+- (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
+    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
@@ -416,6 +587,8 @@ static NSString *string_value(id value, NSUInteger limit) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    // Requests of the previous document never answer.
+    [self.inflight removeAllObjects];
     [self updateLabel];
 }
 
@@ -602,13 +775,19 @@ static int web_navigate(TermiosWebSession *session, double timeout, int fd, void
         }];
     });
     if (error == nil) {
+        __block NSArray *blocked = nil;
         guest_on_main(5, ^{
             [session.webView stopLoading];
+            blocked = [session.blocked copy];
         });
         if (guest_cancelled())
             return 1;
-        return web_fail(fd, @"timeout", [NSString stringWithFormat:@"the page did not load within %g s", timeout],
-                GUEST_EXIT_TIMEOUT);
+        NSMutableDictionary *output = [@{@"ok": @NO, @"error": @"timeout", @"session": session.name,
+                @"message": [NSString stringWithFormat:@"the page did not load within %g s", timeout]} mutableCopy];
+        if (blocked.count > 0)
+            output[@"blocked_navigations"] = blocked;
+        guest_print_json(fd, output);
+        return GUEST_EXIT_TIMEOUT;
     }
     NSMutableDictionary *output = [summary mutableCopy];
     bool failed = [error isKindOfClass:NSString.class];
@@ -805,6 +984,7 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
                     @"not-foreground", problem ?: @"no answer from the main thread",
                     problem != nil && [problem hasPrefix:@"too many"] ? 1 : GUEST_EXIT_BACKGROUND);
         return web_navigate(session, timeout > 0 ? timeout : WEB_LOAD_TIMEOUT, stdout_fd, ^(TermiosWebSession *s) {
+            s.localTarget = guest_local_host(url.host);
             [s.webView loadRequest:[NSURLRequest requestWithURL:url]];
         });
     }
@@ -864,6 +1044,10 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         if (!possible)
             return web_fail(stdout_fd, @"no-history", [NSString stringWithFormat:@"cannot go %@", sub], 1);
         return web_navigate(session, timeout > 0 ? timeout : WEB_LOAD_TIMEOUT, stdout_fd, ^(TermiosWebSession *s) {
+            // Each explicit navigation decides again whether the session is a
+            // local one, so a public page reached by goto gets the rule.
+            if (url != nil)
+                s.localTarget = guest_local_host(url.host);
             if (url != nil)
                 [s.webView loadRequest:[NSURLRequest requestWithURL:url]];
             else if ([sub isEqualToString:@"back"])
