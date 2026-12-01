@@ -335,8 +335,10 @@ bool (*user_default_guest_writable)(const char *name);
     [_defaults setObject:fontSize forKey:kPreferenceFontSizeKey];
 }
 
+// Validation runs for values written through /proc/ish/defaults; the
+// settings screen sets the properties directly (its stepper runs 1 to 72).
 - (BOOL)validateFontSize:(id *)value error:(NSError **)error {
-    return [*value isKindOfClass:NSNumber.class];
+    return [*value isKindOfClass:NSNumber.class] && [*value doubleValue] >= 1 && [*value doubleValue] <= 72;
 }
 
 // MARK: fontFamily
@@ -363,7 +365,7 @@ bool (*user_default_guest_writable)(const char *name);
 }
 
 - (BOOL)validateFontFamily:(id *)value error:(NSError **)error {
-    return [*value isKindOfClass:NSString.class];
+    return [*value isKindOfClass:NSString.class] && [*value length] <= 512;
 }
 
 - (NSString *)fontFamilyUserFacingName {
