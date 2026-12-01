@@ -266,15 +266,17 @@ static void check_child(void) {
         free(text);
     }
     kill(child, SIGCONT);
-    struct timespec pause = {0, 300 * 1000000L};
-    nanosleep(&pause, NULL);
-    text = read_file(path);
-    CHECK(text != NULL, "read %s: %s", path, strerror(errno));
-    if (text != NULL) {
-        CHECK(field(text, "State", value, sizeof value) && strcmp(value, "S (sleeping)") == 0,
-                "child blocked in read: State %s", value);
+    // The child goes on to block in read(): wait up to 10 s for "S".
+    struct timespec pause = {0, 50 * 1000000L};
+    bool sleeping = false;
+    value[0] = '\0';
+    for (int i = 0; i < 200 && !sleeping; i++) {
+        nanosleep(&pause, NULL);
+        text = read_file(path);
+        sleeping = text != NULL && field(text, "State", value, sizeof value) && strcmp(value, "S (sleeping)") == 0;
         free(text);
     }
+    CHECK(sleeping, "child blocked in read: State %s", value);
     snprintf(path, sizeof path, "/proc/%d/mountinfo", child);
     text = read_file(path);
     char *own = read_file("/proc/self/mountinfo");
