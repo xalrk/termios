@@ -1040,7 +1040,13 @@ static ssize_t limit_write(struct proc_entry *entry, struct proc_data *buf, off_
         end++;
     if (end == text || *end != '\0' || errno != 0 || value > INT_MAX || text[0] == '-')
         return _EINVAL;
-    atomic_store(limit_for(entry), (unsigned) value);
+    atomic_uint *limit = limit_for(entry);
+    if (limit == &fsnotify_max_host_watches && value > atomic_load(&fsnotify_host_watch_ceiling))
+        return _EINVAL;
+    // A short interval would make the worker rescan without sleeping.
+    if (limit == &fsnotify_host_poll_ms && value < 1000)
+        return _EINVAL;
+    atomic_store(limit, (unsigned) value);
     return buf->size;
 }
 
@@ -1115,6 +1121,7 @@ struct fsnotify_host_target {
 };
 
 atomic_uint fsnotify_max_host_watches = FSNOTIFY_DEFAULT_MAX_HOST_WATCHES;
+atomic_uint fsnotify_host_watch_ceiling = FSNOTIFY_HOST_WATCH_CEILING;
 atomic_uint fsnotify_host_settle_ms = FSNOTIFY_DEFAULT_HOST_SETTLE_MS;
 atomic_uint fsnotify_host_max_delay_ms = FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS;
 atomic_uint fsnotify_host_poll_ms = FSNOTIFY_DEFAULT_HOST_POLL_MS;

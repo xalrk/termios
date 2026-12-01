@@ -237,6 +237,9 @@ void fsnotify_backend_install(void) {
                 cap = 16;
             if (cap < FSNOTIFY_DEFAULT_MAX_HOST_WATCHES)
                 atomic_store(&fsnotify_max_host_watches, (unsigned) cap);
+            // The guest may lower the cap but never raise it past this.
+            if (cap < FSNOTIFY_HOST_WATCH_CEILING)
+                atomic_store(&fsnotify_host_watch_ceiling, (unsigned) atomic_load(&fsnotify_max_host_watches));
         }
         fsnotify_set_host_backend(&apple_backend);
 

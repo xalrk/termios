@@ -105,8 +105,11 @@ mode_guest() {
     guest_run "$TMP/guest-procsys.log" -f "$ROOTFS" /bin/sh -c '
         cd /proc/sys/fs/inotify && cat max_queued_events max_user_instances max_user_watches
         echo 100 > max_queued_events && cat max_queued_events
-        { echo bad > max_queued_events; } 2>/dev/null || echo rejected'
-    if printf '16384\n128\n65536\n100\nrejected\n' | cmp -s - "$TMP/guest-procsys.log"; then
+        { echo bad > max_queued_events; } 2>/dev/null || echo rejected
+        { echo 100000 > max_host_watches; } 2>/dev/null || echo ceiling
+        echo 16 > max_host_watches && cat max_host_watches
+        { echo 0 > host_poll_ms; } 2>/dev/null || echo too-short'
+    if printf '16384\n128\n65536\n100\nrejected\nceiling\n16\ntoo-short\n' | cmp -s - "$TMP/guest-procsys.log"; then
         echo "proc/sys/fs/inotify: ok"
     else
         echo "proc/sys/fs/inotify: FAILED"; cat "$TMP/guest-procsys.log"; status=1

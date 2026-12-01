@@ -169,6 +169,11 @@ extern const struct fsnotify_host_backend fsnotify_linux_backend;
 #define FSNOTIFY_DEFAULT_HOST_SETTLE_MS 50
 #define FSNOTIFY_DEFAULT_HOST_MAX_DELAY_MS 250
 #define FSNOTIFY_DEFAULT_HOST_POLL_MS 30000
+// Writes to max_host_watches above this are refused: each host watch holds a
+// host descriptor, and the guest must not be able to use up the app's. A
+// backend lowers it at install to what the process can afford.
+#define FSNOTIFY_HOST_WATCH_CEILING 1024
+extern atomic_uint fsnotify_host_watch_ceiling;
 extern atomic_uint fsnotify_max_host_watches;
 extern atomic_uint fsnotify_host_settle_ms;
 extern atomic_uint fsnotify_host_max_delay_ms;
