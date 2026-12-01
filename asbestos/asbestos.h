@@ -104,6 +104,9 @@ struct fiber_block {
     struct list jetsam;
     bool is_jetsam;
 
+#ifdef ISH_PROFILE_COUNTERS
+    unsigned char exit_kind; // how the block leaves; see prof_block_exit_kind
+#endif
 #ifdef ISH_JIT
     uint32_t *native_link[2];
     uint32_t native_link_orig[2];

@@ -992,6 +992,27 @@ static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_blo
 #endif // !DISABLE_BLOCK_CHAINING
 #endif // GUEST_ARM64
 
+#ifdef ISH_PROFILE_COUNTERS
+extern void gadget_ret(void);
+extern void gadget_branch_reg(void);
+extern void gadget_branch_link_reg(void);
+// Classify a finished block by its terminator. Indirect terminators are found
+// by scanning the stream backwards for their gadget address; blocks with a
+// patchable jump slot end in a direct branch.
+static unsigned char prof_block_exit_kind(struct fiber_block *block, unsigned size) {
+    for (unsigned i = size; i-- > 0 && size - i <= 8;) {
+        unsigned long word = block->code[i];
+        if (word == (unsigned long) gadget_ret)
+            return PROF_EXIT_RET;
+        if (word == (unsigned long) gadget_branch_reg)
+            return PROF_EXIT_BR;
+        if (word == (unsigned long) gadget_branch_link_reg)
+            return PROF_EXIT_BLR;
+    }
+    return block->jump_ip[0] != NULL ? PROF_EXIT_DIRECT : PROF_EXIT_OTHER;
+}
+#endif
+
 static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
     struct gen_state state;
     TRACE("%d %08x --- compiling:\n", current_pid(), ip);
@@ -1041,6 +1062,9 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
         ARM64_BLOCK_STAT_INC(arm64_block_stats_jump1);
 #endif
     state.block->used = state.capacity;
+#ifdef ISH_PROFILE_COUNTERS
+    state.block->exit_kind = prof_block_exit_kind(state.block, state.size);
+#endif
 #ifdef ISH_JIT
     jit_block(state.block, units);
 #endif
@@ -1220,6 +1244,10 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_hits);
         }
         struct fiber_block *last_block = frame->last_block;
+#ifdef ISH_PROFILE_COUNTERS
+        if (last_block != NULL)
+            prof_add(last_block->exit_kind, 1);
+#endif
         if (last_block != NULL &&
                 !last_block->is_jetsam && !block->is_jetsam &&
 #ifdef GUEST_ARM64

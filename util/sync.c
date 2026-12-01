@@ -171,6 +171,11 @@ static const char *const prof_counter_names[PROF_COUNT] = {
     [PROF_WRLOCK_WAITS] = "wrlock_waits",
     [PROF_WRLOCK_SPINS] = "wrlock_spins",
     [PROF_WRLOCK_WAIT_NS] = "wrlock_wait_ns",
+    [PROF_EXIT_RET] = "dispatch_after_ret",
+    [PROF_EXIT_BR] = "dispatch_after_br",
+    [PROF_EXIT_BLR] = "dispatch_after_blr",
+    [PROF_EXIT_DIRECT] = "dispatch_after_direct",
+    [PROF_EXIT_OTHER] = "dispatch_after_other",
 };
 
 #define PROF_SYSCALLS 512
