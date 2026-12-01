@@ -66,6 +66,10 @@ struct hb_ssh_pubkey {
 };
 // 0, or -1 for a malformed or unknown blob.
 int hb_ssh_parse_pubkey(const uint8_t *blob, size_t len, struct hb_ssh_pubkey *out);
+// PKCS#1 RSAPublicKey DER (SEQUENCE of INTEGER n, INTEGER e) from the SSH
+// mpints, for SecKeyCreateWithData. 0, or -1 when out is too small.
+int hb_rsa_public_der(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len,
+        uint8_t *out, size_t cap, size_t *out_len);
 // Splits an SSH signature blob into algorithm name and signature bytes.
 int hb_ssh_parse_signature(const uint8_t *blob, size_t len, char *algorithm, size_t cap,
         const uint8_t **sig, size_t *sig_len);

@@ -331,6 +331,61 @@ int hb_ssh_parse_pubkey(const uint8_t *blob, size_t len, struct hb_ssh_pubkey *o
     return -1;
 }
 
+static size_t der_header(uint8_t *out, uint8_t tag, size_t len) {
+    out[0] = tag;
+    if (len < 0x80) {
+        out[1] = (uint8_t) len;
+        return 2;
+    }
+    if (len < 0x100) {
+        out[1] = 0x81;
+        out[2] = (uint8_t) len;
+        return 3;
+    }
+    out[1] = 0x82;
+    out[2] = (uint8_t) (len >> 8);
+    out[3] = (uint8_t) len;
+    return 4;
+}
+
+static size_t der_unsigned_size(const uint8_t *be, size_t len, size_t *strip, size_t *pad) {
+    *strip = 0;
+    while (*strip + 1 < len && be[*strip] == 0)
+        (*strip)++;
+    *pad = (be[*strip] & 0x80) ? 1 : 0;
+    size_t body = len - *strip + *pad;
+    return (body < 0x80 ? 2 : body < 0x100 ? 3 : 4) + body;
+}
+
+static size_t der_put_unsigned(uint8_t *out, const uint8_t *be, size_t len) {
+    size_t strip, pad;
+    der_unsigned_size(be, len, &strip, &pad);
+    size_t body = len - strip + pad;
+    size_t o = der_header(out, 0x02, body);
+    if (pad)
+        out[o++] = 0;
+    memcpy(out + o, be + strip, len - strip);
+    return o + len - strip;
+}
+
+int hb_rsa_public_der(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len,
+        uint8_t *out, size_t cap, size_t *out_len) {
+    if (n_len == 0 || e_len == 0 || n_len > 2048 || e_len > 64)
+        return -1;
+    size_t strip, pad;
+    size_t body = der_unsigned_size(n, n_len, &strip, &pad) + der_unsigned_size(e, e_len, &strip, &pad);
+    if (body > 0xffff)
+        return -1;
+    size_t header = body < 0x80 ? 2 : body < 0x100 ? 3 : 4;
+    if (header + body > cap)
+        return -1;
+    size_t o = der_header(out, 0x30, body);
+    o += der_put_unsigned(out + o, n, n_len);
+    o += der_put_unsigned(out + o, e, e_len);
+    *out_len = o;
+    return 0;
+}
+
 int hb_ssh_parse_signature(const uint8_t *blob, size_t len, char *algorithm, size_t cap,
         const uint8_t **sig, size_t *sig_len) {
     struct reader r = {blob, len};

@@ -193,6 +193,19 @@ static void test_blobs(void) {
     o += ssh_put_string(rsa + o, "\x01\x00\x01", 3);
     o += ssh_put_string(rsa + o, "\x00\xc0\xff\xee", 4);
     CHECK(hb_ssh_parse_pubkey(rsa, o, &k) == 0 && k.a_len == 3 && k.b_len == 4, "rsa");
+    uint8_t der[600];
+    size_t der_len;
+    CHECK(hb_rsa_public_der(k.b, k.b_len, k.a, k.a_len, der, sizeof(der), &der_len) == 0, "rsa der");
+    // n 00 c0 ff ee: the leading zero is stripped, then one is added back for the high bit.
+    static const uint8_t want[] = {0x30, 0x0b, 0x02, 0x04, 0x00, 0xc0, 0xff, 0xee, 0x02, 0x03, 0x01, 0x00, 0x01};
+    CHECK(der_len == sizeof(want) && memcmp(der, want, der_len) == 0, "rsa der bytes (%zu)", der_len);
+    uint8_t big_n[257];
+    big_n[0] = 0;
+    memset(big_n + 1, 0xab, 256);
+    CHECK(hb_rsa_public_der(big_n, 257, k.a, k.a_len, der, sizeof(der), &der_len) == 0, "2048-bit");
+    CHECK(der[0] == 0x30 && der[1] == 0x82 && der[4] == 0x02 && der[5] == 0x82 && der[6] == 0x01 && der[7] == 0x01 &&
+            der[8] == 0x00 && der[9] == 0xab && der_len == 4 + 4 + 257 + 5, "2048-bit layout (%zu)", der_len);
+    CHECK(hb_rsa_public_der(big_n, 257, k.a, k.a_len, der, 100, &der_len) < 0, "too small");
     o = ssh_put_string(rsa, "ssh-dss", 7);
     CHECK(hb_ssh_parse_pubkey(rsa, o, &k) < 0, "unknown type");
 }
