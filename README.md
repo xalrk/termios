@@ -1,4 +1,9 @@
-# Termios
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/termios-wordmark-dark.svg">
+    <img src="docs/images/termios-wordmark-light.svg" alt="Termios" width="440">
+  </picture>
+</h1>
 
 Termios is a Linux terminal for iPhone and iPad. It runs an AArch64 Alpine Linux userland inside an ordinary iOS app, with no virtual machine, jailbreak or JIT.
 
@@ -135,3 +140,5 @@ Termios builds on the work of the ios-linuxkit and iSH authors. The [ios-linuxki
 ## Licence
 
 Termios contains work derived from [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), which is itself derived from [ish-app/ish](https://github.com/ish-app/ish) and its dependencies, and is distributed under the same terms: the GNU General Public License version 3 with the additional terms in [LICENSE.IOS](LICENSE.IOS). See [LICENSE.md](LICENSE.md) and [`docs/legacy/`](docs/legacy/).
+
+The Termios wordmark is drawn from a modified [Major Mono Display](https://fonts.google.com/specimen/Major+Mono+Display), a typeface licensed under the SIL Open Font License 1.1.
