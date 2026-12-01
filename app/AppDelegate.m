@@ -38,6 +38,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestCommands.h"
 #import "KeepAlive.h"
+#import "FsnotifyBackend.h"
 #import "GuestPolicy.h"
 #import "NativeProgram.h"
 #endif
@@ -201,6 +202,7 @@ static int bootError;
     guest_commands_init();
     guest_policy_init();
     native_programs_init();
+    fsnotify_backend_install();
 #endif
     
     // Register clipboard device driver and create device node for it
