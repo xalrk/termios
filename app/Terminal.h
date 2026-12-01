@@ -73,6 +73,8 @@ void TerminalPostGuestNotification(NSString *title, NSString *body);
 @property (readonly) int progressState;
 @property (readonly) int progressValue;
 @property (readonly) BOOL hasPromptMarks;
+// Counts writes to the screen, to tell whether a saved screen is stale.
+@property (readonly) NSUInteger outputCount;
 
 // Scrolls to the previous (-1) or next (1) shell prompt.
 - (void)jumpToPrompt:(int)direction;

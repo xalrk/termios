@@ -46,6 +46,7 @@ typedef struct linux_tty *tty_t;
 @property int progressState;
 @property int progressValue;
 @property BOOL hasPromptMarks;
+@property NSUInteger outputCount;
 @property (nonatomic) NSUInteger windowSizeRequestID;
 // Input the tty could not take yet; main thread only
 @property (nonatomic) NSMutableData *pendingInput;
@@ -678,6 +679,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
 #endif
 
     [self rememberOutput:data];
+    self.outputCount++;
     NSString *dataString = [[NSString alloc] initWithBytes:data.bytes length:data.length encoding:NSISOLatin1StringEncoding];
     NSUInteger generation = self.outputGeneration;
     // The xterm.js bridge returns a promise that settles when the data has

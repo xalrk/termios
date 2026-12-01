@@ -6,6 +6,7 @@
 #import "TerminalKeySpec.h"
 
 NSString *const TerminalKeyBarDefaultsKey = @"Key Bar";
+NSString *const TerminalRestoreScreensKey = @"Restore Terminal Screens";
 
 static const NSUInteger kMaximumKeys = 48;
 static const NSUInteger kMaximumLabelLength = 8;
@@ -84,6 +85,82 @@ static NSDictionary *key(NSString *label, NSString *sends) {
 }
 
 @end
+
+#pragma mark Terminal settings
+
+@interface TerminalSettingsViewController ()
+@property NSArray<NSDictionary *> *switches;
+@end
+
+@implementation TerminalSettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Terminal";
+    // key, title, footer, default
+    self.switches = @[
+        @{@"key": TerminalRestoreScreensKey, @"title": @"Restore Screens",
+          @"footer": @"Saves each session's screen and recent scrollback in the app's storage and shows it again after the app is closed. Programs do not keep running.",
+          @"default": @YES},
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1 + (NSInteger) self.switches.count;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0)
+        return @"The scrolling keys in the bar above the keyboard.";
+    return self.switches[(NSUInteger) section - 1][@"footer"];
+}
+
+- (BOOL)switchValue:(NSDictionary *)item {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:item[@"key"]];
+    return value == nil ? [item[@"default"] boolValue] : [value boolValue];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    if (indexPath.section == 0) {
+        cell.textLabel.text = @"Key Bar";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    NSDictionary *item = self.switches[(NSUInteger) indexPath.section - 1];
+    cell.textLabel.text = item[@"title"];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UISwitch *toggle = [UISwitch new];
+    toggle.on = [self switchValue:item];
+    toggle.tag = indexPath.section - 1;
+    [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
+    cell.accessoryView = toggle;
+    return cell;
+}
+
+- (void)toggle:(UISwitch *)toggle {
+    if (toggle.tag < 0 || (NSUInteger) toggle.tag >= self.switches.count)
+        return;
+    [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:self.switches[(NSUInteger) toggle.tag][@"key"]];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0)
+        [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
+}
+
+@end
+
+#pragma mark Key bar editor
 
 @interface TerminalKeyBarViewController ()
 @property NSMutableArray<NSDictionary<NSString *, NSString *> *> *keys;

@@ -27,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 // A program's title from the previous run, shown until it sets a new one.
 @property (nullable, copy) NSString *restoredTitle;
 @property (readonly) NSString *displayTitle;
+// The terminal's outputCount when its screen was last saved.
+@property NSUInteger savedOutputCount;
 
 @end
 

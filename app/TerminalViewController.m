@@ -70,6 +70,7 @@
 @property TerminalSessionStrip *sessionStrip;
 @property NSLayoutConstraint *sessionStripHeight;
 @property BOOL sessionStripReloadPending;
+@property NSTimer *saveTimer;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -119,6 +120,7 @@
                  object:nil];
     [self installExtraKeys];
     [self installSessionStrip];
+    [self startPeriodicSaves];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
                                                name:TerminalDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)
@@ -607,16 +609,41 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
     return [self.snapshotDirectory URLByAppendingPathComponent:[session.identifier stringByAppendingPathExtension:@"txt"]];
 }
 
+static BOOL restoreScreensEnabled(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:TerminalRestoreScreensKey];
+    return value == nil ? YES : [value boolValue];
+}
+
 - (void)sceneDidEnterBackground:(NSNotification *)notification {
     if (notification.object != self.view.window.windowScene)
         return;
-    [self saveSessions];
+    [self saveSessionsChangedOnly:NO];
 }
 
-- (void)saveSessions {
+// While the app is in use, screens that changed are saved every 30 seconds,
+// so a crash or a kill without a background step loses little.
+- (void)startPeriodicSaves {
+    __weak TerminalViewController *weakSelf = self;
+    self.saveTimer = [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *timer) {
+        TerminalViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            [timer invalidate];
+            return;
+        }
+        if (strongSelf.view.window.windowScene.activationState == UISceneActivationStateForegroundActive)
+            [strongSelf saveSessionsChangedOnly:YES];
+    }];
+    self.saveTimer.tolerance = 10;
+}
+
+- (void)saveSessionsChangedOnly:(BOOL)changedOnly {
     if (self.sessions.count == 0)
         return;
     NSURL *directory = self.snapshotDirectory;
+    if (!restoreScreensEnabled()) {
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        return;
+    }
     [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
     NSMutableArray *entries = [NSMutableArray new];
     for (TerminalSession *session in self.sessions) {
@@ -635,10 +662,21 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
         [application endBackgroundTask:task];
         task = UIBackgroundTaskInvalid;
     }];
-    __block NSUInteger remaining = self.sessions.count;
+    NSMutableArray<TerminalSession *> *changed = [NSMutableArray new];
     for (TerminalSession *session in self.sessions) {
+        if (!changedOnly || session.terminal.outputCount != session.savedOutputCount)
+            [changed addObject:session];
+    }
+    if (changed.count == 0) {
+        [application endBackgroundTask:task];
+        return;
+    }
+    __block NSUInteger remaining = changed.count;
+    for (TerminalSession *session in changed) {
         NSURL *url = [self snapshotURLForSession:session];
+        NSUInteger outputCount = session.terminal.outputCount;
         [session.terminal serializeWithScrollback:kSnapshotScrollback completion:^(NSString *snapshot) {
+            session.savedOutputCount = outputCount;
             NSData *data = [snapshot dataUsingEncoding:NSUTF8StringEncoding];
             if (data.length > 0 && data.length <= kSnapshotLimit)
                 [data writeToURL:url options:options error:nil];
@@ -660,6 +698,11 @@ static const NSUInteger kSnapshotLimit = 4 * 1024 * 1024;
     if (directory == nil || [restored containsObject:directory.path])
         return NO;
     [restored addObject:directory.path];
+    if (!restoreScreensEnabled()) {
+        [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        [NSFileManager.defaultManager removeItemAtURL:[directory URLByAppendingPathExtension:@"txt"] error:nil];
+        return NO;
+    }
 
     NSData *indexData = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"index.json"]];
     NSDictionary *index = indexData ? [NSJSONSerialization JSONObjectWithData:indexData options:0 error:nil] : nil;

@@ -104,7 +104,7 @@
     } else if (cell == self.mountsCell) {
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.keyBarCell) {
-        [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
+        [self.navigationController pushViewController:[TerminalSettingsViewController new] animated:YES];
     } else if (cell == self.exportContainerCell) {
         // copy the files to the app container so they can be extracted from iTunes file sharing
         NSURL *container = ContainerURL();
