@@ -33,6 +33,10 @@ on:
         description: Round-robin repetitions per build in the bisect job (after one warm-up)
         required: false
         default: '2'
+      teeth_refs:
+        description: Space-separated REF or REF+PATCH builds to run test-arm64-code-patch against (runs only that job)
+        required: false
+        default: ''
       upstream_repeat:
         description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
         required: false
@@ -45,7 +49,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.bisect_only }}-${{ inputs.upstream_repeat }}
+  group: linux-profile-${{ github.ref }}-${{ inputs.bisect_refs }}-${{ inputs.bisect_only }}-${{ inputs.teeth_refs }}-${{ inputs.upstream_repeat }}
   cancel-in-progress: true
 
 env:
@@ -68,7 +72,7 @@ env:
 
 jobs:
   profile:
-    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs && !inputs.teeth_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -199,7 +203,7 @@ jobs:
           retention-days: 7
 
   ab:
-    if: ${{ !inputs.bisect_refs }}
+    if: ${{ !inputs.bisect_refs && !inputs.teeth_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -335,7 +339,7 @@ jobs:
           retention-days: 30
 
   attribution:
-    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs }}
+    if: ${{ (!inputs.upstream_repeat || inputs.upstream_repeat == '0') && !inputs.bisect_refs && !inputs.teeth_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
@@ -401,7 +405,7 @@ jobs:
           retention-days: 30
 
   bisect:
-    if: ${{ inputs.bisect_refs != '' && inputs.bisect_refs != null }}
+    if: ${{ inputs.bisect_refs != '' && inputs.bisect_refs != null && !inputs.teeth_refs }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -462,6 +466,82 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-profile-bisect
+          path: profile-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  teeth:
+    # Runs test-arm64-code-patch from this checkout against other builds, for
+    # example this commit with a fix undone (REF+PATCH, a patch from
+    # tests/profile/patches), to check that the test notices. Results are
+    # reported, not enforced.
+    if: ${{ inputs.teeth_refs != '' && inputs.teeth_refs != null }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils
+
+      - name: Build each ref and a guest
+        env:
+          REFS: ${{ inputs.teeth_refs }}
+        run: |
+          meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
+          ninja -C build-arm64-linux tools/fakefsify
+          for spec in $REFS; do
+            ref="${spec%%+*}"
+            patch=""; [ "$spec" != "$ref" ] && patch="${spec#*+}"
+            label="$(git rev-parse --short "$ref")${patch:++$patch}"
+            git worktree add --detach "$RUNNER_TEMP/wt-$label" "$ref"
+            if [ -n "$patch" ]; then
+              git -C "$RUNNER_TEMP/wt-$label" apply "$GITHUB_WORKSPACE/tests/profile/patches/$patch.patch"
+            fi
+            (cd "$RUNNER_TEMP/wt-$label" && git submodule update --init --recursive >/dev/null &&
+              meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
+            echo "$label=$RUNNER_TEMP/wt-$label/build/ish" >> "$RUNNER_TEMP/bins.txt"
+          done
+          url="$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)"
+          sha="$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "https://$url"
+          echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
+
+      - name: Run the test against each build
+        run: |
+          mkdir -p "$OUT"
+          while IFS='=' read -r label bin; do
+            for round in 1 2 3; do
+              if RUNS=4 ISH_BIN="$bin" ROOTFS="$RUNNER_TEMP/fakefs" CC=clang \
+                  bash tests/arm64/codepatch/run-code-patch.sh >"$OUT/teeth-$label-$round.log" 2>&1; then
+                r=PASS
+              else
+                r="FAIL: $(grep -m1 -E 'FAIL|iteration|failed' "$OUT/teeth-$label-$round.log")"
+              fi
+              echo "$label round $round: $r" | tee -a "$OUT/teeth.txt"
+            done
+          done < "$RUNNER_TEMP/bins.txt"
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## code-patch against other builds"; echo; echo '```'; cat "$OUT/teeth.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-profile-teeth
           path: profile-out
           if-no-files-found: warn
           retention-days: 30
