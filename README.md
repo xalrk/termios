@@ -29,7 +29,7 @@ What this fork adds to ios-linuxkit:
 - [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
 - the [host bus](docs/HOST_BUS.md): the kernel side, the `termios bus` client and an SSH key agent shim; the app does not use it yet;
 - the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios jit` front end for `tsc` and esbuild; the app side is not built yet;
-- [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources;
+- [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources, and wrapping static web apps as iOS apps;
 - a [self-test](docs/SELFTEST.md), `termios selftest`, that checks what works on a device;
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
 - [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
