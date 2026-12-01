@@ -154,6 +154,8 @@ static int notify_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = guest_string(title);
+        // A fixed subtitle marks the notification as coming from the guest.
+        content.subtitle = @"From a Linux program";
         content.body = [words componentsJoinedByString:@" "];
         content.sound = UNNotificationSound.defaultSound;
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString

@@ -118,7 +118,8 @@ termios notify [-t TITLE] MESSAGE...
 ```
 
 Posts a local notification with the words of `MESSAGE` as its body and
-`TITLE` as its title (default `TermiOS`). The first use asks for permission to
+`TITLE` as its title (default `TermiOS`). The fixed subtitle "From a Linux
+program" marks its origin. The first use asks for permission to
 show notifications. Notifications appear while TermiOS is in the foreground as
 well. The command returns 0 once the notification is scheduled, 1 when
 notifications are not allowed or the system reports an error, and 2 for a
@@ -204,7 +205,11 @@ termios dialog input [-T SECONDS] [-d DEFAULT] MESSAGE...
 termios dialog choose [-T SECONDS] MESSAGE OPTION...
 ```
 
-Shows a native alert and waits for the answer.
+Shows a native alert and waits for the answer. The alert's title is always
+"A Linux program asks"; the message appears in its body, shortened to 500
+characters and without control or bidirectional formatting characters, and
+choices are shortened to 100 characters. Return does not answer Yes. TermiOS
+itself never asks for permissions in an alert with that title.
 
 | Form | Result |
 |---|---|
@@ -275,7 +280,10 @@ Shortcuts returns as the `result` parameter of its success callback.
 | 3 | TermiOS was not in the foreground. |
 | 4 | No callback within `SECONDS` (default 120). |
 
-Only text output comes back. A shortcut that should return a result has to end
+Only text output comes back. It is limited to 1 MiB, and when the guest's
+stdout is a terminal, control characters other than newline and tab are
+removed, since the output can come from anywhere the shortcut fetched it.
+Callbacks with an outcome other than success, cancel or error are ignored. A shortcut that should return a result has to end
 with an action that outputs text, such as Stop and Output. While Shortcuts is
 in front, TermiOS keeps running only if `termios keepalive` is on; otherwise
 the waiting command resumes when TermiOS returns.

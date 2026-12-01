@@ -59,15 +59,19 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 
         int status = guest_run_ui(timeout, stderr_fd, name,
                 ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:message message:nil
+            // A fixed title marks the alert as coming from a guest program; the
+            // guest's text goes in the body, shortened and without control or
+            // bidirectional formatting characters.
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"A Linux program asks"
+                                                                           message:guest_clean_text(message, true, 500)
                                                                     preferredStyle:UIAlertControllerStyleAlert];
             if (confirm) {
                 [alert addAction:[UIAlertAction actionWithTitle:@"No" style:UIAlertActionStyleCancel
                                                         handler:^(UIAlertAction *action) { finish(1); }]];
                 UIAlertAction *yes = [UIAlertAction actionWithTitle:@"Yes" style:UIAlertActionStyleDefault
                                                             handler:^(UIAlertAction *action) { finish(0); }];
+                // No preferred action: Return must not answer Yes.
                 [alert addAction:yes];
-                alert.preferredAction = yes;
             } else if (input) {
                 [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
                     field.text = defaultText;
@@ -84,7 +88,8 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 alert.preferredAction = ok;
             } else {
                 for (NSString *option in options) {
-                    [alert addAction:[UIAlertAction actionWithTitle:option style:UIAlertActionStyleDefault
+                    [alert addAction:[UIAlertAction actionWithTitle:guest_clean_text(option, true, 100)
+                                                              style:UIAlertActionStyleDefault
                                                             handler:^(UIAlertAction *action) {
                         answer = option;
                         finish(0);
