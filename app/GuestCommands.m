@@ -224,6 +224,8 @@ static const struct {
     {"termios-notify", notify_main},
     {"termios-keepalive", keepalive_main},
     {"termios-info", guest_info_main},
+    {"termios-share", guest_share_main},
+    {"termios-open-in", guest_open_in_main},
 };
 
 void guest_commands_init(void) {

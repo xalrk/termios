@@ -116,6 +116,36 @@ process runs:
 cat /dev/location > /dev/null &
 ```
 
+## termios-share
+
+```sh
+termios-share [-t TITLE] [FILE...]
+some-command | termios-share
+```
+
+Presents the system share sheet for the named files, or for the text read from
+stdin when no file is given. `TITLE` becomes the subject where the receiving
+app uses one, such as Mail. Each file is copied through the guest filesystem to
+a temporary file that is removed when the sheet closes. Text from stdin is
+limited to 16 MiB, and the terminal itself cannot be read as stdin, so text has
+to come from a pipe or a redirection.
+
+The command returns 0 when the user completed a share action and 1 when the
+sheet was cancelled. A missing or unreadable file is a usage error (2), and 3
+means TermiOS was not in the foreground.
+
+## termios-open-in
+
+```sh
+termios-open-in FILE
+```
+
+Presents the system menu of apps that can open the file, and hands a copy of
+it to the app the user picks. The command returns 0 once the file is being
+sent, 1 when the menu was dismissed or no installed app can open the file, 2
+for a missing file and 3 when TermiOS was not in the foreground. The temporary
+copy is kept for up to a minute so the receiving app can read it.
+
 ## Clipboard
 
 The terminal already exposes the iOS clipboard as the device `/dev/clipboard`,
