@@ -242,7 +242,8 @@ def parse(data):
 
 def checks(info, platform):
     paths = {d["path"] for d in info["dylibs"]}
-    unbound = [name for name, lib in info["imports"] if lib not in paths]
+    # Weak lookup is how weak definitions such as C++ operator new are bound.
+    unbound = [name for name, lib in info["imports"] if lib not in paths and lib != "weak-lookup"]
     return {
         "arm64": info["cputype"] == hex(CPU_TYPE_ARM64),
         "MH_EXECUTE": info["filetype"] == "MH_EXECUTE",
@@ -257,7 +258,7 @@ def checks(info, platform):
         "links UIKit": "/System/Library/Frameworks/UIKit.framework/UIKit" in paths,
         "__PAGEZERO segment": "__PAGEZERO" in info["segments"],
         "Objective-C class list": bool(info["objc_classes"]),
-        "every import bound to a linked library": not unbound,
+        "every import bound to a linked library or weak lookup": not unbound,
         "not encrypted": not info.get("encrypted", False),
         "at least 256 bytes free after load commands": info.get("header_free_bytes", 0) >= 256,
     }
@@ -331,6 +332,10 @@ def main(argv=None):
                 print("  signature: none")
             for name, ok in results.items():
                 print(("  PASS " if ok else "  FAIL ") + name)
+            paths = {d["path"] for d in info["dylibs"]} | {"weak-lookup"}
+            for name, lib in info["imports"]:
+                if lib not in paths:
+                    print(f"  unbound import {name}: {lib}")
         if not all(results.values()):
             status = 1
     return status

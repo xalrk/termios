@@ -161,6 +161,13 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.run_main(build(pie=False)), 1)
         self.assertEqual(self.run_main(build(filetype=6)), 1)
 
+    def test_weak_lookup_import_passes_and_flat_lookup_fails(self):
+        info = macho_check.parse(build())
+        info["imports"].append(("__Znwm", "weak-lookup"))
+        self.assertTrue(macho_check.checks(info, "ios")["every import bound to a linked library or weak lookup"])
+        info["imports"].append(("_missing", "flat-lookup"))
+        self.assertFalse(macho_check.checks(info, "ios")["every import bound to a linked library or weak lookup"])
+
     def test_json_output(self):
         self.assertEqual(self.run_main(build(), "--json"), 0)
 
