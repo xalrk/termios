@@ -14,7 +14,10 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 test "$(uname -m)" = aarch64 || { echo 'native AArch64 oracle required' >&2; exit 1; }
 test -x "$ISH_BIN" || { echo "missing ish binary: $ISH_BIN" >&2; exit 1; }
-mkdir -p "$TMP/root/tmp"
+mkdir -p "$TMP/root/tmp" "$TMP/root/proc"
+# iSH started with SIGUSR1 blocked, as inside an app that starts guest
+# processes from a GCD worker thread.
+"$CC" -O2 -Wall "$HERE/host_block_sigusr1.c" -o "$TMP/block-sigusr1"
 failed=0
 
 build() {
@@ -24,13 +27,17 @@ build() {
 
 # check <fixture> <marker line> [args...]
 # With MAX_MS set, each lane must also finish within that many milliseconds.
+# LANES may add guest-sigusr1-blocked to the default native and guest lanes.
 check() {
     local name=$1 marker=$2; shift 2
     local lane status log start ms
-    for lane in native guest; do
+    for lane in ${LANES:-native guest}; do
         log="$TMP/$name-$lane.log"
         local cmd=("$TMP/root/$name" "$@")
-        if [ "$lane" = guest ]; then cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@"); fi
+        case "$lane" in
+            guest) cmd=("$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+            guest-sigusr1-blocked) cmd=("$TMP/block-sigusr1" "$ISH_BIN" -r "$TMP/root" "/$name" "$@") ;;
+        esac
         status=0
         start=$(date +%s%N)
         timeout -k 5 "$TIMEOUT_S" "${cmd[@]}" > "$log" 2>&1 || status=$?
@@ -62,6 +69,9 @@ build regress_posix_timer
 for c in normal fork signo ids thread_id stale exit; do
     check regress_posix_timer "$c: 0 failure(s)" "$c"
 done
+
+build regress_kill_blocked
+LANES='native guest guest-sigusr1-blocked' check regress_kill_blocked 'kill-blocked: 0 failure(s)'
 
 build regress_itimer_exit
 check regress_itimer_exit 'itimer-exit: 0 failure(s)' 10 4
