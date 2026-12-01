@@ -14,6 +14,9 @@
 #import "iOSFS.h"
 #import "MountsViewController.h"
 #import "TerminalKeyBar.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+#import "GuestPolicyViewController.h"
+#endif
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
 
@@ -28,6 +31,7 @@
 
 @property (weak, nonatomic) IBOutlet UITableViewCell *mountsCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *keyBarCell;
+@property (weak, nonatomic) IBOutlet UITableViewCell *permissionsCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *exportContainerCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *resetMountsCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *resetRootfsCell;
@@ -105,6 +109,10 @@
         [self.navigationController pushViewController:[MountsViewController new] animated:YES];
     } else if (cell == self.keyBarCell) {
         [self.navigationController pushViewController:[TerminalKeyBarViewController new] animated:YES];
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    } else if (cell == self.permissionsCell) {
+        [self.navigationController pushViewController:[GuestPolicyViewController new] animated:YES];
+#endif
     } else if (cell == self.exportContainerCell) {
         // copy the files to the app container so they can be extracted from iTunes file sharing
         NSURL *container = ContainerURL();

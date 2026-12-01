@@ -641,6 +641,18 @@ int realfs_statfs(struct mount *mount, struct statfsbuf *stat) {
     return 0;
 }
 
+int (*realfs_guest_mount_policy)(const char *host_path);
+__thread bool realfs_mounting_for_guest;
+
+// Asks the policy about the directory actually opened, so a symlink swapped
+// in after realpath() cannot redirect the mount.
+static int realfs_check_guest_mount(int root_fd) {
+    char path[MAX_PATH];
+    if (platform_fd_get_path(root_fd, path, sizeof(path)) < 0)
+        return _EPERM;
+    return realfs_guest_mount_policy(path);
+}
+
 int realfs_mount(struct mount *mount) {
     char *source_realpath = realpath(mount->source, NULL);
     if (source_realpath == NULL)
@@ -651,6 +663,13 @@ int realfs_mount(struct mount *mount) {
     mount->root_fd = open(mount->source, O_DIRECTORY);
     if (mount->root_fd < 0)
         return errno_map();
+    if (realfs_mounting_for_guest && realfs_guest_mount_policy != NULL) {
+        int err = realfs_check_guest_mount(mount->root_fd);
+        if (err < 0) {
+            close(mount->root_fd);
+            return err;
+        }
+    }
     return 0;
 }
 

@@ -38,6 +38,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestCommands.h"
 #import "KeepAlive.h"
+#import "GuestPolicy.h"
 #import "NativeProgram.h"
 #endif
 #ifdef ISH_AOT_BOOTSTRAP
@@ -198,6 +199,7 @@ static int bootError;
     // termios-notify replace the handlers of the same names.
     keepalive_boot();
     guest_commands_init();
+    guest_policy_init();
     native_programs_init();
 #endif
     

@@ -8,3 +8,5 @@
 #import <Foundation/Foundation.h>
 
 NSURL *ContainerURL(void);
+// The signed application-identifier entitlement (TEAM.bundle), or nil.
+NSString *CurrentAppIdentifier(void);
