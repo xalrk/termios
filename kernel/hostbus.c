@@ -122,6 +122,7 @@ struct hb_conn {
     cond_t cond;
     struct fd *fd;  // NULL once the last descriptor closed
     int wakers;
+    int sleepers;   // threads waiting in read or write; close waits for them
     bool dead, broken;
     struct list chans;
     struct list out;
@@ -780,6 +781,20 @@ static bool frame_needs_caller(const struct tb_hdr *h) {
 
 // ---- device operations (guest threads) ----
 
+// Waits on the connection (conn->lock held). After the descriptor is closed
+// the sleeper leaves with _EBADF and must not touch the descriptor again:
+// hb_close waits for every sleeper to leave before the descriptor is freed.
+static int conn_sleep(struct hb_conn *conn) {
+    conn->sleepers++;
+    int e = wait_for(&conn->cond, &conn->lock, NULL);
+    conn->sleepers--;
+    if (conn->dead) {
+        notify(&conn->cond);
+        return _EBADF;
+    }
+    return e;
+}
+
 static void bus_thread_start(void);
 
 static int hb_open(int major, int minor, struct fd *fd) {
@@ -823,9 +838,10 @@ static int hb_close(struct fd *fd) {
     unlock(&bus.conns_lock);
     lock(&conn->lock);
     conn->fd = NULL;
-    while (conn->wakers > 0)
-        wait_for_ignore_signals(&conn->cond, &conn->lock, NULL);
     conn->dead = true;
+    notify(&conn->cond);
+    while (conn->wakers > 0 || conn->sleepers > 0)
+        wait_for_ignore_signals(&conn->cond, &conn->lock, NULL);
     struct hostbus_chan *chan, *tmp;
     list_for_each_entry_safe(&conn->chans, chan, tmp, link)
         chan_end(chan, HOSTBUS_CLOSE_PEER_GONE, false);
@@ -890,22 +906,33 @@ static bool next_frame(struct hb_conn *conn, bool *freed) {
 
 static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
     struct hb_conn *conn = fd->data;
+    if (conn == NULL)
+        return _EBADF;
     if (size == 0)
         return 0;
+    bool nonblock = fd->flags & O_NONBLOCK_;
     uint8_t *out = buf;
     size_t done = 0;
     ssize_t err = 0;
-    bool freed = false;
+    bool freed = false, gone = false;
+    conn_retain(conn);
     lock(&conn->lock);
     while (done < size) {
+        if (conn->dead) {
+            gone = true;
+            err = _EBADF;
+            break;
+        }
         if (!conn->cur_valid && !next_frame(conn, &freed)) {
             if (done > 0 || conn->broken)
                 break;
-            if (fd->flags & O_NONBLOCK_) {
+            if (nonblock) {
                 err = _EAGAIN;
                 break;
             }
-            int e = wait_for(&conn->cond, &conn->lock, NULL);
+            int e = conn_sleep(conn);
+            if (e == _EBADF)
+                gone = true;
             if (e < 0) {
                 err = e;
                 break;
@@ -949,8 +976,9 @@ static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
         }
     }
     unlock(&conn->lock);
-    if (freed)
+    if (freed && !gone)
         poll_wakeup(fd, POLL_WRITE);
+    conn_release(conn);
     if (done > 0)
         return (ssize_t) done;
     return err;
@@ -958,14 +986,24 @@ static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
 
 static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
     struct hb_conn *conn = fd->data;
+    if (conn == NULL)
+        return _EBADF;
+    bool nonblock = fd->flags & O_NONBLOCK_;
+    bool gone = false;
     const uint8_t *in = buf;
     size_t consumed = 0;
     size_t frame_begin = 0; // bytes of this write before the current frame
     ssize_t ret = 0;
     struct hostbus_caller caller = {.pid = -1};
     bool have_caller = false;
+    conn_retain(conn);
     lock(&conn->lock);
     for (;;) {
+        if (conn->dead) {
+            gone = true;
+            ret = consumed ? (ssize_t) consumed : _EBADF;
+            break;
+        }
         if (conn->broken) {
             ret = consumed ? (ssize_t) consumed : _EPROTO;
             break;
@@ -988,11 +1026,13 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                     ret = (ssize_t) consumed;
                     break;
                 }
-                if (fd->flags & O_NONBLOCK_) {
+                if (nonblock) {
                     ret = _EAGAIN;
                     break;
                 }
-                int e = wait_for(&conn->cond, &conn->lock, NULL);
+                int e = conn_sleep(conn);
+                if (e == _EBADF)
+                    gone = true;
                 if (e < 0) {
                     ret = e;
                     break;
@@ -1044,11 +1084,13 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                     ret = (ssize_t) consumed;
                     break;
                 }
-                if (fd->flags & O_NONBLOCK_) {
+                if (nonblock) {
                     ret = _EAGAIN;
                     break;
                 }
-                int e = wait_for(&conn->cond, &conn->lock, NULL);
+                int e = conn_sleep(conn);
+                if (e == _EBADF)
+                    gone = true;
                 if (e < 0) {
                     ret = e;
                     break;
@@ -1079,8 +1121,9 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
     }
     bool readable = !list_empty(&conn->out) || !list_empty(&conn->grants) || conn->broken;
     unlock(&conn->lock);
-    if (readable)
+    if (readable && !gone)
         poll_wakeup(fd, POLL_READ);
+    conn_release(conn);
     return ret;
 }
 

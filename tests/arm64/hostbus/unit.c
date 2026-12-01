@@ -427,6 +427,45 @@ static void test_concurrency(void) {
 
 // --- Review findings H1 to H5 ---
 
+struct sleeper {
+    struct fd *fd;
+    bool write;
+    ssize_t result;
+};
+
+static void *sleeper_main(void *arg) {
+    struct sleeper *s = arg;
+    uint8_t buf[64];
+    if (s->write)
+        s->result = h_open_chan(s->fd, 65, true, "test.echo", "ping", "{}", 0);
+    else
+        s->result = s->fd->ops->read(s->fd, buf, sizeof(buf));
+    return NULL;
+}
+
+// H1: closing the descriptor wakes every thread blocked in read or write on
+// it; they leave with EBADF before the descriptor is freed (ASan in CI).
+static void test_close_wakes_sleepers(void) {
+    for (int round = 0; round < 20; round++) {
+        struct fd *fd = h_open(false);
+        for (uint32_t i = 1; i <= 64; i++)
+            CHECK(h_open_chan(fd, i, true, "test.echo", "hang", "{}", 0) > 0, "hang %u", i);
+        struct sleeper s[5];
+        pthread_t t[5];
+        for (int i = 0; i < 5; i++) {
+            s[i] = (struct sleeper) {fd, i >= 3, 0};
+            pthread_create(&t[i], NULL, sleeper_main, &s[i]);
+        }
+        h_sleep_ms((unsigned) (round % 4) * 10);
+        h_close(fd);
+        for (int i = 0; i < 5; i++) {
+            pthread_join(t[i], NULL);
+            CHECK(s[i].result == _EBADF, "round %d sleeper %d (%s) got %zd", round, i,
+                    s[i].write ? "write" : "read", s[i].result);
+        }
+    }
+}
+
 // H2: decisions completed inside the policy callback, at once from another
 // thread, or after a random delay are never lost.
 static void test_defer_timing(void) {
@@ -485,6 +524,7 @@ int main(void) {
     test_lifecycle();
     test_policy_paths();
     test_concurrency();
+    test_close_wakes_sleepers();
     test_defer_timing();
     test_open_close_balance();
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
