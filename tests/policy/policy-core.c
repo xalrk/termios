@@ -47,9 +47,12 @@ static void test_table(void) {
         {"preview.local", "preview", GUEST_LEVEL_ALWAYS}, {"preview.remote", "preview", GUEST_LEVEL_SESSION},
         {"install.link", "install-ipa", GUEST_LEVEL_ASK}, {"automation", "automation", GUEST_LEVEL_OFF},
         {"web", "web", GUEST_LEVEL_ASK}, {"auth", "auth", GUEST_LEVEL_ASK}, {"secret", "secret", GUEST_LEVEL_ASK},
-        {"photos", "photos", GUEST_LEVEL_ASK}, {"camera", "camera", GUEST_LEVEL_ASK},
-        {"contacts", "contacts", GUEST_LEVEL_ASK}, {"speech", "speech", GUEST_LEVEL_ASK},
+        {"photos", "pick", GUEST_LEVEL_ASK}, {"camera", "camera", GUEST_LEVEL_ASK},
+        {"contacts", "contacts", GUEST_LEVEL_ASK}, {"speech", "listen", GUEST_LEVEL_ASK},
         {"record", "record", GUEST_LEVEL_ASK}, {"download", "download", GUEST_LEVEL_ASK},
+        {"vision", "vision", GUEST_LEVEL_ALWAYS}, {"torch", "torch", GUEST_LEVEL_ALWAYS},
+        {"brightness", "brightness", GUEST_LEVEL_ALWAYS}, {"audio", "audio", GUEST_LEVEL_ALWAYS},
+        {"sensor", "sensor", GUEST_LEVEL_SESSION}, {"network", "network", GUEST_LEVEL_ALWAYS},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();

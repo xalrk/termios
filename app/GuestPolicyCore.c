@@ -74,18 +74,41 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_AUTOMATION] = {"automation", "automation", "UI automation",
         "Programs drive other apps; each session asks and needs authentication.",
         GUEST_LEVEL_OFF, OFF_SESSION, .offer_session = true, .auth_every_use = true, .flash = true},
-#define RESERVED(cap, name, label, text) [cap] = {name, name, label, text, GUEST_LEVEL_ASK, ALL_LEVELS, \
-        .offer_session = true, .auth_always = true, .flash = true}
-    RESERVED(GUEST_CAP_WEB, "web", "Web automation", "Programs drive a web view inside TermiOS."),
-    RESERVED(GUEST_CAP_AUTH, "auth", "Sign-in", "Programs start a sign-in in a system web sheet."),
-    RESERVED(GUEST_CAP_SECRET, "secret", "Stored secrets", "Programs read secrets TermiOS keeps for them."),
-    RESERVED(GUEST_CAP_PHOTOS, "photos", "Photos", "Programs read or add photos."),
-    RESERVED(GUEST_CAP_CAMERA, "camera", "Camera", "Programs take pictures or video."),
-    RESERVED(GUEST_CAP_CONTACTS, "contacts", "Contacts", "Programs read contacts."),
-    RESERVED(GUEST_CAP_SPEECH, "speech", "Speech recognition", "Programs turn speech into text."),
-    RESERVED(GUEST_CAP_RECORD, "record", "Recording", "Programs record audio."),
-    RESERVED(GUEST_CAP_DOWNLOAD, "download", "Downloads", "Programs download files through iOS."),
-#undef RESERVED
+#define PROVISIONAL(cap, name, group, label, text, level, levels) [cap] = {name, group, label, text, level, levels, \
+        .offer_session = ((levels) & GUEST_LEVEL_BIT(GUEST_LEVEL_SESSION)) != 0, \
+        .auth_always = (level) != GUEST_LEVEL_ALWAYS, .flash = true}
+    PROVISIONAL(GUEST_CAP_WEB, "web", "web", "Web automation", "Programs drive a web view inside TermiOS.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_AUTH, "auth", "auth", "Authentication requests",
+        "Programs ask the device owner to authenticate.", GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_SECRET, "secret", "secret", "Stored secrets",
+        "Programs store and read secrets that TermiOS keeps for them.", GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_PHOTOS, "photos", "pick", "Photos", "Programs receive photos or videos the user picks.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_CAMERA, "camera", "camera", "Camera", "Programs take pictures or scan documents.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_CONTACTS, "contacts", "contacts", "Contacts", "Programs receive contacts the user picks.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_SPEECH, "speech", "listen", "Speech recognition", "Programs turn speech into text.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_RECORD, "record", "record", "Recording", "Programs record from the microphone.",
+        GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_DOWNLOAD, "download", "download", "Downloads",
+        "Programs download URLs with iOS, also while TermiOS is suspended.", GUEST_LEVEL_ASK, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_VISION, "vision", "vision", "Image recognition",
+        "Programs recognise text and barcodes in their own image files, on the device.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_TORCH, "torch", "torch", "Torch", "Programs switch the torch on or off.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_BRIGHTNESS, "brightness", "brightness", "Screen brightness",
+        "Programs read or set the screen brightness.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_AUDIO, "audio", "audio", "Audio route", "Programs read the output volume and audio route.",
+        GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+    PROVISIONAL(GUEST_CAP_SENSOR, "sensor", "sensor", "Motion sensors",
+        "Programs read motion, attitude, pressure and proximity.", GUEST_LEVEL_SESSION, ALL_LEVELS),
+    PROVISIONAL(GUEST_CAP_NETWORK, "network", "network", "Network information",
+        "Programs read network interfaces and the current path.", GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
+#undef PROVISIONAL
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

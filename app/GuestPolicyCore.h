@@ -33,7 +33,7 @@ enum guest_capability {
     GUEST_CAP_PREVIEW_REMOTE,
     GUEST_CAP_INSTALL,
     GUEST_CAP_AUTOMATION,
-    // Reserved for commands that are not built yet; provisional defaults.
+    // Newer subcommands; their defaults are provisional (docs/GUEST_POLICY.md).
     GUEST_CAP_WEB,
     GUEST_CAP_AUTH,
     GUEST_CAP_SECRET,
@@ -43,6 +43,12 @@ enum guest_capability {
     GUEST_CAP_SPEECH,
     GUEST_CAP_RECORD,
     GUEST_CAP_DOWNLOAD,
+    GUEST_CAP_VISION,
+    GUEST_CAP_TORCH,
+    GUEST_CAP_BRIGHTNESS,
+    GUEST_CAP_AUDIO,
+    GUEST_CAP_SENSOR,
+    GUEST_CAP_NETWORK,
     GUEST_CAP_COUNT,
 };
 
