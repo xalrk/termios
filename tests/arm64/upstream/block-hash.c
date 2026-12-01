@@ -30,7 +30,7 @@ int main(void) {
         b->used = 16;
         list_init(&b->jumps_from[0]); list_init(&b->jumps_from[1]);
         list_init_add(&a->hash[fiber_block_hash(b->addr, a->hash_size)], &b->chain);
-        list_init_add(&a->page_hash[PAGE(b->addr) % FIBER_PAGE_HASH_SIZE].blocks[0], &b->page[0]);
+        list_init_add(&a->page_hash[FIBER_PAGE_BUCKET(PAGE(b->addr), a->page_hash_bits)].blocks[0], &b->page[0]);
         a->num_blocks++; a->mem_used += b->used;
     }
     assert(a->num_blocks == 4096 && a->mem_used == 65536);
