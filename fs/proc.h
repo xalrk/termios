@@ -68,6 +68,10 @@ extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
 extern struct proc_children proc_ish_children;
 
+// /proc/mounts and /proc/PID/mountinfo, also shown under each PID.
+int proc_show_mounts(struct proc_entry *entry, struct proc_data *buf);
+int proc_show_mountinfo(struct proc_entry *entry, struct proc_data *buf);
+
 // Resolve root names without enumerating every PID up to the requested one.
 bool proc_root_lookup(const char *name, struct proc_entry *entry);
 

@@ -8,6 +8,7 @@
 #include "kernel/fs.h"
 #include "kernel/vdso.h"
 #include "util/sync.h"
+#include "platform/platform.h"
 
 static void proc_pid_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->pid);
@@ -25,6 +26,20 @@ static struct task *proc_get_task(struct proc_entry *entry) {
 }
 static void proc_put_task(struct task *UNUSED(task)) {
     unlock(&pids_lock);
+}
+
+// The state letter and name of /proc/PID/stat and status. Called with
+// group->lock held. A thread is sleeping while it waits or runs a system call.
+static const char *proc_task_state(struct task *task) {
+    if (task->zombie)
+        return "Z (zombie)";
+    if (task->group->stopped)
+        return "T (stopped)";
+    if (task->ptrace.stopped)
+        return "t (tracing stop)";
+    if (task->blocking || task->in_syscall)
+        return "S (sleeping)";
+    return "R (running)";
 }
 
 static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
@@ -51,10 +66,8 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
 
     proc_printf(buf, "%d ", task->pid);
     proc_printf(buf, "(%.16s) ", task->comm);
-    proc_printf(buf, "%c ",
-            task->zombie ? 'Z' :
-            task->group->stopped ? 'T' :
-            'R'); // I have no visibility into sleep state at the moment
+    // A process reading its own stat is running, not in a system call.
+    proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
     proc_printf(buf, "%d ", task->parent ? task->parent->pid : 0);
     proc_printf(buf, "%d ", task->group->pgid);
     proc_printf(buf, "%d ", task->group->sid);
@@ -110,6 +123,207 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     unlock(&task->general_lock);
     proc_put_task(task);
     return 0;
+}
+
+// Pages of the address space as Linux counts them for VmSize, VmData and
+// VmStk: mapped pages plus the pages of lazy reservations. Resident pages and
+// the peak size are not recorded, so there is no VmRSS, VmHWM or VmPeak.
+struct proc_vm_pages {
+    uint64_t size, data, stack;
+};
+
+static bool proc_vm_data_flags(unsigned flags) {
+    return (flags & P_WRITE) && !(flags & (P_SHARED | P_GROWSDOWN));
+}
+
+static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
+    read_wrlock(&mem->lock);
+    for (struct mem_reservation *r = mem->reservations; r != NULL; r = r->next) {
+        vm->size += r->pages;
+        if (proc_vm_data_flags(r->flags))
+            vm->data += r->pages;
+    }
+    page_t page = 0;
+    while (page < MEM_PAGES) {
+        struct pt_entry *pt = mem_pt(mem, page);
+        // Pages mapped inside a reservation are counted with it above.
+        if (pt != NULL && mem_find_reservation(mem, page) == NULL) {
+            vm->size++;
+            if (pt->flags & P_GROWSDOWN)
+                vm->stack++;
+            else if (proc_vm_data_flags(pt->flags))
+                vm->data++;
+        }
+        mem_next_page(mem, &page);
+    }
+    read_wrunlock(&mem->lock);
+}
+
+static void proc_print_mask(struct proc_data *buf, const char *name, sigset_t_ set) {
+    proc_printf(buf, "%s:\t%016llx\n", name, (unsigned long long) set);
+}
+
+// Linux's bitmap format: groups of 32 bits in hex, highest first, separated
+// by commas; the first group is only as wide as the bits it holds.
+static void proc_print_cpu_mask(struct proc_data *buf, unsigned cpus) {
+    unsigned groups = (cpus + 31) / 32;
+    for (unsigned g = groups; g-- > 0;) {
+        unsigned bits = cpus - g * 32 > 32 ? 32 : cpus - g * 32;
+        uint32_t word = bits == 32 ? 0xffffffffu : (1u << bits) - 1;
+        if (g == groups - 1)
+            proc_printf(buf, "%0*x", (int) (bits + 3) / 4, word);
+        else
+            proc_printf(buf, ",%08x", word);
+    }
+}
+
+// Every capability up to CAP_CHECKPOINT_RESTORE (40), as Linux gives root.
+#define PROC_CAP_FULL 0x000001ffffffffffull
+
+static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    // Everything is copied first and printed after pids_lock is dropped.
+    // Same lock order as stat: a signal snapshot under sighand->lock alone,
+    // then general_lock (comm, mm) and group->lock. pids_lock, held from
+    // proc_get_task, keeps the task and its group from being freed.
+    lock(&task->sighand->lock);
+    sigset_t_ pending = task->pending, blocked = task->blocked;
+    sigset_t_ ignored = 0, caught = 0;
+    for (int sig = 1; sig < NUM_SIGS; sig++) {
+        if (task->sighand->action[sig].handler == SIG_IGN_)
+            ignored |= sig_mask(sig);
+        else if (task->sighand->action[sig].handler != SIG_DFL_)
+            caught |= sig_mask(sig);
+    }
+    unsigned long queued = list_size(&task->queue);
+    unlock(&task->sighand->lock);
+
+    lock(&task->fs->lock);
+    mode_t_ umask = task->fs->umask;
+    unlock(&task->fs->lock);
+
+    char comm[sizeof(task->comm)];
+    struct proc_vm_pages vm = {0};
+    lock(&task->general_lock);
+    memcpy(comm, task->comm, sizeof(comm));
+    comm[sizeof(comm) - 1] = '\0';
+    bool has_mm = task->mm != NULL && task->mem != NULL;
+    if (has_mm)
+        proc_vm_count(task->mem, &vm);
+    unlock(&task->general_lock);
+
+    lock(&task->group->lock);
+    // A process reading its own status is running, not in a system call.
+    const char *state = task == current ? "R (running)" : proc_task_state(task);
+    rlim_t_ sigpending_limit = task->group->limits[RLIMIT_SIGPENDING_].cur;
+    unlock(&task->group->lock);
+
+    pid_t_ pid = task->pid, tgid = task->tgid;
+    pid_t_ ppid = task->parent != NULL ? task->parent->pid : 0;
+    pid_t_ tracer = task->ptrace.traced ? ppid : 0;
+    pid_t_ pgid = task->group->pgid, sid = task->group->sid;
+    uid_t_ uid = task->uid, euid = task->euid, suid = task->suid;
+    uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid;
+    unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
+    uid_t_ groups[MAX_GROUPS];
+    memcpy(groups, task->groups, ngroups * sizeof(groups[0]));
+    unsigned long threads = list_size(&task->group->threads);
+    // As in the fd directory: retain the table, drop pids_lock, then take
+    // files->lock, since other paths take them in the opposite order.
+    struct fdtable *files = task->files;
+    files->refcount++;
+    proc_put_task(task);
+    lock(&files->lock);
+    unsigned fdsize = files->size;
+    unlock(&files->lock);
+    fdtable_release(files);
+
+    proc_printf(buf, "Name:\t");
+    for (const char *c = comm; *c; c++) {
+        if (*c == '\n')
+            proc_printf(buf, "\\n");
+        else if (*c == '\\')
+            proc_printf(buf, "\\\\");
+        else
+            proc_printf(buf, "%c", *c);
+    }
+    proc_printf(buf, "\n");
+    proc_printf(buf, "Umask:\t%04o\n", umask & 0777);
+    proc_printf(buf, "State:\t%s\n", state);
+    proc_printf(buf, "Tgid:\t%d\n", tgid);
+    proc_printf(buf, "Ngid:\t0\n");
+    proc_printf(buf, "Pid:\t%d\n", pid);
+    proc_printf(buf, "PPid:\t%d\n", ppid);
+    proc_printf(buf, "TracerPid:\t%d\n", tracer);
+    // There is no file-system id separate from the effective one.
+    proc_printf(buf, "Uid:\t%u\t%u\t%u\t%u\n", uid, euid, suid, euid);
+    proc_printf(buf, "Gid:\t%u\t%u\t%u\t%u\n", gid, egid, sgid, egid);
+    proc_printf(buf, "FDSize:\t%u\n", fdsize);
+    proc_printf(buf, "Groups:\t");
+    for (unsigned i = 0; i < ngroups; i++)
+        proc_printf(buf, i ? " %u" : "%u", groups[i]);
+    proc_printf(buf, "\n");
+    proc_printf(buf, "NStgid:\t%d\n", tgid);
+    proc_printf(buf, "NSpid:\t%d\n", pid);
+    proc_printf(buf, "NSpgid:\t%d\n", pgid);
+    proc_printf(buf, "NSsid:\t%d\n", sid);
+    if (has_mm) {
+        proc_printf(buf, "VmSize:\t%8llu kB\n", ((unsigned long long) vm.size << (PAGE_BITS - 10)));
+        proc_printf(buf, "VmData:\t%8llu kB\n", ((unsigned long long) vm.data << (PAGE_BITS - 10)));
+        proc_printf(buf, "VmStk:\t%8llu kB\n", ((unsigned long long) vm.stack << (PAGE_BITS - 10)));
+    }
+    proc_printf(buf, "Threads:\t%lu\n", threads);
+    proc_printf(buf, "SigQ:\t%lu/%llu\n", queued, (unsigned long long) sigpending_limit);
+    proc_print_mask(buf, "SigPnd", pending);
+    // Signals sent to the process are queued on one of its threads.
+    proc_print_mask(buf, "ShdPnd", 0);
+    proc_print_mask(buf, "SigBlk", blocked);
+    proc_print_mask(buf, "SigIgn", ignored);
+    proc_print_mask(buf, "SigCgt", caught);
+    // Root may do everything and other users nothing; capget(2) keeps no
+    // separate state.
+    proc_print_mask(buf, "CapInh", 0);
+    proc_print_mask(buf, "CapPrm", euid == 0 ? PROC_CAP_FULL : 0);
+    proc_print_mask(buf, "CapEff", euid == 0 ? PROC_CAP_FULL : 0);
+    proc_print_mask(buf, "CapBnd", PROC_CAP_FULL);
+    proc_print_mask(buf, "CapAmb", 0);
+    // PR_SET_NO_NEW_PRIVS and seccomp(2) are not supported, so both are off.
+    proc_printf(buf, "NoNewPrivs:\t0\n");
+    proc_printf(buf, "Seccomp:\t0\n");
+    proc_printf(buf, "Seccomp_filters:\t0\n");
+    unsigned cpus = PLATFORM_GUEST_CPU_COUNT;
+    proc_printf(buf, "Cpus_allowed:\t");
+    proc_print_cpu_mask(buf, cpus);
+    proc_printf(buf, "\n");
+    if (cpus > 1)
+        proc_printf(buf, "Cpus_allowed_list:\t0-%u\n", cpus - 1);
+    else
+        proc_printf(buf, "Cpus_allowed_list:\t0\n");
+    proc_printf(buf, "Mems_allowed:\t1\n");
+    proc_printf(buf, "Mems_allowed_list:\t0\n");
+    // Context switches are not counted.
+    proc_printf(buf, "voluntary_ctxt_switches:\t0\n");
+    proc_printf(buf, "nonvoluntary_ctxt_switches:\t0\n");
+    return 0;
+}
+
+// There is one mount table for every process.
+static int proc_pid_mountinfo_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    proc_put_task(task);
+    return proc_show_mountinfo(entry, buf);
+}
+
+static int proc_pid_mounts_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    proc_put_task(task);
+    return proc_show_mounts(entry, buf);
 }
 
 static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) {
@@ -397,8 +611,11 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
     {"maps", .show = proc_pid_maps_show},
     {"mem", .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite,
         .seek = proc_pid_mem_seek},
+    {"mountinfo", .show = proc_pid_mountinfo_show},
+    {"mounts", .show = proc_pid_mounts_show},
     {"stat", .show = proc_pid_stat_show},
     {"statm", .show = proc_pid_statm_show},
+    {"status", .show = proc_pid_status_show},
     {"task", S_IFDIR, .readdir = proc_pid_task_readdir},
 });
 

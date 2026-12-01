@@ -106,6 +106,8 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
     new_mount->fs = fs;
     new_mount->data = NULL;
     new_mount->refcount = 0;
+    static _Atomic unsigned next_mount_id = 1;
+    new_mount->id = next_mount_id++;
     if (fs->mount) {
         int err = fs->mount(new_mount);
         if (err < 0) {

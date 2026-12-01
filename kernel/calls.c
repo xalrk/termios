@@ -97,6 +97,7 @@ void handle_interrupt(int interrupt) {
         // syscall) before doing pc -= 4.
         current->syscall_restart_pc = cpu->pc;
         current->syscall_restartable = false;
+        current->in_syscall = true;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
@@ -224,6 +225,7 @@ void handle_interrupt(int interrupt) {
                 }
             }
         }
+        current->in_syscall = false;
 #ifdef ISH_PROFILE_COUNTERS
         prof_syscall(syscall_num, prof_now_ns() - prof_syscall_start);
         if ((int64_t) cpu->regs[0] == _ENOSYS || (int32_t) cpu->regs[0] == _ENOSYS)

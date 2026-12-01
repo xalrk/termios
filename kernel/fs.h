@@ -78,6 +78,7 @@ struct mount {
     int flags;
     const struct fs_ops *fs;
     unsigned refcount;
+    unsigned id; // shown in /proc/PID/mountinfo; never reused
     struct list mounts;
 
     int root_fd;

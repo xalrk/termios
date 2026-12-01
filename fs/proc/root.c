@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "kernel/calls.h"
+#include "fs/dev.h"
 #include "fs/proc.h"
 #include "platform/platform.h"
 
@@ -97,7 +98,7 @@ static int proc_readlink_self(struct proc_entry *UNUSED(entry), char *buf) {
 static void proc_print_escaped(struct proc_data *buf, const char *str) {
     for (size_t i = 0; str[i]; i++) {
         switch (str[i]) {
-            case '\t': case ' ': case '\\':
+            case '\t': case '\n': case ' ': case '\\':
                 proc_printf(buf, "\\%03o", str[i]);
                 break;
             default:
@@ -111,8 +112,20 @@ static void proc_print_escaped(struct proc_data *buf, const char *str) {
     *(at_start) = false; \
 } while (0)
 
-static int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+static void proc_print_mount_flags(struct proc_data *buf, struct mount *mount) {
+    bool at_start = true;
+    proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
+    if (mount->flags & MS_NOSUID_)
+        proc_printf_comma(buf, &at_start, "nosuid");
+    if (mount->flags & MS_NODEV_)
+        proc_printf_comma(buf, &at_start, "nodev");
+    if (mount->flags & MS_NOEXEC_)
+        proc_printf_comma(buf, &at_start, "noexec");
+}
+
+int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct mount *mount;
+    lock(&mounts_lock);
     list_for_each_entry(&mounts, mount, mounts) {
         const char *point = mount->point;
         if (point[0] == '\0')
@@ -122,18 +135,82 @@ static int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *
         proc_printf(buf, " ");
         proc_print_escaped(buf, point);
         proc_printf(buf, " %s ", mount->fs->name);
-        bool at_start = true;
-        proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
-        if (mount->flags & MS_NOSUID_)
-            proc_printf_comma(buf, &at_start, "nosuid");
-        if (mount->flags & MS_NODEV_)
-            proc_printf_comma(buf, &at_start, "nodev");
-        if (mount->flags & MS_NOEXEC_)
-            proc_printf_comma(buf, &at_start, "noexec");
+        proc_print_mount_flags(buf, mount);
         if (strcmp(mount->info, "") != 0)
-            proc_printf_comma(buf, &at_start, "%s", mount->info);
+            proc_printf(buf, ",%s", mount->info);
         proc_printf(buf, " 0 0\n");
     };
+    unlock(&mounts_lock);
+    return 0;
+}
+
+// The mount a mount point lies in: the next mount in the list (which is
+// sorted by decreasing length of mount point, newest first among equals)
+// whose mount point is the same path or one of its parent directories.
+static struct mount *proc_mount_parent(struct mount *mount) {
+    const char *point = mount->point;
+    for (struct list *l = mount->mounts.next; l != &mounts; l = l->next) {
+        struct mount *other = list_entry(l, struct mount, mounts);
+        size_t n = strlen(other->point);
+        if (strncmp(point, other->point, n) == 0 && (point[n] == '/' || point[n] == '\0'))
+            return other;
+    }
+    return mount;
+}
+
+// Linux's mountinfo format: mount id, parent id, major:minor, root of the
+// mount within its file system, mount point, mount options, optional fields
+// (none: there is no mount propagation), a hyphen, file system type, source
+// and super block options.
+int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct mountinfo_row {
+        struct mount *mount;
+        unsigned id, parent;
+    } *rows = NULL;
+    size_t count = 0;
+    lock(&mounts_lock);
+    size_t capacity = list_size(&mounts);
+    rows = calloc(capacity ? capacity : 1, sizeof(*rows));
+    if (rows == NULL) {
+        unlock(&mounts_lock);
+        return _ENOMEM;
+    }
+    struct mount *mount;
+    // Retain each mount so that it stays alive while its root is stat'ed
+    // without mounts_lock, which file systems may take themselves.
+    list_for_each_entry(&mounts, mount, mounts) {
+        rows[count].mount = mount;
+        rows[count].id = mount->id;
+        rows[count].parent = proc_mount_parent(mount)->id;
+        mount->refcount++;
+        count++;
+    }
+    unlock(&mounts_lock);
+
+    // Root mount first, as Linux lists mounts in the order they were made.
+    for (size_t i = count; i-- > 0;) {
+        mount = rows[i].mount;
+        struct statbuf stat = {0};
+        if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
+            stat.dev = 0;
+        const char *point = mount->point[0] == '\0' ? "/" : mount->point;
+        proc_printf(buf, "%u %u %d:%d / ", rows[i].id, rows[i].parent,
+                dev_major(stat.dev), dev_minor(stat.dev));
+        proc_print_escaped(buf, point);
+        proc_printf(buf, " ");
+        proc_print_mount_flags(buf, mount);
+        proc_printf(buf, " - %s ", mount->fs->name);
+        proc_print_escaped(buf, mount->source[0] != '\0' ? mount->source : "none");
+        proc_printf(buf, " %s", mount->flags & MS_READONLY_ ? "ro" : "rw");
+        if (strcmp(mount->info, "") != 0) {
+            proc_printf(buf, ",");
+            proc_print_escaped(buf, mount->info);
+        }
+        proc_printf(buf, "\n");
+    }
+    for (size_t i = 0; i < count; i++)
+        mount_release(rows[i].mount);
+    free(rows);
     return 0;
 }
 

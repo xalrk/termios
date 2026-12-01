@@ -97,6 +97,8 @@ struct task *task_create_(struct task *parent) {
 
     // Initialize blocking state for deadlock detection.
     task->blocking = false;
+    // A new thread starts in user code, not in its parent's clone().
+    task->in_syscall = false;
     {
         struct timespec _ts;
         clock_gettime(CLOCK_MONOTONIC, &_ts);
