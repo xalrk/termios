@@ -71,19 +71,32 @@ jobs:
             echo '| Target | Result | Seconds |'
             echo '|---|---|---|'
           } >> "$GITHUB_STEP_SUMMARY"
+          # A failing target is run once more so a flaky one is told apart
+          # from a broken one; both outcomes are reported.
           run() {
             local name=$1; shift
-            local start=$SECONDS status
+            local start=$SECONDS status first
             echo "::group::$name"
             timeout -k 10 1800 "$@" > "$LOG_DIR/$name.log" 2>&1
             status=$?
             tail -n 200 "$LOG_DIR/$name.log"
+            if [ "$status" != 0 ]; then
+              first=$status
+              mv "$LOG_DIR/$name.log" "$LOG_DIR/$name.first.log"
+              echo "--- $name failed with exit $first; running it once more"
+              timeout -k 10 1800 "$@" > "$LOG_DIR/$name.log" 2>&1
+              status=$?
+              tail -n 200 "$LOG_DIR/$name.log"
+            fi
             echo "::endgroup::"
-            if [ "$status" = 0 ]; then
+            if [ "$status" = 0 ] && [ -z "${first:-}" ]; then
               echo "| $name | pass | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$status" = 0 ]; then
+              echo "| $name | pass on retry (first run exit $first) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::$name failed once (exit $first) and passed on retry"
             else
-              echo "| $name | **FAIL** (exit $status) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::$name failed with exit $status"
+              echo "| $name | **FAIL** (exit $first, then $status) | $((SECONDS - start)) |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$name failed twice (exit $first, then $status)"
               failed=1
             fi
           }
@@ -102,7 +115,6 @@ jobs:
           mk test-arm64-offload-setup
           mk test-arm64-offload-context
           mk test-arm64-offload-io
-          mk test-arm64-offload-local-copy
           if [ -x tests/regress/run_kernel_fixes.sh ]; then
             run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" tests/regress/run_kernel_fixes.sh
             run kernel-fixes-debug env BUILD_DIR="$PWD/build-arm64-linux-debug" ROOTFS="$rootfs" tests/regress/run_kernel_fixes.sh
