@@ -646,10 +646,18 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
     return res;
 }
 
-dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t flags) {
+dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
+    // The kernel ABI is (fd, iov, count, pos_l, pos_h, flags); on a 64-bit
+    // guest pos_l is the whole offset and pos_h is ignored. Reading flags from
+    // the pos_h slot rejected libc's pwritev2(..., -1, 0) (pos_h = -1).
+    (void) off_high;
     STRACE("pwritev2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
     if (flags != 0)
         return _EOPNOTSUPP;
+    // Offset -1 means the current file position, as writev (Bun writes pipes
+    // and stdout this way; positional writes there failed with EINVAL).
+    if (off == -1)
+        return sys_writev(fd_no, iovec_addr, iovec_count);
     return sys_pwritev(fd_no, iovec_addr, iovec_count, off);
 }
 
@@ -692,10 +700,14 @@ out:
     return res;
 }
 
-dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t flags) {
+dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
+    (void) off_high; // see sys_pwritev2
     STRACE("preadv2(%d, %#x, %d, %lld, %#x)", fd_no, iovec_addr, iovec_count, (long long)off, flags);
     if (flags != 0)
         return _EOPNOTSUPP;
+    // Offset -1 means the current file position, as readv.
+    if (off == -1)
+        return sys_readv(fd_no, iovec_addr, iovec_count);
     return sys_preadv(fd_no, iovec_addr, iovec_count, off);
 }
 
