@@ -21,62 +21,11 @@
 // The calling guest task's cancellation token while a command runs.
 static __thread struct native_cancel *cancel_token;
 
-const char *guest_command_name(char **argv) {
-    const char *name = strrchr(argv[0], '/');
-    return name != NULL ? name + 1 : argv[0];
-}
 
-bool guest_wants_help(int argc, char **argv) {
-    return argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0);
-}
 
-NSString *guest_string(const char *argument) {
-    NSString *string = [NSString stringWithUTF8String:argument];
-    return string != nil ? string : [NSString stringWithCString:argument encoding:NSISOLatin1StringEncoding];
-}
 
-int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional) {
-    int count = 0;
-    bool options = true;
-    for (int i = 1; i < argc; i++) {
-        const char *arg = argv[i];
-        if (options && strcmp(arg, "--") == 0) {
-            options = false;
-            continue;
-        }
-        if (!options || arg[0] != '-' || arg[1] == '\0') {
-            positional[count++] = argv[i];
-            continue;
-        }
-        if (arg[2] != '\0')
-            return -1;
-        const char *letter = strchr(spec, arg[1]);
-        if (letter == NULL || arg[1] == ':')
-            return -1;
-        const char *value = NULL;
-        if (letter[1] == ':') {
-            if (i + 1 >= argc)
-                return -1;
-            value = argv[++i];
-        }
-        if (!handler(arg[1], value))
-            return -1;
-    }
-    return count;
-}
 
-bool guest_parse_timeout(const char *text, double *seconds) {
-    return guest_parse_seconds(text, seconds) && *seconds > 0;
-}
 
-bool guest_parse_seconds(const char *text, double *seconds) {
-    char *end = NULL;
-    double value = strtod(text, &end);
-    if (end == text || *end != '\0' || !(value >= 0) || value > 86400)
-        return false;
-    *seconds = value;
-    return true;
-}
 
 bool guest_cancelled(void) {
     return cancel_token != NULL && native_cancel_signal(cancel_token) != 0;
@@ -105,23 +54,6 @@ bool guest_wait(dispatch_semaphore_t semaphore, double seconds) {
     }
 }
 
-NSString *guest_url_refusal(NSURL *url, bool other_apps) {
-    static NSSet<NSString *> *denied;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        denied = [NSSet setWithArray:@[@"shortcuts", @"workflow", @"livecontainer", @"livecontainer2",
-                @"livecontainer3", @"sidestore", @"altstore", @"itms-services", @"prefs", @"app-prefs",
-                @"termios", @"file", @"javascript", @"data", @"blob", @"about"]];
-    });
-    NSString *scheme = url.scheme.lowercaseString;
-    if (url == nil || scheme.length == 0)
-        return @"not a URL";
-    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
-        return url.host.length > 0 ? nil : @"no host in the URL";
-    if ([denied containsObject:scheme])
-        return [NSString stringWithFormat:@"%@: URLs are never opened for the guest", scheme];
-    return other_apps ? nil : @"only http and https URLs can be opened without -a";
-}
 
 int guest_open_url(NSURL *url, double seconds) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -137,11 +69,6 @@ int guest_open_url(NSURL *url, double seconds) {
     return opened ? 0 : 1;
 }
 
-NSString *guest_query_value(NSString *value) {
-    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
-            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
-    return [value stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
-}
 
 bool guest_stdout_is_terminal(void) {
     lock(&current->files->lock);
@@ -158,39 +85,10 @@ bool guest_stdout_is_terminal(void) {
     return terminal;
 }
 
-NSString *guest_clean_text(NSString *text, bool bidi, NSUInteger limit) {
-    static NSCharacterSet *controls, *with_bidi;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableCharacterSet *set = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0x00, 0x20)];
-        [set addCharactersInRange:NSMakeRange(0x7f, 0x21)];
-        [set removeCharactersInString:@"\n\t"];
-        controls = [set copy];
-        [set addCharactersInRange:NSMakeRange(0x200e, 2)];
-        [set addCharactersInRange:NSMakeRange(0x202a, 5)];
-        [set addCharactersInRange:NSMakeRange(0x2066, 4)];
-        [set addCharactersInString:@"\u061c"];
-        with_bidi = [set copy];
-    });
-    NSString *clean = [[text componentsSeparatedByCharactersInSet:bidi ? with_bidi : controls]
-            componentsJoinedByString:@""];
-    if (limit > 0 && clean.length > limit)
-        clean = [[clean substringToIndex:[clean rangeOfComposedCharacterSequenceAtIndex:limit].location]
-                stringByAppendingString:@"…"];
-    return clean;
-}
 
 void guest_print_json(int fd, NSDictionary *object) {
-    NSJSONWritingOptions options = NSJSONWritingSortedKeys;
-    if (@available(iOS 13.0, *))
-        options |= NSJSONWritingWithoutEscapingSlashes;
-    NSData *data = [NSJSONSerialization isValidJSONObject:object] ?
-            [NSJSONSerialization dataWithJSONObject:object options:options error:nil] : nil;
-    if (data == nil)
-        data = [@"{\"error\":\"output is not valid JSON\"}" dataUsingEncoding:NSUTF8StringEncoding];
     // One write per line, so lines from different threads do not interleave.
-    NSMutableData *line = [data mutableCopy];
-    [line appendBytes:"\n" length:1];
+    NSData *line = guest_json_line(object);
     const char *bytes = line.bytes;
     size_t remaining = line.length;
     while (remaining > 0) {
