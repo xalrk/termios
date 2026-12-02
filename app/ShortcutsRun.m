@@ -384,12 +384,13 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         if (exited || !request.keepRunning) {
             [stdout_reader waitForEndOfFile:RUN_OUTPUT_GRACE];
             [stderr_reader waitForEndOfFile:0.1];
-            [stdout_reader stop];
-            [stderr_reader stop];
         }
-        // With keepRunning the readers go on until the command closes its
-        // output, dropping what is over the limit, so it never blocks or
-        // gets SIGPIPE; the result holds what came so far.
+        // With keepRunning the result holds what came so far. The readers
+        // stop here in every case, so no run leaves threads behind; a
+        // command left running gets EPIPE (or SIGPIPE) when it writes to
+        // its standard output or error afterwards.
+        [stdout_reader stop];
+        [stderr_reader stop];
         if (cancelled) {
             *error = termios_run_error(TermiosRunErrorCancelled, request.keepRunning ?
                     @"The shortcut was stopped; the command was left running." :

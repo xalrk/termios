@@ -135,14 +135,16 @@ at most a few more seconds: every run ends within 20 seconds of its start. A
 program that moved itself into another session or process group, such as a
 daemon, is not stopped.
 
-Stopping the shortcut while the action runs, in the Shortcuts app or from
-the notification, stops the command the same way, unless Keep Running After
-Timeout is on.
+Stopping the shortcut while the action runs stops the command the same way,
+unless Keep Running After Timeout is on.
 
 With Keep Running After Timeout on, the command is left running at the
 timeout instead, and the action returns what it wrote so far with Timed Out
-set and Exit Status -1. iOS suspends Termios soon afterwards, and the command
-then pauses until Termios runs again.
+set and Exit Status -1. Termios stops reading its output then: a later write
+to standard output or standard error fails with EPIPE, or ends a program
+that does not ignore SIGPIPE, so a command meant to go on should send its
+output to a file, as in `long-job > /root/job.log 2>&1`. iOS suspends Termios
+soon afterwards, and the command then pauses until Termios runs again.
 
 Open Terminal with Command brings Termios to the front, so it needs the phone
 unlocked, and the command can read the keyboard and run for as long as it
