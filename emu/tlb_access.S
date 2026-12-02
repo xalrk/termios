@@ -142,7 +142,8 @@ acc_func NAME(ish_zero)
 .macro rmw_lse bits, sfx, r
 acc_func NAME(ish_rmw\bits\()_lse)
     adr x4, 7f
-    add x4, x4, w2, uxtw #3
+    ubfiz x5, x2, #3, #32
+    add x4, x4, x5
     br x4
 7:  GUARD(ldadd\sfx \r\()1, \r\()5, [x0])
     b 8f
@@ -178,7 +179,8 @@ acc_func NAME(ish_rmw\bits\()_llsc)
     \uxt \r\()9, \r\()1
     \sxt \r\()10, \r\()1
     adr x4, 7f
-    add x4, x4, w2, uxtw #5
+    ubfiz x5, x2, #5, #32
+    add x4, x4, x5
     br x4
     .balign 32
 7:  GUARD(\ld \r\()5, [x0])
