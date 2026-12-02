@@ -106,6 +106,12 @@ NSError *termios_run_error(TermiosRunError code, NSString *message);
 // Checks the request and sets *timeout to the timeout to use; NO and *error
 // when it cannot run.
 BOOL termios_run_check(TermiosRunRequest *request, double *_Nullable timeout, NSError *_Nullable *_Nullable error);
+// Input File is checked by its size before it is read, so that a large file
+// never comes into memory: nil when bytes is within TERMIOS_RUN_INPUT_LIMIT,
+// else the error. A negative size (unknown) passes; the caller then reads at
+// most termios_run_input_limit() + 1 bytes and checks what it got.
+NSError *_Nullable termios_run_input_size_error(long long bytes);
+NSUInteger termios_run_input_limit(void);
 // The guest argv of a checked Run Command or Run Script File request.
 NSArray<NSString *> *termios_run_argv(TermiosRunRequest *request);
 // The environment: the user's home and name, PATH, LANG, TERM=dumb, TZ when

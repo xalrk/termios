@@ -99,14 +99,42 @@ struct CommandResultQuery: EntityQuery {
 }
 
 @available(iOS 16.0, *)
+private func checkInputSize(_ bytes: Int64) throws {
+    if let error = termios_run_input_size_error(bytes) {
+        throw TermiosIntentError(message: error.localizedDescription)
+    }
+}
+
+// Input File is checked by its size first and read with a bound, so a large
+// file (a screen recording from the share sheet) never comes into memory
+// only to be refused.
+@available(iOS 16.0, *)
 private func standardInput(_ text: String?, _ file: IntentFile?) throws -> Data? {
     if let text = text, !text.isEmpty, file != nil {
         throw TermiosIntentError(message: "Give either Input or Input File, not both.")
     }
-    if let file = file {
-        return file.data
+    guard let file = file else {
+        return text.flatMap { $0.isEmpty ? nil : $0.data(using: .utf8) }
     }
-    return text.flatMap { $0.isEmpty ? nil : $0.data(using: .utf8) }
+    if let url = file.fileURL {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            try checkInputSize(Int64(size))
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: Int(termios_run_input_limit()) + 1) ?? Data()
+        try checkInputSize(Int64(data.count))
+        return data
+    }
+    // Without a URL the file's data is already in memory.
+    try checkInputSize(Int64(file.data.count))
+    return file.data
 }
 
 @available(iOS 16.0, *)

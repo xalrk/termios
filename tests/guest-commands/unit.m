@@ -395,6 +395,11 @@ static void test_run_requests(void) {
     check(termios_run_check(request, &timeout, &error), "run: absolute working directory with a space");
     request.standardInput = [NSMutableData dataWithLength:TERMIOS_RUN_INPUT_LIMIT + 1];
     check(!termios_run_check(request, &timeout, &error), "run: input over 16 MiB");
+    check(termios_run_input_size_error(0) == nil && termios_run_input_size_error(16 << 20) == nil &&
+            termios_run_input_size_error(-1) == nil, "input size: up to 16 MiB, or unknown, passes");
+    check(termios_run_input_size_error((16 << 20) + 1).code == TermiosRunErrorInvalid &&
+            termios_run_input_size_error(2LL << 30) != nil, "input size: a larger file is refused before it is read");
+    check(termios_run_input_limit() == TERMIOS_RUN_INPUT_LIMIT, "input size: the limit for a bounded read");
 
     TermiosRunRequest *script = [TermiosRunRequest new];
     script.action = TermiosRunActionScript;

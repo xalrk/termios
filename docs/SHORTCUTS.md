@@ -107,7 +107,8 @@ Input or Input File instead, where the command reads it as data, as the
   `TERMIOS_SHORTCUT_ACTION` set to `run-command` or `run-script`. Profile
   files are not read; set what else the command needs in the command itself.
 - Standard input is Input (text) or Input File (a file's bytes, up to
-  16 MiB), and empty when neither is given; giving both is an error.
+  16 MiB), and empty when neither is given; giving both is an error. A larger
+  file is refused by its size, before it is read.
 - Standard output and standard error are kept up to 1 MiB each; the rest is
   read and dropped, so the command never waits on a full pipe. Bytes that are
   not valid UTF-8 come back as U+FFFD.

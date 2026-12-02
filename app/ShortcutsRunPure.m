@@ -96,8 +96,12 @@ BOOL termios_run_check(TermiosRunRequest *request, double *timeout, NSError **er
     }
     if (request.workingDirectory.length > 0 && !usable_guest_path(request.workingDirectory))
         return fail(error, @"The working directory must be an absolute Linux path, such as /root/src.");
-    if (request.standardInput.length > TERMIOS_RUN_INPUT_LIMIT)
-        return fail(error, @"The input is larger than 16 MiB.");
+    NSError *large = termios_run_input_size_error((long long) request.standardInput.length);
+    if (large != nil) {
+        if (error != NULL)
+            *error = large;
+        return NO;
+    }
     double seconds = request.timeout;
     if (request.action == TermiosRunActionTerminal) {
         seconds = 0; // a visible session has no time limit
@@ -113,6 +117,16 @@ BOOL termios_run_check(TermiosRunRequest *request, double *timeout, NSError **er
     if (timeout != NULL)
         *timeout = seconds;
     return YES;
+}
+
+NSUInteger termios_run_input_limit(void) {
+    return TERMIOS_RUN_INPUT_LIMIT;
+}
+
+NSError *termios_run_input_size_error(long long bytes) {
+    if (bytes <= (long long) TERMIOS_RUN_INPUT_LIMIT)
+        return nil;
+    return termios_run_error(TermiosRunErrorInvalid, @"The input is larger than 16 MiB.");
 }
 
 NSArray<NSString *> *termios_run_argv(TermiosRunRequest *request) {
