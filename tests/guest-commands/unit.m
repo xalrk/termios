@@ -464,9 +464,29 @@ static void test_run_requests(void) {
             @"Allow Shortcuts to run commands"], "gate: the error names the switch");
     check(safe.code == TermiosRunErrorNotAllowed && [safe.localizedDescription containsString:@"safe mode"],
             "gate: safe mode has its own error");
-    NSError *late = termios_run_timeout_error(20);
+    NSError *late = termios_run_timeout_error(20, nil, nil);
     check(late.code == TermiosRunErrorTimedOut && [late.localizedDescription containsString:@"20 seconds"] &&
             [late.localizedDescription containsString:@"Open Terminal with Command"], "timeout: error says what to use");
+    check(![late.localizedDescription containsString:@"before it was stopped"], "timeout: no output, no output part");
+    NSMutableString *long_output = [NSMutableString string];
+    for (int i = 0; i < 1000; i++)
+        [long_output appendFormat:@"line %d\n", i];
+    NSError *partial = termios_run_timeout_error(15, long_output, @"warning: slow\n");
+    check([partial.localizedDescription containsString:@"line 999"] &&
+            ![partial.localizedDescription containsString:@"line 1\n"] &&
+            [partial.localizedDescription containsString:@"warning: slow"],
+            "timeout: the error ends with the last output of both streams");
+    check(partial.localizedDescription.length < 2 * TERMIOS_RUN_TIMEOUT_TAIL + 600, "timeout: the output part is bounded");
+
+    // Exit detection is by process: a threaded program whose last thread is
+    // not its first is reported under the process's pid. Threads made by
+    // clone(CLONE_THREAD) have the creating thread as their parent, so
+    // asking about the last thread itself (pid 57, parent 55, then init)
+    // missed the exit of process 55, whose parent is init (1, no parent).
+    check(termios_exit_report_pid(55, 1, 0) == 55, "exit: a child of init is reported by its process pid");
+    check(termios_exit_report_pid(1, 0, 0) == 1, "exit: init is reported");
+    check(termios_exit_report_pid(80, 55, 1) == 0, "exit: a grandchild of init is not reported");
+    check(termios_exit_report_pid(0, 0, 0) == 0, "exit: no process, nothing reported");
     NSString *event = termios_run_event(TermiosRunActionCommand, 2, NO, 1.25);
     check([event isEqualToString:@"run-command exit 2 after 1.2 s"] || [event isEqualToString:@"run-command exit 2 after 1.3 s"],
             "log: action, status and duration");

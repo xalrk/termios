@@ -41,7 +41,7 @@ properties:
 | Property | Value |
 |---|---|
 | Standard Output | Text the command wrote to standard output. |
-| Exit Status | The exit status; 128 + N when signal N ended the command; -1 when it was left running after the timeout. |
+| Exit Status | The exit status; 128 + N when signal N ended the command; -1 when it was left running after the timeout, or in the rare case that the status could not be read. |
 | Standard Error | Text the command wrote to standard error. |
 | Timed Out | Whether the timeout was reached (with Keep Running After Timeout). |
 | Output Truncated | Whether output beyond 1 MiB was dropped. |
@@ -50,7 +50,12 @@ A command that exits with a status other than 0 is not an error for
 Shortcuts: the shortcut goes on, and If Exit Status can decide what follows.
 The action fails, and the shortcut stops with the message, when the command
 cannot start, when it is stopped at the timeout, or when running commands is
-not allowed.
+not allowed. After a timeout the message ends with the last 2,000 characters
+the command wrote to standard output and to standard error.
+
+The command has ended when its process has ended, whichever of its threads
+ends last, so threaded programs such as those written in Go are reported as
+soon as they exit.
 
 ### Turning it on
 

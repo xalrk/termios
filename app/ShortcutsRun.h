@@ -66,7 +66,7 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 @property (nonatomic, copy) NSString *standardOutput;
 @property (nonatomic, copy) NSString *standardError;
 // The exit status, 128 + N after signal N, or -1 while it still runs
-// (keepRunning after the timeout).
+// (keepRunning after the timeout) or when the status could not be read.
 @property (nonatomic) NSInteger exitStatus;
 @property (nonatomic) BOOL timedOut;
 // Output beyond TERMIOS_RUN_OUTPUT_LIMIT was dropped.
@@ -107,8 +107,24 @@ NSInteger termios_run_exit_status(int wait_status);
 NSString *termios_run_text(NSData *data);
 // The error for a denied run: off, or safe mode.
 NSError *termios_run_denied_error(BOOL safe_mode);
-// The error after the timeout.
-NSError *termios_run_timeout_error(double seconds);
+// The error after the timeout, ending with the last lines of what the
+// command wrote before it was stopped (at most TERMIOS_RUN_TIMEOUT_TAIL
+// characters of each stream).
+#define TERMIOS_RUN_TIMEOUT_TAIL 2000
+NSError *termios_run_timeout_error(double seconds, NSString *_Nullable output, NSString *_Nullable errors);
+// Which exits ProcessExitedNotification reports (app/AppDelegate.m): the end
+// of a whole process, that is of its last thread, named by the pid of the
+// process (its thread group's leader), when the process is init or a child
+// of init. The last thread need not be the leader: Go, Java and other
+// threaded programs often end the process on another thread. parent_pid and
+// grandparent_pid are the pids of the leader's parent and of that parent's
+// parent, 0 when there is none. Returns the pid to report, or 0. Inline, so
+// that every target with app/AppDelegate.m has it.
+static inline int termios_exit_report_pid(int leader_pid, int parent_pid, int grandparent_pid) {
+    if (leader_pid <= 0)
+        return 0;
+    return parent_pid == 0 || grandparent_pid == 0 ? leader_pid : 0;
+}
 // A line for events.log: action, status and duration only.
 NSString *termios_run_event(TermiosRunAction action, NSInteger status, BOOL timed_out, double seconds);
 NSString *termios_run_action_name(TermiosRunAction action);

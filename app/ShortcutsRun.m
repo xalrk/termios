@@ -36,10 +36,17 @@
 // Open Terminal with Command: how long to wait for the terminal window after
 // the app was launched for the action.
 #define TERMINAL_WAIT 10.0
+// While waiting for the exit, how often to look whether the process is gone
+// without a notification, and how long a notification may then still take.
+#define RUN_POLL 0.1
+#define RUN_NOTIFICATION_WAIT 0.5
 
 @interface TermiosRunExit : NSObject
 @property dispatch_semaphore_t done;
 @property int status;
+// The status could not be read: the process ended without the exit hook
+// (the forced end of a group with stuck threads) and was reaped at once.
+@property BOOL statusUnknown;
 @end
 
 @implementation TermiosRunExit
@@ -70,6 +77,55 @@ static void on_main(dispatch_block_t block) {
         block();
     else
         dispatch_sync(dispatch_get_main_queue(), block);
+}
+
+// Whether the process has ended: no longer in the pid table, or a zombie
+// that init has not reaped yet, whose wait status then goes to *status.
+static bool process_ended(int pid, int *status, bool *known) {
+    lock(&pids_lock);
+    struct task *task = pid_get_task_zombie((dword_t) pid);
+    bool ended = task == NULL || task->zombie;
+    *known = false;
+    if (task != NULL && task->zombie) {
+        *status = (int) (task->group != NULL && task->group->doing_group_exit ?
+                task->group->group_exit_code : task->exit_code);
+        *known = true;
+    }
+    unlock(&pids_lock);
+    return ended;
+}
+
+static void forget_run(int pid) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [running removeObjectForKey:@(pid)];
+    });
+}
+
+// Waits up to seconds for the process to end. The exit hook reports the end
+// of a process (ProcessExitedNotification, with its status); a process that
+// ends without it is noticed by looking at the pid table.
+static bool wait_for_exit(TermiosRunExit *ended, int pid, double seconds) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    for (;;) {
+        double left = deadline.timeIntervalSinceNow;
+        if (left <= 0)
+            return false;
+        double slice = left < RUN_POLL ? left : RUN_POLL;
+        if (dispatch_semaphore_wait(ended.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (slice * NSEC_PER_SEC))) == 0)
+            return true;
+        int status = 0;
+        bool known = false;
+        if (!process_ended(pid, &status, &known))
+            continue;
+        // The notification goes through the main queue and may be on its way.
+        if (dispatch_semaphore_wait(ended.done,
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t) (RUN_NOTIFICATION_WAIT * NSEC_PER_SEC))) == 0)
+            return true;
+        forget_run(pid);
+        ended.status = status;
+        ended.statusUnknown = !known;
+        return true;
+    }
 }
 
 static bool linux_running(void) {
@@ -270,13 +326,12 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         *error = termios_run_error(TermiosRunErrorFailed, failure);
         log_run(request.action, -1, NO, 0);
     } else {
-        bool exited = dispatch_semaphore_wait(ended.done,
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t) (timeout * NSEC_PER_SEC))) == 0;
+        bool exited = wait_for_exit(ended, pid, timeout);
         if (!exited && !request.keepRunning) {
             // The whole process group: the command and what it started,
             // unless a program moved itself into a group of its own.
             send_group_signal((dword_t) pid, SIGKILL_, SIGINFO_NIL);
-            dispatch_semaphore_wait(ended.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (RUN_KILL_WAIT * NSEC_PER_SEC)));
+            wait_for_exit(ended, pid, RUN_KILL_WAIT);
         }
         double seconds = -start.timeIntervalSinceNow;
         if (exited || !request.keepRunning) {
@@ -289,22 +344,20 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         // output, dropping what is over the limit, so it never blocks or
         // gets SIGPIPE; the result holds what came so far.
         if (!exited && !request.keepRunning) {
-            *error = termios_run_timeout_error(timeout);
+            *error = termios_run_timeout_error(timeout, termios_run_text(stdout_reader.data),
+                    termios_run_text(stderr_reader.data));
             log_run(request.action, 0, YES, seconds);
         } else {
             result = [TermiosRunResult new];
             result.standardOutput = termios_run_text(stdout_reader.data);
             result.standardError = termios_run_text(stderr_reader.data);
-            result.exitStatus = exited ? termios_run_exit_status(ended.status) : -1;
+            result.exitStatus = exited && !ended.statusUnknown ? termios_run_exit_status(ended.status) : -1;
             result.timedOut = !exited;
             result.outputTruncated = stdout_reader.truncated || stderr_reader.truncated;
             log_run(request.action, result.exitStatus, !exited, seconds);
         }
-        if (!exited) {
-            on_main(^{
-                [running removeObjectForKey:@(pid)];
-            });
-        }
+        if (!exited)
+            forget_run(pid);
     }
     on_main(^{
         if (background != UIBackgroundTaskInvalid)

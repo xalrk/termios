@@ -227,10 +227,21 @@ NSError *termios_run_denied_error(BOOL safe_mode) {
             "\"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.");
 }
 
-NSError *termios_run_timeout_error(double seconds) {
-    return termios_run_error(TermiosRunErrorTimedOut, [NSString stringWithFormat:@"The command did not finish "
-            "within %g seconds and was stopped. Use Open Terminal with Command for commands that take longer.",
-            seconds]);
+static NSString *tail(NSString *text, NSUInteger limit) {
+    if (text.length <= limit)
+        return text;
+    NSRange range = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(text.length - limit, limit)];
+    return [@"…" stringByAppendingString:[text substringWithRange:range]];
+}
+
+NSError *termios_run_timeout_error(double seconds, NSString *output, NSString *errors) {
+    NSMutableString *message = [NSMutableString stringWithFormat:@"The command did not finish within %g seconds "
+            "and was stopped. Use Open Terminal with Command for commands that take longer.", seconds];
+    if (output.length > 0)
+        [message appendFormat:@"\n\nStandard output before it was stopped:\n%@", tail(output, TERMIOS_RUN_TIMEOUT_TAIL)];
+    if (errors.length > 0)
+        [message appendFormat:@"\n\nStandard error before it was stopped:\n%@", tail(errors, TERMIOS_RUN_TIMEOUT_TAIL)];
+    return termios_run_error(TermiosRunErrorTimedOut, message);
 }
 
 NSString *termios_run_event(TermiosRunAction action, NSInteger status, BOOL timed_out, double seconds) {
