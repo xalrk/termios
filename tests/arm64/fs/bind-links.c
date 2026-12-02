@@ -135,6 +135,11 @@ static void write_through(const char *path) {
 // Across the folder's edge: the same file system on the host, another mount
 // in the guest.
 static void edges(void) {
+    // Times of a link itself (touch -h): the link changes, never its target
+    // outside the folder (the snapshot in run-bind-links.sh has the mtimes).
+    struct timespec ts[2] = {{1, 0}, {1, 0}};
+    report("utimensat nofollow abs link", result(utimensat(AT_FDCWD, "/mnt/bl/link_abs", ts, AT_SYMLINK_NOFOLLOW)), 0);
+    report("utimensat nofollow file link", result(utimensat(AT_FDCWD, "/mnt/bl/link_secret", ts, AT_SYMLINK_NOFOLLOW)), 0);
     int fd = open("/tmp/bl-file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0)
         close(fd);
