@@ -1,6 +1,6 @@
 // poll() readiness of each kind of descriptor, at once and while waiting:
 // procfs files, pipes, a pty, sockets, eventfd, timerfd, signalfd, inotify
-//. For the waiting cases a second thread makes the
+// and a POSIX message queue. For the waiting cases a second thread makes the
 // descriptor ready 100 ms into a poll with a 3 s timeout; the report says
 // whether poll returned promptly (within 600 ms) and with which events.
 // run-poll-kinds.sh runs this natively and in the guest and compares the
@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -107,6 +108,11 @@ static void make_file(void *arg) {
     int fd = open(path, O_CREAT | O_WRONLY, 0600);
     if (fd >= 0)
         close(fd);
+}
+
+static void mq_put(void *arg) {
+    if (mq_send(*(mqd_t *) arg, "m", 1, 0) != 0)
+        perror("mq_send");
 }
 
 static void drain(int fd) {
@@ -232,6 +238,24 @@ static void inotifies(void) {
     rmdir(watched);
 }
 
+static void mqueues(void) {
+    char name[64];
+    snprintf(name, sizeof(name), "/poll-kinds-%d", getpid());
+    struct mq_attr attr = {.mq_maxmsg = 2, .mq_msgsize = 8};
+    mqd_t q = mq_open(name, O_RDWR | O_CREAT | O_EXCL | O_NONBLOCK, 0600, &attr);
+    if (q == (mqd_t) -1) {
+        printf("mqueue unavailable\n");
+        return;
+    }
+    mq_unlink(name);
+    now("mqueue empty", q);
+    waiting("mqueue", q, POLLIN, mq_put, &q);
+    now("mqueue one", q);
+    mq_send(q, "n", 1, 0);
+    now("mqueue full", q);
+    mq_close(q);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     procfs();
@@ -242,6 +266,7 @@ int main(void) {
     timerfds();
     signalfds();
     inotifies();
+    mqueues();
     printf("poll-kinds-done\n");
     return 0;
 }
