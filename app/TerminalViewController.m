@@ -76,6 +76,9 @@
 @property UIView *restoreHint;
 // Where the next session's login shell should start (OSC 7 of another one).
 @property (copy) NSString *pendingStartDirectory;
+// A command the next session's login shell runs first (Shortcuts' Open
+// Terminal with Command).
+@property (copy) NSString *pendingStartCommand;
 
 @property NSArray<NSDictionary<NSString *, NSString *> *> *extraKeys;
 @property (weak) UIStackView *extraKeyStack;
@@ -329,10 +332,24 @@ static const NSUInteger kMaximumSessions = 9;
     if ([directory hasPrefix:@"/"] && directory.length < 4096 &&
         [directory rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound)
         [contents appendFormat:@"TERMIOS_START_DIR=%@\n", directory];
-    if (contents.length == 0)
+    NSString *command = self.pendingStartCommand;
+    self.pendingStartCommand = nil;
+    if (contents.length == 0 && command == nil)
         return;
     generic_mkdirat(AT_PWD, "/run", 0755);
     generic_mkdirat(AT_PWD, "/run/termios-session", 0700);
+    // The command is data for the guest shell: it goes into a file of its
+    // own, which the profile runs with sh and removes.
+    if (command != nil) {
+        NSString *commandPath = [NSString stringWithFormat:@"/run/termios-session/command-%d", pid];
+        struct fd *file = generic_open(commandPath.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
+        if (!IS_ERR(file)) {
+            NSData *text = [[command stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+            file->ops->write(file, text.bytes, text.length);
+            fd_close(file);
+            [contents appendFormat:@"TERMIOS_START_COMMAND=%@\n", commandPath];
+        }
+    }
     NSString *path = [NSString stringWithFormat:@"/run/termios-session/session-%d", pid];
     struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
     if (IS_ERR(fd))
@@ -483,6 +500,20 @@ static const NSUInteger kMaximumSessions = 9;
     self.terminal = session.terminal;
     [self activateSession:session];
     [self.termView becomeFirstResponder];
+}
+
+- (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory {
+    if (self.sessions.count >= kMaximumSessions)
+        return NO;
+    self.pendingStartDirectory = directory;
+    self.pendingStartCommand = command;
+    TerminalSession *session = [self openSessionPreparing:nil];
+    self.pendingStartDirectory = nil;
+    self.pendingStartCommand = nil;
+    if (session == nil)
+        return NO;
+    [self selectSession:session];
+    return YES;
 }
 
 // A new session in the directory the active session's shell last reported.

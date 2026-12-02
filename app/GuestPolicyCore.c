@@ -141,6 +141,13 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs serve a guest directory over HTTP on this device, or with -a on the local network.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
 #undef PROVISIONAL
+    // A Shortcut or automation can run while nobody watches, so this is off
+    // until the user turns it on, with authentication; never a prompt, since
+    // most runs happen with Termios in the background.
+    [GUEST_CAP_SHORTCUTS_RUN] = {"shortcuts.run", "shortcuts.run", "Allow Shortcuts to run commands",
+        "The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts and automations "
+        "run Linux commands; each run is logged.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};
