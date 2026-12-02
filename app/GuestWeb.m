@@ -932,7 +932,8 @@ static UIImage *full_page_image(NSData *pdf, double view_width, double scale) {
     factor = MIN(factor, sqrt(WEB_SNAPSHOT_MAX_AREA / (width * kept)));
     size_t wide = (size_t) MAX(1.0, floor(width * factor)), high = (size_t) MAX(1.0, floor(kept * factor));
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(NULL, wide, high, 8, 0, space, kCGImageAlphaNoneSkipLast);
+    CGContextRef context = CGBitmapContextCreate(NULL, wide, high, 8, 0, space,
+            (CGBitmapInfo) kCGImageAlphaNoneSkipLast);
     CGColorSpaceRelease(space);
     UIImage *image = nil;
     if (context != NULL) {
