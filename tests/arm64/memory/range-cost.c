@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -56,6 +57,15 @@ static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+}
+
+// CPU time this process has used (one thread while timing): unlike the wall
+// clock, it does not grow while a busy runner gives the CPU to others. In
+// the guest this is the host thread's own time, emulator work included.
+static double cpu_us(void) {
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return (ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1e6 + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
 }
 
 // Pages at the start, in the middle and at the end of [p, p + len).
@@ -134,34 +144,34 @@ static void run_shape(const char *name, size_t len, int flags) {
     printf("%s: ok\n", name);
 }
 
-// Shortest time of a few repetitions of one call over a fresh mapping.
+// Least CPU time of a few repetitions of one call over a fresh mapping.
 static double time_call(const char *what, size_t len) {
     double best = 1e18;
-    for (int rep = 0; rep < 5; rep++) {
+    for (int rep = 0; rep < 9; rep++) {
         char *p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) {
             FAIL("mmap %zu: errno %d", len, errno);
             return 0;
         }
-        double t0 = now_us(), t1 = t0;
+        double t0 = cpu_us(), t1 = t0;
         if (!strcmp(what, "mmap")) {
             munmap(p, len);
-            t0 = now_us();
+            t0 = cpu_us();
             p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            t1 = now_us();
+            t1 = cpu_us();
             CHECK(p != MAP_FAILED);
         } else if (!strcmp(what, "mprotect")) {
             CHECK(mprotect(p, len, PROT_READ | PROT_WRITE) == 0);
-            t1 = now_us();
+            t1 = cpu_us();
         } else {
             CHECK(mprotect(p, len, PROT_READ | PROT_WRITE) == 0);
             p[0] = 1; p[len / 2] = 1; p[len - 1] = 1;
-            t0 = now_us();
+            t0 = cpu_us();
             if (!strcmp(what, "madvise"))
                 CHECK(madvise(p, len, MADV_DONTNEED) == 0);
             else
                 CHECK(munmap(p, len) == 0);
-            t1 = now_us();
+            t1 = cpu_us();
         }
         if (strcmp(what, "munmap"))
             munmap(p, len);
@@ -177,8 +187,9 @@ static void timing(void) {
         double small = time_call(calls[i], 1 * MIB), large = time_call(calls[i], 128 * MIB);
         printf("time %-8s 1 MiB %8.0f us, 128 MiB %8.0f us\n", calls[i], small, large);
         // mprotect of a mostly untouched range must not cost per page: 128
-        // times the range may cost at most 8 times as much, plus 2 ms.
-        if (i == 0 && large > 8 * small + 2000)
+        // times the range costs 128 times as much if it does. The bound is
+        // a quarter of that, plus 10 ms of CPU time, far from both.
+        if (i == 0 && large > 32 * small + 10000)
             FAIL("mprotect of 128 MiB took %.0f us, 1 MiB %.0f us", large, small);
     }
 }

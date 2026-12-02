@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # mprotect/madvise/munmap over large, mostly untouched ranges: exact charges
-# and a cost that follows the pages in use. Runs tests/arm64/memory/range-cost.c
-# natively (contents, errors and timing) and in the guest (with the counter
-# checks), then times thread creation in the guest with glibc and with musl
-# (musl-gcc, when installed).
+# and a cost that follows the pages in use (CPU time, with a bound far from
+# both outcomes). Runs tests/arm64/memory/range-cost.c natively (contents,
+# errors and cost) and in the guest (with the counter checks), then times
+# thread creation in the guest with glibc and with musl (musl-gcc, when
+# installed). The guest's copy is removed afterwards.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -14,7 +15,11 @@ THREADS="${THREADS:-50}"
 GUEST_WORK="/tmp/arm64-range-cost"
 TMP="${EVIDENCE_DIR:-$(mktemp -d)}"
 mkdir -p "$TMP"
-if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
+cleanup() {
+    timeout -k 5 60 "$ISH_BIN" -f "$ROOTFS" /bin/rm -rf "$GUEST_WORK" > /dev/null 2>&1 || true
+    if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
 
 set -e
 # No stack probes: the checks pre-touch the stack themselves.

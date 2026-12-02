@@ -9,7 +9,11 @@ ROOTFS=${ROOTFS:-$PROJECT/alpine-arm64-fakefs}
 TIMEOUT_S=${TIMEOUT_S:-120}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
-if [ -z "${EVIDENCE_DIR:-}" ]; then trap 'rm -rf "$TMP"' EXIT; fi
+cleanup() {
+    timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/rm -f /tmp/short-read > /dev/null 2>&1 || true
+    if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
 "${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/short-read.c" -o "$TMP/short-read" -lutil
 timeout -k 3 "$TIMEOUT_S" "$TMP/short-read" > "$TMP/native.log" 2>&1 || { cat "$TMP/native.log"; echo "short-read: fails natively"; exit 1; }
 tar -C "$TMP" -cf - short-read | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp

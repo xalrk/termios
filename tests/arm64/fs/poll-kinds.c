@@ -1,8 +1,9 @@
 // poll() readiness of each kind of descriptor, at once and while waiting:
 // procfs files, pipes, a pty, sockets, eventfd, timerfd, signalfd, inotify
 // and a POSIX message queue. For the waiting cases a second thread makes the
-// descriptor ready 100 ms into a poll with a 3 s timeout; the report says
-// whether poll returned promptly (within 600 ms) and with which events.
+// descriptor ready 100 ms into a poll with a 30 s timeout; the report says
+// whether poll was woken by that (not before it, and not by the timeout) and
+// with which events. No wall-clock bound: a loaded runner cannot change it.
 // run-poll-kinds.sh runs this natively and in the guest and compares the
 // two reports line by line.
 #define _GNU_SOURCE
@@ -24,12 +25,6 @@
 #include <time.h>
 #include <unistd.h>
 
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
-}
-
 static void sleep_ms(int ms) {
     struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
     nanosleep(&ts, NULL);
@@ -45,27 +40,28 @@ static void now(const char *kind, int fd) {
 struct later {
     void (*action)(void *);
     void *arg;
+    int started; // set just before the action makes the descriptor ready
 };
 
 static void *later_main(void *arg) {
     struct later *l = arg;
     sleep_ms(100);
+    __atomic_store_n(&l->started, 1, __ATOMIC_SEQ_CST);
     l->action(l->arg);
     return NULL;
 }
 
 // Waits for events on fd while another thread runs action after 100 ms.
 static void waiting(const char *kind, int fd, short events, void (*action)(void *), void *arg) {
-    struct later l = {action, arg};
+    struct later l = {action, arg, 0};
     pthread_t t;
     pthread_create(&t, NULL, later_main, &l);
     struct pollfd p = {fd, events, 0};
-    double start = now_ms();
-    int r = poll(&p, 1, 3000);
-    double took = now_ms() - start;
+    int r = poll(&p, 1, 30000);
+    int after = __atomic_load_n(&l.started, __ATOMIC_SEQ_CST);
     pthread_join(t, NULL);
     printf("%-20s waiting ret=%d revents=%#x %s\n", kind, r < 0 ? -errno : r, (unsigned) p.revents,
-           r > 0 && took < 600 ? "prompt" : r > 0 ? "late" : "no-wakeup");
+           r > 0 && after ? "woken" : r > 0 ? "early" : "no-wakeup");
 }
 
 static void write_byte(void *arg) {
