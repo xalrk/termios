@@ -7,6 +7,11 @@ on:
         description: Guest steps to run (space-separated)
         required: false
         default: packages snapshot journal repeat probe
+      hang_search:
+        description: Also run the shell operation hang search
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - integration
@@ -161,6 +166,8 @@ jobs:
 
   hang:
     name: Shell operation hang search in the guest (ubuntu-24.04-arm)
+    # No operation hung in run 46805770479; kept for manual runs.
+    if: ${{ inputs.hang_search }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
