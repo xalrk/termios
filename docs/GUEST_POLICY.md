@@ -554,7 +554,9 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   switch is tied to the guest path of the mount.
 - A page in `termios web` can navigate by itself (links, redirects, scripts);
   the navigation goes through only to hosts already allowed. `termios
-  download` follows redirects without asking.
+  download` keeps a redirected file only when the final host is the
+  approved one or allowed without a prompt, but a background transfer that
+  ran while Termios was suspended has already fetched it from that host.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
 

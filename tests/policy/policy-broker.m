@@ -368,6 +368,18 @@ static void test_self_test_grants(void) {
     guest_policy_defaults(policy);
     guest_policy_apply(policy);
     CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == 0 && prompts == 3);
+    // A download follows a redirect only to the approved host or one allowed
+    // now; never to a host that would ask, and never off http and https.
+    CHECK(guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://127.0.0.1:9000/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "https://example.org/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://localhost:8000/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "file:///etc/passwd"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://user@127.0.0.1/"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", NULL));
+    CHECK(guest_policy_download_redirect_allowed("https://a.example.org/x", "http://a.example.org/y"));
+    CHECK(prompts == 3);
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "example.org"));
+    CHECK(guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "https://example.org/file"));
     // Forgetting the session forgets them like any other grant.
     guest_policy_clear_session();
     CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == GUEST_EXIT_DENIED && prompts == 4);

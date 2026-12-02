@@ -56,6 +56,10 @@ int guest_policy_request_web_page(const char *url);
 // asking. http and https need web.local or web.remote allowed now; about:
 // pages pass; anything else is refused. Asks nothing.
 bool guest_policy_web_navigation_allowed(const char *url);
+// Whether termios download may follow a redirect from the URL it was
+// approved for to another: http or https, and the same host or a host the
+// download capability allows now without a prompt. Asks nothing.
+bool guest_policy_download_redirect_allowed(const char *from, const char *to);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);

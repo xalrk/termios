@@ -786,6 +786,20 @@ int guest_policy_check_download_url(int fd, const char *name, const char *text, 
     return check_web_url(fd, name, text, GUEST_CAP_DOWNLOAD, true, GUEST_CAP_DOWNLOAD, "downloaded", url);
 }
 
+bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
+    struct guest_url *source = malloc(sizeof(*source)), *target = malloc(sizeof(*target));
+    bool allowed = false;
+    if (source != NULL && target != NULL && from != NULL && to != NULL && guest_url_parse(to, target, NULL) &&
+            guest_scheme_is_web(target->scheme)) {
+        // The host the request was approved for, or one allowed now.
+        allowed = (guest_url_parse(from, source, NULL) && strcmp(source->host, target->host) == 0) ||
+                guest_policy_allowed_now(GUEST_CAP_DOWNLOAD, target->host);
+    }
+    free(source);
+    free(target);
+    return allowed;
+}
+
 bool guest_policy_web_navigation_allowed(const char *text) {
     struct guest_url *url = malloc(sizeof(*url));
     if (url == NULL)
