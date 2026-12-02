@@ -704,6 +704,43 @@ class Hooks(SpoolTest):
         self.assertNotIn("keepalive_wrapper", self.result(jid)["attempts"][0])
 
 
+class Pointer(SpoolTest):
+    """The file that tells the app where the spool is. The app made
+    /run/termios read-only to guest programs, so it lives in ~/.termios."""
+
+    def use_default_pointer(self):
+        text = read_text(self.conf).replace("pointer_file =\n", "")
+        with open(self.conf, "w") as f:
+            f.write(text)
+
+    def test_default_pointer_is_in_the_users_directory(self):
+        self.assertFalse(jobd_module().CONFIG_DEFAULTS["pointer_file"].startswith("/run/"))
+        self.use_default_pointer()
+        p = self.start_daemon()
+        state = os.path.join(self.dir, ".termios")
+        path = os.path.join(state, "jobd.json")
+        self.wait_until(lambda: os.path.exists(path), scaled(30), "no pointer in ~/.termios")
+        info = load_json(path)
+        self.assertEqual(info["pid"], p.pid)
+        self.assertEqual(info["spool"], self.spool)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(state).st_mode & 0o022, 0)
+        self.assertEqual(os.stat(state).st_uid, os.geteuid())
+        p.send_signal(signal.SIGTERM)
+        p.wait(scaled(30))
+        self.assertFalse(os.path.exists(path), "pointer left behind after a clean stop")
+
+    def test_pointer_refused_where_others_can_write(self):
+        self.use_default_pointer()
+        state = os.path.join(self.dir, ".termios")
+        os.mkdir(state)
+        os.chmod(state, 0o777)
+        p = self.start_daemon()
+        self.wait_until(lambda: self.daemon_log_has(p, "closed to other users"), scaled(30),
+                        "the daemon did not refuse a directory others can write")
+        self.assertFalse(os.path.exists(os.path.join(state, "jobd.json")))
+
+
 class Doctor(SpoolTest):
     def test_doctor(self):
         self.add("--", "true")
