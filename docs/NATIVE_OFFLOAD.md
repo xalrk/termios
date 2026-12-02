@@ -71,23 +71,29 @@ completion; other pending signals retain their ordinary queue semantics.
 
 A handler registered without `NATIVE_HANDLER_GUEST_ARGS` gets host paths. Each
 argument and the working directory go through `native_offload_host_path`: the
-guest walk resolves guest links and `..`, but not a link at the end, and the
-host walk then opens the result without following any host link and checks
-that the host's own name for it is that path, inside the guest root or a
-mounted folder. A name that does not exist yet gets its directory's host path
-with the name appended.
+guest walk resolves guest links and `..`, and the host walk then opens the
+result without following any host link and checks that the host's own name
+for it is that path, inside the guest root or a mounted folder. A name that
+does not exist yet gets its directory's host path with the name appended.
+The program always gets the host path found this way, never the guest's
+text, except as below.
 
 | Argument | Given to the program |
 |---|---|
-| an option (`-x`, `--out=/x`), a URL or empty | unchanged |
-| absolute | its host path; the run fails with the walk's error if there is none |
-| relative, resolved | unchanged (the host working directory is the guest's), or the host path if it has `..` |
-| relative, a single name that does not exist | unchanged |
-| relative, otherwise | the run fails (a host link, a missing directory) |
+| a guest path, absolute or relative, that resolves | its host path |
+| `-o/path`, `--key=value`, `-k=value`, `file:path`, `file:///path`, `file://localhost/path` | the same with the path in it resolved as above |
+| an option without a path (`-v`, `--threads`), another URL (`https://…`), empty | unchanged |
+| a relative path that does not resolve, when the guest finds nothing at its first missing component and crosses no link or `..` before it (`fps=30000/1001`, `--threads=4`, a pattern) | unchanged: the host working directory is the guest's, so nothing is there on the host either |
+| anything else (`file://server/…`, an absolute path that does not resolve, a path through a host link that leads out) | the run fails with the walk's error, or `EACCES` |
 
-Options that carry a path are not resolved: a program that takes paths that
-way needs `NATIVE_HANDLER_GUEST_ARGS` and the filesystem context. The rules
-are tested in `tests/arm64/upstream/offload-policy.c` and the walk in
+Two things remain. Paths inside a program's own syntax (an ffmpeg filter's
+`movie=/x`) are text to this check; such a value is passed unchanged only when
+nothing is at it in the guest's tree, and a program that takes paths that way
+needs `NATIVE_HANDLER_GUEST_ARGS` and the filesystem context. And the program
+opens the host path some time after the check: another app that renames a
+link into place inside a mounted folder in between is followed. Handing
+programs descriptors instead of paths would close that. The rules are tested in
+`tests/arm64/upstream/offload-policy.c` and the walk in
 `tests/arm64/upstream/offload-paths.c`.
 
 ## Restricted stream restrictions

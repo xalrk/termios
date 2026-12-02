@@ -48,14 +48,73 @@ static inline bool native_offload_env_disabled(const char *name, const char *env
 // native_offload.c); these are the pure rules around that walk.
 
 enum native_arg_kind {
-    NATIVE_ARG_KEEP,     // an option, a URL or empty: passed as it is
-    NATIVE_ARG_ABSOLUTE, // replaced by its host path, or the run is refused
-    NATIVE_ARG_RELATIVE, // checked against the working directory
+    NATIVE_ARG_KEEP,     // nothing to resolve: passed as it is
+    NATIVE_ARG_ABSOLUTE, // a guest path from the root
+    NATIVE_ARG_RELATIVE, // a guest path from the working directory
+    NATIVE_ARG_REFUSE,   // names a place no guest path can (file://host/...)
 };
 
-static inline enum native_arg_kind native_offload_arg_kind(const char *arg) {
-    if (arg == NULL || arg[0] == '\0' || arg[0] == '-' || strstr(arg, "://") != NULL)
+static inline bool native_offload_starts(const char *s, const char *prefix) {
+    for (; *prefix; s++, prefix++)
+        if ((*s | 0x20) != (*prefix | 0x20) || *s == '\0')
+            return false;
+    return true;
+}
+
+// Where the path in an argument starts, and what kind it is. *prefix is the
+// length of the text kept as it is before it: "--out=" or "-k=" (the value
+// is classified the same way), "-o" before an absolute path glued to a short
+// option, "file:", "file://" or "file://localhost" before a file URL's path.
+// Other URLs and options without a path are kept whole.
+static inline enum native_arg_kind native_offload_split_arg(const char *arg, size_t *prefix) {
+    *prefix = 0;
+    if (arg == NULL || arg[0] == '\0')
         return NATIVE_ARG_KEEP;
+    if (arg[0] == '-') {
+        const char *eq = strchr(arg, '=');
+        if (eq != NULL) {
+            size_t inner;
+            enum native_arg_kind kind = native_offload_split_arg(eq + 1, &inner);
+            *prefix = (size_t) (eq + 1 - arg) + inner;
+            return kind;
+        }
+        if (arg[1] != '-') {
+            size_t i = 1;
+            while ((arg[i] >= 'a' && arg[i] <= 'z') || (arg[i] >= 'A' && arg[i] <= 'Z') || (arg[i] >= '0' && arg[i] <= '9'))
+                i++;
+            if (i > 1 && arg[i] == '/') {
+                *prefix = i;
+                return NATIVE_ARG_ABSOLUTE;
+            }
+        }
+        return NATIVE_ARG_KEEP;
+    }
+    if (native_offload_starts(arg, "file:")) {
+        const char *rest = arg + 5;
+        if (rest[0] == '/' && rest[1] == '/') {
+            if (native_offload_starts(rest + 2, "localhost/"))
+                rest += 2 + 9;
+            else if (rest[2] == '/')
+                rest += 2;
+            else
+                return NATIVE_ARG_REFUSE;
+        }
+        *prefix = (size_t) (rest - arg);
+        if (rest[0] == '\0')
+            return NATIVE_ARG_REFUSE;
+        return rest[0] == '/' ? NATIVE_ARG_ABSOLUTE : NATIVE_ARG_RELATIVE;
+    }
+    // scheme://... (RFC 3986 scheme characters) is another kind of URL.
+    const char *colon = strstr(arg, "://");
+    if (colon != NULL && colon > arg) {
+        const char *c = arg;
+        bool scheme = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z');
+        for (c++; scheme && c < colon; c++)
+            scheme = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+                *c == '+' || *c == '-' || *c == '.';
+        if (scheme)
+            return NATIVE_ARG_KEEP;
+    }
     return arg[0] == '/' ? NATIVE_ARG_ABSOLUTE : NATIVE_ARG_RELATIVE;
 }
 
@@ -67,20 +126,20 @@ static inline bool native_offload_has_dot_dot(const char *path) {
     return false;
 }
 
-// What to do with a relative argument once it has been resolved (error is
-// 0 or the resolver's negative errno): pass it as it is (it names the same
-// file from the host working directory, which is the guest's), pass the host
-// path instead (it goes up with ".."), or refuse the run (it crosses a host
-// link, leaves the tree, or is a path the walk could not follow; a single
-// name that does not exist yet, such as an output file, is fine).
-enum native_arg_action { NATIVE_ARG_PASS, NATIVE_ARG_HOST_PATH, NATIVE_ARG_REFUSE };
+// What a program gets for a path, once resolved (error is 0 or the
+// resolver's negative errno): its host path when it resolves. A path that
+// does not resolve is passed as it is only when the guest walk found nothing
+// at its first missing component and crossed no link on the way (absent:
+// nothing there on the host either, as the working directory is the
+// guest's), so text that only looks like a path (an ffmpeg filter such as
+// "fps=30000/1001", an option value) still reaches the program. Anything
+// else refuses the run.
+enum native_arg_action { NATIVE_ARG_PASS, NATIVE_ARG_HOST_PATH, NATIVE_ARG_REFUSE_RUN };
 
-static inline enum native_arg_action native_offload_relative_action(const char *arg, int error, int enoent) {
+static inline enum native_arg_action native_offload_path_action(int error, bool absent) {
     if (error == 0)
-        return native_offload_has_dot_dot(arg) ? NATIVE_ARG_HOST_PATH : NATIVE_ARG_PASS;
-    if (error == enoent && strchr(arg, '/') == NULL && strcmp(arg, ".") != 0 && strcmp(arg, "..") != 0)
-        return NATIVE_ARG_PASS;
-    return NATIVE_ARG_REFUSE;
+        return NATIVE_ARG_HOST_PATH;
+    return absent ? NATIVE_ARG_PASS : NATIVE_ARG_REFUSE_RUN;
 }
 
 // Splits an absolute guest path into its directory and last name. False for

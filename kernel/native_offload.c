@@ -334,8 +334,8 @@ static int native_contained_host_path(const char *guest_path, char *out, size_t 
 
 // The host path a native program is given for a guest path (absolute, or
 // relative to the guest's working directory): resolved by the guest walk,
-// which follows guest links and "..", but not a link at the end, then by the
-// host walk. A name that does not exist yet (a file the program is to
+// which follows guest links and "..", then by the host walk, which follows
+// nothing and must find the same place. A name that does not exist yet (a file the program is to
 // create) gets the host path of its directory with the name appended.
 // Returns 0 or a negative errno; nothing outside the guest's tree or its
 // mounted folders ever comes back.
@@ -343,7 +343,7 @@ int native_offload_host_path(const char *guest_path, char *out, size_t out_size)
     if (guest_path == NULL || guest_path[0] == '\0' || out == NULL || out_size == 0)
         return _ENOENT;
     char path[MAX_PATH];
-    int err = path_normalize(AT_PWD, guest_path, path, N_SYMLINK_NOFOLLOW);
+    int err = path_normalize(AT_PWD, guest_path, path, N_SYMLINK_FOLLOW);
     if (err < 0)
         return err;
     err = native_contained_host_path(path, out, out_size);
@@ -357,6 +357,37 @@ int native_offload_host_path(const char *guest_path, char *out, size_t out_size)
     if (err < 0)
         return err;
     return native_offload_join(out, out_size, host_parent, leaf) ? 0 : _ENAMETOOLONG;
+}
+
+// A relative path that does not resolve may still reach the program as it
+// is when nothing is there: the guest walk, link by link, finds its first
+// missing component before any link or "..". The host working directory is
+// the guest's, so the host has nothing there either.
+static bool native_path_absent(const char *path) {
+    char prefix[MAX_PATH];
+    size_t length = strlen(path);
+    if (length == 0 || length >= sizeof(prefix) || path[0] == '/')
+        return false;
+    for (size_t end = 0; end <= length; end++) {
+        if (path[end] != '/' && path[end] != '\0')
+            continue;
+        size_t start = end;
+        while (start > 0 && path[start - 1] != '/')
+            start--;
+        if (end - start == 2 && path[start] == '.' && path[start + 1] == '.')
+            return false;
+        memcpy(prefix, path, end);
+        prefix[end] = '\0';
+        if (end == 0)
+            continue;
+        struct statbuf stat;
+        int err = generic_statat(AT_PWD, prefix, &stat, false);
+        if (err == _ENOENT)
+            return true;
+        if (err < 0 || S_ISLNK(stat.mode))
+            return false;
+    }
+    return false;
 }
 
 static void native_free_string_array(char **arr) {
@@ -855,20 +886,36 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     int err = _ENOMEM;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
-        enum native_arg_kind kind = native_offload_arg_kind(p);
+        size_t prefix = 0;
+        enum native_arg_kind kind = native_offload_split_arg(p, &prefix);
         if (!guest_args && root_source && i > 0 && kind != NATIVE_ARG_KEEP) {
-            // Every guest path goes through the contained walk; one that
-            // cannot be resolved inside the guest's tree refuses the run.
+            // Every guest path, also in an option or a file: URL, goes
+            // through the contained walk and the program gets the host path
+            // it found; one that cannot be resolved inside the guest's tree
+            // refuses the run (see native_offload_policy.h).
+            if (kind == NATIVE_ARG_REFUSE) {
+                err = _EACCES;
+                goto rollback;
+            }
+            const char *path = p + prefix;
             char host_path[PATH_MAX];
-            int resolved = native_offload_host_path(p, host_path, sizeof(host_path));
-            enum native_arg_action action = kind == NATIVE_ARG_ABSOLUTE ?
-                (resolved == 0 ? NATIVE_ARG_HOST_PATH : NATIVE_ARG_REFUSE) :
-                native_offload_relative_action(p, resolved, _ENOENT);
-            if (action == NATIVE_ARG_REFUSE) {
+            int resolved = native_offload_host_path(path, host_path, sizeof(host_path));
+            enum native_arg_action action = native_offload_path_action(resolved,
+                resolved != 0 && kind == NATIVE_ARG_RELATIVE && native_path_absent(path));
+            if (action == NATIVE_ARG_REFUSE_RUN) {
                 err = resolved < 0 ? resolved : _EACCES;
                 goto rollback;
             }
-            handler_argv[i] = strdup(action == NATIVE_ARG_HOST_PATH ? host_path : p);
+            if (action == NATIVE_ARG_HOST_PATH) {
+                size_t host_length = strlen(host_path);
+                handler_argv[i] = malloc(prefix + host_length + 1);
+                if (handler_argv[i] != NULL) {
+                    memcpy(handler_argv[i], p, prefix);
+                    memcpy(handler_argv[i] + prefix, host_path, host_length + 1);
+                }
+            } else {
+                handler_argv[i] = strdup(p);
+            }
         } else {
             handler_argv[i] = strdup(p);
         }
