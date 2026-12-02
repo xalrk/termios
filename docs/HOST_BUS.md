@@ -320,7 +320,7 @@ The programs `termios-bus` (C), run as `termios bus`, and `termios-bus.sh`
 
 ```sh
 termios bus list
-termios bus call clipboard get
+termios bus call SERVICE METHOD '{"a":1}'
 printf 'raw' | termios bus call -b SERVICE METHOD > reply.bin
 termios bus stream SERVICE METHOD < input > output
 termios bus listen clipboard changes
@@ -382,30 +382,30 @@ the sources must equal `tools/guest/termios-bus/`; `run.sh native` checks it.
 [permission broker](GUEST_POLICY.md) with the table in `app/HostBusCore.c`.
 Anything not in the table is denied and logged.
 
-| Service | Method | Kind | Broker capability |
-|---|---|---|---|
-| `clipboard` | `get` | call | `clipboard.read` |
-| `clipboard` | `set` | call | `clipboard.write` |
-| `clipboard` | `changes` | events | `clipboard.read` |
-| `ssh-agent` | `request-identities` | call | none: public keys only |
-| `ssh-agent` | `session-bind` | call | none: names the server of a login |
-| `ssh-agent` | `message` | call | none: every other message is refused |
-| `ssh-agent` | `sign` | call | `ssh.sign` |
+| Service | Method | Kind | Broker capability | Rule |
+|---|---|---|---|---|
+| `clipboard` | `changes` | events | `clipboard.read` | the broker decides; then only with a standing grant |
+| `ssh-agent` | `request-identities` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: public keys only |
+| `ssh-agent` | `session-bind` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: names the server of a login |
+| `ssh-agent` | `message` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: every other message is refused |
+| `ssh-agent` | `sign` | call | `ssh.sign` | the broker decides, every time, unless the key's approval window is open |
 
-The policy defers every broker request: a worker queue calls
-`guest_policy_request`, which may show the consent prompt and wait, then
-completes the decision, so the bus thread never blocks. The prompt's detail
-names the calling program by its executable path and pid (from the kernel,
-not from the program) and the request in plain words, for example
-"/usr/local/libexec/termios-bus/termios-ssh-agent (pid 812) asks to sign in
-with one of your SSH keys through your SSH keys (kept in the Secure
-Enclave)", followed by what the provider adds (key, server, host key).
-Capabilities are looked up by name; a broker without them denies, so the file
-also builds against an older broker.
+The first step runs on the bus thread without a prompt
+(`hb_policy_step`): a capability that is off, or safe mode, refuses at once,
+approval windows included, so with the defaults nothing reaches the SSH agent.
+Requests that need the broker are deferred: one serial queue calls
+`guest_policy_request_for`, which may show the consent prompt and wait, then
+completes the decision, so neither the bus thread nor the app's shared worker
+threads wait for a prompt. The prompt names the calling program by its
+executable path and pid (from the kernel, as the program's file is named) and
+shows the request in plain words, then what the provider adds (key, server,
+host key), one labelled row each. A request the provider would refuse anyway
+(a malformed or unknown key, a signature for another login) is refused
+without a prompt.
 
 Audit records go to the activity log for what the broker does not record
-itself: requests allowed without a broker request, refusals of unknown
-services, and channels that carried guest data or ended with an error.
+itself: requests allowed without a broker request, refusals, and channels
+that carried guest data or ended with an error.
 
 **Lifecycle.** Leaving the screen counts as a suspension only when the
 keep-alive coordinator holds nothing (`keepalive_held()`); then providers and
@@ -415,20 +415,31 @@ held is reported on thaw as a suspend and a resume.
 
 ### Clipboard
 
+Reading and replacing the clipboard are `termios clipboard`'s
+([Clipboard](GUEST_COMMANDS.md#clipboard)), with its images, its
+terminal-safe output and the `xclip`, `wl-paste` and `pbpaste` launchers; the
+bus has no second way to the clipboard's contents. It adds change notices:
+
 | Method | Params | Result |
 |---|---|---|
-| `get` | none | `{"text": STRING or null, "change": N}` |
-| `set` | `{"text": STRING}`, or raw UTF-8 with `-b` | `{"change": N}` |
 | `changes` | none | one event `{"change": N, "has_text": BOOL}` per change |
 
-Change detection reads only the change count, which shows no paste prompt;
-`get` may show the system's paste prompt. Changes made by other apps are
-noticed within a second while Termios is active and when it becomes active
-again. A reader that falls behind gets the latest change, not every one.
+A notice tells a program that something was copied and whether it is text, as
+`termios clipboard types` does, so it needs `clipboard.read`, the capability
+`termios clipboard get` asks for. The channel stays open, so it needs a
+standing grant: "Allow for This Session" at the default level, or `always`.
+At `ask`, or after "Allow Once", the channel is refused. Before each notice
+the grant is checked again; once it is gone (the session cleared, the level
+lowered, safe mode on) the channel ends with `denied`.
+
+Change detection reads only the change count, which shows no paste prompt.
+Changes made by other apps are noticed within a second while Termios is
+active and when it becomes active again. A reader that falls behind gets the
+latest change, not every one.
 
 ```sh
 termios bus listen clipboard changes | while read -r change; do
-    termios bus call clipboard get
+    termios clipboard get
 done
 ```
 
@@ -495,6 +506,12 @@ treat a key as replaceable.
 
 ### Signing
 
+`ssh.sign` and `ssh.key` are off by default: until the user turns them on
+in the permission settings (`termios permissions open`), which needs Face ID,
+Touch ID or the passcode, no program can list the keys, name a server or ask
+for a signature, and `termios ssh-key create` is refused. Safe mode turns
+both off again.
+
 Each signature needs, in this order:
 
 1. **A consent tap** in the broker's prompt (capability `ssh.sign`, which can
@@ -540,8 +557,14 @@ are skipped). The provider:
 
 Bindings are kept per bus connection (`conn_id`), and the shim opens one
 connection per agent client, so a signature is matched with the session-bind
-of the same ssh process. `ssh-keygen -Y sign` sends none; its prompt says the
-server is not named.
+of the same ssh process. On a connection with a binding, the data to sign must
+start with that session's identifier, as SSH user authentication data does;
+any other signature is refused without a prompt, as OpenSSH's own agent
+refuses it, so the server a prompt names is the one the signature logs in to.
+`ssh-keygen -Y sign` sends no session-bind; its prompt says the server is not
+named. Session-binds need no prompt, so what a program can make the app keep
+from them is bounded: the bindings of the 64 most recent connections (an hour
+at most) and the 512 most recently seen host key fingerprints.
 
 ### Simulator
 
@@ -558,10 +581,14 @@ files for the device and simulator SDKs.
 
 | Mode | Where | Covers |
 |---|---|---|
-| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, events, lifecycle, teardown, concurrent connections, agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
+| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, events, lifecycle, teardown, concurrent connections, agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table and its first step against the broker's defaults, levels and safe mode, the session identifier check, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
 | `linked` | AArch64 Linux | the unit tests and fuzzer against the real `libish.a` |
 | `prepare` | AArch64 Linux with `sudo` | Alpine root file system with OpenSSH and the overlay's files; the tools built by the overlay's `termios bus-build` in an Alpine chroot |
-| `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a flooding provider against a slow reader, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` with open channels, `poll`, `EINTR`, latency and throughput; the command line, the dispatcher without a compiled client and the shell client; the SSH agent with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login with strict host key checking to an sshd on the runner, a verified session-bind with the known_hosts name, policy records for every signature, and policy denial |
+| `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a flooding provider against a slow reader, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` with open channels, `poll`, `EINTR`, latency and throughput; the command line, the dispatcher without a compiled client and the shell client; the SSH agent with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login with strict host key checking to an sshd on the runner, a verified session-bind with the known_hosts name, the login's signature carrying the bound session's identifier, policy records for every signature, and policy denial |
+
+The broker side, `guest_policy_request_for` with the SSH capabilities and a
+clipboard grant shared with `termios clipboard`, is tested by
+`tests/policy/policy-broker.m` (macOS, in the policy tests).
 
 The test key store (`agent-openssl.c`) converts signatures with the app's own
 code (`hb_ecdsa_der_to_ssh`, `hb_p256_blob`), so the login covers it. The fake
@@ -577,6 +604,10 @@ for the device and a passcode set:
 
 1. `apk add build-base openssh-client && termios bus-build`, then
    `termios bus list`: `clipboard` and `ssh-agent` are listed.
+   `termios ssh-key create test` and `ssh-add -l` under `termios ssh-agent`
+   are refused while `ssh.key` and `ssh.sign` are off (the default); turn
+   both to "Ask every time" in the permission settings, which asks for Face
+   ID or the passcode.
 2. `termios ssh-key create test`: the consent prompt, then device owner
    authentication; a public key line is printed. `termios ssh-key list` shows
    `secure-enclave`.
@@ -597,9 +628,11 @@ for the device and a passcode set:
    fails while locked, and works again after unlocking.
 8. A device without a passcode: `termios ssh-key create` refuses with the
    passcode message.
-9. `termios bus listen clipboard changes` while copying text in another app:
-   one event within a second of returning to Termios; `termios bus call
-   clipboard get` shows the paste prompt the first time.
+9. `termios bus listen clipboard changes`: the prompt for `clipboard.read`;
+   "Allow Once" ends the channel with `denied`, "Allow for This Session"
+   keeps it. Copy text in another app: one event within a second of
+   returning to Termios. Then set "Read the clipboard" to Off in the
+   permission settings: the channel ends with `denied`.
 10. Reinstall Termios under another signing team: `termios ssh-key list` is
     empty.
 
