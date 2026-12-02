@@ -384,6 +384,11 @@ test-arm64-proc-status: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-proc-status.sh
 
+.PHONY: test-arm64-lock-bench
+test-arm64-lock-bench: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/threads/run-lock-bench.sh
+
 .PHONY: test-arm64-thread-churn
 test-arm64-thread-churn: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
