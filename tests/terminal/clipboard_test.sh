@@ -14,7 +14,7 @@ trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/links" "$dir/bin" "$dir/sys" "$dir/clip" "$dir/tools"
 # Only these tools are on PATH, so a real xclip or wl-copy on the machine
 # running the test is not found (the commands would run it instead).
-for tool in sh cat cmp head od tr grep mktemp rm mv cp chmod; do
+for tool in sh cat cmp head od tr grep mktemp rm mv cp chmod env; do
 	path=$(command -v "$tool") && [ "${path#/}" != "$path" ] && ln -s "$path" "$dir/tools/$tool"
 done
 for name in pbcopy pbpaste xclip xsel wl-copy wl-paste termux-clipboard-get termux-clipboard-set; do
@@ -65,6 +65,7 @@ esac
 STUB
 chmod +x "$dir/bin/termios"
 CLIP=$dir/clip
+unset DISPLAY WAYLAND_DISPLAY
 PATH="$dir/links:$dir/bin:$dir/sys:$dir/tools"
 export PATH CLIP
 failures=0
@@ -214,6 +215,25 @@ expect "text replaces the image" "text/plain;charset=utf-8
 text/plain
 " wl-paste --list-types
 
+# File names with spaces and wildcard characters stay whole.
+printf 'spaced\n' > "$dir/my notes.txt"
+printf 'star\n' > "$dir/*"
+xclip -selection clipboard "$dir/my notes.txt"
+expect "xclip file name with a space" "spaced
+" clipboard
+xclip -selection clipboard "$dir/*"
+expect "xclip file named *" "star
+" clipboard
+xclip -i "$dir/my notes.txt" "$dir/*"
+expect "xclip two files" "spaced
+star
+" clipboard
+expect_status "xclip missing file" 1 xclip -i "$dir/no such file"
+cp "$dir/picture.png" "$dir/a picture.png"
+empty
+xclip -selection clipboard -t image/png -i "$dir/a picture.png"
+same_file "xclip image file name with a space" "$dir/picture.png" "$CLIP/image"
+
 # Nothing on the clipboard.
 empty
 expect_status "wl-paste with nothing copied" 1 wl-paste
@@ -239,14 +259,24 @@ expect_status "unknown name" 1 sh "$script" nothing
 expect_status "no name" 1 sh "$script"
 
 # A program of the same name later on PATH (from the package manager) runs
-# instead; files carrying the Termios-managed marker are skipped.
+# instead when it can work (an X or Wayland display is set); files carrying
+# the Termios-managed marker are skipped.
 printf '#!/bin/sh\necho "real xclip $*"\n' > "$dir/sys/xclip"
-chmod +x "$dir/sys/xclip"
-expect "real xclip wins" "real xclip -o
-" xclip -o
+printf '#!/bin/sh\necho "real wl-paste $*"\n' > "$dir/sys/wl-paste"
+chmod +x "$dir/sys/xclip" "$dir/sys/wl-paste"
+printf 'mine' | pbcopy
+expect "without a display the real xclip is not used" "mine" xclip -o
+expect "without Wayland the real wl-paste is not used" "mine
+" wl-paste
+expect "real xclip wins with a display" "real xclip -o
+" env DISPLAY=:0 xclip -o
 expect "real xclip from the launcher" "real xclip -version
-" sh "$script" xclip -version
-rm "$dir/sys/xclip"
+" env DISPLAY=:0 sh "$script" xclip -version
+expect "real wl-paste wins with Wayland" "real wl-paste -n
+" env WAYLAND_DISPLAY=wayland-0 wl-paste -n
+expect "an X display does not hand wl-paste over" "mine
+" env DISPLAY=:0 wl-paste
+rm "$dir/sys/xclip" "$dir/sys/wl-paste"
 : > "$CLIP/calls"
 xclip -o > /dev/null 2>&1
 expect "the stand-in is used again" "clipboard get

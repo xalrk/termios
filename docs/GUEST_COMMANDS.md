@@ -239,12 +239,17 @@ stdout.
 
 `TYPE` is `text` (the default; `text/plain`, `text/plain;charset=utf-8`,
 `UTF8_STRING` and `STRING` mean the same) or `image/png` (also `image`).
-`get -t image/png` writes the clipboard's image as PNG: PNG data as copied,
-any other image converted. It refuses to write to a terminal (status 2) and
-exits 1 when the clipboard holds no image. `set -t image/png FILE` (any
-`image/` type is accepted) copies the image in `FILE`, or stdin, as it is,
-under its own format, after checking that it is a PNG, JPEG, GIF, TIFF, BMP,
-WebP or HEIC image of at most 64 MiB. `types` prints what the clipboard
+`get -t image/png` writes the clipboard's image as an upright PNG of at most
+4096 pixels on its longer edge and 64 MiB, without its metadata. It refuses
+to write to a terminal (status 2) and exits 1 when the clipboard holds no
+image, or one that is not opened (see below). `set -t image/png FILE` (any
+`image/` type is accepted) copies the image in `FILE`, or stdin, of at most
+32 MiB. The bytes never reach the clipboard as they are, since other apps,
+and other devices through Universal Clipboard, decode what is pasted: the
+image is written again, upright and without metadata, as JPEG for a JPEG or
+HEIC image and as PNG for the rest. Both directions decode inside the app
+under the rules of `termios convert-image` (JPEG, PNG, HEIC/HEIF, GIF, WebP,
+TIFF and BMP only, at most 64 megapixels, one image at a time). `types` prints what the clipboard
 holds, one MIME type per line: `text/plain;charset=utf-8` and `text/plain`
 for text, `image/png` for an image, nothing when it is empty; it does not
 make iOS show its paste prompt. Like `get`, `types` asks for
@@ -258,8 +263,9 @@ Programs written for Linux or macOS often call `xclip`, `xsel`, `wl-copy`,
 of these names in `/usr/local/bin` that translate the calls to
 `termios clipboard` (the script is `/usr/local/share/termios/clipboard.sh`).
 None is created where a program of that name is installed in `/usr/bin` or
-`/bin`, and a launcher made earlier runs such a program instead of itself, so
-a real `xclip` or `wl-clipboard` from `apk` is never shadowed.
+`/bin`, and a launcher made earlier runs such a program instead of itself
+when it can work (see the end of this section), so a real `xclip` or
+`wl-clipboard` from `apk` is not shadowed.
 
 The image calls follow the tools' manual pages,
 [xclip(1)](https://github.com/astrand/xclip/blob/master/xclip.1) and
@@ -279,12 +285,20 @@ and their sources for the exit statuses:
 
 Any other type is reported as not available, with status 1. Every failure,
 a refusal by the permission policy included, is status 1, the only failure
-status these tools have.
+status these tools have; the reason is on stderr. Text printed to a terminal
+has its control characters removed, as `termios clipboard get` does; text
+printed to a pipe or file is exact, as with the real tools. File names given
+to `xclip` are read as they are, spaces and wildcard characters included.
+
+A real `xclip` or `xsel` installed with `apk` runs instead of these only while
+`DISPLAY` is set, and a real `wl-copy` or `wl-paste` only while
+`WAYLAND_DISPLAY` is set: without a display server they cannot reach any
+clipboard.
 
 | Status | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | `get`: pasting was not allowed; with `-t image/png`, no image on the clipboard; `-o FILE` not written. |
+| 1 | `get`: pasting was not allowed; with `-t image/png`, no image on the clipboard, or one that is not opened or too large; `-o FILE` not written; `set -t image/png`: the image could not be written again. |
 | 2 | Usage error or an unsupported type; `set`: stdin unreadable, not UTF-8 or more than 8 MiB, or not an image with `-t image/png`; `get -t image/png` with stdout a terminal. |
 | 5 | Denied by the permission policy. |
 

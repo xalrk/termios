@@ -10,9 +10,13 @@
 # "sh clipboard.sh NAME ARGUMENTS...". Called through a link, the link's name
 # picks the behaviour instead. xclip, wl-copy and wl-paste follow their
 # manual pages (xclip(1); wl-clipboard(1)): exit status 1 when the clipboard
-# holds nothing or not the requested type, binary data without a newline
-# added. A real program of the same name later on PATH, such as one from the
-# package manager, is run instead.
+# holds nothing or not the requested type (and for any other failure, a
+# refusal by the permission policy included: these tools have no other
+# failure status), binary data without a newline added. A real program of
+# the same name later on PATH, such as one from the package manager, is run
+# instead when it can work: xclip and xsel when DISPLAY is set, wl-copy and
+# wl-paste when WAYLAND_DISPLAY is set, the others always. Text printed to a
+# terminal has its control characters removed, as termios clipboard get does.
 set -u
 
 case ${0##*/} in
@@ -49,7 +53,13 @@ real_program() {
 
 case $name in
 pbcopy|pbpaste|xclip|xsel|wl-copy|wl-paste|termux-clipboard-get|termux-clipboard-set)
-	if program=$(real_program); then
+	# Without a display server an X or Wayland tool cannot work.
+	case $name in
+	xclip|xsel) usable=${DISPLAY:-} ;;
+	wl-copy|wl-paste) usable=${WAYLAND_DISPLAY:-} ;;
+	*) usable=yes ;;
+	esac
+	if [ -n "$usable" ] && program=$(real_program); then
 		exec "$program" "$@"
 	fi
 	;;
@@ -82,6 +92,12 @@ $2
 "*) return 0 ;;
 	esac
 	return 1
+}
+
+# Prints the clipboard's text to a terminal: termios clipboard get removes
+# control characters there.
+text_to_terminal() {
+	termios clipboard get || exit 1
 }
 
 # The text on the clipboard, exactly, into the variable text.
@@ -149,6 +165,8 @@ termux-clipboard-set)
 	;;
 xclip)
 	mode=in rmlastnl='' filter='' target='' files=''
+	# File arguments are read as they come, so names with spaces or
+	# wildcard characters stay whole.
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-i|-in) mode=in ;;
@@ -168,7 +186,11 @@ xclip)
 		-version) echo "xclip (Termios clipboard command)"; exit 0 ;;
 		-h|-help) echo "usage: xclip [-i | -o] [-selection clipboard] [-t TARGET] [-r] [-f] [FILE...]"; exit 0 ;;
 		-*) fail "unknown option $1" ;;
-		*) files="$files $1" ;;
+		*)
+			temporary
+			cat -- "$1" >> "$tmp" || exit 1
+			files=1
+			;;
 		esac
 		shift
 	done
@@ -190,6 +212,11 @@ xclip)
 			paste_image
 			exit 0
 		fi
+		if [ -t 1 ]; then
+			has_type "$(clip_types)" text/plain || fail "Error: target ${target:-UTF8_STRING} not available"
+			text_to_terminal
+			exit 0
+		fi
 		read_text
 		if [ -z "$text" ] && ! has_type "$(clip_types)" text/plain; then
 			fail "Error: target ${target:-UTF8_STRING} not available"
@@ -199,26 +226,19 @@ xclip)
 		printf '%s' "$text"
 		exit 0
 	fi
+	if [ -z "$files" ]; then
+		temporary
+		cat > "$tmp" || exit 1
+	fi
 	case $target in
 	image/*)
-		# shellcheck disable=SC2086
-		set -- $files
-		[ $# -le 1 ] || fail "one image at a time"
-		if [ $# -eq 0 ]; then
-			temporary
-			cat > "$tmp" || exit 1
-			set -- "$tmp"
-		fi
-		copy_image "$1"
-		[ -n "$filter" ] && cat "$1"
+		copy_image "$tmp"
+		[ -n "$filter" ] && cat "$tmp"
 		exit 0
 		;;
 	''|TARGETS) ;;
 	*) text_type "$target" || fail "only text and images can be copied, not $target" ;;
 	esac
-	temporary
-	# shellcheck disable=SC2086
-	cat $files > "$tmp" || exit 1
 	if [ -n "$rmlastnl" ]; then
 		content=$(cat "$tmp" && printf x)
 		content=${content%x}
@@ -360,6 +380,11 @@ wl-paste)
 		has_type "$types" text/plain && type=text || type=image/png
 	fi
 	if text_type "$type" && has_type "$types" text/plain; then
+		if [ -t 1 ]; then
+			text_to_terminal
+			[ -n "$newline_after" ] && echo
+			exit 0
+		fi
 		read_text
 		printf '%s' "$text"
 		[ -n "$newline_after" ] && echo
