@@ -178,7 +178,7 @@ static void pdeathsig_and_subreaper(void) {
     }
     printf("  grandchild %d got signal %d with parent %d (we are %d)\n", grandchild, sig, ppid, (int) getpid());
     CHECK(sig == SIGUSR1);
-    CHECK(ppid == getpid());
+    CHECK(ppid == getpid() && ppid != 1);
     CHECK(grandchild > 0 && waitpid(grandchild, &status, 0) == grandchild && WIFEXITED(status));
     CHECK(prctl(PR_SET_CHILD_SUBREAPER, 0) == 0);
 }
@@ -221,6 +221,14 @@ static void exitkill(void) {
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     native = getenv("MEMFD_PRCTL_NATIVE") != NULL;
+    // In a child: the first guest process is init, which adopts every
+    // orphan anyway, so a subreaper would not be seen.
+    pid_t worker = fork();
+    if (worker != 0) {
+        int status = 0;
+        waitpid(worker, &status, 0);
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    }
     alarm(120); // a hang fails instead of holding the run
     printf("memfd:\n");
     memfd();
