@@ -140,7 +140,10 @@ jobs:
 
       - name: Run the tests inside the guest
         env:
-          STEPS: ${{ github.event.inputs.guest_steps || 'packages snapshot journal repeat probe' }}
+          # On pushes the journal and repeat steps are left out: both end a shell on
+          # a pseudo-terminal, which crashes the emulator. Start the workflow by hand
+          # to run them; put them back here once that is fixed.
+          STEPS: ${{ github.event.inputs.guest_steps || 'packages snapshot probe' }}
         run: |
           # shellcheck disable=SC2086
           sh tools/snapshot/tests/guest-run.sh "$RUNNER_TEMP/guest" $STEPS
