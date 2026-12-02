@@ -115,11 +115,13 @@ private func runInLinux(_ request: TermiosRunRequest) async throws -> CommandRes
 struct RunCommandIntent: AppIntent {
     static var title: LocalizedStringResource = "Run Command"
     static var description = IntentDescription(
-        "Runs a Linux command or a short shell script in Termios without opening it, and passes on its standard "
-            + "output. Get Details of Command Result gives the exit status and standard error. The command runs "
-            + "with /bin/sh as the user the terminal logs in as, and is stopped after the timeout, at most 25 "
-            + "seconds; use Open Terminal with Command for anything longer or interactive. Needs \"Allow Shortcuts "
-            + "to run commands\" in Termios: Settings > Permissions.",
+        """
+        Runs a Linux command or a short shell script in Termios without opening it, and passes on its \
+        standard output. Get Details of Command Result gives the exit status and standard error. The \
+        command runs with /bin/sh as the user the terminal logs in as, and is stopped after the timeout, \
+        at most 25 seconds; use Open Terminal with Command for anything longer or interactive. Needs \
+        \"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.
+        """,
         categoryName: "Linux")
     static var openAppWhenRun: Bool = false
 
@@ -174,10 +176,12 @@ struct RunCommandIntent: AppIntent {
 struct RunScriptFileIntent: AppIntent {
     static var title: LocalizedStringResource = "Run Script File"
     static var description = IntentDescription(
-        "Runs a script or program that is in Linux in Termios, without opening it, and passes on its standard "
-            + "output. An executable file runs by itself, so its #! line counts; any other file runs with "
-            + "/bin/sh. Get Details of Command Result gives the exit status and standard error. Needs \"Allow "
-            + "Shortcuts to run commands\" in Termios: Settings > Permissions.",
+        """
+        Runs a script or program that is in Linux in Termios, without opening it, and passes on its \
+        standard output. An executable file runs by itself, so its #! line counts; any other file runs \
+        with /bin/sh. Get Details of Command Result gives the exit status and standard error. Needs \
+        \"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.
+        """,
         categoryName: "Linux")
     static var openAppWhenRun: Bool = false
 
@@ -237,9 +241,11 @@ struct RunScriptFileIntent: AppIntent {
 struct OpenTerminalIntent: AppIntent {
     static var title: LocalizedStringResource = "Open Terminal with Command"
     static var description = IntentDescription(
-        "Brings Termios to the front and runs the command in a new terminal session, where it can ask for input "
-            + "and run for as long as it needs. The session stays open when the command ends. Needs \"Allow "
-            + "Shortcuts to run commands\" in Termios: Settings > Permissions.",
+        """
+        Brings Termios to the front and runs the command in a new terminal session, where it can ask for \
+        input and run for as long as it needs. The session stays open when the command ends. Needs \
+        \"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.
+        """,
         categoryName: "Linux")
     static var openAppWhenRun: Bool = true
 
