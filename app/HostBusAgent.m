@@ -5,21 +5,32 @@
 // leaves it. Every signature needs, in this order: a consent tap in the
 // broker's prompt (capability ssh.sign: off by default, ask or off), then the
 // system's Face ID, Touch ID or passcode prompt from the key's access
-// control. A key's approval window ("window:N") skips both for N minutes
-// after one approved signature by reusing the evaluated context.
+// control, with a fresh authentication context each time. There are no
+// approval windows.
+//
+// Only two things are ever signed (HostBusAgentProto.h): a login on a
+// connection whose session-bind names the same session, and, for keys whose
+// policy allows it, an SSHSIG document (git commits and tags). The server a
+// prompt names comes from the app's pins (HostBusCore.h), never from the
+// guest: a host key pinned for a name, a key not approved before, or a
+// claimed name pinned to another key, which is refused.
 //
 // Simulator builds have no Secure Enclave: they create software keys in the
 // Keychain instead, marked "simulator-software" everywhere they are shown.
+// Device builds use Secure Enclave keys only.
 #import <Foundation/Foundation.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
 #include <errno.h>
 #include <string.h>
-#import "HostBus.h"
+#import "AppGroup.h"
+#import "GuestActivity.h"
 #import "GuestPolicy.h"
 #import "GuestCommandsSupport.h"
+#import "HostBus.h"
 #include "HostBusCore.h"
 #include "HostBusAgentProto.h"
+#include "HostBusVerify.h"
 
 #if TARGET_OS_SIMULATOR
 #define SOFTWARE_KEYS 1
@@ -28,31 +39,32 @@
 #endif
 
 static NSString *const tag_prefix = @"dev.termios.ssh-key.";
-// Session-binds need no prompt, so what a guest can make the app keep from
-// them is bounded: bindings of live agent connections, and host key
-// fingerprints seen (the oldest are forgotten first).
-#define MAX_BINDINGS 64
-#define MAX_KNOWN_HOSTS 512
 static NSString *const settings_service = @"termios-ssh-keys";
+static NSString *const pins_service = @"termios-ssh-host-pins";
+// Session-binds need no prompt and are kept in memory only, per connection.
+#define MAX_BINDINGS 64
+// Pins the user approved: names, and host keys per name.
+#define MAX_PIN_NAMES 256
+#define MAX_PIN_KEYS 4
 
 @interface HBKey : NSObject
 @property (copy) NSString *name;
 @property (copy) NSData *blob;
 @property (copy) NSString *fingerprint;
 @property BOOL software;
-@property unsigned windowMinutes;
+@property BOOL sshsig;
 @property BOOL biometryOnly;
 @end
 @implementation HBKey
 @end
 
-// What a session-bind told us about the server of one agent connection.
+// What a verified session-bind said about the server of one agent connection.
 @interface HBBinding : NSObject
+@property (copy) NSData *hostKey;
+@property (copy) NSData *sessionID;
 @property (copy) NSString *fingerprint;
-@property (copy) NSString *hint;     // from the guest's known_hosts; a claim
-@property (copy) NSString *checked;  // "checked", "not checked (...)" or "bad signature"
-@property (copy) NSData *sessionID;  // the session's identifier: signatures must be for it
-@property BOOL seenBefore;
+@property (copy) NSString *claimed;  // the program's name for it, cleaned; "" for none
+@property BOOL claimedCut;           // shown only: cut to HB_HOST_NAME_MAX
 @property BOOL forwarding;
 @property (copy) NSDate *date;
 @end
@@ -63,14 +75,65 @@ static dispatch_queue_t agent_queue;
 static NSLock *state_lock;
 static NSArray<HBKey *> *key_cache;
 static NSMutableDictionary<NSNumber *, HBBinding *> *bindings;     // conn_id, at most MAX_BINDINGS
-static NSMutableDictionary<NSString *, NSDictionary *> *windows;   // name -> context, expiry
 static NSMutableDictionary<NSValue *, LAContext *> *in_flight;     // chan -> context
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *pins; // approved: name -> fingerprints
+
+// --- The app's own Keychain access group ---
+//
+// Keys and pins are kept under the app's own application identifier. When
+// Termios runs inside another app (a container app such as LiveContainer),
+// the Keychain is that app's and is shared with every app it hosts: no key
+// is created or used then.
+
+static NSString *own_group;
+
+static NSString *find_access_group(void) {
+#if SOFTWARE_KEYS
+    return nil; // the simulator: no entitlements to check
+#else
+    NSString *identifier = CurrentAppIdentifier();
+    NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
+    if (identifier == nil || bundle == nil || ![identifier hasSuffix:[@"." stringByAppendingString:bundle]])
+        return nil;
+    // The group must also be usable: a probe item written there.
+    NSDictionary *probe = @{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
+            (__bridge id) kSecAttrService: @"termios-ssh-group-probe", (__bridge id) kSecAttrAccount: @"probe",
+            (__bridge id) kSecAttrAccessGroup: identifier};
+    SecItemDelete((__bridge CFDictionaryRef) probe);
+    NSMutableDictionary *item = [probe mutableCopy];
+    item[(__bridge id) kSecValueData] = [NSData data];
+    item[(__bridge id) kSecAttrAccessible] = (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    if (SecItemAdd((__bridge CFDictionaryRef) item, NULL) != errSecSuccess)
+        return nil;
+    SecItemDelete((__bridge CFDictionaryRef) probe);
+    return identifier;
+#endif
+}
+
+static NSString *access_group(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        own_group = find_access_group();
+    });
+    return own_group;
+}
+
+static bool keychain_usable(void) {
+    return SOFTWARE_KEYS || access_group() != nil;
+}
+
+static NSMutableDictionary *scoped(NSDictionary *query) {
+    NSMutableDictionary *result = [query mutableCopy];
+    if (access_group() != nil)
+        result[(__bridge id) kSecAttrAccessGroup] = access_group();
+    return result;
+}
 
 // --- Settings per key (policy), a Keychain item beside the key ---
 
 static NSDictionary *settings_query(NSString *name) {
-    return @{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
-            (__bridge id) kSecAttrService: settings_service, (__bridge id) kSecAttrAccount: name};
+    return scoped(@{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
+            (__bridge id) kSecAttrService: settings_service, (__bridge id) kSecAttrAccount: name});
 }
 
 static NSDictionary *read_settings(NSString *name) {
@@ -95,6 +158,14 @@ static bool write_settings(NSString *name, NSDictionary *settings) {
     return SecItemAdd((__bridge CFDictionaryRef) item, NULL) == errSecSuccess;
 }
 
+static struct hb_key_policy policy_from(NSDictionary *settings) {
+    struct hb_key_policy policy;
+    id text = settings[@"policy"], flag = settings[@"sshsig"];
+    hb_key_policy_stored([text isKindOfClass:NSString.class] ? [text UTF8String] : NULL,
+            [flag isKindOfClass:NSNumber.class] ? ([flag boolValue] ? 1 : 0) : -1, &policy);
+    return policy;
+}
+
 // --- Keys ---
 
 static NSData *tag_for(NSString *name) {
@@ -117,20 +188,25 @@ static NSData *public_blob(SecKeyRef private_key) {
 
 // Reads every key from the Keychain and refreshes the cache. Any thread.
 static NSArray<HBKey *> *load_keys(void) {
-    NSDictionary *query = @{(__bridge id) kSecClass: (__bridge id) kSecClassKey,
+    NSMutableArray<HBKey *> *keys = [NSMutableArray array];
+    CFTypeRef result = NULL;
+    if (keychain_usable() && SecItemCopyMatching((__bridge CFDictionaryRef) scoped(@{
+            (__bridge id) kSecClass: (__bridge id) kSecClassKey,
             (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPrivate,
             (__bridge id) kSecAttrKeyType: (__bridge id) kSecAttrKeyTypeECSECPrimeRandom,
             (__bridge id) kSecReturnAttributes: @YES, (__bridge id) kSecReturnRef: @YES,
-            (__bridge id) kSecMatchLimit: (__bridge id) kSecMatchLimitAll};
-    CFTypeRef result = NULL;
-    NSMutableArray<HBKey *> *keys = [NSMutableArray array];
-    if (SecItemCopyMatching((__bridge CFDictionaryRef) query, &result) == errSecSuccess) {
+            (__bridge id) kSecMatchLimit: (__bridge id) kSecMatchLimitAll}), &result) == errSecSuccess) {
         for (NSDictionary *item in (__bridge_transfer NSArray *) result) {
             NSData *tag = item[(__bridge id) kSecAttrApplicationTag];
             NSString *text = tag != nil ? [[NSString alloc] initWithData:tag encoding:NSUTF8StringEncoding] : nil;
             if (![text hasPrefix:tag_prefix])
                 continue;
             NSString *name = [text substringFromIndex:tag_prefix.length];
+            BOOL software = ![item[(__bridge id) kSecAttrTokenID] isEqual:(__bridge id) kSecAttrTokenIDSecureEnclave];
+            // On a device only Secure Enclave keys are offered: a software key
+            // with the tag could only have been put there by another app.
+            if (software && !SOFTWARE_KEYS)
+                continue;
             SecKeyRef ref = (__bridge SecKeyRef) item[(__bridge id) kSecValueRef];
             NSData *blob = ref != NULL ? public_blob(ref) : nil;
             if (blob == nil || !hb_key_name_valid(name.UTF8String))
@@ -141,12 +217,9 @@ static NSArray<HBKey *> *load_keys(void) {
             char fp[HB_FINGERPRINT_SIZE];
             hb_fingerprint(blob.bytes, blob.length, fp);
             key.fingerprint = @(fp);
-            key.software = ![item[(__bridge id) kSecAttrTokenID] isEqual:(__bridge id) kSecAttrTokenIDSecureEnclave];
+            key.software = software;
             NSDictionary *settings = read_settings(name);
-            unsigned minutes = 0;
-            if ([settings[@"policy"] isKindOfClass:NSString.class])
-                hb_key_policy_parse([settings[@"policy"] UTF8String], &minutes);
-            key.windowMinutes = minutes;
+            key.sshsig = policy_from(settings).sshsig;
             key.biometryOnly = [settings[@"biometry_only"] boolValue];
             [keys addObject:key];
         }
@@ -189,183 +262,221 @@ static NSString *storage_text(HBKey *key) {
     return key.software ? @"simulator-software" : @"secure-enclave";
 }
 
-// --- Approval windows ---
+// --- Pins the user approved (the Keychain, out of the guest's reach) ---
 
-static bool window_active(NSString *name) {
-    [state_lock lock];
-    NSDictionary *window = windows[name];
-    bool active = window != nil && [window[@"expiry"] timeIntervalSinceNow] > 0;
-    [state_lock unlock];
-    return active;
+static NSDictionary *pins_query(void) {
+    return scoped(@{(__bridge id) kSecClass: (__bridge id) kSecClassGenericPassword,
+            (__bridge id) kSecAttrService: pins_service, (__bridge id) kSecAttrAccount: @"pins"});
 }
 
-static LAContext *window_context(NSString *name) {
-    [state_lock lock];
-    NSDictionary *window = windows[name];
-    LAContext *context = window != nil && [window[@"expiry"] timeIntervalSinceNow] > 0 ? window[@"context"] : nil;
-    [state_lock unlock];
-    return context;
-}
-
-static void end_window(NSString *name, LAContext *only) {
-    [state_lock lock];
-    NSDictionary *window = windows[name];
-    LAContext *context = window[@"context"];
-    if (context != nil && (only == nil || context == only))
-        [windows removeObjectForKey:name];
-    else
-        context = nil;
-    [state_lock unlock];
-    [context invalidate];
-}
-
-static void open_window(HBKey *key, LAContext *context) {
-    if (key.windowMinutes == 0)
+// state_lock held.
+static void pins_load_locked(void) {
+    if (pins != nil)
         return;
-    NSDate *expiry = [NSDate dateWithTimeIntervalSinceNow:key.windowMinutes * 60.0];
-    [state_lock lock];
-    windows[key.name] = @{@"context": context, @"expiry": expiry};
-    [state_lock unlock];
-    NSString *name = key.name;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (key.windowMinutes * 60.0 * NSEC_PER_SEC)),
-            agent_queue, ^{
-        end_window(name, context);
-    });
-}
-
-// --- Known hosts (host key fingerprints seen in session-bind) ---
-
-static NSURL *known_hosts_url(void) {
-    NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-            inDomains:NSUserDomainMask].firstObject;
-    NSURL *dir = [base URLByAppendingPathComponent:@"HostBus" isDirectory:YES];
-    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    return [dir URLByAppendingPathComponent:@"known-hosts.plist"];
-}
-
-// Agent queue. Returns whether the fingerprint was known, and records it.
-static BOOL remember_host(NSString *fingerprint) {
-    NSURL *url = known_hosts_url();
-    NSMutableDictionary *hosts = [[NSDictionary dictionaryWithContentsOfURL:url] mutableCopy] ?:
-            [NSMutableDictionary dictionary];
-    for (id key in hosts.allKeys) {
-        if (![key isKindOfClass:NSString.class] || ![hosts[key] isKindOfClass:NSDate.class])
-            [hosts removeObjectForKey:key];
-    }
-    BOOL seen = hosts[fingerprint] != nil;
-    hosts[fingerprint] = NSDate.date;
-    while (hosts.count > MAX_KNOWN_HOSTS) {
-        NSString *oldest = nil;
-        for (NSString *key in hosts) {
-            if (oldest == nil || [(NSDate *) hosts[key] compare:hosts[oldest]] == NSOrderedAscending)
-                oldest = key;
+    pins = [NSMutableDictionary dictionary];
+    if (!keychain_usable())
+        return;
+    NSMutableDictionary *query = [pins_query() mutableCopy];
+    query[(__bridge id) kSecReturnData] = @YES;
+    CFTypeRef result = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef) query, &result) != errSecSuccess)
+        return;
+    id object = [NSJSONSerialization JSONObjectWithData:(__bridge_transfer NSData *) result options:0 error:nil];
+    if (![object isKindOfClass:NSDictionary.class])
+        return;
+    for (id name in object) {
+        id list = object[name];
+        if (![name isKindOfClass:NSString.class] || ![list isKindOfClass:NSArray.class])
+            continue;
+        NSMutableArray *fingerprints = [NSMutableArray array];
+        for (id fp in list) {
+            if ([fp isKindOfClass:NSString.class] && hb_fingerprint_valid([fp UTF8String]) &&
+                    fingerprints.count < MAX_PIN_KEYS)
+                [fingerprints addObject:fp];
         }
-        [hosts removeObjectForKey:oldest];
+        if (fingerprints.count > 0 && pins.count < MAX_PIN_NAMES)
+            pins[name] = fingerprints;
     }
-    [hosts writeToURL:url atomically:YES];
-    return seen;
 }
 
-// --- Session-bind verification with the Security framework ---
+// state_lock held.
+static bool pins_save_locked(void) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:pins options:0 error:nil];
+    if (data == nil || !keychain_usable())
+        return false;
+    SecItemDelete((__bridge CFDictionaryRef) pins_query());
+    NSMutableDictionary *item = [pins_query() mutableCopy];
+    item[(__bridge id) kSecValueData] = data;
+    item[(__bridge id) kSecAttrAccessible] = (__bridge id) kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    return SecItemAdd((__bridge CFDictionaryRef) item, NULL) == errSecSuccess;
+}
 
-static NSString *check_host_signature(const struct agent_session_bind *sb) {
-    struct hb_ssh_pubkey key;
-    char algorithm[40];
-    const uint8_t *sig;
-    size_t sig_len;
-    if (hb_ssh_parse_pubkey(sb->host_key, sb->host_key_len, &key) < 0 ||
-            hb_ssh_parse_signature(sb->signature, sb->signature_len, algorithm, sizeof(algorithm), &sig, &sig_len) < 0)
-        return @"bad signature";
-    NSData *message = [NSData dataWithBytes:sb->session_id length:sb->session_id_len];
-    SecKeyRef public_key = NULL;
-    SecKeyAlgorithm verify = NULL;
-    NSData *signature = nil;
-    if (strncmp(key.type, "ecdsa-sha2-", 11) == 0 && strcmp(algorithm, key.type) == 0) {
-        verify = strcmp(key.curve, "nistp256") == 0 ? kSecKeyAlgorithmECDSASignatureMessageX962SHA256 :
-                strcmp(key.curve, "nistp384") == 0 ? kSecKeyAlgorithmECDSASignatureMessageX962SHA384 :
-                strcmp(key.curve, "nistp521") == 0 ? kSecKeyAlgorithmECDSASignatureMessageX962SHA512 : NULL;
-        uint8_t der[160];
-        size_t der_len;
-        if (verify == NULL || hb_ecdsa_ssh_to_der(sig, sig_len, der, sizeof(der), &der_len) < 0)
-            return @"not checked (unsupported curve)";
-        signature = [NSData dataWithBytes:der length:der_len];
-        public_key = SecKeyCreateWithData((__bridge CFDataRef) [NSData dataWithBytes:key.a length:key.a_len],
-                (__bridge CFDictionaryRef) @{(__bridge id) kSecAttrKeyType: (__bridge id) kSecAttrKeyTypeECSECPrimeRandom,
-                        (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPublic}, NULL);
-    } else if (strcmp(key.type, "ssh-rsa") == 0 &&
-            (strcmp(algorithm, "rsa-sha2-256") == 0 || strcmp(algorithm, "rsa-sha2-512") == 0)) {
-        verify = strcmp(algorithm, "rsa-sha2-256") == 0 ? kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256 :
-                kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512;
-        uint8_t der[2200];
-        size_t der_len;
-        if (hb_rsa_public_der(key.b, key.b_len, key.a, key.a_len, der, sizeof(der), &der_len) < 0)
-            return @"not checked (key too large)";
-        signature = [NSData dataWithBytes:sig length:sig_len];
-        public_key = SecKeyCreateWithData((__bridge CFDataRef) [NSData dataWithBytes:der length:der_len],
-                (__bridge CFDictionaryRef) @{(__bridge id) kSecAttrKeyType: (__bridge id) kSecAttrKeyTypeRSA,
-                        (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPublic}, NULL);
-    } else if (strcmp(key.type, "ssh-ed25519") == 0) {
-        // The Security framework has no Ed25519; CryptoKit's is Swift-only.
-        return @"not checked (Ed25519)";
-    } else {
-        return @"not checked (unsupported key type)";
+// The server state of a binding against the shipped and approved pins.
+// *known is the pinned name for HB_SERVER_KNOWN.
+static enum hb_server_state server_state(HBBinding *binding, NSString **known) {
+    [state_lock lock];
+    pins_load_locked();
+    NSMutableArray<NSString *> *names = [NSMutableArray array], *fingerprints = [NSMutableArray array];
+    for (NSString *name in pins) {
+        for (NSString *fp in pins[name]) {
+            [names addObject:name];
+            [fingerprints addObject:fp];
+        }
     }
-    if (public_key == NULL)
-        return @"bad signature";
-    Boolean ok = SecKeyVerifySignature(public_key, verify, (__bridge CFDataRef) message,
-            (__bridge CFDataRef) signature, NULL);
-    CFRelease(public_key);
-    return ok ? @"checked" : @"bad signature";
+    [state_lock unlock];
+    struct hb_pin *user = calloc(names.count + 1, sizeof(*user));
+    if (user == NULL)
+        return HB_SERVER_MISMATCH; // fail closed
+    for (NSUInteger i = 0; i < names.count; i++)
+        user[i] = (struct hb_pin) {names[i].UTF8String, fingerprints[i].UTF8String};
+    const char *name = NULL;
+    // A name cut for display is never looked up.
+    const char *claimed = binding.claimedCut ? "" : binding.claimed.UTF8String;
+    enum hb_server_state state = hb_server_state(user, names.count, claimed, binding.fingerprint.UTF8String, &name);
+    *known = name != NULL ? @(name) : nil;
+    free(user);
+    return state;
+}
+
+// Records the pairing of an approved, signed login: only the claimed name
+// (when the program gave one) with the host key of that bind.
+static void pin_approved(HBBinding *binding) {
+    if (binding.claimed.length == 0 || binding.claimedCut)
+        return;
+    [state_lock lock];
+    pins_load_locked();
+    NSMutableArray *fingerprints = [pins[binding.claimed] mutableCopy] ?: [NSMutableArray array];
+    if (![fingerprints containsObject:binding.fingerprint] && fingerprints.count < MAX_PIN_KEYS &&
+            (pins[binding.claimed] != nil || pins.count < MAX_PIN_NAMES)) {
+        [fingerprints addObject:binding.fingerprint];
+        pins[binding.claimed] = fingerprints;
+        pins_save_locked();
+    }
+    [state_lock unlock];
+}
+
+// Tells the user, not only the program: a server that presents another key
+// under a pinned name is what an impersonation looks like.
+static void mismatch_notice(HBBinding *binding, const struct hostbus_caller *caller) {
+    NSString *text = [NSString stringWithFormat:@"refused: %@ is pinned to other host keys, this one is %@",
+            binding.claimed, binding.fingerprint];
+    host_bus_record(@"SSH server key mismatch", binding.claimed, text, caller, NO);
+    guest_activity_flash([NSString stringWithFormat:@"SSH: a server claiming to be %@ presented another host key; "
+            "refused", binding.claimed]);
+}
+
+// --- What a signature request is (bus thread and agent queue) ---
+
+struct sign_plan {
+    HBKey *key;
+    HBBinding *binding;
+    struct agent_sign_data data;
+    enum agent_sign_verdict verdict;
+    enum hb_server_state server;
+    NSString *known;
+    const char *why;
+};
+
+// Fills plan for a SIGN_REQUEST from the connection conn_id. False with
+// plan->why when it is refused without a prompt.
+static bool plan_sign(const uint8_t *params, size_t len, uint64_t conn_id, struct sign_plan *plan) {
+    const uint8_t *blob, *data;
+    size_t blob_len, data_len;
+    uint32_t flags;
+    *plan = (struct sign_plan) {.verdict = AGENT_SIGN_REFUSE};
+    if (params == NULL || agent_parse_sign(params, len, &blob, &blob_len, &data, &data_len, &flags) < 0) {
+        plan->why = "not a signature request";
+        return false;
+    }
+    plan->key = cached_key_for_blob(blob, blob_len);
+    if (plan->key == nil) {
+        plan->why = "not one of the keys Termios holds";
+        return false;
+    }
+    [state_lock lock];
+    plan->binding = bindings[@(conn_id)];
+    [state_lock unlock];
+    agent_classify_sign_data(data, data_len, &plan->data);
+    struct agent_bound_session bound = {0};
+    if (plan->binding != nil)
+        bound = (struct agent_bound_session) {plan->binding.sessionID.bytes, plan->binding.sessionID.length,
+                plan->binding.hostKey.bytes, plan->binding.hostKey.length};
+    plan->verdict = agent_check_sign(&plan->data, plan->key.blob.bytes, plan->key.blob.length,
+            plan->binding != nil ? &bound : NULL, plan->key.sshsig, &plan->why);
+    if (plan->verdict == AGENT_SIGN_REFUSE)
+        return false;
+    if (plan->verdict == AGENT_SIGN_LOGIN) {
+        NSString *known = nil;
+        plan->server = server_state(plan->binding, &known);
+        plan->known = known;
+        if (plan->server == HB_SERVER_MISMATCH) {
+            plan->why = "the server's name is pinned to another host key";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Printable ASCII of at most max characters, for prompt rows.
+static NSString *printable(const uint8_t *bytes, size_t len, size_t max) {
+    NSMutableString *text = [NSMutableString string];
+    for (size_t i = 0; i < len && i < max; i++)
+        [text appendFormat:@"%c", bytes[i] >= 0x21 && bytes[i] <= 0x7e ? bytes[i] : '?'];
+    if (len > max)
+        [text appendString:@"..."];
+    return text;
+}
+
+#define ROW @GUEST_POLICY_ROW
+
+// The prompt's rows: exactly what an approval allows.
+static NSString *describe_plan(const struct sign_plan *plan) {
+    NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", plan->key.name,
+            plan->key.fingerprint, plan->key.software ? @", simulator software key" : @""];
+    if (plan->verdict == AGENT_SIGN_DOCUMENT) {
+        NSString *ns = printable(plan->data.namespace_, plan->data.namespace_len, 32);
+        [text appendFormat:ROW @"Allows: one signature over a document, not a login, in namespace \"%@\"%@", ns,
+                [ns isEqualToString:@"git"] ? @" (a git commit or tag)" : @""];
+        return text;
+    }
+    NSString *user = printable(plan->data.user, plan->data.user_len, 32);
+    HBBinding *binding = plan->binding;
+    if (plan->server == HB_SERVER_KNOWN) {
+        [text appendFormat:ROW @"Allows: this program may log in as %@ to %@ (known key), once", user, plan->known];
+        [text appendFormat:ROW @"Server: %@ (known key)", plan->known];
+    } else {
+        [text appendFormat:ROW @"Allows: this program may log in as %@ to the server holding host key %@, once",
+                user, binding.fingerprint];
+        [text appendFormat:ROW @"Server key %@ has not been approved before", binding.fingerprint];
+        if (binding.claimed.length > 0)
+            [text appendFormat:ROW @"Name claimed by the program: %@", binding.claimed];
+    }
+    if (binding.forwarding)
+        [text appendString:ROW @"Forwarded: the login comes through another machine"];
+    return text;
+}
+
+static NSString *reason_for(const struct sign_plan *plan) {
+    if (plan->verdict == AGENT_SIGN_DOCUMENT)
+        return [NSString stringWithFormat:@"sign a document with SSH key %@", plan->key.name];
+    if (plan->server == HB_SERVER_KNOWN)
+        return [NSString stringWithFormat:@"sign in to %@ with SSH key %@", plan->known, plan->key.name];
+    return [NSString stringWithFormat:@"sign in to an unverified server with SSH key %@", plan->key.name];
 }
 
 // --- The prompt's description (bus thread) ---
 
-#define ROW @GUEST_POLICY_ROW
-
-// The binding of the connection, when the data to sign is not for its
-// session: such a signature is refused, as OpenSSH's own agent does.
-static bool outside_session(HBBinding *binding, const uint8_t *data, size_t data_len) {
-    return binding != nil && !agent_sign_data_in_session(data, data_len, binding.sessionID.bytes,
-            binding.sessionID.length);
-}
-
-static NSString *describe_sign(const struct hostbus_policy_request *req, bool *preapproved, bool *refused) {
-    const uint8_t *blob, *data;
-    size_t blob_len, data_len;
-    uint32_t flags;
-    if (req->params == NULL || agent_parse_sign(req->params, req->params_len, &blob, &blob_len, &data, &data_len,
-            &flags) < 0) {
+static NSString *describe_sign(const struct hostbus_policy_request *req, bool *refused) {
+    struct sign_plan plan;
+    if (!plan_sign(req->params, req->params_len, req->caller->conn_id, &plan)) {
         *refused = true;
+        if (plan.binding != nil && plan.verdict == AGENT_SIGN_LOGIN)
+            mismatch_notice(plan.binding, req->caller);
+        host_bus_record(@"SSH signature", plan.key.name ?: @"", [@"refused: " stringByAppendingString:@(plan.why)],
+                req->caller, NO);
         return nil;
     }
-    HBKey *key = cached_key_for_blob(blob, blob_len);
-    if (key == nil) {
-        *refused = true;
-        return nil;
-    }
-    [state_lock lock];
-    HBBinding *binding = bindings[@(req->caller->conn_id)];
-    [state_lock unlock];
-    if (outside_session(binding, data, data_len)) {
-        *refused = true;
-        return nil;
-    }
-    *preapproved = window_active(key.name);
-    NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", key.name, key.fingerprint,
-            key.software ? @", simulator software key" : @""];
-    if (binding == nil) {
-        [text appendString:ROW @"Server: not named (no session-bind from ssh; for example ssh-keygen -Y sign)"];
-    } else {
-        if (binding.hint.length > 0)
-            [text appendFormat:ROW @"Server: %@ (as named by the guest's known_hosts)", binding.hint];
-        else
-            [text appendString:ROW @"Server: not in the guest's known_hosts"];
-        [text appendFormat:ROW @"Host key: %@, signature %@, %@", binding.fingerprint, binding.checked,
-                binding.seenBefore ? @"seen before" : @"first time seen"];
-        if (binding.forwarding)
-            [text appendString:ROW @"Forwarded: the request comes from another machine"];
-    }
-    return text;
+    return describe_plan(&plan);
 }
 
 // --- Agent provider ---
@@ -402,6 +513,7 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     const uint8_t *msg;
     struct agent_session_bind sb;
     uint8_t out[1];
+    const struct hostbus_caller *caller = hostbus_chan_caller(chan);
     if (agent_parse_session_bind_call(params.bytes, params.length, &hint, &hint_len, &msg, &msg_len) < 0 ||
             agent_parse_session_bind(msg, msg_len, &sb) < 0) {
         reply_message(chan, out, agent_failure(out));
@@ -409,24 +521,35 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     }
     char fp[HB_FINGERPRINT_SIZE];
     hb_fingerprint(sb.host_key, sb.host_key_len, fp);
-    HBBinding *binding = [HBBinding new];
-    binding.fingerprint = @(fp);
-    binding.hint = [[NSString alloc] initWithBytes:hint length:hint_len encoding:NSASCIIStringEncoding] ?: @"";
-    binding.checked = check_host_signature(&sb);
-    binding.sessionID = [NSData dataWithBytes:sb.session_id length:sb.session_id_len];
-    binding.forwarding = sb.forwarding;
-    binding.date = NSDate.date;
-    const struct hostbus_caller *caller = hostbus_chan_caller(chan);
-    if ([binding.checked isEqualToString:@"bad signature"]) {
-        host_bus_record(@"SSH session-bind", binding.fingerprint, @"refused: the host's signature does not match",
-                caller, NO);
-        reply_message(chan, out, agent_failure(out));
+    // Every key type is checked; a bind that does not verify is refused.
+    if (!hb_verify_host_signature(sb.host_key, sb.host_key_len, sb.session_id, sb.session_id_len, sb.signature,
+            sb.signature_len)) {
+        host_bus_record(@"SSH session-bind", @(fp), @"refused: the host signature does not verify", caller, NO);
+        hostbus_fail(chan, 0, EACCES, "denied", "the server's signature over the session does not verify");
         return;
     }
-    binding.seenBefore = remember_host(binding.fingerprint);
+    char clean[HB_HOST_NAME_MAX + 8];
+    int cleaned = hb_host_name_clean(hint, hint_len, clean, sizeof(clean));
+    HBBinding *binding = [HBBinding new];
+    binding.hostKey = [NSData dataWithBytes:sb.host_key length:sb.host_key_len];
+    binding.sessionID = [NSData dataWithBytes:sb.session_id length:sb.session_id_len];
+    binding.fingerprint = @(fp);
+    binding.claimed = @(clean);
+    binding.claimedCut = cleaned == 1;
+    binding.forwarding = sb.forwarding;
+    binding.date = NSDate.date;
+    NSString *known = nil;
+    if (server_state(binding, &known) == HB_SERVER_MISMATCH) {
+        mismatch_notice(binding, caller);
+        char message[200];
+        snprintf(message, sizeof(message), "%s is pinned to other host keys; this server's key is %s. If the "
+                "server's key really changed: termios ssh-key forget-host %s", clean, fp, clean);
+        hostbus_fail(chan, 0, EACCES, "denied", message);
+        return;
+    }
+    // In memory only: nothing about a bind is written anywhere until the user
+    // approves a signature for it.
     [state_lock lock];
-    // Bindings of connections that ended long ago are dropped, and the
-    // oldest when there are too many.
     for (NSNumber *conn in bindings.allKeys) {
         if ([bindings[conn].date timeIntervalSinceNow] < -3600)
             [bindings removeObjectForKey:conn];
@@ -445,55 +568,39 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
 }
 
 static void do_sign(struct hostbus_chan *chan, NSData *params) {
-    const uint8_t *blob, *data;
-    size_t blob_len, data_len;
-    uint32_t flags;
     uint8_t failure[1];
     agent_failure(failure);
-    if (agent_parse_sign(params.bytes, params.length, &blob, &blob_len, &data, &data_len, &flags) < 0) {
-        reply_message(chan, failure, 1);
-        return;
-    }
-    load_keys();
-    HBKey *key = cached_key_for_blob(blob, blob_len);
-    if (key == nil) {
-        reply_message(chan, failure, 1);
-        return;
-    }
     const struct hostbus_caller *caller = hostbus_chan_caller(chan);
-    [state_lock lock];
-    HBBinding *binding = bindings[@(caller->conn_id)];
-    [state_lock unlock];
-    if (outside_session(binding, data, data_len)) {
-        host_bus_record(@"SSH signature", key.name, @"refused: not for the login this connection named",
+    load_keys();
+    // The same checks as for the prompt, again: pins or the key's policy may
+    // have changed while the prompt was open.
+    struct sign_plan plan;
+    if (!plan_sign(params.bytes, params.length, caller->conn_id, &plan)) {
+        host_bus_record(@"SSH signature", plan.key.name ?: @"", [@"refused: " stringByAppendingString:@(plan.why)],
                 caller, NO);
         reply_message(chan, failure, 1);
         return;
     }
-    LAContext *context = window_context(key.name);
-    bool reused = context != nil;
-    if (context == nil)
-        context = [LAContext new];
-    context.localizedReason = binding.hint.length > 0 ?
-            [NSString stringWithFormat:@"sign in to %@ with SSH key %@", binding.hint, key.name] :
-            binding != nil ? [NSString stringWithFormat:@"sign in to the server %@ with SSH key %@",
-                    binding.fingerprint, key.name] :
-            [NSString stringWithFormat:@"sign with SSH key %@", key.name];
+    // A fresh context for every signature: the key's own access control asks
+    // each time.
+    LAContext *context = [LAContext new];
+    context.localizedReason = reason_for(&plan);
     NSValue *chan_key = [NSValue valueWithPointer:chan];
     [state_lock lock];
     in_flight[chan_key] = context;
     [state_lock unlock];
 
-    NSDictionary *query = @{(__bridge id) kSecClass: (__bridge id) kSecClassKey,
-            (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPrivate,
-            (__bridge id) kSecAttrApplicationTag: tag_for(key.name),
-            (__bridge id) kSecReturnRef: @YES,
-            (__bridge id) kSecUseAuthenticationContext: context};
+    const uint8_t *blob, *data;
+    size_t blob_len, data_len;
+    uint32_t flags;
+    agent_parse_sign(params.bytes, params.length, &blob, &blob_len, &data, &data_len, &flags);
     CFTypeRef ref = NULL;
     CFDataRef der = NULL;
     CFErrorRef error = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef) query, &ref) == errSecSuccess && ref != NULL) {
-        // Shows the system prompt unless the context is already evaluated.
+    if (SecItemCopyMatching((__bridge CFDictionaryRef) scoped(@{(__bridge id) kSecClass: (__bridge id) kSecClassKey,
+            (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPrivate,
+            (__bridge id) kSecAttrApplicationTag: tag_for(plan.key.name), (__bridge id) kSecReturnRef: @YES,
+            (__bridge id) kSecUseAuthenticationContext: context}), &ref) == errSecSuccess && ref != NULL) {
         der = SecKeyCreateSignature((SecKeyRef) ref, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
                 (__bridge CFDataRef) [NSData dataWithBytes:data length:data_len], &error);
         CFRelease(ref);
@@ -501,21 +608,21 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
     [state_lock lock];
     [in_flight removeObjectForKey:chan_key];
     [state_lock unlock];
+    [context invalidate];
 
     uint8_t sig[200], out[260];
     size_t sig_len = 0;
     if (der != NULL && hb_ecdsa_der_to_ssh(CFDataGetBytePtr(der), (size_t) CFDataGetLength(der),
             "ecdsa-sha2-nistp256", sig, sizeof(sig), &sig_len) == 0) {
         reply_message(chan, out, agent_sign_response(sig, sig_len, out, sizeof(out)));
-        if (!reused)
-            open_window(key, context);
-        host_bus_record(@"SSH signature", key.name, reused ? @"signed within the approval window" : @"signed",
+        if (plan.verdict == AGENT_SIGN_LOGIN && plan.server == HB_SERVER_UNKNOWN)
+            pin_approved(plan.binding);
+        host_bus_record(@"SSH signature", plan.key.name, plan.verdict == AGENT_SIGN_DOCUMENT ? @"signed a document" :
+                [NSString stringWithFormat:@"signed a login to %@", plan.known ?: plan.binding.fingerprint],
                 caller, YES);
     } else {
         NSString *why = error != NULL ? ((__bridge NSError *) error).localizedDescription : @"key unavailable";
-        host_bus_record(@"SSH signature", key.name, [@"not signed: " stringByAppendingString:why], caller, NO);
-        if (reused)
-            end_window(key.name, context);
+        host_bus_record(@"SSH signature", plan.key.name, [@"not signed: " stringByAppendingString:why], caller, NO);
         reply_message(chan, failure, 1);
     }
     if (der != NULL)
@@ -570,18 +677,6 @@ static void agent_close(void *ctx, struct hostbus_chan *chan, int reason) {
         cancel_signature(chan);
 }
 
-static void agent_lifecycle(void *ctx, int event) {
-    (void) ctx;
-    if (event != HOSTBUS_SUSPEND)
-        return;
-    // Approval windows do not survive the app leaving the screen unattended.
-    [state_lock lock];
-    NSArray *names = windows.allKeys;
-    [state_lock unlock];
-    for (NSString *name in names)
-        end_window(name, nil);
-}
-
 static const struct hostbus_method agent_methods[] = {
     {"request-identities", HOSTBUS_CALL},
     {"sign", HOSTBUS_CALL},
@@ -593,13 +688,12 @@ static const struct hostbus_service_ops agent_ops = {
     .open = agent_open,
     .cancel = agent_cancel,
     .close = agent_close,
-    .lifecycle = agent_lifecycle,
 };
 
 static const struct hostbus_service agent_service = {
     .name = "ssh-agent",
-    .version = 1,
-    .capabilities = "[\"ssh-agent\",\"ecdsa-sha2-nistp256\",\"session-bind\",\"secure-enclave\"]",
+    .version = 2,
+    .capabilities = "[\"ssh-agent\",\"ecdsa-sha2-nistp256\",\"session-bind\",\"secure-enclave\",\"pins\"]",
     .methods = agent_methods,
     .n_methods = sizeof(agent_methods) / sizeof(agent_methods[0]),
     .ops = &agent_ops,
@@ -609,17 +703,21 @@ int host_bus_agent_register(void) {
     agent_queue = dispatch_queue_create("dev.termios.ssh-agent", DISPATCH_QUEUE_SERIAL);
     state_lock = [NSLock new];
     bindings = [NSMutableDictionary dictionary];
-    windows = [NSMutableDictionary dictionary];
     in_flight = [NSMutableDictionary dictionary];
     key_cache = @[];
     dispatch_async(agent_queue, ^{
         load_keys();
+        // Earlier builds recorded every bind's host key in a file; binds are
+        // no longer written anywhere.
+        NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                inDomains:NSUserDomainMask].firstObject;
+        [NSFileManager.defaultManager removeItemAtURL:[base URLByAppendingPathComponent:@"HostBus" isDirectory:YES]
+                error:nil];
     });
-    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *preapproved,
-            bool *refused) {
+    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *refused) {
         if (strcmp(req->method, "sign") != 0)
             return nil;
-        return describe_sign(req, preapproved, refused);
+        return describe_sign(req, refused);
     });
     return hostbus_register(&agent_service);
 }
@@ -627,25 +725,31 @@ int host_bus_agent_register(void) {
 // --- termios ssh-key ---
 
 static void ssh_key_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s create NAME [--approve-for MINUTES] [--biometry-only]\n"
+    dprintf(fd, "usage: %s create NAME [--biometry-only]\n"
             "       %s list [--json]\n"
             "       %s public NAME\n"
-            "       %s policy NAME ask|window:MINUTES\n"
-            "       %s delete NAME\n", name, name, name, name, name);
+            "       %s policy NAME sshsig:on|sshsig:off\n"
+            "       %s delete NAME\n"
+            "       %s forget-host HOST\n", name, name, name, name, name, name);
 }
 
-// Asks the broker for ssh.key with the consent window. 0 when allowed.
+// Asks the broker for ssh.key. 0 when allowed.
 static int consent(int fd, const char *name, NSString *detail) {
-    int capability = guest_capability_from_id("ssh.key");
-    if (capability < 0) {
-        dprintf(fd, "%s: denied by policy (ssh.key: this build's broker has no such capability)\n", name);
-        return GUEST_EXIT_DENIED;
-    }
-    return guest_policy_check(fd, name, (enum guest_capability) capability, "", detail.UTF8String);
+    return guest_policy_check(fd, name, GUEST_CAP_SSH_KEY, "", detail.UTF8String);
 }
 
-static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *name, unsigned minutes,
-        bool biometry_only) {
+static int refuse_shared_keychain(int fd, const char *cmd) {
+    if (keychain_usable())
+        return 0;
+    dprintf(fd, "%s: Termios is not running under its own Keychain access group (for example inside a container "
+            "app); SSH keys would be shared with the other apps there, so none are created or used\n", cmd);
+    return 1;
+}
+
+static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *name, bool biometry_only) {
+    int shared = refuse_shared_keychain(stderr_fd, cmd);
+    if (shared)
+        return shared;
     if (key_named(name) != nil) {
         dprintf(stderr_fd, "%s: a key named %s exists\n", cmd, name.UTF8String);
         return 1;
@@ -660,12 +764,9 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
                 "this device has no passcode; set one in Settings, Face ID & Passcode");
         return 1;
     }
-    char policy[16];
-    hb_key_policy_format(minutes, policy, sizeof(policy));
-    NSString *detail = [NSString stringWithFormat:@"Create the SSH key \"%@\" in the Secure Enclave. Signing with it "
-            "will ask %@; %s.", name, biometry_only ? @"for Face ID or Touch ID only" :
-            @"for Face ID, Touch ID or the passcode", minutes ? "after one approval, no prompt for the minutes set" :
-            "every time"];
+    NSString *detail = [NSString stringWithFormat:@"Create the SSH key \"%@\" in the Secure Enclave. Every signature "
+            "with it will ask here, then for %@. It signs logins only; signing documents (git commits) can be "
+            "turned on later.", name, biometry_only ? @"Face ID or Touch ID" : @"Face ID, Touch ID or the passcode"];
     int denied = consent(stderr_fd, cmd, detail);
     if (denied)
         return denied;
@@ -675,6 +776,8 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
             (__bridge id) kSecAttrApplicationTag: tag_for(name), (__bridge id) kSecAttrLabel: name} mutableCopy];
     NSMutableDictionary *attrs = [@{(__bridge id) kSecAttrKeyType: (__bridge id) kSecAttrKeyTypeECSECPrimeRandom,
             (__bridge id) kSecAttrKeySizeInBits: @256} mutableCopy];
+    if (access_group() != nil)
+        private_attrs[(__bridge id) kSecAttrAccessGroup] = access_group();
 #if SOFTWARE_KEYS
     // Simulator only: a software key in the Keychain, never on a device.
     SecAccessControlRef access = SecAccessControlCreateWithFlags(kCFAllocatorDefault,
@@ -708,7 +811,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
         return 1;
     }
     CFRelease(key);
-    write_settings(name, @{@"policy": @(policy), @"biometry_only": @(biometry_only)});
+    write_settings(name, @{@"sshsig": @NO, @"biometry_only": @(biometry_only)});
     HBKey *created = key_named(name);
     if (created == nil) {
         dprintf(stderr_fd, "%s: the key was created but cannot be read back\n", cmd);
@@ -718,15 +821,55 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
     return 0;
 }
 
+static int forget_host(int stderr_fd, const char *cmd, const char *host) {
+    char clean[HB_HOST_NAME_MAX + 8];
+    if (hb_host_name_clean(host, strlen(host), clean, sizeof(clean)) != 0 || clean[0] == '\0') {
+        dprintf(stderr_fd, "%s: HOST is a host name as known_hosts writes it\n", cmd);
+        return GUEST_EXIT_USAGE;
+    }
+    size_t n;
+    const struct hb_pin *builtin = hb_builtin_pins(&n);
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(builtin[i].name, clean) == 0) {
+            dprintf(stderr_fd, "%s: the keys of %s ship with Termios and cannot be forgotten\n", cmd, clean);
+            return 1;
+        }
+    }
+    NSString *name = @(clean);
+    [state_lock lock];
+    pins_load_locked();
+    bool pinned = pins[name] != nil;
+    [state_lock unlock];
+    if (!pinned) {
+        dprintf(stderr_fd, "%s: no approved host key for %s\n", cmd, clean);
+        return 1;
+    }
+    int denied = consent(stderr_fd, cmd, [NSString stringWithFormat:@"Forget the approved host keys of %@. The next "
+            "login to a server under that name asks as for a server not approved before.", name]);
+    if (denied)
+        return denied;
+    [state_lock lock];
+    [pins removeObjectForKey:name];
+    bool saved = pins_save_locked();
+    [state_lock unlock];
+    if (!saved) {
+        dprintf(stderr_fd, "%s: the change was not saved\n", cmd);
+        return 1;
+    }
+    return 0;
+}
+
 int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *cmd = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         ssh_key_usage(stdout_fd, cmd);
         dprintf(stdout_fd, "Keys live in the Secure Enclave of this device and cannot be exported, backed up or\n"
-                "restored. termios ssh-agent offers them to ssh. Creating, deleting and changing the\n"
-                "policy of a key needs your consent and authentication; signing needs ssh.sign turned on\n"
-                "in the permission settings (termios permissions open).\n");
+                "restored. termios ssh-agent offers them to ssh. Every signature asks for your consent, then\n"
+                "Face ID, Touch ID or the passcode; a key signs logins only, and documents (git commits and\n"
+                "tags) only with sshsig:on. Creating, deleting, changing the policy of a key and forgetting a\n"
+                "host need your consent and authentication; signing needs ssh.sign turned on in the\n"
+                "permission settings (termios permissions open).\n");
         return 0;
     }
     if (argc < 2) {
@@ -744,22 +887,28 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         if (as_json) {
             NSMutableArray *list = [NSMutableArray array];
             for (HBKey *key in keys) {
-                char policy[16];
-                hb_key_policy_format(key.windowMinutes, policy, sizeof(policy));
                 [list addObject:@{@"name": key.name, @"type": @"ecdsa-sha2-nistp256", @"fingerprint": key.fingerprint,
-                        @"policy": @(policy), @"storage": storage_text(key), @"biometry_only": @(key.biometryOnly),
+                        @"sshsig": @(key.sshsig), @"storage": storage_text(key), @"biometry_only": @(key.biometryOnly),
                         @"public_key": public_line(key)}];
             }
             guest_print_json(stdout_fd, @{@"keys": list});
         } else {
             for (HBKey *key in keys) {
                 char policy[16];
-                hb_key_policy_format(key.windowMinutes, policy, sizeof(policy));
+                hb_key_policy_format(key.sshsig, policy, sizeof(policy));
                 dprintf(stdout_fd, "%s\t%s\t%s\t%s\n", key.name.UTF8String, key.fingerprint.UTF8String, policy,
                         storage_text(key).UTF8String);
             }
         }
         return 0;
+    }
+    if (strcmp(action, "forget-host") == 0) {
+        if (argc != 3) {
+            ssh_key_usage(stderr_fd, cmd);
+            return GUEST_EXIT_USAGE;
+        }
+        int shared = refuse_shared_keychain(stderr_fd, cmd);
+        return shared ? shared : forget_host(stderr_fd, cmd, argv[2]);
     }
     if (argc < 3 || !hb_key_name_valid(argv[2])) {
         ssh_key_usage(stderr_fd, cmd);
@@ -769,24 +918,18 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     }
     NSString *name = guest_string(argv[2]);
     if (strcmp(action, "create") == 0) {
-        unsigned minutes = 0;
         bool biometry_only = false;
         for (int i = 3; i < argc; i++) {
             if (strcmp(argv[i], "--biometry-only") == 0) {
                 biometry_only = true;
-            } else if (strcmp(argv[i], "--approve-for") == 0 && i + 1 < argc) {
-                char text[24];
-                snprintf(text, sizeof(text), "window:%s", argv[++i]);
-                if (hb_key_policy_parse(text, &minutes) < 0) {
-                    dprintf(stderr_fd, "%s: --approve-for takes 1 to %d minutes\n", cmd, HB_WINDOW_MAX_MINUTES);
-                    return GUEST_EXIT_USAGE;
-                }
             } else {
+                if (strcmp(argv[i], "--approve-for") == 0)
+                    dprintf(stderr_fd, "%s: approval windows no longer exist; every signature asks\n", cmd);
                 ssh_key_usage(stderr_fd, cmd);
                 return GUEST_EXIT_USAGE;
             }
         }
-        return create_key(stdout_fd, stderr_fd, cmd, name, minutes, biometry_only);
+        return create_key(stdout_fd, stderr_fd, cmd, name, biometry_only);
     }
     HBKey *key = key_named(name);
     if (key == nil && (strcmp(action, "public") == 0 || strcmp(action, "delete") == 0 ||
@@ -799,24 +942,24 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         return 0;
     }
     if (strcmp(action, "policy") == 0 && argc == 4) {
-        unsigned minutes;
-        if (hb_key_policy_parse(argv[3], &minutes) < 0) {
-            dprintf(stderr_fd, "%s: the policy is ask or window:1 to window:%d\n", cmd, HB_WINDOW_MAX_MINUTES);
+        bool sshsig;
+        if (hb_key_policy_parse(argv[3], &sshsig) < 0) {
+            dprintf(stderr_fd, "%s: the policy is sshsig:on or sshsig:off (approval windows no longer exist)\n", cmd);
             return GUEST_EXIT_USAGE;
         }
-        int denied = consent(stderr_fd, cmd, [NSString stringWithFormat:@"Change when the SSH key \"%@\" asks: %s.",
-                name, minutes ? "after one approval, no prompt for the minutes set" : "every time"]);
+        int denied = consent(stderr_fd, cmd, [NSString stringWithFormat:@"%@ document signing with the SSH key "
+                "\"%@\": %@.", sshsig ? @"Turn on" : @"Turn off", name, sshsig ?
+                @"programs may then ask it to sign git commits, tags and other documents, each signature asking "
+                @"as for a login" : @"it will sign logins only"]);
         if (denied)
             return denied;
-        char policy[16];
-        hb_key_policy_format(minutes, policy, sizeof(policy));
         NSMutableDictionary *settings = [read_settings(name) mutableCopy];
-        settings[@"policy"] = @(policy);
+        [settings removeObjectForKey:@"policy"];
+        settings[@"sshsig"] = @(sshsig);
         if (!write_settings(name, settings)) {
             dprintf(stderr_fd, "%s: the policy was not saved\n", cmd);
             return 1;
         }
-        end_window(name, nil);
         load_keys();
         return 0;
     }
@@ -825,11 +968,10 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
                 "Secure Enclave. It cannot be recovered; servers that trust it will refuse it.", name, key.fingerprint]);
         if (denied)
             return denied;
-        end_window(name, nil);
-        NSDictionary *query = @{(__bridge id) kSecClass: (__bridge id) kSecClassKey,
+        OSStatus status = SecItemDelete((__bridge CFDictionaryRef) scoped(@{
+                (__bridge id) kSecClass: (__bridge id) kSecClassKey,
                 (__bridge id) kSecAttrKeyClass: (__bridge id) kSecAttrKeyClassPrivate,
-                (__bridge id) kSecAttrApplicationTag: tag_for(name)};
-        OSStatus status = SecItemDelete((__bridge CFDictionaryRef) query);
+                (__bridge id) kSecAttrApplicationTag: tag_for(name)}));
         SecItemDelete((__bridge CFDictionaryRef) settings_query(name));
         load_keys();
         if (status != errSecSuccess) {

@@ -142,7 +142,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"export": @[@"--to-files", @"-T", @"--"],
         @"quicklook": @[@"-T", @"--"],
         @"permissions": @[@"show", @"open", @"test"],
-        @"ssh-key": @[@"create", @"list", @"public", @"policy", @"delete", @"--approve-for", @"--biometry-only", @"--json"],
+        @"ssh-key": @[@"create", @"list", @"public", @"policy", @"delete", @"forget-host", @"--biometry-only", @"--json"],
     };
 }
 
