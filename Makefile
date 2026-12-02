@@ -53,6 +53,7 @@ help:
 	@echo "  make test-arm64-tmpfs-ops          Run tmpfs unlink, rename, links, special files, mmap, compared with Linux"
 	@echo "  make test-arm64-range-cost         Run mprotect/madvise/munmap charges and cost over large untouched ranges"
 	@echo "  make test-arm64-poll-kinds         Run poll readiness and wake-ups of each descriptor kind, compared with Linux"
+	@echo "  make test-arm64-proc-zombie        Run /proc for a zombie: listed, stat and status with state Z"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
 	@echo "  make test-arm64-opath                Run O_PATH descriptors: ignored flags, EBADF for I/O"
 	@echo "  make test-arm64-pty-resize-exit      Run pty resizes while session leaders exit (deadlock watchdog)"
@@ -302,6 +303,11 @@ test-arm64-poll-kinds: build-arm64-linux
 test-arm64-uname-release: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-uname-release.sh
+
+.PHONY: test-arm64-proc-zombie
+test-arm64-proc-zombie: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-proc-zombie.sh
 
 .PHONY: test-arm64-proc-status
 test-arm64-proc-status: build-arm64-linux

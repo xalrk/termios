@@ -151,6 +151,7 @@ jobs:
           mk test-arm64-symlink-types
           mk test-arm64-thread-churn
           mk test-arm64-proc-status
+          mk test-arm64-proc-zombie
           mk test-arm64-umount-tmpfs
           mk test-arm64-tmpfs-ops
           mk test-arm64-pty-hangup

@@ -318,8 +318,9 @@ bool proc_root_lookup(const char *name, struct proc_entry *entry) {
             return false;
         pid = pid * 10 + (*p - '0');
     }
+    // A zombie keeps its directory until it is reaped, as on Linux.
     lock(&pids_lock);
-    bool exists = pid_get_task(pid) != NULL;
+    bool exists = pid_get_task_zombie(pid) != NULL;
     unlock(&pids_lock);
     if (exists)
         *entry = (struct proc_entry) {.meta = &proc_pid, .index = pid + PROC_ROOT_LEN - 1, .pid = pid};
@@ -338,7 +339,7 @@ static bool proc_root_readdir(struct proc_entry *UNUSED(entry), unsigned long *i
         lock(&pids_lock);
         do {
             pid++;
-        } while (pid <= MAX_PID && pid_get_task(pid) == NULL);
+        } while (pid <= MAX_PID && pid_get_task_zombie(pid) == NULL);
         unlock(&pids_lock);
         if (pid > MAX_PID)
             return false;
