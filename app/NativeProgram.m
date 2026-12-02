@@ -63,6 +63,14 @@ struct native_program {
     bool abandoned;       // a run was cancelled by a guest signal; never run again
     bool verbose;         // LKNativeVerbose: report rebinding on stderr
     bool path_args;       // LKNativePathArguments was given
+    bool fresh_data;      // LKNativeFreshData: writable data put back before each later run
+    bool data_saved;
+    unsigned data_count;
+    struct native_data_copy {
+        uint8_t *address;
+        size_t size;
+        void *copy;
+    } data[8];
     // Images the framework's first dlopen brought in besides its own, outside
     // the system (its dependent dylibs): rebound for threads and chdir too.
     bool dependents_scanned;
@@ -431,6 +439,50 @@ static intptr_t native_dyld_get_image_vmaddr_slide(uint32_t index) {
 
 // --- Loading and running ---
 
+#ifndef SG_READ_ONLY
+#define SG_READ_ONLY 0x10
+#endif
+
+// LKNativeFreshData: the image's writable segments as they are after loading
+// (fixups applied, static initialisers run), saved before the first run and
+// copied back before each later run, so that the program's static variables
+// start as they did the first time. Segments made read-only after fixups
+// (__DATA_CONST) are left alone; imports are rebound after this. Memory the
+// earlier runs allocated and kept in those variables is leaked. Returns false
+// when the segments cannot be saved.
+static bool keep_data_fresh(struct native_program *program, const struct mach_header_64 *header, intptr_t slide) {
+    if (program->data_saved) {
+        for (unsigned i = 0; i < program->data_count; i++)
+            memcpy(program->data[i].address, program->data[i].copy, program->data[i].size);
+        return true;
+    }
+    const struct load_command *command = (const struct load_command *) (header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *) command;
+            if ((segment->initprot & VM_PROT_WRITE) && !(segment->flags & SG_READ_ONLY) &&
+                    strncmp(segment->segname, "__DATA_CONST", sizeof(segment->segname)) != 0 &&
+                    segment->vmsize > 0) {
+                void *copy = program->data_count < 8 ? malloc((size_t) segment->vmsize) : NULL;
+                if (copy == NULL) {
+                    for (unsigned j = 0; j < program->data_count; j++)
+                        free(program->data[j].copy);
+                    program->data_count = 0;
+                    return false;
+                }
+                uint8_t *address = (uint8_t *) (uintptr_t) (slide + (intptr_t) segment->vmaddr);
+                memcpy(copy, address, (size_t) segment->vmsize);
+                program->data[program->data_count++] = (struct native_data_copy) {
+                    address, (size_t) segment->vmsize, copy,
+                };
+            }
+        }
+        command = (const struct load_command *) ((const char *) command + command->cmdsize);
+    }
+    program->data_saved = true;
+    return true;
+}
+
 static bool find_image(const char *path, const struct mach_header_64 **header, intptr_t *slide) {
     char wanted[PATH_MAX];
     if (realpath(path, wanted) == NULL)
@@ -670,6 +722,10 @@ static int run_program(struct native_program *program, const char *command,
     if (!find_image(program->path, &run->header, &run->slide)) {
         dprintf(stderr_fd, "%s: cannot find the loaded image of %s\n", command, program->path);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    if (program->fresh_data && !keep_data_fresh(program, run->header, run->slide)) {
+        NSLog(@"native program %s: cannot save its writable data; later runs keep their state", program->name);
+        program->fresh_data = false;
     }
     // Dependent dylibs loaded with the framework (not system libraries, not
     // the program's own image), remembered at the first load: they create
@@ -1146,6 +1202,8 @@ void native_programs_init(void) {
             program->environment = environment_from_plist(info[@"LKNativeEnvironment"], framework);
             id repeatable = info[@"LKNativeRepeatable"];
             program->repeatable = [repeatable isKindOfClass:NSNumber.class] && [repeatable boolValue];
+            id fresh = info[@"LKNativeFreshData"];
+            program->fresh_data = [fresh isKindOfClass:NSNumber.class] && [fresh boolValue];
             id verbose = info[@"LKNativeVerbose"];
             program->verbose = [verbose isKindOfClass:NSNumber.class] && [verbose boolValue];
             if (info[@"LKNativePathArguments"] != nil && !path_args_from_plist(program, info[@"LKNativePathArguments"], framework)) {

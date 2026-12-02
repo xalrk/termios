@@ -64,3 +64,4 @@ file "$fw/Rg"
 nm -gU "$fw/Rg" | grep ' _main$'
 ls -l "$fw/Rg"
 (cd "$src" && cargo metadata --locked --offline --format-version 1 --filter-platform "$target") >"$out/rg-metadata.json"
+python3 -I "$HERE/crates.py" "$out/rg-metadata.json"

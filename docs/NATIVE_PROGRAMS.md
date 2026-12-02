@@ -22,6 +22,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
 | `LKNativeVerbose` | Boolean | Optional. When true, each run first prints, on the command's stderr, how many pointer slots were rewritten and how many imports exist for each rebound symbol. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
+| `LKNativeFreshData` | Boolean | Optional, with `LKNativeRepeatable`. When true, each run after the first starts with the program image's writable data as it was after loading. See [Fresh data](#fresh-data). |
 | `LKNativePathArguments` | dictionary | Optional. Which arguments are paths: `Options`, an array of option names whose value is a path (the next argument, or for a name starting with `--` also the text after `=`), and `Positions`, an array of argument indexes from 1, where a negative index counts from the end (`-1` is the last argument). See [Arguments](#arguments). |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
@@ -81,6 +82,20 @@ For each run the handler:
 
 Output reaches the guest byte for byte: carriage returns are not translated, and
 interrupted or short writes are retried.
+
+## Fresh data
+
+A repeated run reuses the loaded image, so static variables keep the values
+the previous run left. Programs that set process-wide state once, such as a
+Rust program's logger or an error flag, then fail or misreport on the second
+run. With `LKNativeFreshData`, the loader saves the image's writable segments
+(everything writable except `__DATA_CONST`) at the first run, after loading
+and static initialisers and before the imports are rebound, and copies them
+back before each later run. Memory that earlier runs allocated and kept in
+those variables is leaked, and threads left running by an earlier run would
+see their variables reset, so the key suits programs whose threads have all
+ended when `main` returns. Only the program's own image is restored, not its
+dependent dylibs.
 
 ## Working directory
 

@@ -26,6 +26,8 @@
     <array><string>rg</string></array>
     <key>LKNativeRepeatable</key>
     <true/>
+    <key>LKNativeFreshData</key>
+    <true/>
     <key>LKNativePathArguments</key>
     <dict>
         <key>Options</key>
