@@ -11,6 +11,8 @@
 #include "fs/path.h"
 #include "fs/dev.h"
 #include "fs/real.h"
+#include "fs/mem.h"
+#include "fs/sock.h"
 #include "platform/platform.h"
 
 static struct fd *at_fd(fd_t f) {
@@ -309,34 +311,6 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
 #define UIO_MAXIOV_ 1024
 #define MAX_RW_COUNT_ 0x7ffff000u
 
-// read() and write() hold a reference to the open file for the whole call,
-// as Linux does: another thread may close the descriptor while this one is
-// blocked in it, and the object must outlive the call.
-static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
-    struct fd *fd = f_get_retained(fd_no);
-    if (fd == NULL)
-        return _EBADF;
-    ssize_t res = fd_read_buf(fd, buf, size);
-    fd_close(fd);
-    return res;
-}
-
-dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
-    STRACE("read(%d, 0x%x, %d)", fd_no, buf_addr, size);
-    if (size > MAX_RW_COUNT_)
-        size = MAX_RW_COUNT_;
-    char *buf = (char *) malloc(size ? size : 1);
-    if (buf == NULL)
-        return _ENOMEM;
-    int_t res = sys_read_buf(fd_no, buf, size);
-    if (res >= 0) {
-        if (user_write(buf_addr, buf, res))
-            res = _EFAULT;
-    }
-    free(buf);
-    return res;
-}
-
 static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
     if (fd->flags & O_PATH_)
         return _EBADF;
@@ -356,41 +330,6 @@ static ssize_t fd_write_buf(struct fd *fd, void *buf, size_t size) {
     return res;
 }
 
-static ssize_t sys_write_buf(fd_t fd_no, void *buf, size_t size) {
-    struct fd *fd = f_get_retained(fd_no);
-    if (fd == NULL)
-        return _EBADF;
-    ssize_t res = fd_write_buf(fd, buf, size);
-    fd_close(fd);
-    return res;
-}
-
-dword_t sys_write(fd_t fd_no, addr_t buf_addr, dword_t size) {
-    // FIXME this is a DOS vector, should ideally use vectorized I/O
-    char *buf = malloc(size);
-    if (buf == NULL)
-        return _ENOMEM;
-    dword_t res = _EFAULT;
-    if (user_read(buf_addr, buf, size))
-        goto out;
-
-    size_t print_size = size;
-    if (print_size > 100) print_size = 100;
-    STRACE("write(%d, \"%.*s\", %d)", fd_no, print_size, buf, size);
-
-    res = sys_write_buf(fd_no, buf, size);
-
-out:
-    free(buf);
-    return res;
-}
-
-// The vector operations work by flattening the vector into a malloc buffer.
-// This at least isn't much worse than what it was before, which copied each
-// element of the vector into a malloc buffer. The perfect solution would be to
-// construct a vector with an entry for each page of the buffer. I haven't done
-// that yet because it's more work and the efficiency gain from that is dwarfed
-// by the inefficiency of the emulator.
 
 static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
     if (iovec_count > UIO_MAXIOV_)
@@ -439,101 +378,228 @@ static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
 #endif
 }
 
-// The bytes one call transfers: the sum of the lengths, at most MAX_RW_COUNT.
-static ssize_t iovec_size(struct iovec_ *iovec, unsigned iovec_count) {
-    size_t size = 0;
-    for (unsigned i = 0; i < iovec_count; i++) {
-        size += iovec[i].len;
-        if (size >= MAX_RW_COUNT_)
-            return MAX_RW_COUNT_;
-    }
-    return size;
-}
-
-// Copies the res bytes a read returned into the guest's vector, element by
-// element in order, and nothing beyond them: the rest of the host buffer was
-// never written and holds whatever the heap held before.
-static ssize_t copy_read_to_iovec(struct iovec_ *iovec, unsigned iovec_count, const char *buf, ssize_t res) {
-    size_t offset = 0;
-    for (unsigned i = 0; i < iovec_count && offset < (size_t) res; i++) {
-        size_t chunk = iovec[i].len;
-        if (chunk > (size_t) res - offset)
-            chunk = (size_t) res - offset;
-        size_t print_size = chunk > 100 ? 100 : chunk;
-        STRACE(" {\"%.*s\", %u}", (int) print_size, buf + offset, iovec[i].len);
-        if (chunk > 0 && user_write(iovec[i].base, buf + offset, chunk))
-            return _EFAULT;
-        offset += chunk;
+static ssize_t fd_pwrite_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
+    if (fd->ops->pwrite)
+        return fd->ops->pwrite(fd, buf, size, off);
+    if (!fd->ops->lseek || !fd->ops->write)
+        return _ESPIPE;
+    off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
+    ssize_t res;
+    if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) >= 0) {
+        res = fd->ops->write(fd, buf, size);
+        off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
+        assert(lseek_res >= 0);
     }
     return res;
+}
+
+static ssize_t fd_pread_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
+    if (fd->ops->pread)
+        return fd->ops->pread(fd, buf, size, off);
+    if (!fd->ops->lseek || !fd->ops->read)
+        return _ESPIPE;
+    off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
+    ssize_t res;
+    if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) >= 0) {
+        res = fd->ops->read(fd, buf, size);
+        off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
+        assert(lseek_res >= 0);
+    }
+    return res;
+}
+
+// --- Reads and writes through a bounded host buffer ---
+//
+// Linux copies straight between the file and the guest's pages; here the
+// bytes pass through a host buffer, which is never larger than RW_CHUNK_, so
+// a huge count costs no more host memory than a small one. Before each chunk
+// the guest range is checked: the chunk stops at the first page the guest
+// cannot access, and a call that reached such a page returns the bytes done
+// so far, or EFAULT when there are none, as Linux does.
+#define RW_CHUNK_ (1u << 20)
+
+// Where the next byte of a guest vector goes.
+struct iov_cursor {
+    struct iovec_ *iov;
+    unsigned count, i;
+    size_t in;
+};
+
+// The bytes from the cursor on, at most max, that the guest can write (for
+// a read) or read (for a write) without a fault.
+static size_t iov_accessible(struct iov_cursor c, size_t max, bool guest_writes) {
+    size_t total = 0;
+    while (total < max && c.i < c.count) {
+        size_t len = c.iov[c.i].len - c.in;
+        if (len > max - total)
+            len = max - total;
+        size_t ok = len == 0 ? 0 : user_accessible(c.iov[c.i].base + c.in, len, guest_writes);
+        total += ok;
+        if (ok < len)
+            break;
+        c.i++;
+        c.in = 0;
+    }
+    return total;
+}
+
+// Copies n bytes between buf and the guest at the cursor and moves it on.
+static int iov_copy(struct iov_cursor *c, char *buf, size_t n, bool to_guest) {
+    while (n > 0 && c->i < c->count) {
+        size_t len = c->iov[c->i].len - c->in;
+        if (len > n)
+            len = n;
+        addr_t addr = c->iov[c->i].base + c->in;
+        if (len > 0 && (to_guest ? user_write(addr, buf, len) : user_read(addr, buf, len)))
+            return _EFAULT;
+        buf += len;
+        n -= len;
+        c->in += len;
+        if (c->in == c->iov[c->i].len) {
+            c->i++;
+            c->in = 0;
+        }
+    }
+    return 0;
+}
+
+// A file or a memory device hands over all it is asked for, so a read goes
+// on chunk after chunk; a pipe, socket or terminal hands over what it has,
+// and a second chunk could wait where Linux returns.
+static bool read_repeats(struct fd *fd) {
+    return S_ISREG(fd->type) || S_ISBLK(fd->type) || (S_ISCHR(fd->type) && mem_fd_lacks_poll(fd));
+}
+
+// A datagram must go in one piece: no chunks for message sockets.
+static bool write_in_one(struct fd *fd) {
+    return S_ISSOCK(fd->type) && (fd->socket.type & 0xf) != SOCK_STREAM_;
+}
+
+static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
+    if (!positional)
+        return write ? fd_write_buf(fd, buf, size) : fd_read_buf(fd, buf, size);
+    lock(&fd->lock);
+    ssize_t res = write ? fd_pwrite_buf(fd, buf, size, off) : fd_pread_buf(fd, buf, size, off);
+    unlock(&fd->lock);
+    return res;
+}
+
+// read, readv, pread, preadv and their writing counterparts.
+static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, bool write,
+                            bool positional, off_t_ off) {
+    if (positional && (fd->flags & O_PATH_))
+        return _EBADF;
+    size_t total = 0;
+    for (unsigned i = 0; i < count && total < MAX_RW_COUNT_; i++)
+        total += iov[i].len;
+    if (total > MAX_RW_COUNT_)
+        total = MAX_RW_COUNT_;
+    bool one = write && write_in_one(fd);
+    size_t chunk = total < RW_CHUNK_ || one ? total : RW_CHUNK_;
+    char *buf = malloc(chunk ? chunk : 1);
+    if (buf == NULL)
+        return _ENOMEM;
+    struct iov_cursor c = {iov, count, 0, 0};
+    bool repeats = write ? !one : read_repeats(fd);
+    size_t done = 0;
+    ssize_t res = 0;
+    do {
+        size_t want = total - done < chunk ? total - done : chunk;
+        size_t ok = iov_accessible(c, want, !write);
+        if (ok == 0 && want > 0) {
+            // A descriptor error comes before the fault, as on Linux.
+            res = done > 0 ? 0 : rw_call(fd, buf, 0, write, positional, off);
+            if (res >= 0)
+                res = _EFAULT;
+            break;
+        }
+        if (write && iov_copy(&c, buf, ok, false) < 0) {
+            res = _EFAULT;
+            break;
+        }
+        ssize_t r = rw_call(fd, buf, ok, write, positional, off + (off_t_) done);
+        if (r < 0) {
+            res = r;
+            break;
+        }
+        if (!write && r > 0 && iov_copy(&c, buf, (size_t) r, true) < 0) {
+            res = _EFAULT;
+            break;
+        }
+        done += (size_t) r;
+        if ((size_t) r < ok || ok < want || !repeats)
+            break;
+    } while (done < total);
+    free(buf);
+    if (done > 0 && positional && fsnotify_active())
+        fsnotify_fd_event(fd, write ? IN_MODIFY_ : IN_ACCESS_);
+    return done > 0 ? (ssize_t) done : res;
+}
+
+// The calls hold a reference to the open file throughout, as Linux does:
+// another thread may close the descriptor while this one is blocked in it.
+static ssize_t rw_vector(fd_t fd_no, struct iovec_ *iov, unsigned count, bool write,
+                         bool positional, off_t_ off) {
+    struct fd *fd = f_get_retained(fd_no);
+    if (fd == NULL)
+        return _EBADF;
+    ssize_t res = fd_rw_vector(fd, iov, count, write, positional, off);
+    fd_close(fd);
+    return res;
+}
+
+static ssize_t rw_guest_vector(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, bool write,
+                               bool positional, off_t_ off) {
+    struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
+    if (IS_ERR(iovec))
+        return PTR_ERR(iovec);
+    ssize_t res = rw_vector(fd_no, iovec, iovec_count, write, positional, off);
+    free(iovec);
+    return res;
+}
+
+dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
+    STRACE("read(%d, 0x%x, %d)", fd_no, buf_addr, size);
+    struct iovec_ iov = {.base = buf_addr, .len = size > MAX_RW_COUNT_ ? MAX_RW_COUNT_ : size};
+    return rw_vector(fd_no, &iov, 1, false, false, 0);
+}
+
+dword_t sys_write(fd_t fd_no, addr_t buf_addr, dword_t size) {
+    STRACE("write(%d, 0x%x, %d)", fd_no, buf_addr, size);
+    struct iovec_ iov = {.base = buf_addr, .len = size > MAX_RW_COUNT_ ? MAX_RW_COUNT_ : size};
+    return rw_vector(fd_no, &iov, 1, true, false, 0);
 }
 
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count) {
     STRACE("readv(%d, %#x, %d)", fd_no, iovec_addr, iovec_count);
-    struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
-    if (IS_ERR(iovec))
-        return PTR_ERR(iovec);
-    size_t io_size = iovec_size(iovec, iovec_count);
-    char *buf = malloc(io_size ? io_size : 1);
-    if (buf == NULL) {
-        free(iovec);
-        return _ENOMEM;
-    }
-    ssize_t res = sys_read_buf(fd_no, buf, io_size);
-    if (res > 0)
-        res = copy_read_to_iovec(iovec, iovec_count, buf, res);
-
-    free(buf);
-    free(iovec);
-    return res;
-}
-
-static dword_t read_iovec_to_buf(addr_t iovec_addr, dword_t iovec_count,
-                                  struct iovec_ **iovec_out, char **buf_out,
-                                  size_t *size_out) {
-    struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
-    if (IS_ERR(iovec))
-        return PTR_ERR(iovec);
-    size_t io_size = iovec_size(iovec, iovec_count);
-    char *buf = malloc(io_size ? io_size : 1);
-    if (buf == NULL) {
-        free(iovec);
-        return _ENOMEM;
-    }
-
-    size_t offset = 0;
-    for (unsigned i = 0; i < iovec_count; i++) {
-        if (user_read(iovec[i].base, buf + offset, iovec[i].len)) {
-            free(buf);
-            free(iovec);
-            return _EFAULT;
-        }
-
-        size_t print_size = iovec[i].len;
-        if (print_size > 100) print_size = 100;
-        STRACE(" {\"%.*s\", %u}", print_size, buf + offset, iovec[i].len);
-        offset += iovec[i].len;
-    }
-
-    *iovec_out = iovec;
-    *buf_out = buf;
-    *size_out = io_size;
-    return 0;
+    return rw_guest_vector(fd_no, iovec_addr, iovec_count, false, false, 0);
 }
 
 dword_t sys_writev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count) {
     STRACE("writev(%d, %#x, %d)", fd_no, iovec_addr, iovec_count);
-    struct iovec_ *iovec;
-    char *buf;
-    size_t io_size;
-    dword_t err = read_iovec_to_buf(iovec_addr, iovec_count, &iovec, &buf, &io_size);
-    if (err != 0)
-        return err;
+    return rw_guest_vector(fd_no, iovec_addr, iovec_count, true, false, 0);
+}
 
-    ssize_t res = sys_write_buf(fd_no, buf, io_size);
-    free(buf);
-    free(iovec);
-    return res;
+dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
+    STRACE("pread(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
+    struct iovec_ iov = {.base = buf_addr, .len = size > MAX_RW_COUNT_ ? MAX_RW_COUNT_ : size};
+    return rw_vector(f, &iov, 1, false, true, off);
+}
+
+dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
+    STRACE("pwrite(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
+    struct iovec_ iov = {.base = buf_addr, .len = size > MAX_RW_COUNT_ ? MAX_RW_COUNT_ : size};
+    return rw_vector(f, &iov, 1, true, true, off);
+}
+
+dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
+    STRACE("preadv(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
+    return rw_guest_vector(fd_no, iovec_addr, iovec_count, false, true, off);
+}
+
+dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
+    STRACE("pwritev(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
+    return rw_guest_vector(fd_no, iovec_addr, iovec_count, true, true, off);
 }
 
 dword_t sys__llseek(fd_t f, dword_t off_high, dword_t off_low, addr_t res_addr, dword_t whence) {
@@ -585,167 +651,6 @@ qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
     return res;
 }
 
-dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
-    STRACE("pread(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
-    struct fd *fd = f_get_retained(f);
-    if (fd == NULL)
-        return _EBADF;
-    // An O_PATH descriptor only names a file (also below).
-    if (fd->flags & O_PATH_) {
-        fd_close(fd);
-        return _EBADF;
-    }
-    // size + 1 below must not wrap to 0 (a 4 GiB request allocated 0 bytes
-    // and read 4 GiB into them).
-    if (size > MAX_RW_COUNT_)
-        size = MAX_RW_COUNT_;
-    char *buf = malloc((size_t) size + 1);
-    if (buf == NULL) {
-        fd_close(fd);
-        return _ENOMEM;
-    }
-    lock(&fd->lock);
-    ssize_t res;
-    if (fd->ops->pread) {
-        res = fd->ops->pread(fd, buf, size, off);
-    } else {
-        off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
-        if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) < 0) {
-            goto out;
-        }
-        res = fd->ops->read(fd, buf, size);
-        // This really shouldn't fail. The lseek man page lists these reasons:
-        // EBADF, ESPIPE: can't happen because the last lseek wouldn't have succeeded.
-        // EOVERFLOW: can't happen for LSEEK_SET.
-        // EINVAL: can't happen other than typoing LSEEK_SET, because we know saved_off is not negative.
-        off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
-        assert(lseek_res >= 0);
-    }
-    if (res >= 0) {
-        buf[res] = '\0';
-        STRACE(" \"%.99s\"", buf);
-        if (user_write(buf_addr, buf, res))
-            res = _EFAULT;
-    }
-out:
-    unlock(&fd->lock);
-    free(buf);
-    if (res > 0 && fsnotify_active())
-        fsnotify_fd_event(fd, IN_ACCESS_);
-    fd_close(fd);
-    return res;
-}
-
-dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
-    STRACE("pwrite(%d, 0x%x, %d, %d)", f, buf_addr, size, off);
-    struct fd *fd = f_get_retained(f);
-    if (fd == NULL)
-        return _EBADF;
-    // An O_PATH descriptor only names a file (also below).
-    if (fd->flags & O_PATH_) {
-        fd_close(fd);
-        return _EBADF;
-    }
-    // size + 1 below must not wrap to 0 (a 4 GiB request allocated 0 bytes
-    // and read 4 GiB into them).
-    if (size > MAX_RW_COUNT_)
-        size = MAX_RW_COUNT_;
-    char *buf = malloc((size_t) size + 1);
-    if (buf == NULL) {
-        fd_close(fd);
-        return _ENOMEM;
-    }
-    if (user_read(buf_addr, buf, size)) {
-        free(buf);
-        fd_close(fd);
-        return _EFAULT;
-    }
-    lock(&fd->lock);
-    ssize_t res;
-    if (fd->ops->pwrite) {
-        res = fd->ops->pwrite(fd, buf, size, off);
-    } else {
-        off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
-        if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) >= 0) {
-            res = fd->ops->write(fd, buf, size);
-            // This really shouldn't fail. The lseek man page lists these reasons:
-            // EBADF, ESPIPE: can't happen because the last lseek wouldn't have succeeded.
-            // EOVERFLOW: can't happen for LSEEK_SET.
-            // EINVAL: can't happen other than typoing LSEEK_SET, because we know saved_off is not negative.
-            off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
-            assert(lseek_res >= 0);
-        }
-    }
-    unlock(&fd->lock);
-    free(buf);
-    if (res > 0 && fsnotify_active())
-        fsnotify_fd_event(fd, IN_MODIFY_);
-    fd_close(fd);
-    return res;
-}
-
-static ssize_t fd_pwrite_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
-    if (fd->ops->pwrite)
-        return fd->ops->pwrite(fd, buf, size, off);
-    if (!fd->ops->lseek || !fd->ops->write)
-        return _ESPIPE;
-    off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
-    ssize_t res;
-    if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) >= 0) {
-        res = fd->ops->write(fd, buf, size);
-        off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
-        assert(lseek_res >= 0);
-    }
-    return res;
-}
-
-static ssize_t fd_pread_buf(struct fd *fd, char *buf, size_t size, off_t_ off) {
-    if (fd->ops->pread)
-        return fd->ops->pread(fd, buf, size, off);
-    if (!fd->ops->lseek || !fd->ops->read)
-        return _ESPIPE;
-    off_t_ saved_off = fd->ops->lseek(fd, 0, LSEEK_CUR);
-    ssize_t res;
-    if ((res = fd->ops->lseek(fd, off, LSEEK_SET)) >= 0) {
-        res = fd->ops->read(fd, buf, size);
-        off_t_ lseek_res = fd->ops->lseek(fd, saved_off, LSEEK_SET);
-        assert(lseek_res >= 0);
-    }
-    return res;
-}
-
-dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
-    STRACE("pwritev(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
-    struct fd *fd = f_get_retained(fd_no);
-    if (fd == NULL)
-        return _EBADF;
-    // An O_PATH descriptor only names a file (also below).
-    if (fd->flags & O_PATH_) {
-        fd_close(fd);
-        return _EBADF;
-    }
-
-    struct iovec_ *iovec;
-    char *buf;
-    size_t io_size;
-    dword_t err = read_iovec_to_buf(iovec_addr, iovec_count, &iovec, &buf, &io_size);
-    if (err != 0) {
-        fd_close(fd);
-        return err;
-    }
-
-    lock(&fd->lock);
-    ssize_t res = fd_pwrite_buf(fd, buf, io_size, off);
-    unlock(&fd->lock);
-    if (res > 0 && fsnotify_active())
-        fsnotify_fd_event(fd, IN_MODIFY_);
-
-    free(buf);
-    free(iovec);
-    fd_close(fd);
-    return res;
-}
-
 dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {
     // The kernel ABI is (fd, iov, count, pos_l, pos_h, flags); on a 64-bit
     // guest pos_l is the whole offset and pos_h is ignored. Reading flags from
@@ -759,46 +664,6 @@ dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ 
     if (off == -1)
         return sys_writev(fd_no, iovec_addr, iovec_count);
     return sys_pwritev(fd_no, iovec_addr, iovec_count, off);
-}
-
-dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off) {
-    STRACE("preadv(%d, %#x, %d, %lld)", fd_no, iovec_addr, iovec_count, (long long)off);
-    struct fd *fd = f_get_retained(fd_no);
-    if (fd == NULL)
-        return _EBADF;
-    // An O_PATH descriptor only names a file (also below).
-    if (fd->flags & O_PATH_) {
-        fd_close(fd);
-        return _EBADF;
-    }
-
-    struct iovec_ *iovec = read_iovec(iovec_addr, iovec_count);
-    if (IS_ERR(iovec)) {
-        fd_close(fd);
-        return PTR_ERR(iovec);
-    }
-    size_t io_size = iovec_size(iovec, iovec_count);
-    char *buf = malloc(io_size ? io_size : 1);
-    if (buf == NULL) {
-        free(iovec);
-        fd_close(fd);
-        return _ENOMEM;
-    }
-
-    lock(&fd->lock);
-    ssize_t res = fd_pread_buf(fd, buf, io_size, off);
-    unlock(&fd->lock);
-    if (res < 0)
-        goto out;
-    if (res > 0 && fsnotify_active())
-        fsnotify_fd_event(fd, IN_ACCESS_);
-
-    res = copy_read_to_iovec(iovec, iovec_count, buf, res);
-out:
-    free(buf);
-    free(iovec);
-    fd_close(fd);
-    return res;
 }
 
 dword_t sys_preadv2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ off, dword_t off_high, dword_t flags) {

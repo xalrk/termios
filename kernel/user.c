@@ -58,6 +58,27 @@ int user_read_task(struct task *task, addr_t addr, void *buf, size_t count) {
     return res;
 }
 
+size_t user_accessible(addr_t addr, size_t count, bool write) {
+    struct mem *mem = __atomic_load_n(&current->mem, __ATOMIC_ACQUIRE);
+    if (mem == NULL)
+        return 0;
+    read_wrlock(&mem->lock);
+    size_t ok = 0;
+    while (ok < count) {
+        addr_t p = addr + ok;
+        if (p < addr)
+            break;
+        size_t chunk = (((addr_t) PAGE(p) + 1) << PAGE_BITS) - p;
+        if (chunk > count - ok)
+            chunk = count - ok;
+        if (mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
+            break;
+        ok += chunk;
+    }
+    read_wrunlock(&mem->lock);
+    return ok;
+}
+
 int user_read(addr_t addr, void *buf, size_t count) {
     return user_read_task(current, addr, buf, count);
 }
