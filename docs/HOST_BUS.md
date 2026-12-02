@@ -436,19 +436,31 @@ never on the bus thread or the app's shared queues, by
   "through the SSH agent socket (the program that asked cannot be
   identified), carried by `/usr/local/libexec/termios-bus/termios-ssh-agent`
   (pid N)": the shim forwards for every client of its socket.
-- **Per program.** A program is one bus connection (the shim opens one per
-  client of its socket). Each program has at most one request waiting for a
-  decision; a second is refused at once. Its cooldown after a denial or a
-  timeout (30 seconds) and its prompt rate (3 at once, then one each 10
-  seconds) are its own, so one program cannot keep another, the user's own
-  `ssh` included, from asking. A shared backstop bounds all programs
-  together: 16 waiting requests, 10 prompts at once, then one each 2
-  seconds.
-- **Waiting.** The broker shows one prompt at a time. A request waits for
-  another program's prompt no longer than such a prompt may stay open by
-  itself (60 seconds), then fails as busy. A request whose program canceled,
-  closed its connection or exited is dropped before its prompt, and an open
-  prompt for it is dismissed (`hostbus_policy_waiting`).
+- **Per program.** A program is its executable path, so every fork and
+  connection of one program shares its limits; a process is its pid and
+  executable path. Each process has at most one request waiting for a
+  decision; one program holds at most 8 of the 16 places, and the last place
+  is kept for a program with nothing waiting (`hb_admit`). A program's
+  cooldown after a denial or a timeout (30 seconds) and its prompt rate (3 at
+  once, then one each 10 seconds) are its own. A shared backstop bounds all
+  programs together (10 prompts at once, then one each 2 seconds), and its
+  last prompt is kept for a program that has not prompted in the last
+  minute.
+- **Order.** Requests are decided one at a time, the next being that of the
+  program served least recently, then of its least recently served process,
+  then the oldest (`hb_pick_next`). A program that floods, from any number of
+  connections or forks, cannot push another program back: a program that
+  has not asked recently waits behind at most the prompt that is open. The
+  broker also waits for a prompt of a guest command no longer than such a
+  prompt may stay open by itself (60 seconds). A request whose program
+  canceled, closed its connection or exited is dropped before its prompt, and
+  an open prompt for it is dismissed (`hostbus_policy_waiting`).
+- **Limits.** The kernel records no process start time, so a pid reused by
+  the same program counts as that program; a guest program that copies itself
+  under new names gets new shares, and behind the SSH agent socket every
+  client shares the shim's (`termios-ssh-agent`). A root guest can deny
+  service in many ways; these rules keep one program from doing it by
+  opening connections.
 
 Audit records go to the activity log for what the broker does not record
 itself: requests allowed without a broker request, refusals, and channels
@@ -513,7 +525,7 @@ termios ssh-key create github            # consent, then Face ID or the passcode
 termios ssh-key public github            # add this line to the git host
 eval "$(termios ssh-agent)"
 ssh -T git@github.com
-termios ssh-key policy github sshsig:on  # only to sign git commits with it
+termios ssh-key policy github sshsig:git # only to sign git commits with it
 git -c gpg.format=ssh -c user.signingkey="key::$(termios ssh-key public github)" commit -S
 ```
 
@@ -524,9 +536,9 @@ git -c gpg.format=ssh -c user.signingkey="key::$(termios ssh-key public github)"
 | Action | Consent | Output |
 |---|---|---|
 | `create NAME [--biometry-only]` | `ssh.key` prompt, then device owner authentication | the public key line |
-| `list [--json]` | none | name, fingerprint, `sshsig:on` or `sshsig:off`, storage |
+| `list [--json]` | none | name, fingerprint, `sshsig:off` or `sshsig:` and its namespaces, storage |
 | `public NAME` | none | `ecdsa-sha2-nistp256 AAAA… NAME@termios` |
-| `policy NAME sshsig:on\|sshsig:off` | `ssh.key` prompt and authentication | |
+| `policy NAME sshsig:off\|sshsig:NAMESPACE[,NAMESPACE…]` | `ssh.key` prompt and authentication | |
 | `delete NAME` | `ssh.key` prompt and authentication | |
 | `forget-host HOST` | `ssh.key` prompt and authentication | |
 
@@ -591,7 +603,10 @@ both off again.
   identifier (and, host-bound, the same host key), for this key and
   `ecdsa-sha2-nistp256`.
 - **An SSHSIG document** (`ssh-keygen -Y sign`, git commit and tag signing),
-  only for a key whose policy is `sshsig:on`. Off by default.
+  only in a namespace the key's policy names: `sshsig:git` for git commits
+  and tags, `sshsig:git,file` to add `ssh-keygen -Y` files. Up to 4
+  namespaces of `[a-z0-9._@-]`; off by default. A setting stored as
+  `sshsig:on` by an earlier build reads as `sshsig:git`.
 
 Anything else, and any login without a matching session-bind, is refused
 without a prompt.
@@ -607,7 +622,7 @@ Approving lets that program do, once, what the key can do on that server: a
 login with a key that GitHub accepts reaches every repository the key
 reaches. Prefer a key per purpose: a login key added as a deploy key to one
 repository (or to a separate machine account), and a separate key with
-`sshsig:on` and no login rights for signing commits.
+`sshsig:git` and no login rights for signing commits.
 
 Each signature needs, in this order:
 
@@ -658,8 +673,10 @@ which server it is. Termios names a server only from its own pins
   [Bitbucket](https://support.atlassian.com/bitbucket-cloud/docs/configure-ssh-and-two-step-verification/)).
   GitHub's DSA key is left out; OpenSSH no longer accepts DSA host keys.
 - **Approved pins**: a name and a host key are paired only when the user
-  approves a signed login whose bind had that key and that claimed name. They
-  are kept in the Keychain, at most 4 keys for each of 256 names.
+  approves a login whose prompt showed that very key as not approved before,
+  with that claimed name and a row saying approving will trust it, and the
+  signature is made. They are kept in the Keychain with the day of the
+  approval, at most 4 keys for each of 256 names.
   `termios ssh-key forget-host HOST` removes a name's approved keys (for a
   server whose key really changed); shipped pins cannot be removed.
 
@@ -667,22 +684,36 @@ The prompt's server row has three states:
 
 | State | Server row | System prompt reason |
 |---|---|---|
-| The host key is pinned for a name | "Server: github.com (known key)" | names the server |
-| The host key is not pinned | "Server key SHA256:… has not been approved before", and on its own row "Name claimed by the program: …" when there is one | "an unverified server" |
+| The host key is pinned for a name | "Server: github.com (known key, built into Termios)", or "(known key, approved by you on 2026-12-02)" | names the server |
+| The host key is not pinned | "Server key SHA256:… has not been approved before"; on its own row "Name claimed by the program: …" when there is one; and a "Trust" row: approving also trusts this key as that name from then on, and `termios ssh-key forget-host NAME` undoes it (or, without a name, that nothing is remembered) | "an unverified server" |
 | The claimed name is pinned to other keys | refused before any prompt: the bind is answered with an error the agent prints, and the user gets a notice in the activity strip and log | |
 
 The third state is what an impersonation looks like: a program that presents
 its own key as github.com is refused, and a program that only makes up its
-own server gets the second state, never a known name. The claimed name is
+own server gets the second state, never a known name. The notice is logged
+every time and flashed at most once a minute for a name, so a program cannot
+wear the alarm out. The claimed name is
 shown only with lowercase letters, digits and `. - _ : [ ]`, at most 64
 characters (longer names are cut, marked with "...", and never looked up or
 pinned); a name with any other character is shown as no name.
 
-Binds are kept in memory only, per bus connection (`conn_id`), for at most an
-hour and the 64 most recent connections; nothing about a bind is written
-anywhere before the user approves a signature. The shim opens one connection
-per agent client, so a signature is matched with the session-bind of the
-same ssh process.
+Binds are kept in memory only, one per bus connection (`conn_id`), for at
+most an hour and the 64 most recent connections; nothing about a bind is
+written anywhere before the user approves a signature. The shim opens one
+connection per agent client, so a signature is matched with the session-bind
+of the same ssh process. ssh sends one session-bind per agent connection, so
+a second one on a connection is a protocol error: the connection ends, and
+with it every request on it.
+
+**What a prompt showed is what is signed.** The prompt's decision carries the
+exact bind (by serial), the server state and the name it displayed
+(`agent_sessions_show`, keyed by the decision token the provider gets with
+`hostbus_chan_policy_token`). At signing (`agent_sessions_check`), the
+connection's bind must be that same bind and the state and name the same as
+shown; otherwise nothing is signed. A pin is made only when that prompt
+showed the key as not approved before (`agent_pin_allowed`). So a program
+that shows the genuine github.com prompt and then tries to rebind the same
+session under its own key cannot get that key signed for or pinned.
 
 ### Simulator
 
@@ -704,7 +735,7 @@ signature.
 
 | Mode | Where | Covers |
 |---|---|---|
-| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, a deferred decision dropped once its channel ends, events, lifecycle, teardown, concurrent connections, the bus-wide byte budget (open and new frames refused past it, every charge given back), agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table and its first step against the broker's defaults, levels and safe mode, the sign data classifier (logins, host-bound logins, SSHSIG, malformed data and random bytes), the shipped pins and the three server states, host name cleaning, key policies without windows, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
+| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, a deferred decision dropped once its channel ends, events, lifecycle, teardown, concurrent connections, the bus-wide byte budget (open and new frames refused past it, every charge given back), agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table and its first step against the broker's defaults, levels and safe mode, the sign data classifier (logins, host-bound logins, SSHSIG, malformed data and random bytes), the shipped pins (and whether each is built in or approved, and when) and the three server states, host name cleaning, key policies without windows and with namespace lists, one session-bind per connection and signing only against the bind a prompt showed (the rebind-during-prompt sequence), pins only after an unknown-key prompt, the fair admission and order of waiting requests (one program flooding, another going next), the policy token a provider sees and a provider ending a connection, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
 | `linked` | AArch64 Linux | the unit tests and fuzzer against the real `libish.a` |
 | `prepare` | AArch64 Linux with `sudo` | Alpine root file system with OpenSSH and the overlay's files; the tools built by the overlay's `termios bus-build` in an Alpine chroot |
 | `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a flooding provider against a slow reader, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` with open channels, `poll`, `EINTR`, latency and throughput; the command line, the dispatcher without a compiled client, a build older than the installed sources refused, and the shell client; the SSH agent with its socket 0600 in a 0700 directory with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login with strict host key checking to an sshd on the runner, a verified session-bind with the known_hosts name, the login's signature carrying the bound session's identifier, policy records for every signature, and policy denial |
@@ -713,7 +744,8 @@ The broker side, `guest_policy_request_for` with the SSH capabilities, cooldowns
 per program, a program that stopped waiting, and a clipboard grant shared with
 `termios clipboard`, is tested by `tests/policy/policy-broker.m` (macOS, in the
 policy tests); per-program cooldowns, prompt limits and the backstop also in
-`tests/policy/policy-core.c`.
+`tests/policy/policy-core.c`, with the flood case: one program's many
+connections share one bucket, and another program still prompts.
 
 The test agent service (`agent-service.c`) is not the app's provider: the
 guest tests cover the protocol and the shim with a real OpenSSH, not the
@@ -754,19 +786,24 @@ for the device and a passcode set:
 6. An unknown server: `ssh` to a server not pinned: "Server key SHA256:… has
    not been approved before" and "Name claimed by the program: …"; the
    passcode fallback says "an unverified server". After an approved login,
-   the next login to it shows "(known key)".
+   the next login to it shows "(known key, approved by you on DATE)". The
+   first prompt says that approving trusts the key under that name.
 7. Impersonation (review B2): generate a host key, bind a made-up session
    with the name `github.com` through `termios bus call -b ssh-agent
    session-bind`: refused, with a notice in the activity strip; then sign
    data starting with that session: refused, no prompt.
 8. Signatures the agent never makes: `ssh-keygen -Y sign -n git` with
    `sshsig:off`: refused without a prompt; after `termios ssh-key policy test
-   sshsig:on`: a prompt "one signature over a document, not a login, in
-   namespace "git"". A `sign` of arbitrary bytes on a fresh connection:
-   refused without a prompt.
-9. Two programs: while one program's prompt is open, `ssh` from another
-   shell waits at most for that prompt, then asks; after a Deny for one
-   program, another program still gets its own prompt.
+   sshsig:git`: a prompt "one signature over a document, not a login, in
+   namespace "git""; `-n file` is still refused without a prompt. A `sign`
+   of arbitrary bytes on a fresh connection: refused without a prompt.
+   While a sign prompt is open, a second session-bind on the same connection
+   ends the connection: the prompt goes away, nothing is signed, and no host
+   is pinned (review NB1).
+9. Two programs: from one shell, open 16 connections that each ask for a
+   signature; then `ssh` from another shell: it is admitted and its prompt
+   comes next, after the one that is open. After a Deny for one program,
+   another program still gets its own prompt.
 10. Lock the phone during a running `ssh` with keep-alive on: a signature
     fails while locked, and works again after unlocking.
 11. A device without a passcode: `termios ssh-key create` refuses with the

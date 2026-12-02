@@ -156,10 +156,12 @@ signature and every key change shows the prompt, and `ssh.key` also needs
 device owner authentication. Safe mode turns both off. An approved `ssh.sign`
 prompt allows exactly what its "Allows" row says, once: "this program may log
 in as USER to the server holding this key" (named only when Termios has that
-host key pinned), or one signature over a document in a named namespace for a
-key whose policy allows documents. Nothing else is ever signed, and no
-approval carries over to the next signature. Requests the host bus makes for
-a guest program keep their cooldowns and prompt limits per program
+host key pinned), or one signature over a document in a namespace the key's
+policy names. Nothing else is ever signed, and no approval carries over to the
+next signature. Approving a login to a server whose key was not approved
+before also trusts that key under the name the program gave, as the prompt
+says. Requests the host bus makes for a guest program keep their cooldowns
+and prompt limits per program, by executable
 ([host bus](HOST_BUS.md#services-in-the-app)).
 
 Commands whose system picker, sheet or the user's own choice is the consent,
