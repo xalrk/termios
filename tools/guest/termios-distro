@@ -1,0 +1,456 @@
+#!/bin/sh
+# termios-distro: install and enter a second Linux userland (Debian or Ubuntu
+# arm64, glibc) under chroot inside the Alpine guest. See docs/DISTROS.md.
+set -u
+
+VERSION=1
+BASE="${TERMIOS_DISTRO_DIR:-/distros}"
+META="$BASE/.meta"
+CACHE="${TERMIOS_DISTRO_CACHE:-$BASE/.cache}"
+GUEST_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+DEBIAN_MIRROR=https://deb.debian.org/debian
+DEBIAN_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+DEBIAN_SUITE=trixie
+UBUNTU_SUITE=24.04
+
+# Ubuntu base root filesystems from cdimage.ubuntu.com, with the SHA-256
+# digests published in the SHA256SUMS file of each release directory.
+ubuntu_pin() {
+    case "$1" in
+    24.04 | noble)
+        echo "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2" ;;
+    26.04)
+        echo "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04.1-base-arm64.tar.gz 5a1906794ced63a71a8119c3f211ef5f0bbe0a243001b4bbd41fdf80c5b219fd" ;;
+    *) return 1 ;;
+    esac
+}
+
+usage() {
+    cat <<'EOF'
+usage: termios-distro COMMAND [ARGS]
+
+  install NAME [--distro debian|ubuntu] [--suite S] [--mirror URL]
+               [--include PKG,PKG] [--slim] [--keep-cache] [--force]
+                      install a root filesystem in /distros/NAME
+  login NAME [--user U] [-- CMD [ARGS...]]
+                      start a login shell (or CMD) inside it
+  run NAME [--user U] -- CMD [ARGS...]
+                      run one command inside it
+  list                list installed distributions with their sizes
+  remove NAME [--yes] delete a distribution
+  adduser NAME USER [--uid N]
+                      create a non-root user inside it
+  mount-home NAME [PATH] [--relocate]
+                      make PATH (default: /root) available inside it at the same path
+  unmount-home NAME PATH
+                      undo a --relocate share
+  dns NAME            copy DNS servers and /etc/hosts from the guest
+  mount NAME | umount NAME
+                      mount or unmount /proc, /dev/pts and /dev/shm inside it
+
+Debian is installed with debootstrap from deb.debian.org; apt checks the
+archive signature against Debian's archive keyring and each package against
+the signed index. Ubuntu uses the official ubuntu-base tarball from
+cdimage.ubuntu.com, checked against a pinned SHA-256.
+EOF
+}
+
+die() { echo "termios-distro: $*" >&2; exit 1; }
+say() { echo "termios-distro: $*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+check_name() {
+    case "$1" in
+    "" | .* | *[!a-z0-9._-]*) die "invalid name '$1' (use lower-case letters, digits, '.', '_' and '-')" ;;
+    esac
+}
+
+root_of() { echo "$BASE/$1"; }
+meta_get() { cat "$META/$1/$2" 2>/dev/null; }
+meta_set() { mkdir -p "$META/$1" && printf '%s\n' "$2" >"$META/$1/$3"; }
+
+need_installed() {
+    check_name "$1"
+    [ "$(meta_get "$1" state)" = installed ] || die "'$1' is not installed (see: termios-distro list)"
+}
+
+# free_kb DIR: free space on the filesystem holding DIR, in KiB.
+free_kb() {
+    d="$1"
+    while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+    df -k "$d" 2>/dev/null | awk 'NR == 2 { print $4 }'
+}
+
+check_space() {
+    need_mb="$1" force="$2"
+    free=$(free_kb "$BASE")
+    if [ -z "$free" ]; then
+        say "cannot tell how much space is free; continuing"
+        return 0
+    fi
+    say "free space: $((free / 1024)) MB; this needs about $need_mb MB"
+    if [ $((free / 1024)) -lt "$need_mb" ] && [ "$force" != yes ]; then
+        die "not enough free space (use --force to try anyway)"
+    fi
+}
+
+is_mounted() {
+    grep -qs " $1 " /proc/mounts
+}
+
+do_mount() {
+    r=$(root_of "$1")
+    # mkdir on an existing devpts mount point fails with EPERM under the
+    # emulator, so create only what is missing.
+    for d in proc dev/pts dev/shm sys; do [ -d "$r/$d" ] || mkdir -p "$r/$d"; done
+    is_mounted "$r/proc" || mount -t proc proc "$r/proc" || die "cannot mount /proc in $r"
+    is_mounted "$r/dev/pts" || mount -t devpts devpts "$r/dev/pts" || say "warning: cannot mount /dev/pts (terminals will not work)"
+    is_mounted "$r/dev/shm" || mount -t tmpfs tmpfs "$r/dev/shm" || say "warning: cannot mount /dev/shm"
+    for p in $(cat "$META/$1/binds" 2>/dev/null); do
+        is_mounted "$r$p" || mount --bind "$p" "$r$p" 2>/dev/null || say "warning: cannot bind $p"
+    done
+}
+
+do_umount() {
+    r=$(root_of "$1")
+    for p in $(cat "$META/$1/binds" 2>/dev/null); do
+        is_mounted "$r$p" && umount "$r$p"
+    done
+    for m in dev/shm dev/pts proc; do
+        is_mounted "$r/$m" && { umount "$r/$m" || die "cannot unmount $r/$m (a process may still use it)"; }
+    done
+    return 0
+}
+
+# Device nodes as debootstrap creates them (setup_devices_simple).
+make_devices() {
+    r="$1"
+    mkdir -p "$r/dev/pts" "$r/dev/shm"
+    for spec in "null 1 3" "zero 1 5" "full 1 7" "random 1 8" "urandom 1 9" "tty 5 0" "console 5 1" "ptmx 5 2"; do
+        set -- $spec
+        [ -e "$r/dev/$1" ] || mknod -m 666 "$r/dev/$1" c "$2" "$3" || die "mknod $r/dev/$1 failed"
+    done
+    ln -sfn /proc/self/fd "$r/dev/fd"
+    ln -sf /proc/self/fd/0 "$r/dev/stdin"
+    ln -sf /proc/self/fd/1 "$r/dev/stdout"
+    ln -sf /proc/self/fd/2 "$r/dev/stderr"
+}
+
+do_dns() {
+    r=$(root_of "$1")
+    [ -L "$r/etc/resolv.conf" ] && rm -f "$r/etc/resolv.conf"
+    if [ -s /etc/resolv.conf ]; then
+        cp /etc/resolv.conf "$r/etc/resolv.conf"
+    else
+        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >"$r/etc/resolv.conf"
+    fi
+    {
+        printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\t%s\n' "$1"
+        [ -f /etc/hosts ] && grep -vE '^[[:space:]]*(#|$)|[[:space:]]localhost([[:space:]]|$)' /etc/hosts
+    } >"$r/etc/hosts"
+    echo "$1" >"$r/etc/hostname"
+}
+
+# Settings that suit a chroot on a phone.
+configure() {
+    name="$1" slim="$2"
+    r=$(root_of "$name")
+    do_dns "$name"
+    # Do not start daemons from package maintainer scripts; there is no init.
+    printf '#!/bin/sh\nexit 101\n' >"$r/usr/sbin/policy-rc.d" && chmod 755 "$r/usr/sbin/policy-rc.d"
+    mkdir -p "$r/etc/apt/apt.conf.d" "$r/etc/dpkg/dpkg.cfg.d"
+    printf 'APT::Install-Recommends "false";\nAcquire::Languages "none";\n' >"$r/etc/apt/apt.conf.d/90termios"
+    if [ "$slim" = yes ]; then
+        cat >"$r/etc/dpkg/dpkg.cfg.d/90termios-slim" <<'EOF'
+path-exclude=/usr/share/doc/*
+path-include=/usr/share/doc/*/copyright
+path-exclude=/usr/share/man/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/locale/*
+path-include=/usr/share/locale/locale.alias
+EOF
+    fi
+}
+
+install_debian() {
+    name="$1" suite="$2" mirror="$3" include="$4" force="$5"
+    r=$(root_of "$name")
+    check_space 450 "$force"
+    if ! have debootstrap || [ ! -f "$DEBIAN_KEYRING" ] || ! have gpgv; then
+        have apk || die "needs debootstrap, gpgv and debian-archive-keyring"
+        say "installing debootstrap, gpgv and the Debian archive keyring with apk"
+        apk add debootstrap gpgv debian-archive-keyring || die "apk add failed"
+    fi
+    cache="$CACHE/debian-$suite"
+    mkdir -p "$cache"
+    say "downloading and unpacking Debian $suite (packages are kept in $cache until the install finishes)"
+    set -- --arch=arm64 --variant=minbase --force-check-gpg --keyring="$DEBIAN_KEYRING" --cache-dir="$cache"
+    [ -n "$include" ] && set -- "$@" --include="$include"
+    debootstrap "$@" "$suite" "$r" "$mirror" || return 1
+    printf 'deb %s %s main\n' "$mirror" "$suite" >"$r/etc/apt/sources.list"
+    case "$suite" in
+    sid | unstable) ;;
+    *) printf 'deb %s %s-updates main\ndeb https://security.debian.org/debian-security %s-security main\n' \
+        "$mirror" "$suite" "$suite" >>"$r/etc/apt/sources.list" ;;
+    esac
+}
+
+install_ubuntu() {
+    name="$1" suite="$2" force="$3"
+    r=$(root_of "$name")
+    pin=$(ubuntu_pin "$suite") || die "unknown Ubuntu release '$suite' (known: 24.04, 26.04)"
+    url=${pin% *} sum=${pin#* }
+    check_space 250 "$force"
+    mkdir -p "$CACHE"
+    file="$CACHE/$(basename "$url")"
+    if [ -f "$file" ] && echo "$sum  $file" | sha256sum -c - >/dev/null 2>&1; then
+        say "using the verified download in $file"
+    else
+        say "downloading $url (resumable)"
+        wget -c -O "$file" "$url" || die "download failed; run the same command again to resume"
+        echo "$sum  $file" | sha256sum -c - >/dev/null 2>&1 || {
+            mv "$file" "$file.bad"
+            die "checksum mismatch for $(basename "$url"); moved to $file.bad"
+        }
+        say "checksum verified"
+    fi
+    mkdir -p "$r"
+    tar -xzf "$file" -C "$r" || return 1
+    make_devices "$r"
+}
+
+cmd_install() {
+    [ $# -ge 1 ] || die "usage: termios-distro install NAME [options]"
+    name="$1"; shift
+    check_name "$name"
+    distro="" suite="" mirror="" include="ca-certificates" slim=no keep=no force=no
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --distro) distro="$2"; shift ;;
+        --suite) suite="$2"; shift ;;
+        --mirror) mirror="$2"; shift ;;
+        --include) include="$include,$2"; shift ;;
+        --slim) slim=yes ;;
+        --keep-cache) keep=yes ;;
+        --force) force=yes ;;
+        *) die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    if [ -z "$distro" ]; then
+        case "$name" in
+        debian*) distro=debian ;;
+        ubuntu*) distro=ubuntu ;;
+        *) die "say which distribution with --distro debian or --distro ubuntu" ;;
+        esac
+    fi
+    [ "$(id -u)" = 0 ] || die "install needs root"
+    r=$(root_of "$name")
+    state=$(meta_get "$name" state)
+    if [ "$state" = installed ]; then
+        die "'$name' is already installed in $r"
+    fi
+    if [ -e "$r" ]; then
+        # An interrupted install: start the root again; downloads are kept.
+        say "removing the unfinished install in $r (downloads are kept)"
+        do_umount "$name" 2>/dev/null
+        rm -rf "$r" || die "cannot remove $r"
+    fi
+    mkdir -p "$BASE" "$META"
+    meta_set "$name" installing state
+    meta_set "$name" "$distro" distro
+    start=$(date +%s)
+    case "$distro" in
+    debian)
+        suite=${suite:-$DEBIAN_SUITE}
+        install_debian "$name" "$suite" "${mirror:-$DEBIAN_MIRROR}" "$include" "$force" ||
+            die "debootstrap failed; run the same command again to retry (downloads are kept)"
+        ;;
+    ubuntu)
+        suite=${suite:-$UBUNTU_SUITE}
+        install_ubuntu "$name" "$suite" "$force" || die "unpacking failed; run the same command again to retry"
+        ;;
+    *) die "unknown distribution '$distro' (debian or ubuntu)" ;;
+    esac
+    meta_set "$name" "$suite" suite
+    configure "$name" "$slim"
+    meta_set "$name" installed state
+    [ "$keep" = yes ] || rm -rf "$CACHE/debian-$suite" "$CACHE"/ubuntu-base-*
+    say "installed $distro $suite in $r in $(( $(date +%s) - start )) s, using $(du -sh "$r" 2>/dev/null | cut -f1)"
+    say "enter it with: termios-distro login $name"
+}
+
+# shell_quote ARGS...: one string that sh -c turns back into ARGS.
+shell_quote() {
+    out=""
+    for a in "$@"; do
+        out="$out '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"
+    done
+    printf '%s' "${out# }"
+}
+
+enter() {
+    mode="$1"; shift
+    name="$1"; shift
+    need_installed "$name"
+    user=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --user) user="$2"; shift 2 ;;
+        --) shift; break ;;
+        *) [ "$mode" = login ] && die "unknown option: $1"; break ;;
+        esac
+    done
+    [ "$mode" = run ] && [ $# -eq 0 ] && die "usage: termios-distro run NAME [--user U] -- CMD [ARGS...]"
+    r=$(root_of "$name")
+    do_mount "$name"
+    do_dns "$name"
+    shell=/bin/sh
+    [ -x "$r/bin/bash" ] && shell=/bin/bash
+    term="${TERM:-xterm-256color}"
+    if [ -n "$user" ]; then
+        chroot "$r" /usr/bin/id "$user" >/dev/null 2>&1 || die "no user '$user' in $name (create one with: termios-distro adduser $name $user)"
+        if [ $# -gt 0 ]; then
+            exec chroot "$r" /usr/bin/env -i TERM="$term" LANG="${LANG:-C.UTF-8}" PATH="$GUEST_PATH" \
+                /bin/su -l "$user" -s "$shell" -c "$(shell_quote "$@")"
+        fi
+        exec chroot "$r" /usr/bin/env -i TERM="$term" LANG="${LANG:-C.UTF-8}" PATH="$GUEST_PATH" /bin/su -l "$user" -s "$shell"
+    fi
+    if [ $# -gt 0 ]; then
+        exec chroot "$r" /usr/bin/env -i HOME=/root USER=root LOGNAME=root TERM="$term" \
+            LANG="${LANG:-C.UTF-8}" PATH="$GUEST_PATH" SHELL="$shell" "$@"
+    fi
+    exec chroot "$r" /usr/bin/env -i HOME=/root USER=root LOGNAME=root TERM="$term" \
+        LANG="${LANG:-C.UTF-8}" PATH="$GUEST_PATH" SHELL="$shell" "$shell" -l
+}
+
+cmd_list() {
+    found=0
+    for d in "$META"/*/; do
+        [ -d "$d" ] || continue
+        n=$(basename "$d")
+        found=1
+        size=$(du -sh "$(root_of "$n")" 2>/dev/null | cut -f1)
+        printf '%-16s %-7s %-8s %-10s %s\n' "$n" "$(meta_get "$n" distro)" "$(meta_get "$n" suite)" \
+            "$(meta_get "$n" state)" "${size:-?}"
+    done
+    [ $found = 1 ] || echo "no distributions installed (try: termios-distro install debian)"
+    [ -d "$CACHE" ] && echo "download cache: $(du -sh "$CACHE" 2>/dev/null | cut -f1) in $CACHE"
+    return 0
+}
+
+cmd_remove() {
+    name="$1"; shift
+    check_name "$name"
+    [ -d "$META/$name" ] || [ -d "$(root_of "$name")" ] || die "'$name' is not installed"
+    yes=no
+    [ "${1:-}" = --yes ] && yes=yes
+    for p in $(cat "$META/$name/relocated" 2>/dev/null); do
+        say "moving shared directory $p back out of $name first"
+        cmd_unmount_home "$name" "$p" || die "could not move $p back; nothing was removed"
+    done
+    if [ "$yes" != yes ]; then
+        printf 'Delete %s and everything in it? [y/N] ' "$(root_of "$name")"
+        read -r answer
+        case "$answer" in y | Y | yes) ;; *) die "cancelled" ;; esac
+    fi
+    do_umount "$name"
+    for m in proc dev/pts dev/shm; do
+        is_mounted "$(root_of "$name")/$m" && die "$(root_of "$name")/$m is still mounted"
+    done
+    rm -rf "$(root_of "$name")" "$META/$name"
+    say "removed $name"
+}
+
+cmd_adduser() {
+    name="$1" user="$2"; shift 2
+    uid=1000
+    [ "${1:-}" = --uid ] && uid="$2"
+    need_installed "$name"
+    r=$(root_of "$name")
+    do_mount "$name"
+    chroot "$r" /usr/sbin/useradd -m -u "$uid" -U -s /bin/bash "$user" || die "useradd failed"
+    say "created $user (uid $uid); enter with: termios-distro login $name --user $user"
+}
+
+cmd_mount_home() {
+    name="$1"; shift
+    path=/root relocate=no
+    for a in "$@"; do
+        case "$a" in
+        --relocate) relocate=yes ;;
+        /*) path="$a" ;;
+        *) die "PATH must be absolute: $a" ;;
+        esac
+    done
+    need_installed "$name"
+    r=$(root_of "$name")
+    case "$path" in "$BASE" | "$BASE"/*) die "cannot share $path" ;; esac
+    [ -d "$path" ] || die "$path is not a directory"
+    mkdir -p "$r$path"
+    if mount --bind "$path" "$r$path" 2>/dev/null; then
+        grep -qx "$path" "$META/$name/binds" 2>/dev/null || echo "$path" >>"$META/$name/binds"
+        say "$path is shared with $name (bind mount, renewed on each login)"
+        return 0
+    fi
+    if [ "$relocate" != yes ]; then
+        cat >&2 <<EOF
+termios-distro: this kernel has no bind mounts (mount --bind fails).
+Instead, --relocate moves $path into $name and leaves a symbolic link at
+$path, so both environments see the same files at the same path:
+    termios-distro mount-home $name $path --relocate
+Undo it with: termios-distro unmount-home $name $path
+EOF
+        exit 1
+    fi
+    [ -L "$path" ] && die "$path is already a symbolic link"
+    if [ -n "$(ls -A "$r$path" 2>/dev/null)" ]; then
+        backup="$r$path.termios-distro-$(date +%s)"
+        mv "$r$path" "$backup" || die "cannot move $r$path aside"
+        say "kept the existing $r$path as $backup"
+    else
+        rmdir "$r$path" 2>/dev/null
+    fi
+    mkdir -p "$(dirname "$r$path")"
+    mv "$path" "$r$path" || die "cannot move $path into $name"
+    ln -s "$r$path" "$path" || { mv "$r$path" "$path"; die "cannot create the link at $path"; }
+    echo "$path" >>"$META/$name/relocated"
+    say "$path now lives in $r$path; $path is a link to it"
+}
+
+cmd_unmount_home() {
+    name="$1" path="$2"
+    r=$(root_of "$name")
+    if grep -qx "$path" "$META/$name/binds" 2>/dev/null; then
+        is_mounted "$r$path" && umount "$r$path"
+        grep -vx "$path" "$META/$name/binds" >"$META/$name/binds.new"; mv "$META/$name/binds.new" "$META/$name/binds"
+        say "stopped sharing $path"
+        return 0
+    fi
+    grep -qx "$path" "$META/$name/relocated" 2>/dev/null || die "$path is not shared with $name"
+    [ -L "$path" ] || die "$path is not the expected link"
+    rm "$path" && mv "$r$path" "$path" || return 1
+    mkdir -p "$r$path"
+    grep -vx "$path" "$META/$name/relocated" >"$META/$name/relocated.new"; mv "$META/$name/relocated.new" "$META/$name/relocated"
+    say "moved $path back"
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+install) cmd_install "$@" ;;
+login) [ $# -ge 1 ] || die "usage: termios-distro login NAME"; enter login "$@" ;;
+run) [ $# -ge 1 ] || die "usage: termios-distro run NAME -- CMD"; enter run "$@" ;;
+list) cmd_list ;;
+remove) [ $# -ge 1 ] || die "usage: termios-distro remove NAME [--yes]"; cmd_remove "$@" ;;
+adduser) [ $# -ge 2 ] || die "usage: termios-distro adduser NAME USER [--uid N]"; cmd_adduser "$@" ;;
+mount-home) [ $# -ge 1 ] || die "usage: termios-distro mount-home NAME [PATH] [--relocate]"; cmd_mount_home "$@" ;;
+unmount-home) [ $# -ge 2 ] || die "usage: termios-distro unmount-home NAME PATH"; need_installed "$1"; cmd_unmount_home "$1" "$2" ;;
+dns) [ $# -ge 1 ] || die "usage: termios-distro dns NAME"; need_installed "$1"; do_dns "$1"; say "updated DNS and hosts in $1" ;;
+mount) [ $# -ge 1 ] || die "usage: termios-distro mount NAME"; need_installed "$1"; do_mount "$1" ;;
+umount) [ $# -ge 1 ] || die "usage: termios-distro umount NAME"; need_installed "$1"; do_umount "$1" ;;
+version | --version) echo "termios-distro $VERSION" ;;
+-h | --help | help | "") usage ;;
+*) usage >&2; exit 2 ;;
+esac

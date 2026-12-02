@@ -1,0 +1,340 @@
+#!/bin/sh
+# termios-gui: run X11 programs in the guest and view them in the app's web
+# preview. Starts a virtual-framebuffer X server with a VNC endpoint on the
+# loopback interface (TigerVNC's Xvnc, or Xvfb with x11vnc) and the noVNC
+# viewer behind websockify. See docs/GUI.md.
+set -u
+
+VERSION=1
+STATE="${TERMIOS_GUI_STATE:-/tmp/termios-gui-$(id -u)}"
+CLIP="${TERMIOS_CLIPBOARD:-/dev/clipboard}"
+PACKAGES="tigervnc novnc websockify xterm xclip xauth xdpyinfo font-misc-misc font-cursor-misc"
+
+usage() {
+    cat <<'EOF'
+usage: termios-gui COMMAND [OPTIONS]
+
+  start [--size WxH] [--depth N] [--dpi N] [--backend xvnc|xvfb]
+        [--display :N] [--web-port P] [--no-web] [--no-password]
+                    start the X server, VNC endpoint and web viewer
+  stop              stop everything started by "start" and "run"
+  status            show what is running
+  run [--] CMD...   start an X program on the display, detached
+  env               print "export DISPLAY=..." for eval
+  url               print the viewer address for the web preview
+  open              show the viewer with "termios preview"
+  paste             copy the app clipboard into the X clipboard
+  copy              copy the X clipboard to the app clipboard
+  clip-watch        copy the X clipboard to the app clipboard whenever it changes
+  install           install the Alpine packages it needs
+  display | port    print the X display or the VNC port
+
+Defaults: --size 1024x768 --depth 24 --dpi 96 --backend xvnc --web-port 6080,
+a random VNC password, everything listening on 127.0.0.1 only.
+EOF
+}
+
+die() { echo "termios-gui: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+get() { cat "$STATE/$1" 2>/dev/null; }
+
+running() {
+    [ -f "$STATE/server.pid" ] && alive "$(get server.pid)"
+}
+
+need_running() {
+    running || die "not running; start it with: termios-gui start"
+}
+
+novnc_dir() {
+    for d in /usr/share/novnc /usr/share/webapps/novnc /usr/share/noVNC; do
+        [ -f "$d/vnc.html" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+check_packages() {
+    missing=""
+    case "$1" in
+    xvnc) have Xvnc || missing="$missing tigervnc" ;;
+    xvfb) have Xvfb || missing="$missing xvfb"; have x11vnc || missing="$missing x11vnc" ;;
+    esac
+    have xdpyinfo || missing="$missing xdpyinfo"
+    [ -e /usr/share/fonts/misc/fonts.dir ] || [ -d /usr/share/fonts/misc ] || missing="$missing font-misc-misc"
+    if [ "$2" = yes ]; then
+        have websockify || missing="$missing websockify"
+        novnc_dir >/dev/null || missing="$missing novnc"
+    fi
+    [ -z "$missing" ] || die "missing packages:$missing (install with: apk add$missing)"
+}
+
+free_display() {
+    n=1
+    while [ $n -le 50 ]; do
+        if [ ! -e "/tmp/.X11-unix/X$n" ] && [ ! -e "/tmp/.X$n-lock" ]; then echo $n; return 0; fi
+        n=$((n + 1))
+    done
+    return 1
+}
+
+random_password() {
+    # VNC authentication uses at most eight characters.
+    tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 8
+}
+
+wait_display() {
+    end=$(( $(date +%s) + $2 ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        # Bounded: a client that never gets an answer would block forever.
+        timeout -s KILL 15 xdpyinfo -display "$1" >/dev/null 2>&1 && return 0
+        alive "$(get server.pid)" || return 1
+        sleep 1
+    done
+    return 1
+}
+
+port_open() {
+    if have python3; then
+        python3 -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1).close()" "$1" 2>/dev/null
+    else
+        nc -z 127.0.0.1 "$1" 2>/dev/null
+    fi
+}
+
+wait_port() {
+    i=0
+    while [ $i -lt "$2" ]; do
+        port_open "$1" && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+cmd_start() {
+    size=1024x768 depth=24 dpi=96 backend=xvnc display="" web=yes webport=6080 password=yes
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --size) size="$2"; shift ;;
+        --depth) depth="$2"; shift ;;
+        --dpi) dpi="$2"; shift ;;
+        --backend) backend="$2"; shift ;;
+        --display) display="${2#:}"; shift ;;
+        --web-port) webport="$2"; shift ;;
+        --no-web) web=no ;;
+        --no-password) password=no ;;
+        *) die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    case "$size" in *x*) ;; *) die "--size must look like 1024x768" ;; esac
+    case "$depth" in 16|24) ;; *) die "--depth must be 16 or 24" ;; esac
+    case "$backend" in xvnc|xvfb) ;; *) die "--backend must be xvnc or xvfb" ;; esac
+    if running; then
+        echo "already running on :$(get display) (stop it first to change settings)"
+        return 0
+    fi
+    check_packages "$backend" "$web"
+    rm -rf "$STATE"
+    mkdir -p "$STATE" && chmod 700 "$STATE" || die "cannot create $STATE"
+    [ -n "$display" ] || display=$(free_display) || die "no free X display number"
+    port=$((5900 + display))
+    echo "$display" >"$STATE/display"
+    echo "$port" >"$STATE/port"
+    echo "$size" >"$STATE/size"
+    echo "$backend" >"$STATE/backend"
+    if [ "$password" = yes ]; then
+        pw=$(random_password)
+        [ ${#pw} -eq 8 ] || die "cannot read /dev/urandom"
+        echo "$pw" >"$STATE/password"
+        chmod 600 "$STATE/password"
+    fi
+    mkdir -p /tmp/.X11-unix 2>/dev/null && chmod 1777 /tmp/.X11-unix 2>/dev/null
+
+    case "$backend" in
+    xvnc)
+        if [ "$password" = yes ]; then
+            echo "$pw" | vncpasswd -f >"$STATE/vncpasswd" 2>/dev/null || die "vncpasswd failed"
+            chmod 600 "$STATE/vncpasswd"
+            sec="-SecurityTypes VncAuth -PasswordFile $STATE/vncpasswd"
+        else
+            sec="-SecurityTypes None"
+        fi
+        # shellcheck disable=SC2086
+        Xvnc ":$display" -geometry "$size" -depth "$depth" -dpi "$dpi" -rfbport "$port" \
+            -localhost -nolisten local -AlwaysShared -desktop TermiOS $sec >"$STATE/server.log" 2>&1 &
+        echo $! >"$STATE/server.pid"
+        ;;
+    xvfb)
+        Xvfb ":$display" -screen 0 "${size}x$depth" -dpi "$dpi" -nolisten tcp -nolisten local >"$STATE/server.log" 2>&1 &
+        echo $! >"$STATE/server.pid"
+        ;;
+    esac
+    printf 'starting X on :%s (%s, %s) ' "$display" "$backend" "$size"
+    if ! wait_display ":$display" 180; then
+        echo
+        tail -n 5 "$STATE/server.log" >&2
+        cmd_stop >/dev/null 2>&1
+        die "the X server did not start"
+    fi
+    echo "ok"
+    if [ "$backend" = xvfb ]; then
+        if [ "$password" = yes ]; then
+            x11vnc -storepasswd "$pw" "$STATE/vncpasswd" >/dev/null 2>&1 || die "x11vnc -storepasswd failed"
+            auth="-rfbauth $STATE/vncpasswd"
+        else
+            auth="-nopw"
+        fi
+        # shellcheck disable=SC2086
+        x11vnc -display ":$display" -rfbport "$port" -localhost -forever -shared -quiet $auth \
+            >"$STATE/vnc.log" 2>&1 &
+        echo $! >"$STATE/vnc.pid"
+        wait_port "$port" 60 || echo "warning: x11vnc is not listening yet" >&2
+    fi
+    if [ "$web" = yes ]; then
+        echo "$webport" >"$STATE/web_port"
+        websockify --web "$(novnc_dir)" "127.0.0.1:$webport" "127.0.0.1:$port" >"$STATE/web.log" 2>&1 &
+        echo $! >"$STATE/web.pid"
+        wait_port "$webport" 60 || echo "warning: websockify is not listening yet" >&2
+    fi
+    echo "VNC: 127.0.0.1:$port"
+    [ "$web" = yes ] && echo "viewer: $(cmd_url)"
+    echo "run programs with: termios-gui run xterm   (or: eval \"\$(termios-gui env)\")"
+}
+
+cmd_stop() {
+    stopped=0
+    for f in run.pids clipwatch.pid web.pid vnc.pid server.pid; do
+        [ -f "$STATE/$f" ] || continue
+        for p in $(cat "$STATE/$f"); do
+            alive "$p" && kill "$p" 2>/dev/null && stopped=$((stopped + 1))
+        done
+    done
+    sleep 1
+    for f in run.pids clipwatch.pid web.pid vnc.pid server.pid; do
+        [ -f "$STATE/$f" ] || continue
+        for p in $(cat "$STATE/$f"); do alive "$p" && kill -9 "$p" 2>/dev/null; done
+    done
+    d=$(get display)
+    if [ -n "$d" ]; then
+        rm -f "/tmp/.X11-unix/X$d" "/tmp/.X$d-lock"
+    fi
+    rm -rf "$STATE"
+    echo "stopped ($stopped processes)"
+}
+
+cmd_status() {
+    if ! running; then
+        echo "stopped"
+        return 3
+    fi
+    echo "running: display :$(get display), $(get backend), $(get size)"
+    echo "VNC: 127.0.0.1:$(get port)$( [ -f "$STATE/password" ] && echo ' (password set)')"
+    if [ -f "$STATE/web.pid" ]; then
+        if alive "$(get web.pid)"; then echo "viewer: $(cmd_url)"; else echo "viewer: websockify has exited (see $STATE/web.log)"; fi
+    fi
+    if [ -f "$STATE/vnc.pid" ] && ! alive "$(get vnc.pid)"; then echo "x11vnc has exited (see $STATE/vnc.log)"; fi
+    n=0
+    for p in $(cat "$STATE/run.pids" 2>/dev/null); do alive "$p" && n=$((n + 1)); done
+    echo "programs started with run: $n running"
+    return 0
+}
+
+cmd_url() {
+    need_running
+    [ -f "$STATE/web_port" ] || die "started with --no-web"
+    u="http://127.0.0.1:$(get web_port)/vnc.html?autoconnect=1&resize=scale&reconnect=1&show_dot=1"
+    [ -f "$STATE/password" ] && u="$u&password=$(get password)"
+    echo "$u"
+}
+
+cmd_run() {
+    [ "${1:-}" = "--" ] && shift
+    [ $# -gt 0 ] || die "usage: termios-gui run [--] COMMAND [ARGS...]"
+    need_running
+    have "$1" || die "command not found: $1"
+    DISPLAY=":$(get display)" nohup "$@" >>"$STATE/run.log" 2>&1 &
+    echo $! >>"$STATE/run.pids"
+    echo "started $1 (pid $!) on :$(get display); output goes to $STATE/run.log"
+}
+
+clip_file() {
+    [ -e "$CLIP" ] || die "$CLIP does not exist (the app provides it; set TERMIOS_CLIPBOARD to use another file)"
+}
+
+cmd_paste() {
+    need_running
+    have xclip || die "missing package: xclip"
+    clip_file
+    tmp="$STATE/paste.tmp"
+    cat "$CLIP" >"$tmp" || die "cannot read $CLIP"
+    for sel in clipboard primary; do
+        DISPLAY=":$(get display)" xclip -selection "$sel" -i <"$tmp" >/dev/null 2>&1 || die "xclip failed"
+    done
+    echo "pasted $(wc -c <"$tmp" | tr -d ' ') bytes into the X clipboard"
+}
+
+cmd_copy() {
+    need_running
+    have xclip || die "missing package: xclip"
+    clip_file
+    DISPLAY=":$(get display)" xclip -selection clipboard -o >"$STATE/copy.tmp" 2>/dev/null ||
+        die "the X clipboard is empty"
+    cat "$STATE/copy.tmp" >"$CLIP" || die "cannot write $CLIP"
+    echo "copied $(wc -c <"$STATE/copy.tmp" | tr -d ' ') bytes to the app clipboard"
+}
+
+cmd_clip_watch() {
+    need_running
+    have xclip || die "missing package: xclip"
+    clip_file
+    # One direction only: reading the app clipboard repeatedly would make iOS
+    # show its paste permission prompt, so app-to-X goes through "paste".
+    last="$STATE/clip.last"
+    : >"$last"
+    (
+        while running; do
+            if DISPLAY=":$(get display)" xclip -selection clipboard -o >"$STATE/clip.now" 2>/dev/null &&
+                [ -s "$STATE/clip.now" ] && ! cmp -s "$STATE/clip.now" "$last"; then
+                cat "$STATE/clip.now" >"$CLIP" && cp "$STATE/clip.now" "$last"
+            fi
+            sleep 1
+        done
+    ) >/dev/null 2>&1 &
+    echo $! >"$STATE/clipwatch.pid"
+    echo "copying the X clipboard to the app clipboard while the display runs (pid $!)"
+}
+
+cmd_open() {
+    u=$(cmd_url) || exit 1
+    have termios || die "the termios command is not available; open this address in the preview: $u"
+    exec termios preview "$u"
+}
+
+cmd_install() {
+    have apk || die "needs Alpine's apk"
+    # shellcheck disable=SC2086
+    apk add $PACKAGES
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+start) cmd_start "$@" ;;
+stop) cmd_stop ;;
+status) cmd_status ;;
+run) cmd_run "$@" ;;
+env) need_running; echo "export DISPLAY=:$(get display)" ;;
+url) cmd_url ;;
+open) cmd_open ;;
+paste) cmd_paste ;;
+copy) cmd_copy ;;
+clip-watch) cmd_clip_watch ;;
+install) cmd_install ;;
+display) need_running; echo ":$(get display)" ;;
+port) need_running; get port ;;
+version | --version) echo "termios-gui $VERSION" ;;
+-h | --help | help | "") usage ;;
+*) usage >&2; exit 2 ;;
+esac
