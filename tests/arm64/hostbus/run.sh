@@ -49,8 +49,11 @@ native() {
     timeout -k 5 60 "$out/agent-unit" | tee "$EV/native-agent-unit.log"
     grep -q '^hostbus-agent-unit-ok' "$EV/native-agent-unit.log"
     # App-side pure code; fingerprints are also checked against ssh-keygen.
-    "$CC" "${CFLAGS[@]}" "${san[@]}" "$HERE/app-core-unit.c" "$PROJECT/app/HostBusCore.c" \
-        "$PROJECT/app/HostBusAgentProto.c" "$PROJECT/app/GuestPolicyCore.c" -o "$out/app-core-unit"
+    # GuestPolicyCore.c's table uses designated initializers, built as
+    # tests/policy/run.sh builds it.
+    "$CC" "${CFLAGS[@]}" -Wno-missing-field-initializers "${san[@]}" "$HERE/app-core-unit.c" \
+        "$PROJECT/app/HostBusCore.c" "$PROJECT/app/HostBusAgentProto.c" "$PROJECT/app/GuestPolicyCore.c" \
+        -o "$out/app-core-unit"
     local pairs=()
     if command -v ssh-keygen >/dev/null; then
         for t in ed25519 ecdsa rsa; do
