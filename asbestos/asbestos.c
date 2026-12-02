@@ -1188,7 +1188,12 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
     state.block->exit_kind = prof_block_exit_kind(state.block, state.size);
 #endif
 #ifdef ISH_JIT
-    jit_block(state.block, units);
+    // A translation whose code fetch was refused is thrown away by the
+    // caller: it must not reach the native backend, where it could take over
+    // a retired block's slot and then release it to NULL while that block's
+    // code still runs (slot_claim() in jit.c).
+    if (!mem_upgrade_refused)
+        jit_block(state.block, units);
 #endif
     return state.block;
 }
