@@ -10,13 +10,13 @@ the tool works with what the kernel offers and reports the rest.
 | Command | Effect |
 |---|---|
 | `termios-distro install NAME [--distro debian\|ubuntu] [--suite S] [--mirror URL] [--include PKGS] [--slim] [--keep-cache] [--force]` | Install a root. `debian` uses Debian's `debootstrap` (from Alpine's package) with `--force-check-gpg` and the Debian archive keyring; `ubuntu` downloads the official `ubuntu-base` tarball from cdimage.ubuntu.com and checks a pinned SHA-256. Free space is checked first. Downloads are resumable and kept until the install finishes. |
-| `termios-distro login NAME [--user U] [-- CMD]` | Mount `/proc`, `/dev/pts` and `/dev/shm`, refresh DNS, and start a login shell or CMD. |
-| `termios-distro run NAME [--user U] -- CMD` | Run one command. |
-| `termios-distro list` | Installed roots, state and size. |
-| `termios-distro remove NAME [--yes]` | Unmount, move shared directories back out, delete. |
-| `termios-distro adduser NAME USER [--uid N]` | Create a non-root user (entered with `su`). |
-| `termios-distro mount-home NAME [PATH] [--relocate]` | Share a directory at the same path. Uses `mount --bind` when the kernel supports it; otherwise `--relocate` moves PATH into the root and leaves a symbolic link at PATH. `unmount-home` undoes it. |
-| `termios-distro dns NAME` | Copy `/etc/resolv.conf` and `/etc/hosts` from the guest. |
+| `termios distro login NAME [--user U] [-- CMD]` | Mount `/proc`, `/dev/pts` and `/dev/shm`, refresh DNS, and start a login shell or CMD. |
+| `termios distro run NAME [--user U] -- CMD` | Run one command. |
+| `termios distro list` | Installed roots, state and size. |
+| `termios distro remove NAME [--yes]` | Unmount, move shared directories back out, delete. |
+| `termios distro adduser NAME USER [--uid N]` | Create a non-root user (entered with `su`). |
+| `termios distro mount-home NAME [PATH] [--relocate]` | Share a directory at the same path. Uses `mount --bind` when the kernel supports it; otherwise `--relocate` moves PATH into the root and leaves a symbolic link at PATH. `unmount-home` undoes it. |
+| `termios distro dns NAME` | Copy `/etc/resolv.conf` and `/etc/hosts` from the guest. |
 
 Installed roots get `policy-rc.d` (no daemons started by package scripts),
 `APT::Install-Recommends "false"` and `Acquire::Languages "none"`. `--slim` adds

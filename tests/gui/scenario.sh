@@ -165,12 +165,12 @@ toolkits)
     if wait_x :7 120; then
         export DISPLAY=:7
         timeout -s KILL 30 xsetroot -solid '#204060'
-        printf 'wm title . Tk\nwm geometry . +20+20\n. configure -background "#ff00ff"\nlabel .l -text "Tk on TermiOS" -background "#ff00ff"\npack .l -padx 60 -pady 40\n' >/tmp/hello.tcl
+        printf 'wm title . Tk\nwm geometry . +20+20\n. configure -background "#ff00ff"\nlabel .l -text "Tk on Termios" -background "#ff00ff"\npack .l -padx 60 -pady 40\n' >/tmp/hello.tcl
         t=$(now); bg wish /tmp/hello.tcl
         i=0; while [ $i -lt 60 ] && ! timeout -s KILL 20 xwininfo -root -tree 2>/dev/null | grep -q '"Tk"'; do sleep 2; i=$((i + 2)); done
         if timeout -s KILL 20 xwininfo -root -tree 2>/dev/null | grep -q '"Tk"'; then result "Tk (wish) window" works "mapped after $(since "$t") s"
         else result "Tk (wish) window" fails "no window after $(since "$t") s"; fi
-        t=$(now); bg zenity --info --text 'GTK on TermiOS' --title GTK
+        t=$(now); bg zenity --info --text 'GTK on Termios' --title GTK
         i=0; while [ $i -lt 120 ] && ! timeout -s KILL 20 xwininfo -root -tree 2>/dev/null | grep -q '"GTK"'; do sleep 3; i=$((i + 3)); done
         if timeout -s KILL 20 xwininfo -root -tree 2>/dev/null | grep -q '"GTK"'; then result "GTK 3 (zenity) window" works "mapped after $(since "$t") s"
         else result "GTK 3 (zenity) window" fails "no window after $(since "$t") s; $(grep -iE 'gtk|gdk|error' "$DIR/$NAME.guest.log" | tail -n 2 | tr '\n' ' ')"; fi

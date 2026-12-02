@@ -1,5 +1,5 @@
 #!/bin/sh
-# termios-distro: install and enter a second Linux userland (Debian or Ubuntu
+# termios distro: install and enter a second Linux userland (Debian or Ubuntu
 # arm64, glibc) under chroot inside the Alpine guest. See docs/DISTROS.md.
 set -u
 
@@ -28,7 +28,7 @@ ubuntu_pin() {
 
 usage() {
     cat <<'EOF'
-usage: termios-distro COMMAND [ARGS]
+usage: termios distro COMMAND [ARGS]
 
   install NAME [--distro debian|ubuntu] [--suite S] [--mirror URL]
                [--include PKG,PKG] [--slim] [--keep-cache] [--force]
@@ -56,8 +56,8 @@ cdimage.ubuntu.com, checked against a pinned SHA-256.
 EOF
 }
 
-die() { echo "termios-distro: $*" >&2; exit 1; }
-say() { echo "termios-distro: $*"; }
+die() { echo "termios distro: $*" >&2; exit 1; }
+say() { echo "termios distro: $*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 check_name() {
@@ -72,7 +72,7 @@ meta_set() { mkdir -p "$META/$1" && printf '%s\n' "$2" >"$META/$1/$3"; }
 
 need_installed() {
     check_name "$1"
-    [ "$(meta_get "$1" state)" = installed ] || die "'$1' is not installed (see: termios-distro list)"
+    [ "$(meta_get "$1" state)" = installed ] || die "'$1' is not installed (see: termios distro list)"
 }
 
 # free_kb DIR: free space on the filesystem holding DIR, in KiB.
@@ -221,7 +221,7 @@ install_ubuntu() {
 }
 
 cmd_install() {
-    [ $# -ge 1 ] || die "usage: termios-distro install NAME [options]"
+    [ $# -ge 1 ] || die "usage: termios distro install NAME [options]"
     name="$1"; shift
     check_name "$name"
     distro="" suite="" mirror="" include="ca-certificates" slim=no keep=no force=no
@@ -278,7 +278,7 @@ cmd_install() {
     meta_set "$name" installed state
     [ "$keep" = yes ] || rm -rf "$CACHE/debian-$suite" "$CACHE"/ubuntu-base-*
     say "installed $distro $suite in $r in $(( $(date +%s) - start )) s, using $(du -sh "$r" 2>/dev/null | cut -f1)"
-    say "enter it with: termios-distro login $name"
+    say "enter it with: termios distro login $name"
 }
 
 # shell_quote ARGS...: one string that sh -c turns back into ARGS.
@@ -302,7 +302,7 @@ enter() {
         *) [ "$mode" = login ] && die "unknown option: $1"; break ;;
         esac
     done
-    [ "$mode" = run ] && [ $# -eq 0 ] && die "usage: termios-distro run NAME [--user U] -- CMD [ARGS...]"
+    [ "$mode" = run ] && [ $# -eq 0 ] && die "usage: termios distro run NAME [--user U] -- CMD [ARGS...]"
     r=$(root_of "$name")
     do_mount "$name"
     do_dns "$name"
@@ -310,7 +310,7 @@ enter() {
     [ -x "$r/bin/bash" ] && shell=/bin/bash
     term="${TERM:-xterm-256color}"
     if [ -n "$user" ]; then
-        chroot "$r" /usr/bin/id "$user" >/dev/null 2>&1 || die "no user '$user' in $name (create one with: termios-distro adduser $name $user)"
+        chroot "$r" /usr/bin/id "$user" >/dev/null 2>&1 || die "no user '$user' in $name (create one with: termios distro adduser $name $user)"
         if [ $# -gt 0 ]; then
             exec chroot "$r" /usr/bin/env -i TERM="$term" LANG="${LANG:-C.UTF-8}" PATH="$GUEST_PATH" \
                 /bin/su -l "$user" -s "$shell" -c "$(shell_quote "$@")"
@@ -335,7 +335,7 @@ cmd_list() {
         printf '%-16s %-7s %-8s %-10s %s\n' "$n" "$(meta_get "$n" distro)" "$(meta_get "$n" suite)" \
             "$(meta_get "$n" state)" "${size:-?}"
     done
-    [ $found = 1 ] || echo "no distributions installed (try: termios-distro install debian)"
+    [ $found = 1 ] || echo "no distributions installed (try: termios distro install debian)"
     [ -d "$CACHE" ] && echo "download cache: $(du -sh "$CACHE" 2>/dev/null | cut -f1) in $CACHE"
     return 0
 }
@@ -371,7 +371,7 @@ cmd_adduser() {
     r=$(root_of "$name")
     do_mount "$name"
     chroot "$r" /usr/sbin/useradd -m -u "$uid" -U -s /bin/bash "$user" || die "useradd failed"
-    say "created $user (uid $uid); enter with: termios-distro login $name --user $user"
+    say "created $user (uid $uid); enter with: termios distro login $name --user $user"
 }
 
 cmd_mount_home() {
@@ -396,11 +396,11 @@ cmd_mount_home() {
     fi
     if [ "$relocate" != yes ]; then
         cat >&2 <<EOF
-termios-distro: this kernel has no bind mounts (mount --bind fails).
+termios distro: this kernel has no bind mounts (mount --bind fails).
 Instead, --relocate moves $path into $name and leaves a symbolic link at
 $path, so both environments see the same files at the same path:
-    termios-distro mount-home $name $path --relocate
-Undo it with: termios-distro unmount-home $name $path
+    termios distro mount-home $name $path --relocate
+Undo it with: termios distro unmount-home $name $path
 EOF
         exit 1
     fi
@@ -440,17 +440,17 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
 install) cmd_install "$@" ;;
-login) [ $# -ge 1 ] || die "usage: termios-distro login NAME"; enter login "$@" ;;
-run) [ $# -ge 1 ] || die "usage: termios-distro run NAME -- CMD"; enter run "$@" ;;
+login) [ $# -ge 1 ] || die "usage: termios distro login NAME"; enter login "$@" ;;
+run) [ $# -ge 1 ] || die "usage: termios distro run NAME -- CMD"; enter run "$@" ;;
 list) cmd_list ;;
-remove) [ $# -ge 1 ] || die "usage: termios-distro remove NAME [--yes]"; cmd_remove "$@" ;;
-adduser) [ $# -ge 2 ] || die "usage: termios-distro adduser NAME USER [--uid N]"; cmd_adduser "$@" ;;
-mount-home) [ $# -ge 1 ] || die "usage: termios-distro mount-home NAME [PATH] [--relocate]"; cmd_mount_home "$@" ;;
-unmount-home) [ $# -ge 2 ] || die "usage: termios-distro unmount-home NAME PATH"; need_installed "$1"; cmd_unmount_home "$1" "$2" ;;
-dns) [ $# -ge 1 ] || die "usage: termios-distro dns NAME"; need_installed "$1"; do_dns "$1"; say "updated DNS and hosts in $1" ;;
-mount) [ $# -ge 1 ] || die "usage: termios-distro mount NAME"; need_installed "$1"; do_mount "$1" ;;
-umount) [ $# -ge 1 ] || die "usage: termios-distro umount NAME"; need_installed "$1"; do_umount "$1" ;;
-version | --version) echo "termios-distro $VERSION" ;;
+remove) [ $# -ge 1 ] || die "usage: termios distro remove NAME [--yes]"; cmd_remove "$@" ;;
+adduser) [ $# -ge 2 ] || die "usage: termios distro adduser NAME USER [--uid N]"; cmd_adduser "$@" ;;
+mount-home) [ $# -ge 1 ] || die "usage: termios distro mount-home NAME [PATH] [--relocate]"; cmd_mount_home "$@" ;;
+unmount-home) [ $# -ge 2 ] || die "usage: termios distro unmount-home NAME PATH"; need_installed "$1"; cmd_unmount_home "$1" "$2" ;;
+dns) [ $# -ge 1 ] || die "usage: termios distro dns NAME"; need_installed "$1"; do_dns "$1"; say "updated DNS and hosts in $1" ;;
+mount) [ $# -ge 1 ] || die "usage: termios distro mount NAME"; need_installed "$1"; do_mount "$1" ;;
+umount) [ $# -ge 1 ] || die "usage: termios distro umount NAME"; need_installed "$1"; do_umount "$1" ;;
+version | --version) echo "termios distro $VERSION" ;;
 -h | --help | help | "") usage ;;
 *) usage >&2; exit 2 ;;
 esac

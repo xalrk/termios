@@ -1,5 +1,5 @@
 #!/bin/sh
-# termios-gui: run X11 programs in the guest and view them in the app's web
+# termios gui: run X11 programs in the guest and view them in the app's web
 # preview. Starts a virtual-framebuffer X server with a VNC endpoint on the
 # loopback interface (TigerVNC's Xvnc, or Xvfb with x11vnc) and the noVNC
 # viewer behind websockify. See docs/GUI.md.
@@ -12,7 +12,7 @@ PACKAGES="tigervnc novnc websockify xterm xclip xauth xdpyinfo font-misc-misc fo
 
 usage() {
     cat <<'EOF'
-usage: termios-gui COMMAND [OPTIONS]
+usage: termios gui COMMAND [OPTIONS]
 
   start [--size WxH] [--depth N] [--dpi N] [--backend xvnc|xvfb]
         [--display :N] [--web-port P] [--no-web] [--no-password]
@@ -34,7 +34,7 @@ a random VNC password, everything listening on 127.0.0.1 only.
 EOF
 }
 
-die() { echo "termios-gui: $*" >&2; exit 1; }
+die() { echo "termios gui: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 get() { cat "$STATE/$1" 2>/dev/null; }
@@ -44,7 +44,7 @@ running() {
 }
 
 need_running() {
-    running || die "not running; start it with: termios-gui start"
+    running || die "not running; start it with: termios gui start"
 }
 
 novnc_dir() {
@@ -163,7 +163,7 @@ cmd_start() {
         fi
         # shellcheck disable=SC2086
         Xvnc ":$display" -geometry "$size" -depth "$depth" -dpi "$dpi" -rfbport "$port" \
-            -localhost -nolisten local -AlwaysShared -desktop TermiOS $sec >"$STATE/server.log" 2>&1 &
+            -localhost -nolisten local -AlwaysShared -desktop Termios $sec >"$STATE/server.log" 2>&1 &
         echo $! >"$STATE/server.pid"
         ;;
     xvfb)
@@ -200,7 +200,7 @@ cmd_start() {
     fi
     echo "VNC: 127.0.0.1:$port"
     [ "$web" = yes ] && echo "viewer: $(cmd_url)"
-    echo "run programs with: termios-gui run xterm   (or: eval \"\$(termios-gui env)\")"
+    echo "run programs with: termios gui run xterm   (or: eval \"\$(termios gui env)\")"
 }
 
 cmd_stop() {
@@ -251,7 +251,7 @@ cmd_url() {
 
 cmd_run() {
     [ "${1:-}" = "--" ] && shift
-    [ $# -gt 0 ] || die "usage: termios-gui run [--] COMMAND [ARGS...]"
+    [ $# -gt 0 ] || die "usage: termios gui run [--] COMMAND [ARGS...]"
     need_running
     have "$1" || die "command not found: $1"
     DISPLAY=":$(get display)" nohup "$@" >>"$STATE/run.log" 2>&1 &
@@ -334,7 +334,7 @@ clip-watch) cmd_clip_watch ;;
 install) cmd_install ;;
 display) need_running; echo ":$(get display)" ;;
 port) need_running; get port ;;
-version | --version) echo "termios-gui $VERSION" ;;
+version | --version) echo "termios gui $VERSION" ;;
 -h | --help | help | "") usage ;;
 *) usage >&2; exit 2 ;;
 esac

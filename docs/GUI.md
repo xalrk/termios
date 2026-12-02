@@ -10,11 +10,11 @@ through websockify, so X programs can be shown in the app's web preview
 | Command | Effect |
 |---|---|
 | `termios-gui install` | `apk add tigervnc novnc websockify xterm xclip xauth xdpyinfo font-misc-misc font-cursor-misc`. |
-| `termios-gui start [--size WxH] [--depth 16\|24] [--dpi N] [--backend xvnc\|xvfb] [--display :N] [--web-port P] [--no-web] [--no-password]` | Start TigerVNC's `Xvnc` (default) or `Xvfb` with `x11vnc`, plus websockify on port 6080. A random eight-character VNC password is set by default, because other apps on the phone can reach loopback ports. |
-| `termios-gui run [--] CMD` | Start an X program on the display, detached. |
-| `termios-gui url` / `open` | Print the viewer address (`vnc.html?autoconnect=1&resize=scale&password=...`) or show it with `termios preview`. |
-| `termios-gui paste` / `copy` / `clip-watch` | Copy `/dev/clipboard` into the X clipboard, the X clipboard into `/dev/clipboard`, or watch the X clipboard. App-to-X copying is on demand only: reading the iOS pasteboard in a loop would trigger the system paste prompt. |
-| `termios-gui status` / `stop` / `env` | |
+| `termios gui start [--size WxH] [--depth 16\|24] [--dpi N] [--backend xvnc\|xvfb] [--display :N] [--web-port P] [--no-web] [--no-password]` | Start TigerVNC's `Xvnc` (default) or `Xvfb` with `x11vnc`, plus websockify on port 6080. A random eight-character VNC password is set by default, because other apps on the phone can reach loopback ports. |
+| `termios gui run [--] CMD` | Start an X program on the display, detached. |
+| `termios gui url` / `open` | Print the viewer address (`vnc.html?autoconnect=1&resize=scale&password=...`) or show it with `termios preview`. |
+| `termios gui paste` / `copy` / `clip-watch` | Copy `/dev/clipboard` into the X clipboard, the X clipboard into `/dev/clipboard`, or watch the X clipboard. App-to-X copying is on demand only: reading the iOS pasteboard in a loop would trigger the system paste prompt. |
+| `termios gui status` / `stop` / `env` | |
 
 Defaults: 1024x768, depth 24, 96 dpi. noVNC's `resize=scale` fits the screen
 to the preview; on a phone in portrait the text is small, so `--size 800x600`
@@ -31,7 +31,7 @@ compositors 37 s, Tk, GTK and Mesa 32 s.
 | Item | Result (first run) |
 |---|---|
 | `Xvnc` and `Xvfb` start | Works: the VNC extension listens and xkbcomp runs. |
-| X clients (`xdpyinfo`, `xterm`) connecting with `DISPLAY=:N` | Hang: the client never gets an answer. Clients try the abstract socket `@/tmp/.X11-unix/XN` first. The second run tries TCP (`127.0.0.1:N`), `unix:N` and a server started with `-nolisten local`; `termios-gui` now starts servers with `-nolisten local`. |
+| X clients (`xdpyinfo`, `xterm`) connecting with `DISPLAY=:N` | Hang: the client never gets an answer. Clients try the abstract socket `@/tmp/.X11-unix/XN` first. The second run tries TCP (`127.0.0.1:N`), `unix:N` and a server started with `-nolisten local`; `termios gui` now starts servers with `-nolisten local`. |
 | weston headless | Fails: `creating a buffer file for 576000 B failed: Invalid argument` (memfd `ftruncate` returns `EINVAL`). |
 | sway or cage headless (pixman) + wayvnc | Compositors start and wayvnc serves VNC, but frames are blank: `failed to set size of SHM backing memory file: Invalid argument` (same memfd bug); wayvnc also calls `get_mempolicy` (stub). |
 | Kernel probes for display servers | `SO_PEERCRED` works; memfd sizing, memfd passed with `SCM_RIGHTS` then mapped (`wl_shm`), and `shmat` after `IPC_RMID` (MIT-SHM) fail; abstract-socket connect-and-accept hung in the first probe run. |
