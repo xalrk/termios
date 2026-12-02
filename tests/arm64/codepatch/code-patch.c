@@ -383,34 +383,45 @@ static void tagged(void) {
 
 // --- after a read
 // The interpreter drops a page's translations after a block that wrote to it.
-// Here the thread's last access to the page before the write is a read that
-// enters it in the TLB (after a mapping change emptied the TLB), and the
-// write goes through that entry without a flush. Gadget builds must still see
-// the new code; the native backend does not track such writes (reported).
+// Here another thread writes the code, so this thread's first access to the
+// page is the translator's fetch, a read that enters the page in its TLB
+// (writable too, since the page is). The patch then goes through that entry
+// without a flush. Gadget builds must still see the new code; the native
+// backend does not track such writes (reported).
+#define AFTER_READ_PAGES 64
+static uint32_t *after_read_code;
+
+static void *after_read_writer(void *arg) {
+    (void) arg;
+    after_read_code = map_code(AFTER_READ_PAGES * PAGE);
+    for (int i = 0; i < AFTER_READ_PAGES; i++) {
+        uint32_t *p = after_read_code + i * (PAGE / 4);
+        p[0] = MOVZ_W0(41);
+        p[1] = RET;
+    }
+    __builtin___clear_cache((char *) after_read_code, (char *) after_read_code + AFTER_READ_PAGES * PAGE);
+    return NULL;
+}
+
 static void write_after_read(void) {
-    uint32_t *p = map_code(PAGE);
-    p[0] = MOVZ_W0(41);
-    p[1] = RET;
-    __builtin___clear_cache((char *) p, (char *) (p + 2));
-    int before = call(p);
-    int stale = 0;
-    for (int i = 0; i < 50; i++) {
-        // munmap changes the mappings, which empties this thread's TLB.
-        void *x = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        munmap(x, PAGE);
-        volatile uint32_t word = ((volatile uint32_t *) p)[1];
-        (void) word;
-        int value = 42 + i;
-        ((volatile uint32_t *) p)[0] = MOVZ_W0(value);
-        if (call(p) != value)
+    pthread_t t;
+    pthread_create(&t, NULL, after_read_writer, NULL);
+    pthread_join(t, NULL);
+    int stale = 0, first_wrong = 0;
+    for (int i = 0; i < AFTER_READ_PAGES; i++) {
+        uint32_t *p = after_read_code + i * (PAGE / 4);
+        if (call(p) != 41)
+            first_wrong++;
+        ((volatile uint32_t *) p)[0] = MOVZ_W0(42 + i);
+        if (call(p) != 42 + i)
             stale++;
     }
     if (native_backend || on_host)
-        printf("  INFO  a write through a TLB entry made by a read, not flushed: %d of 50 stale "
-               "(not required %s)\n", stale, on_host ? "natively" : "of the native backend");
+        printf("  INFO  a write through a TLB entry made by a read, not flushed: %d of %d stale "
+               "(not required %s)\n", stale, AFTER_READ_PAGES, on_host ? "natively" : "of the native backend");
     else
-        check(before == 41 && stale == 0, "a write through a TLB entry made by a read, not flushed, is seen");
-    munmap(p, PAGE);
+        check(first_wrong == 0 && stale == 0, "a write through a TLB entry made by a read, not flushed, is seen");
+    munmap(after_read_code, AFTER_READ_PAGES * PAGE);
 }
 
 // --- unflushed
