@@ -636,6 +636,38 @@ static void release_host_pages(uintptr_t lo, uintptr_t hi) {
 #endif
 }
 
+// Host pages being collected for release_host_pages, and the run of guest
+// pages on one host page seen so far (pt_unmap_always).
+struct unmap_state {
+    struct data *run_data, *free_data;
+    uintptr_t run_page, free_lo, free_hi;
+};
+
+// Gives back count page references of a backing at once, and destroys it
+// when they were the last. A destroyed backing's host pages are not released
+// separately: the munmap gives them all back.
+static void unmap_put_backing(struct unmap_state *st, struct data *data, unsigned count) {
+    if (data == NULL || count == 0)
+        return;
+    if (atomic_fetch_sub(&data->refcount, count) != count)
+        return;
+    if (st->free_data == data) {
+        st->free_data = NULL;
+        st->free_lo = st->free_hi = 0;
+    }
+    if (st->run_data == data)
+        st->run_data = NULL;
+    // vdso wasn't allocated with mmap, it's just in our data segment
+    if (data->data != vdso_data) {
+        if (munmap(data->data, data->size) == 0)
+            ish_memory_policy_release(atomic_load(&data->policy_bytes));
+    }
+    if (data->fd != NULL) {
+        fd_close(data->fd);
+    }
+    free(data);
+}
+
 int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
     // Reset mmap_hint if freed region is above it, so pt_find_hole can
     // reuse the freed space on the next mmap(addr=0).
@@ -649,9 +681,14 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
     // has been removed here, nothing can reach that host page again. Emptied
     // host pages are collected into one range per backing and released after
     // the walk, unless the whole backing is unmapped anyway.
-    struct data *run_data = NULL, *free_data = NULL;
-    uintptr_t run_page = 0, free_lo = 0, free_hi = 0;
+    struct unmap_state st = {0};
     size_t run_seen = 0, per_host_page = real_page_size / PAGE_SIZE;
+    // Consecutive pages of one backing give their references back in one
+    // atomic subtraction: `dropped` pages of `held` are gone but not yet
+    // subtracted. An atomic per page dominated the cost of unmapping a large
+    // range (a 128 MiB thread stack).
+    struct data *held = NULL;
+    unsigned dropped = 0;
 
     for (page_t page = start; page < start + pages; mem_next_page(mem, &page)) {
         struct pt_entry *pt = mem_pt(mem, page);
@@ -660,6 +697,11 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
 
         asbestos_invalidate_page(mem->mmu.asbestos, page);
         struct data *data = pt->data;
+        if (data != held) {
+            unmap_put_backing(&st, held, dropped);
+            held = data;
+            dropped = 0;
+        }
 #if ANON_MMAP_LIMIT_PAGES > 0
         // Decrement per-page for anonymous mappings. This correctly handles
         // partial unmaps (munmap of subset of original mmap region) where the
@@ -670,43 +712,40 @@ int pt_unmap_always(struct mem *mem, page_t start, pages_t pages) {
         unsigned flags = pt->flags;
         uintptr_t host_page = ((uintptr_t)data->data + pt->offset) & ~(uintptr_t)(real_page_size - 1);
         mem_pt_del(mem, page);
-        if (data->refcount > 1 && data->fd == NULL && data->data != vdso_data && per_host_page &&
+        // References left on the backing, this page's included. Exact for
+        // the host page bookkeeping below: a backing with a private, non-CoW
+        // page here has no user in another address space (fork makes every
+        // page CoW, and a CoW write moves the page to a new backing), so only
+        // this walk, under the write lock, changes its count.
+        unsigned refs = atomic_load(&data->refcount) - dropped;
+        if (refs > 1 && data->fd == NULL && data->data != vdso_data && per_host_page &&
                 (flags & (P_ANONYMOUS | P_COW | P_SHARED)) == P_ANONYMOUS) {
-            if (run_data != data || run_page != host_page) {
-                run_data = data;
-                run_page = host_page;
+            if (st.run_data != data || st.run_page != host_page) {
+                st.run_data = data;
+                st.run_page = host_page;
                 run_seen = 0;
             }
             if (++run_seen == per_host_page) {
-                if (free_data != data || free_hi != host_page) {
-                    release_host_pages(free_lo, free_hi);
-                    free_data = data;
-                    free_lo = host_page;
+                if (st.free_data != data || st.free_hi != host_page) {
+                    release_host_pages(st.free_lo, st.free_hi);
+                    st.free_data = data;
+                    st.free_lo = host_page;
                 }
-                free_hi = host_page + real_page_size;
-                run_data = NULL;
+                st.free_hi = host_page + real_page_size;
+                st.run_data = NULL;
             }
         } else {
-            run_data = NULL;
+            st.run_data = NULL;
         }
-        if (data->refcount == 1 && free_data == data) {
-            // The munmap below gives back the whole backing.
-            free_data = NULL;
-            free_lo = free_hi = 0;
+        if (refs == 1 && st.free_data == data) {
+            // The munmap of the backing gives back all of it.
+            st.free_data = NULL;
+            st.free_lo = st.free_hi = 0;
         }
-        if (--data->refcount == 0) {
-            // vdso wasn't allocated with mmap, it's just in our data segment
-            if (data->data != vdso_data) {
-                if (munmap(data->data, data->size) == 0)
-                    ish_memory_policy_release(atomic_load(&data->policy_bytes));
-            }
-            if (data->fd != NULL) {
-                fd_close(data->fd);
-            }
-            free(data);
-        }
+        dropped++;
     }
-    release_host_pages(free_lo, free_hi);
+    unmap_put_backing(&st, held, dropped);
+    release_host_pages(st.free_lo, st.free_hi);
     mem_changed(mem);
     return 0;
 }
