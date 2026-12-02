@@ -105,7 +105,12 @@ Executor statistics are diagnostic counters. They do not establish user-visible 
 ## AOT constraints
 
 AOT images require compatible emulator layouts and matching guest modules.
-Package changes can reduce image use; old ABI images are rejected. Code without
+Package changes can reduce image use; old ABI images are rejected. Images
+record `JIT_CODE_VERSION` and the ABI hash (`jit_abi()`); version 16 added the
+retired-block check to native indirect-branch lookups. An image made by an
+older ish is not loaded: start-up prints "AOT image of ... was made by an ish
+with other conventions or layouts ... not used" and that code runs through
+gadgets until the images are recorded again with the current build. Code without
 a usable translation runs through gadgets. The image tables and native text
 increase binary size and memory use. The [29 September prototype](reports/audits/AOT_ARTIFACT_KIT_2026-09-29.md)
 measured about 12–13% improvement in shell/zlib workloads and a 15% Python
