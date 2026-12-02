@@ -6,10 +6,13 @@ the same filesystem code; the pickers, the Inbox and the Files app side are
 not yet verified on a device.
 
 The guest filesystem is private to Termios: other apps cannot see it, and it
-is not shown in the Files app. Files cross that boundary in these ways:
+is not shown in the Files app. One folder is shared: the Files app shows it as
+On My iPhone > Termios, and the guest as `/mnt/Termios` (with the link
+`~/Termios`). Files cross the boundary in these ways:
 
 | To do this | Use |
 |---|---|
+| Hand files back and forth without picking anything | The shared folder, `/mnt/Termios`. |
 | Work on a folder that other apps also use | Mount it from the Files app. |
 | Bring in a copy of a file | `termios files`, or send it to Termios from another app (it lands in `~/Inbox`). |
 | Bring in photos or videos | `termios pick`. |
@@ -17,6 +20,16 @@ is not shown in the Files app. Files cross that boundary in these ways:
 | Give a file to another app | `termios share` or `termios open-in`. |
 | Look at a file | `termios quicklook`. |
 | Move text | The clipboard. |
+
+## The shared folder
+
+Anything saved to On My iPhone > Termios, from the Files app or with another
+app's Save to Files, is in `/mnt/Termios` at once, and anything written there
+in the guest shows up in the Files app. It is mounted at every launch and
+listed first in Settings > Mounts and `termios mounts`, where it can be made
+read-only but not removed. See [The shared folder](../FILES.md#the-shared-folder)
+for the details, including what happens when `/mnt/Termios` already held
+files.
 
 ## Folders from the Files app
 
@@ -114,10 +127,10 @@ go anywhere the Files app reaches. `termios share` with no file name shares
 text from a pipe: `git diff | termios share`. `termios quicklook` shows
 images, PDFs, text, audio, video, Office documents and 3D models.
 
-The app's Documents folder is not in the Files app either; it is visible
-through file sharing in Finder or the Apple Devices app on a computer
-connected to the phone. **Export container** in the advanced settings copies
-the guest filesystems there.
+**Export container** in the advanced settings saves a copy of every guest
+filesystem, keys and stored tokens included, to a place picked in the Files
+app; the copy is made in a temporary folder that is deleted afterwards, never
+in the shared folder.
 
 ## The clipboard
 

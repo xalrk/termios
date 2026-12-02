@@ -57,7 +57,8 @@ static void test_table(void) {
         {"files.export", "export", GUEST_LEVEL_ALWAYS}, {"quicklook", "quicklook", GUEST_LEVEL_ALWAYS},
         {"busy", "busy", GUEST_LEVEL_ALWAYS}, {"notify.ask", "notify", GUEST_LEVEL_ALWAYS},
         {"web.local", "web", GUEST_LEVEL_ALWAYS}, {"web.remote", "web", GUEST_LEVEL_SESSION},
-        {"serve", "serve", GUEST_LEVEL_ALWAYS},
+        {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
+        {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -118,6 +119,26 @@ static void test_defaults(void) {
     expect(GUEST_CAP_PREVIEW_LOOPBACK, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
     expect(GUEST_CAP_LOCATION, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
     expect(GUEST_CAP_AUTOMATION, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    // Shortcuts actions that run commands: off until turned on, never a
+    // prompt, and off again in safe mode.
+    expect(GUEST_CAP_SHORTCUTS_RUN, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_RUN, GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_RUN, GUEST_LEVEL_SESSION));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_RUN, GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_SHORTCUTS_RUN, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    policy.safe_mode = true;
+    CHECK(decide(GUEST_CAP_SHORTCUTS_RUN, "", 0).verdict == GUEST_VERDICT_DENY);
+    reset();
+    // Runs while the phone is locked: a second switch, off by default, never
+    // a prompt, off in safe mode.
+    expect(GUEST_CAP_SHORTCUTS_LOCKED, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_LOCKED, GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_LOCKED, GUEST_LEVEL_SESSION));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_LOCKED, GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_SHORTCUTS_LOCKED, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    policy.safe_mode = true;
+    CHECK(decide(GUEST_CAP_SHORTCUTS_LOCKED, "", 0).verdict == GUEST_VERDICT_DENY);
+    reset();
     expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_DENY, GUEST_REASON_NOT_LISTED);
     expect(GUEST_CAP_SHORTCUT, "Backup", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
     CHECK(!decide(GUEST_CAP_SHORTCUT, "Backup", 0).offer_session);
@@ -340,6 +361,14 @@ static void test_auth(void) {
     *after = *before;
     // Every raise needs authentication, back from Off included; lowering never.
     CHECK(guest_policy_set_level(after, GUEST_CAP_LOCATION, GUEST_LEVEL_SESSION));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_SHORTCUTS_RUN, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_SHORTCUTS_LOCKED, GUEST_LEVEL_ALWAYS));
     CHECK(guest_policy_change_needs_auth(before, after));
     CHECK(!guest_policy_change_needs_auth(after, before));
     *after = *before;

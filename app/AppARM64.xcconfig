@@ -8,3 +8,10 @@ PRODUCT_NAME = Termios
 
 // ARM64 app release version, independent of inherited non-ARM64 targets.
 MARKETING_VERSION = 2.6.1
+
+// Swift for the Shortcuts actions (app/ShortcutsIntents.swift). App Intents
+// exists from iOS 16, so on iOS 15 the framework is linked weakly and the
+// actions are simply absent.
+SWIFT_VERSION = 5.0
+SWIFT_OBJC_BRIDGING_HEADER = app/Termios-Bridging-Header.h
+OTHER_LDFLAGS = $(inherited) -weak_framework AppIntents

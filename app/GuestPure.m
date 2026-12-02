@@ -4,6 +4,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <Foundation/Foundation.h>
+#import <Security/SecBase.h>
 #include <arpa/inet.h>
 #include <math.h>
 #include <stdlib.h>
@@ -454,4 +455,143 @@ enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, uns
     return GUEST_MANAGED_LEAVE;
 }
 
+// --- termios shortcut ---
+
+bool guest_shortcut_parse(int argc, char **argv, struct guest_shortcut_args *args) {
+    __block const char *text = NULL, *file = NULL;
+    __block bool clipboard = false;
+    __block int inputs = 0;
+    __block double seconds = args->seconds;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "i:f:w:p", ^bool(char option, const char *value) {
+        switch (option) {
+            case 'i': text = value; inputs++; return true;
+            case 'f': file = value; inputs++; return true;
+            case 'p': clipboard = true; inputs++; return true;
+            case 'w': return guest_parse_timeout(value, &seconds);
+        }
+        return false;
+    }, positional);
+    if (count != 1 || inputs > 1)
+        return false;
+    args->name = positional[0];
+    args->text = text;
+    args->file = file;
+    args->clipboard = clipboard;
+    args->seconds = seconds;
+    return true;
+}
+
+NSURL *guest_shortcut_url(NSString *name, NSString *input, bool clipboard, NSString *identifier) {
+    NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
+    NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(name)];
+    if (clipboard)
+        [query appendString:@"&input=clipboard"];
+    else if (input != nil)
+        [query appendFormat:@"&input=text&text=%@", guest_query_value(input)];
+    [query appendFormat:@"&x-success=%@&x-cancel=%@&x-error=%@",
+            guest_query_value([callback stringByAppendingString:@"success"]),
+            guest_query_value([callback stringByAppendingString:@"cancel"]),
+            guest_query_value([callback stringByAppendingString:@"error"])];
+    return [NSURL URLWithString:[@"shortcuts://x-callback-url/run-shortcut?" stringByAppendingString:query]];
+}
+
+NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut) {
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    *cut = bytes.length > limit;
+    if (!*cut)
+        return text;
+    const unsigned char *data = bytes.bytes;
+    NSUInteger end = limit;
+    // Back to the first byte of the character the limit falls in.
+    while (end > 0 && (data[end] & 0xc0) == 0x80)
+        end--;
+    return [[NSString alloc] initWithBytes:data length:end encoding:NSUTF8StringEncoding] ?: @"";
+}
+
 #endif
+
+// --- Inbox copies (app/InboundFiles.m) ---
+
+static bool inbox_name_usable(id name) {
+    return [name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 1024 &&
+            [name rangeOfString:@"/"].location == NSNotFound && ![name isEqualToString:@"."] &&
+            ![name isEqualToString:@".."] && [name rangeOfString:@"\0"].location == NSNotFound;
+}
+
+static bool inbox_same_item(NSDictionary *record, NSDictionary *identity) {
+    if (![identity isKindOfClass:NSDictionary.class])
+        return false;
+    for (NSString *key in @[@"inode", @"size", @"modified"]) {
+        id recorded = record[key], now = identity[key];
+        if (![recorded isKindOfClass:NSNumber.class] || ![now isKindOfClass:NSNumber.class] ||
+                ![recorded isEqualToNumber:now])
+            return false;
+    }
+    return true;
+}
+
+NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate *now) {
+    if (!inbox_name_usable(name) || ![identity isKindOfClass:NSDictionary.class])
+        return nil;
+    NSMutableDictionary *record = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"inode", @"size", @"modified"]) {
+        if (![identity[key] isKindOfClass:NSNumber.class])
+            return nil;
+        record[key] = identity[key];
+    }
+    record[@"name"] = name;
+    record[@"recorded"] = @(now.timeIntervalSince1970);
+    return record;
+}
+
+NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
+        NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep) {
+    NSMutableArray<NSString *> *expired = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *kept = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *record in [records isKindOfClass:NSArray.class] ? records : @[]) {
+        if (![record isKindOfClass:NSDictionary.class] || !inbox_name_usable(record[@"name"]) ||
+                ![record[@"recorded"] isKindOfClass:NSNumber.class])
+            continue;
+        NSString *name = record[@"name"];
+        // One record per name: a later record of the same name is a newer
+        // copy, and the older one no longer describes what is there.
+        if ([seen containsObject:name])
+            [expired removeObject:name];
+        [seen addObject:name];
+        [kept filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *other, NSDictionary *bindings) {
+            return ![other[@"name"] isEqualToString:name];
+        }]];
+        if (!inbox_same_item(record, current[name]))
+            continue;
+        double age = now.timeIntervalSince1970 - [record[@"recorded"] doubleValue];
+        if (age >= keep_seconds)
+            [expired addObject:name];
+        else
+            [kept addObject:record];
+    }
+    if (keep != NULL)
+        *keep = kept;
+    return expired;
+}
+
+// --- termios secret set ---
+
+int32_t guest_secret_store(int32_t (^add)(void), int32_t (^update)(void)) {
+    int32_t status = add();
+    if (status == errSecDuplicateItem)
+        status = update();
+    return status;
+}
+
+int guest_secret_exit_status(int32_t status) {
+    switch (status) {
+        case errSecSuccess:
+            return 0;
+        case errSecInteractionNotAllowed:
+        case errSecNotAvailable:
+            return GUEST_SECRET_EXIT_UNAVAILABLE;
+    }
+    return 1;
+}

@@ -56,6 +56,12 @@ extern UIAccessibilityTraits UIAccessibilityTraitToggle;
 }
 
 - (void)chooseBackground {
+    if (self.toggleable && self.selected && self.accentColor && self.accentInkColor) {
+        self.backgroundColor = self.accentColor;
+        self.tintColor = self.accentInkColor;
+        [self setTitleColor:self.tintColor forState:UIControlStateNormal];
+        return;
+    }
     if (self.selected || self.highlighted) {
         self.backgroundColor = self.highlightedColor;
     } else {
@@ -82,6 +88,16 @@ extern UIAccessibilityTraits UIAccessibilityTraitToggle;
 
 - (void)setKeyAppearance:(UIKeyboardAppearance)keyAppearance {
     _keyAppearance = keyAppearance;
+    [self chooseBackground];
+}
+
+- (void)setAccentColor:(UIColor *)accentColor {
+    _accentColor = accentColor;
+    [self chooseBackground];
+}
+
+- (void)setAccentInkColor:(UIColor *)accentInkColor {
+    _accentInkColor = accentInkColor;
     [self chooseBackground];
 }
 

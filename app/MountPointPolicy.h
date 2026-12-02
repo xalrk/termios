@@ -80,4 +80,28 @@ static inline enum mount_point_class mount_point_classify(const char *path, cons
     return MOUNT_POINT_NEEDS_WARNING;
 }
 
+// What a launch or a refresh does with the mount point of a Files folder or
+// of the shared folder. A bind mount leaves a host symbolic link at its mount
+// point in the root filesystem, and that link stays there between launches;
+// a path below it reaches the folder without the bind table, so without its
+// read-only flag and also in safe mode. So the point is bound only when the
+// folder can be used now and safe mode is off; in every other case the link
+// is parked (replaced by an empty directory) until a later bind.
+enum mount_source_state {
+    MOUNT_SOURCE_READY,   // resolved and reachable
+    MOUNT_SOURCE_PENDING, // still being resolved (a slow or offline provider)
+    MOUNT_SOURCE_FAILED,  // cannot be resolved, reached or mounted there
+};
+
+enum mount_point_action {
+    MOUNT_POINT_BIND,
+    MOUNT_POINT_PARK,
+};
+
+static inline enum mount_point_action mount_point_launch_action(bool safe_mode, enum mount_source_state state) {
+    if (safe_mode || state != MOUNT_SOURCE_READY)
+        return MOUNT_POINT_PARK;
+    return MOUNT_POINT_BIND;
+}
+
 #endif

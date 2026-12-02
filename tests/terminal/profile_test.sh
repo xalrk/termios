@@ -40,6 +40,32 @@ check "stale file" "$( [ -e "$dir/session-999999" ] && echo kept || echo removed
 check "live file" "$( [ -e "$dir/session-$$" ] && echo kept || echo removed)" "kept"
 rm -f "$dir/session-$$"
 
+# A start command (Open Terminal with Command) runs once, in the start
+# directory, and its file is removed; text that is not shell code for the
+# profile itself stays data.
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" START="$dir/start dir" sh -c '
+	printf "echo \"ran in \$(pwd)\"; termios_key=leak\n" > "$TERMIOS_SESSION_DIR/command-$$"
+	printf "TERMIOS_START_DIR=%s\nTERMIOS_START_COMMAND=%s\n" "$START" "$TERMIOS_SESSION_DIR/command-$$" \
+		> "$TERMIOS_SESSION_DIR/session-$$"
+	. "$1"
+	[ -e "$TERMIOS_SESSION_DIR/command-$$" ] && echo kept || echo removed
+	printf "%s" "${termios_key-unset}"' sh "$profile")
+check "start command" "$got" "ran in $dir/start dir
+removed
+unset"
+
+# A start command path outside the session directory is ignored.
+printf 'echo outside\n' > "$dir/elsewhere"
+got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
+	printf "TERMIOS_START_COMMAND=%s\n" "$2" > "$TERMIOS_SESSION_DIR/session-$$"
+	. "$1"' sh "$profile" "$dir/elsewhere")
+check "start command elsewhere" "$got" ""
+
+# Stale command files of finished sessions are removed too.
+printf 'echo x\n' > "$dir/command-999999"
+env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '. "$1"' sh "$profile"
+check "stale command file" "$( [ -e "$dir/command-999999" ] && echo kept || echo removed)" "removed"
+
 # No session file: nothing breaks, nothing is left in the environment.
 got=$(env -i PATH="$PATH" TERMIOS_SESSION_DIR="$dir" sh -c '
 	. "$1"

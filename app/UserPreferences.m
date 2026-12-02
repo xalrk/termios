@@ -6,6 +6,7 @@
 //
 
 #import "UserPreferences.h"
+#import "TerminalColors.h"
 #import "fs/proc/ish.h"
 
 // IMPORTANT: If you add a constant here and expose it via UserPreferences,
@@ -19,6 +20,9 @@ static NSString *const kPreferenceOverrideControlSpaceKey = @"Override Control S
 static NSString *const kPreferenceFontFamilyKey = @"Font Family";
 static NSString *const kPreferenceFontSizeKey = @"Font Size";
 static NSString *const kPreferenceThemeKey = @"ModernTheme";
+// Set once a theme is picked in Settings or written by a guest program.
+static NSString *const kPreferenceThemeChosenKey = @"Theme Chosen";
+static NSString *const kPreferenceAccentKey = @"Accent";
 static NSString *const kPreferenceDisableDimmingKey = @"Disable Dimming";
 NSString *const kPreferenceLaunchCommandKey = @"Init Command";
 NSString *const kPreferenceBootCommandKey = @"Boot Command";
@@ -140,7 +144,7 @@ static bool user_default_guest_writable_impl(const char *name) {
     NSString *key = [NSString stringWithUTF8String:name];
     return key != nil && [@[kPreferenceFontFamilyKey, kPreferenceFontSizeKey, kPreferenceThemeKey,
             kPreferenceColorSchemeKey, kPreferenceCursorStyleKey, kPreferenceBlinkCursorKey,
-            @"Key Bar"] containsObject:key];
+            kPreferenceAccentKey, @"Key Bar"] containsObject:key];
 }
 
 // TODO: Move these to Linux
@@ -186,7 +190,8 @@ bool (*user_default_guest_writable)(const char *name);
             kPreferenceCursorStyleKey: @(CursorStyleBlock),
             kPreferenceHideStatusBarKey: @(NO),
             kPreferenceColorSchemeKey: @(ColorSchemeMatchSystem),
-            kPreferenceThemeKey: @"xterm",
+            kPreferenceThemeKey: @TERMINAL_THEME_DEFAULT,
+            kPreferenceAccentKey: @(terminal_accents[TERMINAL_ACCENT_DEFAULT].name),
             kHostnameOverrideKey: UIDevice.currentDevice.name,
         }];
         [_defaults registerDefaults:@{
@@ -215,6 +220,7 @@ bool (*user_default_guest_writable)(const char *name);
             @"hide_status_bar": kPreferenceHideStatusBarKey,
             @"color_scheme": kPreferenceColorSchemeKey,
             @"theme": kPreferenceThemeKey,
+            @"accent": kPreferenceAccentKey,
             @"hostname_override": kHostnameOverrideKey,
             @"key_bar": @"Key Bar",
         };
@@ -240,12 +246,14 @@ bool (*user_default_guest_writable)(const char *name);
             kPreferenceBlinkCursorKey: property(blinkCursor),
             kPreferenceHideStatusBarKey: property(hideStatusBar),
             kPreferenceColorSchemeKey: property(colorScheme),
+            kPreferenceAccentKey: property(accent),
             // This one is a little bit special, so it needs extra handling.
             // The backing property for this is intentionally underscored.
             kPreferenceThemeKey: @"userTheme",
         };
 #undef property
         
+        [self migrateTheme];
         [self updateTheme];
         
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateTheme:) name:ThemesUpdatedNotification object:nil];
@@ -425,9 +433,28 @@ bool (*user_default_guest_writable)(const char *name);
 }
 
 // MARK: theme
+// Setting the theme is a choice: from Settings, or from a guest program
+// through _setUserTheme:.
 - (void)setTheme:(Theme *)theme {
     _theme = theme;
     [_defaults setObject:theme.name forKey:kPreferenceThemeKey];
+    [_defaults setBool:YES forKey:kPreferenceThemeChosenKey];
+}
+
+// Earlier versions stored the theme name at every launch, so an install that
+// never picked a theme has "xterm", the old default, stored. That moves to
+// the Termios theme; any other stored theme was picked and stays. (Someone
+// who picked xterm itself picks it again once.)
+- (void)migrateTheme {
+    if ([_defaults boolForKey:kPreferenceThemeChosenKey])
+        return;
+    id stored = [_defaults objectForKey:kPreferenceThemeKey];
+    if (![stored isKindOfClass:NSString.class] || [stored isEqualToString:@TERMINAL_THEME_DEFAULT])
+        return;
+    if (strcmp(terminal_theme_effective_name([stored UTF8String], false), TERMINAL_THEME_DEFAULT) == 0)
+        [_defaults removeObjectForKey:kPreferenceThemeKey];
+    else
+        [_defaults setBool:YES forKey:kPreferenceThemeChosenKey];
 }
 
 // These are provided because user theme validation is done with strings
@@ -444,8 +471,9 @@ bool (*user_default_guest_writable)(const char *name);
     }
 }
 
+// A guest program may name only a theme that exists.
 - (BOOL)validateUserTheme:(id *)value error:(NSError **)error {
-    return [*value isKindOfClass:NSString.class];
+    return [*value isKindOfClass:NSString.class] && [Theme themeForName:*value includingDefaultThemes:YES] != nil;
 }
 
 - (void)updateTheme:(NSNotification *)notification {
@@ -455,21 +483,101 @@ bool (*user_default_guest_writable)(const char *name);
     [self updateTheme];
 }
 
+// Loads the stored theme without recording it as a choice.
 - (void)updateTheme {
-    [self _setUserTheme:[_defaults valueForKey:kPreferenceThemeKey]];
+    id stored = [_defaults objectForKey:kPreferenceThemeKey];
+    const char *name = terminal_theme_effective_name([stored isKindOfClass:NSString.class] ? [stored UTF8String] : NULL,
+                                                     [_defaults boolForKey:kPreferenceThemeChosenKey]);
+    Theme *theme = [Theme themeForName:@(name) includingDefaultThemes:YES] ?: Theme.defaultThemes.firstObject;
+    [self willChangeValueForKey:@"theme"];
+    _theme = theme;
+    [self didChangeValueForKey:@"theme"];
 }
 
+// The palette that matches the interface: the theme's dark palette when the
+// appearance is dark.
 - (Palette *)palette {
-    switch (self.colorScheme) {
-        case ColorSchemeMatchSystem:
-            return self.class.systemThemeIsDark ? self.theme.darkPalette : self.theme.lightPalette;
-        case ColorSchemeAlwaysDark:
-            return self.theme.darkPalette;
-        default:
-            NSAssert(NO, @"invalid color scheme");
-        case ColorSchemeAlwaysLight:
-            return self.theme.lightPalette;
-    }
+    return self.requestingDarkAppearance ? self.theme.darkPalette : self.theme.lightPalette;
+}
+
+// MARK: accent
+- (NSString *)accent {
+    id value = [_defaults objectForKey:kPreferenceAccentKey];
+    if ([value isKindOfClass:NSString.class] && terminal_accent_parse([value UTF8String]) >= 0)
+        return value;
+    return @(terminal_accents[TERMINAL_ACCENT_DEFAULT].name);
+}
+
+- (void)setAccent:(NSString *)accent {
+    [_defaults setObject:accent forKey:kPreferenceAccentKey];
+}
+
+- (BOOL)validateAccent:(id *)value error:(NSError **)error {
+    return [*value isKindOfClass:NSString.class] && terminal_accent_parse([*value UTF8String]) >= 0;
+}
+
++ (NSArray<NSString *> *)accentNames {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (int i = 0; i < TERMINAL_ACCENT_COUNT; i++)
+        [names addObject:@(terminal_accents[i].name)];
+    return names;
+}
+
++ (NSString *)labelForAccent:(NSString *)accent {
+    int index = terminal_accent_parse(accent.UTF8String);
+    return @(terminal_accents[index < 0 ? TERMINAL_ACCENT_DEFAULT : index].label);
+}
+
++ (NSString *)accentColor:(NSString *)accent background:(NSString *)background foreground:(NSString *)foreground {
+    return @(terminal_accent_color(terminal_accent_parse(accent.UTF8String), background.UTF8String, foreground.UTF8String));
+}
+
+// The accent for the app's controls, against the brand inks: dark ink and
+// light paper in light mode, light ink on the dark ink in dark mode.
++ (UIColor *)tintColorForAccent:(NSString *)accent {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
+        NSString *hex = [self accentColor:accent
+                               background:dark ? @TERMINAL_INK_DARK : @TERMINAL_PAPER_LIGHT
+                               foreground:dark ? @TERMINAL_INK_LIGHT : @TERMINAL_INK_DARK];
+        return [[UIColor alloc] ish_initWithHexString:hex];
+    }];
+}
+
+- (UIColor *)tintColor {
+    return [self.class tintColorForAccent:self.accent];
+}
+
+- (UIColor *)accentColorOnDarkBackground:(BOOL)dark {
+    return [[self.class tintColorForAccent:self.accent] resolvedColorWithTraitCollection:
+        [UITraitCollection traitCollectionWithUserInterfaceStyle:dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight]];
+}
+
+- (UIColor *)inkOnAccentOnDarkBackground:(BOOL)dark {
+    NSString *fill = [self.class accentColor:self.accent
+                                  background:dark ? @TERMINAL_INK_DARK : @TERMINAL_PAPER_LIGHT
+                                  foreground:dark ? @TERMINAL_INK_LIGHT : @TERMINAL_INK_DARK];
+    return [[UIColor alloc] ish_initWithHexString:@(terminal_ink_on(fill.UTF8String))];
+}
+
+- (CGFloat)accentFillAlpha {
+    int index = terminal_accent_parse(self.accent.UTF8String);
+    return terminal_accents[index < 0 ? TERMINAL_ACCENT_DEFAULT : index].fill_alpha;
+}
+
+// The accent's colours in the terminal: the cursor (unless the theme gives
+// one that differs from its foreground) and the translucent selection fill.
+// ANSI colours stay the theme's.
+- (NSDictionary<NSString *, NSString *> *)terminalColorsForPalette:(Palette *)palette {
+    int accent = terminal_accent_parse(self.accent.UTF8String);
+    const char *background = palette.backgroundColor.UTF8String;
+    const char *foreground = palette.foregroundColor.UTF8String;
+    NSString *cursor = palette.cursorColor;
+    if (cursor == nil || [cursor caseInsensitiveCompare:palette.foregroundColor] == NSOrderedSame)
+        cursor = @(terminal_accent_color(accent, background, foreground));
+    char selection[10];
+    terminal_selection_color(accent, background, foreground, selection);
+    return @{@"cursorColor": cursor, @"selectionColor": @(selection)};
 }
 
 // MARK: shouldDisableDimming
@@ -641,8 +749,11 @@ bool (*user_default_guest_writable)(const char *name);
     return NO;
 }
 
+// The Color Scheme setting picks light or dark (or follows the system), and
+// a theme that is always light or always dark overrides it.
 - (BOOL)requestingDarkAppearance {
-    return (self.class.systemThemeIsDark && !self.theme.appearance.darkOverride) || (!self.class.systemThemeIsDark && self.theme.appearance.lightOverride);
+    return terminal_colors_use_dark((int) self.colorScheme, self.class.systemThemeIsDark,
+                                    self.theme.appearance.lightOverride, self.theme.appearance.darkOverride);
 }
 
 - (UIUserInterfaceStyle)userInterfaceStyle {

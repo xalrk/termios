@@ -19,7 +19,8 @@ What this fork adds to ios-linuxkit:
 - [native programs](docs/NATIVE_PROGRAMS.md): iOS programs bundled with the app as frameworks run as guest commands;
 - [guest commands](docs/GUEST_COMMANDS.md): one command, `termios`, gives Linux programs links, notifications, sharing, dialogs, Shortcuts, media, device information, a web view and more;
 - a [guest permission policy](docs/GUEST_POLICY.md): a native broker decides what Linux programs may do on the phone and asks in native consent prompts;
-- [files in and out](docs/FILES.md): folders mounted from the Files app, import, export and the Inbox;
+- [files in and out](docs/FILES.md): the app's own folder in the Files app (On My iPhone > Termios), mounted at `/mnt/Termios`; folders mounted from the Files app, import, export and the Inbox;
+- [Shortcuts](docs/SHORTCUTS.md) in both directions: `termios shortcut` runs a shortcut from Linux, and the Run Command, Run Script File and Open Terminal with Command actions let shortcuts and automations run Linux commands (off until allowed in Settings);
 - [background work](docs/BACKGROUND.md): keep-alive, busy jobs and notifications that ask;
 - [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
 - [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;

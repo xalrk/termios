@@ -543,12 +543,14 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return status == errSecSuccess ? 0 : 1;
     }
     if (strcmp(action, "set") == 0) {
-        // The old value is deleted before the new one is added, so check
-        // first what would make the add fail: no passcode, or a locked phone.
+        // An existing value is replaced in place and never deleted first,
+        // so a failure leaves it as it was. Check first what makes the
+        // Keychain unusable, before reading a value: no passcode, or a
+        // locked phone.
         LAContext *check = [LAContext new];
         if (![check canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) {
             dprintf(stderr_fd, "%s: set a device passcode first; secrets need one\n", name);
-            return 1;
+            return GUEST_SECRET_EXIT_UNAVAILABLE;
         }
         __block BOOL unlocked = NO;
         guest_on_main(5, ^{
@@ -556,7 +558,7 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         });
         if (!unlocked) {
             dprintf(stderr_fd, "%s: the phone is locked\n", name);
-            return 1;
+            return GUEST_SECRET_EXIT_UNAVAILABLE;
         }
         NSData *value = nil;
         if (prompt || stdin_fd < 0) {
@@ -587,14 +589,19 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 CFRelease(error);
             return 1;
         }
-        SecItemDelete((__bridge CFDictionaryRef) query);
         NSMutableDictionary *item = [query mutableCopy];
         item[(__bridge id) kSecValueData] = value;
         item[(__bridge id) kSecAttrAccessControl] = (__bridge_transfer id) access;
-        OSStatus status = SecItemAdd((__bridge CFDictionaryRef) item, NULL);
+        NSDictionary *existing = [query copy];
+        OSStatus status = guest_secret_store(^int32_t {
+            return SecItemAdd((__bridge CFDictionaryRef) item, NULL);
+        }, ^int32_t {
+            return SecItemUpdate((__bridge CFDictionaryRef) existing,
+                    (__bridge CFDictionaryRef) @{(__bridge id) kSecValueData: value});
+        });
         if (status != errSecSuccess) {
-            dprintf(stderr_fd, "%s: %s\n", name, keychain_message(status).UTF8String);
-            return 1;
+            dprintf(stderr_fd, "%s: %s; nothing was changed\n", name, keychain_message(status).UTF8String);
+            return guest_secret_exit_status(status);
         }
         guest_print_json(stdout_fd, @{@"stored": @YES, @"name": secret, @"bytes": @(value.length)});
         return 0;

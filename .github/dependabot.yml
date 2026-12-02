@@ -1,0 +1,11 @@
+# Dependabot keeps the pinned GitHub Actions current. Nothing else is tracked:
+# the other manifests in this repository are test fixtures.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # Never propose a release that is less than a week old.
+    cooldown:
+      default-days: 7

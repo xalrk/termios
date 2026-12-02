@@ -61,6 +61,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Compact tabs above the terminal, shown when there is more than one session.
 @interface TerminalSessionStrip : UIView
 @property (weak, nullable) id<TerminalSessionsDelegate> delegate;
+// Fills the active tab, at accentFillAlpha; without it, the tint.
+@property (nonatomic, nullable) UIColor *accentColor;
+@property (nonatomic) CGFloat accentFillAlpha;
 - (void)showSessions:(NSArray<TerminalSession *> *)sessions active:(nullable TerminalSession *)active;
 @end
 

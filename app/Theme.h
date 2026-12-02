@@ -30,6 +30,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface Theme : NSObject
 @property(class, readonly) NSArray<Theme *> *defaultThemes;
 @property(class, readonly) NSArray<Theme *> *userThemes;
+// Where user themes are kept: Application Support/themes. Themes that earlier
+// versions kept in Documents move there on first use.
+@property(class, readonly) NSURL *themesDirectory;
 
 @property(readonly) NSString *name;
 @property(readonly) Palette *lightPalette;

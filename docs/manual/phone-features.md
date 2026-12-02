@@ -69,10 +69,18 @@ Termios itself. `xdg-open` is the same command, so programs that open a
 sign-in page in a browser work unchanged. `termios shortcut` switches to the
 Shortcuts app and back; only text comes back.
 
+The other way round, Shortcuts and automations run Linux commands with the
+Run Command, Run Script File and Open Terminal with Command actions that
+Termios adds to the Shortcuts app, once "Allow Shortcuts to run commands" is
+on in Settings > Permissions. A command run in the background is stopped
+after at most 15 seconds. [Shortcuts](../SHORTCUTS.md) has both directions
+and worked examples.
+
 ## Files
 
 | Task | Example |
 |---|---|
+| Use the folder the Files app shows as On My iPhone > Termios | `cp report.pdf /mnt/Termios/` |
 | Copy a file in from the Files app | `termios files --to ~/papers` |
 | Mount a folder from the Files app | `termios files -d` |
 | List or refresh mounts | `termios mounts refresh` |

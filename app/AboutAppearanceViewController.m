@@ -62,7 +62,7 @@ char *previewString = "# cat /proc/ish/colors\r\n"
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self updateTableAppearance];
-    [UserPreferences.shared observe:@[@"theme", @"fontSize", @"fontFamily", @"colorScheme"]
+    [UserPreferences.shared observe:@[@"theme", @"fontSize", @"fontFamily", @"colorScheme", @"accent"]
                             options:0 owner:self usingBlock:^(typeof(self) self) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self updateTableAppearance];
@@ -82,6 +82,14 @@ char *previewString = "# cat /proc/ish/colors\r\n"
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"recovery"]) {
         _terminal = [Terminal createPseudoTerminal:&_tty];
         [_terminal sendOutput:previewString length:(int)strlen(previewString)];
+        // Select "/proc/ish/colors" and draw the cursor solid, so the preview
+        // shows both in the theme and accent.
+        [_terminal observe:@[@"loaded"] options:NSKeyValueObservingOptionInitial owner:self usingBlock:^(typeof(self) self) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_terminal.loaded)
+                    [self->_terminal.webView evaluateJavaScript:@"exports.showPreviewMarks?.(6, 0, 16)" completionHandler:nil];
+            });
+        }];
     }
 #endif
 }
@@ -91,6 +99,7 @@ char *previewString = "# cat /proc/ish/colors\r\n"
 enum {
     PreviewSection,
     MainSection,
+    AccentSection,
     ColorSchemeSection,
     CursorSection,
     StatusBarSection,
@@ -105,6 +114,7 @@ enum {
     switch (section) {
         case PreviewSection: return 2;
         case MainSection: return 3;
+        case AccentSection: return 1;
         case ColorSchemeSection: return 3;
         case CursorSection: return 2;
         case StatusBarSection: return 1;
@@ -115,6 +125,7 @@ enum {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case PreviewSection: return @"Preview";
+        case AccentSection: return @"Accent";
         case ColorSchemeSection: return @"Color Scheme";
         case CursorSection: return @"Cursor";
         case StatusBarSection: return @"Status Bar";
@@ -125,6 +136,7 @@ enum {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case PreviewSection: return @"Change the color scheme used for the preview.";
+        case AccentSection: return @"Colors the cursor, the selection, buttons in Settings, latched keys on the key bar and the active tab. Programs' colors stay the theme's.";
         default: return nil;
     }
 }
@@ -150,6 +162,8 @@ enum {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == AccentSection)
+        return [self accentCell];
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:[self reuseIdentifierForIndexPath:indexPath] forIndexPath:indexPath];
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     
@@ -236,6 +250,77 @@ enum {
         case ColorSchemeSection:
             [UserPreferences.shared setColorScheme:indexPath.row];
     }
+}
+
+// Five round swatches and the name of the chosen accent. The swatches grow
+// with Dynamic Type and stay at least 44 points wide.
+- (UITableViewCell *)accentCell {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UserPreferences *prefs = UserPreferences.shared;
+    UITraitCollection *traits = self.traitCollection;
+    CGFloat size = MIN(60, MAX(44, [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledValueForValue:44
+                                                                       compatibleWithTraitCollection:traits]));
+    UIStackView *swatches = [UIStackView new];
+    swatches.axis = UILayoutConstraintAxisHorizontal;
+    swatches.distribution = UIStackViewDistributionEqualSpacing;
+    swatches.alignment = UIStackViewAlignmentCenter;
+    NSArray<NSString *> *names = UserPreferences.accentNames;
+    for (NSUInteger i = 0; i < names.count; i++) {
+        BOOL chosen = [names[i] isEqualToString:prefs.accent];
+        UIButton *swatch = [UIButton buttonWithType:UIButtonTypeCustom];
+        swatch.tag = (NSInteger) i;
+        swatch.backgroundColor = [UserPreferences tintColorForAccent:names[i]];
+        swatch.layer.cornerRadius = size / 2;
+        swatch.layer.borderWidth = chosen ? 3 : 1;
+        swatch.layer.borderColor = [(chosen ? UIColor.labelColor : UIColor.separatorColor) resolvedColorWithTraitCollection:traits].CGColor;
+        if (chosen) {
+            UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:size * 0.4 weight:UIImageSymbolWeightBold];
+            [swatch setImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:config] forState:UIControlStateNormal];
+            swatch.tintColor = [prefs inkOnAccentOnDarkBackground:traits.userInterfaceStyle == UIUserInterfaceStyleDark];
+        }
+        swatch.accessibilityLabel = [UserPreferences labelForAccent:names[i]];
+        swatch.accessibilityTraits = UIAccessibilityTraitButton | (chosen ? UIAccessibilityTraitSelected : 0);
+        [swatch addTarget:self action:@selector(accentChanged:) forControlEvents:UIControlEventPrimaryActionTriggered];
+        [swatch.widthAnchor constraintEqualToConstant:size].active = YES;
+        [swatch.heightAnchor constraintEqualToConstant:size].active = YES;
+        [swatches addArrangedSubview:swatch];
+    }
+    UILabel *name = [UILabel new];
+    name.text = [UserPreferences labelForAccent:prefs.accent];
+    name.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    name.adjustsFontForContentSizeCategory = YES;
+    name.textAlignment = NSTextAlignmentCenter;
+    name.numberOfLines = 0;
+    // The selected swatch already says its name to VoiceOver.
+    name.isAccessibilityElement = NO;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[swatches, name]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:stack];
+    UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+    ]];
+    return cell;
+}
+
+- (void)accentChanged:(UIButton *)sender {
+    NSArray<NSString *> *names = UserPreferences.accentNames;
+    if (sender.tag >= 0 && sender.tag < (NSInteger) names.count)
+        UserPreferences.shared.accent = names[(NSUInteger) sender.tag];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    // The swatch borders and checkmark are resolved for one appearance.
+    if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle ||
+        previousTraitCollection.preferredContentSizeCategory != self.traitCollection.preferredContentSizeCategory)
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:AccentSection] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)updateOtherControls {

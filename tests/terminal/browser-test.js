@@ -525,6 +525,23 @@ async function main() {
             await settle();
         });
 
+        await check('the settings preview keeps its selection across style updates', async () => {
+            await write(`${ESC}[2J${ESC}[H# cat /proc/ish/colors\r\n`);
+            await settle();
+            await devtools.evaluate('exports.showPreviewMarks(6, 0, 16)');
+            await settle();
+            expectEqual(await devtools.evaluate('exports.copy()'), '/proc/ish/colors', 'selection');
+            await devtools.evaluate(`exports.updateStyle({foregroundColor: '#ebeef0', backgroundColor: '#12141a',
+                cursorColor: '#3e8f7f', selectionColor: '#3e8f7f59'})`);
+            await settle();
+            expectEqual(await devtools.evaluate('exports.copy()'), '/proc/ish/colors', 'selection after a style update');
+            const errors = (await named('log')).filter((line) => /error|failed/i.test(line));
+            expectEqual(errors, [], 'logged errors');
+            await devtools.evaluate('exports.clearSelection()');
+            await write(`${ESC}[2J${ESC}[H`);
+            await settle();
+        });
+
         await check('application cursor mode is reported', async () => {
             await write(`${ESC}[?1h`);
             await waitFor('applicationCursor on', async () => (await props('applicationCursor')).includes(true));

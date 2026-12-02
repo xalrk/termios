@@ -19,6 +19,7 @@
 #import "ExceptionExfiltrator.h"
 #import "iOSFS.h"
 #import "SceneDelegate.h"
+#import "ShortcutsRun.h"
 #import "PasteboardDevice.h"
 #import "LocationDevice.h"
 #import "NSObject+SaneKVO.h"
@@ -77,10 +78,11 @@ static void logHostMemory(NSString *reason) {
 static void ios_handle_exit(struct task *task, int code) {
     // we are interested in init and in children of init
     // this is called with pids_lock as an implementation side effect, please do not cite as an example of good API design
-    if (task->parent != NULL && task->parent->parent != NULL)
+    struct task *leader = task->group != NULL ? task->group->leader : task; // by process, not by thread
+    struct task *parent = leader->parent;
+    pid_t pid = termios_exit_report_pid(leader->pid, parent ? parent->pid : 0, parent && parent->parent ? parent->parent->pid : 0);
+    if (pid == 0)
         return;
-    // pid should be saved now since task would be freed
-    pid_t pid = task->pid;
     NSLog(@"guest process pid %d exited with code %d", pid, code);
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:ProcessExitedNotification

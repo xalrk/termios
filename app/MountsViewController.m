@@ -70,8 +70,12 @@ static NSString *const kMountInfoRows[] = {@"Linux path", @"Folder", @"Location"
     switch (section) {
         case MountSectionInfo: return sizeof(kMountInfoRows) / sizeof(kMountInfoRows[0]);
         case MountSectionOptions: return 1;
-        default: return 3;
+        default: return self.builtin ? 2 : 3; // the shared folder cannot be removed
     }
+}
+
+- (BOOL)builtin {
+    return [self.mount[@"builtin"] boolValue];
 }
 
 - (NSString *)status {
@@ -112,6 +116,8 @@ static NSString *const kMountInfoRows[] = {@"Linux path", @"Folder", @"Location"
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == MountSectionOptions)
         return @"Linux programs cannot change the files in a read-only folder.";
+    if (section == MountSectionActions && self.builtin)
+        return @"This is Termios's own folder, shown in the Files app under On My iPhone > Termios. It is mounted at every launch and cannot be removed.";
     if (section == MountSectionActions)
         return @"Refresh asks iOS for access to every mounted folder again, for example after a drive was reconnected. Removing a mount does not change the folder.";
     return nil;
@@ -225,7 +231,7 @@ static NSString *const kMountInfoRows[] = {@"Linux path", @"Folder", @"Location"
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return YES;
+    return ![self.mounts[indexPath.row][@"builtin"] boolValue];
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -237,7 +243,7 @@ static NSString *const kMountInfoRows[] = {@"Linux path", @"Folder", @"Location"
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"External folders are mounted under /mnt/<short name>. Select one to make it read-only, refresh it or copy its path.";
+    return @"Termios's own folder, On My iPhone > Termios in the Files app, is always at /mnt/Termios. Other folders are mounted under /mnt/<short name>. Select one to make it read-only, refresh it or copy its path.";
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {

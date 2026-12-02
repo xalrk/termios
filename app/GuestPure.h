@@ -71,4 +71,55 @@ bool guest_parse_viewport(const char *text, int *width, int *height);
 // character; nil when unknown.
 NSDictionary *guest_key_event(NSString *name);
 
+// termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME. False
+// for a usage error: no name, more than one name, more than one input, or a
+// wait that is not a positive number of seconds.
+struct guest_shortcut_args {
+    const char *name;
+    const char *text;   // -i
+    const char *file;   // -f
+    bool clipboard;     // -p
+    double seconds;     // -w, or the default it is given
+};
+bool guest_shortcut_parse(int argc, char **argv, struct guest_shortcut_args *args);
+// The documented shortcuts://x-callback-url/run-shortcut URL for a run, with
+// x-success, x-cancel and x-error pointing at
+// termios://x-callback/shortcut/IDENTIFIER/OUTCOME.
+NSURL *guest_shortcut_url(NSString *name, NSString *input, bool clipboard, NSString *identifier);
+// The first bytes of text's UTF-8, at most limit, never cutting a character;
+// *cut says whether anything was left out.
+NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut);
+
+// termios secret set: stores a value without ever leaving the name without
+// one. add adds a new Keychain item; update replaces the value of the
+// existing one and is called only when add found it (errSecDuplicateItem).
+// A failed add or update leaves an existing value as it was; nothing is
+// deleted first. Returns the status of the last call.
+int32_t guest_secret_store(int32_t (^add)(void), int32_t (^update)(void));
+// The exit status for a Keychain status of guest_secret_store: 0 stored;
+// GUEST_SECRET_EXIT_UNAVAILABLE when the Keychain cannot be written now (the
+// phone is locked, or the item needs authentication that cannot be shown);
+// 1 for any other failure.
+#define GUEST_SECRET_EXIT_UNAVAILABLE 8
+int guest_secret_exit_status(int32_t status);
+
+// Copies iOS put in Documents/Inbox for an Open in that could not be
+// imported. Documents is the shared folder, which the user, the Files app and
+// guest programs also write, so the app deletes only copies it recorded
+// itself, and only while each is still the item it recorded.
+//
+// The identity of an item (from lstat): @"inode", @"size" and @"modified"
+// (seconds since 1970, with nanoseconds), all NSNumber.
+// A record: @"name" (one path component in Documents/Inbox), @"recorded"
+// (seconds since 1970) and the identity.
+NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate *now);
+// Decides the sweep. current maps each recorded name to the identity of
+// what is there now (absent: nothing). Returns the names to delete: records
+// at least keep_seconds old whose item is unchanged. *keep receives the
+// records to keep: younger ones whose item is unchanged. Records of items
+// that are gone or changed, and malformed records, are dropped, and their
+// items are never deleted.
+NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
+        NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep);
+
 #endif

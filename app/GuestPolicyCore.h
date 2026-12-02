@@ -64,6 +64,10 @@ enum guest_capability {
     GUEST_CAP_WEB_LOCAL,
     GUEST_CAP_WEB_REMOTE,
     GUEST_CAP_SERVE,
+    // Inbound: the Shortcuts actions that run guest commands, and those runs
+    // while the phone is locked.
+    GUEST_CAP_SHORTCUTS_RUN,
+    GUEST_CAP_SHORTCUTS_LOCKED,
     GUEST_CAP_COUNT,
 };
 

@@ -14,6 +14,10 @@
 
 - (void)startNewSession;
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid;
+// Opens a session whose login shell first runs command with sh, in directory
+// when it is not nil, and shows it. NO when the window holds the most
+// sessions it can or the session could not start.
+- (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(NSString *)directory;
 @property (readonly) NSUUID *sessionTerminalUUID; // 0 means invalid
 @property UISceneSession *sceneSession API_AVAILABLE(ios(13.0));
 

@@ -69,19 +69,30 @@ termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME
 ```
 
 Runs the shortcut called `NAME` in the Shortcuts app with the documented
-`shortcuts://x-callback-url/run-shortcut` URL, passing `TEXT`, or the contents
-of `FILE`, as text input. Input travels inside the URL and is limited to
-64 KiB; for more, write it to the clipboard and pass `-p`, which gives the
-shortcut the clipboard as its input:
+`shortcuts://x-callback-url/run-shortcut` URL and prints its text output.
+
+| Option | Effect |
+|---|---|
+| `-i TEXT` | Gives the shortcut `TEXT` as its input. |
+| `-f FILE` | Gives it the contents of `FILE` as text. |
+| `-p` | Gives it the clipboard as its input. |
+| `-w SECONDS` | Waits this long for the result (default 120). |
+| `--` | Ends the options, for a name that starts with `-`. |
+
+At most one of `-i`, `-f` and `-p` can be given, and exactly one name; options
+may come before or after it. Input travels inside the URL and is limited to
+64 KiB; for more, write it to the clipboard and pass `-p`:
 
 ```sh
 cat report.txt > /dev/clipboard && termios shortcut -p "Save Report"
 ```
 
- Shortcuts switches to the foreground
-while it runs and returns to Termios through the app's `termios://` URL scheme
-when it finishes. The command then prints the shortcut's text output, which
-Shortcuts returns as the `result` parameter of its success callback.
+Shortcuts comes to the foreground while the shortcut runs and returns to
+Termios through the app's `termios://` URL scheme when it finishes. The
+command then prints the shortcut's text output, which Shortcuts returns as
+the `result` parameter of its success callback. Termios has to be in the
+foreground when the command starts. Each run asks for the `shortcut`
+permission, per shortcut name ([permission policy](../GUEST_POLICY.md)).
 
 | Status | Meaning |
 |---|---|
@@ -91,13 +102,17 @@ Shortcuts returns as the `result` parameter of its success callback.
 | 3 | Termios was not in the foreground. |
 | 4 | No callback within `SECONDS` (default 120). |
 
-Only text output comes back. It is limited to 1 MiB, and when the guest's
+Only text output comes back. It is limited to 1 MiB, cut at a character
+boundary, and when the guest's
 stdout is a terminal, control characters other than newline and tab are
 removed, since the output can come from anywhere the shortcut fetched it.
 Callbacks with an outcome other than success, cancel or error are ignored. A shortcut that should return a result has to end
 with an action that outputs text, such as Stop and Output. While Shortcuts is
 in front, Termios keeps running only if `termios keepalive` is on; otherwise
 the waiting command resumes when Termios returns.
+
+The other direction, Shortcuts and automations running Linux commands, is
+described in [Shortcuts](../SHORTCUTS.md), with examples of both.
 
 ## termios install-ipa
 

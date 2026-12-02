@@ -1,14 +1,19 @@
-// Unit tests for the pure guest-command helpers (app/GuestPure.m). Built and
-// run on a Mac by .github/workflows/guest-commands-tests.yml:
+// Unit tests for the pure guest-command helpers (app/GuestPure.m) and the
+// Shortcuts actions' worker (app/ShortcutsRunPure.m). Built and run on a Mac
+// by .github/workflows/guest-commands-tests.yml:
 //   clang -fobjc-arc -Wno-missing-field-initializers -DGUEST_ARM64=1 -Iapp -framework Foundation \
-//       app/GuestPure.m app/GuestPolicyCore.c tests/guest-commands/unit.m -o unit && ./unit
+//       app/GuestPure.m app/GuestPolicyCore.c app/ShortcutsRunPure.m tests/guest-commands/unit.m -o unit && ./unit
 
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
+#include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#import <Security/SecBase.h>
 #import "GuestPure.h"
+#import "ShortcutsRun.h"
 
 static int failures, checks;
 
@@ -284,8 +289,352 @@ static void test_viewport_and_keys(void) {
     check(guest_key_event(@"NoSuchKey") == nil, "unknown key");
 }
 
+// --- termios shortcut ---
+
+static bool shortcut_parse(int argc, const char **argv, struct guest_shortcut_args *args) {
+    *args = (struct guest_shortcut_args) {.seconds = 120};
+    return guest_shortcut_parse(argc, (char **) argv, args);
+}
+
+static void test_shortcut_command(void) {
+    struct guest_shortcut_args a;
+    const char *plain[] = {"shortcut", "Backup"};
+    check(shortcut_parse(2, plain, &a) && !strcmp(a.name, "Backup") && a.text == NULL && a.file == NULL &&
+            !a.clipboard && a.seconds == 120, "shortcut: name only, default wait");
+    const char *text[] = {"shortcut", "-i", "hello world", "-w", "5", "Say It"};
+    check(shortcut_parse(6, text, &a) && !strcmp(a.name, "Say It") && !strcmp(a.text, "hello world") &&
+            a.seconds == 5, "shortcut: -i and -w");
+    const char *after[] = {"shortcut", "Say It", "-f", "notes.txt"};
+    check(shortcut_parse(4, after, &a) && !strcmp(a.file, "notes.txt"), "shortcut: options after the name");
+    const char *clip[] = {"shortcut", "-p", "Save"};
+    check(shortcut_parse(3, clip, &a) && a.clipboard, "shortcut: -p");
+    const char *dash[] = {"shortcut", "--", "-Odd Name"};
+    check(shortcut_parse(3, dash, &a) && !strcmp(a.name, "-Odd Name"), "shortcut: -- before a dashed name");
+    const char *none[] = {"shortcut"};
+    check(!shortcut_parse(1, none, &a), "shortcut: no name is a usage error");
+    const char *two[] = {"shortcut", "One", "Two"};
+    check(!shortcut_parse(3, two, &a), "shortcut: two names is a usage error");
+    const char *inputs[] = {"shortcut", "-i", "x", "-p", "Name"};
+    check(!shortcut_parse(5, inputs, &a), "shortcut: two inputs is a usage error");
+    const char *both[] = {"shortcut", "-i", "x", "-f", "y", "Name"};
+    check(!shortcut_parse(6, both, &a), "shortcut: -i with -f is a usage error");
+    const char *zero[] = {"shortcut", "-w", "0", "Name"};
+    check(!shortcut_parse(4, zero, &a), "shortcut: -w 0 is a usage error");
+    const char *word[] = {"shortcut", "-w", "soon", "Name"};
+    check(!shortcut_parse(4, word, &a), "shortcut: -w needs a number");
+    const char *missing[] = {"shortcut", "Name", "-i"};
+    check(!shortcut_parse(3, missing, &a), "shortcut: -i without a value");
+    const char *unknown[] = {"shortcut", "-x", "Name"};
+    check(!shortcut_parse(3, unknown, &a), "shortcut: unknown option");
+
+    NSURL *url = guest_shortcut_url(@"Log & Save", @"a=b&c?d #e", false, @"ID");
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSMutableDictionary *query = [NSMutableDictionary dictionary];
+    for (NSURLQueryItem *item in parts.queryItems)
+        query[item.name] = item.value;
+    check([parts.scheme isEqualToString:@"shortcuts"] && [parts.host isEqualToString:@"x-callback-url"] &&
+            [parts.path isEqualToString:@"/run-shortcut"], "shortcut URL: documented form");
+    check(parts.queryItems.count == 6 && [query[@"name"] isEqualToString:@"Log & Save"] &&
+            [query[@"input"] isEqualToString:@"text"] && [query[@"text"] isEqualToString:@"a=b&c?d #e"],
+            "shortcut URL: name and text survive encoding");
+    check([query[@"x-success"] isEqualToString:@"termios://x-callback/shortcut/ID/success"] &&
+            [query[@"x-cancel"] isEqualToString:@"termios://x-callback/shortcut/ID/cancel"] &&
+            [query[@"x-error"] isEqualToString:@"termios://x-callback/shortcut/ID/error"], "shortcut URL: callbacks");
+    NSURL *clipboard = guest_shortcut_url(@"N", nil, true, @"ID");
+    check([clipboard.query containsString:@"input=clipboard"] && ![clipboard.query containsString:@"text="],
+            "shortcut URL: clipboard input");
+    NSURL *bare = guest_shortcut_url(@"N", nil, false, @"ID");
+    check(![bare.query containsString:@"input="], "shortcut URL: no input");
+
+    bool cut = true;
+    check([guest_utf8_prefix(@"short", 10, &cut) isEqualToString:@"short"] && !cut, "UTF-8 prefix: under the limit");
+    check([guest_utf8_prefix(@"abcé", 4, &cut) isEqualToString:@"abc"] && cut,
+            "UTF-8 prefix: never splits a character");
+    check([guest_utf8_prefix(@"abéz", 4, &cut) isEqualToString:@"abé"] && cut,
+            "UTF-8 prefix: keeps a whole character at the limit");
+    check([guest_utf8_prefix(@"\U0001F600x", 2, &cut) isEqualToString:@""] && cut, "UTF-8 prefix: four-byte character");
+}
+
+// --- Shortcuts actions: the worker's pure parts ---
+
+static TermiosRunRequest *command_request(NSString *command) {
+    TermiosRunRequest *request = [TermiosRunRequest new];
+    request.action = TermiosRunActionCommand;
+    request.command = command;
+    return request;
+}
+
+static void test_run_requests(void) {
+    double timeout = -1;
+    NSError *error = nil;
+    TermiosRunRequest *request = command_request(@"echo hi; ls | wc -l");
+    check(termios_run_check(request, &timeout, &error) && timeout == TERMIOS_RUN_DEFAULT_TIMEOUT,
+            "run: default timeout");
+    check([termios_run_argv(request) isEqualToArray:@[@"/bin/sh", @"-c", @"echo hi; ls | wc -l"]],
+            "run: the command is one argument of the guest's sh");
+    request.timeout = 15;
+    check(termios_run_check(request, &timeout, &error) && timeout == 15, "run: the longest timeout");
+    request.timeout = 16;
+    check(!termios_run_check(request, &timeout, &error) && error.code == TermiosRunErrorInvalid &&
+            [error.localizedDescription containsString:@"Open Terminal with Command"], "run: timeout over the limit");
+    request.timeout = 0.5;
+    check(!termios_run_check(request, &timeout, &error), "run: timeout under a second");
+    request.timeout = NAN;
+    check(!termios_run_check(request, &timeout, &error), "run: timeout not a number");
+    request.timeout = 0;
+    check(!termios_run_check(command_request(@"  \n "), &timeout, &error), "run: empty command");
+    check(!termios_run_check(command_request(nil), &timeout, &error), "run: no command");
+    check(!termios_run_check(command_request(@"echo a\0b"), &timeout, &error), "run: NUL in the command");
+    NSString *large = [@"" stringByPaddingToLength:TERMIOS_RUN_COMMAND_LIMIT + 1 withString:@"x" startingAtIndex:0];
+    check(!termios_run_check(command_request(large), &timeout, &error), "run: command over 64 KiB");
+    request = command_request(@"pwd");
+    request.workingDirectory = @"src";
+    check(!termios_run_check(request, &timeout, &error), "run: relative working directory");
+    request.workingDirectory = @"/root/src\n/etc";
+    check(!termios_run_check(request, &timeout, &error), "run: line break in the working directory");
+    request.workingDirectory = @"/root/my src";
+    check(termios_run_check(request, &timeout, &error), "run: absolute working directory with a space");
+    request.standardInput = [NSMutableData dataWithLength:TERMIOS_RUN_INPUT_LIMIT + 1];
+    check(!termios_run_check(request, &timeout, &error), "run: input over 16 MiB");
+    check(termios_run_input_size_error(0) == nil && termios_run_input_size_error(16 << 20) == nil &&
+            termios_run_input_size_error(-1) == nil, "input size: up to 16 MiB, or unknown, passes");
+    check(termios_run_input_size_error((16 << 20) + 1).code == TermiosRunErrorInvalid &&
+            termios_run_input_size_error(2LL << 30) != nil, "input size: a larger file is refused before it is read");
+    check(termios_run_input_limit() == TERMIOS_RUN_INPUT_LIMIT, "input size: the limit for a bounded read");
+
+    TermiosRunRequest *script = [TermiosRunRequest new];
+    script.action = TermiosRunActionScript;
+    script.scriptPath = @"/root/bin/back up.sh";
+    script.arguments = @[@"--all", @"$(reboot)", @"two words"];
+    check(termios_run_check(script, &timeout, &error), "script: absolute path");
+    NSArray<NSString *> *argv = termios_run_argv(script);
+    check(argv.count == 7 && [argv[0] isEqualToString:@"/bin/sh"] && [argv[1] isEqualToString:@"-c"] &&
+            ![argv[2] containsString:@"back up"] && [argv[3] isEqualToString:@"/root/bin/back up.sh"] &&
+            [argv[5] isEqualToString:@"$(reboot)"] && [argv[6] isEqualToString:@"two words"],
+            "script: path and arguments stay separate arguments, outside the script text");
+    script.scriptPath = @"bin/backup.sh";
+    check(!termios_run_check(script, &timeout, &error), "script: relative path");
+    script.scriptPath = nil;
+    check(!termios_run_check(script, &timeout, &error), "script: no path");
+    script.scriptPath = @"/root/x";
+    NSMutableArray *many = [NSMutableArray array];
+    for (int i = 0; i <= TERMIOS_RUN_ARGUMENTS_LIMIT; i++)
+        [many addObject:@"a"];
+    script.arguments = many;
+    check(!termios_run_check(script, &timeout, &error), "script: too many arguments");
+
+    // The time limit: whatever the timeout and whatever came before the
+    // start, the wait plus the time kept for stopping the command stays
+    // within TERMIOS_RUN_TIME_LIMIT, safely under the 30 seconds of iOS.
+    check(TERMIOS_RUN_TIME_LIMIT <= 20 && TERMIOS_RUN_MAX_TIMEOUT + TERMIOS_RUN_STOP_RESERVE <= TERMIOS_RUN_TIME_LIMIT,
+            "deadline: the longest timeout and the stop reserve fit in the limit");
+    check(TERMIOS_RUN_DEFAULT_TIMEOUT <= TERMIOS_RUN_MAX_TIMEOUT, "deadline: the default is allowed");
+    check(termios_run_wait_seconds(15, 0) == 15, "deadline: the whole timeout when the start was immediate");
+    check(termios_run_wait_seconds(15, 3.5) == 11.5, "deadline: a slow start (boot, busy main thread) counts");
+    check(termios_run_wait_seconds(10, 12) == 0 && termios_run_wait_seconds(15, 40) == 0,
+            "deadline: nothing left, stop at once");
+    check(termios_run_wait_seconds(600, 0) == TERMIOS_RUN_TIME_LIMIT - TERMIOS_RUN_STOP_RESERVE,
+            "deadline: a timeout over the limit is cut");
+    check(termios_run_wait_seconds(NAN, 0) == TERMIOS_RUN_TIME_LIMIT - TERMIOS_RUN_STOP_RESERVE &&
+            termios_run_wait_seconds(5, -3) == 5 && termios_run_wait_seconds(5, NAN) == 5,
+            "deadline: odd values are bounded");
+    bool bounded = true;
+    for (double elapsed = 0; elapsed < 30; elapsed += 0.25) {
+        for (double limit = 1; limit <= TERMIOS_RUN_MAX_TIMEOUT; limit += 1) {
+            double wait = termios_run_wait_seconds(limit, elapsed);
+            if (wait < 0 || (wait > 0 && elapsed + wait + TERMIOS_RUN_STOP_RESERVE > TERMIOS_RUN_TIME_LIMIT + 1e-9))
+                bounded = false;
+        }
+    }
+    check(bounded, "deadline: the action ends within the limit for every start delay and timeout");
+
+    TermiosRunRequest *terminal = command_request(@"htop");
+    terminal.action = TermiosRunActionTerminal;
+    terminal.timeout = 600;
+    check(termios_run_check(terminal, &timeout, &error) && timeout == 0, "terminal: no time limit");
+
+    NSArray<NSString *> *environment = termios_run_environment(command_request(@"x"), @"/home/ann", @"ann",
+            @"Europe/Berlin");
+    check([environment containsObject:@"HOME=/home/ann"] && [environment containsObject:@"USER=ann"] &&
+            [environment containsObject:@"LOGNAME=ann"] && [environment containsObject:@"TZ=Europe/Berlin"] &&
+            [environment containsObject:@"TERM=dumb"] && [environment containsObject:@"LANG=C.UTF-8"] &&
+            [environment containsObject:@"TERMIOS_SHORTCUT_ACTION=run-command"], "environment: user, zone, action");
+    environment = termios_run_environment(script, @"relative", @"bad name", @"Bad Zone");
+    check([environment containsObject:@"HOME=/"] && [environment containsObject:@"USER=root"] &&
+            [environment indexOfObjectPassingTest:^BOOL(NSString *entry, NSUInteger i, BOOL *stop) {
+                return [entry hasPrefix:@"TZ="];
+            }] == NSNotFound && [environment containsObject:@"TERMIOS_SHORTCUT_ACTION=run-script"],
+            "environment: unusable values are replaced or left out");
+    for (NSString *entry in environment)
+        check([entry rangeOfString:@"="].location != NSNotFound && [entry rangeOfString:@"\n"].location == NSNotFound,
+                "environment: NAME=value on one line");
+
+    NSData *packed = termios_run_pack(@[@"/bin/sh", @"-c", @"echo"]);
+    check(packed.length == 8 + 3 + 5 + 1 && memcmp(packed.bytes, "/bin/sh\0-c\0echo\0\0", packed.length) == 0,
+            "pack: NUL-terminated strings and a final NUL");
+    check(termios_run_pack(@[]).length == 1, "pack: empty list");
+
+    check(termios_run_exit_status(0) == 0 && termios_run_exit_status(3 << 8) == 3 &&
+            termios_run_exit_status(255 << 8) == 255, "exit status: exit codes");
+    check(termios_run_exit_status(9) == 137 && termios_run_exit_status(15) == 143, "exit status: signals");
+
+    const char valid[] = "caf\xc3\xa9 \xe2\x82\xac";
+    check([termios_run_text([NSData dataWithBytes:valid length:strlen(valid)]) isEqualToString:@"café €"],
+            "text: UTF-8 kept");
+    const char invalid[] = "a\xff" "b\xc3" "c\xed\xa0\x80" "d\xf4\x90\x80\x80";
+    NSString *replaced = termios_run_text([NSData dataWithBytes:invalid length:strlen(invalid)]);
+    check([replaced hasPrefix:@"a�b�c"] && [replaced containsString:@"d"] &&
+            [replaced rangeOfString:@"�"].location != NSNotFound, "text: invalid bytes become U+FFFD");
+    const char cut[] = "ok\xe2\x82";
+    check([termios_run_text([NSData dataWithBytes:cut length:strlen(cut)]) isEqualToString:@"ok��"],
+            "text: a character cut at the end");
+    check([termios_run_text([NSData data]) isEqualToString:@""], "text: empty");
+
+    NSError *off = termios_run_denied_error(NO), *safe = termios_run_denied_error(YES);
+    check(off.code == TermiosRunErrorNotAllowed && [off.localizedDescription containsString:
+            @"Allow Shortcuts to run commands"], "gate: the error names the switch");
+    check(safe.code == TermiosRunErrorNotAllowed && [safe.localizedDescription containsString:@"safe mode"],
+            "gate: safe mode has its own error");
+    NSError *locked = termios_run_locked_error();
+    check(locked.code == TermiosRunErrorNotAllowed && [locked.localizedDescription containsString:@"Unlock"] &&
+            [locked.localizedDescription containsString:@"while the phone is locked"],
+            "gate: a locked phone has its own error, naming the switch");
+    NSError *late = termios_run_timeout_error(20, nil, nil);
+    check(late.code == TermiosRunErrorTimedOut && [late.localizedDescription containsString:@"20 seconds"] &&
+            [late.localizedDescription containsString:@"Open Terminal with Command"], "timeout: error says what to use");
+    check(![late.localizedDescription containsString:@"before it was stopped"], "timeout: no output, no output part");
+    NSMutableString *long_output = [NSMutableString string];
+    for (int i = 0; i < 1000; i++)
+        [long_output appendFormat:@"line %d\n", i];
+    NSError *partial = termios_run_timeout_error(15, long_output, @"warning: slow\n");
+    check([partial.localizedDescription containsString:@"line 999"] &&
+            ![partial.localizedDescription containsString:@"line 1\n"] &&
+            [partial.localizedDescription containsString:@"warning: slow"],
+            "timeout: the error ends with the last output of both streams");
+    check(partial.localizedDescription.length < 2 * TERMIOS_RUN_TIMEOUT_TAIL + 600, "timeout: the output part is bounded");
+
+    // Exit detection is by process: a threaded program whose last thread is
+    // not its first is reported under the process's pid. Threads made by
+    // clone(CLONE_THREAD) have the creating thread as their parent, so
+    // asking about the last thread itself (pid 57, parent 55, then init)
+    // missed the exit of process 55, whose parent is init (1, no parent).
+    check(termios_exit_report_pid(55, 1, 0) == 55, "exit: a child of init is reported by its process pid");
+    check(termios_exit_report_pid(1, 0, 0) == 1, "exit: init is reported");
+    check(termios_exit_report_pid(80, 55, 1) == 0, "exit: a grandchild of init is not reported");
+    check(termios_exit_report_pid(0, 0, 0) == 0, "exit: no process, nothing reported");
+    NSString *event = termios_run_event(TermiosRunActionCommand, 2, NO, 1.25);
+    check([event isEqualToString:@"run-command exit 2 after 1.2 s"] || [event isEqualToString:@"run-command exit 2 after 1.3 s"],
+            "log: action, status and duration");
+    check([termios_run_event(TermiosRunActionScript, 0, YES, 20) containsString:@"timeout, stopped"] &&
+            [termios_run_event(TermiosRunActionScript, -1, YES, 20) containsString:@"left running"],
+            "log: timeouts");
+}
+
+static void test_output_collector(void) {
+    int fds[2];
+    check(pipe(fds) == 0, "collector: pipe");
+    TermiosOutputCollector *collector = [[TermiosOutputCollector alloc] initWithFileDescriptor:fds[0] limit:1000];
+    [collector start];
+    char block[700];
+    memset(block, 'x', sizeof(block));
+    // More than the limit and more than a pipe buffer: the writer must never
+    // block, whatever is dropped.
+    for (int i = 0; i < 200; i++)
+        check(write(fds[1], block, sizeof(block)) == (ssize_t) sizeof(block), "collector: writer not blocked");
+    close(fds[1]);
+    check([collector waitForEndOfFile:5], "collector: end of file");
+    check(collector.data.length == 1000 && collector.truncated, "collector: keeps the limit, marks the rest");
+    [collector stop];
+
+    check(pipe(fds) == 0, "collector: second pipe");
+    collector = [[TermiosOutputCollector alloc] initWithFileDescriptor:fds[0] limit:1000];
+    [collector start];
+    check(write(fds[1], "abc", 3) == 3, "collector: small write");
+    // The writer keeps the pipe open, as a program left in the background
+    // would: no end of file, and stop still returns.
+    check(![collector waitForEndOfFile:0.3], "collector: no end of file while a writer is open");
+    [collector stop];
+    check([collector.data isEqualToData:[NSData dataWithBytes:"abc" length:3]] && !collector.truncated,
+            "collector: what came before stop");
+    check(write(fds[1], "z", 1) < 0, "collector: stop closed the read end");
+    close(fds[1]);
+}
+
+// The Inbox sweep deletes only copies the app recorded, and only while each
+// is the item it recorded.
+static void test_inbox_sweep(void) {
+    NSDate *now = [NSDate dateWithTimeIntervalSince1970:1000000];
+    NSTimeInterval week = 7 * 24 * 60 * 60;
+    NSDictionary *a = @{@"inode": @1, @"size": @10, @"modified": @5.5};
+    NSDictionary *b = @{@"inode": @2, @"size": @20, @"modified": @6.0};
+    NSDictionary *old_a = guest_inbox_record(@"a.pdf", a, [now dateByAddingTimeInterval:-week - 1]);
+    NSDictionary *old_b = guest_inbox_record(@"b.pdf", b, [now dateByAddingTimeInterval:-week - 1]);
+    NSDictionary *new_a = guest_inbox_record(@"c.pdf", a, [now dateByAddingTimeInterval:-60]);
+    check(old_a != nil && [old_a[@"name"] isEqualToString:@"a.pdf"], "inbox: a record");
+    check(guest_inbox_record(@"../x", a, now) == nil, "inbox: no record of a path outside Inbox");
+    check(guest_inbox_record(@"x/y", a, now) == nil, "inbox: no record of a nested path");
+    check(guest_inbox_record(@"x", @{@"inode": @1}, now) == nil, "inbox: no record without an identity");
+
+    NSArray<NSDictionary *> *keep = nil;
+    NSArray<NSString *> *expired = guest_inbox_expired(@[old_a, new_a], @{@"a.pdf": a, @"c.pdf": a}, now, week, &keep);
+    check([expired isEqualToArray:@[@"a.pdf"]], "inbox: an old unchanged copy is deleted");
+    check(keep.count == 1 && [keep[0][@"name"] isEqualToString:@"c.pdf"], "inbox: a recent copy is kept");
+
+    // Unrecorded items are never in the answer, whatever is in Inbox.
+    expired = guest_inbox_expired(@[], @{@"notes.txt": a, @"results": b}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: nothing unrecorded is deleted");
+
+    // A recorded name that now holds another item (replaced, edited, or a
+    // folder of the user's) is left alone and forgotten.
+    NSDictionary *changed = @{@"inode": @1, @"size": @11, @"modified": @5.5};
+    expired = guest_inbox_expired(@[old_a, old_b], @{@"a.pdf": changed, @"b.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: a changed or replaced item is not deleted");
+    expired = guest_inbox_expired(@[old_a], @{}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: a record of a removed item is dropped");
+
+    // Malformed records are dropped; a newer record of a name replaces an
+    // older one.
+    NSArray *bad = @[@"x", @{@"name": @"../../Library", @"recorded": @0, @"inode": @1, @"size": @10, @"modified": @5.5},
+            @{@"name": @"a.pdf", @"inode": @1, @"size": @10, @"modified": @5.5}];
+    expired = guest_inbox_expired(bad, @{@"a.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: malformed records are ignored");
+    NSDictionary *again_a = guest_inbox_record(@"a.pdf", a, [now dateByAddingTimeInterval:-60]);
+    expired = guest_inbox_expired(@[old_a, again_a], @{@"a.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 1, "inbox: a newer record of a name counts");
+}
+
+// termios secret set never leaves a name without a value: a failed add or
+// update changes nothing, and there is no delete to fail after.
+static void test_secret_store(void) {
+    __block int adds = 0, updates = 0;
+    __block bool stored = true; // an old value exists
+    int32_t status = guest_secret_store(^int32_t { adds++; return errSecInteractionNotAllowed; },
+            ^int32_t { updates++; return errSecSuccess; });
+    check(status == errSecInteractionNotAllowed && adds == 1 && updates == 0 && stored,
+            "secret: a failing add (locked phone) leaves the old value and stops");
+    check(guest_secret_exit_status(status) == GUEST_SECRET_EXIT_UNAVAILABLE, "secret: a locked Keychain has its own status");
+    adds = updates = 0;
+    status = guest_secret_store(^int32_t { adds++; return errSecDuplicateItem; },
+            ^int32_t { updates++; return errSecInteractionNotAllowed; });
+    check(status == errSecInteractionNotAllowed && adds == 1 && updates == 1 && stored,
+            "secret: an existing value is updated in place; a failing update leaves it");
+    check(guest_secret_exit_status(status) == GUEST_SECRET_EXIT_UNAVAILABLE, "secret: a failing update while locked");
+    status = guest_secret_store(^int32_t { return errSecDuplicateItem; }, ^int32_t { return errSecSuccess; });
+    check(status == errSecSuccess && guest_secret_exit_status(status) == 0, "secret: replaced");
+    adds = updates = 0;
+    status = guest_secret_store(^int32_t { adds++; return errSecSuccess; }, ^int32_t { updates++; return errSecSuccess; });
+    check(status == errSecSuccess && adds == 1 && updates == 0, "secret: a new name is added");
+    check(guest_secret_exit_status(errSecNotAvailable) == GUEST_SECRET_EXIT_UNAVAILABLE &&
+            guest_secret_exit_status(errSecUserCanceled) == 1 && guest_secret_exit_status(-34018) == 1,
+            "secret: other failures are status 1");
+}
+
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
+        test_shortcut_command();
+        test_run_requests();
+        test_output_collector();
         test_options();
         test_url_policy();
         test_text();
@@ -295,6 +644,8 @@ int main(void) {
         test_package();
         test_package_request();
         test_managed_decision();
+        test_inbox_sweep();
+        test_secret_store();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

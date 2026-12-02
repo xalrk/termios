@@ -117,6 +117,7 @@ static const struct {
     {"iOSFS.m", "do_mount(&iosfs,"},              // folders the user picked
     {"iOSFS.m", "fakefs_bind_mount(point."},      // folders the user picked
     {"iOSFS.m", "fakefs_bind_mount(mountPoint."}, // folders the user picked
+    {"iOSFS.m", "fakefs_bind_mount(SHARED_MOUNT_POINT."}, // the app's Documents folder
     {"SessionJournal.m", "do_mount(&realfs,"},    // /run/termios, being made export-only
     {"LinuxPTY.c", "do_mount(\"devpts\","},       // Linux-kernel variant
     {"LinuxRoot.c", "do_mount(fakefs_path,"},     // Linux-kernel variant

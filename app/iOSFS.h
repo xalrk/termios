@@ -20,6 +20,13 @@ void iosfs_clear_all_bookmarks(void); // for recovery
 // mountPoint (guest path), kind ("folder" or "file") and the NSNumbers
 // readOnly, mounted and renewed (the bookmark was stale and was replaced in
 // this launch), plus error (NSString) when the mount is not available.
+//
+// The first description is always the shared folder: the app's Documents
+// directory, shown in the Files app as On My iPhone > Termios and mounted at
+// SHARED_MOUNT_POINT at every launch. Its description also has builtin
+// (@YES); it cannot be removed, and only its read-only flag can change.
+#define SHARED_MOUNT_NAME @"Termios"
+#define SHARED_MOUNT_POINT @"/mnt/Termios"
 NSArray<NSDictionary<NSString *, id> *> *iosfs_external_folder_mounts(void);
 BOOL iosfs_add_external_folder_mount_url(NSURL *url, NSError **error);
 // mountPoint nil mounts at /mnt/NAME, with NAME made unique. A given mount

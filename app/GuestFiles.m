@@ -62,6 +62,7 @@ static NSDictionary *mount_json(NSDictionary<NSString *, id> *mount) {
         @"mounted": mount[@"mounted"],
         @"stale": mount[@"renewed"],
         @"error": mount[@"error"] ?: [NSNull null],
+        @"builtin": @([mount[@"builtin"] boolValue]),
     };
 }
 
@@ -526,7 +527,8 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     if (guest_wants_help(argc, argv)) {
         mounts_usage(stdout_fd, name);
         dprintf(stdout_fd, "Lists the folders and files mounted from the Files app as JSON, removes\n"
-                "one by name or mount point, or resolves every bookmark again.\n");
+                "one by name or mount point, or resolves every bookmark again. The shared\n"
+                "folder (On My iPhone > Termios, at /mnt/Termios) is always listed first.\n");
         return 0;
     }
     const char *action = argc >= 2 ? argv[1] : "list";
@@ -560,6 +562,7 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         char guest[MAX_PATH];
         NSString *path = argument_guest_path(argv[2], guest) ? guest_string(guest) : nil;
         __block NSString *removed = nil;
+        __block bool builtin = false;
         guest_on_main(MAIN_THREAD_SECONDS, ^{
             NSDictionary<NSString *, id> *match = nil;
             for (NSDictionary<NSString *, id> *mount in iosfs_external_folder_mounts()) {
@@ -570,9 +573,15 @@ int guest_mounts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 if (path != nil && [mount[@"mountPoint"] isEqualToString:path])
                     match = mount;
             }
-            if (match != nil && iosfs_remove_external_folder_mount(match[@"name"]))
+            builtin = [match[@"builtin"] boolValue];
+            if (match != nil && !builtin && iosfs_remove_external_folder_mount(match[@"name"]))
                 removed = match[@"name"];
         });
+        if (builtin) {
+            dprintf(stderr_fd, "%s: %s is the shared folder, which cannot be removed; Settings > Mounts can make "
+                    "it read-only\n", name, argv[2]);
+            return GUEST_EXIT_USAGE;
+        }
         if (removed == nil) {
             dprintf(stderr_fd, "%s: no mount named %s\n", name, argv[2]);
             return GUEST_EXIT_USAGE;

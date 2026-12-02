@@ -18,7 +18,8 @@ if [ -z "$TERM_PROGRAM_VERSION" ] && [ -r /proc/ish/version ]; then
 	[ -n "$TERM_PROGRAM_VERSION" ] && export TERM_PROGRAM_VERSION || unset TERM_PROGRAM_VERSION
 fi
 # Values the app hands a new session's login shell, which login does not
-# pass on: TZ, the app version and the directory to start in.
+# pass on: TZ, the app version, the directory to start in and a command to
+# run first (from the Open Terminal with Command action in Shortcuts).
 termios_session_dir=${TERMIOS_SESSION_DIR:-/run/termios-session}
 termios_session_file=$termios_session_dir/session-$$
 if [ -r "$termios_session_file" ]; then
@@ -27,14 +28,24 @@ if [ -r "$termios_session_file" ]; then
 		TZ) [ -z "$TZ" ] && export TZ="$termios_value" ;;
 		TERM_PROGRAM_VERSION) export TERM_PROGRAM_VERSION="$termios_value" ;;
 		TERMIOS_START_DIR) [ -d "$termios_value" ] && cd "$termios_value" ;;
+		TERMIOS_START_COMMAND) termios_start_command=$termios_value ;;
 		esac
 	done < "$termios_session_file"
 	rm -f "$termios_session_file"
 fi
+case "$termios_start_command" in
+"$termios_session_dir"/command-*)
+	if [ -f "$termios_start_command" ]; then
+		termios_command_text=$(cat "$termios_start_command")
+		rm -f "$termios_start_command"
+		sh -c "$termios_command_text"
+	fi ;;
+esac
 # Files for sessions whose shell never read them (a launch command that is
 # not a login shell) are dropped once their process is gone.
-for termios_stale in "$termios_session_dir"/session-*; do
-	[ -e "$termios_stale" ] || break
-	[ -d "/proc/${termios_stale##*session-}" ] || rm -f "$termios_stale" 2>/dev/null
+for termios_stale in "$termios_session_dir"/session-* "$termios_session_dir"/command-*; do
+	[ -e "$termios_stale" ] || continue
+	[ -d "/proc/${termios_stale##*-}" ] || rm -f "$termios_stale" 2>/dev/null
 done
-unset termios_session_dir termios_session_file termios_key termios_value termios_stale
+unset termios_session_dir termios_session_file termios_key termios_value termios_stale \
+	termios_start_command termios_command_text
