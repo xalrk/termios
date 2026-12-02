@@ -62,6 +62,9 @@ enum prof_counter {
     // Translations redone because a code fetch would have waited for
     // mem->lock writing while holding asbestos->lock.
     PROF_COMPILE_UPGRADE_RETRY,
+    // Time mem->lock is held for writing by mmap and munmap (arm64 calls).
+    PROF_MMAP_HOLD_NS,
+    PROF_MUNMAP_HOLD_NS,
     // Locked invalidations by cause: the dispatcher's written page, an
     // instruction-cache flush (ic ivau; flushes counts every call, the others
     // only those that took the lock), and the rest (kernel writes, munmap,

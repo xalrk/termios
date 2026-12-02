@@ -285,7 +285,13 @@ addr_t sys_mmap64(addr_t addr, addr_t len, dword_t prot, dword_t flags, fd_t fd_
         return _EINVAL;
 
     write_wrlock(&current->mem->lock);
+#ifdef ISH_PROFILE_COUNTERS
+    uint64_t held_from = prof_now_ns();
+#endif
     addr_t res = do_mmap(addr, len, prot, flags, fd_no, (dword_t)offset);
+#ifdef ISH_PROFILE_COUNTERS
+    prof_add(PROF_MMAP_HOLD_NS, prof_now_ns() - held_from);
+#endif
     write_wrunlock(&current->mem->lock);
     return res;
 }
@@ -310,7 +316,13 @@ int_t sys_munmap(addr_t addr, addr_t len) {
     if (len == 0)
         return _EINVAL;
     write_wrlock(&current->mem->lock);
+#ifdef ISH_PROFILE_COUNTERS
+    uint64_t held_from = prof_now_ns();
+#endif
     int err = pt_unmap_always(current->mem, PAGE(addr), pages);
+#ifdef ISH_PROFILE_COUNTERS
+    prof_add(PROF_MUNMAP_HOLD_NS, prof_now_ns() - held_from);
+#endif
     write_wrunlock(&current->mem->lock);
     if (err < 0)
         return _EINVAL;
