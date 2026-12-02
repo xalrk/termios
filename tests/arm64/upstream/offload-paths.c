@@ -58,6 +58,7 @@ static const struct {
     {"rel-link", "L", "refused"},
     {"rel-up", "../../a/item", "R/a/item"},
     {"rel-missing-dir", "nosuch/out", "="},
+    {"rel-new-in-dir", "../f/new.out", "refused"},
     {"rel-filter", "fps=30000/1001", "="},
     // A host link whose target the guest has a place for: the guest's own
     // file, never the host's.
