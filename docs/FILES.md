@@ -120,6 +120,10 @@ renamed, Termios replaces it with a new one and keeps the mount. A folder that
 cannot be reached at launch, such as one on a drive that is not connected,
 stays in the list with the reason, in the Mounts screen and in
 `termios mounts list`; `termios mounts refresh` tries again without a restart.
+Launch does not wait for a slow or offline provider: a folder whose bookmark
+is not resolved within about a second and a half is listed as unavailable
+(waiting for its provider), its mount point stays empty, and it is mounted as
+soon as the provider answers.
 
 Selecting a mount in the Mounts screen shows its Linux path, the folder, its
 location on the device and whether it is available, and offers a read-only
