@@ -1,11 +1,11 @@
 #!/bin/sh
-# Unit tests for termios-sshd and termios-session argument handling. POSIX sh,
-# no dependencies beyond ssh-keygen (key tests are skipped without it).
+# Unit tests for termios sshd and termios session (tools/inbound): argument
+# handling, configuration and keys, with stubs. POSIX sh and ssh-keygen.
 #
 #   sh tools/inbound/tests/unit.sh [SHELL]
 #
 # SHELL (default sh) runs the scripts under test, for example dash or
-# "busybox sh". Servers and tmux are replaced by stubs; nothing listens.
+# "busybox sh". The server, apk and tmux are stubs; nothing listens.
 
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,52 +16,58 @@ set -- $RUN_SHELL
 first=$(command -v "$1") || { echo "no shell: $1" >&2; exit 2; }
 shift
 RUN_SHELL="$first $*"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d) || exit 2
+trap 'stop_stub; rm -rf "${TMP:?}"' EXIT
 PASS=0
 FAIL=0
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+    echo "unit tests need ssh-keygen" >&2
+    exit 2
+fi
 
 # ---------------------------------------------------------------------------
-# Stubs on PATH.
+# Stubs on PATH. The sshd stub is a shell loop that the nc stub reports as
+# answering while its marker file exists; id reports root.
 
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/apk" <<'EOF'
 #!/bin/sh
 echo "apk $*" >> "$STUB_LOG"
 EOF
-cat > "$TMP/bin/dropbearkey" <<'EOF'
+cat > "$TMP/bin/id" <<'EOF'
 #!/bin/sh
-# -t TYPE -f FILE creates a key; -y -f FILE prints its public half.
-echo "dropbearkey $*" >> "$STUB_LOG"
-case "$1" in
-    -t) printf 'stub-private-key-material\n' > "$4" ;;
-    -y) echo 'Public key portion is:'
-        cat "$STUB_HOSTPUB"
-        echo 'Fingerprint: sha1!! 00:11' ;;
-esac
+case ${1-} in -u) echo 0 ;; -un) echo root ;; *) echo 'uid=0(root) gid=0(root)' ;; esac
 EOF
-cat > "$TMP/bin/dropbear" <<'EOF'
+cat > "$TMP/bin/sshd" <<'EOF'
 #!/bin/sh
-echo "dropbear $*" >> "$STUB_LOG"
-if [ -n "${STUB_DROPBEAR_RUN:-}" ]; then
-    trap 'echo dropbear-got-term >> "$STUB_LOG"; exit 0' TERM
-    while :; do sleep 1; done
-fi
-EOF
-cat > "$TMP/bin/ip" <<'EOF'
-#!/bin/sh
-# Interface listing as `ip -o -4 addr show` prints it, from $STUB_IP.
-[ -n "${STUB_IP:-}" ] || exit 1
+echo "sshd $*" >> "$STUB_LOG"
+cfg=; prev=
+for a; do [ "$prev" = -f ] && cfg=$a; prev=$a; done
 case " $* " in
-    *" dev "*) dev=$(printf '%s\n' "$*" | sed 's/.* dev \([^ ]*\).*/\1/')
-               printf '%s\n' "$STUB_IP" | awk -v d="$dev" '$2 == d' ;;
-    *) printf '%s\n' "$STUB_IP" ;;
+    *" -t "*) exit 0 ;;
+    *" -D "*) trap 'echo sshd-got-term >> "$STUB_LOG"; rm -f "$STUB_RUN"; exit 0' TERM
+              : > "$STUB_RUN"
+              while :; do sleep 1; done ;;
 esac
+pidfile=$(sed -n 's/^PidFile //p' "$cfg")
+(trap 'rm -f "$STUB_RUN"; exit 0' TERM; : > "$STUB_RUN"; while :; do sleep 1; done) < /dev/null > /dev/null 2>&1 &
+echo $! > "$pidfile"
 EOF
-cat > "$TMP/bin/fetch" <<'EOF'
+cat > "$TMP/bin/chown" <<'EOF'
 #!/bin/sh
-echo "fetch $*" >> "$STUB_LOG"
-cat "$STUB_FETCH_BODY"
+echo "chown $*" >> "$STUB_LOG"
+EOF
+cat > "$TMP/bin/nc" <<'EOF'
+#!/bin/sh
+[ -e "$STUB_RUN" ] && echo 'SSH-2.0-OpenSSH_stub'
+EOF
+cat > "$TMP/bin/termios-network" <<'EOF'
+#!/bin/sh
+[ -n "${STUB_NETWORK:-}" ] && printf '%s\n' "$STUB_NETWORK"
+EOF
+cat > "$TMP/bin/termios-clipboard" <<'EOF'
+#!/bin/sh
+[ "$1" = get ] && cat "$STUB_CLIPBOARD"
 EOF
 cat > "$TMP/bin/tmux" <<'EOF'
 #!/bin/sh
@@ -73,26 +79,27 @@ case "$1" in
 esac
 EOF
 chmod +x "$TMP/bin"/*
-# python3 is hidden so address discovery uses the ip stub only.
-mkdir -p "$TMP/nopy"
-for c in sh awk sed grep cat tr cut head tail mktemp chmod mkdir rm ls id wc sort printf env sleep \
-         ssh-keygen dirname basename setsid timeout nc kill touch date pwd; do
-    p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/nopy/$c" ;; esac
+# A reduced PATH: the stubs, then the tools the scripts use.
+mkdir -p "$TMP/tools"
+for c in sh awk sed grep cat tr cut head tail mktemp chmod mkdir mv rm ls wc sort printf env sleep \
+         ssh-keygen dirname basename setsid timeout kill touch date pwd; do
+    p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/tools/$c" ;; esac
 done
-PATH_UNDER_TEST=$TMP/bin:$TMP/nopy
-export STUB_LOG=$TMP/stub.log STUB_HOSTPUB=$TMP/hostpub STUB_FETCH_BODY=$TMP/fetched STUB_IP= STUB_TMUX_EXISTS=
+PATH_UNDER_TEST=$TMP/bin:$TMP/tools
+export STUB_LOG="$TMP/stub.log" STUB_RUN="$TMP/sshd.running" STUB_NETWORK= STUB_TMUX_EXISTS= \
+    STUB_CLIPBOARD="$TMP/clipboard"
 
 # ---------------------------------------------------------------------------
 # Harness.
 
-# run SCRIPT ARGS...: run with stdin from /dev/null and no controlling
-# terminal; sets OUT, ERR and RC.
+# run SCRIPT ARGS...: run with stdin from /dev/null (or $STDIN) and no
+# controlling terminal; sets OUT, ERR and RC.
 run() {
     local script=$1
     shift
     : > "$STUB_LOG"
-    env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERMIOS_SSHD_DIR="$TMP/state" \
-        TERMIOS_SSHD_FETCH=fetch TERM=xterm \
+    env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERMIOS_SSHD_DIR="$TMP/state" TERMIOS_SSHD_BIN="$TMP/bin/sshd" \
+        TERMIOS_SSHD_PASSWD="$TMP/passwd" TERMIOS_SSHD_SHADOW="$TMP/shadow" TERM=xterm \
         setsid $RUN_SHELL "$KIT/$script" "$@" < "${STDIN:-/dev/null}" > "$TMP/out" 2> "$TMP/err"
     RC=$?
     OUT=$(cat "$TMP/out")
@@ -112,179 +119,207 @@ expect_no() { case "$OUT$ERR" in *"$1"*) no ;; *) ok ;; esac; }
 expect_file() { grep -Fq -- "$2" "$1" 2>/dev/null && ok || no; }
 expect_nofile() { grep -Fq -- "$2" "$1" 2>/dev/null && no || ok; }
 
-reset_state() {
-    rm -rf "$TMP/state" "$TMP/home"
-    mkdir -p "$TMP/home"
-    chmod 755 "$TMP/home"
+stop_stub() {
+    [ -f "$TMP/state/server.pid" ] && kill "$(cat "$TMP/state/server.pid")" 2>/dev/null
+    rm -f "$STUB_RUN"
 }
 
-HAVE_KEYGEN=0
-command -v ssh-keygen >/dev/null 2>&1 && HAVE_KEYGEN=1
-if [ $HAVE_KEYGEN = 1 ]; then
-    ssh-keygen -q -t ed25519 -N '' -C laptop -f "$TMP/k1"
-    ssh-keygen -q -t ed25519 -N '' -C desktop -f "$TMP/k2"
-    ssh-keygen -q -t ed25519 -N '' -C host -f "$TMP/hostk"
-    cp "$TMP/hostk.pub" "$STUB_HOSTPUB"
-else
-    echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl host' > "$STUB_HOSTPUB"
-fi
+reset_state() {
+    stop_stub
+    rm -rf "${TMP:?}/state" "${TMP:?}/home" "${TMP:?}/devhome"
+    mkdir -p "$TMP/home" "$TMP/devhome"
+    chmod 755 "$TMP/home" "$TMP/devhome"
+    printf 'root:x:0:0:root:%s:/bin/sh\ndev:x:1000:1000::%s:/bin/sh\n' "$TMP/home" "$TMP/devhome" > "$TMP/passwd"
+    printf 'root:*::0:::::\ndev:!:20000:0:99999:7:::\n' > "$TMP/shadow"
+}
+
+ssh-keygen -q -t ed25519 -N '' -C laptop -f "$TMP/k1"
+ssh-keygen -q -t ed25519 -N '' -C desktop -f "$TMP/k2"
+ssh-keygen -q -t ed25519 -N '' -C phone -f "$TMP/k3"
+NETWORK='{"interfaces":{"lo0":{"up":true,"addresses":[{"family":"ipv4","address":"127.0.0.1"}]},
+ "en0":{"up":true,"loopback":false,"addresses":[{"family":"ipv6","address":"fe80::1"},{"family":"ipv4","address":"192.168.1.5"}]},
+ "utun4":{"addresses":[{"address":"100.101.102.103","family":"ipv4"}],"up":true},
+ "utun7":{"addresses":[{"address":"10.7.0.1","family":"ipv4"}],"up":true}},"path":{"status":"satisfied"}}'
 
 # ---------------------------------------------------------------------------
-# termios-sshd: commands and usage errors.
+# termios sshd: commands and usage errors.
 
 reset_state
 case_ 'sshd: no arguments is a usage error'; run termios-sshd; expect_rc 2; expect_err Usage
-case_ 'sshd: help'; run termios-sshd help; expect_rc 0; expect_out 'add-key'
+case_ 'sshd: help'; run termios-sshd help; expect_rc 0; expect_out 'add-key'; expect_out 'termios sshd'
 case_ 'sshd: -h'; run termios-sshd -h; expect_rc 0
 case_ 'sshd: unknown command'; run termios-sshd frobnicate; expect_rc 2; expect_err 'unknown command'
 case_ 'sshd: start before setup'; run termios-sshd start; expect_rc 1; expect_err 'not set up'
 case_ 'sshd: status before setup'; run termios-sshd status; expect_rc 4; expect_out 'Not set up'
 case_ 'sshd: start takes only --foreground'; run termios-sshd start now; expect_rc 2
 
-# Password authentication can never be switched on.
 for opt in --password --password-auth --allow-password --kbd-interactive --permit-root-login; do
-    case_ "sshd: setup refuses $opt"; run termios-sshd setup "$opt"; expect_rc 2; expect_err 'cannot be enabled'
+    case_ "sshd: setup refuses $opt"; run termios-sshd setup "$opt"; expect_rc 2; expect_err 'cannot be turned on'
 done
 case_ 'sshd: setup unknown option'; run termios-sshd setup --bogus; expect_rc 2
-
 for port in 22 1024 65536 99999 abc '' 8022x -1 0123456; do
     case_ "sshd: setup refuses port '$port'"; run termios-sshd setup --no-install --port "$port"; expect_rc 2; expect_err 'port'
 done
 case_ 'sshd: setup --port without value'; run termios-sshd setup --port; expect_rc 2
-case_ 'sshd: setup refuses an unknown server'; run termios-sshd setup --server telnetd; expect_rc 2; expect_err 'dropbear or openssh'
-for listen in 'eth0;rm' '999.1.1.1' '1.2.3' '-x' 'a b' '../x'; do
+for listen in 'eth0;rm' '999.1.1.1' '1.2.3' '-x' 'a b' '../x' en0 lan; do
     case_ "sshd: setup refuses listen '$listen'"; run termios-sshd setup --no-install --listen "$listen"; expect_rc 2; expect_err 'listen'
 done
-case_ 'sshd: setup with a missing interface'; STUB_IP='2: en0    inet 192.168.1.5/24 brd x'
-run termios-sshd setup --no-install --listen en9 -y; expect_rc 1; expect_err 'no IPv4 address'
-STUB_IP=
+for user in 'Root' 'a b' '-x' '../x'; do
+    case_ "sshd: setup refuses user '$user'"; run termios-sshd setup --no-install --user "$user"; expect_rc 2
+done
+case_ 'sshd: setup for an account that does not exist'; run termios-sshd setup --no-install --user nobody2; expect_rc 1
 
 # Listening beyond loopback asks first; without a terminal or -y it stops.
-reset_state
-case_ 'sshd: lan without confirmation'; run termios-sshd setup --no-install --listen lan
-expect_rc 1; expect_err 'WARNING'; expect_err 'pass -y'
-[ ! -f "$TMP/state/config" ] && ok || no
+STUB_NETWORK=$NETWORK
+for listen in all wifi vpn 192.0.2.7; do
+    reset_state
+    case_ "sshd: $listen without confirmation"; run termios-sshd setup --no-install --listen $listen
+    expect_rc 1; expect_err 'pass -y'
+    [ ! -f "$TMP/state/config" ] && ok || no
+done
+STUB_NETWORK=
 
-# Dropbear setup with stubs.
+# Setup on loopback: a key-only configuration, nothing started.
 reset_state
-case_ 'sshd: dropbear setup on loopback'; run termios-sshd setup --server dropbear --no-install
-expect_rc 0; expect_out 'Set up dropbear on 127.0.0.1 port 8022'; expect_out 'No authorized keys yet'
-expect_file "$TMP/state/config" 'SERVER=dropbear'
+case_ 'sshd: setup on loopback'; run termios-sshd setup
+expect_rc 0; expect_out 'The server is not running'; expect_out 'this phone only'; expect_out 'No authorized keys yet'
+expect_nofile "$STUB_LOG" 'apk add'
 expect_file "$TMP/state/config" 'LISTEN=loopback'
-expect_no 'stub-private-key-material'
-case_ 'sshd: setup keeps an existing host key'; run termios-sshd setup --server dropbear --no-install --port 2222
-expect_rc 0; expect_nofile "$STUB_LOG" 'dropbearkey -t'
+expect_file "$TMP/state/config" 'PORT=8022'
+for line in 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'AuthenticationMethods publickey' \
+            'PermitRootLogin prohibit-password' 'AllowUsers root' 'ListenAddress 127.0.0.1:8022' \
+            'Subsystem sftp internal-sftp' 'SetEnv PATH=/usr/local/sbin:/usr/local/bin:'; do
+    expect_file "$TMP/state/sshd_config" "$line"
+done
+expect_nofile "$STUB_LOG" 'sshd -f'
+[ ! -e "$STUB_RUN" ] && ok || no
+expect_no 'PRIVATE KEY'
+case_ 'sshd: host key is private'
+case $(ls -l "$TMP/state/ssh_host_ed25519_key" | cut -c1-10) in -rw-------) ok ;; *) no ;; esac
+fp=$(ssh-keygen -l -f "$TMP/state/ssh_host_ed25519_key.pub")
+case_ 'sshd: setup again keeps the host key and the choices'; run termios-sshd setup --no-install --port 2222
+expect_rc 0; [ "$(ssh-keygen -l -f "$TMP/state/ssh_host_ed25519_key.pub")" = "$fp" ] && ok || no
 expect_file "$TMP/state/config" 'PORT=2222'
+expect_file "$TMP/state/config" 'LISTEN=loopback'
+case_ 'sshd: status, stopped'; run termios-sshd status
+expect_rc 3; expect_out 'Reachable: nobody (stopped)'; expect_out 'ssh -p 2222 root@127.0.0.1'; expect_out 'SHA256:'
+expect_out 'termios ssh-ed25519 '; expect_no 'PRIVATE KEY'
+
+# Keys: a file, standard input, the clipboard; never a URL or a private key.
+case_ 'sshd: add-key from a file'; run termios-sshd add-key -y "$TMP/k1.pub"
+expect_rc 0; expect_out 'Added 1 key'; expect_out 'SHA256:'
+expect_file "$TMP/home/.ssh/authorized_keys" "$(cut -d' ' -f2 "$TMP/k1.pub")"
+case_ 'sshd: authorized_keys is private'
+case $(ls -l "$TMP/home/.ssh/authorized_keys" | cut -c1-10) in -rw-------) ok ;; *) no ;; esac
+case_ 'sshd: add-key skips a duplicate'; run termios-sshd add-key -y "$TMP/k1.pub"
+expect_rc 0; expect_out 'already authorized'
+[ "$(grep -c ssh-ed25519 "$TMP/home/.ssh/authorized_keys")" = 1 ] && ok || no
+case_ 'sshd: add-key asks without -y'; run termios-sshd add-key "$TMP/k2.pub"
+expect_rc 1; expect_err 'pass -y'; expect_nofile "$TMP/home/.ssh/authorized_keys" desktop
+case_ 'sshd: add-key from stdin'; STDIN=$TMP/k2.pub run termios-sshd add-key -y -
+expect_rc 0; expect_file "$TMP/home/.ssh/authorized_keys" desktop
+cp "$TMP/k3.pub" "$STUB_CLIPBOARD"
+case_ 'sshd: add-key from the clipboard'; run termios-sshd add-key -y --clipboard
+expect_rc 0; expect_file "$TMP/home/.ssh/authorized_keys" phone
+case_ 'sshd: add-key refuses a private key'; run termios-sshd add-key -y "$TMP/k1"
+expect_rc 1; expect_err 'private key'; expect_no "$(sed -n 2p "$TMP/k1")"
+cp "$TMP/k1" "$STUB_CLIPBOARD"
+case_ 'sshd: add-key refuses a private key on the clipboard'; run termios-sshd add-key -y --clipboard
+expect_rc 1; expect_err 'private key'
+for url in https://github.com/me.keys http://example.com/k ftp://x/y; do
+    case_ "sshd: add-key refuses $url"; run termios-sshd add-key -y "$url"; expect_rc 2; expect_err 'not fetched'
+done
+case_ 'sshd: add-key refuses --github'; run termios-sshd add-key --github octo; expect_rc 2; expect_err 'not fetched'
+case_ 'sshd: add-key with nothing usable'; printf 'not a key\nssh-ed25519 !!!\n' > "$TMP/junk"
+run termios-sshd add-key -y "$TMP/junk"; expect_rc 1; expect_err 'line 1'; expect_err 'no public keys'
+case_ 'sshd: add-key with a missing file'; run termios-sshd add-key -y "$TMP/nope.pub"; expect_rc 1
+case_ 'sshd: add-key two files'; run termios-sshd add-key a b; expect_rc 2
+case_ 'sshd: add-key file and clipboard'; run termios-sshd add-key --clipboard a; expect_rc 2
+case_ 'sshd: add-key unknown option'; run termios-sshd add-key --all; expect_rc 2
+
+case_ 'sshd: list-keys'; run termios-sshd list-keys
+expect_rc 0; expect_out 'laptop'; expect_out 'desktop'; expect_out 'phone'
+case_ 'sshd: remove-key needs a selector'; run termios-sshd remove-key; expect_rc 2
+case_ 'sshd: remove-key without a match'; run termios-sshd remove-key -y nobody; expect_rc 1
+case_ 'sshd: remove-key asks without -y'; run termios-sshd remove-key desktop; expect_rc 1
+expect_file "$TMP/home/.ssh/authorized_keys" desktop
+case_ 'sshd: remove-key by comment'; run termios-sshd remove-key -y desktop
+expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" desktop; expect_file "$TMP/home/.ssh/authorized_keys" laptop
+fp3=$(ssh-keygen -l -E sha256 -f "$TMP/k3.pub" | awk '{print $2}')
+case_ 'sshd: remove-key by fingerprint'; run termios-sshd remove-key -y "$fp3"
+expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" phone
+case_ 'sshd: remove-key by number'; run termios-sshd remove-key -y 1
+expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" laptop
+run termios-sshd add-key -y "$TMP/k1.pub"
+
+# Start, status and stop with the stub server.
+case_ 'sshd: start'; run termios-sshd start
+expect_rc 0; expect_out 'listening on 127.0.0.1 port 2222 (SSH-2.0-OpenSSH_stub)'; expect_out 'Reachable from: this phone only'
+expect_file "$STUB_LOG" "sshd -t -f $TMP/state/sshd_config"
+case_ 'sshd: start twice'; run termios-sshd start; expect_rc 0; expect_out 'already running'
+case_ 'sshd: status, running'; run termios-sshd status
+expect_rc 0; expect_out 'running (pid'; expect_out 'Reachable: this phone only'; expect_out 'Answers:   SSH-2.0'
+case_ 'sshd: stop'; run termios-sshd stop; expect_rc 0; expect_out 'Stopped sshd'
+run termios-sshd status; expect_rc 3
+
+# A configuration edited to allow passwords is reported.
+for bad in 'PasswordAuthentication yes' 'PermitRootLogin yes' 'Include /etc/ssh/sshd_config.d/*' 'KbdInteractiveAuthentication yes'; do
+    case_ "sshd: doctor flags '$bad'"
+    cp "$TMP/state/sshd_config" "$TMP/sshd_config.good"
+    echo "$bad" >> "$TMP/state/sshd_config"
+    run termios-sshd doctor; expect_rc 1; expect_out 'allows passwords'
+    cp "$TMP/sshd_config.good" "$TMP/state/sshd_config"
+done
+
+# Listen choices, with the phone's interfaces from termios network.
+STUB_NETWORK=$NETWORK
+case_ 'sshd: listen wifi'; run termios-sshd setup --no-install --listen wifi -y
+expect_rc 0; expect_err 'devices on the same Wi-Fi network (192.168.1.5)'; expect_file "$TMP/state/sshd_config" 'ListenAddress 192.168.1.5:2222'
+run termios-sshd status; expect_out 'ssh -p 2222 root@192.168.1.5'; expect_out 'when started: devices on the same Wi-Fi'
+case_ 'sshd: listen vpn picks the 100.64.0.0/10 address'; run termios-sshd setup --no-install --listen vpn -y
+expect_rc 0; expect_file "$TMP/state/sshd_config" 'ListenAddress 100.101.102.103:2222'
+case_ 'sshd: listen all lists every address'; run termios-sshd setup --no-install --listen all -y
+expect_rc 0; expect_err 'every network'; run termios-sshd status
+expect_out '@192.168.1.5'; expect_out '@100.101.102.103'; expect_no '@127.0.0.1'
+case_ 'sshd: start with the VPN gone'; run termios-sshd setup --no-install --listen vpn -y
+STUB_NETWORK='{"interfaces":{"en0":{"addresses":[{"family":"ipv4","address":"192.168.1.5"}]}}}'
+run termios-sshd start; expect_rc 1; expect_err 'no vpn address now'
+[ ! -e "$STUB_RUN" ] && ok || no
+STUB_NETWORK=
+case_ 'sshd: setup for vpn with no VPN warns and still sets up'; run termios-sshd setup --no-install --listen vpn -y
+expect_rc 0; expect_err 'start looks for it again'
+
 # Foreground mode for a supervisor: TERM reaches the server and the pid file
 # goes away.
+run termios-sshd setup --no-install --listen loopback
 case_ 'sshd: start --foreground stops cleanly on TERM'
 : > "$STUB_LOG"
-env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERMIOS_SSHD_DIR="$TMP/state" STUB_DROPBEAR_RUN=1 \
+env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERMIOS_SSHD_DIR="$TMP/state" TERMIOS_SSHD_BIN="$TMP/bin/sshd" \
+    TERMIOS_SSHD_PASSWD="$TMP/passwd" TERMIOS_SSHD_SHADOW="$TMP/shadow" \
     $RUN_SHELL "$KIT/termios-sshd" start --foreground > "$TMP/fg.out" 2>&1 < /dev/null &
 fg=$!
-i=0
-while ! grep -q 'dropbear -F -E -s -p 127.0.0.1:2222' "$STUB_LOG" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+while ! [ -e "$STUB_RUN" ] && kill -0 $fg 2>/dev/null; do sleep 0.1; done
 [ -s "$TMP/state/server.pid" ] && ok || no
 kill -TERM $fg
 wait $fg
 RC=$? OUT=$(cat "$TMP/fg.out") ERR=
 expect_rc 0; expect_out 'running in the foreground'
-expect_file "$STUB_LOG" dropbear-got-term
+expect_file "$STUB_LOG" sshd-got-term
 [ ! -e "$TMP/state/server.pid" ] && ok || no
-case_ 'sshd: start refuses unknown options'; run termios-sshd start --daemon; expect_rc 2
 
-case_ 'sshd: setup with missing packages'; run termios-sshd setup --server dropbear --port 2222
-if [ "$(id -u)" = 0 ]; then expect_rc 0; expect_file "$STUB_LOG" 'apk add'
-else expect_rc 1; expect_err 'install them as root with: apk add'; fi
-
-if [ $HAVE_KEYGEN = 1 ]; then
-    # OpenSSH setup writes a key-only sshd_config.
-    reset_state
-    case_ 'sshd: openssh setup'; run termios-sshd setup --no-install --server openssh --listen 192.0.2.7 --port 2200 -y
-    expect_rc 0; expect_err 'WARNING'; expect_out '192.0.2.7 port 2200'
-    for line in 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitEmptyPasswords no' \
-                'PermitRootLogin prohibit-password' 'ListenAddress 192.0.2.7:2200' 'Subsystem sftp internal-sftp' \
-                'SetEnv PATH=/usr/local/sbin:/usr/local/bin:'; do
-        expect_file "$TMP/state/sshd_config" "$line"
-    done
-    expect_no 'PRIVATE KEY'
-
-    # A hand-edited config that allows passwords is refused.
-    for bad in 'PasswordAuthentication yes' 'PermitRootLogin yes' 'Include /etc/ssh/sshd_config.d/*' 'KbdInteractiveAuthentication yes'; do
-        cp "$TMP/state/sshd_config" "$TMP/sshd_config.good"
-        echo "$bad" >> "$TMP/state/sshd_config"
-        case_ "sshd: start refuses '$bad'"; run termios-sshd start; expect_rc 1; expect_err 'refusing'
-        cp "$TMP/sshd_config.good" "$TMP/state/sshd_config"
-    done
-
-    case_ 'sshd: status for a fixed address, stopped'; run termios-sshd status
-    expect_rc 3; expect_out 'ssh -p 2200 '; expect_out '@192.0.2.7'; expect_out 'HostKeyAlias termios'
-    expect_out 'SHA256:'; expect_out 'termios ssh-ed25519 '; expect_no 'PRIVATE KEY'
-
-    # Every address listed when listening on all interfaces.
-    reset_state
-    STUB_IP='2: en0    inet 192.168.1.5/24 brd 192.168.1.255
-3: utun4    inet 100.101.102.103/32'
-    case_ 'sshd: status lists each address'; run termios-sshd setup --no-install --listen lan -y; expect_rc 0
-    run termios-sshd status; expect_out '@192.168.1.5'; expect_out '@100.101.102.103'; expect_err 'every network'
-    case_ 'sshd: listen on an interface'; run termios-sshd setup --no-install --listen utun4 -y
-    expect_rc 0; expect_out '100.101.102.103'; expect_file "$TMP/state/config" 'LISTEN=utun4'
-    STUB_IP=
-    case_ 'sshd: no addresses known'; run termios-sshd setup --no-install --listen lan -y
-    run termios-sshd status; expect_out 'PHONE-ADDRESS'
-
-    # Keys, with the default server.
-    reset_state
-    case_ 'sshd: OpenSSH is the default server'; run termios-sshd setup --no-install
-    expect_rc 0; expect_file "$TMP/state/config" 'SERVER=openssh'; expect_file "$TMP/state/sshd_config" 'PasswordAuthentication no'
-    case_ 'sshd: add-key from a file'; run termios-sshd add-key -y "$TMP/k1.pub"
-    expect_rc 0; expect_out 'Added 1 key'; expect_out 'SHA256:'
-    expect_file "$TMP/home/.ssh/authorized_keys" "$(cut -d' ' -f2 "$TMP/k1.pub")"
-    case_ 'sshd: authorized_keys is private'
-    case $(ls -l "$TMP/home/.ssh/authorized_keys" | cut -c1-10) in -rw-------) ok ;; *) no ;; esac
-    case_ 'sshd: add-key skips a duplicate'; run termios-sshd add-key -y "$TMP/k1.pub"
-    expect_rc 0; expect_out 'already authorized'
-    [ "$(grep -c ssh-ed25519 "$TMP/home/.ssh/authorized_keys")" = 1 ] && ok || no
-    case_ 'sshd: add-key asks without -y'; run termios-sshd add-key "$TMP/k2.pub"
-    expect_rc 1; expect_err 'pass -y'; expect_nofile "$TMP/home/.ssh/authorized_keys" desktop
-    case_ 'sshd: add-key from stdin'; STDIN=$TMP/k2.pub run termios-sshd add-key -y -
-    expect_rc 0; expect_file "$TMP/home/.ssh/authorized_keys" desktop
-    case_ 'sshd: add-key refuses a private key'; run termios-sshd add-key -y "$TMP/k1"
-    expect_rc 1; expect_err 'private key'
-    expect_no "$(sed -n 2p "$TMP/k1")"
-    case_ 'sshd: add-key with nothing usable'; printf 'not a key\nssh-ed25519 !!!\n' > "$TMP/junk"
-    run termios-sshd add-key -y "$TMP/junk"; expect_rc 1; expect_err 'line 1'; expect_err 'no public keys'
-    case_ 'sshd: add-key with a missing file'; run termios-sshd add-key -y "$TMP/nope.pub"; expect_rc 1
-    case_ 'sshd: add-key two files'; run termios-sshd add-key a b; expect_rc 2
-    case_ 'sshd: add-key unknown option'; run termios-sshd add-key --all; expect_rc 2
-    for user in 'bad/user' '-lead' 'a..b/c' 'x y' "$(printf 'a%.0s' $(seq 40))"; do
-        case_ "sshd: add-key refuses GitHub user '$user'"; run termios-sshd add-key --github "$user"; expect_rc 2
-    done
-    case_ 'sshd: add-key file and --github together'; run termios-sshd add-key --github octo "$TMP/k1.pub"; expect_rc 2
-    cut -d' ' -f1,2 "$TMP/k1.pub" > "$STUB_FETCH_BODY"
-    ssh-keygen -q -t ed25519 -N '' -f "$TMP/k3"; cut -d' ' -f1,2 "$TMP/k3.pub" >> "$STUB_FETCH_BODY"
-    case_ 'sshd: add-key --github'; run termios-sshd add-key -y --github Octo-Cat
-    expect_rc 0; expect_file "$STUB_LOG" 'fetch https://github.com/Octo-Cat.keys'
-    expect_out 'already authorized'; expect_out 'Added 1 key'
-    expect_file "$TMP/home/.ssh/authorized_keys" 'github:Octo-Cat'
-
-    case_ 'sshd: list-keys'; run termios-sshd list-keys
-    expect_rc 0; expect_out 'laptop'; expect_out 'desktop'; expect_out 'github:Octo-Cat'
-    case_ 'sshd: remove-key needs a selector'; run termios-sshd remove-key; expect_rc 2
-    case_ 'sshd: remove-key without a match'; run termios-sshd remove-key -y nobody; expect_rc 1
-    case_ 'sshd: remove-key asks without -y'; run termios-sshd remove-key desktop; expect_rc 1
-    expect_file "$TMP/home/.ssh/authorized_keys" desktop
-    case_ 'sshd: remove-key by comment'; run termios-sshd remove-key -y desktop
-    expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" desktop; expect_file "$TMP/home/.ssh/authorized_keys" laptop
-    fp=$(ssh-keygen -l -E sha256 -f "$TMP/k3.pub" | awk '{print $2}')
-    case_ 'sshd: remove-key by fingerprint'; run termios-sshd remove-key -y "$fp"
-    expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" 'github:Octo-Cat'
-    case_ 'sshd: remove-key by number'; run termios-sshd remove-key -y 1
-    expect_rc 0; expect_nofile "$TMP/home/.ssh/authorized_keys" laptop
-fi
+# A login account other than root.
+reset_state
+case_ 'sshd: setup --user dev'; run termios-sshd setup --no-install --user dev
+expect_rc 0; expect_out 'for dev'; expect_out 'password field changed'
+expect_file "$TMP/shadow" 'dev:*:'; expect_file "$TMP/shadow" 'root:*:'
+expect_file "$TMP/state/sshd_config" 'AllowUsers dev'; expect_file "$TMP/state/sshd_config" 'PermitRootLogin no'
+[ -d "$TMP/devhome/.ssh" ] && ok || no
+case_ 'sshd: add-key goes to that account'; run termios-sshd add-key -y "$TMP/k1.pub"
+expect_rc 0; expect_file "$STUB_LOG" "chown dev $TMP/devhome/.ssh"; expect_file "$TMP/devhome/.ssh/authorized_keys" laptop; [ ! -e "$TMP/home/.ssh/authorized_keys" ] && ok || no
+stop_stub
 
 # ---------------------------------------------------------------------------
-# termios-session.
+# termios session.
 
 case_ 'session: help'; run termios-session help; expect_rc 0; expect_out 'watch NAME'
 case_ 'session: unknown option'; run termios-session --bogus; expect_rc 2

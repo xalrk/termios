@@ -1,46 +1,45 @@
 #!/bin/sh
-# termios-sshd: run a key-only SSH server in the TermiOS guest so other
-# machines can log in, copy files and forward ports. See
+# termios sshd: a key-only OpenSSH server in the Termios guest, so another
+# computer can log in, copy files and forward ports. See
 # docs/INBOUND_ACCESS.md.
 #
-# State lives in /etc/termios-sshd (root) or ~/.config/termios-sshd, or in
-# $TERMIOS_SSHD_DIR when set. Private keys never leave that directory and are
-# never printed.
+# Nothing here starts the server except "termios sshd start". State lives in
+# /etc/termios-sshd (or $TERMIOS_SSHD_DIR); the private host key never leaves
+# it and is never printed.
 
 set -u
-PROG=termios-sshd
+PROG='termios sshd'
 DEFAULT_PORT=8022
-GITHUB_KEYS_URL=${TERMIOS_SSHD_GITHUB_URL:-https://github.com}
 
 usage() {
     cat <<EOF
 Usage: $PROG COMMAND [OPTIONS]
 
-Commands:
-  setup [--server openssh|dropbear] [--port PORT] [--listen WHERE] [--no-install] [-y]
-        Install the server (default OpenSSH), create host keys and write a
-        key-only config.
-        WHERE is loopback (default), lan (every interface), an IP address
-        or an interface name. PORT is 1025-65535 (default $DEFAULT_PORT).
-  start [--foreground]  Start the server. With --foreground it stays attached,
-                        logs to standard error and stops on TERM, for a
-                        service supervisor.
-  stop                  Stop the server.
+  setup [--port PORT] [--listen WHERE] [--user NAME] [--no-install] [-y]
+        Install OpenSSH, create the host key (once) and write a key-only
+        configuration. Does not start the server.
+        WHERE: loopback (default: this phone only), wifi (the Wi-Fi network),
+        vpn (the VPN, such as Tailscale), all (every network) or an address.
+        PORT: 1025-65535, default $DEFAULT_PORT. NAME: the account that logs in
+        (default root).
+  start [--foreground]  Start the server; --foreground stays attached and
+                        logs to standard error, for a supervisor.
+  stop                  Stop the server and end its sessions' connections.
   restart               Stop, then start.
-  status                Show state, host key fingerprints and how to connect.
-                        Exit status 0 running, 3 stopped, 4 not set up.
-  add-key [-y] [FILE|-] Add public keys from FILE or standard input.
-  add-key [-y] --github USER
-                        Add the public keys GitHub publishes for USER.
+  status                State, who can reach the server, host key and how
+                        to connect. Exit status 0 running, 3 stopped,
+                        4 not set up.
+  add-key [-y] [FILE|-] Authorize public keys from FILE or standard input.
+  add-key [-y] --clipboard
+                        Authorize the public key on the clipboard.
   list-keys             List authorized keys with their fingerprints.
   remove-key [-y] SELECTOR
-                        Remove keys by number (from list-keys), SHA256
-                        fingerprint or comment text.
+                        Remove keys by number, SHA256 fingerprint or comment.
   doctor                Check the installation and explain problems.
   help                  Show this help.
 
-Password authentication cannot be enabled. Exit status: 0 success, 1 failure
-or declined, 2 usage error.
+Password logins cannot be turned on. Keys are never fetched from a URL.
+Exit status: 0 success, 1 failure or declined, 2 usage error.
 EOF
 }
 
@@ -49,52 +48,53 @@ warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 die() { warn "$*"; exit 1; }
 usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit 2; }
 
-# ---------------------------------------------------------------------------
-# Paths and configuration
-
-user_name() { id -un 2>/dev/null || echo root; }
-user_home() {
-    if [ -n "${HOME:-}" ]; then printf '%s\n' "$HOME"; return; fi
-    awk -F: -v u="$(user_name)" '$1 == u {print $6}' /etc/passwd
-}
-
-state_dir() {
-    if [ -n "${TERMIOS_SSHD_DIR:-}" ]; then
-        printf '%s\n' "$TERMIOS_SSHD_DIR"
-    elif [ "$(id -u)" = 0 ]; then
-        printf '%s\n' /etc/termios-sshd
-    else
-        printf '%s/.config/termios-sshd\n' "$(user_home)"
-    fi
-}
-
-DIR=$(state_dir)
+DIR=${TERMIOS_SSHD_DIR:-/etc/termios-sshd}
 CONF=$DIR/config
+SSHD_CONFIG=$DIR/sshd_config
+HOST_KEY=$DIR/ssh_host_ed25519_key
 LOG=$DIR/server.log
 PIDFILE=$DIR/server.pid
-SSH_DIR=$(user_home)/.ssh
-AUTH_KEYS=$SSH_DIR/authorized_keys
+SSHD=${TERMIOS_SSHD_BIN:-/usr/sbin/sshd}
+# Other account files only for the unit tests.
+PASSWD=${TERMIOS_SSHD_PASSWD:-/etc/passwd}
+SHADOW=${TERMIOS_SSHD_SHADOW:-/etc/shadow}
 
-# conf_get KEY: print a value from the config file (KEY=value lines; the
-# file is parsed, never sourced).
+# conf_get KEY: a value from the config file (KEY=value lines; parsed, never
+# sourced).
 conf_get() {
     [ -f "$CONF" ] || return 1
     sed -n "s/^$1=//p" "$CONF" | tail -n 1
 }
 
-require_setup() {
+user_home() { awk -F: -v u="$1" '$1 == u {print $6; exit}' "$PASSWD"; }
+
+# load: read the configuration into PORT, LISTEN, LOGIN and the key paths.
+load() {
     [ -f "$CONF" ] || die "not set up yet; run: $PROG setup"
-    SERVER=$(conf_get SERVER)
     PORT=$(conf_get PORT)
     LISTEN=$(conf_get LISTEN)
     LOGIN=$(conf_get LOGIN)
-    case $SERVER in dropbear|openssh) ;; *) die "unknown server '$SERVER' in $CONF" ;; esac
     valid_port "$PORT" || die "invalid port '$PORT' in $CONF"
+    valid_user "$LOGIN" || die "invalid user '$LOGIN' in $CONF"
+    set_login "$LOGIN"
+}
+
+set_login() {
+    LOGIN=$1
+    HOME_DIR=$(user_home "$LOGIN")
+    [ -n "$HOME_DIR" ] || die "no account named $LOGIN"
+    SSH_DIR=$HOME_DIR/.ssh
+    AUTH_KEYS=$SSH_DIR/authorized_keys
 }
 
 valid_port() {
     case $1 in ''|*[!0-9]*) return 1 ;; esac
     [ "${#1}" -le 5 ] && [ "$1" -ge 1025 ] && [ "$1" -le 65535 ]
+}
+
+valid_user() {
+    case $1 in ''|-*|*[!a-z0-9_.-]*) return 1 ;; esac
+    [ "${#1}" -le 32 ]
 }
 
 is_ipv4() {
@@ -110,115 +110,92 @@ is_ipv6() {
     printf '%s\n' "$1" | grep -Eq '^[0-9A-Fa-f:.]+$'
 }
 
-valid_iface() { printf '%s\n' "$1" | grep -Eq '^[A-Za-z][A-Za-z0-9_.-]{0,14}$'; }
+is_loopback() { case $1 in 127.*|::1) return 0 ;; *) return 1 ;; esac; }
 
-# The address of an interface, through route-netlink (`ip`), which the
-# runtime offers only when started with ISH_NETLINK_STUB=1.
-iface_address() {
-    ip -o -4 addr show dev "$1" 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}'
+# 100.64.0.0/10, the shared address range Tailscale and similar VPNs use.
+is_cgnat() {
+    is_ipv4 "$1" || return 1
+    local a b
+    a=${1%%.*}
+    b=${1#*.}
+    b=${b%%.*}
+    [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]
 }
 
-# resolve_listen SPEC: print the address to bind for SPEC.
+# interfaces: "NAME ADDRESS" for each IPv4 address of the phone's interfaces,
+# from the app's termios network command, or route-netlink (ip) elsewhere.
+interfaces() {
+    local json
+    if json=$(termios-network 2>/dev/null) && [ -n "$json" ]; then
+        # Interface objects are the only ones opened by a quoted key, apart
+        # from "interfaces" and "path"; addresses follow their interface.
+        printf '%s\n' "$json" | tr -d ' \n\t' |
+            sed -e 's/"\([^"]*\)":{/\
+IFACE \1\
+/g' -e 's/"address":"\([^"]*\)"/\
+ADDR \1\
+/g' |
+            awk '$1 == "IFACE" {i = $2} $1 == "ADDR" && $2 ~ /^[0-9.]+$/ {print i, $2}'
+        return
+    fi
+    ip -o -4 addr show 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $2, $4}'
+}
+
+# resolve_listen SPEC: the address to bind for SPEC. Status 2 for an invalid
+# SPEC, 1 when the network it names is not there now.
 resolve_listen() {
     case $1 in
-        loopback|localhost) echo 127.0.0.1 ;;
-        lan|all|any) echo 0.0.0.0 ;;
+        loopback) echo 127.0.0.1 ;;
+        all) echo 0.0.0.0 ;;
+        wifi)
+            local a
+            a=$(interfaces | awk '$1 == "en0" {print $2; exit}')
+            [ -n "$a" ] || return 1
+            echo "$a" ;;
+        vpn)
+            local name a
+            interfaces | while read -r name a; do
+                is_cgnat "$a" && { echo "$a"; break; }
+            done | grep . ;;
         *)
             if is_ipv4 "$1" || is_ipv6 "$1"; then
                 printf '%s\n' "$1"
-            elif valid_iface "$1"; then
-                local a
-                a=$(iface_address "$1")
-                [ -n "$a" ] || return 1
-                printf '%s\n' "$a"
             else
                 return 2
-            fi
-            ;;
+            fi ;;
     esac
 }
 
-is_loopback() { case $1 in 127.*|::1|localhost|loopback) return 0 ;; *) return 1 ;; esac; }
-
-# Addresses other machines may use: interfaces when route-netlink answers,
-# otherwise the source address of the default route when Python is present.
-local_addresses() {
-    local found
-    found=$(ip -o -4 addr show 2>/dev/null | awk '$4 !~ /^127\./ {sub(/\/.*/, "", $4); print $2, $4}')
-    if [ -n "$found" ]; then
-        printf '%s\n' "$found"
-        return
-    fi
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -I -c '
-import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-try:
-    s.connect(("192.0.2.1", 9))
-    print("default", s.getsockname()[0])
-except OSError:
-    pass
-' 2>/dev/null
-    fi
+# reach SPEC ADDRESS: who can connect, in one line.
+reach() {
+    case $1 in
+        loopback) echo "this phone only (programs on it, including other apps)" ;;
+        wifi) echo "devices on the same Wi-Fi network ($2)" ;;
+        vpn) echo "devices on your VPN, such as your tailnet ($2)" ;;
+        all) echo "every network the phone is on: Wi-Fi, VPN, and cellular where the carrier lets connections in" ;;
+        *) if is_loopback "$2"; then echo "this phone only ($2)"; else echo "whoever can reach $2"; fi ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------
 # Keys
 
-host_key() {
-    case $SERVER in
-        dropbear) echo "$DIR/dropbear_ed25519_host_key" ;;
-        openssh) echo "$DIR/ssh_host_ed25519_key" ;;
-    esac
-}
-
-# Public half of the host key, one OpenSSH line.
-host_pubkey() {
-    local k
-    k=$(host_key)
-    [ -f "$k" ] || return 1
-    case $SERVER in
-        openssh) cat "$k.pub" ;;
-        dropbear) dropbearkey -y -f "$k" 2>/dev/null | grep -E '^(ssh-|ecdsa-)' ;;
-    esac
-}
-
-# fingerprints FILE: "BITS SHA256:... COMMENT (TYPE)" per key, through
-# ssh-keygen when present.
-fingerprints() {
-    if command -v ssh-keygen >/dev/null 2>&1; then
-        ssh-keygen -l -E sha256 -f "$1" 2>/dev/null
-    else
-        awk '{print "(install openssh-keygen for fingerprints)", $1, $NF}' "$1"
-    fi
-}
-
-# line_fingerprints: fingerprints of the key lines on standard input.
-line_fingerprints() {
-    local t
-    t=$(mktemp) || return 1
-    cat > "$t"
-    fingerprints "$t"
-    rm -f "$t"
-}
-
 KEY_TYPES='ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com'
 
-# key_blob LINE: the base64 key of an authorized_keys line, skipping options.
+fingerprints() { ssh-keygen -l -E sha256 -f "$1" 2>/dev/null; }
+
+# key_blob LINE: the base64 key of an authorized_keys line, after options.
 key_blob() {
     printf '%s\n' "$1" | awk -v types="^($KEY_TYPES)\$" '{for (i = 1; i < NF; i++) if ($i ~ types) {print $(i + 1); exit}}'
 }
 
-# valid_key_line LINE: a public key with a known type, checked by ssh-keygen
-# when present.
 valid_key_line() {
     [ -n "$(key_blob "$1")" ] || return 1
-    command -v ssh-keygen >/dev/null 2>&1 || return 0
-    local t
+    local t rc
     t=$(mktemp) || return 1
     printf '%s\n' "$1" > "$t"
     ssh-keygen -l -f "$t" >/dev/null 2>&1
-    local rc=$?
+    rc=$?
     rm -f "$t"
     return $rc
 }
@@ -227,6 +204,9 @@ ensure_ssh_dir() {
     mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR" || die "cannot create $SSH_DIR"
     [ -f "$AUTH_KEYS" ] || : > "$AUTH_KEYS" || die "cannot create $AUTH_KEYS"
     chmod 600 "$AUTH_KEYS"
+    if [ "$LOGIN" != root ]; then
+        chown "$LOGIN" "$SSH_DIR" "$AUTH_KEYS" || die "cannot give $SSH_DIR to $LOGIN"
+    fi
 }
 
 key_count() {
@@ -234,7 +214,7 @@ key_count() {
     grep -Ec "(^|[[:space:]])($KEY_TYPES)[[:space:]]" "$AUTH_KEYS"
 }
 
-# confirm QUESTION: yes from -y, otherwise ask on the terminal.
+# confirm QUESTION: yes with -y, otherwise ask on the terminal.
 confirm() {
     [ "$ASSUME_YES" = 1 ] && return 0
     # A subshell: a failed redirection on a special built-in ends the shell.
@@ -248,21 +228,8 @@ confirm() {
     case $answer in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
 }
 
-fetch_url() {
-    if [ -n "${TERMIOS_SSHD_FETCH:-}" ]; then
-        $TERMIOS_SSHD_FETCH "$1"
-    elif command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' --max-time 30 "$1"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -qO- -T 30 "$1"
-    else
-        warn "neither curl nor wget is installed"
-        return 1
-    fi
-}
-
 # ---------------------------------------------------------------------------
-# Server processes
+# The server
 
 server_pid() {
     [ -f "$PIDFILE" ] || return 1
@@ -273,178 +240,167 @@ server_pid() {
     printf '%s\n' "$pid"
 }
 
-# banner ADDRESS PORT: the server's identification line, if it answers.
+# banner ADDRESS: the server's identification line, if it answers.
 banner() {
     local a=$1
     [ "$a" = 0.0.0.0 ] && a=127.0.0.1
-    [ "$a" = :: ] && a=::1
-    (sleep 2) | timeout 10 nc "$a" "$2" 2>/dev/null | head -n 1 | tr -d '\r'
+    (sleep 2) | timeout 10 nc "$a" "$PORT" 2>/dev/null | head -n 1 | tr -d '\r'
 }
 
-sshd_config_path() { echo "$DIR/sshd_config"; }
-
 write_sshd_config() {
-    local addr=$1 cfg
-    cfg=$(sshd_config_path)
+    local addr=$1 root=prohibit-password
     case $addr in *:*) addr="[$addr]" ;; esac
-    cat > "$cfg" <<EOF
+    [ "$LOGIN" = root ] || root=no
+    cat > "$SSHD_CONFIG.new" <<EOF
 # Written by $PROG; run "$PROG setup" again rather than editing.
 Port $PORT
 ListenAddress $addr:$PORT
-HostKey $(host_key)
+HostKey $HOST_KEY
 PidFile $PIDFILE
 AuthorizedKeysFile .ssh/authorized_keys
+AuthenticationMethods publickey
 PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
-PermitRootLogin prohibit-password
+PermitRootLogin $root
 AllowUsers $LOGIN
 StrictModes yes
 MaxAuthTries 3
 LoginGraceTime 30
 AllowTcpForwarding yes
+AllowAgentForwarding yes
 GatewayPorts no
 X11Forwarding no
 PermitTunnel no
+PermitUserEnvironment no
 PrintMotd no
 ClientAliveInterval 30
+ClientAliveCountMax 4
 # Commands run without a login shell find programs in /usr/local too.
 SetEnv PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Subsystem sftp internal-sftp
 EOF
-    chmod 600 "$cfg"
+    chmod 600 "$SSHD_CONFIG.new" && mv "$SSHD_CONFIG.new" "$SSHD_CONFIG"
 }
 
-# config_allows_passwords: true when the sshd config, whoever edited it,
-# could accept a password or pulls in other files.
-config_allows_passwords() {
-    [ "$SERVER" = openssh ] || return 1
-    local cfg
-    cfg=$(sshd_config_path)
-    [ -f "$cfg" ] || return 0
-    grep -Eiq '^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitEmptyPasswords)[[:space:]]+yes' "$cfg" ||
-        grep -Eiq '^[[:space:]]*PermitRootLogin[[:space:]]+yes' "$cfg" ||
-        grep -Eiq '^[[:space:]]*(Include|Match)[[:space:]]' "$cfg"
+# config_unsafe: the sshd configuration, whoever edited it, could accept a
+# password or pulls in other files.
+config_unsafe() {
+    [ -f "$SSHD_CONFIG" ] || return 0
+    grep -Eiq '^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitEmptyPasswords)[[:space:]]+yes' "$SSHD_CONFIG" ||
+        grep -Eiq '^[[:space:]]*PermitRootLogin[[:space:]]+yes' "$SSHD_CONFIG" ||
+        grep -Eiq '^[[:space:]]*(Include|Match)[[:space:]]' "$SSHD_CONFIG" ||
+        ! grep -Eq '^AuthenticationMethods publickey$' "$SSHD_CONFIG"
 }
 
-lan_warning() {
-    warn "WARNING: listening on $1 accepts connections from other machines on that network."
-    if [ "$1" = 0.0.0.0 ] || [ "$1" = :: ]; then
-        warn "  That is every network the phone is on: Wi-Fi, a VPN such as Tailscale, and"
-        warn "  cellular where the carrier lets inbound connections through."
-    fi
-    warn "  Only keys in $AUTH_KEYS can log in. Stop the server when it is not needed."
+reach_warning() {
+    is_loopback "$1" && return 0
+    warn "listening on $1: $(reach "$LISTEN" "$1") can try to log in."
+    warn "  Only keys in $AUTH_KEYS get in. Stop the server when it is not needed."
 }
 
 # ---------------------------------------------------------------------------
 # Commands
 
 cmd_setup() {
-    local server=openssh port=$DEFAULT_PORT listen=loopback install=1
+    local port="" listen="" user="" install=1
     while [ $# -gt 0 ]; do
         case $1 in
-            --server) [ $# -ge 2 ] || usage_error "--server needs a value"; server=$2; shift ;;
-            --server=*) server=${1#*=} ;;
-            --port|-p) [ $# -ge 2 ] || usage_error "$1 needs a value"; port=$2; shift ;;
-            --port=*) port=${1#*=} ;;
+            --port|-p) [ $# -ge 2 ] || usage_error "$1 needs a value"; port=${2:-x}; shift ;;
+            --port=*) port=${1#*=}; port=${port:-x} ;;
             --listen|-l) [ $# -ge 2 ] || usage_error "$1 needs a value"; listen=$2; shift ;;
             --listen=*) listen=${1#*=} ;;
+            --user|-u) [ $# -ge 2 ] || usage_error "$1 needs a value"; user=$2; shift ;;
+            --user=*) user=${1#*=} ;;
             --no-install) install=0 ;;
             -y|--yes) ASSUME_YES=1 ;;
             --password*|--allow-password*|--kbd*|--permit-root*)
-                warn "password authentication cannot be enabled; add a public key with: $PROG add-key"
+                warn "password logins cannot be turned on; authorize a public key with: $PROG add-key"
                 exit 2 ;;
             *) usage_error "unknown setup option: $1" ;;
         esac
         shift
     done
-    case $server in dropbear|openssh) ;; *) usage_error "--server must be dropbear or openssh" ;; esac
+    # A second setup keeps what was chosen before unless told otherwise.
+    [ -n "$port" ] || port=$(conf_get PORT) || port=
+    [ -n "$port" ] || port=$DEFAULT_PORT
+    [ -n "$listen" ] || listen=$(conf_get LISTEN) || listen=
+    [ -n "$listen" ] || listen=loopback
+    [ -n "$user" ] || user=$(conf_get LOGIN) || user=
+    [ -n "$user" ] || user=root
     valid_port "$port" || usage_error "--port must be a number from 1025 to 65535"
+    valid_user "$user" || usage_error "--user must be an account name"
+    [ "$(id -u)" = 0 ] || die "run as root: the server needs root to switch to the login account"
     local addr rc
     addr=$(resolve_listen "$listen"); rc=$?
     if [ $rc = 2 ]; then
-        usage_error "--listen must be loopback, lan, an IP address or an interface name"
+        usage_error "--listen must be loopback, wifi, vpn, all or an IP address"
     elif [ $rc != 0 ]; then
-        die "interface $listen has no IPv4 address (or interface addresses are unavailable in this session)"
+        warn "no $listen address right now; start looks for it again"
+        addr=
     fi
-    SERVER=$server PORT=$port LOGIN=$(user_name)
+    PORT=$port LISTEN=$listen
+    set_login "$user"
 
-    if ! is_loopback "$addr"; then
-        lan_warning "$addr"
-        confirm "Listen on $addr?" || die "setup cancelled"
+    if [ "$listen" != loopback ] && ! is_loopback "$addr"; then
+        reach_warning "${addr:-$listen}"
+        confirm "Accept connections from $(reach "$listen" "$addr")?" || die "setup cancelled"
     fi
 
     if [ $install = 1 ]; then
-        local pkgs="" p
-        case $server in
-            dropbear)
-                command -v dropbear >/dev/null 2>&1 || pkgs="$pkgs dropbear dropbear-scp"
-                [ -x /usr/lib/ssh/sftp-server ] || pkgs="$pkgs openssh-sftp-server" ;;
-            openssh)
-                [ -x /usr/sbin/sshd ] || pkgs="$pkgs openssh-server" ;;
-        esac
+        local pkgs=""
+        [ -x "$SSHD" ] || pkgs="$pkgs openssh-server"
         command -v ssh-keygen >/dev/null 2>&1 || pkgs="$pkgs openssh-keygen"
+        command -v nc >/dev/null 2>&1 || pkgs="$pkgs busybox-extras"
         if [ -n "$pkgs" ]; then
-            [ "$(id -u)" = 0 ] || die "missing packages:$pkgs; install them as root with: apk add$pkgs"
             say "Installing$pkgs"
             # shellcheck disable=SC2086
             ${TERMIOS_SSHD_APK:-apk} add --no-progress $pkgs || die "apk add failed"
         fi
-        p=ssh-keygen
-        [ "$server" = dropbear ] && p=dropbearkey
-        command -v "$p" >/dev/null 2>&1 || die "$p is not installed"
     fi
+    command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen is not installed (apk add openssh-keygen)"
 
     mkdir -p "$DIR" && chmod 700 "$DIR" || die "cannot create $DIR"
-    local key
-    key=$(host_key)
-    if [ ! -f "$key" ]; then
-        case $server in
-            dropbear) dropbearkey -t ed25519 -f "$key" >/dev/null 2>&1 ;;
-            openssh) ssh-keygen -q -t ed25519 -N '' -C "$PROG" -f "$key" < /dev/null ;;
-        esac || die "could not create the host key $key"
-        chmod 600 "$key"
+    if [ ! -f "$HOST_KEY" ]; then
+        ssh-keygen -q -t ed25519 -N '' -C termios -f "$HOST_KEY" < /dev/null || die "could not create the host key"
+        chmod 600 "$HOST_KEY"
     fi
     ensure_ssh_dir
+    # adduser -D leaves the password field "!", which OpenSSH reads as a
+    # locked account and refuses even with a key. "*" matches no password.
+    if [ "$user" != root ] && awk -F: -v u="$user" '$1 == u && $2 == "!" {f = 1} END {exit !f}' "$SHADOW" 2>/dev/null; then
+        sed -i "s/^$user:!:/$user:*:/" "$SHADOW" || die "cannot unlock $user in $SHADOW"
+        say "Allowed key logins for $user (password field changed from ! to *, which matches no password)."
+    fi
     {
         echo "# Written by $PROG setup"
-        echo "SERVER=$server"
         echo "PORT=$port"
         echo "LISTEN=$listen"
-        echo "LOGIN=$LOGIN"
-    } > "$CONF" || die "cannot write $CONF"
-    [ "$server" = openssh ] && write_sshd_config "$addr"
+        echo "LOGIN=$user"
+    } > "$CONF.new" && mv "$CONF.new" "$CONF" || die "cannot write $CONF"
+    write_sshd_config "${addr:-127.0.0.1}"
 
-    say "Set up $server on $addr port $port for user $LOGIN (password logins disabled)."
-    say "Host key: $(host_pubkey | line_fingerprints | awk '{print $2}')"
+    say "Set up OpenSSH on port $port for $user, public keys only. The server is not running."
+    say "Reachable once started from: $(reach "$listen" "${addr:-$listen}")"
+    say "Host key: $(fingerprints "$HOST_KEY.pub" | awk '{print $2}')"
     if [ "$(key_count)" = 0 ]; then
-        say "No authorized keys yet. Add the laptop's public key, for example:"
-        say "  $PROG add-key ~/id_ed25519.pub"
-        say "  $PROG add-key --github USER"
+        say "No authorized keys yet. Add the other computer's public key:"
+        say "  $PROG add-key --clipboard     (after copying the .pub file's line)"
+        say "  $PROG add-key < FILE.pub"
     fi
     say "Then run: $PROG start"
 }
 
-# run_foreground ADDRESS: run the server as a child of this shell, logging to
-# standard error, for a supervisor. TERM, INT and HUP are passed on to the
-# server; the pid file is removed when it exits, and its status is returned.
+# run_foreground ADDRESS: the server as a child, logging to standard error,
+# for a supervisor. TERM, INT and HUP are passed on.
 run_foreground() {
-    local addr=$1 bind rc
-    case $SERVER in
-        dropbear)
-            bind="$addr:$PORT"
-            case $addr in *:*) bind="[$addr]:$PORT" ;; esac
-            dropbear -F -E -s -p "$bind" -r "$(host_key)" -P "$PIDFILE" < /dev/null &
-            ;;
-        openssh)
-            /usr/sbin/sshd -D -e -f "$(sshd_config_path)" < /dev/null &
-            ;;
-    esac
+    local rc
+    "$SSHD" -D -e -f "$SSHD_CONFIG" < /dev/null &
     FG_PID=$!
     printf '%s\n' "$FG_PID" > "$PIDFILE"
     trap 'kill -TERM "$FG_PID" 2>/dev/null' TERM INT HUP
-    say "$SERVER running in the foreground on $addr port $PORT (pid $FG_PID)"
+    say "sshd running in the foreground on $1 port $PORT (pid $FG_PID)"
     while :; do
         wait "$FG_PID"
         rc=$?
@@ -463,43 +419,27 @@ cmd_start() {
         esac
         shift
     done
-    require_setup
-    if config_allows_passwords; then
-        die "$(sshd_config_path) is missing, allows passwords or includes other files; refusing to start (run $PROG setup to rewrite it)"
-    fi
-    local pid
+    load
+    [ "$(id -u)" = 0 ] || die "run as root"
+    local pid addr
     if pid=$(server_pid); then
-        say "$SERVER is already running (pid $pid)."
+        say "sshd is already running (pid $pid)."
         return 0
     fi
-    local addr
-    addr=$(resolve_listen "$LISTEN") || die "cannot resolve listen address '$LISTEN' (has the interface gone away?)"
-    [ -f "$(host_key)" ] || die "missing host key; run: $PROG setup"
+    addr=$(resolve_listen "$LISTEN") || die "no $LISTEN address now: is that network connected? ($PROG setup --listen chooses another)"
+    [ -f "$HOST_KEY" ] || die "missing host key; run: $PROG setup"
     [ "$(key_count)" != 0 ] || warn "no keys in $AUTH_KEYS yet: nobody can log in until one is added"
     rm -f "$PIDFILE"
-    if [ "$SERVER" = openssh ]; then
-        write_sshd_config "$addr"
-        /usr/sbin/sshd -t -f "$(sshd_config_path)" >&2 || die "sshd rejected its configuration"
-    fi
+    write_sshd_config "$addr"
+    config_unsafe && die "$SSHD_CONFIG would allow passwords; refusing to start"
+    "$SSHD" -t -f "$SSHD_CONFIG" >&2 || die "sshd rejected its configuration"
     [ $foreground = 1 ] && run_foreground "$addr"
     : >> "$LOG"
     chmod 600 "$LOG"
-    case $SERVER in
-        dropbear)
-            local bind="$addr:$PORT"
-            case $addr in *:*) bind="[$addr]:$PORT" ;; esac
-            # -s: no password logins at all. -F -E: stay in the foreground and
-            # log to the file; the shell puts it in the background.
-            setsid dropbear -F -E -s -p "$bind" -r "$(host_key)" -P "$PIDFILE" \
-                < /dev/null >> "$LOG" 2>&1 &
-            ;;
-        openssh)
-            setsid /usr/sbin/sshd -f "$(sshd_config_path)" -E "$LOG" < /dev/null > /dev/null 2>&1
-            ;;
-    esac
+    setsid "$SSHD" -f "$SSHD_CONFIG" -E "$LOG" < /dev/null > /dev/null 2>&1
     local i=0 line=""
-    while [ $i -lt 30 ]; do
-        line=$(banner "$addr" "$PORT")
+    while [ $i -lt 60 ]; do
+        line=$(banner "$addr")
         case $line in SSH-*) break ;; esac
         sleep 1
         i=$((i + 1))
@@ -510,72 +450,63 @@ cmd_start() {
            tail -n 10 "$LOG" >&2
            exit 1 ;;
     esac
-    say "$SERVER listening on $addr port $PORT ($line)"
-    is_loopback "$addr" || lan_warning "$addr"
-    if [ -x /usr/local/bin/termios-keepalive ]; then
-        say "iOS stops the server when TermiOS is in the background; run 'termios-keepalive on' to keep it reachable."
-    fi
+    say "sshd listening on $addr port $PORT ($line)"
+    say "Reachable from: $(reach "$LISTEN" "$addr")"
+    reach_warning "$addr"
+    background_line
     connect_lines "$addr"
 }
 
 cmd_stop() {
     [ $# = 0 ] || usage_error "stop takes no arguments"
-    require_setup
+    load
     local pid i=0
     if ! pid=$(server_pid); then
         rm -f "$PIDFILE"
-        say "$SERVER is not running."
+        say "sshd is not running."
         return 0
     fi
     kill "$pid" 2>/dev/null
-    while kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
     rm -f "$PIDFILE"
-    say "Stopped $SERVER (pid $pid)."
+    say "Stopped sshd (pid $pid). Sessions already logged in keep running until they end."
 }
 
-# connect_lines ADDRESS: the ssh command for each address other machines can
-# use, an ~/.ssh/config entry and a known_hosts line to pin the host key.
+# background_line: whether iOS will let the server answer while Termios is
+# in the background.
+background_line() {
+    command -v termios-keepalive >/dev/null 2>&1 || return 0
+    if termios-keepalive doctor > /dev/null 2>&1; then
+        say "Background: Termios is held in the background (termios keepalive), so the server keeps answering."
+    else
+        say "Background: iOS suspends Termios, and the server with it, soon after it leaves the screen."
+        say "  To stay reachable: termios keepalive on"
+    fi
+}
+
+# connect_lines ADDRESS: the ssh command for each address, and the host key.
 connect_lines() {
-    local addr=$1 targets=""
+    local addr=$1 targets
     case $addr in
-        0.0.0.0|::)
-            targets=$(local_addresses | awk '{print $2}')
-            ;;
+        0.0.0.0) targets=$(interfaces | awk '$2 !~ /^127\./ {print $2}') ;;
         *) targets=$addr ;;
     esac
     say ""
     if is_loopback "$addr"; then
-        say "Reachable from this device only. From another machine, use an SSH tunnel"
-        say "or set up again with --listen lan or --listen ADDRESS."
-        say ""
-        say "  ssh -p $PORT $LOGIN@127.0.0.1"
-        return
-    fi
-    say "Connect from another machine:"
-    if [ -z "$targets" ]; then
-        say "  ssh -p $PORT $LOGIN@PHONE-ADDRESS"
-        say "(The phone's addresses are not visible here: look up the Wi-Fi address in"
-        say " Settings > Wi-Fi > (i), or the Tailscale address in the Tailscale app.)"
-        targets=PHONE-ADDRESS
+        say "Connect from this phone: ssh -p $PORT $LOGIN@127.0.0.1"
+        say "Other computers cannot connect: $PROG setup --listen wifi|vpn|all"
     else
+        say "Connect from another computer:"
+        [ -n "$targets" ] || targets=PHONE-ADDRESS
         local t
         for t in $targets; do say "  ssh -p $PORT $LOGIN@$t"; done
     fi
-    local first pub
-    first=$(printf '%s\n' "$targets" | head -n 1)
     say ""
-    say "~/.ssh/config entry (HostKeyAlias keeps one known_hosts entry when the address changes):"
-    say "  Host termios"
-    say "      HostName $first"
-    say "      Port $PORT"
-    say "      User $LOGIN"
-    say "      HostKeyAlias termios"
-    if pub=$(host_pubkey); then
-        say ""
-        say "known_hosts line for that entry (compare it with this output before trusting it):"
-        say "  termios $(printf '%s\n' "$pub" | awk '{print $1, $2}')"
-    fi
+    say "Host key (check that the computer shows this fingerprint on first connection):"
+    say "  $(fingerprints "$HOST_KEY.pub" | awk '{print $2}')"
+    say "known_hosts line for a ~/.ssh/config entry with HostKeyAlias termios:"
+    say "  termios $(awk '{print $1, $2}' "$HOST_KEY.pub")"
 }
 
 cmd_status() {
@@ -584,56 +515,53 @@ cmd_status() {
         say "Not set up. Run: $PROG setup"
         return 4
     fi
-    require_setup
+    load
     local pid='' addr state=stopped
     pid=$(server_pid) && state="running (pid $pid)"
-    addr=$(resolve_listen "$LISTEN") || addr="unresolved ($LISTEN)"
-    say "Server:  $SERVER, $state"
-    say "Listen:  $addr port $PORT ($LISTEN)"
-    say "Login:   $LOGIN, public keys only"
-    say "Keys:    $(key_count) authorized in $AUTH_KEYS"
-    local pub
-    if pub=$(host_pubkey); then
-        say "Host key fingerprint:"
-        printf '%s\n' "$pub" | line_fingerprints | awk '{print "  " $2 " " $NF}'
+    addr=$(resolve_listen "$LISTEN") || addr="(no $LISTEN address now)"
+    say "Server:    OpenSSH, $state"
+    say "Listen:    $addr port $PORT ($LISTEN)"
+    if [ -n "$pid" ]; then
+        say "Reachable: $(reach "$LISTEN" "$addr")"
+    else
+        say "Reachable: nobody (stopped); when started: $(reach "$LISTEN" "$addr")"
     fi
+    say "Login:     $LOGIN, public keys only; $(key_count) key(s) in $AUTH_KEYS"
     if [ -n "$pid" ]; then
         local line
-        line=$(banner "$addr" "$PORT")
+        line=$(banner "$addr")
         case $line in
-            SSH-*) say "Answers: $line" ;;
-            *) say "Answers: no answer on $addr port $PORT" ;;
+            SSH-*) say "Answers:   $line" ;;
+            *) say "Answers:   no answer on $addr port $PORT" ;;
         esac
+        background_line
     fi
-    is_loopback "$addr" || lan_warning "$addr"
     connect_lines "$addr"
     [ -n "$pid" ] || return 3
 }
 
 cmd_add_key() {
-    local source="" github=""
+    local source="" clipboard=0
     while [ $# -gt 0 ]; do
         case $1 in
             -y|--yes) ASSUME_YES=1 ;;
-            --github) [ $# -ge 2 ] || usage_error "--github needs a user name"; github=$2; shift ;;
-            --github=*) github=${1#*=} ;;
+            --clipboard|-c) clipboard=1 ;;
+            --github*|--url*) usage_error "keys are not fetched from the network; copy the public key and use --clipboard or standard input" ;;
             -) source=- ;;
             -*) usage_error "unknown add-key option: $1" ;;
+            *://*) usage_error "keys are not fetched from a URL; copy the public key and use --clipboard or standard input" ;;
             *) [ -z "$source" ] || usage_error "add-key takes one file"; source=$1 ;;
         esac
         shift
     done
-    [ -z "$github" ] || [ -z "$source" ] || usage_error "give a file or --github, not both"
+    [ $clipboard = 0 ] || [ -z "$source" ] || usage_error "give a file or --clipboard, not both"
+    load
     local tmp
     tmp=$(mktemp) || die "cannot create a temporary file"
     ADD_TMP=$tmp
     trap 'rm -f "$ADD_TMP" "$ADD_TMP.new"' EXIT
-    if [ -n "$github" ]; then
-        printf '%s\n' "$github" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$' ||
-            usage_error "not a GitHub user name: $github"
-        local url="$GITHUB_KEYS_URL/$github.keys"
-        say "Fetching $url"
-        fetch_url "$url" > "$tmp" || die "could not fetch $url"
+    if [ $clipboard = 1 ]; then
+        termios-clipboard get > "$tmp" || die "could not read the clipboard (termios clipboard get)"
     elif [ -z "$source" ] || [ "$source" = - ]; then
         [ -t 0 ] && say "Paste public keys, then press Ctrl-D:"
         cat > "$tmp"
@@ -642,8 +570,7 @@ cmd_add_key() {
         cat "$source" > "$tmp"
     fi
     if grep -q 'PRIVATE KEY' "$tmp"; then
-        rm -f "$tmp"
-        die "refusing: that is a private key. Give the public key (the .pub file) instead, and keep the private key on its machine."
+        die "refusing: that is a private key. Give the public key (the .pub file); the private key stays on its computer."
     fi
     : > "$tmp.new"
     local line n=0 bad=0 dup=0 blob
@@ -656,18 +583,12 @@ cmd_add_key() {
             bad=$((bad + 1))
             continue
         fi
-        # GitHub's list has no comments; label the keys so they can be found.
-        if [ -n "$github" ] && [ "$(printf '%s\n' "$line" | awk '{print NF}')" -lt 3 ]; then
-            line="$line github:$github"
-        fi
         blob=$(key_blob "$line")
         if [ -f "$AUTH_KEYS" ] && grep -Fq " $blob" "$AUTH_KEYS"; then
             dup=$((dup + 1))
             continue
         fi
-        if grep -Fq " $blob" "$tmp.new"; then
-            continue
-        fi
+        grep -Fq " $blob" "$tmp.new" && continue
         printf '%s\n' "$line" >> "$tmp.new"
     done < "$tmp"
     local count
@@ -677,9 +598,9 @@ cmd_add_key() {
         [ $bad = 0 ] && [ $dup != 0 ] && return 0
         die "no public keys to add"
     fi
-    say "Keys to authorize for $(user_name):"
+    say "Keys to authorize for $LOGIN:"
     fingerprints "$tmp.new" | sed 's/^/  /'
-    confirm "Add $count key(s) to $AUTH_KEYS?" || die "nothing added"
+    confirm "Let the holder of each key log in as $LOGIN?" || die "nothing added"
     ensure_ssh_dir
     cat "$tmp.new" >> "$AUTH_KEYS" || die "cannot write $AUTH_KEYS"
     say "Added $count key(s)."
@@ -693,6 +614,7 @@ numbered_keys() {
 
 cmd_list_keys() {
     [ $# = 0 ] || usage_error "list-keys takes no arguments"
+    load
     local nr line t
     if [ "$(key_count)" = 0 ]; then
         say "No authorized keys in $AUTH_KEYS."
@@ -717,11 +639,12 @@ cmd_remove_key() {
         shift
     done
     [ -n "$sel" ] || usage_error "remove-key needs a key number, fingerprint or comment text"
+    load
     [ -f "$AUTH_KEYS" ] || die "no keys in $AUTH_KEYS"
-    local t matches nr line
+    local t matches="" nr line
     t=$(mktemp) || die "cannot create a temporary file"
-    matches=""
     while IFS="$(printf '\t')" read -r nr line; do
+        [ -n "$nr" ] || continue
         printf '%s\n' "$line" > "$t"
         case $sel in
             *[!0-9]*)
@@ -744,7 +667,7 @@ EOF
     awk -v drop="$matches" 'BEGIN {n = split(drop, d, " "); for (i = 1; i <= n; i++) skip[d[i]] = 1} !(NR in skip)' "$AUTH_KEYS" > "$keep" &&
         cat "$keep" > "$AUTH_KEYS"
     rm -f "$keep"
-    say "Removed$(printf '%s' "$matches" | wc -w | tr -d ' ' | sed 's/^/ /') key(s)."
+    say "Removed $(printf '%s' "$matches" | wc -w | tr -d ' ') key(s)."
 }
 
 cmd_doctor() {
@@ -757,33 +680,22 @@ cmd_doctor() {
         bad "not set up: run $PROG setup"
         return 1
     fi
-    require_setup
-    ok "config $CONF ($SERVER, port $PORT, listen $LISTEN)"
-    case $SERVER in
-        dropbear)
-            command -v dropbear >/dev/null 2>&1 && ok "dropbear installed" || bad "dropbear missing: apk add dropbear"
-            [ -x /usr/lib/ssh/sftp-server ] && ok "sftp-server installed (sftp, scp, sshfs)" ||
-                note "no /usr/lib/ssh/sftp-server: sftp, scp and sshfs fail (apk add openssh-sftp-server)"
-            command -v scp >/dev/null 2>&1 && ok "scp installed (scp -O)" || note "no scp program: only SFTP-mode scp works (apk add dropbear-scp)"
-            ;;
-        openssh)
-            [ -x /usr/sbin/sshd ] && ok "sshd installed" || bad "sshd missing: apk add openssh-server"
-            if [ "$(id -u)" = 0 ]; then
-                id sshd >/dev/null 2>&1 && ok "privilege separation user sshd exists" || bad "user sshd missing (reinstall openssh-server)"
-                [ -d /var/empty ] && ok "/var/empty exists" || bad "/var/empty missing: mkdir -m 755 /var/empty"
-            fi
-            if config_allows_passwords; then bad "$(sshd_config_path) is missing or allows passwords: run $PROG setup"
-            else ok "sshd_config is key-only"; fi
-            /usr/sbin/sshd -t -f "$(sshd_config_path)" > /dev/null 2>&1 && ok "sshd accepts its configuration" ||
-                bad "sshd -t rejects $(sshd_config_path)"
-            ;;
-    esac
-    [ -f "$(host_key)" ] && ok "host key present" || bad "host key missing: run $PROG setup"
-    if [ -f "$(host_key)" ]; then
-        case $(ls -l "$(host_key)" | cut -c1-10) in
+    load
+    ok "config $CONF (port $PORT, listen $LISTEN, login $LOGIN)"
+    [ -x "$SSHD" ] && ok "sshd installed" || bad "sshd missing: apk add openssh-server"
+    id sshd >/dev/null 2>&1 && ok "privilege separation user sshd exists" || bad "user sshd missing (apk fix openssh-server)"
+    [ -d /var/empty ] && ok "/var/empty exists" || bad "/var/empty missing: mkdir -m 755 /var/empty"
+    if config_unsafe; then bad "$SSHD_CONFIG is missing or allows passwords: run $PROG setup"
+    else ok "sshd_config is key-only"; fi
+    "$SSHD" -t -f "$SSHD_CONFIG" > /dev/null 2>&1 && ok "sshd accepts its configuration" ||
+        bad "sshd -t rejects $SSHD_CONFIG"
+    if [ -f "$HOST_KEY" ]; then
+        case $(ls -l "$HOST_KEY" | cut -c1-10) in
             -rw-------) ok "host key readable by its owner only" ;;
-            *) bad "host key permissions too open: chmod 600 $(host_key)" ;;
+            *) bad "host key permissions too open: chmod 600 $HOST_KEY" ;;
         esac
+    else
+        bad "host key missing: run $PROG setup"
     fi
     if [ "$(key_count)" -gt 0 ]; then ok "$(key_count) authorized key(s)"; else bad "no authorized keys: $PROG add-key"; fi
     case $(ls -ld "$SSH_DIR" 2>/dev/null | cut -c1-10) in
@@ -791,37 +703,33 @@ cmd_doctor() {
         '') bad "$SSH_DIR missing" ;;
         *) bad "$SSH_DIR permissions: chmod 700 $SSH_DIR" ;;
     esac
-    case $(ls -ld "$(user_home)" 2>/dev/null | cut -c6,9) in
-        *w*) bad "home directory is writable by others: chmod go-w $(user_home)" ;;
+    case $(ls -ld "$HOME_DIR" 2>/dev/null | cut -c6,9) in
+        *w*) bad "home directory is writable by others: chmod go-w $HOME_DIR" ;;
         *) ok "home directory not writable by others" ;;
     esac
     if grep -q devpts /proc/mounts 2>/dev/null; then ok "/dev/pts mounted (terminals for logins)"
     else bad "/dev/pts not mounted: interactive logins get no terminal"; fi
     local addr pid line
     if addr=$(resolve_listen "$LISTEN"); then
-        ok "listen address $addr"
-        is_loopback "$addr" || note "listening beyond loopback ($addr): other machines on that network can connect"
+        ok "listen address $addr: $(reach "$LISTEN" "$addr")"
     else
-        bad "listen address '$LISTEN' does not resolve now"
+        bad "no $LISTEN address now"
     fi
     if pid=$(server_pid); then
-        ok "$SERVER running (pid $pid)"
-        line=$(banner "${addr:-127.0.0.1}" "$PORT")
+        ok "sshd running (pid $pid)"
+        line=$(banner "${addr:-127.0.0.1}")
         case $line in
             SSH-*) ok "answers on port $PORT: $line" ;;
             *) bad "running but not answering on port $PORT; see $LOG" ;;
         esac
     else
-        note "$SERVER not running: $PROG start"
+        note "sshd not running: $PROG start"
     fi
-    if [ -x /usr/local/bin/termios-keepalive ]; then
-        if /usr/local/bin/termios-keepalive status 2>/dev/null | grep -q 'keep-alive: on'; then
-            ok "termios-keepalive is on"
-        else
-            note "termios-keepalive is off: the server stops answering while TermiOS is in the background"
-        fi
+    if command -v termios-keepalive >/dev/null 2>&1; then
+        termios-keepalive doctor > /dev/null 2>&1 && ok "Termios is held in the background" ||
+            note "Termios is not held in the background: the server stops answering soon after Termios leaves the screen (termios keepalive on)"
     fi
-    [ -f "$LOG" ] && [ -s "$LOG" ] && { say "Last log lines ($LOG):"; tail -n 5 "$LOG" | sed 's/^/  /'; }
+    [ -s "$LOG" ] && { say "Last log lines ($LOG):"; tail -n 5 "$LOG" | sed 's/^/  /'; }
     return $fail
 }
 
@@ -833,7 +741,7 @@ case $cmd in
     setup) cmd_setup "$@" ;;
     start) cmd_start "$@" ;;
     stop) cmd_stop "$@" ;;
-    restart) cmd_stop "$@" && cmd_start "$@" ;;
+    restart) cmd_stop && cmd_start "$@" ;;
     status) cmd_status "$@" ;;
     add-key) cmd_add_key "$@" ;;
     list-keys) cmd_list_keys "$@" ;;
