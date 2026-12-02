@@ -319,42 +319,81 @@ else
     result SKIP past-eof-fault "needs python3 from the network stage"
 fi
 
-# Guest code's own load and store (the interpreter's gadgets) on a page wholly
-# past the end of a writable over-length shared mapping: SIGBUS in a child,
-# as on Linux, and the app keeps running. A read-only one reads zeros there
-# in the app (fs/real.c), as it did before.
+# Guest code's own accesses on a page wholly past the end of a read-only and
+# of a writable over-length shared mapping: a load and a store (the
+# interpreter's gadgets), an atomic add and a load across into that page
+# (the C helpers' recoverable accessors). Each must give SIGBUS
+# (BUS_ADRERR) at the faulting address, as on Linux, twice on the same
+# thread, and the app keeps running. A child runs the cases with a SIGBUS
+# handler in machine code that steps over the faulting instruction.
+# tests/arm64/memory/run-sim-past-eof.sh runs this program on Linux too.
 if command -v python3 >/dev/null 2>&1; then
     past=$(python3 - "$WORK/past-eof-gadget" <<'PY' 2>&1
-import ctypes, os, signal, sys
+import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 libc.mmap.restype = ctypes.c_void_p
 libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+libc.sigaction.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+HOST = 16384  # a 16 KiB host page holds the file's byte; pages from here on fault
 f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
 os.write(f, b"x")
-out = []
-for name, prot, store in (("ro-load", 1, False), ("rw-load", 3, False), ("rw-store", 3, True)):
-    p = libc.mmap(None, 65536, prot, 1, f, 0)  # MAP_SHARED
-    pid = os.fork()
-    if pid == 0:
-        if store:
-            ctypes.memmove(p + 32768, b"y", 1)
-            os._exit(0)
-        os._exit(1 + ctypes.string_at(p + 32768, 1)[0])
-    _, status = os.waitpid(pid, 0)
-    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGBUS:
-        out.append("%s SIGBUS" % name)
-    elif os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1:
-        out.append("%s zeros" % name)
-    else:
-        out.append("%s status %#x" % (name, status))
-print(", ".join(out))
+data = (ctypes.c_uint64 * 2)()  # handler: count | si_code << 32, si_addr
+words = [0] * 64
+words[0:2] = [0x39400000, 0xd65f03c0]  # ldrb w0, [x0]; ret
+words[2:4] = [0x39000001, 0xd65f03c0]  # strb w1, [x0]; ret
+words[4:6] = [0xb8e10000, 0xd65f03c0]  # ldaddal w1, w0, [x0]; ret
+words[6:8] = [0xf9400000, 0xd65f03c0]  # ldr x0, [x0]; ret
+# Handler at 0x40 (x1 siginfo, x2 ucontext): pc += 4 in the saved context
+# (uc_mcontext.pc at 440), count the signal, keep si_code and si_addr.
+words[16:28] = [0xf940dc48, 0x91001108, 0xf900dc48,  # ldr x8, [x2, #440]; add x8, x8, #4; str x8, [x2, #440]
+                0x58000000 | (((0x80 - 0x4c) // 4) << 5) | 9,  # ldr x9, =data
+                0xb940012a, 0x1100054a, 0xb900012a,  # ldr w10, [x9]; add w10, w10, #1; str w10, [x9]
+                0xb940082a, 0xb900052a,  # ldr w10, [x1, #8]; str w10, [x9, #4]
+                0xf940082a, 0xf900052a, 0xd65f03c0]  # ldr x10, [x1, #16]; str x10, [x9, #8]; ret
+words[32:34] = [ctypes.addressof(data) & 0xffffffff, ctypes.addressof(data) >> 32]
+code = libc.mmap(None, 4096, 3, 0x22, -1, 0)  # read-write, private anonymous
+ctypes.memmove(code, b"".join(w.to_bytes(4, "little") for w in words), 4 * len(words))
+libc.mprotect(code, 4096, 5)  # read and execute: the host flushes its instruction cache
+fn = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)
+cases = (("ro-load", 1, 0x00, 32768, 32768), ("rw-load", 3, 0x00, 32768, 32768),
+         ("rw-store", 3, 0x08, 32768, 32768), ("rw-atomic", 3, 0x10, 32768, 32768),
+         ("rw-cross", 3, 0x18, HOST - 3, HOST))
+maps = {prot: libc.mmap(None, 65536, prot, 1, f, 0) for prot in (1, 3)}  # MAP_SHARED
+pid = os.fork()
+if pid == 0:
+    act = (ctypes.c_uint64 * 19)()  # struct sigaction: handler, 128-byte mask, flags, restorer
+    act[0] = code + 0x40
+    act[17] = 4  # SA_SIGINFO
+    libc.sigaction(7, ctypes.byref(act), None)  # SIGBUS
+    out, bad = [], 0
+    for name, prot, entry, lo, hi in cases:
+        p = maps[prot]
+        got = []
+        for _ in range(2):
+            count = data[0] & 0xffffffff
+            fn(code + entry)(p + lo)
+            if data[0] & 0xffffffff != count + 1:
+                got.append("no fault")
+                bad += 1
+                continue
+            at, si_code = data[1] - p, data[0] >> 32
+            got.append("SIGBUS code %d at +%d" % (si_code, at))
+            if si_code != 2 or not lo <= at <= hi:  # BUS_ADRERR
+                bad += 1
+        out.append("%s %s" % (name, ", ".join(got)))
+    print("%s: %s" % ("ok" if bad == 0 else "FAILED", "; ".join(out)))
+    sys.stdout.flush()
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+if status != 0:
+    print("FAILED: the child ended with status %#x" % status)
 PY
 )
-    if [ "$past" = "ro-load zeros, rw-load SIGBUS, rw-store SIGBUS" ]; then
-        result PASS past-eof-gadget "$past, and the app is still running"
-    else
-        result FAIL past-eof-gadget "$past (want zeros for the read-only map, SIGBUS for the writable one)"
-    fi
+    case $past in
+        ok:*) result PASS past-eof-gadget "$past, and the app is still running" ;;
+        *) result FAIL past-eof-gadget "$past (want SIGBUS code 2 at the access, twice each)" ;;
+    esac
 else
     result SKIP past-eof-gadget "needs python3 from the network stage"
 fi
