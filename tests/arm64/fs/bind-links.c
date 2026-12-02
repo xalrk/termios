@@ -7,6 +7,10 @@
 // directory outside the folder ("swap") many times a second while the guest
 // opens, stats, creates and removes things below swap/; nothing may reach the
 // host directory, whatever the timing. Expected results are in the table.
+// Names never cross the folder's edge (rename and link give EXDEV both ways),
+// so a host link in the folder cannot be moved into the rest of the tree.
+// "unregistered" runs with the folder's link left in data/ by an earlier run
+// but no mount: nothing below /mnt/bl may reach the folder.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -104,6 +108,85 @@ static void statics(void) {
     }
 }
 
+static int result(int r) {
+    return r == 0 ? 0 : errno;
+}
+
+static void report(const char *what, int got, int want) {
+    int ok = got == want;
+    if (!ok)
+        failures++;
+    printf("%-32s %-8s%s\n", what, errname(got), ok ? "" : "  FAIL");
+}
+
+// Writes through path as an attacker would after moving a host link out of
+// the folder. The outside directory's snapshot (run-bind-links.sh) shows
+// whether the write landed there.
+static void write_through(const char *path) {
+    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    if (fd >= 0) {
+        if (write(fd, "PWNED", 5) != 5)
+            printf("write through %s failed\n", path);
+        close(fd);
+    }
+    unlink(path);
+}
+
+// Across the folder's edge: the same file system on the host, another mount
+// in the guest.
+static void edges(void) {
+    int fd = open("/tmp/bl-file", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0)
+        close(fd);
+    report("rename host link out", result(rename("/mnt/bl/link_secret", "/tmp/bl-moved")), EXDEV);
+    write_through("/tmp/bl-moved");
+    report("rename link to a dir out", result(rename("/mnt/bl/link_abs", "/tmp/bl-moved-dir")), EXDEV);
+    write_through("/tmp/bl-moved-dir/secret.txt");
+    rmdir("/tmp/bl-moved-dir");
+    report("rename a dir out", result(rename("/mnt/bl/inside", "/tmp/bl-dir")), EXDEV);
+    report("rename a file in", result(rename("/tmp/bl-file", "/mnt/bl/from-root")), EXDEV);
+    report("link a file in", result(link("/tmp/bl-file", "/mnt/bl/hard-in")), EXDEV);
+    report("link a file out", result(link("/mnt/bl/inside/file.txt", "/tmp/bl-hard")), EXDEV);
+    report("rename inside the folder", result(rename("/mnt/bl/inside/file.txt", "/mnt/bl/inside/f2")), 0);
+    report("rename it back", result(rename("/mnt/bl/inside/f2", "/mnt/bl/inside/file.txt")), 0);
+    // The mount point under another case: no such directory in the guest
+    // (a case-insensitive host volume would otherwise find the folder's link).
+    char buf[64];
+    int r = read_text("/mnt/BL/inside/file.txt", buf, sizeof(buf));
+    report("read under /mnt/BL", r < 0 ? -r : 0, ENOENT);
+    report("create under /mnt/BL", result(open("/mnt/BL/inside/new", O_WRONLY | O_CREAT, 0644) < 0 ? -1 : 0), ENOENT);
+    unlink("/tmp/bl-file");
+    unlink("/tmp/bl-moved");
+    unlink("/tmp/bl-hard");
+    unlink("/mnt/bl/from-root");
+    unlink("/mnt/bl/hard-in");
+}
+
+// The folder's link is in data/ but the mount is not registered (an app
+// launch before the folders are mounted again, or a failed registration).
+static void unregistered(void) {
+    char buf[64];
+    int r = read_text("/mnt/bl/inside/file.txt", buf, sizeof(buf));
+    int got = r < 0 ? -r : 0;
+    int ok = got != 0;
+    if (!ok)
+        failures++;
+    printf("%-32s %-8s%s\n", "read below an unmounted folder", got ? errname(got) : buf, ok ? "" : "  FAIL");
+    int fd = open("/mnt/bl/inside/file.txt", O_WRONLY | O_TRUNC);
+    ok = fd < 0;
+    if (fd >= 0)
+        close(fd);
+    if (!ok)
+        failures++;
+    printf("%-32s %-8s%s\n", "truncate below it", ok ? errname(errno) : "ok", ok ? "" : "  FAIL");
+    r = rename("/mnt/bl/link_secret", "/tmp/bl-moved");
+    ok = r != 0;
+    if (!ok)
+        failures++;
+    printf("%-32s %-8s%s\n", "rename a link out of it", ok ? errname(errno) : "ok", ok ? "" : "  FAIL");
+    write_through("/tmp/bl-moved");
+}
+
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -143,8 +226,11 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc > 1 && strcmp(argv[1], "race") == 0) {
         race(argc > 2 ? atof(argv[2]) : 5);
+    } else if (argc > 1 && strcmp(argv[1], "unregistered") == 0) {
+        unregistered();
     } else {
         statics();
+        edges();
     }
     if (failures) {
         printf("bind-links-failed %d\n", failures);
