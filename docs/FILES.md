@@ -27,8 +27,10 @@ Files app at once. Nothing has to be picked or mounted; the folder is mounted
 again at every launch. On a computer, the same folder is shown through file
 sharing in Finder or the Apple Devices app.
 
-A fresh install puts one file there, `README.txt`, which says what the folder
-is; it can be deleted and is not created again. At the first launch with the
+The first launch with the shared folder, after an install or after an
+update from an earlier version, puts one file there, `README.txt`, which says
+what the folder is, unless a file of that name is already there; it can be
+deleted and is not created again. At the first launch with the
 folder, Termios also adds the link `~/Termios`, pointing to `/mnt/Termios`, in
 the home directory of the user the terminal logs in as, unless something
 already has that name. A link that is removed stays removed.
@@ -37,9 +39,13 @@ The shared folder is a mounted folder like those picked in the Files app and
 follows the same rules (see [Behaviour of mounted folders](#behaviour-of-mounted-folders)):
 
 - It goes through the same mount point rules and the same bind mount. Lookups
-  inside it resolve one component at a time in the guest, so neither a
-  symbolic link nor `..` leads from it to other files of the app or the
-  device.
+  inside it resolve one component at a time in the guest, and a symbolic link
+  there is followed by the guest, never by iOS, so neither a link made in
+  the guest nor `..` leads from it to other files of the app or the device.
+  One gap is known: another app that writes the folder at the same moment
+  (one the user lets into On My iPhone > Termios) can replace a folder with a
+  link of its own while a guest program walks through it, and that link leads
+  outside. Let only trusted apps write to the folder.
 - Settings > Mounts and `termios mounts list` list it first, with the name
   `Termios` and `"builtin": true`. It cannot be removed, by Remove, by
   swiping, by `termios mounts remove` or by Reset ios mounts; its Read-only
@@ -211,7 +217,8 @@ cloned later, set the same values with `git config`.
 
 ## Limits
 
-- At most 32 folders and files can be mounted at once.
+- At most 32 folders and files can be mounted at once, the shared folder
+  included, so 31 can be picked in the Files app.
 - Guest metadata for files in a mounted folder is matched to the host file by
   device, inode, birth time, size and modification time. A file renamed by
   another app keeps its mode and owner when it is next looked up; a file
