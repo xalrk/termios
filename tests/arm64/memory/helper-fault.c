@@ -63,7 +63,7 @@ static void stp(void) {
 static const struct { const char *name; void (*run)(void); bool gadget; } cases[] = {
     {"plain-load", plain_load, true}, {"ldadd", ldadd, false}, {"cas", cas, false},
     {"ldxr-stxr", exclusive, true}, {"ld4", ld4, false}, {"cross-page-load", cross_load, false},
-    {"cross-page-ldp", cross_ldp, false}, {"stp", stp, false},
+    {"cross-page-ldp", cross_ldp, false}, {"stp", stp, true},
 };
 
 int main(int argc, char **argv) {
