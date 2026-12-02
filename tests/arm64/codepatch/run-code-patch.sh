@@ -18,7 +18,7 @@ trap 'rm -rf "$HOST_TMP"' EXIT
 test "$(uname -m)" = aarch64
 for t in $TESTS; do
     "$CC" -O2 -static -pthread -Wall -Wextra -Werror "$SCRIPT_DIR/$t.c" -o "$HOST_TMP/$t"
-    timeout -k 5 "$TIMEOUT_S" "$HOST_TMP/$t" | tee "$HOST_TMP/native.out" | grep -qx "$t-ok" ||
+    timeout -k 5 "$TIMEOUT_S" "$HOST_TMP/$t" --host | tee "$HOST_TMP/native.out" | grep -qx "$t-ok" ||
         { cat "$HOST_TMP/native.out"; echo "$t fails natively" >&2; exit 1; }
 done
 # shellcheck disable=SC2086

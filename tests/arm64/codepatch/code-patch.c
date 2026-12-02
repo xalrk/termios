@@ -20,13 +20,16 @@
 //               flushed and executed through the executable one.
 //   tagged      a patch stored through a pointer with a top-byte tag, flushed
 //               through the untagged address (skipped if tagged stores fault).
+//   after read  in gadget builds, an unflushed patch written through a TLB
+//               entry that a read made is seen (the native backend only
+//               reports it).
 //   unflushed   a patch with no cache flush at all. The architecture requires
 //               the flush (CTR_EL0.DIC is 0), so either result is allowed; the
 //               interpreter only guarantees that a flushed patch is seen. The
 //               result is printed, not checked.
 //
-// Usage: code-patch [ITERATIONS [EXECUTORS]] [--native]. Prints code-patch-ok
-// on success.
+// Usage: code-patch [ITERATIONS [EXECUTORS]] [--native] [--host]. Prints
+// code-patch-ok on success.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <setjmp.h>
@@ -54,6 +57,9 @@ typedef int (*fn_t)(void);
 // --native: the runtime was built with the native backend, whose stores do
 // not track written pages, so cases that rely on that only report.
 static int native_backend;
+// --host: running natively as the oracle, where an unflushed patch may or
+// may not be seen (CTR_EL0.DIC is 0 on the runners).
+static int on_host;
 
 static int failures;
 static void check(int ok, const char *what) {
@@ -375,6 +381,38 @@ static void tagged(void) {
     munmap(p, PAGE);
 }
 
+// --- after a read
+// The interpreter drops a page's translations after a block that wrote to it.
+// Here the thread's last access to the page before the write is a read that
+// enters it in the TLB (after a mapping change emptied the TLB), and the
+// write goes through that entry without a flush. Gadget builds must still see
+// the new code; the native backend does not track such writes (reported).
+static void write_after_read(void) {
+    uint32_t *p = map_code(PAGE);
+    p[0] = MOVZ_W0(41);
+    p[1] = RET;
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    int before = call(p);
+    int stale = 0;
+    for (int i = 0; i < 50; i++) {
+        // munmap changes the mappings, which empties this thread's TLB.
+        void *x = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        munmap(x, PAGE);
+        volatile uint32_t word = ((volatile uint32_t *) p)[1];
+        (void) word;
+        int value = 42 + i;
+        ((volatile uint32_t *) p)[0] = MOVZ_W0(value);
+        if (call(p) != value)
+            stale++;
+    }
+    if (native_backend || on_host)
+        printf("  INFO  a write through a TLB entry made by a read, not flushed: %d of 50 stale "
+               "(not required %s)\n", stale, on_host ? "natively" : "of the native backend");
+    else
+        check(before == 41 && stale == 0, "a write through a TLB entry made by a read, not flushed, is seen");
+    munmap(p, PAGE);
+}
+
 // --- unflushed
 static void unflushed(void) {
     uint32_t *p = map_code(PAGE);
@@ -390,9 +428,11 @@ static void unflushed(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[argc - 1], "--native") == 0) {
-        native_backend = 1;
-        argc--;
+    for (; argc > 1 && strncmp(argv[argc - 1], "--", 2) == 0; argc--) {
+        if (strcmp(argv[argc - 1], "--native") == 0)
+            native_backend = 1;
+        else if (strcmp(argv[argc - 1], "--host") == 0)
+            on_host = 1;
     }
     int iterations = argc > 1 ? atoi(argv[1]) : 20000;
     if (argc > 2)
@@ -407,6 +447,7 @@ int main(int argc, char **argv) {
     read_into();
     alias();
     tagged();
+    write_after_read();
     unflushed();
     if (failures) {
         printf("code-patch: %d failure(s)\n", failures);

@@ -36,9 +36,9 @@
 //            functions twice while the block table grows; every call must
 //            reach its own function.
 //
-// Usage: code-patch-mt [ITERATIONS [EXECUTORS]] [--native]. Prints
-// code-patch-mt-ok. --native says the runtime was built with the native
-// backend (no case depends on it yet).
+// Usage: code-patch-mt [ITERATIONS [EXECUTORS]] [--native] [--host]. Prints
+// code-patch-mt-ok. --native and --host (native oracle run) are accepted for
+// symmetry with code-patch; no case depends on them.
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdatomic.h>
@@ -129,6 +129,7 @@ static void *br_target;
 static _Atomic int seq;
 
 static int native_backend;   // --native: built with the native backend
+static int on_host;          // --host: running natively as the oracle
 
 static int call_path(int p) {
     if (p == P_BR)
@@ -451,9 +452,11 @@ static void lookup(int processes) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[argc - 1], "--native") == 0) {
-        native_backend = 1;
-        argc--;
+    for (; argc > 1 && strncmp(argv[argc - 1], "--", 2) == 0; argc--) {
+        if (strcmp(argv[argc - 1], "--native") == 0)
+            native_backend = 1;
+        else if (strcmp(argv[argc - 1], "--host") == 0)
+            on_host = 1;
     }
     int iterations = argc > 1 ? atoi(argv[1]) : 3000;
     if (argc > 2)
