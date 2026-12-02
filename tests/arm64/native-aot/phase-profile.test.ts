@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {elfLayout,samples,phaseAt,clockOffset,snapshots,analyse,main} from './phase-profile';
-function elf(){const b=Buffer.alloc(4096);Buffer.from('7f454c460201','hex').copy(b);b.writeUInt16LE(183,18);b.writeBigUInt64LE(64n,32);b.writeUInt16LE(56,54);b.writeUInt16LE(1,56);b.writeUInt32LE(1,64);b.writeUInt32LE(5,68);b.writeBigUInt64LE(4096n,96);b.writeUInt32LE(0x3babd760,0x200+76);b.writeBigUInt64LE(0x600n,0x200+80);b.writeBigUInt64LE(0x800n,0x200+88);return b;}
+function elf(){const b=Buffer.alloc(4096);Buffer.from('7f454c460201','hex').copy(b);b.writeUInt16LE(183,18);b.writeBigUInt64LE(64n,32);b.writeUInt16LE(56,54);b.writeUInt16LE(1,56);b.writeUInt32LE(1,64);b.writeUInt32LE(5,68);b.writeBigUInt64LE(4096n,96);b.writeUInt32LE(0x43ba2e10,0x200+76);b.writeBigUInt64LE(0x600n,0x200+80);b.writeBigUInt64LE(0x800n,0x200+88);return b;}
 const syms='0000000000000200 D ish_aot_module_python\n';
 function phase(name:string,start:number,end:number,count:number){return{schema:1,runtime:'python',version:'3.14.7',clock:'monotonic',phase:name,workCount:count,startNs:String(start),endNs:String(end),seconds:(end-start)/1e9};}
 const phases=[phase('warmup',100,200,1),phase('steady-state',300,500,64)];
