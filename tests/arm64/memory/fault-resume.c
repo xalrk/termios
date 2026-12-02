@@ -23,7 +23,6 @@
 #include <unistd.h>
 
 #define PG 4096
-#define FIXED 0x50000000UL  // a second mapping of the file, for ADRP
 static int fd;
 static char *p;  // the file mapped 16 pages; it is cut to 2 pages per case
 static volatile uint64_t counters[2];
@@ -71,7 +70,6 @@ CASE(c_ldp, fr_ldp, "", "ldp x12, x13, [x11]")
 CASE(c_stp, fr_stp, "", "stp x12, x13, [x11]")
 CASE(c_add_ldr, fr_add_ldr, "add x11, x11, #8", "ldr x12, [x11]")
 CASE(c_ldr_cbz, fr_ldr_cbz, "", "ldr x12, [x11]\n cbz x12, 1f\n 1:")
-CASE(c_adrp_ldr, fr_adrp_ldr, "adrp x11, fr_fixed_target", "ldr x12, [x11]")
 CASE(c_ldadd, fr_ldadd, "", "ldadd w12, w13, [x11]")
 CASE(c_swp, fr_swp, "", "swp x12, x13, [x11]")
 CASE(c_cas, fr_cas, "", "cas w12, w13, [x11]")
@@ -83,10 +81,37 @@ CASE(c_cross_ldr, fr_cross_ldr, "", "ldr x12, [x11]")
 CASE(c_cross_str, fr_cross_str, "", "str x12, [x11]")
 CASE(c_dc_zva, fr_dc_zva, "", "dc zva, x11")
 
-__asm__(".globl fr_fixed_target\n.set fr_fixed_target, 0x50002000\n");
 extern char fr_ldr64[], fr_ldr32[], fr_ldrb[], fr_str64[], fr_ldp[], fr_stp[], fr_add_ldr[], fr_ldr_cbz[],
-    fr_adrp_ldr[], fr_ldadd[], fr_swp[], fr_cas[], fr_casp[], fr_ldxr[], fr_ld4[], fr_st4[],
+    fr_ldadd[], fr_swp[], fr_cas[], fr_casp[], fr_ldxr[], fr_ld4[], fr_st4[],
     fr_cross_ldr[], fr_cross_str[], fr_dc_zva[];
+
+// ADRP+LDR, which the interpreter fuses into one gadget: the ADRP's page
+// offset depends on where the code and the mapping are, so this case is
+// assembled at run time into a page of its own, as the others' text.
+static char *adrp_code;
+#define ADRP_LDR_AT 16  // offset of the LDR in adrp_code
+static void c_adrp_ldr(char *addr, struct regs *r) {
+    r->x12 = ((uint64_t (*)(volatile uint64_t *)) (void *) adrp_code)(counters);
+    (void) addr;
+}
+static int build_adrp_ldr(char *target) {
+    char *code = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (code == MAP_FAILED)
+        return -1;
+    int64_t pages = (int64_t) ((uintptr_t) target >> 12) - (int64_t) (((uintptr_t) code + 12) >> 12);
+    uint32_t words[] = {
+        0xf9400009, 0x91000529, 0xf9000009,  // ldr x9, [x0]; add x9, x9, #1; str x9, [x0]
+        0x90000000 | (uint32_t) (pages & 3) << 29 | (uint32_t) ((pages >> 2) & 0x7ffff) << 5 | 11,  // adrp x11, target
+        0xf940016c,                          // ldr x12, [x11]
+        0xf940040a, 0x9100054a, 0xf900040a,  // ldr x10, [x0, #8]; add x10, x10, #1; str x10, [x0, #8]
+        0xaa0c03e0, 0xd65f03c0,              // mov x0, x12; ret
+    };
+    memcpy(code, words, sizeof(words));
+    if (mprotect(code, PG, PROT_READ | PROT_EXEC) != 0)  // the host syncs its instruction cache
+        return -1;
+    adrp_code = code;
+    return 0;
+}
 
 static uint64_t word(const char *at) {
     uint64_t value;
@@ -104,7 +129,6 @@ static const struct {
     long lo, hi;    // where si_addr may be, from p
     struct regs in;
     enum check check;
-    int fixed;      // the access goes through the mapping at FIXED
 } cases[] = {
     {"ldr64", c_ldr64, fr_ldr64, 2 * PG, 2 * PG, 2 * PG, {0x5555}, R12_ZERO},
     {"ldr32", c_ldr32, fr_ldr32, 2 * PG, 2 * PG, 2 * PG, {0x5555}, R12_ZERO},
@@ -114,7 +138,7 @@ static const struct {
     {"stp", c_stp, fr_stp, 2 * PG, 2 * PG, 2 * PG + 15, {0x1111, 0x2222}, MEM_IS_R12_R13},
     {"add-ldr (fused)", c_add_ldr, fr_add_ldr, 2 * PG - 8, 2 * PG, 2 * PG, {0x5555}, R12_ZERO},
     {"ldr-cbz (fused)", c_ldr_cbz, fr_ldr_cbz, 2 * PG, 2 * PG, 2 * PG, {0x5555}, R12_ZERO},
-    {"adrp-ldr (fused)", c_adrp_ldr, fr_adrp_ldr, 2 * PG, 2 * PG, 2 * PG, {0x5555}, R12_ZERO, 1},
+    {"adrp-ldr (fused)", c_adrp_ldr, NULL, 2 * PG, 2 * PG, 2 * PG, {0x5555}, R12_ZERO},
     {"ldadd", c_ldadd, fr_ldadd, 2 * PG, 2 * PG, 2 * PG, {1, 0x5555}, MEM_ONE},
     {"swp", c_swp, fr_swp, 2 * PG, 2 * PG, 2 * PG, {7, 0x5555}, MEM_SEVEN},
     {"cas", c_cas, fr_cas, 2 * PG, 2 * PG, 2 * PG, {0, 7}, MEM_SEVEN},
@@ -128,7 +152,8 @@ static const struct {
 };
 
 static int run_case(size_t i) {
-    char *base = cases[i].fixed ? (char *) FIXED : p;
+    char *base = p;
+    uintptr_t label = cases[i].label ? (uintptr_t) cases[i].label : (uintptr_t) adrp_code + ADRP_LDR_AT;
     if (ftruncate(fd, 2 * PG) != 0) {
         perror("ftruncate");
         return 1;
@@ -140,7 +165,7 @@ static int run_case(size_t i) {
     long at = (long) (seen_addr - (uintptr_t) base);
     char *page = base + 2 * PG;
     int ok = signals == 1 && counters[0] == 1 && counters[1] == 1 && seen_code == BUS_ADRERR &&
-             at >= cases[i].lo && at <= cases[i].hi && seen_pc == (uintptr_t) cases[i].label;
+             at >= cases[i].lo && at <= cases[i].hi && seen_pc == label;
     switch (cases[i].check) {
         case NONE: break;
         case R12_ZERO: ok &= r.x12 == 0; break;
@@ -156,7 +181,7 @@ static int run_case(size_t i) {
     }
     printf("%s: %d signal(s), before %llu, after %llu, code %d, at p%+ld, pc %s, x12 %#llx, page %#llx: %s\n",
            cases[i].name, signals, (unsigned long long) counters[0], (unsigned long long) counters[1],
-           seen_code, at, seen_pc == (uintptr_t) cases[i].label ? "exact" : "WRONG",
+           seen_code, at, seen_pc == label ? "exact" : "WRONG",
            (unsigned long long) r.x12, (unsigned long long) word(page), ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }
@@ -175,8 +200,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     p = mmap(NULL, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED || mmap((void *) FIXED, 16 * PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0)
-            != (void *) FIXED) {
+    if (p == MAP_FAILED || build_adrp_ldr(p + 2 * PG) != 0) {
         perror("mmap");
         return 1;
     }
