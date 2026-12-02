@@ -376,6 +376,15 @@ test-arm64-code-patch: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/codepatch/run-code-patch.sh
 
+# The same against the native backend (runtime emission), with and without
+# PIC code; each guest run must report emitted native blocks.
+.PHONY: test-arm64-code-patch-native
+test-arm64-code-patch-native: build-arm64-native $(DEBIAN_ROOTFS_DIR)
+	CC="$(CC)" ISH_BIN="$(abspath $(NATIVE_BUILD_DIR))/ish" ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	REQUIRE_NATIVE=1 ./tests/arm64/codepatch/run-code-patch.sh
+	CC="$(CC)" ISH_BIN="$(abspath $(NATIVE_BUILD_DIR))/ish" ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	REQUIRE_NATIVE=1 ISH_JIT_PIC=1 ./tests/arm64/codepatch/run-code-patch.sh
+
 .PHONY: test-arm64-anon-commit
 test-arm64-anon-commit: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \

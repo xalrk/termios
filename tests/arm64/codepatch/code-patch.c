@@ -25,7 +25,8 @@
 //               interpreter only guarantees that a flushed patch is seen. The
 //               result is printed, not checked.
 //
-// Usage: code-patch [ITERATIONS [EXECUTORS]]. Prints code-patch-ok on success.
+// Usage: code-patch [ITERATIONS [EXECUTORS]] [--native]. Prints code-patch-ok
+// on success.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <setjmp.h>
@@ -49,6 +50,10 @@
 #define NOP 0xd503201fu
 
 typedef int (*fn_t)(void);
+
+// --native: the runtime was built with the native backend, whose stores do
+// not track written pages, so cases that rely on that only report.
+static int native_backend;
 
 static int failures;
 static void check(int ok, const char *what) {
@@ -385,6 +390,10 @@ static void unflushed(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[argc - 1], "--native") == 0) {
+        native_backend = 1;
+        argc--;
+    }
     int iterations = argc > 1 ? atoi(argv[1]) : 20000;
     if (argc > 2)
         executors = atoi(argv[2]);
