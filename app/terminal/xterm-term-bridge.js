@@ -747,7 +747,8 @@ if (typeof module === 'object' && module.exports)
         showPreviewMarks(col, row, length) {
             previewSelection = {col, row, length};
             term.options.cursorInactiveStyle = 'block';
-            term.select(col, row, length);
+            // After the output already queued.
+            term.write('', () => term.select(col, row, length));
         },
         // The URL of the link at a point: OSC 8 hyperlinks and plain URLs
         // found by the web links addon, both through xterm.js's link

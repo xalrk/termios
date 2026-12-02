@@ -529,6 +529,7 @@ async function main() {
             await write(`${ESC}[2J${ESC}[H# cat /proc/ish/colors\r\n`);
             await settle();
             await devtools.evaluate('exports.showPreviewMarks(6, 0, 16)');
+            await settle();
             expectEqual(await devtools.evaluate('exports.copy()'), '/proc/ish/colors', 'selection');
             await devtools.evaluate(`exports.updateStyle({foregroundColor: '#ebeef0', backgroundColor: '#12141a',
                 cursorColor: '#3e8f7f', selectionColor: '#3e8f7f59'})`);
