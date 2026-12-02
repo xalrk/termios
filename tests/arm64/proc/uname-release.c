@@ -51,18 +51,23 @@ int main(int argc, char **argv) {
     snprintf(prefix, sizeof(prefix), "%s version %s ", u.sysname, u.release);
     CHECK(strncmp(line, prefix, strlen(prefix)) == 0, "/proc/version is \"%s\", expected it to start with \"%s\"", line, prefix);
 
-    // /proc/uptime to the hundredth of a second: 300 ms apart, two reads
-    // differ by about that much (whole seconds give 0 or 1).
-    double up[2];
-    for (int i = 0; i < 2; i++) {
+    // /proc/uptime to the hundredth of a second: of five reads 130 ms
+    // apart, some end in other than ".00", and they move by about 0.5 s.
+    double first = 0, last = 0;
+    int fractional = 0;
+    for (int i = 0; i < 5; i++) {
         CHECK(read_line("/proc/uptime", line, sizeof(line)) == 0, "cannot read /proc/uptime");
-        up[i] = atof(line);
-        if (i == 0) {
-            struct timespec ts = {0, 300 * 1000 * 1000};
-            nanosleep(&ts, NULL);
-        }
+        char *dot = strchr(line, '.');
+        if (dot != NULL && strncmp(dot, ".00", 3) != 0)
+            fractional++;
+        last = atof(line);
+        if (i == 0)
+            first = last;
+        struct timespec ts = {0, 130 * 1000 * 1000};
+        nanosleep(&ts, NULL);
     }
-    CHECK(up[1] - up[0] > 0.2 && up[1] - up[0] < 2.0, "/proc/uptime moved by %.2f s in 0.3 s", up[1] - up[0]);
+    CHECK(fractional > 0, "/proc/uptime has whole seconds only (%s)", line);
+    CHECK(last - first > 0.3 && last - first < 3.0, "/proc/uptime moved by %.2f s in 0.52 s", last - first);
 
     if (failures)
         return 1;
