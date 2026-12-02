@@ -92,6 +92,9 @@ check "$TMP/offload-exec.log" 'offload-exec-shebang-ok' "$TMP/offload-exec" "$TM
 "$CC" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
     "$HERE/exit-current.c" "${libs[@]}" -o "$TMP/exit-current"
 check "$TMP/exit-current.log" 'exit-current-ok' "$TMP/exit-current"
+"$CC" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
+    "$HERE/init-halt.c" "${libs[@]}" -o "$TMP/init-halt"
+check "$TMP/init-halt.log" 'init-halt-ok' "$TMP/init-halt"
 check "$TMP/task-start.log" 'task-start-rollback-ok' "$TMP/task-start"
 check "$TMP/jit-oom.log" 'jit-oom-guest-kill-dispatch-ok' "$TMP/jit-oom"
 check "$TMP/gen-oom.log" 'gen-oom-actual-emitter-ok' "$TMP/gen-oom"
