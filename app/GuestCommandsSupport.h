@@ -6,7 +6,6 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <ImageIO/ImageIO.h>
 #include <stdbool.h>
 #include <stddef.h>
 #import "GuestPure.h"
@@ -54,21 +53,6 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
-// Image conversion (GuestMedia.m), for termios pick, termios convert-image
-// and photos shared to Termios. Returns the new file's bytes and sets
-// *written to the format written (KEEP: the source's own); nil with *error
-// when the image cannot be converted; nil without an error when the options
-// ask for nothing that changes this image. A conversion is upright, at most
-// max_edge on its longer side, and carries only the metadata of
-// guest_image_safe_properties; --strip-location alone copies the file
-// without its GPS metadata and changes nothing else.
-NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_options *options,
-        enum guest_image_format *written, NSString **error);
-NSData *guest_image_process_file(NSURL *file, const struct guest_image_options *options,
-        enum guest_image_format *written, NSString **error);
-// Whether a host file's extension names an image type (still or not).
-bool guest_image_is_still(NSURL *file);
-
 // Offers a temporary copy (from guest_copy_to_temporary) to another app, as
 // termios open-in does; the copy is removed afterwards.
 int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name);
@@ -138,6 +122,13 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
 // names the guest path.
 NSData *guest_read_file(const char *path, size_t limit, NSString **error);
 bool guest_write_file(const char *path, NSData *data, NSString **error);
+// Writes a new file beside path and renames it over path, so path is either
+// the old file or the whole new one. A path that is not a regular file (a
+// device, a FIFO) is written in place.
+bool guest_replace_file(const char *path, NSData *data, NSString **error);
+// True while a guest command shows a sheet or alert (guest_run_ui), when a
+// second one would be refused with GUEST_EXIT_BUSY. Any thread.
+bool guest_ui_busy(void);
 // Copies a host file into the guest at path, through the guest VFS.
 bool guest_copy_into_guest(NSURL *source, const char *path, NSString **error);
 // True when something exists at path in the guest (symlinks not followed).

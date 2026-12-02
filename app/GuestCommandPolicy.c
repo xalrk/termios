@@ -54,8 +54,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("contacts", GUEST_CAP_CONTACTS),
     DISPATCH("ocr", GUEST_CAP_VISION),
     DISPATCH("barcode", GUEST_CAP_VISION),
-    // Reads and writes the program's own files only, like any guest program.
-    NONE("convert-image"),
+    // The program's own files, decoded in the app like ocr and barcode.
+    DISPATCH("convert-image", GUEST_CAP_VISION),
     DISPATCH("record", GUEST_CAP_RECORD),
     DISPATCH("listen", GUEST_CAP_SPEECH),
     DISPATCH("torch", GUEST_CAP_TORCH),

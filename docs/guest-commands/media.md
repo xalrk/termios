@@ -25,26 +25,56 @@ taken.
 |---|---|
 | `--jpeg`, `--png` | Converts it to JPEG (quality 0.85) or PNG, keeping the original name with the new extension. |
 | `--max-edge PIXELS` | Scales it down so the longer edge is at most `PIXELS` (16 to 16384); smaller images keep their size. |
-| `--strip-location` | Removes the GPS metadata. |
+| `--strip-location` | Removes the location and other identifying metadata (below). |
 
 A converted or scaled image is written upright (the orientation is applied to
 the pixels) and keeps only its capture time and camera settings: no location
 unless it was asked for, no maker notes, comments, serial numbers or
-embedded thumbnails. `--strip-location` alone copies the file without its GPS
-metadata and changes nothing else; a format ImageIO cannot copy that way is
-written again in its own format. Images with several frames, such as animated
-GIFs, and files ImageIO cannot read arrive unchanged. With any of these
-options the output gains `"unconverted": [{"name": ..., "reason": ...}]` for
-such images. For programs that cannot open HEIC, or that send images
-elsewhere, `--jpeg --max-edge 2048 --strip-location` is a good combination;
-large images are also slow to process under the interpreter.
+embedded thumbnails. Transparent parts become white in a JPEG. Images of
+more than 64 megapixels are not decoded, and an image written is at most 50
+megapixels.
+
+`--strip-location` alone never re-encodes. It copies the file with the same
+pixels and metadata, less the GPS position (in EXIF and XMP), the IPTC and
+XMP place names (city, state, country, sub-location and the IPTC Extension
+location structures), camera and lens serial numbers and the camera owner's
+name, then reads the copy back to check. A maker's own notes (Apple's
+MakerNote, for example) stay; they hold no GPS position. When ImageIO cannot
+copy a format that way, the file arrives unchanged instead. On macOS's
+ImageIO, which iOS shares, this is tested for JPEG, and reported for PNG,
+TIFF and HEIC, by `tests/guest-commands/image.m`; formats ImageIO cannot write
+(WebP, camera RAW such as ProRAW DNG) always arrive unchanged. Images with
+several frames are copied the same way.
+
+Images ImageIO cannot read, images too large to decode, and files the
+location could not be removed from arrive unchanged; with any of these
+options the output lists them in `"unconverted": [{"name": ..., "reason":
+...}]`. For programs that cannot open HEIC, or that send images elsewhere,
+`--jpeg --max-edge 2048 --strip-location` is a good combination; large images
+are also slow to process under the interpreter.
 
 Without options `termios pick` behaves as before, so scripts that rely on the
-original files are not affected. Photos sent through the share sheet or
-dropped on the terminal follow two settings in Settings > Shared Photos
-instead: **Convert Shared Photos to JPEG** (off by default) and **Remove
-Location from Shared Photos** (on by default, since a shared photo is often
-passed on by a program without the user thinking of its location).
+original files are not affected.
+
+### Shared photos and videos
+
+Files sent through the share sheet or dropped on the terminal land in
+`~/Inbox` and follow two settings in Settings > Shared Photos instead:
+
+- **Convert Shared Photos to JPEG** (off by default) converts still images as
+  `--jpeg` does.
+- **Remove Location from Shared Photos** (on by default, since a shared photo
+  is often passed on by a program without the user thinking of its location)
+  treats still images as `--strip-location` does. Images are recognised by
+  their extension or, without one, by their first bytes. Movies (QuickTime
+  and MPEG-4, the video half of a Live Photo included) are copied without
+  their location and other identifying metadata through AVFoundation's
+  pass-through export, which does not re-encode them.
+
+When the location cannot be removed (a format that cannot be copied without
+re-encoding, a movie AVFoundation cannot export, a folder or bundle, which is
+never changed), the file is imported unchanged and the notice that reports
+the import says so. Movies are never converted to JPEG.
 
 ## termios convert-image
 
@@ -56,11 +86,19 @@ Converts an image file already in the guest, natively and at full speed, with
 the same options and rules as `termios pick`. Without `--jpeg` or `--png`,
 an `OUTPUT` ending in `.jpg`, `.jpeg` or `.png` names the format, and other
 names keep the input's format; an option that disagrees with the extension
-is a usage error. `INPUT` and `OUTPUT` may be the same file. Files are read
-up to 64 MiB; an image above 50 megapixels is written scaled down to about
-that size. Exits 1 when the image cannot be read or written, and 2 for a
-usage error. It reads and writes only the program's own files, so the
-permission policy asks nothing for it.
+is a usage error. `INPUT` and `OUTPUT` may be the same file: the new file is
+written beside `OUTPUT` and renamed over it, so a failed write leaves
+`OUTPUT` as it was.
+
+The image is decoded inside the app, so only JPEG, PNG, HEIC/HEIF, GIF,
+WebP, TIFF and BMP files are opened, checked by their first bytes and by
+ImageIO's reading of the type before anything is decoded; files are read up
+to 32 MiB; images of more than 64 megapixels are refused; and one image is
+decoded at a time in the whole app (with `ocr`, `barcode`, `pick`, the
+clipboard and shared photos). It needs the `vision` capability, like `ocr`
+and `barcode`, so turning Image recognition off in Settings > Permissions, or
+safe mode, stops it. Exits 1 when the image cannot be read, converted or
+written, 2 for a usage error and 5 when denied.
 
 ```sh
 termios convert-image IMG_0001.HEIC IMG_0001.jpg
@@ -116,8 +154,9 @@ and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
 language such as `en-US`. `barcode` prints each code's symbology and content.
 Boxes are fractions of the image, measured from the top left. This lets a
 program read a screenshot, for example one saved by `termios web snapshot`.
-Files are read up to 64 MiB; an image of more than 50 megapixels is decoded
-scaled down to about that size.
+Only JPEG, PNG, HEIC/HEIF, GIF, WebP, TIFF and BMP files are opened, of at
+most 32 MiB and 64 megapixels; an image of more than 50 megapixels is decoded
+scaled down to about that size, one image at a time in the whole app.
 
 ## termios record, termios listen, termios voices
 

@@ -296,6 +296,10 @@ int main(int argc, char **argv) {
         {"clipboard", {"get"}, GUEST_CAP_COUNT},
         {"facts", {}, GUEST_CAP_INFO},
         {"serve", {"-a", "."}, GUEST_CAP_SERVE},
+        // Decodes guest images in the app, as ocr does: vision, so safe mode
+        // and the Vision setting stop it.
+        {"convert-image", {"--png", "in.heic", "out.png"}, GUEST_CAP_VISION},
+        {"diff", {"-"}, GUEST_CAP_PREVIEW_LOOPBACK},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char *args[8] = {(char *) cases[i].command};

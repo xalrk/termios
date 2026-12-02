@@ -16,6 +16,7 @@
 #import "GuestFiles.h"
 #import "GuestPolicy.h"
 #include "NativeProgram.h"
+#import "GuestImage.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
@@ -393,6 +394,8 @@ static void install_guest_files(void) {
 }
 
 void guest_commands_init(void) {
+    // A command waiting for the image decoder stops when it is cancelled.
+    guest_image_set_cancel_check(guest_cancelled);
     // Copies made for share, open-in and install-ipa by a session that ended
     // before it could remove them.
     NSString *temporary = NSTemporaryDirectory();

@@ -245,6 +245,12 @@ bool guest_foreground(double settle) {
 // Main thread: true while a guest command shows UI. Guest UI is shown one at
 // a time, so a timeout or Close never tears down another command's sheet.
 static BOOL ui_in_use;
+// A copy of ui_in_use for other threads (guest_ui_busy).
+static _Atomic bool ui_busy;
+
+bool guest_ui_busy(void) {
+    return ui_busy;
+}
 
 int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start start, void (^tick)(void)) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -259,7 +265,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
         status = result;
         shown = nil;
         if (owner)
-            ui_in_use = NO;
+            ui_in_use = ui_busy = NO;
         dispatch_semaphore_signal(done);
     };
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -268,6 +274,7 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
             return;
         }
         ui_in_use = owner = YES;
+        ui_busy = true;
         when_presentable(GUEST_UI_SETTLE, ^(UIViewController *presenter) {
             if (finished)
                 return;
@@ -446,6 +453,39 @@ bool guest_write_file(const char *path, NSData *data, NSString **error) {
     fd_close(fd);
     if (remaining > 0) {
         *error = guest_error(path, n < 0 ? n : _EIO);
+        return false;
+    }
+    return true;
+}
+
+bool guest_replace_file(const char *path, NSData *data, NSString **error) {
+    struct statbuf stat;
+    int err = generic_statat(AT_PWD, path, &stat, true);
+    if (err == 0 && (stat.mode & S_IFMT) != S_IFREG)
+        return guest_write_file(path, data, error);
+    char temporary[MAX_PATH];
+    if (snprintf(temporary, sizeof(temporary), "%s.termios-%08x", path, arc4random()) >= (int) sizeof(temporary)) {
+        *error = guest_error(path, _ENAMETOOLONG);
+        return false;
+    }
+    struct fd *fd = generic_open(temporary, O_WRONLY_ | O_CREAT_ | O_EXCL_, err == 0 ? stat.mode & 0777 : 0644);
+    if (IS_ERR(fd)) {
+        *error = guest_error(path, PTR_ERR(fd));
+        return false;
+    }
+    const char *bytes = data.bytes;
+    size_t remaining = data.length;
+    ssize_t n = 0;
+    while (remaining > 0 && fd->ops->write != NULL &&
+            (n = fd->ops->write(fd, bytes, remaining > GUEST_IO_CHUNK ? GUEST_IO_CHUNK : remaining)) > 0) {
+        bytes += n;
+        remaining -= (size_t) n;
+    }
+    fd_close(fd);
+    long failed = remaining > 0 ? (n < 0 ? n : _EIO) : generic_renameat(AT_PWD, temporary, AT_PWD, path);
+    if (failed != 0) {
+        generic_unlinkat(AT_PWD, temporary);
+        *error = guest_error(path, failed);
         return false;
     }
     return true;

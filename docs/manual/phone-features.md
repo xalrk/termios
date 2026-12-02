@@ -161,9 +161,11 @@ Termios make that comfortable on a phone:
   `termios pick --jpeg --max-edge 2048 --strip-location DIR` hands over an
   upright JPEG of a sensible size without the location;
   `termios convert-image` does the same for a file already in Linux. Photos
-  shared to Termios land in `~/Inbox` without their location, and as JPEG
-  when Settings > Shared Photos says so
-  ([media commands](../guest-commands/media.md#termios-pick)).
+  and videos shared to Termios land in `~/Inbox` without their location
+  where it can be removed without re-encoding (the import notice names any
+  file it could not be removed from), and photos as JPEG when Settings >
+  Shared Photos says so
+  ([shared photos and videos](../guest-commands/media.md#shared-photos-and-videos)).
 - **Pasting a screenshot.** Programs that paste an image by running
   `wl-paste --type image/png` or `xclip -selection clipboard -t image/png -o`
   get the image on the iOS clipboard as PNG, through `termios clipboard`

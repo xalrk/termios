@@ -25,8 +25,7 @@ Every guest command passes the broker before it acts, in one of two ways.
 The command dispatcher looks the command up in `app/GuestCommandPolicy.c`
 before it runs the handler:
 
-- **No capability:** `termios version`, `help`, `permissions` and
-  `convert-image` (which reads and writes only the program's own files).
+- **No capability:** `termios version`, `help` and `permissions`.
 - **Checked by the dispatcher:** commands with one capability whatever their
   arguments. The dispatcher asks for the row's capability with the command
   line as the prompt's detail. It reads no other argument, except the usage
@@ -114,7 +113,7 @@ targets) and `always`.
 | `clipboard.write` | `clipboard` | always | off | | Logged. |
 | `location` | `location` | off | session, always | | Separate from keep-alive. |
 | `keepalive` | `keepalive` | session | always, off | | |
-| `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. Also `termios diff`, a sheet of local text. |
+| `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. Also `termios diff`, a sheet of local text: one at a time, and none for a minute after it was closed at once three times within a minute. |
 | `preview.remote` | `preview` | session | off | hosts: always, off | Every other host. |
 | `install.link` | `install-ipa` | ask | off | | Every install needs Face ID, Touch ID or the passcode; `always` does not exist. |
 | `automation` | `automation` | off | session | | Each session needs authentication. |
@@ -140,7 +139,7 @@ subcommand's review settles them:
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |
-| `vision` | `vision` | always | off | `termios ocr`, `termios barcode` |
+| `vision` | `vision` | always | off | `termios ocr`, `termios barcode`, `termios convert-image` (images are decoded inside the app) |
 | `torch` | `torch` | always | off | `termios torch` |
 | `brightness` | `brightness` | always | off | `termios brightness` |
 | `audio` | `audio` | always | off | `termios audio` |

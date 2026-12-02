@@ -18,8 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestImage.h"
 
-#define MEDIA_IMAGE_LIMIT ((size_t) 64 << 20)
 #define MEDIA_PICK_LIMIT 50
 // Larger images are decoded scaled down to this many pixels.
 #define MEDIA_PIXEL_LIMIT 50e6
@@ -52,120 +52,6 @@ static NSString *unique_name(const char *directory, NSString *name) {
                 [NSString stringWithFormat:@"%@-%d", stem, i];
     }
     return [NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, name];
-}
-
-// --- Image conversion (termios pick, termios convert-image, shared photos) ---
-
-static CFStringRef image_type_for(enum guest_image_format format) {
-    return format == GUEST_IMAGE_PNG ? (__bridge CFStringRef) UTTypePNG.identifier :
-            (__bridge CFStringRef) UTTypeJPEG.identifier;
-}
-
-static bool image_type_writable(CFStringRef type) {
-    NSArray *types = CFBridgingRelease(CGImageDestinationCopyTypeIdentifiers());
-    return type != NULL && [types containsObject:(__bridge NSString *) type];
-}
-
-NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_options *options,
-        enum guest_image_format *written, NSString **error) {
-    *written = GUEST_IMAGE_KEEP;
-    CFStringRef type = CGImageSourceGetType(source);
-    size_t frames = CGImageSourceGetCount(source);
-    if (type == NULL || frames == 0) {
-        *error = @"not an image ImageIO can read";
-        return nil;
-    }
-    if (frames > 1) {
-        *error = [NSString stringWithFormat:@"has %zu frames; only single images are converted", frames];
-        return nil;
-    }
-    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-    double width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
-    double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
-    if (!(width > 0 && height > 0)) {
-        *error = @"the image has no size";
-        return nil;
-    }
-    bool resize = options->max_edge > 0 && MAX(width, height) > options->max_edge;
-    bool reencode = options->format != GUEST_IMAGE_KEEP || resize;
-    NSMutableData *data = [NSMutableData data];
-    if (!reencode) {
-        if (!options->strip_location)
-            return nil;  // nothing to do
-        // Without a conversion the pixels and the rest of the metadata stay
-        // as they are; only GPS (in Exif and XMP) goes.
-        CGImageDestinationRef copy = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, type, 1, NULL);
-        bool copied = copy != NULL && CGImageDestinationCopyImageSource(copy, source, (__bridge CFDictionaryRef) @{
-            (__bridge id) kCGImageMetadataShouldExcludeGPS: @YES,
-        }, NULL);
-        if (copy != NULL)
-            CFRelease(copy);
-        if (copied)
-            return data;
-        // Formats ImageIO cannot copy losslessly are written again below.
-        [data setLength:0];
-    }
-    CFStringRef target = options->format != GUEST_IMAGE_KEEP ? image_type_for(options->format) : type;
-    enum guest_image_format format = options->format;
-    if (!image_type_writable(target)) {
-        target = image_type_for(GUEST_IMAGE_JPEG);
-        format = GUEST_IMAGE_JPEG;
-    }
-    double out_width, out_height;
-    guest_image_scaled_size(width, height, options->max_edge, &out_width, &out_height);
-    double edge = MAX(out_width, out_height);
-    if (out_width * out_height > MEDIA_PIXEL_LIMIT)
-        edge = floor(edge * sqrt(MEDIA_PIXEL_LIMIT / (out_width * out_height)));
-    // The thumbnail API applies the orientation (the pixels come out
-    // upright) and decodes straight to the requested size.
-    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
-        (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-        (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
-        (__bridge id) kCGImageSourceShouldCacheImmediately: @YES,
-        (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(edge),
-    });
-    if (image == NULL) {
-        *error = @"the image could not be decoded";
-        return nil;
-    }
-    NSMutableDictionary *metadata = [guest_image_safe_properties(properties, !options->strip_location) mutableCopy];
-    if (!CFEqual(target, (__bridge CFStringRef) UTTypePNG.identifier))
-        metadata[(__bridge id) kCGImageDestinationLossyCompressionQuality] = @(GUEST_IMAGE_QUALITY);
-    CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, target, 1,
-            NULL);
-    bool ok = destination != NULL;
-    if (ok) {
-        CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef) metadata);
-        ok = CGImageDestinationFinalize(destination);
-        CFRelease(destination);
-    }
-    CGImageRelease(image);
-    if (!ok) {
-        *error = @"the image could not be written";
-        return nil;
-    }
-    *written = format;
-    return data;
-}
-
-NSData *guest_image_process_file(NSURL *file, const struct guest_image_options *options,
-        enum guest_image_format *written, NSString **error) {
-    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef) file, (__bridge CFDictionaryRef) @{
-        (__bridge id) kCGImageSourceShouldCache: @NO,
-    });
-    if (source == NULL) {
-        *written = GUEST_IMAGE_KEEP;
-        *error = @"not an image ImageIO can read";
-        return nil;
-    }
-    NSData *data = guest_image_process(source, options, written, error);
-    CFRelease(source);
-    return data;
-}
-
-bool guest_image_is_still(NSURL *file) {
-    UTType *type = [UTType typeWithFilenameExtension:file.pathExtension];
-    return type != nil && [type conformsToType:UTTypeImage];
 }
 
 // --- termios pick ---
@@ -667,39 +553,45 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
 
 // --- termios ocr, termios barcode ---
 
-// Images above MEDIA_PIXEL_LIMIT (a small file can describe a huge image)
-// are decoded as an upright thumbnail of about that many pixels instead.
+// A guest image file for Vision: only the formats GuestImage.h opens for
+// guest bytes, no more than GUEST_IMAGE_DECODE_PIXEL_LIMIT pixels, decoded
+// upright and scaled to at most MEDIA_PIXEL_LIMIT. The caller holds the
+// decode limiter.
 static UIImage *guest_image(const char *path, NSString **error) {
-    NSData *data = guest_read_file(path, MEDIA_IMAGE_LIMIT, error);
+    NSData *data = guest_read_file(path, GUEST_IMAGE_INPUT_LIMIT, error);
     if (data == nil)
         return nil;
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef) data, NULL);
-    NSDictionary *properties = source != NULL ?
-            CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) : nil;
+    NSString *failure = nil;
+    CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, &failure);
+    if (source == NULL) {
+        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), failure];
+        return nil;
+    }
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     double width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
     double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
-    if (source != NULL && width * height > MEDIA_PIXEL_LIMIT) {
-        double side = MAX(width, height) * sqrt(MEDIA_PIXEL_LIMIT / (width * height));
-        CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
-            (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(floor(side)),
-        });
+    if (!(width > 0 && height > 0) || width * height > GUEST_IMAGE_DECODE_PIXEL_LIMIT) {
         CFRelease(source);
-        if (thumbnail == NULL) {
-            *error = [NSString stringWithFormat:@"%@: the image is too large to decode", guest_string(path)];
-            return nil;
-        }
-        UIImage *scaled = [UIImage imageWithCGImage:thumbnail];
-        CGImageRelease(thumbnail);
-        return scaled;
+        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), width > 0 && height > 0 ?
+                @"too many pixels to decode" : @"the image has no size"];
+        return nil;
     }
-    if (source != NULL)
-        CFRelease(source);
-    UIImage *image = [UIImage imageWithData:data];
-    if (image == nil || image.CGImage == NULL)
-        *error = [NSString stringWithFormat:@"%@: not an image", guest_string(path)];
-    return image.CGImage != NULL ? image : nil;
+    double side = MAX(width, height);
+    if (width * height > MEDIA_PIXEL_LIMIT)
+        side *= sqrt(MEDIA_PIXEL_LIMIT / (width * height));
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
+        (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(floor(side)),
+    });
+    CFRelease(source);
+    if (image == NULL) {
+        *error = [NSString stringWithFormat:@"%@: the image cannot be decoded", guest_string(path)];
+        return nil;
+    }
+    UIImage *result = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+    return result;
 }
 
 static NSDictionary *box_json(CGRect box) {
@@ -725,6 +617,9 @@ static NSArray *barcodes_in(CGImageRef image, CGImagePropertyOrientation orienta
     return codes;
 }
 
+static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
+        const char *name);
+
 static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name, bool barcode) {
     __block bool fast = false;
     __block NSString *language = nil;
@@ -740,9 +635,19 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
         dprintf(stderr_fd, barcode ? "usage: %s IMAGE\n" : "usage: %s [-f] [-l LANGUAGE] IMAGE\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // The decode and the recognition hold the app's one image slot.
+    if (!guest_image_decode_begin())
+        return 1;
+    int status = ocr_run(positional[0], fast, language, barcode, stdout_fd, stderr_fd, name);
+    guest_image_decode_end();
+    return status;
+}
+
+static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
+        const char *name) {
     @autoreleasepool {
         NSString *error = nil;
-        UIImage *image = guest_image(positional[0], &error);
+        UIImage *image = guest_image(path, &error);
         if (image == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
@@ -806,6 +711,7 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
     }
     // The output's extension names the format when no option does.
     enum guest_image_format named = guest_image_format_for_name(guest_string(positional[1]));
+    bool from_name = options.format == GUEST_IMAGE_KEEP && named != GUEST_IMAGE_KEEP;
     if (options.format == GUEST_IMAGE_KEEP)
         options.format = named;
     else if (named != GUEST_IMAGE_KEEP && named != options.format) {
@@ -813,24 +719,27 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
                 options.format == GUEST_IMAGE_JPEG ? "jpg" : "png");
         return GUEST_EXIT_USAGE;
     }
+    NSString *failure = nil;
     @autoreleasepool {
-        NSData *input = guest_read_file(positional[0], MEDIA_IMAGE_LIMIT, &error);
+        NSData *input = guest_read_file(positional[0], GUEST_IMAGE_INPUT_LIMIT, &error);
         if (input == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
-        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef) input, (__bridge CFDictionaryRef) @{
-            (__bridge id) kCGImageSourceShouldCache: @NO,
-        });
+        CGImageSourceRef source = guest_image_open_data(input, GUEST_IMAGE_FROM_GUEST, &failure);
         if (source == NULL) {
-            dprintf(stderr_fd, "%s: %s: not an image\n", name, positional[0]);
+            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
             return 1;
         }
+        // An OUTPUT named like the input's own format is no conversion.
+        CFStringRef type = CGImageSourceGetType(source);
+        if (from_name && type != NULL && CFEqual(type, named == GUEST_IMAGE_PNG ? CFSTR("public.png") : CFSTR("public.jpeg")))
+            options.format = GUEST_IMAGE_KEEP;
         enum guest_image_format written;
-        NSData *output = guest_image_process(source, &options, &written, &error);
+        NSData *output = guest_image_process(source, &options, &written, &failure);
         CFRelease(source);
-        if (output == nil && error != nil) {
-            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], error.UTF8String);
+        if (output == nil && failure != nil) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
             return 1;
         }
         // Nothing asked for that changes the image: OUTPUT is a copy.
@@ -838,7 +747,9 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
             output = input;
         if (options.format == GUEST_IMAGE_KEEP && written != GUEST_IMAGE_KEEP)
             dprintf(stderr_fd, "%s: this format cannot be written; wrote JPEG\n", name);
-        if (!guest_write_file(positional[1], output, &error)) {
+        // Written beside OUTPUT and renamed over it, so a failed write
+        // (a full disk) leaves OUTPUT as it was, even when it is INPUT.
+        if (!guest_replace_file(positional[1], output, &error)) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return 1;
         }
@@ -910,7 +821,7 @@ int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd,
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dprintf(stdout_fd, CONVERT_USAGE
-                "Converts an image file (HEIC, JPEG, PNG and others ImageIO reads) on the device.\n"
+                "Converts an image file (JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP) on the device.\n"
                 "  --jpeg, --png      write JPEG or PNG; otherwise OUTPUT's extension decides,\n"
                 "                     and other names keep the input's format\n"
                 "  --max-edge PIXELS  scale down so the longer edge is at most PIXELS\n"

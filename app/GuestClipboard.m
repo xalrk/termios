@@ -14,6 +14,7 @@
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#import "GuestImage.h"
 
 // The limit of the clipboard device, so both routes accept the same text.
 #define CLIPBOARD_TEXT_LIMIT ((size_t) 8 << 20)
@@ -30,8 +31,10 @@ static void write_all(int fd, const char *bytes, size_t length) {
     }
 }
 
-// Images are read and written up to this size.
-#define CLIPBOARD_IMAGE_LIMIT ((size_t) 64 << 20)
+// An image pasted from the clipboard is at most this many pixels on its
+// longer edge, and a PNG of at most CLIPBOARD_IMAGE_BYTES.
+#define CLIPBOARD_IMAGE_EDGE 4096
+#define CLIPBOARD_IMAGE_BYTES ((size_t) 64 << 20)
 
 static void clipboard_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s get [-t TYPE] [-o FILE]\n"
@@ -52,14 +55,62 @@ static int write_output(const char *file, int stdout_fd, NSData *bytes, int stde
     return 0;
 }
 
-// The image on the pasteboard as PNG: PNG data as it is, any other image
-// encoded as PNG. nil when there is none or pasting was refused.
-static NSData *pasteboard_png(UIPasteboard *pasteboard) {
-    NSData *png = [pasteboard dataForPasteboardType:UTTypePNG.identifier];
-    if (png != nil)
+// The image on the pasteboard as an upright PNG of at most
+// CLIPBOARD_IMAGE_EDGE pixels a side, made by GuestImage.m from the image's
+// own bytes (decoded only if its format and size pass the checks there), or
+// by UIKit when an app put only an image object there. nil with *error.
+static NSData *pasteboard_png(UIPasteboard *pasteboard, NSString **error) {
+    NSData *data = [pasteboard dataForPasteboardType:UTTypePNG.identifier];
+    for (NSString *type in data == nil ? pasteboard.pasteboardTypes : @[]) {
+        UTType *uttype = [UTType typeWithIdentifier:type];
+        if ([uttype conformsToType:UTTypeImage] && (data = [pasteboard dataForPasteboardType:type]) != nil)
+            break;
+    }
+    struct guest_image_options options = {GUEST_IMAGE_PNG, CLIPBOARD_IMAGE_EDGE, true};
+    if (data != nil) {
+        if (data.length > GUEST_IMAGE_INPUT_LIMIT) {
+            *error = @"the image on the clipboard is too large";
+            return nil;
+        }
+        CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, error);
+        if (source == NULL)
+            return nil;
+        enum guest_image_format written;
+        NSData *png = guest_image_process(source, &options, &written, error);
+        CFRelease(source);
         return png;
+    }
     UIImage *image = pasteboard.image;
-    return image != nil ? UIImagePNGRepresentation(image) : nil;
+    double width = image.size.width * image.scale, height = image.size.height * image.scale;
+    if (image == nil || !(width > 0 && height > 0)) {
+        *error = @"pasting was not allowed, or the image cannot be read";
+        return nil;
+    }
+    if (width * height > GUEST_IMAGE_DECODE_PIXEL_LIMIT) {
+        *error = @"the image on the clipboard has too many pixels";
+        return nil;
+    }
+    double out_width, out_height;
+    guest_image_scaled_size(width, height, CLIPBOARD_IMAGE_EDGE, &out_width, &out_height);
+    if (!guest_image_decode_begin()) {
+        *error = @"cancelled";
+        return nil;
+    }
+    NSData *png = nil;
+    @autoreleasepool {
+        // Drawing applies the orientation.
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.scale = 1;
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc]
+                initWithSize:CGSizeMake(out_width, out_height) format:format];
+        png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+            [image drawInRect:CGRectMake(0, 0, out_width, out_height)];
+        }];
+    }
+    guest_image_decode_end();
+    if (png == nil)
+        *error = @"the image cannot be read";
+    return png;
 }
 
 static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, const char *file, int stdout_fd,
@@ -69,9 +120,10 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
             dprintf(stderr_fd, "%s: the clipboard holds no image\n", name);
             return 1;
         }
-        NSData *png = pasteboard_png(pasteboard);
-        if (png == nil) {
-            dprintf(stderr_fd, "%s: pasting was not allowed, or the image cannot be read\n", name);
+        NSString *error = nil;
+        NSData *png = pasteboard_png(pasteboard, &error);
+        if (png == nil || png.length > CLIPBOARD_IMAGE_BYTES) {
+            dprintf(stderr_fd, "%s: %s\n", name, png == nil ? error.UTF8String : "the image is too large");
             return 1;
         }
         return write_output(file, stdout_fd, png, stderr_fd, name);
@@ -90,32 +142,45 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
     return write_output(file, stdout_fd, [text dataUsingEncoding:NSUTF8StringEncoding], stderr_fd, name);
 }
 
+// Guest bytes never go to the clipboard as they are: other apps, and other
+// devices through Universal Clipboard, decode what is pasted. The image is
+// opened under GuestImage.m's checks and written again, upright and without
+// metadata: JPEG for JPEG and HEIC, PNG for the rest.
 static int clipboard_set_image(UIPasteboard *pasteboard, const char *file, int stdin_fd, int stderr_fd,
         const char *name) {
     NSString *error = nil;
     NSData *data;
     if (file != NULL) {
-        data = guest_read_file(file, CLIPBOARD_IMAGE_LIMIT, &error);
+        data = guest_read_file(file, GUEST_IMAGE_INPUT_LIMIT, &error);
         if (data == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
     } else {
-        data = stdin_fd >= 0 ? guest_read_fd(stdin_fd, CLIPBOARD_IMAGE_LIMIT) : nil;
+        data = stdin_fd >= 0 ? guest_read_fd(stdin_fd, GUEST_IMAGE_INPUT_LIMIT) : nil;
         if (data == nil) {
-            dprintf(stderr_fd, "%s: cannot read stdin, or more than 64 MiB\n", name);
+            dprintf(stderr_fd, "%s: cannot read stdin, or more than 32 MiB\n", name);
             return GUEST_EXIT_USAGE;
         }
     }
-    NSString *mime = guest_image_magic(data.bytes, data.length);
-    UTType *type = mime != nil ? [UTType typeWithMIMEType:mime] : nil;
-    if (type == nil || [UIImage imageWithData:data] == nil) {
-        dprintf(stderr_fd, "%s: %s is not an image\n", name, file != NULL ? file : "stdin");
+    CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, &error);
+    if (source == NULL) {
+        dprintf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin", error.UTF8String);
         return GUEST_EXIT_USAGE;
     }
-    // The bytes as they are, under their own type, so a paste gets the
-    // original file.
-    pasteboard.items = @[@{type.identifier: data}];
+    CFStringRef type = CGImageSourceGetType(source);
+    bool photo = type != NULL && (CFEqual(type, CFSTR("public.jpeg")) || CFEqual(type, CFSTR("public.heic")) ||
+            CFEqual(type, CFSTR("public.heif")));
+    struct guest_image_options options = {photo ? GUEST_IMAGE_JPEG : GUEST_IMAGE_PNG, 0, true};
+    enum guest_image_format written;
+    NSData *clean = guest_image_process(source, &options, &written, &error);
+    CFRelease(source);
+    if (clean == nil) {
+        dprintf(stderr_fd, "%s: %s: %s\n", name, file != NULL ? file : "stdin",
+                error.UTF8String ?: "the image cannot be read");
+        return 1;
+    }
+    pasteboard.items = @[@{(written == GUEST_IMAGE_JPEG ? UTTypeJPEG : UTTypePNG).identifier: clean}];
     return 0;
 }
 
@@ -126,7 +191,7 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
         dprintf(stdout_fd, "get prints the clipboard's text, or with -t image/png its image as PNG\n"
                 "(iOS may ask whether Termios may paste); -o writes FILE instead of stdout.\n"
                 "set replaces it with TEXT, or with stdin when no TEXT is given; with -t image/png\n"
-                "(any image type) with the image in FILE or stdin.\n"
+                "(any image type) with the image in FILE or stdin, written again as PNG or JPEG.\n"
                 "types lists what the clipboard holds: text/plain;charset=utf-8, text/plain, image/png.\n"
                 "TYPE is text (the default; also text/plain, UTF8_STRING, STRING) or image/png.\n");
         return 0;

@@ -136,7 +136,7 @@
                                     </tableViewCell>
                                 </cells>
                             </tableViewSection>
-                            <tableViewSection headerTitle="Shared Photos" footerTitle="For photos sent to Termios with the share sheet or dropped on the terminal, which land in ~/Inbox. termios pick has its own options." id="shp-Sec-tn1">
+                            <tableViewSection headerTitle="Shared Photos" footerTitle="For photos and videos sent to Termios with the share sheet or dropped on the terminal, which land in ~/Inbox. Removing the location also removes place names, serial numbers and the owner&apos;s name, without re-encoding; a file it cannot be removed from, and any folder, arrives unchanged with a notice. Videos are never converted to JPEG. termios pick has its own options." id="shp-Sec-tn1">
                                 <cells>
                                     <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="none" indentationWidth="10" id="shp-Jpg-cel" userLabel="Convert Shared Photos to JPEG">
                                         <rect key="frame" x="0.0" y="0.0" width="320" height="43.5"/>
