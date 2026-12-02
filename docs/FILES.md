@@ -369,7 +369,12 @@ Termios opens documents in place: a file sent from the Files app or a file
 provider is read where it is, under file coordination, and copied into
 `~/Inbox`; Termios never changes or removes the original. Files that iOS
 copies for the app first, such as mail attachments, land in the shared
-folder's `Inbox` folder and are removed once they are imported. Tapping a file
+folder's `Inbox` folder and are removed once they are imported. A copy that
+could not be imported, for example while Linux was not running, stays there
+for 7 days and is then deleted. Termios records each copy it leaves and
+deletes only those, and only while each is unchanged; files that the user,
+the Files app or a guest program put in that `Inbox` folder are never
+deleted. iOS may still refuse to let other apps write into it. Tapping a file
 in the shared folder in the Files app and choosing Termios copies it into
 `~/Inbox` as well; in the guest it is already in `/mnt/Termios`.
 

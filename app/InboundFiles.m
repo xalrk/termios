@@ -332,6 +332,7 @@ static dispatch_queue_t inbound_queue(void) {
 @end
 
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures);
+static void record_failed_copy(NSURL *url);
 
 static void import_items(NSArray<TermiosInboundItem *> *items) {
     if (items.count == 0)
@@ -345,6 +346,10 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
         unlock(&pids_lock);
         if (init == NULL) {
             [failures addObject:@"Linux is not running, so nothing was imported."];
+            for (TermiosInboundItem *item in items) {
+                if (item.owned)
+                    record_failed_copy(item.url);
+            }
         } else {
             struct task *saved = current;
             current = init;
@@ -369,6 +374,8 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                             [NSFileManager.defaultManager removeItemAtURL:item.url error:nil];
                     } else {
                         [failures addObject:error];
+                        if (item.owned)
+                            record_failed_copy(item.url);
                     }
                 }
             }
@@ -380,12 +387,25 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
     });
 }
 
-// Files iOS copied for the app are in its own container; only those are
-// deleted after import.
-static BOOL url_is_in_app_container(NSURL *url) {
+static NSURL *documents_inbox(void) {
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                            inDomains:NSUserDomainMask].firstObject;
+    return [documents URLByAppendingPathComponent:@"Inbox" isDirectory:YES].URLByResolvingSymlinksInPath;
+}
+
+static BOOL url_is_inside(NSURL *url, NSURL *folder) {
     NSString *path = url.URLByResolvingSymlinksInPath.path;
-    NSString *home = [NSURL fileURLWithPath:NSHomeDirectory()].URLByResolvingSymlinksInPath.path;
-    return home.length > 1 && [path hasPrefix:[home stringByAppendingString:@"/"]];
+    NSString *base = folder.URLByResolvingSymlinksInPath.path;
+    return base.length > 1 && [path hasPrefix:[base stringByAppendingString:@"/"]];
+}
+
+// The copies iOS makes for an Open in that is not in place: in
+// Documents/Inbox, or in the temporary folder. Only those are deleted after
+// import. Documents is the shared folder, so a file of the user's there is
+// never taken for one.
+static BOOL url_is_ios_copy(NSURL *url) {
+    return url_is_inside(url, documents_inbox()) ||
+            url_is_inside(url, [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]);
 }
 
 void inbound_files_open_url_contexts(NSSet<UIOpenURLContext *> *contexts) {
@@ -399,7 +419,7 @@ void inbound_files_open_url_contexts(NSSet<UIOpenURLContext *> *contexts) {
         TermiosInboundItem *item = [TermiosInboundItem new];
         item.url = context.URL;
         item.securityScoped = context.options.openInPlace;
-        item.owned = !item.securityScoped && url_is_in_app_container(context.URL);
+        item.owned = !item.securityScoped && url_is_ios_copy(context.URL);
         [items addObject:item];
     }
     import_items(items);
@@ -698,20 +718,83 @@ static void install_drops_in_scene(UIScene *scene) {
     }
 }
 
-// Copies iOS left in Documents/Inbox that could not be imported (Linux was
-// not running) are kept for a while and then removed.
+// --- Copies left in Documents/Inbox ---
+//
+// A copy iOS put in Documents/Inbox for an import that failed stays there for
+// INBOUND_KEEP_FAILED_DAYS, where the Files app shows it, and is then
+// deleted. Documents is the shared folder: the user, the Files app and guest
+// programs write there too, also into a folder named Inbox. So the app
+// records each copy it leaves (name and identity, in Application Support) and
+// deletes only those, and only while each is still the item it recorded
+// (guest_inbox_expired). Nothing else in Inbox is ever deleted. Runs on the
+// import queue.
+
+static NSURL *inbox_records_file(void) {
+    NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory
+            inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:nil];
+    return [support URLByAppendingPathComponent:@"Inbox copies.plist"];
+}
+
+static NSDictionary *item_identity(NSURL *url) {
+    struct stat st;
+    if (lstat(url.fileSystemRepresentation, &st) < 0)
+        return nil;
+    return @{
+        @"inode": @((unsigned long long) st.st_ino),
+        @"size": @((long long) st.st_size),
+        @"modified": @((double) st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9),
+    };
+}
+
+static NSArray *read_inbox_records(void) {
+    NSURL *file = inbox_records_file();
+    NSArray *records = file != nil ? [NSArray arrayWithContentsOfURL:file error:nil] : nil;
+    return records ?: @[];
+}
+
+static void write_inbox_records(NSArray *records) {
+    NSURL *file = inbox_records_file();
+    if (file == nil)
+        return;
+    if (records.count == 0)
+        [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+    else
+        [records writeToURL:file error:nil];
+}
+
+static void record_failed_copy(NSURL *url) {
+    NSURL *inbox = documents_inbox();
+    NSURL *resolved = url.URLByResolvingSymlinksInPath;
+    // Only items directly in Documents/Inbox; the temporary folder is
+    // emptied by iOS.
+    if (![resolved.URLByDeletingLastPathComponent.path isEqualToString:inbox.path])
+        return;
+    NSDictionary *record = guest_inbox_record(resolved.lastPathComponent, item_identity(resolved), NSDate.date);
+    if (record == nil)
+        return;
+    write_inbox_records([read_inbox_records() arrayByAddingObject:record]);
+}
+
 static void remove_old_inbox_copies(void) {
-    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-                                                            inDomains:NSUserDomainMask].firstObject;
-    NSURL *inbox = [documents URLByAppendingPathComponent:@"Inbox" isDirectory:YES];
-    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:-INBOUND_KEEP_FAILED_DAYS * 24 * 60 * 60];
-    for (NSURL *item in [NSFileManager.defaultManager contentsOfDirectoryAtURL:inbox
-            includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]) {
-        NSDate *modified = nil;
-        [item getResourceValue:&modified forKey:NSURLContentModificationDateKey error:nil];
-        if (modified != nil && [modified compare:limit] == NSOrderedAscending)
-            [NSFileManager.defaultManager removeItemAtURL:item error:nil];
+    NSArray *records = read_inbox_records();
+    if (records.count == 0)
+        return;
+    NSURL *inbox = documents_inbox();
+    NSMutableDictionary<NSString *, NSDictionary *> *current = [NSMutableDictionary dictionary];
+    for (NSDictionary *record in records) {
+        NSString *name = [record isKindOfClass:NSDictionary.class] ? record[@"name"] : nil;
+        if (![name isKindOfClass:NSString.class] || [name rangeOfString:@"/"].location != NSNotFound)
+            continue;
+        NSDictionary *identity = item_identity([inbox URLByAppendingPathComponent:name]);
+        if (identity != nil)
+            current[name] = identity;
     }
+    NSArray<NSDictionary *> *keep = nil;
+    NSArray<NSString *> *expired = guest_inbox_expired(records, current, NSDate.date,
+            INBOUND_KEEP_FAILED_DAYS * 24 * 60 * 60, &keep);
+    for (NSString *name in expired)
+        [NSFileManager.defaultManager removeItemAtURL:[inbox URLByAppendingPathComponent:name] error:nil];
+    write_inbox_records(keep);
 }
 
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) {

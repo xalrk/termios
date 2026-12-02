@@ -505,6 +505,49 @@ static void test_output_collector(void) {
     close(fds[1]);
 }
 
+// The Inbox sweep deletes only copies the app recorded, and only while each
+// is the item it recorded.
+static void test_inbox_sweep(void) {
+    NSDate *now = [NSDate dateWithTimeIntervalSince1970:1000000];
+    NSTimeInterval week = 7 * 24 * 60 * 60;
+    NSDictionary *a = @{@"inode": @1, @"size": @10, @"modified": @5.5};
+    NSDictionary *b = @{@"inode": @2, @"size": @20, @"modified": @6.0};
+    NSDictionary *old_a = guest_inbox_record(@"a.pdf", a, [now dateByAddingTimeInterval:-week - 1]);
+    NSDictionary *old_b = guest_inbox_record(@"b.pdf", b, [now dateByAddingTimeInterval:-week - 1]);
+    NSDictionary *new_a = guest_inbox_record(@"c.pdf", a, [now dateByAddingTimeInterval:-60]);
+    check(old_a != nil && [old_a[@"name"] isEqualToString:@"a.pdf"], "inbox: a record");
+    check(guest_inbox_record(@"../x", a, now) == nil, "inbox: no record of a path outside Inbox");
+    check(guest_inbox_record(@"x/y", a, now) == nil, "inbox: no record of a nested path");
+    check(guest_inbox_record(@"x", @{@"inode": @1}, now) == nil, "inbox: no record without an identity");
+
+    NSArray<NSDictionary *> *keep = nil;
+    NSArray<NSString *> *expired = guest_inbox_expired(@[old_a, new_a], @{@"a.pdf": a, @"c.pdf": a}, now, week, &keep);
+    check([expired isEqualToArray:@[@"a.pdf"]], "inbox: an old unchanged copy is deleted");
+    check(keep.count == 1 && [keep[0][@"name"] isEqualToString:@"c.pdf"], "inbox: a recent copy is kept");
+
+    // Unrecorded items are never in the answer, whatever is in Inbox.
+    expired = guest_inbox_expired(@[], @{@"notes.txt": a, @"results": b}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: nothing unrecorded is deleted");
+
+    // A recorded name that now holds another item (replaced, edited, or a
+    // folder of the user's) is left alone and forgotten.
+    NSDictionary *changed = @{@"inode": @1, @"size": @11, @"modified": @5.5};
+    expired = guest_inbox_expired(@[old_a, old_b], @{@"a.pdf": changed, @"b.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: a changed or replaced item is not deleted");
+    expired = guest_inbox_expired(@[old_a], @{}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: a record of a removed item is dropped");
+
+    // Malformed records are dropped; a newer record of a name replaces an
+    // older one.
+    NSArray *bad = @[@"x", @{@"name": @"../../Library", @"recorded": @0, @"inode": @1, @"size": @10, @"modified": @5.5},
+            @{@"name": @"a.pdf", @"inode": @1, @"size": @10, @"modified": @5.5}];
+    expired = guest_inbox_expired(bad, @{@"a.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 0, "inbox: malformed records are ignored");
+    NSDictionary *again_a = guest_inbox_record(@"a.pdf", a, [now dateByAddingTimeInterval:-60]);
+    expired = guest_inbox_expired(@[old_a, again_a], @{@"a.pdf": a}, now, week, &keep);
+    check(expired.count == 0 && keep.count == 1, "inbox: a newer record of a name counts");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -520,6 +563,7 @@ int main(void) {
         test_package();
         test_package_request();
         test_managed_decision();
+        test_inbox_sweep();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

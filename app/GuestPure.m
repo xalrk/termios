@@ -509,3 +509,68 @@ NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut) {
 }
 
 #endif
+
+// --- Inbox copies (app/InboundFiles.m) ---
+
+static bool inbox_name_usable(id name) {
+    return [name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 1024 &&
+            [name rangeOfString:@"/"].location == NSNotFound && ![name isEqualToString:@"."] &&
+            ![name isEqualToString:@".."] && [name rangeOfString:@"\0"].location == NSNotFound;
+}
+
+static bool inbox_same_item(NSDictionary *record, NSDictionary *identity) {
+    if (![identity isKindOfClass:NSDictionary.class])
+        return false;
+    for (NSString *key in @[@"inode", @"size", @"modified"]) {
+        id recorded = record[key], now = identity[key];
+        if (![recorded isKindOfClass:NSNumber.class] || ![now isKindOfClass:NSNumber.class] ||
+                ![recorded isEqualToNumber:now])
+            return false;
+    }
+    return true;
+}
+
+NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate *now) {
+    if (!inbox_name_usable(name) || ![identity isKindOfClass:NSDictionary.class])
+        return nil;
+    NSMutableDictionary *record = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"inode", @"size", @"modified"]) {
+        if (![identity[key] isKindOfClass:NSNumber.class])
+            return nil;
+        record[key] = identity[key];
+    }
+    record[@"name"] = name;
+    record[@"recorded"] = @(now.timeIntervalSince1970);
+    return record;
+}
+
+NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
+        NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep) {
+    NSMutableArray<NSString *> *expired = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *kept = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *record in [records isKindOfClass:NSArray.class] ? records : @[]) {
+        if (![record isKindOfClass:NSDictionary.class] || !inbox_name_usable(record[@"name"]) ||
+                ![record[@"recorded"] isKindOfClass:NSNumber.class])
+            continue;
+        NSString *name = record[@"name"];
+        // One record per name: a later record of the same name is a newer
+        // copy, and the older one no longer describes what is there.
+        if ([seen containsObject:name])
+            [expired removeObject:name];
+        [seen addObject:name];
+        [kept filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *other, NSDictionary *bindings) {
+            return ![other[@"name"] isEqualToString:name];
+        }]];
+        if (!inbox_same_item(record, current[name]))
+            continue;
+        double age = now.timeIntervalSince1970 - [record[@"recorded"] doubleValue];
+        if (age >= keep_seconds)
+            [expired addObject:name];
+        else
+            [kept addObject:record];
+    }
+    if (keep != NULL)
+        *keep = kept;
+    return expired;
+}

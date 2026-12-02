@@ -90,4 +90,23 @@ NSURL *guest_shortcut_url(NSString *name, NSString *input, bool clipboard, NSStr
 // *cut says whether anything was left out.
 NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut);
 
+// Copies iOS put in Documents/Inbox for an Open in that could not be
+// imported. Documents is the shared folder, which the user, the Files app and
+// guest programs also write, so the app deletes only copies it recorded
+// itself, and only while each is still the item it recorded.
+//
+// The identity of an item (from lstat): @"inode", @"size" and @"modified"
+// (seconds since 1970, with nanoseconds), all NSNumber.
+// A record: @"name" (one path component in Documents/Inbox), @"recorded"
+// (seconds since 1970) and the identity.
+NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate *now);
+// Decides the sweep. current maps each recorded name to the identity of
+// what is there now (absent: nothing). Returns the names to delete: records
+// at least keep_seconds old whose item is unchanged. *keep receives the
+// records to keep: younger ones whose item is unchanged. Records of items
+// that are gone or changed, and malformed records, are dropped, and their
+// items are never deleted.
+NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
+        NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep);
+
 #endif
