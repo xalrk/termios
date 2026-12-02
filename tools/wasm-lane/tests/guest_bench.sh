@@ -48,7 +48,7 @@ push() { # host-dir guest-dir
 # (TLS in the interpreted guest is slow).
 guest "echo 'nameserver 1.1.1.1' > /etc/resolv.conf"
 
-# The guest side of the lane as the overlay installs it, then termios-jit
+# The guest side of the lane as the overlay installs it, then termios jit
 # setup under BusyBox alone (no Python yet): download over HTTPS with
 # BusyBox wget, sha512 check, install.
 push "$REPO/app/RootfsPatch.bundle/files/usr/local" /usr/local
