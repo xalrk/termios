@@ -20,11 +20,16 @@ extern _Atomic long anon_page_count;
 bool anon_pages_reserve(long pages);
 void anon_pages_unreserve(long pages);
 #endif
-// tmpfs file pages: charged to the same cap as anonymous pages (when there
-// is one) and counted apart for /proc/meminfo's Shmem.
+// tmpfs pages (data, index and metadata): within one budget for all mounts
+// together (shmem_page_limit: half of RAM or of the cap, whichever is
+// smaller), charged to the same cap as anonymous pages and through the same
+// memory admission policy, and counted apart for /proc/meminfo's Shmem.
+// The charge returns admission debt in *debt, which goes back with the
+// uncharge.
 extern _Atomic long shmem_page_count;
-bool shmem_pages_charge(long pages);
-void shmem_pages_uncharge(long pages);
+long shmem_page_limit(void);
+bool shmem_pages_charge(long pages, uint64_t *debt);
+void shmem_pages_uncharge(long pages, uint64_t debt);
 static inline bool anon_page_is_charged(unsigned flags) {
     return (flags & P_CHARGED) != 0;
 }

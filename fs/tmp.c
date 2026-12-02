@@ -69,8 +69,13 @@ struct tmp_fs {
     // whichever is smaller.
     uint64_t size_limit;
     uint64_t inode_limit;
-    _Atomic uint64_t blocks_used; // TMPFS_BLOCK units of regular file data
+    _Atomic uint64_t blocks_used; // TMPFS_BLOCK units charged: data, index nodes, metadata
     uint64_t inodes;
+    uint64_t names;      // entries in the namespace; counted against inode_limit too (fs->lock)
+    uint64_t meta_bytes; // inodes, entries, link targets (fs->lock)
+    uint64_t meta_pages; // pages charged for meta_bytes (fs->lock)
+    lock_t debt_lock;
+    uint64_t policy_debt; // memory admission debt of the charged pages (debt_lock)
     char *fifo_dir; // host directory for FIFOs, made on first use
 };
 
@@ -88,7 +93,8 @@ struct tmp_inode {
     // regular files (lock)
     void *pages;          // radix tree of data pages, pages_height levels
     unsigned pages_height;
-    uint64_t charged;     // pages charged to the mount and the memory cap
+    uint64_t charged;     // data pages charged to the mount and the memory cap
+    uint64_t nodes;       // index nodes of pages, charged the same way
     int host_fd; // -1 until the file is first mapped
     uint64_t host_length; // of the host file, which never shrinks (see file_resize_locked)
 
@@ -162,15 +168,49 @@ static uint64_t size_blocks(uint64_t size) {
     return (size + TMPFS_BLOCK - 1) / TMPFS_BLOCK;
 }
 
+// ======== CHARGES ========
+
+static int pages_charge(struct tmp_fs *fs, uint64_t pages);
+static void pages_uncharge(struct tmp_fs *fs, uint64_t pages);
+
+// Metadata (inodes, entries, link targets, deleted names) is host memory
+// too: its bytes are charged in whole pages like file data. Caller holds
+// fs->lock.
+static int meta_charge(struct tmp_fs *fs, size_t bytes) {
+    uint64_t pages = size_blocks(fs->meta_bytes + bytes);
+    if (pages > fs->meta_pages) {
+        int err = pages_charge(fs, pages - fs->meta_pages);
+        if (err < 0)
+            return err;
+        fs->meta_pages = pages;
+    }
+    fs->meta_bytes += bytes;
+    return 0;
+}
+
+static void meta_uncharge(struct tmp_fs *fs, size_t bytes) {
+    fs->meta_bytes -= bytes;
+    uint64_t pages = size_blocks(fs->meta_bytes);
+    if (pages < fs->meta_pages) {
+        pages_uncharge(fs, fs->meta_pages - pages);
+        fs->meta_pages = pages;
+    }
+}
+
 // ======== INODES ========
 
 // Caller holds fs->lock.
 static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
     if (fs->inodes >= fs->inode_limit)
         return ERR_PTR(_ENOSPC);
+    int err = meta_charge(fs, sizeof(struct tmp_inode));
+    if (err < 0)
+        return ERR_PTR(err);
     struct tmp_inode *inode = calloc(1, sizeof(struct tmp_inode));
-    if (inode == NULL)
+    if (inode == NULL) {
+        meta_uncharge(fs, sizeof(struct tmp_inode));
         return ERR_PTR(_ENOMEM);
+    }
     inode->refcount = 0;
     lock_init(&inode->lock);
     cond_init(&inode->flock_cond);
@@ -202,17 +242,23 @@ static void inode_free(struct tmp_inode *inode) {
         if (inode->host_fd >= 0)
             close(inode->host_fd);
     }
-    if (S_ISLNK(inode->stat.mode))
+    size_t meta = sizeof(struct tmp_inode);
+    if (S_ISLNK(inode->stat.mode) && inode->target != NULL) {
+        meta += strlen(inode->target) + 1;
         free(inode->target);
+    }
     if (S_ISFIFO(inode->stat.mode) && inode->fifo_made && fs->fifo_dir != NULL) {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/%llu", fs->fifo_dir, (unsigned long long) inode->stat.inode);
         unlink(path);
     }
+    if (inode->deleted_path != NULL)
+        meta += strlen(inode->deleted_path) + 1;
     free(inode->deleted_path);
     cond_destroy(&inode->flock_cond);
     fs->inodes--;
     free(inode);
+    meta_uncharge(fs, meta);
 }
 
 // Caller holds fs->lock.
@@ -239,6 +285,7 @@ static void dirent_put(struct tmp_dirent *dirent) {
     list_remove(&dirent->inode_link);
     struct tmp_inode *inode = dirent->inode, *dir = dirent->dir;
     free(dirent);
+    meta_uncharge(dir->fs, sizeof(struct tmp_dirent));
     tmp_inode_put(inode);
     tmp_inode_put(dir);
 }
@@ -278,12 +325,18 @@ static void dir_size_add(struct tmp_inode *dir, int entries) {
     unlock(&dir->lock);
 }
 
-static struct tmp_dirent *dirent_new(const char *name) {
+// Caller holds fs->lock.
+static struct tmp_dirent *dirent_new(struct tmp_fs *fs, const char *name) {
     if (strlen(name) > MAX_NAME - 1)
         return ERR_PTR(_ENAMETOOLONG);
+    int err = meta_charge(fs, sizeof(struct tmp_dirent));
+    if (err < 0)
+        return ERR_PTR(err);
     struct tmp_dirent *d = calloc(1, sizeof(struct tmp_dirent));
-    if (d == NULL)
+    if (d == NULL) {
+        meta_uncharge(fs, sizeof(struct tmp_dirent));
         return ERR_PTR(_ENOMEM);
+    }
     strcpy(d->name, name);
     return d;
 }
@@ -297,11 +350,16 @@ static void dir_insert(struct tmp_inode *dir, struct tmp_dirent *d, struct tmp_i
     d->refcount = 1; // the namespace's
     list_add_tail(&dir->children, &d->dir_link);
     list_add_tail(&inode->links, &d->inode_link);
+    dir->fs->names++;
     dir_size_add(dir, 1);
 }
 
+// A new name. Each name counts against nr_inodes, hard links too, as on
+// Linux.
 static int dir_link(struct tmp_inode *dir, const char *name, struct tmp_inode *inode) {
-    struct tmp_dirent *d = dirent_new(name);
+    if (dir->fs->names >= dir->fs->inode_limit)
+        return _ENOSPC;
+    struct tmp_dirent *d = dirent_new(dir->fs, name);
     if (IS_ERR(d))
         return PTR_ERR(d);
     dir_insert(dir, d, inode);
@@ -320,13 +378,17 @@ static void dir_unlink(struct tmp_dirent *d) {
         char path[MAX_PATH];
         if (build_path(inode->fs, inode, path, sizeof(path)) == 0) {
             size_t n = strlen(path);
-            if (n + sizeof(" (deleted)") <= sizeof(path)) {
+            if (n + sizeof(" (deleted)") <= sizeof(path) &&
+                    meta_charge(inode->fs, n + sizeof(" (deleted)")) == 0) {
                 strcpy(path + n, " (deleted)");
                 inode->deleted_path = strdup(path);
+                if (inode->deleted_path == NULL)
+                    meta_uncharge(inode->fs, n + sizeof(" (deleted)"));
             }
         }
     }
     d->removed = true;
+    d->dir->fs->names--;
     dir_size_add(d->dir, -1);
     if (is_dir) {
         inode_add_nlink(d->dir, -1);
@@ -434,7 +496,9 @@ static uint64_t page_tree_span(unsigned height) {
     return height == 0 ? 0 : 1ull << (PAGE_TREE_SHIFT * height);
 }
 
-// Charges pages to the mount's size, then to the guest memory cap.
+// Charges pages to the mount's size, then to the budget of all tmpfs mounts
+// together, the guest memory cap and the memory admission policy
+// (shmem_pages_charge).
 static int pages_charge(struct tmp_fs *fs, uint64_t pages) {
     if (pages == 0)
         return 0;
@@ -443,18 +507,33 @@ static int pages_charge(struct tmp_fs *fs, uint64_t pages) {
         atomic_fetch_sub(&fs->blocks_used, pages);
         return _ENOSPC;
     }
-    if (!shmem_pages_charge((long) pages)) {
+    uint64_t debt = 0;
+    if (!shmem_pages_charge((long) pages, &debt)) {
         atomic_fetch_sub(&fs->blocks_used, pages);
         return _ENOMEM;
+    }
+    if (debt != 0) {
+        lock(&fs->debt_lock);
+        fs->policy_debt += debt;
+        unlock(&fs->debt_lock);
     }
     return 0;
 }
 
+// Admission debt is rounded to host pages per charge; it goes back in
+// proportion, and whole when the mount's last page does.
 static void pages_uncharge(struct tmp_fs *fs, uint64_t pages) {
     if (pages == 0)
         return;
+    lock(&fs->debt_lock);
+    uint64_t used = atomic_load(&fs->blocks_used);
+    uint64_t debt = 0;
+    if (fs->policy_debt != 0)
+        debt = pages >= used ? fs->policy_debt : fs->policy_debt / used * pages;
+    fs->policy_debt -= debt;
     atomic_fetch_sub(&fs->blocks_used, pages);
-    shmem_pages_uncharge((long) pages);
+    unlock(&fs->debt_lock);
+    shmem_pages_uncharge((long) pages, debt);
 }
 
 // The data page at index, or NULL for a hole.
@@ -469,11 +548,27 @@ static char *page_lookup(struct tmp_inode *inode, uint64_t index) {
     return node;
 }
 
+// An index node, charged as a page: a sparse file's index is host memory
+// too, about three nodes per far-off page.
+static struct page_node *page_node_new(struct tmp_inode *inode, int *err) {
+    *err = pages_charge(inode->fs, 1);
+    if (*err < 0)
+        return NULL;
+    struct page_node *node = calloc(1, sizeof(*node));
+    if (node == NULL) {
+        pages_uncharge(inode->fs, 1);
+        *err = _ENOMEM;
+        return NULL;
+    }
+    inode->nodes++;
+    return node;
+}
+
 // The slot for the data page at index, adding tree levels and nodes on the
-// way. NULL when the host has no memory for a node.
-static void **page_slot(struct tmp_inode *inode, uint64_t index) {
+// way. NULL with *err set when a node cannot be had.
+static void **page_slot(struct tmp_inode *inode, uint64_t index, int *err) {
     while (index >= page_tree_span(inode->pages_height)) {
-        struct page_node *top = calloc(1, sizeof(*top));
+        struct page_node *top = page_node_new(inode, err);
         if (top == NULL)
             return NULL;
         top->slot[0] = inode->pages;
@@ -483,7 +578,7 @@ static void **page_slot(struct tmp_inode *inode, uint64_t index) {
     void **slot = &inode->pages;
     for (unsigned level = inode->pages_height; level > 0; level--) {
         if (*slot == NULL) {
-            *slot = calloc(1, sizeof(struct page_node));
+            *slot = page_node_new(inode, err);
             if (*slot == NULL)
                 return NULL;
         }
@@ -495,9 +590,10 @@ static void **page_slot(struct tmp_inode *inode, uint64_t index) {
 
 // Frees the data pages at index first and above below node (a subtree of
 // the given level whose first index is base), and every node left with
-// nothing to cover. Returns the number of data pages freed. The depth is at
-// most the tree height (6 for the largest file).
-static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint64_t first) {
+// nothing to cover. Returns the number of data pages freed and adds the
+// nodes freed to *nodes. The depth is at most the tree height (6 for the
+// largest file).
+static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint64_t first, uint64_t *nodes) {
     if (*slot == NULL)
         return 0;
     if (level == 0) {
@@ -514,11 +610,12 @@ static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint6
         uint64_t child = base + i * span;
         if (child + span <= first)
             continue;
-        freed += page_tree_trim(&node->slot[i], level - 1, child, first);
+        freed += page_tree_trim(&node->slot[i], level - 1, child, first, nodes);
     }
     if (base >= first) {
         free(node);
         *slot = NULL;
+        (*nodes)++;
     }
     return freed;
 }
@@ -526,11 +623,13 @@ static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint6
 // Frees every data page and the charge of the file. Caller holds the inode's
 // lock or the last reference.
 static void file_free_data(struct tmp_inode *inode) {
-    page_tree_trim(&inode->pages, inode->pages_height, 0, 0);
+    uint64_t nodes = 0;
+    page_tree_trim(&inode->pages, inode->pages_height, 0, 0, &nodes);
     inode->pages = NULL;
     inode->pages_height = 0;
-    pages_uncharge(inode->fs, inode->charged);
+    pages_uncharge(inode->fs, inode->charged + inode->nodes);
     inode->charged = 0;
+    inode->nodes = 0;
 }
 
 // Makes bytes from..to of the host file read as zeros and gives their
@@ -572,6 +671,58 @@ static void file_set_size_locked(struct tmp_inode *inode, uint64_t size) {
     inode->stat.blocks = inode->charged * (TMPFS_BLOCK / 512);
 }
 
+// A mapped file's charge follows the blocks its host file holds: holes,
+// and pages past the end that a mapping covers, cost nothing until data
+// lands in them. Stores through a mapping are seen at the next write,
+// resize or close. With force, a charge past the limits is taken anyway
+// (the data is already there); otherwise the call fails and changes nothing.
+static int file_host_recharge_locked(struct tmp_inode *inode, bool force) {
+    struct stat host;
+    if (fstat(inode->host_fd, &host) < 0)
+        return errno_map();
+    uint64_t held = ((uint64_t) host.st_blocks * 512 + TMPFS_BLOCK - 1) / TMPFS_BLOCK;
+    if (held > inode->charged) {
+        int err = pages_charge(inode->fs, held - inode->charged);
+        if (err < 0 && !force)
+            return err;
+        if (err == 0)
+            inode->charged = held;
+    } else if (held < inode->charged) {
+        pages_uncharge(inode->fs, inode->charged - held);
+        inode->charged = held;
+    }
+    file_set_size_locked(inode, inode->stat.size);
+    return 0;
+}
+
+// The size change of a mapped file, without settling its charge.
+static int file_host_resize_locked(struct tmp_inode *inode, uint64_t size) {
+    uint64_t old_size = inode->stat.size;
+    // A mapped file. The host file never gets shorter, since mappings
+    // of it may reach past the new end: a host access past a host
+    // file's end raises SIGBUS in the emulator itself (also from a
+    // kernel copy into a mapped buffer). The guest's bytes past its end
+    // read as zeros instead (Linux sends SIGBUS for them), and the host
+    // gets their storage back. Growing makes a hole: nothing to charge.
+    uint64_t keep = inode->host_length;
+    int err = 0;
+    if (size < old_size)
+        err = host_zero_range(inode->host_fd, size, keep);
+    else if (old_size < keep)
+        // Stores through a mapping may have reached past the old end.
+        err = host_zero_range(inode->host_fd, old_size, size < keep ? size : keep);
+    if (err == 0 && size > keep) {
+        if (ftruncate(inode->host_fd, (off_t) size) < 0)
+            err = errno_map();
+        else
+            inode->host_length = size;
+    }
+    if (err < 0)
+        return err;
+    file_set_size_locked(inode, size);
+    return 0;
+}
+
 // Changes the size of a regular file. Caller holds inode->lock.
 static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
     uint64_t old_size = inode->stat.size;
@@ -582,50 +733,29 @@ static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
     struct tmp_fs *fs = inode->fs;
     uint64_t new_blocks = size_blocks(size);
     if (inode->host_fd >= 0) {
-        // A mapped file. The host file never gets shorter, since mappings
-        // of it may reach past the new end: a host access past a host
-        // file's end raises SIGBUS in the emulator itself (also from a
-        // kernel copy into a mapped buffer). The guest's bytes past its end
-        // read as zeros instead (Linux sends SIGBUS for them), the host gets
-        // their storage back, and every page of the host file stays charged.
-        uint64_t keep = inode->host_length;
-        uint64_t need = size_blocks(size > keep ? size : keep);
-        uint64_t grow = need > inode->charged ? need - inode->charged : 0;
-        int err = pages_charge(fs, grow);
+        int err = file_host_resize_locked(inode, size);
         if (err < 0)
             return err;
-        if (size < old_size)
-            err = host_zero_range(inode->host_fd, size, keep);
-        else if (old_size < keep)
-            // Stores through a mapping may have reached past the old end.
-            err = host_zero_range(inode->host_fd, old_size, size < keep ? size : keep);
-        if (err == 0 && size > keep) {
-            if (ftruncate(inode->host_fd, (off_t) size) < 0)
-                err = errno_map();
-            else
-                inode->host_length = size;
-        }
-        if (err < 0) {
-            pages_uncharge(fs, grow);
-            return err;
-        }
-        inode->charged += grow;
-        file_set_size_locked(inode, size);
-        return 0;
+        return file_host_recharge_locked(inode, true);
     }
     if (size < old_size) {
         // Pages past the end go, and the rest of the last page reads as
         // zeros if the file grows again.
-        uint64_t freed = page_tree_trim(&inode->pages, inode->pages_height, 0, new_blocks);
-        pages_uncharge(fs, freed);
+        uint64_t nodes = 0;
+        uint64_t freed = page_tree_trim(&inode->pages, inode->pages_height, 0, new_blocks, &nodes);
+        pages_uncharge(fs, freed + nodes);
         inode->charged -= freed;
+        inode->nodes -= nodes;
         if (size % TMPFS_BLOCK != 0) {
             char *page = page_lookup(inode, size / TMPFS_BLOCK);
             if (page != NULL)
                 memset(page + size % TMPFS_BLOCK, 0, TMPFS_BLOCK - size % TMPFS_BLOCK);
         }
         if (size == 0) {
-            page_tree_trim(&inode->pages, inode->pages_height, 0, 0);
+            nodes = 0;
+            page_tree_trim(&inode->pages, inode->pages_height, 0, 0, &nodes);
+            pages_uncharge(fs, nodes);
+            inode->nodes -= nodes;
             inode->pages_height = 0;
         }
     }
@@ -673,19 +803,32 @@ static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_
     if (off + bufsize < off || off + bufsize > (uint64_t) LLONG_MAX / 2)
         return _EFBIG;
     if (inode->host_fd >= 0) {
+        // Charge the pages the write may fill first, then settle on what
+        // the host file holds.
+        uint64_t span = size_blocks(off + bufsize) - off / TMPFS_BLOCK;
+        int err = pages_charge(inode->fs, span);
+        if (err < 0)
+            return err;
+        inode->charged += span;
         if (off + bufsize > inode->stat.size) {
-            int err = file_resize_locked(inode, off + bufsize);
-            if (err < 0)
+            err = file_host_resize_locked(inode, off + bufsize);
+            if (err < 0) {
+                file_host_recharge_locked(inode, true);
                 return err;
+            }
         }
         size_t done = 0;
+        ssize_t res = 0;
         while (done < bufsize) {
             ssize_t n = pwrite(inode->host_fd, (const char *) buf + done, bufsize - done, (off_t) (off + done));
-            if (n < 0)
-                return done > 0 ? (ssize_t) done : errno_map();
+            if (n < 0) {
+                res = errno_map();
+                break;
+            }
             done += n;
         }
-        return done;
+        file_host_recharge_locked(inode, true);
+        return done > 0 ? (ssize_t) done : res;
     }
     // Page by page; a page that cannot be had ends the write there, as a
     // short write when something was written.
@@ -696,11 +839,9 @@ static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_
         size_t in = pos % TMPFS_BLOCK, n = TMPFS_BLOCK - in;
         if (n > bufsize - done)
             n = bufsize - done;
-        void **slot = page_slot(inode, pos / TMPFS_BLOCK);
-        if (slot == NULL) {
-            err = _ENOMEM;
+        void **slot = page_slot(inode, pos / TMPFS_BLOCK, &err);
+        if (slot == NULL)
             break;
-        }
         if (*slot == NULL) {
             err = pages_charge(inode->fs, 1);
             if (err < 0)
@@ -722,23 +863,18 @@ static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_
     return done;
 }
 
-// Moves a file's data to a host shared-memory file, for mmap. Every page up
-// to the size is charged from then on.
+// Moves a file's data to a host shared-memory file, for mmap. The pages
+// that hold data keep their charge; holes stay free.
 static int file_make_host_locked(struct tmp_inode *inode) {
     if (inode->host_fd >= 0)
         return 0;
-    struct tmp_fs *fs = inode->fs;
+    int err;
     uint64_t size = inode->stat.size, need = size_blocks(size);
-    uint64_t grow = need > inode->charged ? need - inode->charged : 0;
-    int err = pages_charge(fs, grow);
-    if (err < 0)
-        return err;
     int host_fd = platform_create_shared_memory_fd(0);
     if (host_fd < 0 || ftruncate(host_fd, (off_t) size) < 0) {
         err = errno_map();
         if (host_fd >= 0)
             close(host_fd);
-        pages_uncharge(fs, grow);
         return err;
     }
     for (uint64_t index = 0; index < need && inode->charged > 0; index++) {
@@ -753,41 +889,32 @@ static int file_make_host_locked(struct tmp_inode *inode) {
             if (n < 0) {
                 err = errno_map();
                 close(host_fd);
-                pages_uncharge(fs, grow);
                 return err;
             }
             done += n;
         }
     }
-    page_tree_trim(&inode->pages, inode->pages_height, 0, 0);
+    uint64_t nodes = 0;
+    page_tree_trim(&inode->pages, inode->pages_height, 0, 0, &nodes);
+    pages_uncharge(inode->fs, nodes);
+    inode->nodes -= nodes;
     inode->pages = NULL;
     inode->pages_height = 0;
-    inode->charged += grow;
     inode->host_fd = host_fd;
     inode->host_length = size;
     file_set_size_locked(inode, size);
-    return 0;
+    return file_host_recharge_locked(inode, true);
 }
 
 // Makes the host file of a mapped file at least end bytes long, so that a
-// mapping past the file's end has host pages under it (zeros) and never
-// faults in the emulator. Those pages are charged.
+// mapping past the file's end has host pages under it and never faults in
+// the emulator. They are a hole, charged once data lands in them.
 static int file_host_extend_locked(struct tmp_inode *inode, uint64_t end) {
     if (end <= inode->host_length)
         return 0;
-    uint64_t need = size_blocks(end);
-    uint64_t grow = need > inode->charged ? need - inode->charged : 0;
-    int err = pages_charge(inode->fs, grow);
-    if (err < 0)
-        return err;
-    if (ftruncate(inode->host_fd, (off_t) end) < 0) {
-        err = errno_map();
-        pages_uncharge(inode->fs, grow);
-        return err;
-    }
-    inode->charged += grow;
+    if (ftruncate(inode->host_fd, (off_t) end) < 0)
+        return errno_map();
     inode->host_length = end;
-    file_set_size_locked(inode, inode->stat.size);
     return 0;
 }
 
@@ -866,13 +993,16 @@ static int parse_options(struct tmp_fs *fs, const char *info, uint64_t ram, stru
             if (KEY("size")) {
                 if (!parse_amount(value, value_len, ram, true, &amount))
                     return _EINVAL;
-                // 0 means unlimited on Linux; here the default, so that a
-                // mount never escapes the memory cap's share.
-                fs->size_limit = amount == 0 ? ram / 2 : amount;
+                // 0 means unlimited on Linux; here the default.
+                // 0 is the default, and nothing larger than it: all
+                // mounts share one budget of the same size, so more
+                // could never be used.
+                fs->size_limit = amount == 0 || amount > ram / 2 ? ram / 2 : amount;
             } else if (KEY("nr_inodes")) {
                 if (!parse_amount(value, value_len, ram / TMPFS_BLOCK, true, &amount))
                     return _EINVAL;
-                fs->inode_limit = amount == 0 ? ram / TMPFS_BLOCK / 2 : amount;
+                fs->inode_limit = amount == 0 || amount > ram / TMPFS_BLOCK / 2 ?
+                    ram / TMPFS_BLOCK / 2 : amount;
             } else if (KEY("mode") || KEY("uid") || KEY("gid")) {
                 char buf[16];
                 if (value_len == 0 || value_len >= sizeof(buf))
@@ -915,6 +1045,7 @@ static int tmpfs_mount(struct mount *mount) {
     if (fs == NULL)
         return _ENOMEM;
     lock_init(&fs->lock);
+    lock_init(&fs->debt_lock);
     fs->dev = dev_make(0, 0x100 + (mount->id & 0xfff));
     struct platform_sysinfo info = platform_get_sysinfo();
     uint64_t ram = info.totalram * (info.mem_unit ? info.mem_unit : 1);
@@ -1112,6 +1243,13 @@ static int tmpfs_close(struct fd *fd) {
     if (inode == NULL)
         return 0;
     flock_release(fd);
+    if (S_ISREG(inode->stat.mode)) {
+        // Stores through a mapping are charged by now at the latest.
+        lock(&inode->lock);
+        if (inode->host_fd >= 0)
+            file_host_recharge_locked(inode, true);
+        unlock(&inode->lock);
+    }
     struct tmp_fs *fs = inode->fs;
     lock(&fs->lock);
     if (fd->tmpfs.dir_pos != NULL)
@@ -1150,9 +1288,15 @@ static int make_node(struct mount *mount, const char *path, mode_t_ mode, const 
     tmp_inode_get(inode);
     inode->stat.rdev = rdev;
     if (target != NULL) {
+        err = meta_charge(fs, strlen(target) + 1);
+        if (err < 0) {
+            tmp_inode_put(inode);
+            goto out;
+        }
         inode->target = strdup(target);
         inode->stat.size = strlen(target);
         if (inode->target == NULL) {
+            meta_uncharge(fs, strlen(target) + 1);
             tmp_inode_put(inode);
             err = _ENOMEM;
             goto out;
@@ -1387,7 +1531,7 @@ static int tmpfs_rename(struct mount *mount, const char *src, const char *dst) {
     }
 
     // Allocate first: nothing can fail once the old target is gone.
-    struct tmp_dirent *entry = dirent_new(dst_name);
+    struct tmp_dirent *entry = dirent_new(fs, dst_name);
     if (IS_ERR(entry)) {
         err = PTR_ERR(entry);
         goto out;
@@ -1399,6 +1543,7 @@ static int tmpfs_rename(struct mount *mount, const char *src, const char *dst) {
     // The old entry goes without changing link counts: the inode keeps the
     // one the new entry took over.
     from->removed = true;
+    fs->names--;
     dir_size_add(src_dir, -1);
     dirent_put(from);
     if (is_dir && src_dir != dst_dir) {

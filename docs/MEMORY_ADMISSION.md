@@ -151,25 +151,29 @@ release host memory.
 
 ## tmpfs pages
 
-A tmpfs (`mount -t tmpfs`) keeps file data in host memory, so its pages
-count against the same cap as anonymous pages (`ANON_MMAP_LIMIT_PAGES`) and
-show in `/proc/meminfo` as `Shmem` (and no longer as `AnonPages`); `MemFree`
-drops for both.
+A tmpfs (`mount -t tmpfs`) keeps file data and metadata in host memory, so
+its pages count against the same cap as anonymous pages
+(`ANON_MMAP_LIMIT_PAGES`), go through the same admission policy
+(`ish_memory_reserve_ticket`, when it is on), and show in `/proc/meminfo` as
+`Shmem` (and no longer as `AnonPages`); `MemFree` drops for both. All tmpfs
+mounts together stay within one budget, half of the smaller of RAM and the
+cap (2 GiB with the default cap).
 
 | Operation | Effect |
 |---|---|
-| `write`/`pwrite` to a page that holds no data yet | +1 for that page, against the mount's size and the cap |
+| `write`/`pwrite` to a page that holds no data yet | +1 for that page, and +1 for each index node it needs (a node indexes 512 pages; a page far from every other needs about three) |
 | growing a file (`ftruncate`, `truncate`, a write past a hole) | none: a hole reads as zeros and allocates nothing |
-| shrinking a file | -1 per page past the new end |
-| the last name and the last descriptor or mapping of a file gone | all of its pages released |
-| `umount` | all of its pages released |
-| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once, and every page up to its size, or up to the end of a longer mapping, is charged from then on (stores through a mapping are not seen page by page); such a file stays charged for the largest of these until it is freed |
+| shrinking a file | -1 per page past the new end, and per index node left with nothing to index |
+| an inode, a name (also a hard link), a symbolic link's target, the remembered name of an unlinked open file | their bytes, charged in whole pages for the mount |
+| the last name and the last descriptor or mapping of a file gone | all of its pages and metadata released |
+| `umount` | everything released |
+| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once; from then on it is charged for the blocks the host file holds, so holes and pages past the end that a mapping covers cost nothing until data lands in them. Stores through a mapping are charged at the next `write`, size change or `close`, also past the limits (the data is already there) |
 
 A write that needs a page past the mount's `size` fails with `ENOSPC`, and
-one that needs a page past the cap fails with `ENOMEM`, as Linux's tmpfs
-answers when its own limit or the memory accounting refuses; a write that
-got some bytes in returns that short count. An `mmap` whose charge does not
-fit fails with `ENOSPC` or `ENOMEM` the same way.
+one that needs a page past the shared budget or the cap fails with `ENOMEM`,
+as Linux's tmpfs answers when its own limit or the memory accounting
+refuses; a write that got some bytes in returns that short count. Creating a
+name past `nr_inodes` fails with `ENOSPC`; each hard link counts, as on Linux.
 
 The host file of a mapped tmpfs file never gets shorter: a host access past
 the end of a host file would raise `SIGBUS` in the emulator itself, also from
@@ -179,12 +183,10 @@ for a page wholly past the end), the host gets their storage back, and if
 the file grows again that range reads as zeros. A mapping that reaches past
 the end of the file has host pages (zeros) under it for the same reason.
 
-The default `size` is half of the smaller of RAM and the cap (2 GiB with the
-default cap), and `nr_inodes` half as many inodes as that has 4 KiB pages.
-`size=0` and `nr_inodes=0`, unlimited on Linux, mean these defaults here, and
-a percentage refers to the same smaller amount. A larger explicit `size` is
-accepted, but the cap still applies. Directory entries, inodes and the small
-index nodes of each file are host memory outside the cap.
+The default `size` is the shared budget, and `nr_inodes` half as many inodes
+as it has 4 KiB pages. `size=0` and `nr_inodes=0`, unlimited on Linux, mean
+these defaults here; larger values are lowered to them, since no mount could
+use more; a percentage refers to the smaller of RAM and the cap.
 
 ## Linux adapter
 

@@ -7,6 +7,8 @@
 #include "fs/fd.h"
 #include "kernel/memory.h"
 #include "kernel/mm.h"
+#include "kernel/memory_policy.h"
+#include "platform/platform.h"
 
 #if ANON_MMAP_LIMIT_PAGES > 0
 _Atomic long anon_page_count;
@@ -37,20 +39,47 @@ void anon_pages_unreserve(long pages) {
 
 _Atomic long shmem_page_count;
 
-bool shmem_pages_charge(long pages) {
+long shmem_page_limit(void) {
+    static _Atomic long limit;
+    long pages = atomic_load(&limit);
+    if (pages == 0) {
+        struct platform_sysinfo info = platform_get_sysinfo();
+        uint64_t memory = (uint64_t) info.totalram * (info.mem_unit ? info.mem_unit : 1);
+        if (memory == 0)
+            memory = 1ull << 32;
 #if ANON_MMAP_LIMIT_PAGES > 0
-    if (!anon_pages_reserve(pages))
-        return false;
+        if (memory > (uint64_t) ANON_MMAP_LIMIT_PAGES * PAGE_SIZE)
+            memory = (uint64_t) ANON_MMAP_LIMIT_PAGES * PAGE_SIZE;
 #endif
-    atomic_fetch_add(&shmem_page_count, pages);
+        pages = (long) (memory / 2 / PAGE_SIZE);
+        atomic_store(&limit, pages);
+    }
+    return pages;
+}
+
+bool shmem_pages_charge(long pages, uint64_t *debt) {
+    *debt = 0;
+    long limit = shmem_page_limit();
+    long count = atomic_load(&shmem_page_count);
+    do {
+        if (pages > limit || count > limit - pages)
+            return false;
+    } while (!atomic_compare_exchange_weak(&shmem_page_count, &count, count + pages));
+    struct ish_memory_ticket ticket = {0};
+    if (!ish_memory_reserve_ticket(pages, (uint64_t) pages * PAGE_SIZE, &ticket)) {
+        atomic_fetch_sub(&shmem_page_count, pages);
+        return false;
+    }
+    *debt = anon_pages_finish_ticket(&ticket, true);
     return true;
 }
 
-void shmem_pages_uncharge(long pages) {
-    atomic_fetch_sub(&shmem_page_count, pages);
+void shmem_pages_uncharge(long pages, uint64_t debt) {
+    ish_memory_policy_release(debt);
 #if ANON_MMAP_LIMIT_PAGES > 0
     anon_pages_unreserve(pages);
 #endif
+    atomic_fetch_sub(&shmem_page_count, pages);
 }
 
 struct mm *mm_new() {
