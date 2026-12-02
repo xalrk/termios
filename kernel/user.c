@@ -18,15 +18,14 @@
 // translated code (a copy-on-write on a translation miss).
 static int __attribute__((noinline)) guarded_memcpy(void *dst, const void *src, size_t n) {
     sigjmp_buf env;
-    sigjmp_buf *volatile saved = ish_user_copy_recovery;
+    sigjmp_buf *volatile saved = ish_copy_recovery_get();
     if (sigsetjmp(env, 0) != 0) {
-        ish_user_copy_recovery = saved;
-        atomic_fetch_sub_explicit(&ish_user_copy_armed, 1, memory_order_relaxed);
+        ish_copy_recovery_set(saved);
         return 1;
     }
-    ISH_COPY_ARM(&env, saved);
+    ish_copy_recovery_set(&env);
     memcpy(dst, src, n);
-    ISH_COPY_DISARM(saved);
+    ish_copy_recovery_set(saved);
     return 0;
 }
 

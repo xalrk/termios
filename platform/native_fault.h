@@ -24,21 +24,13 @@ bool ish_user_copy_fault_recover(int sig, void *context);
 // Whether a host PC lies in the gadget code section (gadgets.h GADGET_TEXT).
 #include <stdint.h>
 bool ish_pc_in_gadgets(uintptr_t pc);
-extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
-// Recovery points armed now, on all threads. The handler reads the
-// thread-local only while it is not zero: on Darwin a thread's first access
-// to a thread-local can allocate, which a crash inside malloc on a thread
-// that never touched it (not a guest thread) must not do.
-#include <stdatomic.h>
-extern atomic_int ish_user_copy_armed;
-#define ISH_COPY_ARM(env, saved) do { \
-        atomic_fetch_add_explicit(&ish_user_copy_armed, 1, memory_order_relaxed); \
-        ish_user_copy_recovery = (env); \
-    } while (0)
-#define ISH_COPY_DISARM(saved) do { \
-        ish_user_copy_recovery = (saved); \
-        atomic_fetch_sub_explicit(&ish_user_copy_armed, 1, memory_order_relaxed); \
-    } while (0)
+// The calling thread's armed recovery point, or NULL. Kept in a pthread key
+// rather than a __thread variable: on Darwin a thread's first access to a
+// thread-local can allocate, which the handler must not do on a thread that
+// never touched it (a crash inside malloc on a system thread); reading a key
+// that was never set is a load.
+sigjmp_buf *ish_copy_recovery_get(void);
+void ish_copy_recovery_set(sigjmp_buf *env);
 // Install once before starting guest threads, in every aarch64 app build.
 // Preserve the previous policy for other faults; unmatched native faults
 // terminate. Without ISH_JIT, kernel copies, the fetch probe and faults in

@@ -22,8 +22,21 @@ _Static_assert(offsetof(struct cpu_state,segfault_was_write)==CPU_segfault_was_w
 _Static_assert(offsetof(struct fiber_frame,jit_exit_sp)==LOCAL_jit_exit_sp,"fault ABI: sp");
 _Static_assert(offsetof(struct fiber_frame,jit_saved_pc)==LOCAL_jit_saved_pc,"fault ABI: retry");
 // See native_fault.h: the recovery point of a kernel copy (kernel/user.c).
-__thread sigjmp_buf *volatile ish_user_copy_recovery;
-atomic_int ish_user_copy_armed;
+static pthread_key_t copy_recovery_key;
+static bool copy_recovery_ready;
+
+__attribute__((constructor)) static void copy_recovery_init(void) {
+    copy_recovery_ready = pthread_key_create(&copy_recovery_key, NULL) == 0;
+}
+
+sigjmp_buf *ish_copy_recovery_get(void) {
+    return copy_recovery_ready ? pthread_getspecific(copy_recovery_key) : NULL;
+}
+
+void ish_copy_recovery_set(sigjmp_buf *env) {
+    if (copy_recovery_ready)
+        pthread_setspecific(copy_recovery_key, env);
+}
 
 // Weak: a test that links the fault core without the translator has none.
 extern bool ish_fetch_fault_fixup(void *context) __attribute__((weak));
@@ -33,12 +46,12 @@ bool ish_user_copy_fault_recover(int sig, void *context) {
         return true;
     // An armed recovery point means the fault is in its copy, whether or not
     // the copy was reached from translated code (in_jit).
-    if ((sig != SIGBUS && sig != SIGSEGV) || atomic_load_explicit(&ish_user_copy_armed, memory_order_relaxed) == 0)
+    if (sig != SIGBUS && sig != SIGSEGV)
         return false;
-    sigjmp_buf *env = ish_user_copy_recovery;
+    sigjmp_buf *env = ish_copy_recovery_get();
     if (env == NULL)
         return false;
-    ish_user_copy_recovery = NULL;
+    ish_copy_recovery_set(NULL);
     // The handler runs with sig blocked, and the jump does not restore the
     // mask: unblock it, or the next such fault would end the process.
     sigset_t set;
