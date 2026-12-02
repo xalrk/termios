@@ -161,21 +161,34 @@ macOS runner. Two hooks let it drive the app without a person:
   `/root/.termios-launch-check` at once, which tells the workflow that the
   shell started, records a few terminal checks in
   `/root/.termios-launch-results.txt` and then starts the usual login shell.
-- **Self-test mode** (`app/SelfTest.m`). It does nothing unless the app is
-  launched with the argument `--termios-self-test` and the app's data
-  container holds `Documents/SelfTest/script.sh`; a launch from the home
-  screen passes no arguments. For that launch the app copies the script to
-  `/var/tmp/termios-selftest` in the guest, with any files from
-  `Documents/SelfTest/files` in its `files` directory, and the terminal
-  session runs it before the login shell. Nobody answers permission prompts
-  in such a run, so for that launch the broker holds the session grants that
-  "Allow for This Session" would give for `clipboard.read`, `sensor` and
-  `download` from `127.0.0.1` (levels, allow-lists and safe mode still
-  apply, and every other capability asks as usual). Each grant is logged,
-  appears in the activity list, and is listed in `started` and in the first
-  line of the script's output. A guest program cannot start this mode: it
-  needs the launch argument, which only development tools such as `simctl`
-  pass. The results are copied back to `Documents/SelfTest`:
+- **Self-test mode** (`app/SelfTest.m`). It exists only in simulator builds,
+  and in device builds made with the preprocessor setting
+  `TERMIOS_DEVICE_SELF_TEST` defined, which no configuration in the project
+  defines (for such a build pass
+  `GCC_PREPROCESSOR_DEFINITIONS='$(inherited) TERMIOS_DEVICE_SELF_TEST=1'`
+  to `xcodebuild`). Every other build ignores the argument; the guest command
+  `termios selftest` is separate and works in every build. The mode does
+  nothing unless the app is launched with the argument `--termios-self-test`
+  and the app's data container holds `Library/SelfTest/script.sh`; a launch
+  from the home screen passes no arguments. `Library/SelfTest` is never
+  mounted in the guest (`Documents` is, at `/mnt/Termios`), so a guest
+  program can neither plant the script there nor read the results. For that
+  launch the app copies the script to `/var/tmp/termios-selftest` in the
+  guest, with any files from `Library/SelfTest/files` in its `files`
+  directory, and the terminal session runs it before the login shell.
+  Nobody answers permission prompts in such a run, so until the script
+  finishes the broker holds the session grants that "Allow for This
+  Session" would give for `clipboard.read`, `sensor` and `download` from
+  `127.0.0.1` (levels, allow-lists and safe mode still apply, and every other
+  capability asks as usual). Each grant is logged, appears in the activity
+  list, and is listed in `started` and in the first line of the script's
+  output. A guest program cannot start this mode: it needs the launch
+  argument, which only development tools such as `simctl` pass. What a
+  guest program running at the same time can still do: use the grants
+  while the script runs (they belong to the app's one session), change the
+  script's copy, output and status in `/var/tmp/termios-selftest`, and ask
+  for screenshots, which the app writes only to `Library/SelfTest`. The
+  results are copied back to `Library/SelfTest`:
 
 | File | Contents |
 |---|---|

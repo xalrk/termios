@@ -448,7 +448,7 @@ when code in `app/` mounts anything else:
 | The root filesystem (`roots/NAME/data`) | `/` | Files the app installs and later reads: command placeholders and scripts in `/usr/local/bin`, `/etc/resolv.conf`; these readers must refuse links, FIFOs and devices. The metadata database sits outside the mounted directory. |
 | `/proc`, `/dev/pts` | | Nothing; virtual filesystems. |
 | Folders picked in Files | where the user chose | Nothing. |
-| The shared folder (`Documents`) | `/mnt/Termios` | Nothing. Themes moved to Application Support for this reason. Open in copies that iOS puts in `Documents/Inbox` are read once, without following links, and removed. The simulator self-test (`--termios-self-test`, a launch argument only development tools pass) reads `Documents/SelfTest/script.sh`, which runs in the guest anyway. |
+| The shared folder (`Documents`) | `/mnt/Termios` | Nothing. Themes moved to Application Support for this reason. Open in copies that iOS puts in `Documents/Inbox` are read once, without following links, and removed. Nothing for the self-test: its script and results are in `Library/SelfTest`, outside the guest ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)). |
 | `Library/Application Support/Termios/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
@@ -520,9 +520,11 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
 - A grant from anything but a tap on the native prompt or settings, or
   device owner authentication where required. The one exception is the
   simulator self-test launch (`--termios-self-test`, a launch argument only
-  development tools pass), which holds session grants for `clipboard.read`,
-  `sensor` and `download` from `127.0.0.1` until Termios quits, each logged
-  in the activity list ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)).
+  development tools pass, compiled only into simulator builds and device
+  builds that define `TERMIOS_DEVICE_SELF_TEST`), which holds session grants
+  for `clipboard.read`, `sensor` and `download` from `127.0.0.1` until its
+  script finishes, each logged in the activity list
+  ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)).
 - A prompt or grant while Termios is not active in the foreground.
 - An install without native confirmation and authentication.
 - A `termios://` link starting an action or granting anything.

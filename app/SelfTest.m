@@ -2,17 +2,22 @@
 //  SelfTest.m
 //  Termios
 //
-//  Unattended self-test mode. It is inert unless the app is launched with the
-//  argument --termios-self-test and Documents/SelfTest/script.sh exists in the
-//  app's data container; a launch from the home screen passes no arguments.
+//  Unattended self-test mode. It exists only in simulator builds and in
+//  device builds made with TERMIOS_DEVICE_SELF_TEST=1 defined (see
+//  docs/SELFTEST.md); other builds ignore the argument. It is inert unless
+//  the app is launched with the argument --termios-self-test and
+//  Library/SelfTest/script.sh exists in the app's data container; a launch
+//  from the home screen passes no arguments. Library/SelfTest is never
+//  mounted in the guest (Documents is, at /mnt/Termios), so a guest program
+//  can neither plant the script nor read the results there.
 //
 //  When requested, the script is copied into the guest and, for this launch
 //  only, the terminal session runs a wrapper instead of the launch command.
 //  The wrapper runs the script on the session's terminal, records its combined
 //  output and exit status in the guest, and then starts the usual login shell.
-//  Files in Documents/SelfTest/files are copied to the guest directory
+//  Files in Library/SelfTest/files are copied to the guest directory
 //  /var/tmp/termios-selftest/files for the script to use. The results are
-//  copied to Documents/SelfTest:
+//  copied to Library/SelfTest:
 //
 //    started     the boot status and the host path of the guest directory
 //    output.txt  the script's combined stdout and stderr
@@ -27,7 +32,9 @@
 //  "Allow for This Session" would give (SELF_TEST_GRANTS_TEXT below). Each
 //  grant is logged, recorded in the activity list and listed in "started"
 //  and in the script's output. Settings, safe mode and every other
-//  capability are unchanged, and the grants end when the app quits.
+//  capability are unchanged. The grants belong to the app's one session, so
+//  any guest program running meanwhile has them too; they are cleared when
+//  the script finishes.
 //
 //  While the script runs, its files are in the guest directory
 //  /var/tmp/termios-selftest, which the host can read at the path given in
@@ -52,7 +59,7 @@
 #include "fs/fd.h"
 #include "fs/path.h"
 
-#if !ISH_LINUX
+#if !ISH_LINUX && (TARGET_OS_SIMULATOR || defined(TERMIOS_DEVICE_SELF_TEST))
 
 static NSString *const SelfTestArgument = @"--termios-self-test";
 static NSString *const SelfTestExitArgument = @"--termios-self-test-exit-after";
@@ -263,6 +270,10 @@ static void checkForStatus(void) {
         return;
     dispatch_source_cancel(pollTimer);
     pollTimer = nil;
+#ifdef SELF_TEST_POLICY
+    guest_policy_clear_session();
+    NSLog(@"SELFTEST: the script finished; session grants cleared");
+#endif
     copyResult(@"output.txt");
     copyResult(@"status");
     NSString *code = [NSString stringWithContentsOfURL:status encoding:NSUTF8StringEncoding error:nil];
@@ -273,9 +284,9 @@ static void checkForStatus(void) {
 void SelfTestStartIfRequested(int bootError) {
     if (![NSProcessInfo.processInfo.arguments containsObject:SelfTestArgument])
         return;
-    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
-                                                            inDomains:NSUserDomainMask].firstObject;
-    NSURL *directory = [documents URLByAppendingPathComponent:@"SelfTest" isDirectory:YES];
+    NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    NSURL *directory = [library URLByAppendingPathComponent:@"SelfTest" isDirectory:YES];
     NSData *script = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"script.sh"]];
     if (script == nil) {
         NSLog(@"SELFTEST: requested, but %@ has no script.sh", directory.path);
@@ -320,6 +331,10 @@ void SelfTestStartIfRequested(int bootError) {
 #else
 
 void SelfTestStartIfRequested(int bootError) {
+#if !ISH_LINUX
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--termios-self-test"])
+        NSLog(@"SELFTEST: this build has no self-test mode; the argument is ignored");
+#endif
 }
 
 #endif
