@@ -10,6 +10,12 @@ enum ish_fault_result ish_native_fault_recover(int sig, const siginfo_t *info,
 // Caller must fail-stop on FATAL and preserve its previous non-native policy.
 enum ish_fault_result ish_app_native_fault_recover(int sig,
         const siginfo_t *info, void *context);
+// A kernel copy to or from a guest page backed by a host file (a mapping
+// that reaches past the file's end, or a file truncated by another program
+// while mapped) can fault on the host. kernel/user.c arms a recovery point
+// around such copies; every fault adapter calls this first, and it returns
+// only when no copy is armed on this thread (the fault is someone else's).
+void ish_user_copy_fault_recover(int sig);
 // Install once before starting guest threads. Preserve the previous policy for
 // non-native faults; unmatched native faults terminate instead of replaying.
 int ish_app_native_fault_install(void);

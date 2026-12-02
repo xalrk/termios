@@ -45,6 +45,7 @@ extern void jit_crash_trampoline(void);
 
 // CLI adapter retains its existing gadget replay and signal-mask policy.
 static void crash_handler(int sig, siginfo_t *info, void *ctx) {
+    ish_user_copy_fault_recover(sig);
     enum ish_fault_result recovered=ish_native_fault_recover(sig,info,ctx,1);
     if(recovered==ISH_FAULT_FATAL) {
         static const char message[]="unrecoverable native JIT/AOT fault\n";
