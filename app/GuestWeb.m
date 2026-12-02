@@ -38,6 +38,10 @@
 #define WEB_MESSAGE_BYTES ((NSUInteger) 2 << 20)
 #define WEB_SNAPSHOT_MAX_PIXELS 16384.0
 #define WEB_SNAPSHOT_MAX_AREA (48.0 * 1024 * 1024)
+// A full-page PDF larger than this, or with more pages, is refused before it
+// is parsed.
+#define WEB_PDF_MAX_BYTES ((NSUInteger) 64 << 20)
+#define WEB_PDF_MAX_PAGES 64
 #define WEB_SLEEP_LIMIT_MS 60000
 
 static NSString *const web_handler_name = @"termiosWeb";
@@ -908,7 +912,9 @@ static int web_navigate(TermiosWebSession *session, double timeout, int fd, void
     return [output[@"ok"] boolValue] ? 0 : 1;
 }
 
-// Draws the pages of a full-page PDF one below the other into one image:
+// Draws the pages of a full-page PDF one below the other into one image.
+// The PDF is parsed and drawn in the app's process (WebKit made it from the
+// page in its own process), so its size and page count are checked first.
 // at the view's own pixel density, cut at WEB_PAGE_MAX_HEIGHT view points of
 // the page, and scaled down to WEB_SNAPSHOT_MAX_PIXELS a side and
 // WEB_SNAPSHOT_MAX_AREA pixels. Any thread.
@@ -917,6 +923,8 @@ static UIImage *full_page_image(NSData *pdf, double view_width, double scale) {
     CGPDFDocumentRef document = provider != NULL ? CGPDFDocumentCreateWithProvider(provider) : NULL;
     CGDataProviderRelease(provider);
     size_t pages = document != NULL ? CGPDFDocumentGetNumberOfPages(document) : 0;
+    if (pages > WEB_PDF_MAX_PAGES)
+        pages = 0;
     double width = 0, height = 0;
     for (size_t i = 1; i <= pages; i++) {
         CGRect box = CGPDFPageGetBoxRect(CGPDFDocumentGetPage(document, i), kCGPDFMediaBox);
@@ -963,7 +971,30 @@ static UIImage *full_page_image(NSData *pdf, double view_width, double scale) {
 }
 
 API_AVAILABLE(ios(14.0))
+static int web_snapshot_one(TermiosWebSession *session, NSString *path, bool full_page, NSString *selector,
+        int stdout_fd);
+
+// One full-page snapshot at a time in the whole app: each can hold a PDF of up
+// to WEB_PDF_MAX_BYTES and a bitmap of up to WEB_SNAPSHOT_MAX_AREA pixels.
+API_AVAILABLE(ios(14.0))
 static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_page, NSString *selector,
+        int stdout_fd) {
+    static dispatch_semaphore_t full_page_slot;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        full_page_slot = dispatch_semaphore_create(1);
+    });
+    if (!full_page)
+        return web_snapshot_one(session, path, false, selector, stdout_fd);
+    if (dispatch_semaphore_wait(full_page_slot, DISPATCH_TIME_NOW) != 0)
+        return web_fail(stdout_fd, @"busy", @"another full-page snapshot is being taken", GUEST_EXIT_BUSY);
+    int status = web_snapshot_one(session, path, true, selector, stdout_fd);
+    dispatch_semaphore_signal(full_page_slot);
+    return status;
+}
+
+API_AVAILABLE(ios(14.0))
+static int web_snapshot_one(TermiosWebSession *session, NSString *path, bool full_page, NSString *selector,
         int stdout_fd) {
     __block NSDictionary *rect = nil;
     if (selector != nil) {
@@ -1019,7 +1050,10 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
             if (width > 0 && height > limit)
                 configuration.rect = CGRectMake(0, 0, width, limit);
             [view createPDFWithConfiguration:configuration completionHandler:^(NSData *data, NSError *error) {
-                done(data.length > 0 ? data : (id) (error.localizedDescription ?: @"snapshot failed"));
+                if (data.length > WEB_PDF_MAX_BYTES)
+                    done(@"the page is too large to draw (its PDF is over 64 MiB)");
+                else
+                    done(data.length > 0 ? data : (id) (error.localizedDescription ?: @"snapshot failed"));
             }];
         } else {
             take(CGRectNull);
