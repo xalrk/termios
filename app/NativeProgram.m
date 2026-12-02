@@ -40,6 +40,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/native_offload.h"
+#include "kernel/native_offload_policy.h"
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "util/fchdir.h"
@@ -983,8 +984,15 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
 
 // --- Discovery at startup ---
 
-// The placeholder has no "#!" line on purpose: exec treats a shebang script
-// at a system path as the user's own program and would not offload it.
+// The placeholder runs when the app does not run the command: NO_OFFLOAD=1,
+// arguments the program does not take, or a program that cannot start. It
+// then runs the guest's own program of the same name in /usr/bin or /bin,
+// when one is installed. For ffmpeg and ffprobe it has no "#!" line: exec
+// treats a shebang script at a system path with those names as the user's
+// own program and would not offload it. Other names get "#!/bin/sh", so that
+// programs that exec it directly (without a shell) can run it too; the
+// "Termios-managed" marker keeps it replaceable by managed installs
+// (guest_managed_decision) after that line.
 void native_command_install_stub(const char *name) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s/%s", NATIVE_STUB_DIR, name);
@@ -1001,12 +1009,16 @@ void native_command_install_stub(const char *name) {
         NSLog(@"native command: cannot create %s: %ld", path, (long) PTR_ERR(fd));
         return;
     }
-    char script[512];
+    char script[1024];
     int length = snprintf(script, sizeof(script),
-            "# Placeholder for the command '%s' provided by the app.\n"
-            "# Reaching this script means the app could not run the command.\n"
+            "%s"
+            "# Placeholder for the command '%s' provided by the app (Termios-managed).\n"
+            "# Reaching this script means the app did not run the command; the\n"
+            "# guest's own program of the same name runs instead when installed.\n"
+            "for p in /usr/bin/%s /bin/%s; do [ -x \"$p\" ] && exec \"$p\" \"$@\"; done\n"
             "echo '%s: command provided by the app is unavailable' >&2\n"
-            "exit 127\n", name, name);
+            "exit 127\n",
+            native_offload_name_is_generic(name) ? "" : "#!/bin/sh\n", name, name, name, name);
     if (length > 0 && (size_t) length < sizeof(script))
         fd->ops->write(fd, script, (size_t) length);
     fd_close(fd);

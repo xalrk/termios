@@ -45,9 +45,14 @@ thread starts, so frameworks are only discovered at app launch.
 
 The guest shell finds a command through `PATH`, so a file must exist under that
 name. For each registered name the app creates `/usr/local/bin/NAME` in the
-booted root when no file exists there. The placeholder is a shell script
-without a `#!` line; it prints an error and exits with status 127 only if the
-native program could not be started and the guest ran the file instead. An
+booted root when no file exists there. The placeholder is a shell script that
+runs when the app does not run the command (`NO_OFFLOAD=1`, arguments the
+program does not take, or a program that cannot start): it runs the guest's
+own program of the same name in `/usr/bin` or `/bin` when one is installed,
+and otherwise prints an error and exits with status 127. It starts with
+`#!/bin/sh`, except for the names `ffmpeg` and `ffprobe`, whose placeholder
+has no `#!` line because exec does not offload a shebang script with those
+names. An
 existing file is left unchanged. Only an exec of exactly `/usr/local/bin/NAME`
 runs the native program, so a guest program of the same name elsewhere is not
 shadowed, and `NO_OFFLOAD=1` in the guest environment turns the native program
