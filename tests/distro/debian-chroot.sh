@@ -22,9 +22,9 @@ sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 MOUNTS="mount -t proc proc $D/proc 2>/dev/null; mount -t devpts devpts $D/dev/pts 2>/dev/null; mount -t tmpfs tmpfs $D/dev/shm 2>/dev/null;"
 CH="$MOUNTS chroot $D /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 PATH=$GUEST_PATH"
 
-# dc NAME ITEM TIMEOUT BASH_CMD [EXPECT]: run a bash command inside the chroot.
+# dc NAME AREA ITEM TIMEOUT BASH_CMD [EXPECT]: run a bash command inside the chroot.
 dc() {
-    check "$1" "${AREA:-debian}" "$2" "$3" "$CH /bin/bash -c $(sq "$4")" "${5:-}"
+    check "$1" "$2" "$3" "$4" "$CH /bin/bash -c $(sq "$5")" "${6:-}"
 }
 
 prepare() {
