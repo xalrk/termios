@@ -141,6 +141,7 @@ jobs:
           mk test-arm64-scalar-saturation
           mk test-arm64-proc-exit-race
           mk test-arm64-poll-fixes
+          mk test-arm64-poll-kinds
           mk test-arm64-socket-ownership
           mk test-arm64-sha512-fallback
           mk test-arm64-native-fs

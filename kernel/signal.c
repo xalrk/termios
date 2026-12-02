@@ -8,6 +8,7 @@
 #include "kernel/native_offload.h"
 #include "kernel/vdso.h"
 #include "emu/interrupt.h"
+#include "fs/poll.h"
 
 #if is_gcc(9)
 #pragma GCC diagnostic ignored "-Waddress-of-packed-member"
@@ -46,11 +47,63 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize);
 static int signalfd_close(struct fd *fd);
 static int signalfd_getflags(struct fd *fd);
 static int signalfd_setflags(struct fd *fd, dword_t flags);
-// Readiness of a signalfd is not modelled; report never ready, as before
-// fs/poll.c started treating fds without a poll operation as always ready.
+// A signalfd is readable when the reading thread has one of its signals
+// pending, as on Linux. Called under the poll lock, so the pending set is
+// read without the sighand lock; a signal arriving after the read wakes the
+// poll through signalfd_wake.
 static int signalfd_poll(struct fd *fd) {
-    (void) fd;
+    sigset_t_ mask = (sigset_t_)(uintptr_t)fd->data;
+    if (current == NULL)
+        return 0;
+    sigset_t_ pending = __atomic_load_n(&current->pending, __ATOMIC_RELAXED);
+    return (pending & mask) ? POLL_READ : 0;
+}
+
+// Open signalfds, so that a new pending signal can wake the polls watching
+// them. Lock order: callers may hold pids_lock (as the exit path does when it
+// wakes pidfd pollers); signalfds_lock comes before the poll locks.
+static lock_t signalfds_lock = LOCK_INITIALIZER;
+static struct fd **signalfds;
+static size_t signalfds_count, signalfds_capacity;
+
+static int signalfd_register(struct fd *fd) {
+    lock(&signalfds_lock);
+    if (signalfds_count == signalfds_capacity) {
+        size_t capacity = signalfds_capacity ? signalfds_capacity * 2 : 16;
+        struct fd **grown = realloc(signalfds, capacity * sizeof(*grown));
+        if (grown == NULL) {
+            unlock(&signalfds_lock);
+            return _ENOMEM;
+        }
+        signalfds = grown;
+        signalfds_capacity = capacity;
+    }
+    signalfds[signalfds_count++] = fd;
+    unlock(&signalfds_lock);
     return 0;
+}
+
+static void signalfd_unregister(struct fd *fd) {
+    lock(&signalfds_lock);
+    for (size_t i = 0; i < signalfds_count; i++) {
+        if (signalfds[i] == fd) {
+            signalfds[i] = signalfds[--signalfds_count];
+            break;
+        }
+    }
+    unlock(&signalfds_lock);
+}
+
+// Called with no sighand lock held, after sig was made pending.
+static void signalfd_wake(int sig) {
+    if (__atomic_load_n(&signalfds_count, __ATOMIC_RELAXED) == 0)
+        return;
+    lock(&signalfds_lock);
+    for (size_t i = 0; i < signalfds_count; i++) {
+        if (sigset_has((sigset_t_)(uintptr_t)signalfds[i]->data, sig))
+            poll_wakeup(signalfds[i], POLL_READ);
+    }
+    unlock(&signalfds_lock);
 }
 static const struct fd_ops signalfd_ops = {
     .read = signalfd_read,
@@ -177,6 +230,7 @@ void deliver_signal(struct task *task, int sig, struct siginfo_ info) {
     unlock(&sighand->lock);
     sighand_release(sighand);
     cpu_poke(&task->cpu);
+    signalfd_wake(sig);
 }
 
 void force_signal(struct task *task, int sig, struct siginfo_ info) {
@@ -200,6 +254,7 @@ void force_signal(struct task *task, int sig, struct siginfo_ info) {
     unlock(&sighand->lock);
     sighand_release(sighand);
     cpu_poke(&task->cpu);
+    signalfd_wake(sig);
 }
 
 void send_signal(struct task *task, int sig, struct siginfo_ info) {
@@ -243,6 +298,7 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
     }
     unlock(&sighand->lock);
     sighand_release(sighand);
+    signalfd_wake(sig);
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&task->group->lock);
@@ -1115,7 +1171,7 @@ static ssize_t signalfd_read(struct fd *fd, void *buf, size_t bufsize) {
 }
 
 static int signalfd_close(struct fd *fd) {
-    (void)fd;
+    signalfd_unregister(fd);
     return 0;
 }
 
@@ -1154,6 +1210,10 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
         return _ENOMEM;
     fd->data = (void *)(uintptr_t)mask;
     fd->stat.mode = S_IFIFO | 0600;
+    if (signalfd_register(fd) < 0) {
+        fd_close(fd);
+        return _ENOMEM;
+    }
     return f_install(fd, flags);
 }
 

@@ -52,6 +52,7 @@ help:
 	@echo "  make test-arm64-uname-release      Run uname -r, /proc/version and /proc/sys/kernel agreement"
 	@echo "  make test-arm64-tmpfs-ops          Run tmpfs unlink, rename, links, special files, mmap, compared with Linux"
 	@echo "  make test-arm64-range-cost         Run mprotect/madvise/munmap charges and cost over large untouched ranges"
+	@echo "  make test-arm64-poll-kinds         Run poll readiness and wake-ups of each descriptor kind, compared with Linux"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
 	@echo "  make test-arm64-opath                Run O_PATH descriptors: ignored flags, EBADF for I/O"
 	@echo "  make test-arm64-pty-resize-exit      Run pty resizes while session leaders exit (deadlock watchdog)"
@@ -291,6 +292,11 @@ test-arm64-umount-tmpfs: build-arm64-linux
 test-arm64-tmpfs-ops: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-tmpfs-ops.sh
+
+.PHONY: test-arm64-poll-kinds
+test-arm64-poll-kinds: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-poll-kinds.sh
 
 .PHONY: test-arm64-uname-release
 test-arm64-uname-release: build-arm64-linux
