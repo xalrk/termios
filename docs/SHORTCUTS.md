@@ -66,6 +66,34 @@ confirmation and Face ID, Touch ID or the passcode, like every permission that
 allows more. While it is off, or while safe mode is on, every action fails
 with a message that says so. Turning it Off again takes effect at once.
 
+Run Command and Run Script File also need the phone unlocked. Siri and some
+automations can start a shortcut on a locked phone, and Shortcuts asks for
+the phone to be unlocked first; a run that still arrives while the phone is
+locked fails with a message that says so. To let them run on a locked phone
+too, for example from an automation at night, turn on Settings >
+Permissions > Allow Shortcuts to run commands while the phone is locked,
+which is off until turned on and needs the same authentication. Termios's
+own check reads whether the app's protected data is available, which iOS
+keeps for a few seconds after the phone locks, so in those seconds only the
+unlock request of iOS applies. Open Terminal with Command brings Termios to the front, which
+always needs the phone unlocked.
+
+Once it is on, every shortcut that contains one of these actions runs its
+command without asking again: a shortcut imported from a link, and an
+automation set to Run Immediately, included. The Shortcuts app's own
+question about sharing items with Termios does not cover the command text.
+Read a shortcut from somewhere else before running it.
+
+Never put Shortcut Input, Ask for Input, Dictate Text or anything another app
+or a web page can supply into the Command of Run Command or Open Terminal
+with Command, or into the Script or Arguments of Run Script File. Any app and
+any web page can start a shortcut by name with input of its choosing
+(`shortcuts://run-shortcut?name=NAME&input=text&text=TEXT`), and whoever
+holds the phone can speak to Siri; text put into the command becomes a
+command that runs as the user the terminal logs in as. Pass such text as
+Input or Input File instead, where the command reads it as data, as the
+[share sheet example](#a-file-from-the-share-sheet) does.
+
 ### How a command runs
 
 - It runs with the guest's `/bin/sh` as the user the terminal logs in as

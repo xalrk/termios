@@ -38,7 +38,7 @@ typedef NS_ENUM(NSInteger, TermiosRunAction) {
 
 extern NSErrorDomain const TermiosRunErrorDomain;
 typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
-    TermiosRunErrorNotAllowed = 1, // shortcuts.run is off, or safe mode is on
+    TermiosRunErrorNotAllowed = 1, // shortcuts.run is off, safe mode is on, or the phone is locked
     TermiosRunErrorInvalid,        // a parameter cannot be used
     TermiosRunErrorNotRunning,     // Linux is not running
     TermiosRunErrorTimedOut,       // stopped after the timeout
@@ -74,6 +74,9 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 @end
 
 @interface TermiosShortcutRunner : NSObject
+// Whether Run Command and Run Script File may run while the phone is locked:
+// the shortcuts.locked capability, off by default. Asks nothing.
+@property (class, readonly) BOOL allowsRunsWhileLocked;
 // Runs the command without a terminal and calls the handler on another
 // queue once it exits, or after the timeout.
 + (void)runRequest:(TermiosRunRequest *)request
@@ -107,6 +110,8 @@ NSInteger termios_run_exit_status(int wait_status);
 NSString *termios_run_text(NSData *data);
 // The error for a denied run: off, or safe mode.
 NSError *termios_run_denied_error(BOOL safe_mode);
+// The error for a run refused because the phone is locked.
+NSError *termios_run_locked_error(void);
 // The error after the timeout, ending with the last lines of what the
 // command wrote before it was stopped (at most TERMIOS_RUN_TIMEOUT_TAIL
 // characters of each stream).

@@ -464,6 +464,10 @@ static void test_run_requests(void) {
             @"Allow Shortcuts to run commands"], "gate: the error names the switch");
     check(safe.code == TermiosRunErrorNotAllowed && [safe.localizedDescription containsString:@"safe mode"],
             "gate: safe mode has its own error");
+    NSError *locked = termios_run_locked_error();
+    check(locked.code == TermiosRunErrorNotAllowed && [locked.localizedDescription containsString:@"Unlock"] &&
+            [locked.localizedDescription containsString:@"while the phone is locked"],
+            "gate: a locked phone has its own error, naming the switch");
     NSError *late = termios_run_timeout_error(20, nil, nil);
     check(late.code == TermiosRunErrorTimedOut && [late.localizedDescription containsString:@"20 seconds"] &&
             [late.localizedDescription containsString:@"Open Terminal with Command"], "timeout: error says what to use");

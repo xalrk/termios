@@ -271,11 +271,28 @@ static NSError *check_allowed(TermiosRunAction action) {
     return termios_run_denied_error(guest_policy_safe_mode());
 }
 
+// A run while the phone is locked also needs shortcuts.locked. The intents
+// ask iOS for an unlocked phone first (authenticationPolicy in
+// app/ShortcutsIntents.swift); this holds also where iOS did not ask.
+// Protected data stays available for a few seconds after the phone locks.
+static NSError *check_unlocked(TermiosRunAction action) {
+    __block BOOL unlocked = YES;
+    on_main(^{
+        unlocked = UIApplication.sharedApplication.protectedDataAvailable;
+    });
+    if (unlocked)
+        return nil;
+    NSString *detail = [termios_run_action_name(action) stringByAppendingString:@" from Shortcuts, phone locked"];
+    if (guest_policy_request(GUEST_CAP_SHORTCUTS_LOCKED, "", detail.UTF8String) == 0)
+        return nil;
+    return guest_policy_safe_mode() ? termios_run_denied_error(YES) : termios_run_locked_error();
+}
+
 static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
     double timeout = 0;
     if (!termios_run_check(request, &timeout, error))
         return nil;
-    if ((*error = check_allowed(request.action)) != nil)
+    if ((*error = check_allowed(request.action)) != nil || (*error = check_unlocked(request.action)) != nil)
         return nil;
     if (!linux_running()) {
         *error = termios_run_error(TermiosRunErrorNotRunning, @"Linux is not running in Termios.");
@@ -386,6 +403,10 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 
 @implementation TermiosShortcutRunner
 
++ (BOOL)allowsRunsWhileLocked {
+    return guest_policy_allowed_now(GUEST_CAP_SHORTCUTS_LOCKED, "");
+}
+
 + (void)runRequest:(TermiosRunRequest *)request
         completionHandler:(void (^)(TermiosRunResult *result, NSError *error))completionHandler {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -426,6 +447,10 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 #else
 
 @implementation TermiosShortcutRunner
+
++ (BOOL)allowsRunsWhileLocked {
+    return NO;
+}
 
 + (void)runRequest:(TermiosRunRequest *)request
         completionHandler:(void (^)(TermiosRunResult *result, NSError *error))completionHandler {

@@ -227,6 +227,12 @@ NSError *termios_run_denied_error(BOOL safe_mode) {
             "\"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.");
 }
 
+NSError *termios_run_locked_error(void) {
+    return termios_run_error(TermiosRunErrorNotAllowed, @"The phone is locked. Unlock it and run the shortcut "
+            "again, or turn on \"Allow Shortcuts to run commands while the phone is locked\" in Termios: "
+            "Settings > Permissions.");
+}
+
 static NSString *tail(NSString *text, NSUInteger limit) {
     if (text.length <= limit)
         return text;

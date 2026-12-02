@@ -148,6 +148,14 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts and automations "
         "run Linux commands; each run is logged.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
+    // Someone holding the locked phone can start a shortcut with Siri, and
+    // whatever it passes on becomes a command; so a run needs the phone
+    // unlocked unless the user allows this as well.
+    [GUEST_CAP_SHORTCUTS_LOCKED] = {"shortcuts.locked", "shortcuts.locked",
+        "Allow Shortcuts to run commands while the phone is locked",
+        "Run Command and Run Script File also run while the phone is locked, for example from Siri or an "
+        "automation; otherwise they first ask for the phone to be unlocked.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

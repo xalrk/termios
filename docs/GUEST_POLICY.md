@@ -169,11 +169,13 @@ Inbound requests, which come from outside the guest:
 | Capability | Coarse name | Default | Other levels | Uses |
 |---|---|---|---|---|
 | `shortcuts.run` | `shortcuts.run` | off | always | The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts ([Shortcuts](SHORTCUTS.md)). Shown in settings as "Allow Shortcuts to run commands". |
+| `shortcuts.locked` | `shortcuts.locked` | off | always | Run Command and Run Script File while the phone is locked ([Shortcuts](SHORTCUTS.md#turning-it-on)). Shown in settings as "Allow Shortcuts to run commands while the phone is locked". |
 
 A Shortcut or an automation can run while nobody watches the phone, so
 `shortcuts.run` is off until the user turns it on, which needs
 authentication like every other raise, and it never prompts. Safe mode
-refuses it. A command started this way runs as an ordinary guest process of
+refuses it. `shortcuts.locked` works the same way and is asked only for a run
+that arrives while the phone is locked, after `shortcuts.run`. A command started this way runs as an ordinary guest process of
 the user the terminal logs in as, and every phone feature it asks for goes
 through this broker like a command typed in the terminal; since a prompt needs
 Termios in the foreground, requests at `ask`, and at `session` without a

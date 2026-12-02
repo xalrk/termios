@@ -14,6 +14,21 @@ struct TermiosIntentError: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
+// Run Command and Run Script File need the phone unlocked unless the user
+// allowed runs while it is locked (the shortcuts.locked capability). The
+// default policy, .alwaysAllowed, lets an intent run "without authentication,
+// including when the device is locked" (Apple's documentation of
+// AppIntent.authenticationPolicy:
+// https://developer.apple.com/documentation/appintents/appintent/authenticationpolicy),
+// so Siri could start a command from a locked phone. .requiresAuthentication
+// makes iOS ask for the phone to be unlocked first. The runner checks again
+// (app/ShortcutsRun.m), so a run on a locked phone is refused also where iOS
+// did not ask.
+@available(iOS 16.0, *)
+private func commandAuthenticationPolicy() -> IntentAuthenticationPolicy {
+    TermiosShortcutRunner.allowsRunsWhileLocked ? .alwaysAllowed : .requiresAuthentication
+}
+
 // The result of Run Command and Run Script File. Passed on as text, it is the
 // command's standard output; Get Details of Command Result shows the rest.
 @available(iOS 16.0, *)
@@ -124,6 +139,7 @@ struct RunCommandIntent: AppIntent {
         """,
         categoryName: "Linux")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { commandAuthenticationPolicy() }
 
     @Parameter(title: "Command", description: "A command line or a shell script, run with /bin/sh -c.",
                inputOptions: String.IntentInputOptions(capitalizationType: .none, multiline: true,
@@ -184,6 +200,7 @@ struct RunScriptFileIntent: AppIntent {
         """,
         categoryName: "Linux")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy { commandAuthenticationPolicy() }
 
     @Parameter(title: "Script", description: "The absolute Linux path of the script, such as /root/bin/backup.sh.",
                inputOptions: String.IntentInputOptions(capitalizationType: .none, autocorrect: false,
