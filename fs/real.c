@@ -827,9 +827,14 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
     if (err < 0)
         return err;
     if (S_ISFIFO(mode)) {
-        lock_fchdir(at.dirfd);
-        err = mkfifo(at.leaf, mode & ~S_IFMT);
-        unlock_fchdir();
+        // Only this thread's working directory moves (util/fchdir.h).
+        err = lock_fchdir(at.dirfd);
+        if (err == 0) {
+            err = mkfifo(at.leaf, mode & ~S_IFMT);
+            int saved = errno;
+            unlock_fchdir();
+            errno = saved;
+        }
     } else if (S_ISREG(mode)) {
         err = openat(at.dirfd, at.leaf, O_CREAT|O_EXCL|O_RDONLY|O_NOFOLLOW, mode & ~S_IFMT);
         if (err >= 0)
@@ -856,7 +861,12 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
                 realfs_at_done(&at);
                 return err;
             }
-            lock_fchdir(at.dirfd);
+            if (lock_fchdir(at.dirfd) < 0) {
+                err = errno_map();
+                close(sock);
+                realfs_at_done(&at);
+                return err;
+            }
             if (strlen(name) < sizeof(addr.sun_path)) {
                 strcpy(addr.sun_path, name);
                 err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
@@ -868,8 +878,8 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
                 err = -1;
                 errno = ENAMETOOLONG;
             }
-            unlock_fchdir();
             int saved = errno;
+            unlock_fchdir();
             close(sock);
             errno = saved;
         }
