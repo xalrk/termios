@@ -369,6 +369,11 @@ test-arm64-uname-release: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-uname-release.sh
 
+.PHONY: test-arm64-memfd-prctl
+test-arm64-memfd-prctl: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-memfd-prctl.sh
+
 .PHONY: test-arm64-proc-zombie
 test-arm64-proc-zombie: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
