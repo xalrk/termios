@@ -28,17 +28,23 @@ Package installs in the guest are fast: the X servers, VNC servers and
 clients (119 packages) took 48 s, noVNC with websockify 20 s, Wayland
 compositors 37 s, Tk, GTK and Mesa 32 s.
 
-| Item | Result (first run) |
+Results from run 46805779602 (the first runs were 46580506355 and 46592621338):
+
+| Item | Result |
 |---|---|
 | `Xvnc` and `Xvfb` start | Works: the VNC extension listens and xkbcomp runs. |
-| X clients (`xdpyinfo`, `xterm`) connecting with `DISPLAY=:N` | Hang: the client never gets an answer. Clients try the abstract socket `@/tmp/.X11-unix/XN` first. The second run tries TCP (`127.0.0.1:N`), `unix:N` and a server started with `-nolisten local`; `termios gui` now starts servers with `-nolisten local`. |
-| weston headless | Fails: `creating a buffer file for 576000 B failed: Invalid argument` (memfd `ftruncate` returns `EINVAL`). |
+| X clients (`xterm`, `xclock`, `xeyes`) on `Xvnc` or `Xvfb` with `x11vnc` | Works: windows map within 6 s and the VNC frame shows them. They hung in the first runs, on the abstract socket `@/tmp/.X11-unix/XN`. |
+| `termios gui start`, `run`, `url`, `paste`, `copy`, `stop` | Works. |
+| Tk (`wish`) | Works. |
+| GTK 3 (`zenity`) | Fails: no window after 120 s. |
+| Mesa software rendering (`glxinfo`, `glxgears`) | Fails: `MESA: error: Failed to create anonymous file for memory allocations` (memfd). |
+| noVNC in headless Chromium | Fails: the page loads but the canvas is never painted. |
+| weston headless | Fails: `Could not draw a surface, most likely due to insufficient disk space` (memfd `ftruncate` returns `EINVAL`). |
 | sway or cage headless (pixman) + wayvnc | Compositors start and wayvnc serves VNC, but frames are blank: `failed to set size of SHM backing memory file: Invalid argument` (same memfd bug); wayvnc also calls `get_mempolicy` (stub). |
-| Kernel probes for display servers | `SO_PEERCRED` works; memfd sizing, memfd passed with `SCM_RIGHTS` then mapped (`wl_shm`), and `shmat` after `IPC_RMID` (MIT-SHM) fail; abstract-socket connect-and-accept hung in the first probe run. |
+| Kernel probes for display servers | `SO_PEERCRED` and abstract-socket connect-and-accept work; memfd sizing, memfd passed with `SCM_RIGHTS` then mapped (`wl_shm`, the emulator crashes) and `shmat` after `IPC_RMID` (MIT-SHM) fail. |
 
-Pending: the second run (frames as PNG artifacts, input-to-screen latency,
-update rate and emulator CPU share from `tests/gui/rfb.py measure`, noVNC in
-headless Chromium from `tests/gui/cdp.py`, Tk, GTK and `glxgears`).
+On `Xvnc` the screen updates about once a second while idle, at about 1 % of
+one core; frames are uploaded as PNG artifacts of the workflow.
 
 ## What the kernel needs for graphics
 

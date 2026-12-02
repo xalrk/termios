@@ -25,7 +25,8 @@ dpkg path excludes for documentation, manual pages and translations.
 ## Results on Linux CI
 
 Measured with `.github/workflows/distro-gui-tests.yml` on `ubuntu-24.04-arm`,
-emulator CLI release build, Alpine 3.24.2 guest.
+emulator CLI release build, Alpine 3.24.2 guest. Results are from run
+46805779602 unless marked otherwise.
 
 | Item | Result |
 |---|---|
@@ -36,14 +37,32 @@ emulator CLI release build, Alpine 3.24.2 guest.
 | `mount-home` with `mount --bind` | Fails: the kernel accepts only `MS_RDONLY`, `MS_NOSUID`, `MS_NODEV`, `MS_NOEXEC` and `MS_SILENT` (`fs/mount.c`), so `MS_BIND` gives `EINVAL`. |
 | `mount-home --relocate` and `unmount-home` | Works: the same files are visible from both sides. |
 | `list`, `remove` | Works. |
-| `apt-get update` inside Ubuntu | Fails: `Problem with MergeList .../noble_universe_binary-arm64_Packages` (the largest index, about 19 MB uncompressed). Under investigation. |
-| `install debian` (debootstrap in the guest) | Fails after 1,069 s: all packages download and verify (gpgv, SHA-256), then `chroot ... dpkg-deb -f dpkg_*.deb Version` fails and `/sbin/ldconfig` aborts with SIGABRT. |
+| `apt-get update` inside Ubuntu or Debian | Fails: `E: Problem with MergeList /var/lib/apt/lists/..._Packages`, then `The package lists or status file could not be parsed or opened`. The downloads succeed; reading the large index back fails. |
+| `install debian` (debootstrap in the guest) | Works: 961 s, 240 MB (it failed in `ldconfig` with SIGABRT in run 46592621338). `dpkg` calls `sync_file_range`, which returns `ENOSYS` without harm. |
+| `run debian -- bash --version` | Works. |
 
-Pending: the chroot test matrix in `tests/distro/debian-chroot.sh` (Debian root
-built natively with Debian's own `debootstrap` 1.0.141, then probed under the
-emulator: shells, apt, dpkg, Python, Perl, GCC, Git, curl, locales, services,
-users, bubblewrap, strace, start-up times) and the toolchain checks (Node.js
-24.22.3, Go 1.27.4, .NET runtime 10.0.15, rustup 1.29.3, all checksum-pinned).
+The chroot test matrix in `tests/distro/debian-chroot.sh` uses a Debian root
+built natively with Debian's own `debootstrap` 1.0.141 and probed under the
+emulator. In run 46805779602 these work: bash, coreutils, procps, glibc NSS
+lookups, `apt-get --version`, `dpkg --audit`, `dpkg` installs from local
+packages, Python 3 with threads, `ssl`, `sqlite3` and `asyncio` subprocesses,
+Perl, GCC with pthreads, curl over HTTPS, `locale-gen`, `start-stop-daemon`,
+`su` and `runuser`, Node.js 24.22.3 with npm and worker threads, and the .NET
+10.0.15 runtime's `--info`. These fail:
+
+| Item | First error |
+|---|---|
+| `apt-get update`, `apt-get install` | `E: Problem with MergeList /var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-arm64_Packages` |
+| Python `multiprocessing.Pool` | `PermissionError: [Errno 1] Operation not permitted` (semaphore in `/dev/shm`) |
+| Git, Go, rustup inside the chroot | `fatal: Invalid path '/distros': No such file or directory`; Go: `fork/exec /distros/debian/usr/local/go/bin/go: no such file or directory`. Paths the kernel reports inside a chroot (the executable or working directory) still carry the chroot's own prefix. |
+| .NET console program | the runtime reports the framework missing (`app-launch-failed`) |
+| `service cron start` | `/etc/init.d/cron: No such file or directory` (the package install failed with apt) |
+| `setpriv`, `unshare --user`, bubblewrap, strace | `prctl`, namespaces and `PTRACE_SETOPTIONS` are missing (see below) |
+| proot | hangs (300 s timeout, no output) |
+
+The `apt-get update` check in that script passed on the text "Reading package
+lists" alone in run 46805779602; it now also requires that apt prints no `E:`
+line.
 
 ## Kernel features glibc userlands need
 
