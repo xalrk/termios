@@ -6,16 +6,19 @@ name: Sanitizer tests
 # reports fail the job. ThreadSanitizer does not see the gadgets' own memory
 # accesses or barriers (assembly), so its reports are listed, not enforced.
 # A patch from tests/profile/patches can be applied first, to check that a
-# report appears when a protection is removed. A push to a branch named
-# perf/block-cache-san runs the matrix below without the inputs.
+# report appears when a protection is removed. Without a sanitizer input (or
+# with "all") the whole matrix runs: address, thread, and two address rows
+# with the no-free-generation patch, which must produce a use-after-free
+# report; those rows pass when they do ("failed as intended"), so the run is
+# green only when every row behaves.
 
 on:
   workflow_dispatch:
     inputs:
       sanitizer:
-        description: address or thread
+        description: address, thread, or empty for the whole matrix
         required: false
-        default: address
+        default: ''
       patch:
         description: Name of a patch in tests/profile/patches to apply before building (empty applies none)
         required: false
@@ -24,9 +27,6 @@ on:
         description: Also run the Bun workloads (yes or no)
         required: false
         default: 'yes'
-  push:
-    branches:
-      - perf/block-cache-san
 
 permissions:
   contents: read
@@ -45,16 +45,17 @@ env:
 
 jobs:
   sanitize:
-    name: ${{ matrix.sanitizer }} ${{ matrix.patch }} ${{ matrix.tests }}
+    name: ${{ matrix.sanitizer }} ${{ matrix.patch }} ${{ matrix.tests }} (expect ${{ matrix.expect }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"sanitizer":"address","patch":"","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":"code-patch-mt","bun":"no"},{"sanitizer":"thread","patch":"","tests":""}]' || format('[{{"sanitizer":"{0}","patch":"{1}","tests":""}}]', inputs.sanitizer, inputs.patch)) }}
+        include: ${{ fromJSON((inputs.sanitizer == '' || inputs.sanitizer == 'all') && '[{"sanitizer":"address","patch":"","tests":"","expect":"clean"},{"sanitizer":"address","patch":"no-free-generation","tests":"","expect":"report"},{"sanitizer":"address","patch":"no-free-generation","tests":"code-patch-mt","bun":"no","expect":"report"},{"sanitizer":"thread","patch":"","tests":"","expect":"clean"}]' || format('[{{"sanitizer":"{0}","patch":"{1}","tests":"","expect":"{2}"}}]', inputs.sanitizer, inputs.patch, inputs.patch == '' && 'clean' || 'report')) }}
     env:
       SAN: ${{ matrix.sanitizer }}
       PATCH: ${{ matrix.patch }}
+      EXPECT: ${{ matrix.expect }}
       BUN: ${{ matrix.bun || inputs.bun || 'yes' }}
       TESTS: ${{ matrix.tests || 'code-patch code-patch-mt' }}
     steps:
@@ -147,7 +148,18 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           for f in "${reports[@]}"; do echo "== $f"; head -60 "$f"; done
-          if [ "$SAN" = address ] && [ "${#reports[@]}" -gt 0 ]; then exit 1; fi
+          asan=("$OUT"/asan.*)
+          if [ "$EXPECT" = report ]; then
+            # A protection was removed on purpose: the row passes only if
+            # AddressSanitizer reported a use-after-free.
+            if [ "${#asan[@]}" -gt 0 ] && grep -qh 'heap-use-after-free' "${asan[@]}"; then
+              echo "failed as intended: ${#asan[@]} AddressSanitizer report(s)" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::expected a use-after-free report with $PATCH and got none"
+            exit 1
+          fi
+          if [ "$SAN" = address ] && [ "${#asan[@]}" -gt 0 ]; then exit 1; fi
           if grep -q 'FAILED\|exit status: [1-9]' "$OUT/result.txt" 2>/dev/null; then exit 1; fi
 
       - name: Upload logs
