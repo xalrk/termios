@@ -604,6 +604,104 @@ static void test_open_close_balance(void) {
     CHECK(0, "opened %d != closed %d", atomic_load(&test_stats.opened), atomic_load(&test_stats.closed));
 }
 
+
+// A deferred decision stays wanted until its channel ends: the app drops a
+// queued prompt for a program that canceled, closed or exited.
+static _Atomic uint64_t held_token;
+static int holding_policy(void *ctx, const struct hostbus_policy_request *r) {
+    (void) ctx;
+    atomic_store(&held_token, r->token);
+    return HOSTBUS_DEFER;
+}
+
+static bool wait_waiting(uint64_t token, bool want) {
+    for (int i = 0; i < 400; i++) {
+        if (hostbus_policy_waiting(token) == want)
+            return true;
+        h_sleep_ms(5);
+    }
+    return false;
+}
+
+static void test_policy_waiting(void) {
+    hostbus_set_policy(holding_policy, NULL);
+    struct fd *fd = h_open(false);
+    struct h_frame *f = malloc(sizeof(*f));
+    atomic_store(&held_token, 0);
+    CHECK(h_open_chan(fd, 1, true, "test.echo", "ping", "{}", 0) > 0, "deferred call");
+    for (int i = 0; i < 400 && atomic_load(&held_token) == 0; i++)
+        h_sleep_ms(5);
+    uint64_t token = atomic_load(&held_token);
+    CHECK(token != 0 && hostbus_policy_waiting(token), "parked and wanted");
+    CHECK(h_frame(fd, TB_CANCEL, 0, 1, 0, NULL, 0) == TB_HDR_SIZE, "cancel");
+    CHECK(h_expect(fd, f, 1, TB_ERROR, 3000) == 0, "canceled");
+    CHECK(wait_waiting(token, false), "no longer wanted after cancel");
+    CHECK(hostbus_policy_complete(token, HOSTBUS_ALLOW) == -ENOENT, "late decision dropped");
+    // The connection's end (the process exited) does the same.
+    atomic_store(&held_token, 0);
+    CHECK(h_open_chan(fd, 2, true, "test.echo", "ping", "{}", 0) > 0, "deferred call 2");
+    for (int i = 0; i < 400 && atomic_load(&held_token) == 0; i++)
+        h_sleep_ms(5);
+    token = atomic_load(&held_token);
+    CHECK(token != 0 && hostbus_policy_waiting(token), "parked 2");
+    free(f);
+    h_close(fd);
+    CHECK(wait_waiting(token, false), "no longer wanted after close");
+    test_policy_install();
+}
+
+// M2: one byte budget for every connection together. Opening and frames that
+// need a new assembly buffer stop at the budget; everything charged is given
+// back when the connections close.
+static bool wait_bytes(size_t want) {
+    for (int i = 0; i < 400; i++) {
+        if (hostbus_bytes_in_use() == want)
+            return true;
+        h_sleep_ms(5);
+    }
+    return false;
+}
+
+static void test_budget(void) {
+    CHECK(wait_bytes(0), "nothing charged before: %zu", hostbus_bytes_in_use());
+    const size_t conn_charge = 16u << 10, big = TB_MAX_PAYLOAD;
+    hostbus_set_budget(3 * conn_charge + 2 * big + 100);
+    struct fd *a = h_open(true), *b = h_open(true), *c = h_open(true);
+    CHECK(hostbus_bytes_in_use() == 3 * conn_charge, "connections charged: %zu", hostbus_bytes_in_use());
+    // Headers of frames whose payload has not arrived: each pins its buffer.
+    uint8_t hdr[TB_HDR_SIZE];
+    struct tb_hdr h = {TB_VERSION, TB_OPEN, TB_F_CALL, 1, 0, (uint32_t) big};
+    tb_hdr_encode(hdr, &h);
+    CHECK(h_write(a, hdr, sizeof(hdr)) == TB_HDR_SIZE, "a header");
+    CHECK(h_write(b, hdr, sizeof(hdr)) == TB_HDR_SIZE, "b header");
+    CHECK(hostbus_bytes_in_use() == 3 * conn_charge + 2 * big, "buffers charged");
+    // The third frame does not fit: handed back, not consumed.
+    CHECK(h_write(c, hdr, sizeof(hdr)) == _EAGAIN, "over the budget: EAGAIN");
+    // A new connection does not fit either.
+    struct fd *d = calloc(1, sizeof(*d));
+    d->refcount = 1;
+    d->ops = &hostbus_dev.fd;
+    d->flags = O_RDWR_;
+    lock_init(&d->lock);
+    lock_init(&d->poll_lock);
+    list_init(&d->poll_fds);
+    CHECK(hostbus_dev.open(DYN_DEV_MAJOR, DEV_HOSTBUS_MINOR, d) == _ENFILE, "open refused");
+    free(d);
+    // Frames without payload still pass, so a guest can always cancel.
+    struct tb_hdr cancel = {TB_VERSION, TB_CANCEL, 0, 7, 0, 0};
+    tb_hdr_encode(hdr, &cancel);
+    CHECK(h_write(c, hdr, sizeof(hdr)) == TB_HDR_SIZE, "cancel fits");
+    // Closing a gives its bytes back; c's frame then fits.
+    h_close(a);
+    CHECK(wait_bytes(2 * conn_charge + big), "a given back: %zu", hostbus_bytes_in_use());
+    tb_hdr_encode(hdr, &h);
+    CHECK(h_write(c, hdr, sizeof(hdr)) == TB_HDR_SIZE, "fits after a closed");
+    h_close(b);
+    h_close(c);
+    CHECK(wait_bytes(0), "all given back: %zu", hostbus_bytes_in_use());
+    hostbus_set_budget(0);
+}
+
 int main(void) {
     CHECK(hostbus_init() == 0, "init");
     CHECK(test_echo_register() == 0, "register");
@@ -628,6 +726,10 @@ int main(void) {
     test_frame_identity();
     test_frame_handed_back();
     test_open_close_balance();
+    test_policy_waiting();
+    test_budget();
+    test_open_close_balance();
+    CHECK(wait_bytes(0), "every charge given back: %zu", hostbus_bytes_in_use());
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));
     return 0;

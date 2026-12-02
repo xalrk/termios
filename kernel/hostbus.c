@@ -30,6 +30,15 @@
 #define HB_QUEUE_LIMIT (4u << 20)    // DATA and EVENT bytes queued per connection
 #define HB_MAX_WINDOW (1u << 20)     // credit cap per channel and direction
 #define HB_MAX_SERVICES 64
+// Bytes of every connection together: assembly buffers, work-item payloads,
+// queued frames, and a fixed charge per connection. Past the budget, open
+// fails with ENFILE and a guest frame that would need a new assembly buffer
+// waits (EAGAIN with O_NONBLOCK). Provider frames and work items made from an
+// already assembled frame are always charged, never refused, so a reply never
+// fails for lack of budget; they are bounded per connection.
+#define HB_BUS_BUDGET (8u << 20)
+#define HB_CONN_CHARGE (16u << 10)
+#define HB_BUDGET_WAIT_MS 10
 
 enum { HB_ADMITTED = 0, HB_BLOCK = 1 };
 
@@ -55,6 +64,7 @@ struct hb_work {
     struct hostbus_caller caller;
     char name[TB_MAX_NAME + 1]; // method of a REQUEST
     size_t len;
+    size_t charge;   // bytes charged to the bus budget
     uint8_t *data; // follows the struct in the same allocation; NULL if embedded
 };
 
@@ -147,6 +157,7 @@ struct hb_conn {
     struct tb_hdr h;
     uint8_t *apay;
     size_t apay_have;
+    size_t apay_charge; // bytes of apay charged to the bus budget
     bool held, held_blocked;
 
     unsigned n_channels, n_slots, n_errslots;
@@ -202,6 +213,32 @@ static uint64_t now_ns(void) {
     return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
 }
 
+// ---- the bus-wide byte budget ----
+
+static size_t budget_limit = HB_BUS_BUDGET;
+static size_t budget_used;
+
+static void budget_add(size_t bytes) {
+    __atomic_add_fetch(&budget_used, bytes, __ATOMIC_RELAXED);
+}
+
+static void budget_sub(size_t bytes) {
+    __atomic_sub_fetch(&budget_used, bytes, __ATOMIC_RELAXED);
+}
+
+static bool budget_room(size_t bytes) {
+    return __atomic_load_n(&budget_used, __ATOMIC_RELAXED) + bytes <=
+        __atomic_load_n(&budget_limit, __ATOMIC_RELAXED);
+}
+
+size_t hostbus_bytes_in_use(void) {
+    return __atomic_load_n(&budget_used, __ATOMIC_RELAXED);
+}
+
+void hostbus_set_budget(size_t bytes) {
+    __atomic_store_n(&budget_limit, bytes ? bytes : HB_BUS_BUDGET, __ATOMIC_RELAXED);
+}
+
 // ---- references ----
 
 static void conn_retain(struct hb_conn *conn) {
@@ -209,6 +246,9 @@ static void conn_retain(struct hb_conn *conn) {
 }
 
 static void qframe_free(struct hb_qframe *f) {
+    if (f == NULL)
+        return;
+    budget_sub(f->hdr.len);
     free(f);
 }
 
@@ -220,10 +260,13 @@ static void conn_release(struct hb_conn *conn) {
         list_remove(&f->link);
         qframe_free(f);
     }
-    free(conn->cur_frame);
+    qframe_free(conn->cur_frame);
+    if (conn->apay != NULL)
+        budget_sub(conn->apay_charge);
     free(conn->apay);
     cond_destroy(&conn->cond);
     free(conn);
+    budget_sub(HB_CONN_CHARGE);
 }
 
 void hostbus_chan_retain(struct hostbus_chan *chan) {
@@ -259,6 +302,8 @@ static struct hb_work *work_new(enum hb_work_type type, struct hostbus_chan *cha
     w->len = len;
     w->data = (uint8_t *) (w + 1);
     w->decision = -1;
+    w->charge = len;
+    budget_add(len);
     if (chan)
         hostbus_chan_retain(chan);
     return w;
@@ -281,6 +326,7 @@ static void work_free(struct hb_work *w) {
     }
     if (w->chan)
         hostbus_chan_release(w->chan);
+    budget_sub(w->charge);
     free(w);
 }
 
@@ -326,6 +372,7 @@ static struct hb_qframe *qframe_new(uint8_t type, uint16_t flags, uint32_t chan,
     struct hb_qframe *f = malloc(sizeof(*f) + len);
     if (f == NULL)
         return NULL;
+    budget_add(len);
     f->hdr = (struct tb_hdr) {TB_VERSION, type, flags, chan, arg, (uint32_t) len};
     f->slot = f->errslot = f->chanslot = f->counted = false;
     if (len)
@@ -635,6 +682,8 @@ static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller)
         free(chan);
         return immediate_error(conn, h->chan, 0, -_ENOMEM, "busy", "out of memory");
     }
+    w->charge = plen;
+    budget_add(plen);
     chan->refs = 1; // released after the close work item runs
     chan->conn = conn;
     conn_retain(conn);
@@ -818,15 +867,19 @@ static bool frame_needs_caller(const struct tb_hdr *h) {
 // Waits on the connection (conn->lock held). After the descriptor is closed
 // the sleeper leaves with _EBADF and must not touch the descriptor again:
 // hb_close waits for every sleeper to leave before the descriptor is freed.
-static int conn_sleep(struct hb_conn *conn) {
+static int conn_sleep_timed(struct hb_conn *conn, struct timespec *timeout) {
     conn->sleepers++;
-    int e = wait_for(&conn->cond, &conn->lock, NULL);
+    int e = wait_for(&conn->cond, &conn->lock, timeout);
     conn->sleepers--;
     if (conn->dead) {
         notify(&conn->cond);
         return _EBADF;
     }
-    return e;
+    return e == _ETIMEDOUT ? 0 : e;
+}
+
+static int conn_sleep(struct hb_conn *conn) {
+    return conn_sleep_timed(conn, NULL);
 }
 
 static void bus_thread_start(void);
@@ -835,6 +888,8 @@ static int hb_open(int major, int minor, struct fd *fd) {
     (void) major;
     (void) minor;
     bus_ensure();
+    if (!budget_room(HB_CONN_CHARGE))
+        return _ENFILE;
     struct hb_conn *conn = calloc(1, sizeof(*conn));
     if (conn == NULL)
         return _ENOMEM;
@@ -856,6 +911,7 @@ static int hb_open(int major, int minor, struct fd *fd) {
         free(conn);
         return _ENOMEM;
     }
+    budget_add(HB_CONN_CHARGE);
     lock(&bus.conns_lock);
     list_add_tail(&bus.conns, &conn->conn_link);
     unlock(&bus.conns_lock);
@@ -992,7 +1048,7 @@ static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
             }
         }
         if (conn->cur_off == conn->cur_len) {
-            free(conn->cur_frame);
+            qframe_free(conn->cur_frame);
             conn->cur_frame = NULL;
             conn->cur_valid = false;
         }
@@ -1023,6 +1079,8 @@ static int32_t writer_pid(void) {
 }
 
 static void drop_assembly(struct hb_conn *conn) {
+    if (conn->apay != NULL)
+        budget_sub(conn->apay_charge);
     free(conn->apay);
     conn->apay = NULL;
     conn->held = conn->held_blocked = false;
@@ -1159,6 +1217,31 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 }
                 continue;
             }
+            if (frame_here && conn->h.len > 0 && !budget_room(conn->h.len)) {
+                // The bus-wide budget is spent: hand the frame back. Memory
+                // frees on other connections, which do not wake this one, so
+                // a blocking writer looks again after a short sleep.
+                conn->ahave = 0;
+                consumed = frame_begin;
+                frame_here = false;
+                if (consumed) {
+                    ret = (ssize_t) consumed;
+                    break;
+                }
+                if (nonblock) {
+                    ret = _EAGAIN;
+                    break;
+                }
+                struct timespec pause = {0, HB_BUDGET_WAIT_MS * 1000000L};
+                int e = conn_sleep_timed(conn, &pause);
+                if (e == _EBADF)
+                    gone = true;
+                if (e < 0) {
+                    ret = e;
+                    break;
+                }
+                continue;
+            }
             conn->apay_have = 0;
             if (conn->h.len == 0) {
                 conn->held = true;
@@ -1170,6 +1253,8 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 ret = _ENOMEM;
                 break;
             }
+            conn->apay_charge = conn->h.len;
+            budget_add(conn->apay_charge);
             continue;
         }
         size_t n = conn->h.len - conn->apay_have;
@@ -1393,6 +1478,21 @@ void hostbus_set_audit(hostbus_audit_fn fn, void *ctx) {
     bus.audit = fn;
     bus.audit_ctx = ctx;
     unlock(&bus.lock);
+}
+
+bool hostbus_policy_waiting(uint64_t token) {
+    bus_ensure();
+    bool found = false;
+    lock(&bus.lock);
+    struct hb_work *w;
+    list_for_each_entry(&bus.deferred, w, link) {
+        if (w->token == token) {
+            found = true;
+            break;
+        }
+    }
+    unlock(&bus.lock);
+    return found;
 }
 
 int hostbus_policy_complete(uint64_t token, int decision) {

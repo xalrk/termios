@@ -145,6 +145,9 @@ typedef int (*hostbus_policy_fn)(void *ctx, const struct hostbus_policy_request 
 void hostbus_set_policy(hostbus_policy_fn fn, void *ctx);
 // Completes a deferred decision from any thread. -ENOENT for an unknown token.
 int hostbus_policy_complete(uint64_t token, int decision);
+// Whether a deferred decision is still wanted: false once its channel ended
+// (the guest canceled, closed or exited) or it was completed. Any thread.
+bool hostbus_policy_waiting(uint64_t token);
 
 struct hostbus_audit_record {
     const struct hostbus_caller *caller;
@@ -162,6 +165,12 @@ void hostbus_set_audit(hostbus_audit_fn fn, void *ctx);
 // App lifecycle: providers and "bus lifecycle" listeners are notified.
 void hostbus_suspend(void);
 void hostbus_resume(void);
+
+// The bus-wide byte budget (assembly buffers, work items, queued frames and
+// a fixed charge per connection): bytes charged now, and a limit for tests
+// (0 restores the default of 8 MiB).
+size_t hostbus_bytes_in_use(void);
+void hostbus_set_budget(size_t bytes);
 
 // Registers the device (dynamic char major, DEV_HOSTBUS_MINOR) and the
 // built-in "bus" service. Idempotent. The bus thread starts on first open.

@@ -201,6 +201,10 @@ int main(int argc, char **argv) {
     }
     CHECK(atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed),
             "opened %d closed %d", atomic_load(&test_stats.opened), atomic_load(&test_stats.closed));
+    // Every byte charged to the bus budget is given back.
+    for (int i = 0; i < 1000 && hostbus_bytes_in_use() != 0; i++)
+        h_sleep_ms(5);
+    CHECK(hostbus_bytes_in_use() == 0, "budget still charged: %zu", hostbus_bytes_in_use());
     printf("hostbus-fuzz-ok iterations=%u frames=%lu protocol_errors=%lu bytes_read=%lu opened=%d\n",
             iterations, frames, protocol_errors, bytes_read, atomic_load(&test_stats.opened));
     return 0;
