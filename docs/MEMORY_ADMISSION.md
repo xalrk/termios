@@ -163,13 +163,21 @@ drops for both.
 | shrinking a file | -1 per page past the new end |
 | the last name and the last descriptor or mapping of a file gone | all of its pages released |
 | `umount` | all of its pages released |
-| first `mmap` of a file | the file moves to a host shared-memory file, and every page up to its size is charged from then on (stores through a mapping are not seen page by page); growing and shrinking such a file charge and release by size |
+| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once, and every page up to its size, or up to the end of a longer mapping, is charged from then on (stores through a mapping are not seen page by page); such a file stays charged for the largest of these until it is freed |
 
 A write that needs a page past the mount's `size` fails with `ENOSPC`, and
 one that needs a page past the cap fails with `ENOMEM`, as Linux's tmpfs
 answers when its own limit or the memory accounting refuses; a write that
 got some bytes in returns that short count. An `mmap` whose charge does not
 fit fails with `ENOSPC` or `ENOMEM` the same way.
+
+The host file of a mapped tmpfs file never gets shorter: a host access past
+the end of a host file would raise `SIGBUS` in the emulator itself, also from
+a system call that copies into a mapped buffer. When the file shrinks, its
+bytes past the new end read as zeros through a mapping (Linux sends `SIGBUS`
+for a page wholly past the end), the host gets their storage back, and if
+the file grows again that range reads as zeros. A mapping that reaches past
+the end of the file has host pages (zeros) under it for the same reason.
 
 The default `size` is half of the smaller of RAM and the cap (2 GiB with the
 default cap), and `nr_inodes` half as many inodes as that has 4 KiB pages.

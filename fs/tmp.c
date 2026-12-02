@@ -90,6 +90,7 @@ struct tmp_inode {
     unsigned pages_height;
     uint64_t charged;     // pages charged to the mount and the memory cap
     int host_fd; // -1 until the file is first mapped
+    uint64_t host_length; // of the host file, which never shrinks (see file_resize_locked)
 
     // symbolic links
     char *target;
@@ -532,6 +533,40 @@ static void file_free_data(struct tmp_inode *inode) {
     inode->charged = 0;
 }
 
+// Makes bytes from..to of the host file read as zeros and gives their
+// storage back where the host can: whole blocks are punched out, the rest is
+// overwritten.
+static int host_zero_range(int fd, uint64_t from, uint64_t to) {
+    const uint64_t block = 65536;
+    uint64_t first = (from + block - 1) / block * block, last = to / block * block;
+    if (first < last) {
+#if defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE)
+        if (fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t) first, (off_t) (last - first)) < 0)
+            first = last = from;
+#elif defined(F_PUNCHHOLE)
+        fpunchhole_t hole = {.fp_offset = (off_t) first, .fp_length = (off_t) (last - first)};
+        if (fcntl(fd, F_PUNCHHOLE, &hole) < 0)
+            first = last = from;
+#else
+        first = last = from;
+#endif
+    } else {
+        first = last = from;
+    }
+    static const char zeros[4096];
+    for (int part = 0; part < 2; part++) {
+        uint64_t at = part == 0 ? from : last, end = part == 0 ? first : to;
+        while (at < end) {
+            size_t n = end - at < sizeof(zeros) ? end - at : sizeof(zeros);
+            ssize_t done = pwrite(fd, zeros, n, (off_t) at);
+            if (done < 0)
+                return errno_map();
+            at += done;
+        }
+    }
+    return 0;
+}
+
 static void file_set_size_locked(struct tmp_inode *inode, uint64_t size) {
     inode->stat.size = size;
     inode->stat.blocks = inode->charged * (TMPFS_BLOCK / 512);
@@ -547,21 +582,34 @@ static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
     struct tmp_fs *fs = inode->fs;
     uint64_t new_blocks = size_blocks(size);
     if (inode->host_fd >= 0) {
-        // A mapped file: every page up to the size is charged.
-        uint64_t grow = new_blocks > inode->charged ? new_blocks - inode->charged : 0;
+        // A mapped file. The host file never gets shorter, since mappings
+        // of it may reach past the new end: a host access past a host
+        // file's end raises SIGBUS in the emulator itself (also from a
+        // kernel copy into a mapped buffer). The guest's bytes past its end
+        // read as zeros instead (Linux sends SIGBUS for them), the host gets
+        // their storage back, and every page of the host file stays charged.
+        uint64_t keep = inode->host_length;
+        uint64_t need = size_blocks(size > keep ? size : keep);
+        uint64_t grow = need > inode->charged ? need - inode->charged : 0;
         int err = pages_charge(fs, grow);
         if (err < 0)
             return err;
-        if (ftruncate(inode->host_fd, (off_t) size) < 0) {
-            err = errno_map();
+        if (size < old_size)
+            err = host_zero_range(inode->host_fd, size, keep);
+        else if (old_size < keep)
+            // Stores through a mapping may have reached past the old end.
+            err = host_zero_range(inode->host_fd, old_size, size < keep ? size : keep);
+        if (err == 0 && size > keep) {
+            if (ftruncate(inode->host_fd, (off_t) size) < 0)
+                err = errno_map();
+            else
+                inode->host_length = size;
+        }
+        if (err < 0) {
             pages_uncharge(fs, grow);
             return err;
         }
         inode->charged += grow;
-        if (inode->charged > new_blocks) {
-            pages_uncharge(fs, inode->charged - new_blocks);
-            inode->charged = new_blocks;
-        }
         file_set_size_locked(inode, size);
         return 0;
     }
@@ -716,7 +764,30 @@ static int file_make_host_locked(struct tmp_inode *inode) {
     inode->pages_height = 0;
     inode->charged += grow;
     inode->host_fd = host_fd;
+    inode->host_length = size;
     file_set_size_locked(inode, size);
+    return 0;
+}
+
+// Makes the host file of a mapped file at least end bytes long, so that a
+// mapping past the file's end has host pages under it (zeros) and never
+// faults in the emulator. Those pages are charged.
+static int file_host_extend_locked(struct tmp_inode *inode, uint64_t end) {
+    if (end <= inode->host_length)
+        return 0;
+    uint64_t need = size_blocks(end);
+    uint64_t grow = need > inode->charged ? need - inode->charged : 0;
+    int err = pages_charge(inode->fs, grow);
+    if (err < 0)
+        return err;
+    if (ftruncate(inode->host_fd, (off_t) end) < 0) {
+        err = errno_map();
+        pages_uncharge(inode->fs, grow);
+        return err;
+    }
+    inode->charged += grow;
+    inode->host_length = end;
+    file_set_size_locked(inode, inode->stat.size);
     return 0;
 }
 
@@ -1686,6 +1757,8 @@ static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t page
         return _ENODEV;
     lock(&inode->lock);
     int err = file_make_host_locked(inode);
+    if (err == 0 && offset >= 0)
+        err = file_host_extend_locked(inode, (uint64_t) offset + ((uint64_t) pages << PAGE_BITS));
     int host_fd = inode->host_fd;
     unlock(&inode->lock);
     if (err < 0)
