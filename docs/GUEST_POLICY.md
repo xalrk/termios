@@ -164,6 +164,21 @@ and newer actions:
 | `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
 | `serve` | `serve` | always | off | `termios serve`; guest programs can listen on sockets themselves |
 
+Inbound requests, which come from outside the guest:
+
+| Capability | Coarse name | Default | Other levels | Uses |
+|---|---|---|---|---|
+| `shortcuts.run` | `shortcuts.run` | off | always | The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts ([Shortcuts](SHORTCUTS.md)). Shown in settings as "Allow Shortcuts to run commands". |
+
+A Shortcut or an automation can run while nobody watches the phone, so
+`shortcuts.run` is off until the user turns it on, which needs
+authentication like every other raise, and it never prompts. Safe mode
+refuses it. A command started this way runs as an ordinary guest process of
+the user the terminal logs in as, and every phone feature it asks for goes
+through this broker like a command typed in the terminal; since a prompt needs
+Termios in the foreground, requests at `ask`, and at `session` without a
+grant, fail with status 3 while it runs in the background.
+
 `termios facts` uses `info`, and `termios clipboard get` and `set` use
 `clipboard.read` and `clipboard.write`. `termios web open` and `goto` check
 `web.local` or `web.remote` for the host of the URL they load, and load
@@ -415,9 +430,8 @@ never mounted.
 
 **Guest mounts.** The app sets `realfs_guest_mount_policy` at startup to
 refuse every `mount -t real` from a guest program with `EPERM`, logged in the
-activity list, including the app's Documents folder (shared with a computer
-through file sharing; the Files app does not show it), since the app reads
-`Documents/themes` at launch. The check runs on the directory actually
+activity list, including the app's Documents folder, which reaches the guest
+only as the shared folder at `/mnt/Termios`. The check runs on the directory actually
 opened, after symbolic links and `..` are resolved. Folders reach the guest
 only through the Files picker (`mount -t ios`, `termios files --in-place`),
 where the user chooses them. The command-line build sets no policy and mounts
@@ -432,6 +446,7 @@ when code in `app/` mounts anything else:
 | The root filesystem (`roots/NAME/data`) | `/` | Files the app installs and later reads: command placeholders and scripts in `/usr/local/bin`, `/etc/resolv.conf`; these readers must refuse links, FIFOs and devices. The metadata database sits outside the mounted directory. |
 | `/proc`, `/dev/pts` | | Nothing; virtual filesystems. |
 | Folders picked in Files | where the user chose | Nothing. |
+| The shared folder (`Documents`) | `/mnt/Termios` | Nothing. Themes moved to Application Support for this reason. Open in copies that iOS puts in `Documents/Inbox` are read once, without following links, and removed. The simulator self-test (`--termios-self-test`, a launch argument only development tools pass) reads `Documents/SelfTest/script.sh`, which runs in the guest anyway. |
 | `Library/Application Support/Termios/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
@@ -446,7 +461,7 @@ Other ways a guest program names host paths:
 
 | Route | State |
 |---|---|
-| `/proc/ish/documents` | Prints the Documents path; information only, since guest programs cannot mount it. |
+| `/proc/ish/documents` | Prints the Documents path; information only, since guest programs cannot mount it themselves. |
 | `/proc/mounts`, `/proc/self/fd` links | Can show host paths of mounts; information only. |
 | Mount options | No filesystem reads a host path from them. |
 | Bind mounts (`MS_BIND`) | Refused by `mount(2)`; the app's own bind mounts come from the document picker. |

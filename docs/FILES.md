@@ -5,6 +5,7 @@ These are the ways files move between iOS and the guest filesystem:
 
 | Direction | Way | Result |
 |---|---|---|
+| Both ways | The shared folder, On My iPhone > Termios | The same files in the Files app and at `/mnt/Termios` |
 | Into the guest | A folder mounted from the Files app | The folder itself, read and written in place |
 | Into the guest | `termios files` | Copies of picked files, or a mounted folder |
 | Into the guest | `termios pick` | Copies of photos and videos from the photo library (see [guest commands](GUEST_COMMANDS.md#termios-pick)) |
@@ -15,6 +16,51 @@ These are the ways files move between iOS and the guest filesystem:
 | Out of the guest | `termios share`, `termios open-in` | Copies handed to another app (see [guest commands](GUEST_COMMANDS.md)) |
 
 `termios quicklook` shows a guest file with Quick Look without moving it.
+
+## The shared folder
+
+The app's own folder appears in the Files app under On My iPhone > Termios
+(On My iPad on an iPad), and in the guest at `/mnt/Termios`. Both show the
+same files: a file saved there from the Files app or another app's Save to
+Files is in the guest at once, and a file written to `/mnt/Termios` is in the
+Files app at once. Nothing has to be picked or mounted; the folder is mounted
+again at every launch. On a computer, the same folder is shown through file
+sharing in Finder or the Apple Devices app.
+
+A fresh install puts one file there, `README.txt`, which says what the folder
+is; it can be deleted and is not created again. At the first launch with the
+folder, Termios also adds the link `~/Termios`, pointing to `/mnt/Termios`, in
+the home directory of the user the terminal logs in as, unless something
+already has that name. A link that is removed stays removed.
+
+The shared folder is a mounted folder like those picked in the Files app and
+follows the same rules (see [Behaviour of mounted folders](#behaviour-of-mounted-folders)):
+
+- It goes through the same mount point rules and the same bind mount. Lookups
+  inside it resolve one component at a time in the guest, so neither a
+  symbolic link nor `..` leads from it to other files of the app or the
+  device.
+- Settings > Mounts and `termios mounts list` list it first, with the name
+  `Termios` and `"builtin": true`. It cannot be removed, by Remove, by
+  swiping, by `termios mounts remove` or by Reset ios mounts; its Read-only
+  switch works like that of any mount, at once.
+- It is not mounted in safe mode.
+- A mount is never placed over guest files: when `/mnt/Termios` already holds
+  files or folders in the guest, from before this version, the shared folder
+  is not mounted, and the mount list shows why. Move them away, for example
+  with `mv /mnt/Termios /mnt/Termios.old`, then run `termios mounts refresh`.
+  A folder picked earlier and mounted at `/mnt/Termios` keeps its place, and
+  its mount name `Termios` becomes `Termios-2`; remove it to let the shared
+  folder take that place.
+- `/mnt/Termios` is not offered to folders picked later.
+
+Termios itself does not read anything back from this folder. Themes made in
+the app are kept in its private Application Support folder; themes kept in
+Documents by earlier versions move there at the first launch. Files that iOS
+copies in for Open in may pass through its `Inbox` folder on their way to
+`~/Inbox` (see [The Inbox](#the-inbox)), and the folder that Export container
+fills, `roots copy`, is in the shared folder as well, so programs in the guest
+can read that copy of every root filesystem.
 
 ## Mounting folders
 
@@ -248,10 +294,12 @@ these keys:
 | `mounted` | Whether it is available now. |
 | `stale` | Whether iOS reported the bookmark as stale in this launch; Termios replaced it. |
 | `error` | Why the mount is not available, or `null`. |
+| `builtin` | `true` for the shared folder, which cannot be removed; `false` for the others. |
 
 `remove` takes a name or a mount point and prints `{"removed":"NAME"}`; an
 unknown name exits 2. `refresh` resolves every bookmark again, mounts what can
-be reached and prints the list; it exits 1 when a mount still has an error.
+be reached, including the shared folder, and prints the list; it exits 1 when
+a mount still has an error. Removing the shared folder exits 2.
 
 ## termios export
 
@@ -291,8 +339,8 @@ after `-T SECONDS` (default 600) and 6 while another command shows a sheet.
 
 ## The Inbox
 
-Termios is listed in the Open in menu and offers Copy to Termios in the share
-sheet for any file. It registers as an alternate handler, so apps that own a
+Termios is listed in the Open in menu and offers Open in Termios or Copy to
+Termios in the share sheet for any file. It registers as an alternate handler, so apps that own a
 file type keep precedence. A file sent this way, or dragged from another app
 and dropped on the terminal, is copied into
 `~/Inbox` of the user the terminal logs in as (`root` unless the launch command
@@ -313,11 +361,48 @@ app can open such a URL. Content comes into the guest only through ways in
 which the user chose Termios in iOS: Open in, Copy to Termios, drag and drop,
 the document picker and the clipboard.
 
-The app's Documents folder is not shown in the Files app. It holds themes and,
-after Export container (in the same advanced section), a copy of the root
-filesystems, and is
-visible through file sharing in Finder or the Apple Devices app on a computer
-connected to the device.
+Termios opens documents in place: a file sent from the Files app or a file
+provider is read where it is, under file coordination, and copied into
+`~/Inbox`; Termios never changes or removes the original. Files that iOS
+copies for the app first, such as mail attachments, land in the shared
+folder's `Inbox` folder and are removed once they are imported. Tapping a file
+in the shared folder in the Files app and choosing Termios copies it into
+`~/Inbox` as well; in the guest it is already in `/mnt/Termios`.
+
+## Not yet available: the whole guest filesystem in the Files app
+
+The Files app shows the shared folder, not the guest's own filesystem (`/`,
+`/root`, `/etc` and the rest). Showing that needs a File Provider extension.
+The sources still carry the one from iSH (`app/FileProvider`), but the app
+does not build or embed it, for these reasons:
+
+- It no longer builds against the guest filesystem: it uses a metadata
+  interface (`struct fakefs_mount`) that the filesystem code has since
+  replaced with `struct fakefs_db`.
+- It would run in its own process and change the root filesystem and its
+  metadata database while the guest runs. The guest's kernel keeps that
+  database's state in memory and does not expect another process to rename,
+  create or delete files under it, so a file changed from the Files app at
+  the wrong moment could leave the guest with wrong owners and modes, or a
+  damaged database. A safe version needs a way, inside the filesystem code,
+  for a second process to read the metadata, and to hand writes to the
+  running guest.
+- It would show the host links that mounts leave in the root filesystem, and
+  follow them to picked folders and the shared folder.
+- An extension is a second signed bundle: it needs its own bundle identifier,
+  the app group of the app, and its own provisioning. SideStore and AltStore
+  register one more App ID for it, which counts against the ten App IDs a
+  free developer account may register in seven days, and LiveContainer does
+  not run app extensions at all. The IPA workflow signs nothing, so every
+  installer would have to sign the extension correctly.
+- The extension uses `NSFileProviderExtension`, the non-replicated API. iOS
+  still supports it; Apple's newer `NSFileProviderReplicatedExtension`
+  (iOS 16 and later) is the better base for a new one.
+
+The planned route is a read-only provider first, built on a metadata reader
+that the filesystem code offers for that purpose, behind a build setting that
+is off by default. Until then, the shared folder and folders mounted from the
+Files app are the ways to work on guest files from other apps.
 
 ## mount -t ios
 
