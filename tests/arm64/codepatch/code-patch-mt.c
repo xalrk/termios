@@ -35,12 +35,19 @@
 //   lookup   in several fresh processes, four threads each run 4096 new
 //            functions twice while the block table grows; every call must
 //            reach its own function.
+//   reserve  one thread jumps into never-written pages of a large
+//            MAP_NORESERVE mapping (zeros: an undefined instruction, so
+//            SIGILL) while another thread patches and runs code; translating
+//            such a page commits it, which must not wait for the other thread
+//            while holding what that thread needs. A hang fails the run.
 //
 // Usage: code-patch-mt [ITERATIONS [EXECUTORS]] [--native] [--host]. Prints
 // code-patch-mt-ok. --native and --host (native oracle run) are accepted for
 // symmetry with code-patch; no case depends on them.
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -451,6 +458,61 @@ static void lookup(int processes) {
     check(ok, "lookup: calls reach their own function while the block table grows");
 }
 
+// --- reserve
+static _Atomic int reserve_stop;
+static sigjmp_buf reserve_jump;
+
+static void reserve_fault(int sig) {
+    (void) sig;
+    siglongjmp(reserve_jump, 1);
+}
+
+static void *reserve_patcher(void *arg) {
+    (void) arg;
+    uint32_t *f = map_code(NULL, PAGE);
+    f[0] = MOVZ_W0(1);
+    f[1] = RET;
+    flush(f, 8);
+    for (int i = 0; !atomic_load(&reserve_stop); i++) {
+        put(&f[0], MOVZ_W0(1 + i % 1000));
+        call(f);
+    }
+    munmap(f, PAGE);
+    return NULL;
+}
+
+static void reserve(int jumps) {
+    size_t len = (size_t) 256 << 20;   // large enough to be a lazy reservation
+    char *r = mmap(NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (r == MAP_FAILED) {
+        printf("  SKIP  no 256 MiB MAP_NORESERVE mapping\n");
+        return;
+    }
+    struct sigaction sa = {0}, old_ill, old_segv;
+    sa.sa_handler = reserve_fault;
+    sigaction(SIGILL, &sa, &old_ill);
+    sigaction(SIGSEGV, &sa, &old_segv);
+    atomic_store(&reserve_stop, 0);
+    pthread_t t;
+    pthread_create(&t, NULL, reserve_patcher, NULL);
+    int faults = 0;
+    for (int i = 0; i < jumps; i++) {
+        // 1 MiB apart: each jump lands on a page no commit has reached.
+        void *target = r + (size_t) i * (1 << 20) % len;
+        if (sigsetjmp(reserve_jump, 1) == 0)
+            call(target);
+        else
+            faults++;
+    }
+    atomic_store(&reserve_stop, 1);
+    pthread_join(t, NULL);
+    sigaction(SIGILL, &old_ill, NULL);
+    sigaction(SIGSEGV, &old_segv, NULL);
+    munmap(r, len);
+    check(faults == jumps, "reserve: jumps into never-written reserved pages fault while another thread patches code");
+}
+
 int main(int argc, char **argv) {
     for (; argc > 1 && strncmp(argv[argc - 1], "--", 2) == 0; argc--) {
         if (strcmp(argv[argc - 1], "--native") == 0)
@@ -471,6 +533,7 @@ int main(int argc, char **argv) {
     regions(iterations / 10, 1);
     batch(3);
     lookup(4);
+    reserve(200);
     if (failures) {
         printf("code-patch-mt: %d failure(s)\n", failures);
         return 1;
