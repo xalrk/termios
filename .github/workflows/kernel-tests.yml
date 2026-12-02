@@ -153,6 +153,7 @@ jobs:
           mk test-arm64-pty-hangup
           mk test-arm64-opath
           mk test-arm64-pty-resize-exit
+          mk test-arm64-uname-release
           if [ -x tests/regress/run_kernel_fixes.sh ]; then
             run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" \
               RESULTS="$LOG_DIR/kernel-fixes-release.results" tests/regress/run_kernel_fixes.sh

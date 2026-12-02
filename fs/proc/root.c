@@ -14,6 +14,43 @@ static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data 
     return 0;
 }
 
+// /proc/sys/kernel: the same strings as uname(2) and /proc/version.
+static int proc_show_osrelease(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.release);
+    return 0;
+}
+
+static int proc_show_ostype(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.system);
+    return 0;
+}
+
+static int proc_show_kernel_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.version);
+    return 0;
+}
+
+static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.hostname);
+    return 0;
+}
+
+// in alphabetical order
+struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
+    {"hostname", .show = proc_show_hostname},
+    {"osrelease", .show = proc_show_osrelease},
+    {"ostype", .show = proc_show_ostype},
+    {"version", .show = proc_show_kernel_version},
+});
+
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct cpu_usage usage = get_cpu_usage();
     proc_printf(buf, "cpu  %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64"\n", usage.user_ticks, usage.nice_ticks, usage.system_ticks, usage.idle_ticks);

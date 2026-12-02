@@ -1130,6 +1130,7 @@ static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
 
 struct proc_children proc_sys_children = PROC_CHILDREN({
     {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children}, // fs/proc/root.c
 });
 
 // ---------------------------------------------------------------------------
