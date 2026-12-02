@@ -428,6 +428,11 @@ test-arm64-private-file-charge: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/memory/run-private-file-charge.sh
 
+.PHONY: test-arm64-helper-fault
+test-arm64-helper-fault: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/memory/run-helper-fault.sh
+
 .PHONY: test-arm64-range-cost
 test-arm64-range-cost: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
