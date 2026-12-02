@@ -692,6 +692,10 @@ static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *bloc
 static void fiber_free_jetsam(struct asbestos *asbestos);
 static void fiber_resize_hash(struct asbestos *asbestos, size_t new_size);
 
+static inline bool fiber_block_retired(struct fiber_block *block) {
+    return __atomic_load_n(&block->is_jetsam, __ATOMIC_RELAXED);
+}
+
 struct asbestos *asbestos_new(struct mmu *mmu) {
     struct asbestos *asbestos = calloc(1, sizeof(struct asbestos));
     asbestos->mmu = mmu;
@@ -703,18 +707,17 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     lock_init(&asbestos->lock);
     wrlock_init(&asbestos->jetsam_lock);
     atomic_init(&asbestos->invalidate_gen, 0);
-    atomic_init(&asbestos->jit_active_threads, 0);
-    atomic_init(&asbestos->jetsam_gen, 0);
     return asbestos;
 }
 
 void asbestos_free(struct asbestos *asbestos) {
-    for (size_t i = 0; i < asbestos->hash_size; i++) {
-        struct fiber_block *block, *tmp;
-        if (list_null(&asbestos->hash[i]))
-            continue;
-        list_for_each_entry_safe(&asbestos->hash[i], block, tmp, chain) {
+    struct fiber_hash *hash = asbestos->hash;
+    for (size_t i = 0; i < hash->size; i++) {
+        struct fiber_block *block = hash->buckets[i];
+        while (block != NULL) {
+            struct fiber_block *next = block->hash_next;
             fiber_block_free(asbestos, block);
+            block = next;
         }
     }
     fiber_free_jetsam(asbestos);
@@ -764,18 +767,33 @@ static inline void page_filter_add(struct asbestos *asbestos, page_t page, int d
     atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta, order);
 }
 
+// Retire a disconnected block (rule 1 in asbestos.h). Under lock. Nothing is
+// wiped: the threads that still cache it see is_jetsam before entering it,
+// and it stays allocated until fiber_free_jetsam.
+static void fiber_retire(struct asbestos *asbestos, struct fiber_block *block) {
+    __atomic_store_n(&block->is_jetsam, true, __ATOMIC_RELAXED);
+    list_add(&asbestos->jetsam, &block->jetsam);
+    size_t code = block->used * sizeof(block->code[0]);
+    size_t total = atomic_fetch_add_explicit(&asbestos->jetsam_bytes, sizeof(*block) + code,
+                                             memory_order_relaxed) + sizeof(*block) + code;
+    (void) total;
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes += code;
+    prof_max(PROF_JETSAM_PEAK_BYTES, total);
+    prof_max(PROF_JETSAM_PEAK_CODE_BYTES, asbestos->prof_jetsam_code_bytes);
+#endif
+}
+
 // Finish an invalidation that dropped the `dropped` newest blocks on the
-// jetsam list (already disconnected). Under lock. The generation is bumped
-// before the filter counts go down, and the decrements are releases: a thread
-// that then reads a zero count in asbestos_invalidate_page (acquire) and skips
-// the lock also sees the new generation, is_jetsam and the reset chains, so it
-// cannot enter a dropped block through its block cache, the in-gadget lookup
-// or a chain after its own patch and flush.
+// jetsam list (already disconnected and retired). Under lock. The filter
+// counts go down last, with release ordering: a thread that then reads a zero
+// count in asbestos_invalidate_page (acquire) and skips the lock also sees
+// is_jetsam and the reset chains, so it cannot enter a dropped block through
+// its block cache, the in-gadget lookup, its return cache or a chain after
+// its own patch and flush.
 static void fiber_finish_invalidate(struct asbestos *asbestos, size_t dropped) {
     if (dropped == 0)
         return;
-    PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
-    atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
     struct fiber_block *block;
     list_for_each_entry(&asbestos->jetsam, block, jetsam) {
         if (dropped-- == 0)
@@ -804,16 +822,14 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             list_for_each_entry_safe(blocks, block, tmp, page[i]) {
                 // A bucket holds every page with the same hash bits. Keep
                 // blocks of other pages: dropping
-                // them only forces recompilation and flushes every thread's
-                // block and return caches through invalidate_gen.
+                // them only forces recompilation.
                 if (FIBER_PAGE(PAGE(i == 0 ? block->addr : block->end_addr)) != FIBER_PAGE(page)) {
                     PROF_ADD(PROF_INVALIDATE_OTHER_PAGE_BLOCKS, 1);
                     continue;
                 }
                 PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
                 fiber_block_disconnect(absestos, block);
-                block->is_jetsam = true;
-                list_add(&absestos->jetsam, &block->jetsam);
+                fiber_retire(absestos, block);
                 dropped++;
             }
         }
@@ -870,8 +886,7 @@ void asbestos_invalidate_all(struct asbestos *asbestos) {
                 continue;
             list_for_each_entry_safe(blocks, block, tmp, page[i]) {
                 fiber_block_disconnect(asbestos, block);
-                block->is_jetsam = true;
-                list_add(&asbestos->jetsam, &block->jetsam);
+                fiber_retire(asbestos, block);
                 dropped++;
             }
         }
@@ -885,36 +900,63 @@ static struct fiber_block *fiber_lookup(struct asbestos *asbestos, addr_t addr);
 static void fiber_prechain_same_page(struct asbestos *asbestos, struct fiber_block *block);
 #endif
 
+// Move every block into a new table of new_size buckets. Under lock. Readers
+// without the lock may be walking the old table meanwhile: rewriting
+// hash_next can send one of them into a bucket of the new table, where it
+// fails to find its block and falls back to the lock, and the old table
+// stays allocated until fiber_free_jetsam (rule 5 in asbestos.h).
 static void fiber_resize_hash(struct asbestos *asbestos, size_t new_size) {
     TRACE_(verbose, "%d resizing hash to %lu, using %lu bytes for gadgets\n", current_pid(), new_size, asbestos->mem_used);
-    struct list *new_hash = calloc(new_size, sizeof(struct list));
-    for (size_t i = 0; i < asbestos->hash_size; i++) {
-        if (list_null(&asbestos->hash[i]))
-            continue;
-        struct fiber_block *block, *tmp;
-        list_for_each_entry_safe(&asbestos->hash[i], block, tmp, chain) {
-            list_remove(&block->chain);
-            list_init_add(&new_hash[fiber_block_hash(block->addr, new_size)], &block->chain);
+    struct fiber_hash *new_hash = calloc(1, sizeof(*new_hash) + new_size * sizeof(new_hash->buckets[0]));
+    if (new_hash == NULL)
+        return;
+    new_hash->size = new_size;
+    struct fiber_hash *old = asbestos->hash;
+    if (old != NULL) {
+        for (size_t i = 0; i < old->size; i++) {
+            struct fiber_block *block = old->buckets[i];
+            while (block != NULL) {
+                struct fiber_block *next = block->hash_next;
+                struct fiber_block **bucket = &new_hash->buckets[fiber_block_hash(block->addr, new_size)];
+                __atomic_store_n(&block->hash_next, *bucket, __ATOMIC_RELEASE);
+                *bucket = block;
+                block = next;
+            }
         }
+        old->retired_next = asbestos->hash_retired;
+        asbestos->hash_retired = old;
     }
-    free(asbestos->hash);
-    asbestos->hash = new_hash;
-    asbestos->hash_size = new_size;
+    __atomic_store_n(&asbestos->hash, new_hash, __ATOMIC_RELEASE);
+}
+
+// Unlink a block from its hash bucket. Under lock. The block keeps its
+// hash_next, so a reader standing on it still reaches the rest of the bucket.
+static void fiber_hash_remove(struct asbestos *asbestos, struct fiber_block *block) {
+    struct fiber_hash *hash = asbestos->hash;
+    struct fiber_block **link = &hash->buckets[fiber_block_hash(block->addr, hash->size)];
+    while (*link != NULL && *link != block)
+        link = &(*link)->hash_next;
+    if (*link == block)
+        __atomic_store_n(link, block->hash_next, __ATOMIC_RELEASE);
 }
 
 static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
     asbestos->mem_used += block->used;
     asbestos->num_blocks++;
     // target an average hash chain length of 1-2
-    if (asbestos->num_blocks >= asbestos->hash_size * 2)
-        fiber_resize_hash(asbestos, asbestos->hash_size * 2);
+    if (asbestos->num_blocks >= asbestos->hash->size * 2)
+        fiber_resize_hash(asbestos, asbestos->hash->size * 2);
     // Grow the page hash too, to about eight blocks per bucket at most.
     if (asbestos->page_hash_bits < FIBER_PAGE_FILTER_BITS &&
             asbestos->num_blocks > ((size_t) 8 << asbestos->page_hash_bits))
         fiber_resize_page_hash(asbestos, asbestos->page_hash_bits + 2 > FIBER_PAGE_FILTER_BITS ?
                                    FIBER_PAGE_FILTER_BITS : asbestos->page_hash_bits + 2);
 
-    list_init_add(&asbestos->hash[fiber_block_hash(block->addr, asbestos->hash_size)], &block->chain);
+    // Publish last: the release store makes the whole block visible to
+    // fiber_lookup_unlocked, which reads the bucket with acquire.
+    struct fiber_block **bucket = &asbestos->hash->buckets[fiber_block_hash(block->addr, asbestos->hash->size)];
+    block->hash_next = *bucket;
+    __atomic_store_n(bucket, block, __ATOMIC_RELEASE);
     list_init_add(blocks_list(asbestos, PAGE(block->addr), 0), &block->page[0]);
     page_filter_add(asbestos, PAGE(block->addr), 1, memory_order_relaxed);
     if (PAGE(block->addr) != PAGE(block->end_addr)) {
@@ -929,14 +971,32 @@ static void fiber_insert(struct asbestos *asbestos, struct fiber_block *block) {
 #endif
 }
 
+// Under lock: the hash holds only live blocks, at most one per address.
 static struct fiber_block *fiber_lookup(struct asbestos *asbestos, addr_t addr) {
-    struct list *bucket = &asbestos->hash[fiber_block_hash(addr, asbestos->hash_size)];
-    if (list_null(bucket))
-        return NULL;
-    struct fiber_block *block;
-    list_for_each_entry(bucket, block, chain) {
+    struct fiber_hash *hash = asbestos->hash;
+    for (struct fiber_block *block = hash->buckets[fiber_block_hash(addr, hash->size)];
+            block != NULL; block = block->hash_next) {
         if (block->addr == addr)
             return block;
+    }
+    return NULL;
+}
+
+// Without lock, by a thread holding jetsam_lock for reading, so nothing it
+// can reach is freed meanwhile (rule 5 in asbestos.h). Concurrent removals
+// and resizes can make it miss a block that exists (the caller then looks
+// again under lock) or pass a retired one, which it skips; the step bound
+// ends a walk that a resize diverted. A block it returns was live when its
+// is_jetsam was read, the same guarantee a block-cache hit gives.
+#define FIBER_LOOKUP_MAX_STEPS 32
+static struct fiber_block *fiber_lookup_unlocked(struct asbestos *asbestos, addr_t addr) {
+    struct fiber_hash *hash = __atomic_load_n(&asbestos->hash, __ATOMIC_ACQUIRE);
+    struct fiber_block *block = __atomic_load_n(&hash->buckets[fiber_block_hash(addr, hash->size)],
+                                                __ATOMIC_ACQUIRE);
+    for (unsigned steps = 0; block != NULL && steps < FIBER_LOOKUP_MAX_STEPS; steps++) {
+        if (block->addr == addr && !fiber_block_retired(block))
+            return block;
+        block = __atomic_load_n(&block->hash_next, __ATOMIC_ACQUIRE);
     }
     return NULL;
 }
@@ -956,7 +1016,7 @@ static bool arm64_fake_jump_target(unsigned long jump_ip, addr_t *target_addr) {
 #ifndef DISABLE_BLOCK_CHAINING
 static bool fiber_prechain_patch_slot(struct fiber_block *source, int i, struct fiber_block *target) {
     if (source->jump_ip[i] == NULL || !source->jump_ip_is_fake[i] ||
-            source->is_jetsam || target->is_jetsam)
+            fiber_block_retired(source) || fiber_block_retired(target))
         return false;
     addr_t target_addr;
     if (!arm64_fake_jump_target(*source->jump_ip[i], &target_addr))
@@ -979,7 +1039,7 @@ static bool fiber_prechain_patch_slot(struct fiber_block *source, int i, struct 
 #ifdef ISH_JIT
     jit_link(source, i, target);
 #endif
-    source->jump_ip_is_fake[i] = false;
+    __atomic_store_n(&source->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
     list_add(&target->jumps_from[i], &source->jumps_from_links[i]);
     return true;
 }
@@ -1128,7 +1188,12 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
     state.block->exit_kind = prof_block_exit_kind(state.block, state.size);
 #endif
 #ifdef ISH_JIT
-    jit_block(state.block, units);
+    // A translation whose code fetch was refused is thrown away by the
+    // caller: it must not reach the native backend, where it could take over
+    // a retired block's slot and then release it to NULL while that block's
+    // code still runs (slot_claim() in jit.c).
+    if (!mem_upgrade_refused)
+        jit_block(state.block, units);
 #endif
     return state.block;
 }
@@ -1139,8 +1204,8 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
     if (asbestos != NULL) {
         asbestos->mem_used -= block->used;
         asbestos->num_blocks--;
+        fiber_hash_remove(asbestos, block);
     }
-    list_remove(&block->chain);
     for (int i = 0; i <= 1; i++) {
         // The filter counts are lowered by fiber_finish_invalidate, after the
         // generation bump; asbestos_free discards the filter as a whole.
@@ -1152,7 +1217,7 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
                 jit_unlink(block, i);
 #endif
 #ifdef GUEST_ARM64
-                block->jump_ip_is_fake[i] = true;
+                __atomic_store_n(&block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
 #endif
             }
             list_remove(&block->jumps_from_links[i]);
@@ -1166,7 +1231,7 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
                 jit_unlink(prev_block, i);
 #endif
 #ifdef GUEST_ARM64
-                prev_block->jump_ip_is_fake[i] = true;
+                __atomic_store_n(&prev_block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
 #endif
             }
             list_remove(&prev_block->jumps_from_links[i]);
@@ -1182,7 +1247,27 @@ static void fiber_block_free(struct asbestos *asbestos, struct fiber_block *bloc
     free(block);
 }
 
+// Free every retired block and replaced hash table (rule 3 in asbestos.h).
+// Called with jetsam_lock held for writing and asbestos->lock held, or from
+// asbestos_free when no thread is left. The generation goes up first: each
+// thread compares it on its next entry to cpu_step_to_interrupt (after
+// taking jetsam_lock for reading, which orders it after this) and drops every
+// cached pointer before using one.
 static void fiber_free_jetsam(struct asbestos *asbestos) {
+    if (list_empty(&asbestos->jetsam) && asbestos->hash_retired == NULL)
+        return;
+    PROF_ADD(PROF_INVALIDATE_GEN_BUMPS, 1);
+    atomic_fetch_add_explicit(&asbestos->invalidate_gen, 1, memory_order_release);
+    while (asbestos->hash_retired != NULL) {
+        struct fiber_hash *old = asbestos->hash_retired;
+        asbestos->hash_retired = old->retired_next;
+        free(old);
+    }
+    atomic_store_explicit(&asbestos->jetsam_bytes, 0, memory_order_relaxed);
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes = 0;
+    PROF_ADD(PROF_JETSAM_BATCHES, 1);
+#endif
     struct fiber_block *block, *tmp;
     list_for_each_entry_safe(&asbestos->jetsam, block, tmp, jetsam) {
         PROF_ADD(PROF_JETSAM_FREED, 1);
@@ -1205,18 +1290,34 @@ static inline unsigned asbestos_invalidate_gen_load(struct asbestos *asbestos) {
     return atomic_load_explicit(&asbestos->invalidate_gen, memory_order_acquire);
 }
 
+// The two ways jetsam_lock is taken, kept out of line so that the thread
+// sanitizer suppression for the mem->lock / jetsam_lock order
+// (tests/arm64/tsan-jetsam.supp) names exactly them. The orders are taken
+// both ways, safely only because jetsam_lock is never write-locked blocking
+// (see jetsam_lock in asbestos.h).
+static __attribute__((noinline)) void jetsam_read_lock(struct asbestos *asbestos) {
+    read_wrlock(&asbestos->jetsam_lock);
+}
+
+static __attribute__((noinline)) bool jetsam_try_write_lock(struct asbestos *asbestos) {
+    return write_wrtrylock(&asbestos->jetsam_lock);
+}
+
 static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     struct asbestos *asbestos = cpu->mmu->asbestos;
 
-    // Hold jetsam_lock read during JIT execution.
-    // This prevents jetsam cleanup from freeing blocks while we're executing them.
-    read_wrlock(&asbestos->jetsam_lock);
+    // Hold jetsam_lock for reading while running guest code: no block this
+    // thread can reach is freed meanwhile (rules 3-5 in asbestos.h).
+    jetsam_read_lock(asbestos);
 
-    // Use persistent block cache and frame from TLB; invalidate when blocks are jetsam'd.
+    // Persistent block cache and frame from the TLB. They may hold blocks
+    // retired since they were filled; those are skipped on use. A changed
+    // generation means blocks were freed: drop everything first.
     unsigned invalidate_gen = asbestos_invalidate_gen_load(asbestos);
     bool caches_stale = (tlb->block_cache_gen != invalidate_gen);
     struct fiber_block **cache = tlb->block_cache;
     if (caches_stale) {
+        PROF_ADD(PROF_CACHE_RESET_GEN, 1);
         memset(cache, 0, sizeof(tlb->block_cache));
         tlb->block_cache_gen = invalidate_gen;
     }
@@ -1224,6 +1325,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     // Use persistent frame from TLB (avoids malloc/free + ret_cache zeroing)
     struct fiber_frame *frame = tlb->frame;
     if (frame == NULL) {
+        PROF_ADD(PROF_DISPATCH_THREADS, 1);
         frame = calloc(1, sizeof(struct fiber_frame));
         if (frame == NULL) {
             read_wrunlock(&asbestos->jetsam_lock);
@@ -1240,22 +1342,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 
     int interrupt = INT_NONE;
     int crash_retry_count = 0;
+    unsigned upgrade_retries = 0;
+    page_t unavailable_page = 0; // PAGE() + 1 of a page that could not be made available
     while (interrupt == INT_NONE) {
-        // Check if blocks were invalidated since last check (e.g. CoW by another thread).
-        // This must be inside the loop, not just at function entry, because invalidation
-        // can happen while we're in the JIT cycle (between fiber_enter calls).
-        invalidate_gen = asbestos_invalidate_gen_load(asbestos);
-        if (tlb->block_cache_gen != invalidate_gen) {
-            PROF_ADD(PROF_CACHE_RESET_GEN, 1);
-            memset(cache, 0, sizeof(tlb->block_cache));
-            tlb->block_cache_gen = invalidate_gen;
-            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
-            // Any last_block pointer may now refer to a jetsam'd/stale fiber.
-            // Drop it whenever invalidate_gen changes, just like other cache
-            // invalidation paths below.
-            frame->last_block = NULL;
-        }
-
+        // No generation check here: the generation moves only while no
+        // thread is in this function (fiber_free_jetsam holds jetsam_lock for
+        // writing), so the check at entry covers the whole quantum.
         addr_t ip = CPU_IP(&frame->cpu);
         // Guard: null guest PC means corrupted state (e.g., branch to unmapped
         // address 0). Return INT_GPF instead of trying to compile/execute.
@@ -1273,10 +1365,25 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         size_t cache_index = fiber_cache_hash(ip);
         struct fiber_block *block = cache[cache_index];
         ARM64_BLOCK_STAT_INC(arm64_block_stats_entries);
-        if (block == NULL || block->addr != ip) {
+        // A cached block retired since it was cached is a miss (rule 2 in
+        // asbestos.h); it is still allocated, so reading it is safe.
+        if (block == NULL || block->addr != ip || fiber_block_retired(block)) {
             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_misses);
+            PROF_ADD(PROF_CACHE_MISS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            uint64_t miss_start = prof_now_ns();
+#endif
+            block = fiber_lookup_unlocked(asbestos, ip);
+            if (block != NULL) {
+                PROF_ADD(PROF_CACHE_MISS_UNLOCKED, 1);
+                goto have_block;
+            }
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
+#ifdef ISH_PROFILE_COUNTERS
+            if (block != NULL)
+                prof_add(PROF_CACHE_MISS_FOUND, 1);
+#endif
             if (block == NULL) {
                 atomic_store_explicit(&asbestos->compiling_page, FIBER_PAGE(PAGE(ip)) + 1, memory_order_seq_cst);
                 atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
@@ -1289,6 +1396,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 // writer sees compiling == 0, this thread the old bytes) and
                 // the stale block would stay inserted.
                 atomic_thread_fence(memory_order_seq_cst);
+                // The fetch of code from a page that needs a lazy commit or
+                // stack growth must not wait for mem->lock writing here:
+                // other threads may wait for asbestos->lock while holding
+                // mem->lock for reading (kernel/memory.c, mem_upgrade_no_wait).
+                mem_upgrade_refused = false;
+                mem_upgrade_no_wait = true;
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
                 block = fiber_block_compile(ip, tlb);
@@ -1297,6 +1410,30 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 #else
                 block = fiber_block_compile(ip, tlb);
 #endif
+                mem_upgrade_no_wait = false;
+                // A page that the blocking attempt below could not make
+                // available keeps its fault step, so the guest gets its signal.
+                if (block != NULL && mem_upgrade_refused &&
+                        (page_t) PAGE(tlb->segfault_addr) + 1 != unavailable_page) {
+                    // A fetch was refused instead of waiting: drop this
+                    // translation (it ends in a fault that did not happen),
+                    // leave the lock, make the page available with an
+                    // ordinary blocking upgrade, and translate again.
+                    PROF_ADD(PROF_COMPILE_UPGRADE_RETRY, 1);
+                    addr_t refused = tlb->segfault_addr;
+                    fiber_block_free(NULL, block);
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                    unlock(&asbestos->lock);
+                    if (mem_ptr(container_of(tlb->mmu, struct mem, mmu), refused, MEM_READ) == NULL)
+                        unavailable_page = (page_t) PAGE(refused) + 1;
+                    // Bounded, in case the page cannot be made available:
+                    // end the quantum and try again in the next one.
+                    if (++upgrade_retries >= 16) {
+                        interrupt = INT_TIMER;
+                        break;
+                    }
+                    continue;
+                }
                 if (block == NULL) {
                     atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
                     unlock(&asbestos->lock);
@@ -1308,8 +1445,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             } else {
                 TRACE("%d %08x --- missed cache\n", current_pid(), ip);
             }
-            cache[cache_index] = block;
             unlock(&asbestos->lock);
+        have_block:
+#ifdef ISH_PROFILE_COUNTERS
+            prof_add(PROF_CACHE_MISS_LOOKUP_NS, prof_now_ns() - miss_start);
+#endif
+            cache[cache_index] = block;
         } else {
             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_hits);
         }
@@ -1319,10 +1460,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             prof_add(last_block->exit_kind, 1);
 #endif
         if (last_block != NULL &&
-                !last_block->is_jetsam && !block->is_jetsam &&
+                !fiber_block_retired(last_block) && !fiber_block_retired(block) &&
 #ifdef GUEST_ARM64
-                (last_block->jump_ip_is_fake[0] ||
-                 last_block->jump_ip_is_fake[1])
+                // Read without the lock only to decide whether to try it;
+                // the flags are checked again under the lock below.
+                (__atomic_load_n(&last_block->jump_ip_is_fake[0], __ATOMIC_RELAXED) ||
+                 __atomic_load_n(&last_block->jump_ip_is_fake[1], __ATOMIC_RELAXED))
 #else
                 (last_block->jump_ip[0] != NULL ||
                  last_block->jump_ip[1] != NULL)
@@ -1332,7 +1475,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             if (trylock(&asbestos->lock) == 0) {
                 // can't mint new pointers to a block that has been marked jetsam
                 // and is thus assumed to have no pointers left
-                if (!last_block->is_jetsam && !block->is_jetsam) {
+                if (!fiber_block_retired(last_block) && !fiber_block_retired(block)) {
                     for (int i = 0; i <= 1; i++) {
                         if (last_block->jump_ip[i] == NULL)
                             continue;
@@ -1364,7 +1507,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 #endif
                         *last_block->jump_ip[i] = (unsigned long) block->code;
 #ifdef GUEST_ARM64
-                        last_block->jump_ip_is_fake[i] = false;
+                        __atomic_store_n(&last_block->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
 #endif
                         ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patches);
                         if (i == 0)
@@ -1383,8 +1526,8 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         }
         frame->last_block = block;
 
-        // block may be jetsam, but that's ok, because it can't be freed until
-        // every thread on this asbestos is not executing anything
+        // block may be retired by now, but it cannot be freed while this
+        // thread holds jetsam_lock for reading
 
         TRACE("%d %08x --- cycle %ld\n", current_pid(), ip, frame->cpu.cycle);
 
@@ -1543,22 +1686,27 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     cpu->trapno = interrupt;
     __atomic_sub_fetch(&asbestos->active_threads, 1, __ATOMIC_RELAXED);
 
-    lock(&asbestos->lock);
-    if (!list_empty(&asbestos->jetsam)) {
-        unlock(&asbestos->lock);
-
+    // Free retired blocks in batches (rule 3 in asbestos.h): each batch
+    // makes every thread wipe its caches once, so wait until enough are
+    // waiting. jetsam_bytes is read without lock; a stale value only moves
+    // the batch to a later quantum end.
+    size_t waiting = atomic_load_explicit(&asbestos->jetsam_bytes, memory_order_relaxed);
+    if (waiting >= FIBER_JETSAM_BATCH_BYTES) {
         // This runs while task_run_current still holds mem->lock for reading.
         // Do not block here: a concurrent page-fault handler may be queued for
         // mem->lock write, which makes new/read re-entry block on glibc's
         // writer-preferred rwlock and can deadlock with JIT fault retry.
-        if (write_wrtrylock(&asbestos->jetsam_lock)) {
+        if (jetsam_try_write_lock(asbestos)) {
             lock(&asbestos->lock);
             fiber_free_jetsam(asbestos);
             unlock(&asbestos->lock);
             write_wrunlock(&asbestos->jetsam_lock);
+        } else {
+            PROF_ADD(PROF_JETSAM_TRYLOCK_FAILED, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_max(PROF_JETSAM_PEAK_BACKLOG_BYTES, waiting);
+#endif
         }
-    } else {
-        unlock(&asbestos->lock);
     }
 
     return interrupt;

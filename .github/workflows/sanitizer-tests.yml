@@ -1,0 +1,160 @@
+name: Sanitizer tests
+
+# Builds the command-line runtime with AddressSanitizer or ThreadSanitizer on
+# an AArch64 Linux runner, then runs the code-patch tests and, optionally, the
+# threaded and JIT Bun workloads of tests/profile under it. AddressSanitizer
+# reports fail the job. ThreadSanitizer does not see the gadgets' own memory
+# accesses or barriers (assembly), so its reports are listed, not enforced.
+# A patch from tests/profile/patches can be applied first, to check that a
+# report appears when a protection is removed. A push to a branch named
+# perf/block-cache-san runs the matrix below without the inputs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sanitizer:
+        description: address or thread
+        required: false
+        default: address
+      patch:
+        description: Name of a patch in tests/profile/patches to apply before building (empty applies none)
+        required: false
+        default: ''
+      bun:
+        description: Also run the Bun workloads (yes or no)
+        required: false
+        default: 'yes'
+  push:
+    branches:
+      - perf/block-cache-san
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizer-tests-${{ github.ref }}-${{ github.event_name }}-${{ inputs.sanitizer }}-${{ inputs.patch }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Same pins as linux-profile.yml (tests/profile/prepare-guest.sh).
+  APK_PACKAGES: >-
+    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
+  BUNDLE_MIB: '2'
+  OUT: ${{ github.workspace }}/sanitizer-out
+
+jobs:
+  sanitize:
+    name: ${{ matrix.sanitizer }} ${{ matrix.patch }} ${{ matrix.tests }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"sanitizer":"address","patch":"","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":"code-patch-mt","bun":"no"},{"sanitizer":"thread","patch":"","tests":""}]' || format('[{{"sanitizer":"{0}","patch":"{1}","tests":""}}]', inputs.sanitizer, inputs.patch)) }}
+    env:
+      SAN: ${{ matrix.sanitizer }}
+      PATCH: ${{ matrix.patch }}
+      BUN: ${{ matrix.bun || inputs.bun || 'yes' }}
+      TESTS: ${{ matrix.tests || 'code-patch code-patch-mt' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3
+
+      - name: Apply patch
+        if: matrix.patch != ''
+        run: git apply "tests/profile/patches/$PATCH.patch"
+
+      - name: Build
+        run: |
+          case "$SAN" in address|thread) ;; *) echo "sanitizer must be address or thread" >&2; exit 1 ;; esac
+          meson setup build-san -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize="$SAN" -Db_lundef=false \
+            -Dc_args='-fno-omit-frame-pointer'
+          ninja -C build-san
+          mkdir -p "$OUT"
+          # Plain build for the guest's file system tools only.
+          meson setup build-tools -Dguest_arch=arm64 --buildtype=release >/dev/null
+          ninja -C build-tools tools/fakefsify >/dev/null
+
+      - name: Code-patch tests
+        run: |
+          url="$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)"
+          sha="$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "https://$url"
+          echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          build-tools/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
+          export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
+          # One lock-order pair is suppressed, with its reason, in
+          # tests/arm64/tsan-jetsam.supp; every other report is listed.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:second_deadlock_stack=1:suppressions=$GITHUB_WORKSPACE/tests/arm64/tsan-jetsam.supp:handle_segv=0:report_signal_unsafe=0"
+          status=0
+          RUNS=2 TIMEOUT_S=900 MT_ITERATIONS=1000 ITERATIONS=5000 ISH_BIN="$PWD/build-san/ish" \
+            ROOTFS="$RUNNER_TEMP/fakefs" bash tests/arm64/codepatch/run-code-patch.sh \
+            >"$OUT/code-patch.log" 2>&1 || status=$?
+          tail -40 "$OUT/code-patch.log"
+          echo "code-patch exit status: $status" | tee "$OUT/result.txt"
+
+      - name: Prepare Bun guest
+        if: env.BUN != 'no'
+        run: bash tests/profile/prepare-guest.sh build-tools/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Bun workloads
+        if: env.BUN != 'no'
+        run: |
+          export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
+          # One lock-order pair is suppressed, with its reason, in
+          # tests/arm64/tsan-jetsam.supp; every other report is listed.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:second_deadlock_stack=1:suppressions=$GITHUB_WORKSPACE/tests/arm64/tsan-jetsam.supp:handle_segv=0:report_signal_unsafe=0"
+          for w in 'bun workers.js 4 200' 'bun cpu.js 100'; do
+            status=0
+            timeout -k 10 1500 build-san/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+              "export PATH=/usr/local/bin:/usr/bin:/bin HOME=/root; cd /bench && $w; echo __STATUS:\$?" \
+              >"$OUT/bun.log" 2>&1 || status=$?
+            tail -5 "$OUT/bun.log"
+            if [ "$status" -ne 0 ] || ! grep -q '__STATUS:0' "$OUT/bun.log"; then
+              echo "$w: FAILED (exit $status)" | tee -a "$OUT/result.txt"
+            else
+              echo "$w: ok" | tee -a "$OUT/result.txt"
+            fi
+          done
+
+      - name: Verdict
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=("$OUT"/asan.* "$OUT"/tsan.*)
+          {
+            echo "## ${SAN} sanitizer${PATCH:+ with $PATCH}"
+            echo
+            echo '```'
+            cat "$OUT/result.txt" 2>/dev/null || true
+            echo "report files: ${#reports[@]}"
+            for f in "${reports[@]}"; do
+              grep -hE '^(ERROR|WARNING): [A-Za-z]+Sanitizer|^SUMMARY' "$f" | head -3
+              grep -hE '^    #[0-9]+ ' "$f" | head -6
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in "${reports[@]}"; do echo "== $f"; head -60 "$f"; done
+          if [ "$SAN" = address ] && [ "${#reports[@]}" -gt 0 ]; then exit 1; fi
+          if grep -q 'FAILED\|exit status: [1-9]' "$OUT/result.txt" 2>/dev/null; then exit 1; fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}${{ matrix.patch && '-' || '' }}${{ matrix.patch }}${{ matrix.tests && '-' || '' }}${{ matrix.tests }}
+          path: sanitizer-out
+          if-no-files-found: warn
+          retention-days: 14

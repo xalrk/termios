@@ -44,7 +44,8 @@ int main(int argc,char **argv) {
     assert(jit_layout_read(&after)==0);
     assert(after.ready==(!strcmp(argv[1],"init") || !strcmp(argv[1],"prepare")));
     if(after.ready) {
-        assert(after.abi==jit_abi() && after.abi==0x3babd760 && after.code_version==15);
+        fprintf(stderr, "layout: abi=%08x code_version=%u\n", after.abi, (unsigned) after.code_version);
+        assert(after.abi==jit_abi() && after.abi==0x43ba2e10 && after.code_version==16);
         assert(after.pic && after.n_pinned==(unsigned)n_pinned && after.entry_off==entry_off());
     } else assert(!after.abi && !after.n_pinned);
     struct jit_layout copy;
