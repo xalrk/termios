@@ -480,7 +480,17 @@ __no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
 // leaves stale translations running — JSC's in-place JIT repatching breaks.
 __no_instrument void c_ic_ivau(struct tlb *tlb, addr_t addr) {
     extern void asbestos_invalidate_page(struct asbestos *asbestos, page_t page);
+#ifdef ISH_PROFILE_COUNTERS
+    extern __thread int asbestos_invalidate_cause;
+    extern __thread addr_t asbestos_invalidate_line;
+    PROF_ADD(PROF_INV_ICACHE_FLUSHES, 1);
+    asbestos_invalidate_cause = 2;
+    asbestos_invalidate_line = addr & ~(addr_t) 63;
+#endif
     asbestos_invalidate_page(tlb->mmu->asbestos, PAGE(addr));
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos_invalidate_cause = 0;
+#endif
 }
 
 // Atomic memory operations (LSE): LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP

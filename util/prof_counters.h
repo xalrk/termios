@@ -60,6 +60,21 @@ enum prof_counter {
     // Translations redone because a code fetch would have waited for
     // mem->lock writing while holding asbestos->lock.
     PROF_COMPILE_UPGRADE_RETRY,
+    // Locked invalidations by cause: the dispatcher's written page, an
+    // instruction-cache flush (ic ivau; flushes counts every call, the others
+    // only those that took the lock), and the rest (kernel writes, munmap,
+    // mprotect). zero_drop = calls that found no block of the page; overlap =
+    // dropped blocks that overlap the flushed 64-byte line.
+    PROF_INV_DIRTY_CALLS,
+    PROF_INV_DIRTY_ZERO,
+    PROF_INV_DIRTY_BLOCKS,
+    PROF_INV_ICACHE_FLUSHES,
+    PROF_INV_ICACHE_CALLS,
+    PROF_INV_ICACHE_ZERO,
+    PROF_INV_ICACHE_BLOCKS,
+    PROF_INV_ICACHE_OVERLAP,
+    PROF_INV_OTHER_CALLS,
+    PROF_INV_OTHER_BLOCKS,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,

@@ -804,6 +804,12 @@ static void fiber_finish_invalidate(struct asbestos *asbestos, size_t dropped) {
     }
 }
 
+#ifdef ISH_PROFILE_COUNTERS
+// Profile builds: what asked for the invalidation (see PROF_INV_*).
+__thread int asbestos_invalidate_cause; // 0 other, 1 written page, 2 ic ivau
+__thread addr_t asbestos_invalidate_line;
+#endif
+
 void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
     // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
     // second cleanup path may run pt_unmap_always after asbestos has already
@@ -828,12 +834,27 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
                     continue;
                 }
                 PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+                if (asbestos_invalidate_cause == 2 && block->addr < asbestos_invalidate_line + 64 &&
+                        block->end_addr >= asbestos_invalidate_line)
+                    prof_add(PROF_INV_ICACHE_OVERLAP, 1);
+#endif
                 fiber_block_disconnect(absestos, block);
                 fiber_retire(absestos, block);
                 dropped++;
             }
         }
     }
+#ifdef ISH_PROFILE_COUNTERS
+    {
+        int cause = asbestos_invalidate_cause;
+        prof_add(cause == 1 ? PROF_INV_DIRTY_CALLS : cause == 2 ? PROF_INV_ICACHE_CALLS : PROF_INV_OTHER_CALLS, 1);
+        prof_add(cause == 1 ? PROF_INV_DIRTY_BLOCKS : cause == 2 ? PROF_INV_ICACHE_BLOCKS : PROF_INV_OTHER_BLOCKS,
+                 dropped);
+        if (dropped == 0 && cause != 0)
+            prof_add(cause == 1 ? PROF_INV_DIRTY_ZERO : PROF_INV_ICACHE_ZERO, 1);
+    }
+#endif
     fiber_finish_invalidate(absestos, dropped);
     unlock(&absestos->lock);
 }
@@ -1586,7 +1607,13 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // tlb->dirty_page is page-aligned (not PAGE()-shifted).
         if (tlb->dirty_page != TLB_PAGE_EMPTY) {
             PROF_ADD(PROF_DIRTY_PAGE_CHECKS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            asbestos_invalidate_cause = 1;
+#endif
             asbestos_invalidate_page(asbestos, PAGE(tlb->dirty_page));
+#ifdef ISH_PROFILE_COUNTERS
+            asbestos_invalidate_cause = 0;
+#endif
             tlb->dirty_page = TLB_PAGE_EMPTY;
         }
 
