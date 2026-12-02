@@ -3,14 +3,19 @@
 // when the last name and descriptor of a file are gone, and at umount:
 // /proc/meminfo's Shmem shows it. A 3 GiB sparse file with three written
 // pages costs three pages; filling a 64 MiB mount fails with ENOSPC; size=0
-// is the default size, not unlimited. Needs root (mount). Usage:
-// tmpfs-limits DIR (DIR is created and tmpfs mounted on it, then removed).
+// is the default size, not unlimited. A mapped file that shrinks keeps host
+// pages under its mappings (zeros), so neither a store nor a kernel copy past
+// the end takes down the emulator, and growing it again reads zeros. Needs
+// root (mount). Usage: tmpfs-limits DIR, or tmpfs-limits map DIR for the
+// mapping cases alone (run-tmpfs-limits.sh runs that with the host's /tmp
+// read-only, as an iOS app's is).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -96,12 +101,74 @@ static void fill(long start) {
     CHECK(shmem_kb() - start == 0, "last close frees it (Shmem +%ld kB)", shmem_kb() - start);
 }
 
+// Linux sends SIGBUS for a mapped page wholly past the end of the file;
+// here such a page reads as zeros and takes stores that the next growth
+// clears. What matters is that nothing crashes.
+static void mapped(void) {
+    int fd = open(P("m"), O_RDWR | O_CREAT, 0644);
+    CHECK(fd >= 0 && ftruncate(fd, 16384) == 0 && pwrite(fd, "data", 4, 0) == 4, "a 16 KiB file");
+    char *p = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "mmap shared (errno %d)", errno);
+    if (p == MAP_FAILED) {
+        close(fd);
+        unlink(P("m"));
+        return;
+    }
+    p[4096] = 'm';
+    char c = 0;
+    CHECK(pread(fd, &c, 1, 4096) == 1 && c == 'm', "a store through the map reaches the file");
+    CHECK(ftruncate(fd, 0) == 0, "shrink to 0 while mapped");
+    int zero = open("/dev/zero", O_RDONLY);
+    errno = 0;
+    ssize_t n = read(zero, p, 4096);
+    CHECK(n == 4096 || (n < 0 && errno == EFAULT), "a kernel copy past the end: %zd (errno %d)", n, errno);
+    close(zero);
+    p[8192] = 'x';
+    CHECK(p[8192] == 'x' || p[8192] == 0, "a store past the end");
+    CHECK(ftruncate(fd, 16384) == 0, "grow back to 16 KiB");
+    char back[2] = {1, 1};
+    CHECK(pread(fd, back, 1, 8192) == 1 && pread(fd, back + 1, 1, 0) == 1 && back[0] == 0 && back[1] == 0,
+          "grown again: zeros (%d %d)", back[0], back[1]);
+    CHECK(p[8192] == 0 && p[0] == 0, "the map sees the zeros");
+    munmap(p, 16384);
+    // A map longer than the file: pages past the end are there.
+    CHECK(ftruncate(fd, 4096) == 0, "a 4 KiB file");
+    p = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "map 16 KiB of it");
+    if (p != MAP_FAILED) {
+        p[12288] = 'y';
+        struct stat st;
+        fstat(fd, &st);
+        CHECK(st.st_size == 4096, "a store past the end leaves the size (%lld)", (long long) st.st_size);
+        munmap(p, 16384);
+    }
+    close(fd);
+    unlink(P("m"));
+}
+
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc == 3 && strcmp(argv[1], "map") == 0) {
+        snprintf(base, sizeof(base), "%s/tmpfs-limits-mnt", argv[2]);
+        mkdir(base, 0755);
+        if (mount("none", base, "tmpfs", 0, "size=64m") < 0) {
+            printf("FAIL mount: %s\n", strerror(errno));
+            return 1;
+        }
+        mapped();
+        umount(base);
+        rmdir(base);
+        if (failures) {
+            printf("tmpfs-limits-failed %d\n", failures);
+            return 1;
+        }
+        printf("tmpfs-limits-ok\n");
+        return 0;
+    }
     if (argc != 2) {
-        fprintf(stderr, "usage: tmpfs-limits DIR\n");
+        fprintf(stderr, "usage: tmpfs-limits [map] DIR\n");
         return 2;
     }
-    setvbuf(stdout, NULL, _IOLBF, 0);
     snprintf(base, sizeof(base), "%s/tmpfs-limits-mnt", argv[1]);
     mkdir(base, 0755);
     long start = shmem_kb();
@@ -112,6 +179,8 @@ int main(int argc, char **argv) {
     }
     sparse(start);
     fill(start);
+    mapped();
+    CHECK(shmem_kb() - start == 0, "a mapped file's pages go with it (Shmem +%ld kB)", shmem_kb() - start);
     // A file left behind is freed by the umount.
     int fd = open(P("kept"), O_WRONLY | O_CREAT, 0644);
     CHECK(fd >= 0 && write(fd, "kept", 4) == 4, "write a file to leave behind");
