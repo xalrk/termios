@@ -36,6 +36,13 @@ int guest_policy_check(int fd, const char *name, enum guest_capability capabilit
 // separator (pass them through guest_clean_line).
 int guest_policy_check_rows(int fd, const char *name, enum guest_capability capability, const char *target,
         const char *rows);
+// The same as guest_policy_check_rows without printing, for a request made
+// for a guest program from a thread that is not its own (the host bus): the
+// prompt names process, as the kernel knows the program, instead of the
+// calling thread. Blocks like guest_policy_request; call from a worker
+// thread, never from the main thread or the bus thread.
+int guest_policy_request_for(enum guest_capability capability, const char *target, const char *rows,
+        const char *process);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
 
@@ -132,6 +139,8 @@ enum guest_policy_storage {
 
 // Copies the current policy.
 void guest_policy_copy(struct guest_policy *policy);
+// The capability's effective level now (OFF in safe mode); asks nothing.
+enum guest_level guest_policy_level_now(enum guest_capability capability);
 // Whether safe mode is on; for code that skips work in safe mode, such as
 // restoring Files folder mounts at launch.
 bool guest_policy_safe_mode(void);

@@ -26,8 +26,8 @@ static int prompts;
 static int prompt_delay_ms;
 static enum guest_answer next_answer = GUEST_ANSWER_DENY;
 static struct {
-    char target[512], detail[1024];
-    bool offer_session, needs_auth, idn, insecure, test;
+    char target[512], detail[1024], process[256];
+    bool offer_session, needs_auth, idn, insecure, test, rows;
 } seen;
 
 static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
@@ -41,6 +41,8 @@ static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
     seen.idn = prompt->idn;
     seen.insecure = prompt->insecure;
     seen.test = prompt->test;
+    seen.rows = prompt->rows;
+    snprintf(seen.process, sizeof(seen.process), "%s", prompt->process != NULL ? prompt->process : "");
     return next_answer;
 }
 
@@ -562,6 +564,79 @@ static void test_device_services(void) {
     free(policy);
 }
 
+// Host bus requests (app/HostBus.m) are made on a worker thread for a guest
+// program: the prompt names that program, the detail is rows, the SSH
+// capabilities follow their level and safe mode, and a clipboard read over
+// the bus is the same clipboard.read grant termios clipboard get uses.
+static void test_host_bus_requests(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    const char *rows = "Key: work (SHA256:x)" GUEST_POLICY_ROW "Server: example.com";
+    const char *program = "/usr/local/libexec/termios-bus/termios-ssh-agent (pid 7)";
+    // Off by default: refused without a prompt.
+    CHECK(guest_policy_level_now(GUEST_CAP_SSH_SIGN) == GUEST_LEVEL_OFF);
+    CHECK(guest_policy_level_now(GUEST_CAP_SSH_KEY) == GUEST_LEVEL_OFF);
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, program); }) ==
+            GUEST_EXIT_DENIED && prompts == 0);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_level_now(GUEST_CAP_SSH_SIGN) == GUEST_LEVEL_ASK);
+    next_answer = GUEST_ANSWER_ONCE;
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, program); }) == 0);
+    CHECK(prompts == 1 && seen.rows && !seen.offer_session && strcmp(seen.process, program) == 0);
+    CHECK(strcmp(seen.detail, rows) == 0);
+    // Every signature asks again.
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, program); }) == 0);
+    CHECK(prompts == 2);
+    // The next request on the same thread names its own program again.
+    // (Clearing the session resets the prompt rate limit: three at once.)
+    guest_policy_clear_session();
+    CHECK(on_thread(^int {
+        int status = guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, program);
+        status |= guest_policy_request(GUEST_CAP_SSH_SIGN, "", NULL);
+        return status;
+    }) == 0);
+    CHECK(prompts == 4 && strcmp(seen.process, program) != 0 && !seen.rows);
+    // Safe mode turns signing off whatever the level.
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(guest_policy_level_now(GUEST_CAP_SSH_SIGN) == GUEST_LEVEL_OFF);
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, program); }) ==
+            GUEST_EXIT_DENIED && prompts == 4);
+    policy->safe_mode = false;
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+
+    // Clipboard: a bus read asks for clipboard.read like termios clipboard
+    // get; only a session grant (or always) is a standing grant for change
+    // events, and clearing the session takes it away again.
+    guest_policy_clear_session();
+    CHECK(!guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
+    next_answer = GUEST_ANSWER_ONCE;
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_CLIPBOARD_READ, "", "Method: changes",
+            program); }) == 0);
+    CHECK(prompts == 5 && seen.offer_session && !guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
+    next_answer = GUEST_ANSWER_SESSION;
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_CLIPBOARD_READ, "", "Method: changes",
+            program); }) == 0);
+    CHECK(prompts == 6 && guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
+    // The same grant covers the command, without another prompt.
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && prompts == 6);
+    guest_policy_clear_session();
+    CHECK(!guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_CLIPBOARD_READ, "", "Method: changes",
+            program); }) == GUEST_EXIT_DENIED && prompts == 6);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    guest_policy_clear_session();
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -633,6 +708,7 @@ int main(void) {
         test_commands();
         test_activity();
         test_device_services();
+        test_host_bus_requests();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);

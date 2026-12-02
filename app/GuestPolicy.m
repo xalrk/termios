@@ -80,6 +80,9 @@ static __thread unsigned thread_requests;
 static __thread struct {
     bool idn, insecure, rows;
 } url_context;
+// Set by guest_policy_request_for: the program a request is made for when
+// the calling thread is not that program's own.
+static __thread const char *requester;
 
 static double now(void) {
     struct timespec time;
@@ -351,6 +354,8 @@ bool guest_policy_decode(NSData *data, struct guest_policy *value) {
 // --- Requests ---
 
 static NSString *claimed_process(void) {
+    if (requester != NULL)
+        return display(requester, 160);
 #ifndef GUEST_POLICY_STANDALONE
     struct task *task = current;
     if (task == NULL)
@@ -569,6 +574,15 @@ static int request(enum guest_capability capability, const char *target, const c
 int guest_policy_request(enum guest_capability capability, const char *target, const char *detail) {
     int status = request(capability, target, detail, false, NULL);
     url_context.idn = url_context.insecure = url_context.rows = false;
+    return status;
+}
+
+int guest_policy_request_for(enum guest_capability capability, const char *target, const char *rows,
+        const char *process) {
+    requester = process != NULL ? process : "unknown program";
+    url_context.rows = true;
+    int status = guest_policy_request(capability, target, rows);
+    requester = NULL;
     return status;
 }
 
@@ -864,6 +878,14 @@ void guest_policy_copy(struct guest_policy *out) {
     ensure_loaded_locked();
     *out = policy;
     pthread_mutex_unlock(&policy_lock);
+}
+
+enum guest_level guest_policy_level_now(enum guest_capability capability) {
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    enum guest_level level = guest_policy_effective_level(&policy, capability);
+    pthread_mutex_unlock(&policy_lock);
+    return level;
 }
 
 bool guest_policy_safe_mode(void) {
