@@ -76,9 +76,6 @@ struct fd {
             bool netlink_bound;
             struct list netlink_link;
             cond_t unix_got_peer;
-            // Queue of struct scm for sending file descriptors
-            // locked by fd->lock
-            struct list unix_scm;
             struct ucred_ {
                 pid_t_ pid;
                 uid_t_ uid;

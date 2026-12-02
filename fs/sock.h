@@ -109,8 +109,12 @@ struct cmsghdr64_ {
         ? NULL : (struct cmsghdr64_ *)CMSG_NEXT64_(cmsg))
 #endif
 
+// Guest descriptors passed with one message (fs/sock.c, scm_sweep).
 struct scm {
-    struct list queue;
+    struct list link;   // on the list of descriptors in flight
+    dev_t dev;          // identity of the host descriptor that names them
+    ino_t ino;
+    int keep;           // the other end of that pipe, or -1
     unsigned num_fds;
     struct fd *fds[];
 };
@@ -192,6 +196,7 @@ static inline int sock_type_to_real(int type, int protocol) {
 #define MSG_EOR_    0x80
 #define MSG_WAITALL_ 0x100
 #define MSG_ERRQUEUE_ 0x2000
+#define MSG_CMSG_CLOEXEC_ 0x40000000
 
 static inline int sock_flags_to_real(int fake) {
     int real = 0;
