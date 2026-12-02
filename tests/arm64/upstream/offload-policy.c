@@ -166,6 +166,42 @@ int main(void) {
     check("join at /",              native_offload_join(out, sizeof out, "/", "f") && !strcmp(out, "/f"), true);
     check("join too long",          native_offload_join(out, 6, "/h/d", "f"), false);
 
+    printf("\n▶️  programs that declare their path arguments\n");
+    check("text: ratio",            native_offload_text_allowed("30000/1001"), true);
+    check("text: scale filter",     native_offload_text_allowed("scale=iw/2:ih/2"), true);
+    check("text: fps filter",       native_offload_text_allowed("fps=30000/1001"), true);
+    check("text: a word",           native_offload_text_allowed("copy"), true);
+    check("text: an option",        native_offload_text_allowed("-c:v"), true);
+    check("text: a URL",            native_offload_text_allowed("https://example.invalid/a/../b"), true);
+    check("text: dots in a name",   native_offload_text_allowed("a..b"), true);
+    check("text: absolute",         native_offload_text_allowed("/etc/x"), false);
+    check("text: movie=/abs",       native_offload_text_allowed("movie=/etc/x"), false);
+    check("text: concat:/abs",      native_offload_text_allowed("concat:/etc/x"), false);
+    check("text: movie=../x",       native_offload_text_allowed("movie=../x"), false);
+    check("text: a/../b",           native_offload_text_allowed("a/../b"), false);
+    check("text: ..",               native_offload_text_allowed(".."), false);
+    check("text: -o/abs",           native_offload_text_allowed("-o/etc/x"), false);
+    check("text: -o../x",           native_offload_text_allowed("-o../x"), false);
+    check("text: --k=/abs",         native_offload_text_allowed("--k=/x"), false);
+    check("text: file:x",           native_offload_text_allowed("file:x"), false);
+    check("text: quoted abs",       native_offload_text_allowed("drawtext=fontfile='/x'"), false);
+    {
+        const char *const options[] = {"-i", "--out", NULL};
+        const int positions[] = {-1, 2};
+        const char *const av[] = {"prog", "-i", "in", "x", "--out=o", "--outer=z", "last"};
+        int ac = 7;
+        size_t pre;
+#define DECL(i) native_offload_arg_declared(options, positions, 2, ac, av, i, &pre)
+        check("decl: -i itself is not", DECL(1), false);
+        check("decl: after -i",         DECL(2) && pre == 0, true);
+        check("decl: position 2",       DECL(2), true);
+        check("decl: plain value",      DECL(3), false);
+        check("decl: --out=",           DECL(4) && pre == 6, true);
+        check("decl: --outer= is not",  DECL(5), false);
+        check("decl: the last",         DECL(6) && pre == 0, true);
+#undef DECL
+    }
+
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");
     return failures == 0 ? 0 : 1;
 }
