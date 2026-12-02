@@ -201,12 +201,10 @@
     async init(ctx) {
       root.fs = fsShim;
       root.process = processShim;
-      root.importScripts(ctx.base + 'vendor/esbuild-wasm/wasm_exec.js');
-      const response = await fetch(ctx.base + 'vendor/esbuild-wasm/esbuild.wasm');
-      if (!response.ok) throw new Error('cannot load esbuild.wasm');
-      wasmModule = await WebAssembly.compile(await response.arrayBuffer());
-      version = ctx.vendor.packages['esbuild-wasm'].version;
-      return { version, package: 'esbuild-wasm@' + version };
+      ctx.script('wasm_exec.js');
+      wasmModule = await WebAssembly.compile(ctx.file('esbuild.wasm'));
+      version = JSON.parse(new TextDecoder().decode(ctx.file('package.json'))).version;
+      return { version };
     },
 
     version() { return version; },

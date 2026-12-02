@@ -1,5 +1,5 @@
 {
-  "comment": "Pinned npm registry tarballs. fetch_vendor.py downloads each tarball, checks its size limit and the registry's sha512 integrity value recorded here, then extracts only the listed members without running anything. Versions were chosen more than seven days after publication.",
+  "comment": "Pinned npm registry tarballs. fetch_vendor.py downloads each tarball, checks its size limit and the registry's sha512 integrity value recorded here, then extracts only the listed members without running anything. Versions were chosen more than seven days after publication. Packages in the lane group also list guest_files: what termios jit setup installs in the guest (from vendor.lock.tsv, generated from this file by fetch_vendor.py --write-tsv).",
   "packages": [
     {
       "id": "typescript",
@@ -20,6 +20,14 @@
         "package/lib/_tsc.js",
         "package/lib/lib.*.d.ts",
         "package/lib/lib.d.ts"
+      ],
+      "guest_files": [
+        "package.json",
+        "LICENSE.txt",
+        "ThirdPartyNoticeText.txt",
+        "lib/typescript.js",
+        "lib/lib.d.ts",
+        "lib/lib.*.d.ts"
       ]
     },
     {
@@ -39,6 +47,12 @@
         "package/wasm_exec.js",
         "package/wasm_exec_node.js",
         "package/bin/esbuild"
+      ],
+      "guest_files": [
+        "package.json",
+        "LICENSE.md",
+        "esbuild.wasm",
+        "wasm_exec.js"
       ]
     },
     {
@@ -52,7 +66,9 @@
       "integrity": "sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==",
       "dest": "types-node",
       "root": "node v24.19",
-      "extract": ["package/**"]
+      "extract": [
+        "package/**"
+      ]
     },
     {
       "id": "undici-types",
@@ -64,7 +80,9 @@
       "tarball": "https://registry.npmjs.org/undici-types/-/undici-types-7.24.6.tgz",
       "integrity": "sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==",
       "dest": "undici-types",
-      "extract": ["package/**"]
+      "extract": [
+        "package/**"
+      ]
     },
     {
       "id": "tsgo-linux-x64",
@@ -76,7 +94,9 @@
       "tarball": "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-7.0.2.tgz",
       "integrity": "sha512-EYdf2cNg7rgCWJnxCdJ+F3V39O8ihb37eHAu1LK8oAFizgTQbPOK7zHHXbPt8rX24COqODXeI3sIf0fCXG7H/A==",
       "dest": "tsgo-linux-x64",
-      "extract": ["package/**"]
+      "extract": [
+        "package/**"
+      ]
     },
     {
       "id": "tsgo-linux-arm64",
@@ -88,7 +108,9 @@
       "tarball": "https://registry.npmjs.org/@typescript/typescript-linux-arm64/-/typescript-linux-arm64-7.0.2.tgz",
       "integrity": "sha512-Qh4eU4/y3yDjnfjjyPYihMj5/ODIlmt+Bzu17OI+fiSRDW57QmU5SiN63exPRNJPKUzcc1INa1NXdrJ+MqHjUQ==",
       "dest": "tsgo-linux-arm64",
-      "extract": ["package/**"]
+      "extract": [
+        "package/**"
+      ]
     }
   ]
 }

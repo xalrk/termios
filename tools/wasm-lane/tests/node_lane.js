@@ -7,8 +7,9 @@
 const fs = require('fs');
 const path = require('path');
 const lane = path.resolve(__dirname, '..');
-globalThis.LaneVFS = require(path.join(lane, 'lane/vfs.js'));
-globalThis.laneSha256 = require(path.join(lane, 'lane/sha256.js'));
+const bundle = path.resolve(lane, '../../app/JitLane.bundle');
+globalThis.LaneVFS = require(path.join(bundle, 'lane/vfs.js'));
+globalThis.laneSha256 = require(path.join(bundle, 'lane/sha256.js'));
 
 function load(vfs, dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -22,17 +23,17 @@ function load(vfs, dir) {
 const [tool, project, maybeLib] = process.argv.slice(2);
 const args = process.argv.slice(process.argv.indexOf('--') + 1);
 const ts = require(path.join(lane, 'vendor/typescript/lib/typescript.js'));
-const adapter = require(path.join(lane, 'adapters', tool + '.js'));
-const libDir = path.join(lane, 'vendor/typescript/lib');
-const libs = new Map(fs.readdirSync(libDir).filter((n) => /^lib(\..*)?\.d\.ts$/.test(n))
-  .map((n) => [n, fs.readFileSync(path.join(libDir, n), 'utf8')]));
-adapter.setup(ts, libs);
+const adapter = require(path.join(bundle, 'adapters', tool + '.js'));
+const toolDir = path.join(lane, 'vendor/typescript');
+adapter.setup(ts);
 const vfs = new LaneVFS();
 const root = path.resolve(project);
 vfs.addRoot(root);
 load(vfs, root);
+vfs.addRoot(toolDir);
+load(vfs, toolDir);
 const t0 = Date.now();
-const result = adapter.run({ args, cwd: root, env: {}, options: { lib_dir: maybeLib && maybeLib !== '--' ? maybeLib : undefined } }, vfs);
+const result = adapter.run({ args, cwd: root, env: {}, options: { tool_dir: toolDir, lib_dir: maybeLib && maybeLib !== '--' ? maybeLib : undefined } }, vfs);
 process.stdout.write(result.stdout);
 process.stderr.write(JSON.stringify({ exit: result.exit_code, ms: Date.now() - t0, match: result.diagnostics_match_text,
   n: result.diagnostics && result.diagnostics.length, files: result.files, ...vfs.report(20) }) + '\n');

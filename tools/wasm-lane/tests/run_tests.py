@@ -26,16 +26,14 @@ import http.server
 import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LANE = os.path.dirname(HERE)
-sys.path.insert(0, LANE)
-sys.path.insert(0, os.path.join(LANE, "host"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "host"))
+from paths import LANE, BUNDLE, FRONT_END, VENDOR  # noqa: E402
 
 import termios_jit  # noqa: E402
 import lane_host  # noqa: E402
 from browsers import open_browser  # noqa: E402
 import gen_midsize  # noqa: E402
 
-VENDOR = os.path.join(LANE, "vendor")
 TSC = os.path.join(VENDOR, "typescript", "lib", "tsc.js")
 ESBUILD = os.path.join(VENDOR, "esbuild-wasm", "bin", "esbuild")
 NODE = os.environ.get("NODE", shutil.which("node") or "node")
@@ -177,7 +175,7 @@ class Suite:
         self.client.post({"t": "stop-workers"})
         self.client.wait_for({"stats"})
         self.client.post({"t": "begin", "id": "c1", "tool": "tsc", "args": request["args"], "cwd": request["cwd"],
-                          "files": request["files"], "roots": request["roots"], "options": {}})
+                          "files": request["files"], "roots": request["roots"], "options": request["options"]})
         need = self.client.wait_for({"need"}, "c1")["h"]
         self.client.post({"t": "data", "id": "c1", "blobs": [{"h": h, "b64": base64.b64encode(blobs[h]).decode()} for h in need]})
         self.client.post({"t": "run", "id": "c1"})
@@ -205,7 +203,7 @@ class Suite:
         except lane_host.LaneError as e:
             assert e.code == "hash-mismatch", e
         try:
-            self.client.run(dict(request, options={"require_version": "5.9"}), blobs)
+            self.client.run(dict(request, options=dict(request["options"], require_version="5.9")), blobs)
             raise AssertionError("ran despite a version mismatch")
         except lane_host.LaneError as e:
             assert e.code == "version-mismatch", e
@@ -243,7 +241,7 @@ class Suite:
           const fromWorker = await new Promise((ok) => { worker.onmessage = (e) => ok(e.data); setTimeout(() => ok({ timeout: true }), 10000); });
           worker.terminate();
           return Object.assign(attempts, fromWorker);
-        })()""" % {"target": json.dumps(outside["origin"]), "own": json.dumps(server.origin + "/vendor/index.json")}
+        })()""" % {"target": json.dumps(outside["origin"]), "own": json.dumps(server.origin + "/lane/vfs.js")}
         before = len(outside["hits"])
         attempts = self.browser.evaluate(probe, 60)
         time.sleep(0.5)
@@ -322,7 +320,7 @@ def frontend_unit_tests(results, work):
         header, back = termios_jit.decode_pack(data)
         assert back == blobs and header["n"] == 1
         script = ("const P=require(%s);const fs=require('fs');const d=P.decodePack(fs.readFileSync(0));"
-                  "process.stdout.write(Buffer.from(P.encodePack(d.header,d.blobs)))") % json.dumps(os.path.join(LANE, "lane", "pack.js"))
+                  "process.stdout.write(Buffer.from(P.encodePack(d.header,d.blobs)))") % json.dumps(os.path.join(BUNDLE, "lane", "pack.js"))
         again = subprocess.run([NODE, "-e", script], input=data, capture_output=True, check=True).stdout
         assert termios_jit.decode_pack(again)[1] == blobs
 
@@ -334,10 +332,10 @@ def frontend_unit_tests(results, work):
             f.write("#!/bin/sh\necho local tsc \"$@\"\nexit 3\n")
         os.chmod(fake, 0o755)
         env = dict(os.environ, TERMIOS_JIT_TRANSPORT="http://127.0.0.1:9/")
-        p = subprocess.run([os.path.join(LANE, "termios-jit"), "tsc", "--noEmit"], cwd=project, env=env,
+        p = subprocess.run([FRONT_END, "tsc", "--noEmit"], cwd=project, env=env,
                            capture_output=True, text=True)
         assert p.returncode == 3 and p.stdout.strip() == "local tsc --noEmit", (p.returncode, p.stdout, p.stderr)
-        p = subprocess.run([os.path.join(LANE, "termios-jit"), "tsc"], cwd=project,
+        p = subprocess.run([FRONT_END, "tsc"], cwd=project,
                            env=dict(env, TERMIOS_JIT_FALLBACK="0"), capture_output=True, text=True)
         assert p.returncode == 69, p.returncode
 
@@ -356,6 +354,7 @@ def main():
                         help="serve without the CSP header: the page's own policy must hold alone")
     args = parser.parse_args()
     work = os.path.realpath(tempfile.mkdtemp(prefix="lane-tests-"))
+    os.environ["XDG_CACHE_HOME"] = os.path.join(work, "cache")
     prepare(work)
     results = []
     frontend_unit_tests(results, work)
