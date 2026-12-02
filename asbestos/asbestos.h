@@ -78,7 +78,9 @@ static inline size_t fiber_block_hash(addr_t addr, size_t size) {
 //     into the group and never lowered). While it is unchanged no block of P
 //     has been inserted since, so asbestos_invalidate_page skips the lock for
 //     P even when other pages keep both of P's filter counts non-zero. The
-//     compiling check still comes first.
+//     compiling check still comes first. The insert counts are raised with
+//     the filter counts, before compiling is lowered; that release is what a
+//     writer acquires.
 struct fiber_hash {
     size_t size;
     struct fiber_hash *retired_next; // on asbestos->hash_retired
@@ -141,10 +143,13 @@ struct asbestos {
     // FIBER_PAGE_FILTER2 index the whole array).
     _Atomic uint32_t *page_filter;
     // Inserts counted per group of FIBER_PAGE_INSERT_GROUP() (1024 groups of
-    // first-table filter slots), never lowered (rule 6 above). Kept small and
-    // inside the struct: a full-size table costs every short process page
-    // faults when its first blocks are inserted.
-    _Atomic uint32_t page_inserts[1u << FIBER_PAGE_INSERT_BITS];
+    // first-table filter slots), never lowered (rule 6 above). Allocated under
+    // lock by the first memo of this address space (most short processes
+    // never take one); until then inserts are not counted, which is right
+    // because no memo of this address space exists yet. Written under lock,
+    // read without it only by a thread holding a memo, which it took after
+    // the allocation.
+    _Atomic uint32_t *page_inserts;
     // Distinguishes address spaces for the per-thread memo of rule 6 (an
     // asbestos may be freed and another allocated at the same address).
     uint64_t serial;
