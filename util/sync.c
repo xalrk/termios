@@ -155,6 +155,7 @@ static const char *const prof_counter_names[PROF_COUNT] = {
     [PROF_DIRTY_PAGE_CHECKS] = "dirty_page_checks",
     [PROF_DIRTY_PAGE_SLOW] = "dirty_page_slow",
     [PROF_DIRTY_PAGE_SLOW_COMPILING] = "dirty_page_slow_compiling",
+    [PROF_DIRTY_PAGE_MEMO] = "dirty_page_memo",
     [PROF_INVALIDATE_RANGE_CALLS] = "invalidate_range_calls",
     [PROF_INVALIDATE_BLOCKS] = "invalidate_blocks",
     [PROF_INVALIDATE_OTHER_PAGE_BLOCKS] = "invalidate_other_page_blocks",

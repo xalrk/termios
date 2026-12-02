@@ -71,6 +71,12 @@ static inline size_t fiber_block_hash(addr_t addr, size_t size) {
 //     release stores; a removed block keeps its hash_next, and replaced
 //     tables wait on hash_retired for rule 3. A reader that finds nothing
 //     takes the lock and looks again.
+//  6. A thread that found no block of page P under the lock remembers P and
+//     the insert counts of P's two filter slots (page_filter_inserts, raised
+//     by every insert and never lowered). While both are unchanged no block
+//     of P has been inserted since, so asbestos_invalidate_page skips the
+//     lock for P even when other pages keep both of P's filter counts
+//     non-zero. The compiling check still comes first.
 struct fiber_hash {
     size_t size;
     struct fiber_hash *retired_next; // on asbestos->hash_retired
@@ -132,6 +138,11 @@ struct asbestos {
     // tables of 1 << FIBER_PAGE_FILTER_BITS counts (FIBER_PAGE_FILTER and
     // FIBER_PAGE_FILTER2 index the whole array).
     _Atomic uint32_t *page_filter;
+    // Same layout: inserts counted per slot, never lowered (rule 6 below).
+    _Atomic uint32_t *page_filter_inserts;
+    // Distinguishes address spaces for the per-thread memo of rule 6 (an
+    // asbestos may be freed and another allocated at the same address).
+    uint64_t serial;
     // Threads between reading guest code bytes and inserting the block.
     // asbestos_invalidate_page takes the locked path while it is non-zero
     // and compiling_page could be the page it was given.

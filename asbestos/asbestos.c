@@ -703,6 +703,14 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     asbestos->page_hash_bits = FIBER_PAGE_HASH_MIN_BITS;
     asbestos->page_hash = calloc(1u << asbestos->page_hash_bits, sizeof(*asbestos->page_hash));
     asbestos->page_filter = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
+    asbestos->page_filter_inserts = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter_inserts));
+    if (asbestos->page_filter_inserts == NULL) {
+        // Without the insert counts the filter alone is used.
+        free(asbestos->page_filter);
+        asbestos->page_filter = NULL;
+    }
+    static _Atomic uint64_t next_serial;
+    asbestos->serial = atomic_fetch_add_explicit(&next_serial, 1, memory_order_relaxed) + 1;
     list_init(&asbestos->jetsam);
     lock_init(&asbestos->lock);
     wrlock_init(&asbestos->jetsam_lock);
@@ -726,6 +734,7 @@ void asbestos_free(struct asbestos *asbestos) {
 #endif
     free(asbestos->page_hash);
     free(asbestos->page_filter);
+    free(asbestos->page_filter_inserts);
     free(asbestos->hash);
     free(asbestos);
 }
@@ -760,12 +769,24 @@ static void fiber_resize_page_hash(struct asbestos *asbestos, unsigned bits) {
 }
 
 // Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
+// An insert also raises the page's slots in page_filter_inserts (rule 6).
 static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta, memory_order order) {
     if (asbestos->page_filter == NULL)
         return;
     atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta, order);
     atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta, order);
+    if (delta > 0) {
+        atomic_fetch_add_explicit(&asbestos->page_filter_inserts[FIBER_PAGE_FILTER(page)], 1, order);
+        atomic_fetch_add_explicit(&asbestos->page_filter_inserts[FIBER_PAGE_FILTER2(page)], 1, order);
+    }
 }
+
+// Rule 6 in asbestos.h: the last page this thread found without blocks.
+static __thread struct {
+    uint64_t serial; // asbestos->serial; 0: none
+    uint64_t page;   // FIBER_PAGE()
+    uint32_t inserts[2];
+} empty_page_memo;
 
 // Retire a disconnected block (rule 1 in asbestos.h). Under lock. Nothing is
 // wiped: the threads that still cache it see is_jetsam before entering it,
@@ -810,13 +831,9 @@ __thread int asbestos_invalidate_cause; // 0 other, 1 written page, 2 ic ivau
 __thread addr_t asbestos_invalidate_line;
 #endif
 
-void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
-    // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
-    // second cleanup path may run pt_unmap_always after asbestos has already
-    // been freed and nulled (see mem_destroy). Treat as no-op — the freed
-    // asbestos had already been invalidated by the winning cleanup.
-    if (absestos == NULL) return;
-    lock(&absestos->lock);
+// Disconnect and retire every block that starts or ends on a page in
+// [start, end). Under lock; the caller finishes with fiber_finish_invalidate.
+static size_t invalidate_range_locked(struct asbestos *absestos, page_t start, page_t end) {
     PROF_ADD(PROF_INVALIDATE_RANGE_CALLS, 1);
     size_t dropped = 0;
     struct fiber_block *block, *tmp;
@@ -855,6 +872,17 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
             prof_add(cause == 1 ? PROF_INV_DIRTY_ZERO : PROF_INV_ICACHE_ZERO, 1);
     }
 #endif
+    return dropped;
+}
+
+void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t end) {
+    // [T-ish-mm-double-destroy-crash] Under CLONE_VM exit_group races the
+    // second cleanup path may run pt_unmap_always after asbestos has already
+    // been freed and nulled (see mem_destroy). Treat as no-op — the freed
+    // asbestos had already been invalidated by the winning cleanup.
+    if (absestos == NULL) return;
+    lock(&absestos->lock);
+    size_t dropped = invalidate_range_locked(absestos, start, end);
     fiber_finish_invalidate(absestos, dropped);
     unlock(&absestos->lock);
 }
@@ -884,15 +912,40 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
             goto slow_path;
         }
     }
-    if (asbestos->page_filter != NULL &&
-            (atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], memory_order_seq_cst) == 0 ||
-             atomic_load_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], memory_order_seq_cst) == 0))
-        return;
+    if (asbestos->page_filter != NULL) {
+        uint32_t s1 = FIBER_PAGE_FILTER(page), s2 = FIBER_PAGE_FILTER2(page);
+        if (atomic_load_explicit(&asbestos->page_filter[s1], memory_order_seq_cst) == 0 ||
+                atomic_load_explicit(&asbestos->page_filter[s2], memory_order_seq_cst) == 0)
+            return;
+        // Both counts non-zero, possibly from other pages only: rule 6. The
+        // insert counts are raised next to the filter counts, before
+        // compiling is lowered, so the handshake above covers them too.
+        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page) &&
+                atomic_load_explicit(&asbestos->page_filter_inserts[s1], memory_order_seq_cst) ==
+                    empty_page_memo.inserts[0] &&
+                atomic_load_explicit(&asbestos->page_filter_inserts[s2], memory_order_seq_cst) ==
+                    empty_page_memo.inserts[1]) {
+            PROF_ADD(PROF_DIRTY_PAGE_MEMO, 1);
+            return;
+        }
+    }
     // Without a filter, or with both counts non-zero, look under the lock
     // (page_hash may be resized, so it is not read here).
 slow_path:
     PROF_ADD(PROF_DIRTY_PAGE_SLOW, 1);
-    asbestos_invalidate_range(asbestos, page, page + 1);
+    lock(&asbestos->lock);
+    size_t dropped = invalidate_range_locked(asbestos, page, page + 1);
+    if (dropped == 0 && asbestos->page_filter != NULL) {
+        // Read under the lock, where every insert happens (rule 6).
+        empty_page_memo.serial = asbestos->serial;
+        empty_page_memo.page = FIBER_PAGE(page);
+        empty_page_memo.inserts[0] = atomic_load_explicit(
+            &asbestos->page_filter_inserts[FIBER_PAGE_FILTER(page)], memory_order_relaxed);
+        empty_page_memo.inserts[1] = atomic_load_explicit(
+            &asbestos->page_filter_inserts[FIBER_PAGE_FILTER2(page)], memory_order_relaxed);
+    }
+    fiber_finish_invalidate(asbestos, dropped);
+    unlock(&asbestos->lock);
 }
 void asbestos_invalidate_all(struct asbestos *asbestos) {
     // [T-ish-mm-double-destroy-crash] Safe no-op after cleanup race.

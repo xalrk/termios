@@ -27,6 +27,8 @@ enum prof_counter {
     PROF_DIRTY_PAGE_CHECKS,
     PROF_DIRTY_PAGE_SLOW,
     PROF_DIRTY_PAGE_SLOW_COMPILING,
+    // Locked invalidations skipped because the page was known empty (rule 6).
+    PROF_DIRTY_PAGE_MEMO,
     PROF_INVALIDATE_RANGE_CALLS,
     PROF_INVALIDATE_BLOCKS,
     PROF_INVALIDATE_OTHER_PAGE_BLOCKS,
