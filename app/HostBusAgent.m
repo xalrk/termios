@@ -9,8 +9,10 @@
 // approval windows.
 //
 // Only two things are ever signed (HostBusAgentProto.h): a login on a
-// connection whose session-bind names the same session, and, for keys whose
-// policy allows it, an SSHSIG document (git commits and tags). The server a
+// connection whose session-bind (one per connection) names the same session,
+// and an SSHSIG document in a namespace the key's policy names (git commits
+// and tags are "git"). A signature is checked against the very bind, server
+// state and name its prompt showed (agent_sessions_check). The server a
 // prompt names comes from the app's pins (HostBusCore.h), never from the
 // guest: a host key pinned for a name, a key not approved before, or a
 // claimed name pinned to another key, which is refused.
@@ -23,6 +25,7 @@
 #import <Security/Security.h>
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 #import "AppGroup.h"
 #import "GuestActivity.h"
 #import "GuestPolicy.h"
@@ -41,8 +44,6 @@
 static NSString *const tag_prefix = @"dev.termios.ssh-key.";
 static NSString *const settings_service = @"termios-ssh-keys";
 static NSString *const pins_service = @"termios-ssh-host-pins";
-// Session-binds need no prompt and are kept in memory only, per connection.
-#define MAX_BINDINGS 64
 // Pins the user approved: names, and host keys per name.
 #define MAX_PIN_NAMES 256
 #define MAX_PIN_KEYS 4
@@ -52,31 +53,22 @@ static NSString *const pins_service = @"termios-ssh-host-pins";
 @property (copy) NSData *blob;
 @property (copy) NSString *fingerprint;
 @property BOOL software;
-@property BOOL sshsig;
+@property (copy) NSString *namespaces; // SSHSIG namespaces it may sign in; "" for none
 @property BOOL biometryOnly;
 @end
 @implementation HBKey
 @end
 
-// What a verified session-bind said about the server of one agent connection.
-@interface HBBinding : NSObject
-@property (copy) NSData *hostKey;
-@property (copy) NSData *sessionID;
-@property (copy) NSString *fingerprint;
-@property (copy) NSString *claimed;  // the program's name for it, cleaned; "" for none
-@property BOOL claimedCut;           // shown only: cut to HB_HOST_NAME_MAX
-@property BOOL forwarding;
-@property (copy) NSDate *date;
-@end
-@implementation HBBinding
-@end
-
 static dispatch_queue_t agent_queue;
 static NSLock *state_lock;
 static NSArray<HBKey *> *key_cache;
-static NSMutableDictionary<NSNumber *, HBBinding *> *bindings;     // conn_id, at most MAX_BINDINGS
+static struct agent_sessions *sessions; // binds and what prompts showed (HostBusAgentProto.h)
 static NSMutableDictionary<NSValue *, LAContext *> *in_flight;     // chan -> context
-static NSMutableDictionary<NSString *, NSArray<NSString *> *> *pins; // approved: name -> fingerprints
+// Approved pins: name -> [{"key": fingerprint, "approved": "YYYY-MM-DD"}].
+static NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *pins;
+// The last mismatch notice shown for a name, so a program cannot keep the
+// alarm flashing.
+static NSMutableDictionary<NSString *, NSNumber *> *notices;
 
 // --- The app's own Keychain access group ---
 //
@@ -160,9 +152,10 @@ static bool write_settings(NSString *name, NSDictionary *settings) {
 
 static struct hb_key_policy policy_from(NSDictionary *settings) {
     struct hb_key_policy policy;
-    id text = settings[@"policy"], flag = settings[@"sshsig"];
+    id text = settings[@"policy"], flag = settings[@"sshsig"], list = settings[@"sshsig_namespaces"];
     hb_key_policy_stored([text isKindOfClass:NSString.class] ? [text UTF8String] : NULL,
-            [flag isKindOfClass:NSNumber.class] ? ([flag boolValue] ? 1 : 0) : -1, &policy);
+            [flag isKindOfClass:NSNumber.class] ? ([flag boolValue] ? 1 : 0) : -1,
+            [list isKindOfClass:NSString.class] ? [list UTF8String] : NULL, &policy);
     return policy;
 }
 
@@ -219,7 +212,7 @@ static NSArray<HBKey *> *load_keys(void) {
             key.fingerprint = @(fp);
             key.software = software;
             NSDictionary *settings = read_settings(name);
-            key.sshsig = policy_from(settings).sshsig;
+            key.namespaces = @(policy_from(settings).namespaces);
             key.biometryOnly = [settings[@"biometry_only"] boolValue];
             [keys addObject:key];
         }
@@ -269,7 +262,8 @@ static NSDictionary *pins_query(void) {
             (__bridge id) kSecAttrService: pins_service, (__bridge id) kSecAttrAccount: @"pins"});
 }
 
-// state_lock held.
+// state_lock held. Loaded at registration on the agent queue, so the bus
+// thread never reads the Keychain.
 static void pins_load_locked(void) {
     if (pins != nil)
         return;
@@ -288,14 +282,17 @@ static void pins_load_locked(void) {
         id list = object[name];
         if (![name isKindOfClass:NSString.class] || ![list isKindOfClass:NSArray.class])
             continue;
-        NSMutableArray *fingerprints = [NSMutableArray array];
-        for (id fp in list) {
+        NSMutableArray *entries = [NSMutableArray array];
+        for (id entry in list) {
+            if (![entry isKindOfClass:NSDictionary.class])
+                continue;
+            id fp = entry[@"key"], approved = entry[@"approved"];
             if ([fp isKindOfClass:NSString.class] && hb_fingerprint_valid([fp UTF8String]) &&
-                    fingerprints.count < MAX_PIN_KEYS)
-                [fingerprints addObject:fp];
+                    [approved isKindOfClass:NSString.class] && [approved length] == 10 && entries.count < MAX_PIN_KEYS)
+                [entries addObject:@{@"key": fp, @"approved": approved}];
         }
-        if (fingerprints.count > 0 && pins.count < MAX_PIN_NAMES)
-            pins[name] = fingerprints;
+        if (entries.count > 0 && pins.count < MAX_PIN_NAMES)
+            pins[name] = entries;
     }
 }
 
@@ -311,16 +308,22 @@ static bool pins_save_locked(void) {
     return SecItemAdd((__bridge CFDictionaryRef) item, NULL) == errSecSuccess;
 }
 
-// The server state of a binding against the shipped and approved pins.
-// *known is the pinned name for HB_SERVER_KNOWN.
-static enum hb_server_state server_state(HBBinding *binding, NSString **known) {
+// The server state of a host key and claimed name against the shipped and
+// approved pins: *known is the pinned name and *source where the trust comes
+// from, for HB_SERVER_KNOWN.
+static enum hb_server_state server_state(const char *fingerprint, const char *claimed, bool claimed_cut,
+        NSString **known, NSString **source) {
+    *known = nil;
+    *source = nil;
     [state_lock lock];
     pins_load_locked();
-    NSMutableArray<NSString *> *names = [NSMutableArray array], *fingerprints = [NSMutableArray array];
+    NSMutableArray<NSString *> *names = [NSMutableArray array], *keys = [NSMutableArray array],
+            *dates = [NSMutableArray array];
     for (NSString *name in pins) {
-        for (NSString *fp in pins[name]) {
+        for (NSDictionary *entry in pins[name]) {
             [names addObject:name];
-            [fingerprints addObject:fp];
+            [keys addObject:entry[@"key"]];
+            [dates addObject:entry[@"approved"]];
         }
     }
     [state_lock unlock];
@@ -328,62 +331,99 @@ static enum hb_server_state server_state(HBBinding *binding, NSString **known) {
     if (user == NULL)
         return HB_SERVER_MISMATCH; // fail closed
     for (NSUInteger i = 0; i < names.count; i++)
-        user[i] = (struct hb_pin) {names[i].UTF8String, fingerprints[i].UTF8String};
-    const char *name = NULL;
+        user[i] = (struct hb_pin) {names[i].UTF8String, keys[i].UTF8String, dates[i].UTF8String};
+    const struct hb_pin *pin = NULL;
     // A name cut for display is never looked up.
-    const char *claimed = binding.claimedCut ? "" : binding.claimed.UTF8String;
-    enum hb_server_state state = hb_server_state(user, names.count, claimed, binding.fingerprint.UTF8String, &name);
-    *known = name != NULL ? @(name) : nil;
+    enum hb_server_state state = hb_server_state(user, names.count, claimed_cut ? "" : claimed, fingerprint, &pin);
+    if (pin != NULL) {
+        *known = @(pin->name);
+        *source = pin->approved != NULL ? [NSString stringWithFormat:@"approved by you on %s", pin->approved] :
+                @"built into Termios";
+    }
     free(user);
     return state;
 }
 
-// Records the pairing of an approved, signed login: only the claimed name
-// (when the program gave one) with the host key of that bind.
-static void pin_approved(HBBinding *binding) {
-    if (binding.claimed.length == 0 || binding.claimedCut)
-        return;
+static NSString *today(void) {
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    format.dateFormat = @"yyyy-MM-dd";
+    return [format stringFromDate:NSDate.date];
+}
+
+// Pins the claimed name of an approved, signed login to that bind's host key.
+// Called only when its prompt showed the key as not approved before
+// (agent_pin_allowed).
+static void pin_approved(const struct agent_bind *bind) {
+    NSString *name = @(bind->claimed), *fp = @(bind->fingerprint);
     [state_lock lock];
     pins_load_locked();
-    NSMutableArray *fingerprints = [pins[binding.claimed] mutableCopy] ?: [NSMutableArray array];
-    if (![fingerprints containsObject:binding.fingerprint] && fingerprints.count < MAX_PIN_KEYS &&
-            (pins[binding.claimed] != nil || pins.count < MAX_PIN_NAMES)) {
-        [fingerprints addObject:binding.fingerprint];
-        pins[binding.claimed] = fingerprints;
+    NSMutableArray *entries = [pins[name] mutableCopy] ?: [NSMutableArray array];
+    bool present = false;
+    for (NSDictionary *entry in entries)
+        present = present || [entry[@"key"] isEqualToString:fp];
+    if (!present && entries.count < MAX_PIN_KEYS && (pins[name] != nil || pins.count < MAX_PIN_NAMES)) {
+        [entries addObject:@{@"key": fp, @"approved": today()}];
+        pins[name] = entries;
         pins_save_locked();
     }
     [state_lock unlock];
 }
 
 // Tells the user, not only the program: a server that presents another key
-// under a pinned name is what an impersonation looks like.
-static void mismatch_notice(HBBinding *binding, const struct hostbus_caller *caller) {
-    NSString *text = [NSString stringWithFormat:@"refused: %@ is pinned to other host keys, this one is %@",
-            binding.claimed, binding.fingerprint];
-    host_bus_record(@"SSH server key mismatch", binding.claimed, text, caller, NO);
-    guest_activity_flash([NSString stringWithFormat:@"SSH: a server claiming to be %@ presented another host key; "
-            "refused", binding.claimed]);
+// under a pinned name is what an impersonation looks like. Logged every
+// time; flashed at most once a minute per name, so a program cannot wear the
+// alarm out.
+static void mismatch_notice(const char *claimed, const char *fingerprint, const struct hostbus_caller *caller) {
+    NSString *name = @(claimed);
+    host_bus_record(@"SSH server key mismatch", name, [NSString stringWithFormat:
+            @"refused: %@ is pinned to other host keys, this one is %s", name, fingerprint], caller, NO);
+    NSDate *now = NSDate.date;
+    [state_lock lock];
+    NSNumber *last = notices[name];
+    bool flash = last == nil || now.timeIntervalSince1970 - last.doubleValue > 60;
+    if (flash)
+        notices[name] = @(now.timeIntervalSince1970);
+    if (notices.count > 64)
+        [notices removeAllObjects];
+    [state_lock unlock];
+    if (flash)
+        guest_activity_flash([NSString stringWithFormat:@"SSH: a server claiming to be %@ presented another host "
+                "key; refused", name]);
+}
+
+static double monotonic_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
 }
 
 // --- What a signature request is (bus thread and agent queue) ---
 
 struct sign_plan {
     HBKey *key;
-    HBBinding *binding;
+    bool has_bind;
+    struct agent_bind bind; // a copy of the connection's bind
     struct agent_sign_data data;
     enum agent_sign_verdict verdict;
     enum hb_server_state server;
-    NSString *known;
+    NSString *known, *source;
     const char *why;
 };
 
 // Fills plan for a SIGN_REQUEST from the connection conn_id. False with
-// plan->why when it is refused without a prompt.
+// plan->why when it is refused without a prompt. plan->data points into
+// params.
 static bool plan_sign(const uint8_t *params, size_t len, uint64_t conn_id, struct sign_plan *plan) {
     const uint8_t *blob, *data;
     size_t blob_len, data_len;
     uint32_t flags;
-    *plan = (struct sign_plan) {.verdict = AGENT_SIGN_REFUSE};
+    plan->key = nil;
+    plan->known = plan->source = nil;
+    plan->has_bind = false;
+    plan->verdict = AGENT_SIGN_REFUSE;
+    plan->server = HB_SERVER_UNKNOWN;
+    plan->why = NULL;
     if (params == NULL || agent_parse_sign(params, len, &blob, &blob_len, &data, &data_len, &flags) < 0) {
         plan->why = "not a signature request";
         return false;
@@ -394,21 +434,27 @@ static bool plan_sign(const uint8_t *params, size_t len, uint64_t conn_id, struc
         return false;
     }
     [state_lock lock];
-    plan->binding = bindings[@(conn_id)];
+    const struct agent_bind *bind = agent_sessions_find(sessions, conn_id, monotonic_seconds());
+    if (bind != NULL) {
+        plan->bind = *bind;
+        plan->has_bind = true;
+    }
     [state_lock unlock];
     agent_classify_sign_data(data, data_len, &plan->data);
     struct agent_bound_session bound = {0};
-    if (plan->binding != nil)
-        bound = (struct agent_bound_session) {plan->binding.sessionID.bytes, plan->binding.sessionID.length,
-                plan->binding.hostKey.bytes, plan->binding.hostKey.length};
+    if (plan->has_bind)
+        bound = (struct agent_bound_session) {plan->bind.session_id, plan->bind.session_id_len, plan->bind.host_key,
+                plan->bind.host_key_len};
     plan->verdict = agent_check_sign(&plan->data, plan->key.blob.bytes, plan->key.blob.length,
-            plan->binding != nil ? &bound : NULL, plan->key.sshsig, &plan->why);
+            plan->has_bind ? &bound : NULL, plan->key.namespaces.UTF8String, &plan->why);
     if (plan->verdict == AGENT_SIGN_REFUSE)
         return false;
     if (plan->verdict == AGENT_SIGN_LOGIN) {
-        NSString *known = nil;
-        plan->server = server_state(plan->binding, &known);
+        NSString *known = nil, *source = nil;
+        plan->server = server_state(plan->bind.fingerprint, plan->bind.claimed, plan->bind.claimed_cut, &known,
+                &source);
         plan->known = known;
+        plan->source = source;
         if (plan->server == HB_SERVER_MISMATCH) {
             plan->why = "the server's name is pinned to another host key";
             return false;
@@ -440,18 +486,24 @@ static NSString *describe_plan(const struct sign_plan *plan) {
         return text;
     }
     NSString *user = printable(plan->data.user, plan->data.user_len, 32);
-    HBBinding *binding = plan->binding;
+    const struct agent_bind *bind = &plan->bind;
     if (plan->server == HB_SERVER_KNOWN) {
         [text appendFormat:ROW @"Allows: this program may log in as %@ to %@ (known key), once", user, plan->known];
-        [text appendFormat:ROW @"Server: %@ (known key)", plan->known];
+        [text appendFormat:ROW @"Server: %@ (known key, %@)", plan->known, plan->source];
     } else {
-        [text appendFormat:ROW @"Allows: this program may log in as %@ to the server holding host key %@, once",
-                user, binding.fingerprint];
-        [text appendFormat:ROW @"Server key %@ has not been approved before", binding.fingerprint];
-        if (binding.claimed.length > 0)
-            [text appendFormat:ROW @"Name claimed by the program: %@", binding.claimed];
+        [text appendFormat:ROW @"Allows: this program may log in as %@ to the server holding host key %s, once",
+                user, bind->fingerprint];
+        [text appendFormat:ROW @"Server key %s has not been approved before", bind->fingerprint];
+        if (bind->claimed[0] != '\0')
+            [text appendFormat:ROW @"Name claimed by the program: %s", bind->claimed];
+        if (bind->claimed[0] != '\0' && !bind->claimed_cut)
+            [text appendFormat:ROW @"Trust: approving also trusts this host key as %s from now on: later logins to "
+                    "%s show it as a known key, and another key for %s is refused (termios ssh-key forget-host %s "
+                    "undoes it)", bind->claimed, bind->claimed, bind->claimed, bind->claimed];
+        else
+            [text appendString:ROW @"Trust: approving does not remember this host key (the program named no server)"];
     }
-    if (binding.forwarding)
+    if (bind->forwarding)
         [text appendString:ROW @"Forwarded: the login comes through another machine"];
     return text;
 }
@@ -470,12 +522,17 @@ static NSString *describe_sign(const struct hostbus_policy_request *req, bool *r
     struct sign_plan plan;
     if (!plan_sign(req->params, req->params_len, req->caller->conn_id, &plan)) {
         *refused = true;
-        if (plan.binding != nil && plan.verdict == AGENT_SIGN_LOGIN)
-            mismatch_notice(plan.binding, req->caller);
+        if (plan.has_bind && plan.verdict == AGENT_SIGN_LOGIN)
+            mismatch_notice(plan.bind.claimed, plan.bind.fingerprint, req->caller);
         host_bus_record(@"SSH signature", plan.key.name ?: @"", [@"refused: " stringByAppendingString:@(plan.why)],
                 req->caller, NO);
         return nil;
     }
+    // What this prompt shows is what the signature will be checked against.
+    [state_lock lock];
+    agent_sessions_show(sessions, req->token, req->caller->conn_id, plan.has_bind ? &plan.bind : NULL, plan.verdict,
+            plan.server, plan.known.UTF8String, monotonic_seconds());
+    [state_lock unlock];
     return describe_plan(&plan);
 }
 
@@ -530,40 +587,36 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     }
     char clean[HB_HOST_NAME_MAX + 8];
     int cleaned = hb_host_name_clean(hint, hint_len, clean, sizeof(clean));
-    HBBinding *binding = [HBBinding new];
-    binding.hostKey = [NSData dataWithBytes:sb.host_key length:sb.host_key_len];
-    binding.sessionID = [NSData dataWithBytes:sb.session_id length:sb.session_id_len];
-    binding.fingerprint = @(fp);
-    binding.claimed = @(clean);
-    binding.claimedCut = cleaned == 1;
-    binding.forwarding = sb.forwarding;
-    binding.date = NSDate.date;
-    NSString *known = nil;
-    if (server_state(binding, &known) == HB_SERVER_MISMATCH) {
-        mismatch_notice(binding, caller);
+    NSString *known = nil, *source = nil;
+    if (server_state(fp, clean, cleaned == 1, &known, &source) == HB_SERVER_MISMATCH) {
+        mismatch_notice(clean, fp, caller);
         char message[200];
         snprintf(message, sizeof(message), "%s is pinned to other host keys; this server's key is %s. If the "
                 "server's key really changed: termios ssh-key forget-host %s", clean, fp, clean);
         hostbus_fail(chan, 0, EACCES, "denied", message);
         return;
     }
-    // In memory only: nothing about a bind is written anywhere until the user
-    // approves a signature for it.
+    // In memory only, one per connection: nothing about a bind is written
+    // anywhere until the user approves a signature for it.
     [state_lock lock];
-    for (NSNumber *conn in bindings.allKeys) {
-        if ([bindings[conn].date timeIntervalSinceNow] < -3600)
-            [bindings removeObjectForKey:conn];
-    }
-    bindings[@(caller->conn_id)] = binding;
-    while (bindings.count > MAX_BINDINGS) {
-        NSNumber *oldest = nil;
-        for (NSNumber *conn in bindings) {
-            if (oldest == nil || [bindings[conn].date compare:bindings[oldest].date] == NSOrderedAscending)
-                oldest = conn;
-        }
-        [bindings removeObjectForKey:oldest];
-    }
+    enum agent_bind_result added = agent_sessions_bind(sessions, caller->conn_id, &sb, fp, clean, cleaned == 1,
+            monotonic_seconds());
+    if (added == AGENT_BIND_SECOND)
+        agent_sessions_forget(sessions, caller->conn_id);
     [state_lock unlock];
+    if (added == AGENT_BIND_SECOND) {
+        // ssh sends one session-bind per agent connection. A second is a
+        // protocol error: the connection ends, and with it every request and
+        // prompt that named its first bind.
+        host_bus_record(@"SSH session-bind", @(fp), @"refused: a second session-bind on one connection; the "
+                "connection was ended", caller, NO);
+        hostbus_break_connection(chan);
+        return;
+    }
+    if (added != AGENT_BIND_ADDED) {
+        reply_message(chan, out, agent_failure(out));
+        return;
+    }
     reply_message(chan, out, agent_success(out));
 }
 
@@ -572,12 +625,26 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
     agent_failure(failure);
     const struct hostbus_caller *caller = hostbus_chan_caller(chan);
     load_keys();
-    // The same checks as for the prompt, again: pins or the key's policy may
-    // have changed while the prompt was open.
+    // The same checks as for the prompt, again (pins or the key's policy may
+    // have changed while the prompt was open), and then the very bind, state
+    // and name the prompt showed.
     struct sign_plan plan;
     if (!plan_sign(params.bytes, params.length, caller->conn_id, &plan)) {
         host_bus_record(@"SSH signature", plan.key.name ?: @"", [@"refused: " stringByAppendingString:@(plan.why)],
                 caller, NO);
+        reply_message(chan, failure, 1);
+        return;
+    }
+    struct agent_shown shown;
+    [state_lock lock];
+    enum agent_sign_check check = agent_sessions_check(sessions, hostbus_chan_policy_token(chan), caller->conn_id,
+            plan.verdict, plan.server, plan.known.UTF8String, monotonic_seconds(), &shown);
+    [state_lock unlock];
+    if (check != AGENT_CHECK_OK) {
+        host_bus_record(@"SSH signature", plan.key.name, check == AGENT_CHECK_BIND_CHANGED ?
+                @"refused: the session-bind is not the one the prompt showed" : check == AGENT_CHECK_TRUST_CHANGED ?
+                @"refused: the server's trust changed while the prompt was open" :
+                @"refused: no prompt showed this request", caller, NO);
         reply_message(chan, failure, 1);
         return;
     }
@@ -615,10 +682,10 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
     if (der != NULL && hb_ecdsa_der_to_ssh(CFDataGetBytePtr(der), (size_t) CFDataGetLength(der),
             "ecdsa-sha2-nistp256", sig, sizeof(sig), &sig_len) == 0) {
         reply_message(chan, out, agent_sign_response(sig, sig_len, out, sizeof(out)));
-        if (plan.verdict == AGENT_SIGN_LOGIN && plan.server == HB_SERVER_UNKNOWN)
-            pin_approved(plan.binding);
+        if (plan.has_bind && agent_pin_allowed(&shown, &plan.bind))
+            pin_approved(&plan.bind);
         host_bus_record(@"SSH signature", plan.key.name, plan.verdict == AGENT_SIGN_DOCUMENT ? @"signed a document" :
-                [NSString stringWithFormat:@"signed a login to %@", plan.known ?: plan.binding.fingerprint],
+                [NSString stringWithFormat:@"signed a login to %@", plan.known ?: @(plan.bind.fingerprint)],
                 caller, YES);
     } else {
         NSString *why = error != NULL ? ((__bridge NSError *) error).localizedDescription : @"key unavailable";
@@ -692,7 +759,7 @@ static const struct hostbus_service_ops agent_ops = {
 
 static const struct hostbus_service agent_service = {
     .name = "ssh-agent",
-    .version = 2,
+    .version = 3,
     .capabilities = "[\"ssh-agent\",\"ecdsa-sha2-nistp256\",\"session-bind\",\"secure-enclave\",\"pins\"]",
     .methods = agent_methods,
     .n_methods = sizeof(agent_methods) / sizeof(agent_methods[0]),
@@ -702,11 +769,18 @@ static const struct hostbus_service agent_service = {
 int host_bus_agent_register(void) {
     agent_queue = dispatch_queue_create("dev.termios.ssh-agent", DISPATCH_QUEUE_SERIAL);
     state_lock = [NSLock new];
-    bindings = [NSMutableDictionary dictionary];
+    sessions = calloc(1, sizeof(*sessions));
+    if (sessions == NULL)
+        return -ENOMEM;
+    agent_sessions_init(sessions);
     in_flight = [NSMutableDictionary dictionary];
+    notices = [NSMutableDictionary dictionary];
     key_cache = @[];
     dispatch_async(agent_queue, ^{
         load_keys();
+        [state_lock lock];
+        pins_load_locked();
+        [state_lock unlock];
         // Earlier builds recorded every bind's host key in a file; binds are
         // no longer written anywhere.
         NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
@@ -728,7 +802,7 @@ static void ssh_key_usage(int fd, const char *name) {
     dprintf(fd, "usage: %s create NAME [--biometry-only]\n"
             "       %s list [--json]\n"
             "       %s public NAME\n"
-            "       %s policy NAME sshsig:on|sshsig:off\n"
+            "       %s policy NAME sshsig:off|sshsig:NAMESPACE[,NAMESPACE...]\n"
             "       %s delete NAME\n"
             "       %s forget-host HOST\n", name, name, name, name, name, name);
 }
@@ -811,7 +885,7 @@ static int create_key(int stdout_fd, int stderr_fd, const char *cmd, NSString *n
         return 1;
     }
     CFRelease(key);
-    write_settings(name, @{@"sshsig": @NO, @"biometry_only": @(biometry_only)});
+    write_settings(name, @{@"sshsig_namespaces": @"", @"biometry_only": @(biometry_only)});
     HBKey *created = key_named(name);
     if (created == nil) {
         dprintf(stderr_fd, "%s: the key was created but cannot be read back\n", cmd);
@@ -867,7 +941,7 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         dprintf(stdout_fd, "Keys live in the Secure Enclave of this device and cannot be exported, backed up or\n"
                 "restored. termios ssh-agent offers them to ssh. Every signature asks for your consent, then\n"
                 "Face ID, Touch ID or the passcode; a key signs logins only, and documents (git commits and\n"
-                "tags) only with sshsig:on. Creating, deleting, changing the policy of a key and forgetting a\n"
+                "tags) only in the namespaces its policy names (sshsig:git). Creating, deleting, changing the policy of a key and forgetting a\n"
                 "host need your consent and authentication; signing needs ssh.sign turned on in the\n"
                 "permission settings (termios permissions open).\n");
         return 0;
@@ -888,14 +962,16 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             NSMutableArray *list = [NSMutableArray array];
             for (HBKey *key in keys) {
                 [list addObject:@{@"name": key.name, @"type": @"ecdsa-sha2-nistp256", @"fingerprint": key.fingerprint,
-                        @"sshsig": @(key.sshsig), @"storage": storage_text(key), @"biometry_only": @(key.biometryOnly),
+                        @"sshsig": key.namespaces, @"storage": storage_text(key), @"biometry_only": @(key.biometryOnly),
                         @"public_key": public_line(key)}];
             }
             guest_print_json(stdout_fd, @{@"keys": list});
         } else {
             for (HBKey *key in keys) {
-                char policy[16];
-                hb_key_policy_format(key.sshsig, policy, sizeof(policy));
+                char policy[HB_NAMESPACE_LIST_SIZE + 8];
+                struct hb_key_policy parsed;
+                snprintf(parsed.namespaces, sizeof(parsed.namespaces), "%s", key.namespaces.UTF8String);
+                hb_key_policy_format(&parsed, policy, sizeof(policy));
                 dprintf(stdout_fd, "%s\t%s\t%s\t%s\n", key.name.UTF8String, key.fingerprint.UTF8String, policy,
                         storage_text(key).UTF8String);
             }
@@ -942,20 +1018,24 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         return 0;
     }
     if (strcmp(action, "policy") == 0 && argc == 4) {
-        bool sshsig;
-        if (hb_key_policy_parse(argv[3], &sshsig) < 0) {
-            dprintf(stderr_fd, "%s: the policy is sshsig:on or sshsig:off (approval windows no longer exist)\n", cmd);
+        struct hb_key_policy policy;
+        if (hb_key_policy_parse(argv[3], &policy) < 0) {
+            dprintf(stderr_fd, "%s: the policy is sshsig:off or sshsig:NAMESPACES, such as sshsig:git or "
+                    "sshsig:git,file (approval windows no longer exist)\n", cmd);
             return GUEST_EXIT_USAGE;
         }
-        int denied = consent(stderr_fd, cmd, [NSString stringWithFormat:@"%@ document signing with the SSH key "
-                "\"%@\": %@.", sshsig ? @"Turn on" : @"Turn off", name, sshsig ?
-                @"programs may then ask it to sign git commits, tags and other documents, each signature asking "
-                @"as for a login" : @"it will sign logins only"]);
+        bool on = policy.namespaces[0] != '\0';
+        int denied = consent(stderr_fd, cmd, on ? [NSString stringWithFormat:@"Let the SSH key \"%@\" sign documents "
+                "in the namespaces %s (git: commits and tags). Programs may then ask it for such signatures; each "
+                "asks as for a login, and other namespaces stay refused.", name, policy.namespaces] :
+                [NSString stringWithFormat:@"Turn off document signing with the SSH key \"%@\": it will sign logins "
+                "only.", name]);
         if (denied)
             return denied;
         NSMutableDictionary *settings = [read_settings(name) mutableCopy];
         [settings removeObjectForKey:@"policy"];
-        settings[@"sshsig"] = @(sshsig);
+        [settings removeObjectForKey:@"sshsig"];
+        settings[@"sshsig_namespaces"] = @(policy.namespaces);
         if (!write_settings(name, settings)) {
             dprintf(stderr_fd, "%s: the policy was not saved\n", cmd);
             return 1;
