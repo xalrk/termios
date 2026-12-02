@@ -117,6 +117,114 @@ bool agent_sign_data_in_session(const uint8_t *data, size_t data_len, const uint
     return sid_len == session_id_len && memcmp(sid, session_id, sid_len) == 0;
 }
 
+static bool equals(const uint8_t *a, size_t a_len, const char *b) {
+    return a_len == strlen(b) && memcmp(a, b, a_len) == 0;
+}
+
+#define SSH_MSG_USERAUTH_REQUEST 50
+#define SSHSIG_MAGIC "SSHSIG"
+
+static enum agent_data_kind classify_login(const uint8_t *data, size_t len, struct agent_sign_data *out) {
+    struct ssh_reader r = {data, len};
+    const uint8_t *service, *method;
+    size_t service_len, method_len;
+    bool has_signature;
+    if (ssh_read_string(&r, &out->session_id, &out->session_id_len) < 0 || out->session_id_len == 0 ||
+            r.left < 1 || r.p[0] != SSH_MSG_USERAUTH_REQUEST)
+        return AGENT_DATA_OTHER;
+    r.p++;
+    r.left--;
+    if (ssh_read_string(&r, &out->user, &out->user_len) < 0 ||
+            ssh_read_string(&r, &service, &service_len) < 0 ||
+            ssh_read_string(&r, &method, &method_len) < 0 || ssh_read_bool(&r, &has_signature) < 0 ||
+            !has_signature || ssh_read_string(&r, &out->algorithm, &out->algorithm_len) < 0 ||
+            ssh_read_string(&r, &out->key, &out->key_len) < 0 || !equals(service, service_len, "ssh-connection"))
+        return AGENT_DATA_OTHER;
+    if (equals(method, method_len, "publickey") && r.left == 0)
+        return AGENT_DATA_LOGIN;
+    if (equals(method, method_len, "publickey-hostbound-v00@openssh.com") &&
+            ssh_read_string(&r, &out->host_key, &out->host_key_len) == 0 && out->host_key_len > 0 && r.left == 0)
+        return AGENT_DATA_LOGIN_HOSTBOUND;
+    return AGENT_DATA_OTHER;
+}
+
+static enum agent_data_kind classify_sshsig(const uint8_t *data, size_t len, struct agent_sign_data *out) {
+    size_t magic = strlen(SSHSIG_MAGIC);
+    if (len < magic || memcmp(data, SSHSIG_MAGIC, magic) != 0)
+        return AGENT_DATA_OTHER;
+    struct ssh_reader r = {data + magic, len - magic};
+    const uint8_t *reserved, *hash;
+    size_t reserved_len, hash_len;
+    if (ssh_read_string(&r, &out->namespace_, &out->namespace_len) < 0 || out->namespace_len == 0 ||
+            ssh_read_string(&r, &reserved, &reserved_len) < 0 ||
+            ssh_read_string(&r, &out->hash_algorithm, &out->hash_algorithm_len) < 0 ||
+            ssh_read_string(&r, &hash, &hash_len) < 0 || r.left != 0)
+        return AGENT_DATA_OTHER;
+    if (!((equals(out->hash_algorithm, out->hash_algorithm_len, "sha256") && hash_len == 32) ||
+            (equals(out->hash_algorithm, out->hash_algorithm_len, "sha512") && hash_len == 64)))
+        return AGENT_DATA_OTHER;
+    for (size_t i = 0; i < out->namespace_len; i++) {
+        if (out->namespace_[i] < 0x21 || out->namespace_[i] > 0x7e)
+            return AGENT_DATA_OTHER;
+    }
+    return AGENT_DATA_SSHSIG;
+}
+
+enum agent_data_kind agent_classify_sign_data(const uint8_t *data, size_t len, struct agent_sign_data *out) {
+    memset(out, 0, sizeof(*out));
+    if (data == NULL || len == 0)
+        return out->kind = AGENT_DATA_OTHER;
+    struct agent_sign_data login = {0}, sig = {0};
+    enum agent_data_kind kind = classify_login(data, len, &login);
+    if (kind != AGENT_DATA_OTHER) {
+        *out = login;
+        return out->kind = kind;
+    }
+    if (classify_sshsig(data, len, &sig) == AGENT_DATA_SSHSIG) {
+        *out = sig;
+        return out->kind = AGENT_DATA_SSHSIG;
+    }
+    return out->kind = AGENT_DATA_OTHER;
+}
+
+enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, const uint8_t *signing_key,
+        size_t signing_key_len, const struct agent_bound_session *bound, bool sshsig, const char **why) {
+    switch (data->kind) {
+        case AGENT_DATA_LOGIN:
+        case AGENT_DATA_LOGIN_HOSTBOUND:
+            if (bound == NULL || bound->session_id_len == 0) {
+                *why = "a login without a session-bind from ssh";
+                return AGENT_SIGN_REFUSE;
+            }
+            if (data->session_id_len != bound->session_id_len ||
+                    memcmp(data->session_id, bound->session_id, data->session_id_len) != 0) {
+                *why = "a login to another session than the bound one";
+                return AGENT_SIGN_REFUSE;
+            }
+            if (data->kind == AGENT_DATA_LOGIN_HOSTBOUND && (data->host_key_len != bound->host_key_len ||
+                    memcmp(data->host_key, bound->host_key, data->host_key_len) != 0)) {
+                *why = "a host-bound login naming another host key than the bound one";
+                return AGENT_SIGN_REFUSE;
+            }
+            if (data->key_len != signing_key_len || memcmp(data->key, signing_key, signing_key_len) != 0 ||
+                    !equals(data->algorithm, data->algorithm_len, "ecdsa-sha2-nistp256")) {
+                *why = "a login for another key or algorithm";
+                return AGENT_SIGN_REFUSE;
+            }
+            return AGENT_SIGN_LOGIN;
+        case AGENT_DATA_SSHSIG:
+            if (!sshsig) {
+                *why = "document signing (SSHSIG) is off for this key";
+                return AGENT_SIGN_REFUSE;
+            }
+            return AGENT_SIGN_DOCUMENT;
+        case AGENT_DATA_OTHER:
+            break;
+    }
+    *why = "neither an SSH login nor an SSHSIG document";
+    return AGENT_SIGN_REFUSE;
+}
+
 int agent_parse_session_bind_call(const uint8_t *params, size_t len, const char **hint, size_t *hint_len,
         const uint8_t **msg, size_t *msg_len) {
     struct ssh_reader r = {params, len};

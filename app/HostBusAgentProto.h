@@ -66,6 +66,64 @@ int agent_parse_session_bind(const uint8_t *msg, size_t len, struct agent_sessio
 bool agent_sign_data_in_session(const uint8_t *data, size_t data_len, const uint8_t *session_id,
         size_t session_id_len);
 
+// What the data of a SIGN_REQUEST is. Only two kinds are ever signed:
+// SSH user authentication for the "publickey" method (RFC 4252, section 7),
+// or its host-bound variant (OpenSSH PROTOCOL, publickey-hostbound-v00),
+// and SSHSIG documents (OpenSSH PROTOCOL.sshsig: git commits and tags,
+// ssh-keygen -Y sign). Anything else is refused.
+enum agent_data_kind {
+    AGENT_DATA_OTHER,
+    AGENT_DATA_LOGIN,
+    AGENT_DATA_LOGIN_HOSTBOUND,
+    AGENT_DATA_SSHSIG,
+};
+
+struct agent_sign_data {
+    enum agent_data_kind kind;
+    // Logins.
+    const uint8_t *session_id;
+    size_t session_id_len;
+    const uint8_t *user;
+    size_t user_len;
+    const uint8_t *algorithm;
+    size_t algorithm_len;
+    const uint8_t *key;       // the public key blob the server is told
+    size_t key_len;
+    const uint8_t *host_key;  // host-bound: the server's host key
+    size_t host_key_len;
+    // SSHSIG.
+    const uint8_t *namespace_;
+    size_t namespace_len;
+    const uint8_t *hash_algorithm;
+    size_t hash_algorithm_len;
+};
+
+// Parses data exactly (no trailing bytes); kind is AGENT_DATA_OTHER when it
+// is neither form.
+enum agent_data_kind agent_classify_sign_data(const uint8_t *data, size_t len, struct agent_sign_data *out);
+
+// The session-bind on the connection a signature arrives on, if any.
+struct agent_bound_session {
+    const uint8_t *session_id;
+    size_t session_id_len;
+    const uint8_t *host_key;
+    size_t host_key_len;
+};
+
+enum agent_sign_verdict {
+    AGENT_SIGN_REFUSE,
+    AGENT_SIGN_LOGIN,    // a login to the bound server, as data->user
+    AGENT_SIGN_DOCUMENT, // an SSHSIG signature in namespace data->namespace_
+};
+
+// Whether a signature may be asked for at all: a login only on a connection
+// whose session-bind has the same session identifier (and, host-bound, the
+// same host key), for the signing key itself and the ecdsa-sha2-nistp256
+// algorithm; an SSHSIG document only when the key allows it (sshsig). Sets
+// *why for a refusal.
+enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, const uint8_t *signing_key,
+        size_t signing_key_len, const struct agent_bound_session *bound, bool sshsig, const char **why);
+
 // Params of a "session-bind" bus call from termios-ssh-agent: u32 length and
 // a host name hint (from the guest's known_hosts; a guest claim, never
 // verified), then the agent message. 0 or -1.

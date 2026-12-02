@@ -341,35 +341,33 @@ static void test_policy(void) {
     const struct hb_rule *changes = hb_policy_rule("clipboard", "changes", NULL);
 #define LEVEL(cap) ((int) guest_policy_effective_level(policy, (cap)))
     // Defaults: the SSH agent is off, so nothing reaches it, not even a
-    // listing or a session-bind, and an approval window changes nothing.
-    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "sign off");
-    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_DENY, "window while off");
-    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "listing off");
-    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "bind off");
+    // listing or a session-bind.
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_DENY, "sign off");
+        CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_DENY, "listing off");
+    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_DENY, "bind off");
     // Clipboard reads default to once per session: the broker asks.
-    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_BROKER, "changes asks");
-    CHECK(hb_policy_step(NULL, GUEST_LEVEL_ALWAYS, true) == HB_STEP_DENY, "unknown");
-    // ssh.sign at ask: the listing and session-bind pass, every signature
-    // goes to the broker unless a window covers it.
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ)) == HB_STEP_BROKER, "changes asks");
+    CHECK(hb_policy_step(NULL, GUEST_LEVEL_ALWAYS) == HB_STEP_DENY, "unknown");
+    // ssh.sign at ask: the listing and session-bind pass, and every
+    // signature goes to the broker: nothing skips it.
     CHECK(guest_policy_set_level(policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK), "set ask");
-    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_BROKER, "sign asks");
-    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_ALLOW, "window");
-    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_ALLOW, "listing");
-    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_ALLOW, "bind");
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_BROKER, "sign asks");
+    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_ALLOW, "listing");
+    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_ALLOW, "bind");
     // Clipboard reads at ask: no standing grant can exist, so change notices
     // are refused without a prompt; at always the broker allows at once.
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ASK), "clipboard ask");
-    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "changes at ask");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ)) == HB_STEP_DENY, "changes at ask");
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS), "clipboard always");
-    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_BROKER, "changes at always");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ)) == HB_STEP_BROKER, "changes at always");
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF), "clipboard off");
-    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "changes off");
-    // Safe mode: everything off, windows included.
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ)) == HB_STEP_DENY, "changes off");
+    // Safe mode: everything off.
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS), "clipboard always");
     policy->safe_mode = true;
-    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_DENY, "safe mode window");
-    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "safe mode listing");
-    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "safe mode changes");
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_DENY, "safe mode sign");
+    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN)) == HB_STEP_DENY, "safe mode listing");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ)) == HB_STEP_DENY, "safe mode changes");
 #undef LEVEL
     free(policy);
 }
@@ -396,16 +394,206 @@ static void test_keys(void) {
     CHECK(hb_key_name_valid("work") && hb_key_name_valid("git.hub_1-a") && !hb_key_name_valid(""), "names");
     CHECK(!hb_key_name_valid(".hidden") && !hb_key_name_valid("-x") && !hb_key_name_valid("a b"), "bad names");
     CHECK(!hb_key_name_valid("abcdefghijklmnopqrstuvwxyz0123456"), "33 characters");
-    unsigned m;
-    CHECK(hb_key_policy_parse("ask", &m) == 0 && m == 0, "ask");
-    CHECK(hb_key_policy_parse("window:5", &m) == 0 && m == 5, "window");
-    CHECK(hb_key_policy_parse("window:6", &m) < 0 && hb_key_policy_parse("window:0", &m) < 0, "range");
-    CHECK(hb_key_policy_parse("window:10", &m) < 0 && hb_key_policy_parse("always", &m) < 0, "other");
+    // Approval windows are gone: no setting names one, and an old stored
+    // "window:N" grants nothing.
+    bool on = true;
+    CHECK(hb_key_policy_parse("sshsig:off", &on) == 0 && !on, "sshsig off");
+    CHECK(hb_key_policy_parse("sshsig:on", &on) == 0 && on, "sshsig on");
+    CHECK(hb_key_policy_parse("window:5", &on) < 0 && hb_key_policy_parse("ask", &on) < 0, "no windows");
+    CHECK(hb_key_policy_parse("sshsig:yes", &on) < 0 && hb_key_policy_parse(NULL, &on) < 0, "other");
     char text[16];
-    hb_key_policy_format(3, text, sizeof(text));
-    CHECK(strcmp(text, "window:3") == 0, "%s", text);
-    hb_key_policy_format(0, text, sizeof(text));
-    CHECK(strcmp(text, "ask") == 0, "%s", text);
+    hb_key_policy_format(true, text, sizeof(text));
+    CHECK(strcmp(text, "sshsig:on") == 0, "%s", text);
+    hb_key_policy_format(false, text, sizeof(text));
+    CHECK(strcmp(text, "sshsig:off") == 0, "%s", text);
+    struct hb_key_policy stored = {true};
+    hb_key_policy_stored("window:5", 0, &stored);
+    CHECK(!stored.sshsig, "stored window: nothing");
+    hb_key_policy_stored("window:5", -1, &stored);
+    CHECK(!stored.sshsig, "no flag: off");
+    hb_key_policy_stored(NULL, 1, &stored);
+    CHECK(stored.sshsig, "flag on");
+}
+
+// --- Host key pins ---
+
+static void test_pins(void) {
+    size_t n;
+    const struct hb_pin *pins = hb_builtin_pins(&n);
+    CHECK(n >= 9, "shipped pins: %zu", n);
+    bool github = false, gitlab = false, bitbucket = false;
+    for (size_t i = 0; i < n; i++) {
+        CHECK(hb_fingerprint_valid(pins[i].fingerprint), "pin %s %s parses", pins[i].name, pins[i].fingerprint);
+        char clean[80];
+        CHECK(hb_host_name_clean(pins[i].name, strlen(pins[i].name), clean, sizeof(clean)) == 0 &&
+                strcmp(clean, pins[i].name) == 0, "pin name %s is clean and lowercase", pins[i].name);
+        github |= strcmp(pins[i].name, "github.com") == 0;
+        gitlab |= strcmp(pins[i].name, "gitlab.com") == 0;
+        bitbucket |= strcmp(pins[i].name, "bitbucket.org") == 0;
+    }
+    CHECK(github && gitlab && bitbucket, "the three hosts");
+    CHECK(!hb_fingerprint_valid("SHA256:abc") && !hb_fingerprint_valid("MD5:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"),
+            "bad fingerprints");
+    CHECK(!hb_fingerprint_valid("SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqV"), "bad padding bits");
+    // A fingerprint computed the way the app computes one parses too.
+    char fp[HB_FINGERPRINT_SIZE];
+    hb_fingerprint((const uint8_t *) "key", 3, fp);
+    CHECK(hb_fingerprint_valid(fp), "computed %s", fp);
+
+    const char *gh_ed25519 = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+    const char *other = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+    struct hb_pin user[] = {{"build.example.net", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQZ"}};
+    const char *name;
+    // Match: a shipped pin, whatever the program calls the server.
+    CHECK(hb_server_state(user, 1, "github.com", gh_ed25519, &name) == HB_SERVER_KNOWN &&
+            strcmp(name, "github.com") == 0, "github.com known");
+    CHECK(hb_server_state(user, 1, "", gh_ed25519, &name) == HB_SERVER_KNOWN && strcmp(name, "github.com") == 0,
+            "known without a name");
+    CHECK(hb_server_state(user, 1, "githuh.com", gh_ed25519, &name) == HB_SERVER_KNOWN &&
+            strcmp(name, "github.com") == 0, "the key's own name, not the claim");
+    // A user pin.
+    CHECK(hb_server_state(user, 1, "build.example.net", user[0].fingerprint, &name) == HB_SERVER_KNOWN &&
+            strcmp(name, "build.example.net") == 0, "user pin");
+    // Unknown: a key nobody approved, under a name nobody pinned.
+    CHECK(hb_server_state(user, 1, "new.example.org", other, &name) == HB_SERVER_UNKNOWN && name == NULL,
+            "unknown");
+    CHECK(hb_server_state(user, 1, "", other, &name) == HB_SERVER_UNKNOWN, "unknown, no name");
+    CHECK(hb_server_state(NULL, 0, "githuh.com", other, &name) == HB_SERVER_UNKNOWN, "look-alike: unknown");
+    // Mismatch: a pinned name with another key is refused.
+    CHECK(hb_server_state(user, 1, "github.com", other, &name) == HB_SERVER_MISMATCH, "github.com, other key");
+    CHECK(hb_server_state(user, 1, "build.example.net", other, &name) == HB_SERVER_MISMATCH, "user pin, other key");
+}
+
+static void test_host_names(void) {
+    char out[80];
+    CHECK(hb_host_name_clean("GitHub.com", 10, out, sizeof(out)) == 0 && strcmp(out, "github.com") == 0, "lower");
+    CHECK(hb_host_name_clean("[127.0.0.1]:2222", 16, out, sizeof(out)) == 0 && strcmp(out, "[127.0.0.1]:2222") == 0,
+            "known_hosts port form");
+    CHECK(hb_host_name_clean("", 0, out, sizeof(out)) == 0 && out[0] == 0, "none");
+    CHECK(hb_host_name_clean("git hub", 7, out, sizeof(out)) < 0 && out[0] == 0, "space");
+    CHECK(hb_host_name_clean("a\x1b[31m", 8, out, sizeof(out)) < 0, "escape");
+    CHECK(hb_host_name_clean("gith\xe2\x80\xaeub", 9, out, sizeof(out)) < 0, "bidi override");
+    CHECK(hb_host_name_clean("a/b", 3, out, sizeof(out)) < 0, "slash");
+    char longname[200];
+    memset(longname, 'a', sizeof(longname));
+    CHECK(hb_host_name_clean(longname, sizeof(longname), out, sizeof(out)) == 1 && strlen(out) == HB_HOST_NAME_MAX + 3 &&
+            strcmp(out + HB_HOST_NAME_MAX, "...") == 0, "cut: %s", out);
+}
+
+// --- What may be signed ---
+
+static size_t put_cstr(uint8_t *out, const char *text) {
+    return ssh_put_string(out, text, strlen(text));
+}
+
+// User authentication data as ssh signs it.
+static size_t make_login(uint8_t *out, const uint8_t *sid, size_t sid_len, const char *user, const char *service,
+        const char *method, const char *alg, const uint8_t *key, size_t key_len, const uint8_t *host_key,
+        size_t host_key_len) {
+    size_t n = ssh_put_string(out, sid, sid_len);
+    out[n++] = 50;
+    n += put_cstr(out + n, user);
+    n += put_cstr(out + n, service);
+    n += put_cstr(out + n, method);
+    out[n++] = 1;
+    n += put_cstr(out + n, alg);
+    n += ssh_put_string(out + n, key, key_len);
+    if (host_key != NULL)
+        n += ssh_put_string(out + n, host_key, host_key_len);
+    return n;
+}
+
+static size_t make_sshsig(uint8_t *out, const char *ns, const char *hash_alg, size_t hash_len) {
+    memcpy(out, "SSHSIG", 6);
+    size_t n = 6;
+    n += put_cstr(out + n, ns);
+    n += put_cstr(out + n, "");
+    n += put_cstr(out + n, hash_alg);
+    uint8_t hash[64];
+    memset(hash, 0x5a, sizeof(hash));
+    n += ssh_put_string(out + n, hash, hash_len);
+    return n;
+}
+
+static void test_classifier(void) {
+    const uint8_t sid[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9}, other_sid[32] = {9, 9};
+    const uint8_t key[] = {0, 0, 0, 19, 'e', 'c', 'd', 's', 'a'}, other_key[] = {0, 0, 0, 1, 'x'};
+    const uint8_t host[] = {0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9'};
+    const uint8_t other_host[] = {0, 0, 0, 3, 'r', 's', 'a'};
+    const char *alg = "ecdsa-sha2-nistp256";
+    uint8_t data[512];
+    struct agent_sign_data d;
+    struct agent_bound_session bound = {sid, sizeof(sid), host, sizeof(host)};
+    const char *why;
+
+    // A login.
+    size_t n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", alg, key, sizeof(key), NULL, 0);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN, "login");
+    CHECK(d.user_len == 3 && memcmp(d.user, "git", 3) == 0, "user name");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_LOGIN, "bound login allowed");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, true, &why) == AGENT_SIGN_REFUSE, "unbound login refused");
+    struct agent_bound_session other = {other_sid, sizeof(other_sid), host, sizeof(host)};
+    CHECK(agent_check_sign(&d, key, sizeof(key), &other, true, &why) == AGENT_SIGN_REFUSE, "other session");
+    CHECK(agent_check_sign(&d, other_key, sizeof(other_key), &bound, true, &why) == AGENT_SIGN_REFUSE,
+            "a login naming another key");
+    n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", "ssh-rsa", key, sizeof(key), NULL, 0);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN &&
+            agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_REFUSE, "another algorithm");
+    // A host-bound login: its embedded host key must be the bound one.
+    n = make_login(data, sid, sizeof(sid), "root", "ssh-connection", "publickey-hostbound-v00@openssh.com", alg, key,
+            sizeof(key), host, sizeof(host));
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN_HOSTBOUND, "hostbound");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_LOGIN, "hostbound allowed");
+    n = make_login(data, sid, sizeof(sid), "root", "ssh-connection", "publickey-hostbound-v00@openssh.com", alg, key,
+            sizeof(key), other_host, sizeof(other_host));
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN_HOSTBOUND &&
+            agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_REFUSE, "hostbound, other host");
+    // Not logins: another service, method, no signature flag, trailing bytes.
+    n = make_login(data, sid, sizeof(sid), "git", "ssh-userauth", "publickey", alg, key, sizeof(key), NULL, 0);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "other service");
+    n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "password", alg, key, sizeof(key), NULL, 0);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "other method");
+    n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", alg, key, sizeof(key), NULL, 0);
+    data[n] = 0;
+    CHECK(agent_classify_sign_data(data, n + 1, &d) == AGENT_DATA_OTHER, "trailing byte");
+    CHECK(agent_classify_sign_data(data, n - 1, &d) == AGENT_DATA_OTHER, "truncated");
+    n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", alg, key, sizeof(key), host,
+            sizeof(host));
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "publickey with a host key");
+
+    // SSHSIG: only with the key's sshsig policy on.
+    n = make_sshsig(data, "git", "sha512", 64);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_SSHSIG, "sshsig");
+    CHECK(d.namespace_len == 3 && memcmp(d.namespace_, "git", 3) == 0, "namespace");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, false, &why) == AGENT_SIGN_REFUSE, "sshsig off");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, true, &why) == AGENT_SIGN_DOCUMENT, "sshsig on");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, true, &why) == AGENT_SIGN_DOCUMENT, "sshsig, bound too");
+    n = make_sshsig(data, "file", "sha256", 32);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_SSHSIG, "sha256");
+    n = make_sshsig(data, "git", "sha256", 64);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "hash length");
+    n = make_sshsig(data, "git", "md5", 16);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "hash algorithm");
+    n = make_sshsig(data, "", "sha512", 64);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "empty namespace");
+    n = make_sshsig(data, "g t", "sha512", 64);
+    CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "namespace with a space");
+
+    // Garbage.
+    CHECK(agent_classify_sign_data(NULL, 0, &d) == AGENT_DATA_OTHER, "nothing");
+    CHECK(agent_classify_sign_data((const uint8_t *) "hello world", 11, &d) == AGENT_DATA_OTHER, "text");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, true, &why) == AGENT_SIGN_REFUSE, "other refused");
+    for (unsigned seed = 1; seed < 2000; seed++) {
+        uint8_t junk[96];
+        unsigned x = seed;
+        for (size_t i = 0; i < sizeof(junk); i++) {
+            x = x * 1103515245u + 12345u;
+            junk[i] = (uint8_t) (x >> 16);
+        }
+        size_t len = seed % sizeof(junk);
+        CHECK(agent_classify_sign_data(junk, len, &d) == AGENT_DATA_OTHER, "junk %u", seed);
+    }
+    (void) other_sid;
 }
 
 int main(int argc, char **argv) {
@@ -421,6 +609,9 @@ int main(int argc, char **argv) {
     test_policy();
     test_sign_session();
     test_keys();
+    test_pins();
+    test_host_names();
+    test_classifier();
     printf("hostbus-app-core-ok checks=%d external-fingerprints=%d\n", checks, (argc - 1) / 2);
     return 0;
 }

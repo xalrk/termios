@@ -45,10 +45,9 @@ enum hb_step {
 
 // The policy's first step for a request, taken on the bus thread without a
 // prompt. level is the capability's effective level now (enum guest_level
-// in GuestPolicyCore.h; off in safe mode); preapproved is true when a
-// provider's own approval window covers the request (the SSH agent's
-// per-key window), which skips the prompt but never the level off.
-enum hb_step hb_policy_step(const struct hb_rule *rule, int level, bool preapproved);
+// in GuestPolicyCore.h; off in safe mode). Nothing skips the broker: there
+// are no approval windows.
+enum hb_step hb_policy_step(const struct hb_rule *rule, int level);
 
 // --- Hashes and text encodings ---
 
@@ -95,17 +94,55 @@ int hb_rsa_public_der(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e
 int hb_ssh_parse_signature(const uint8_t *blob, size_t len, char *algorithm, size_t cap,
         const uint8_t **sig, size_t *sig_len);
 
-// --- Keys and their approval policy ---
+// --- Keys and their signing policy ---
 
 // Key names: 1 to 32 characters of [A-Za-z0-9._-], not starting with "." or "-".
 bool hb_key_name_valid(const char *name);
 
-// Per-key policy text: "ask" (every signature asks: a consent tap, then the
-// system's biometric or passcode prompt) or "window:N" (after one approval,
-// signatures with this key need no further prompt for N minutes, 1 to 5:
-// the evaluated authentication context is reused, then invalidated).
-#define HB_WINDOW_MAX_MINUTES 5
-int hb_key_policy_parse(const char *text, unsigned *minutes);
-void hb_key_policy_format(unsigned minutes, char *out, size_t cap);
+// What a key may sign besides logins. Every signature asks (a consent tap,
+// then the key's own Face ID, Touch ID or passcode prompt); there are no
+// approval windows. sshsig: signatures over documents (git commits and tags,
+// ssh-keygen -Y sign), off by default.
+struct hb_key_policy {
+    bool sshsig;
+};
+// "sshsig:on" or "sshsig:off"; -1 for anything else ("window:N" included).
+int hb_key_policy_parse(const char *text, bool *sshsig);
+void hb_key_policy_format(bool sshsig, char *out, size_t cap);
+// The policy a stored setting means: the old "policy" text ("ask" or
+// "window:N") grants nothing; sshsig_flag is 1 only when turned on.
+void hb_key_policy_stored(const char *policy_text, int sshsig_flag, struct hb_key_policy *out);
+
+// --- Host key pins ---
+
+// A server name paired with one of its host keys, by fingerprint
+// ("SHA256:..." as ssh-keygen -l prints). Names are lowercase.
+struct hb_pin {
+    const char *name;
+    const char *fingerprint;
+};
+// The pins Termios ships: the keys github.com, gitlab.com and bitbucket.org
+// publish.
+const struct hb_pin *hb_builtin_pins(size_t *count);
+bool hb_fingerprint_valid(const char *text);
+
+// A server name a program gave, for display and lookup: lowercase letters,
+// digits and . - _ : [ ] only (as known_hosts writes "[host]:port").
+// Returns 0 (out holds the name, "" when none was given), 1 when it was cut
+// to HB_HOST_NAME_MAX characters and marked with "..." (show it, but never
+// look it up or pin it), or -1 when it holds any other character (out is "":
+// shown as no name).
+#define HB_HOST_NAME_MAX 64
+int hb_host_name_clean(const char *in, size_t len, char *out, size_t cap);
+
+enum hb_server_state {
+    HB_SERVER_KNOWN,    // the host key is pinned for *known_name
+    HB_SERVER_UNKNOWN,  // the host key has not been approved before
+    HB_SERVER_MISMATCH, // the claimed name is pinned to other keys: refuse
+};
+// The server a signature's session-bind names. user holds the pins the user
+// approved; claimed is the cleaned name the program gave ("" for none).
+enum hb_server_state hb_server_state(const struct hb_pin *user, size_t n_user, const char *claimed,
+        const char *fingerprint, const char **known_name);
 
 #endif
