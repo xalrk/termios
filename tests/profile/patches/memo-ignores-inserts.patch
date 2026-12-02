@@ -1,16 +1,14 @@
 diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
-index bcff410a..ed7e7ac8 100644
+index c3edb2e0..a3986b34 100644
 --- a/asbestos/asbestos.c
 +++ b/asbestos/asbestos.c
-@@ -920,11 +920,7 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
+@@ -911,9 +911,7 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
          // Both counts non-zero, possibly from other pages only: rule 6. The
          // insert counts are raised next to the filter counts, before
          // compiling is lowered, so the handshake above covers them too.
 -        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page) &&
--                atomic_load_explicit(&asbestos->page_filter_inserts[s1], memory_order_seq_cst) ==
--                    empty_page_memo.inserts[0] &&
--                atomic_load_explicit(&asbestos->page_filter_inserts[s2], memory_order_seq_cst) ==
--                    empty_page_memo.inserts[1]) {
+-                atomic_load_explicit(&asbestos->page_inserts[FIBER_PAGE_INSERT_GROUP(page)],
+-                                     memory_order_seq_cst) == empty_page_memo.inserts) {
 +        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page)) {
              PROF_ADD(PROF_DIRTY_PAGE_MEMO, 1);
              return;
