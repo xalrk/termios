@@ -1,0 +1,134 @@
+name: Inbound access tests
+
+# Builds the command-line runtime on an AArch64 Linux runner, creates the
+# pinned Alpine fakefs and checks what the host can reach in the guest: SSH
+# servers, file transfer, port forwarding, shared terminal sessions, mosh,
+# web and file servers. See docs/INBOUND_ACCESS.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      emulator_ref:
+        description: Build the emulator from this ref instead (tests stay from the triggering commit)
+        required: false
+        default: ''
+  push:
+    branches:
+      - feature/inbound-access
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inbound-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inbound:
+    name: Inbound access (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      CC: clang
+      WORK: ${{ github.workspace }}/inbound-work
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out emulator sources
+        if: ${{ inputs.emulator_ref != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.emulator_ref }}
+          path: emulator
+
+      - name: Select emulator sources
+        run: |
+          if [ -d emulator ]; then src="$PWD/emulator"; else src="$PWD"; fi
+          echo "EMU=$src" >> "$GITHUB_ENV"
+          git -C "$src" log -1 --format='Emulator sources: %H %s'
+
+      - name: Initialise submodules
+        run: git -C "$EMU" submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar curl \
+            libsqlite3-dev libarchive-dev \
+            openssh-client rsync sshfs fuse3 mosh smbclient gcc libc6-dev dash busybox
+          clang --version | head -1
+
+      - name: Build
+        run: make -C "$EMU" build-arm64-linux
+
+      - name: Create Alpine fakefs
+        run: |
+          set -eu
+          cfg=app/GuestARM64.xcconfig
+          url="https://$(sed -n 's/^ROOTFS_URL = //p' "$cfg")"
+          sum=$(sed -n 's/^ROOTFS_SHA256 = //p' "$cfg")
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "$url"
+          echo "$sum  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" alpine-arm64-fakefs
+
+      - name: End-to-end checks
+        timeout-minutes: 75
+        run: |
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs \
+            bash tools/inbound/tests/e2e.sh
+
+      - name: Userspace tailscaled, logged out
+        if: always()
+        timeout-minutes: 30
+        run: |
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/tailscale" \
+            bash tests/connect/tailscaled-userspace.sh || true
+
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo '## Inbound access'
+            echo
+            echo "Emulator: \`$(git -C "$EMU" rev-parse HEAD)\`"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          sh tools/inbound/tests/check-expected.sh tools/inbound/tests/expected-works \
+            "$WORK/results.tsv" "$WORK/tailscale/results.tsv" > "$WORK/summary.md" || status=$?
+          cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Trace failing programs
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
+            bash tools/inbound/tests/trace-probes.sh
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inbound-logs
+          path: |
+            inbound-work/logs
+            inbound-work/traces
+            inbound-work/tailscale
+            inbound-work/results.tsv
+            inbound-work/summary.md
+            inbound-work/ctl/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Unit tests for the guest scripts
+        if: always()
+        run: |
+          sh tools/inbound/tests/unit.sh dash
+          sh tools/inbound/tests/unit.sh 'busybox sh'
