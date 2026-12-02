@@ -87,6 +87,33 @@ static void memfd(void) {
     CHECK(syscall(SYS_memfd_create, "x", 0x100) == -1 && errno == EINVAL);
 }
 
+// A large sparse memfd mapping costs only the pages written through it.
+static void memfd_sparse(void) {
+    long before = shmem_kb();
+    int fd = (int) syscall(SYS_memfd_create, "sparse", MFD_CLOEXEC);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    const size_t size = (size_t) 2 << 30;
+    CHECK(ftruncate(fd, (off_t) size) == 0);
+    char *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED);
+    if (p == MAP_FAILED) { close(fd); return; }
+    CHECK(p[12345] == 0 && p[size - 1] == 0);
+    p[0] = 1;
+    p[(1 << 20) + 5] = 2;
+    p[(1 << 20) + 6] = 3; // the same page again
+    long during = shmem_kb();
+    printf("  Shmem: %ld kB before, %ld kB with 2 GiB mapped and 2 pages written\n", before, during);
+    if (!native)
+        CHECK(during - before >= 8 && during - before <= 64);
+    char c = 0;
+    CHECK(pread(fd, &c, 1, (1 << 20) + 6) == 1 && c == 3);
+    CHECK(munmap(p, size) == 0);
+    close(fd);
+    if (!native)
+        CHECK(shmem_kb() <= before + 16);
+}
+
 static void names_and_flags(void) {
     CHECK(prctl(PR_SET_NAME, "worker-1") == 0);
     char name[16] = {0};
@@ -232,6 +259,7 @@ int main(void) {
     alarm(120); // a hang fails instead of holding the run
     printf("memfd:\n");
     memfd();
+    memfd_sparse();
     printf("prctl names and flags:\n");
     names_and_flags();
     printf("pdeathsig and subreaper:\n");

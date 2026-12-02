@@ -795,7 +795,8 @@ int pt_map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned flags)
 // Metadata flags that must be preserved across mprotect — they track
 // allocation type and state, not user-visible protection bits. A written page
 // keeps its contents, and so its charge, whatever its protection.
-#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY)
+#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY | \
+        P_FILE_TOUCH | P_FILE_TOUCHED)
 
 // The high bit serializes shared-backing upgrade claims. Debt below it is
 // owned by this allocation, never by individual aliases. Claim through host
@@ -1054,7 +1055,8 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
     unsigned flags = __atomic_load_n(&entry->flags, __ATOMIC_RELAXED);
     // An uncharged page is not writable here, so a read miss cannot hand out
     // a writable TLB entry and the first write still reaches mem_ptr.
-    if (type == MEM_WRITE && (!P_WRITABLE(flags) || anon_page_needs_charge(flags)))
+    if (type == MEM_WRITE && (!P_WRITABLE(flags) || anon_page_needs_charge(flags) ||
+            (flags & (P_FILE_TOUCH | P_FILE_TOUCHED)) == P_FILE_TOUCH))
         return NULL;
     return entry->data->data + entry->offset + PGOFFSET(addr);
 }
@@ -1372,6 +1374,23 @@ have_entry:
                     P_WRITABLE(entry->flags) && !anon_charge_first_write(entry)) {
                 charge_refused = true;
                 return NULL;
+            }
+        }
+        // First write through a mapping to a file page charged by the page
+        // (a memfd): the file charges it once, whatever maps it.
+        if (type == MEM_WRITE) {
+            entry = mem_pt(mem, page);
+            unsigned flags = entry != NULL ? __atomic_load_n(&entry->flags, __ATOMIC_RELAXED) : 0;
+            if ((flags & (P_FILE_TOUCH | P_FILE_TOUCHED)) == P_FILE_TOUCH && P_WRITABLE(flags)) {
+                struct fd *file = entry->data->fd;
+                uint64_t offset = entry->offset +
+                    (uint64_t) (entry->data->file_offset / real_page_size * real_page_size);
+                if (file != NULL && file->ops->charge_write != NULL &&
+                        file->ops->charge_write(file, offset) < 0) {
+                    charge_refused = true;
+                    return NULL;
+                }
+                __atomic_fetch_or(&entry->flags, P_FILE_TOUCHED, __ATOMIC_RELAXED);
             }
         }
         // Also invalidate ordinary writes to already-writable backing.

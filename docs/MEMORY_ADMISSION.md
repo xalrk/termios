@@ -87,7 +87,16 @@ relocates. A mapping of a large sparse file, written page by page, therefore
 stops at the cap with `SIGBUS` like anonymous memory. Admission debt for such
 a page stays on the mapping's backing until the whole backing is unmapped,
 and is counted per guest page rounded up to a host page, so on a 16 KiB host
-it is conservative by up to four times.
+it is conservative by up to four times. Under memory braking such a first
+write can therefore be refused: a program then gets `SIGBUS` at its first
+store to a page of a library's `.data` or `.got`, or of its own, where it
+used to run.
+
+A `memfd_create` file is a tmpfs file charged by the page as it is first
+written, by `write(2)` or through a shared mapping, and not for the whole
+length of a mapping: a large sparse memfd mapping costs only what is written
+into it. The pages stay charged until the file's last descriptor and mapping
+go, also when the file is made shorter.
 
 | Operation | Effect on the counter |
 |---|---|

@@ -132,6 +132,11 @@ struct pt_entry {
 // host copy, so it is charged on that write like a private anonymous page
 // (P_CHARGED), and released when it is unmapped.
 #define P_PRIVATE_COPY (1 << 8)
+// A shared page of a file charged by the page when first written (a memfd):
+// the first write through a mapping calls the file's charge_write, then
+// P_FILE_TOUCHED is set on the entry. No effect on anon_page_count.
+#define P_FILE_TOUCH (1 << 9)
+#define P_FILE_TOUCHED (1 << 10)
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages);
 page_t pt_find_hole(struct mem *mem, pages_t size);
