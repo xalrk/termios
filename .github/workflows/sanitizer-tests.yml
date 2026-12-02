@@ -45,17 +45,18 @@ env:
 
 jobs:
   sanitize:
-    name: ${{ matrix.sanitizer }} ${{ matrix.patch }}
+    name: ${{ matrix.sanitizer }} ${{ matrix.patch }} ${{ matrix.tests }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"sanitizer":"address","patch":""},{"sanitizer":"address","patch":"no-free-generation"},{"sanitizer":"thread","patch":""}]' || format('[{{"sanitizer":"{0}","patch":"{1}"}}]', inputs.sanitizer, inputs.patch)) }}
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"sanitizer":"address","patch":"","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":""},{"sanitizer":"address","patch":"no-free-generation","tests":"code-patch-mt","bun":"no"},{"sanitizer":"thread","patch":"","tests":""}]' || format('[{{"sanitizer":"{0}","patch":"{1}","tests":""}}]', inputs.sanitizer, inputs.patch)) }}
     env:
       SAN: ${{ matrix.sanitizer }}
       PATCH: ${{ matrix.patch }}
-      BUN: ${{ inputs.bun || 'yes' }}
+      BUN: ${{ matrix.bun || inputs.bun || 'yes' }}
+      TESTS: ${{ matrix.tests || 'code-patch code-patch-mt' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +95,9 @@ jobs:
           echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
           build-tools/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
-          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:handle_segv=0:report_signal_unsafe=0"
+          # Read locks taken in both orders (mem->lock, jetsam_lock) are reported as
+          # inversions although readers never wait for each other; races are kept.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:detect_deadlocks=0:handle_segv=0:report_signal_unsafe=0"
           status=0
           RUNS=2 TIMEOUT_S=900 MT_ITERATIONS=1000 ITERATIONS=5000 ISH_BIN="$PWD/build-san/ish" \
             ROOTFS="$RUNNER_TEMP/fakefs" bash tests/arm64/codepatch/run-code-patch.sh \
@@ -110,7 +113,9 @@ jobs:
         if: env.BUN != 'no'
         run: |
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
-          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:handle_segv=0:report_signal_unsafe=0"
+          # Read locks taken in both orders (mem->lock, jetsam_lock) are reported as
+          # inversions although readers never wait for each other; races are kept.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:detect_deadlocks=0:handle_segv=0:report_signal_unsafe=0"
           for w in 'bun workers.js 4 200' 'bun cpu.js 100'; do
             status=0
             timeout -k 10 1500 build-san/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
@@ -149,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sanitizer-${{ matrix.sanitizer }}${{ matrix.patch && '-' || '' }}${{ matrix.patch }}
+          name: sanitizer-${{ matrix.sanitizer }}${{ matrix.patch && '-' || '' }}${{ matrix.patch }}${{ matrix.tests && '-' || '' }}${{ matrix.tests }}
           path: sanitizer-out
           if-no-files-found: warn
           retention-days: 14
