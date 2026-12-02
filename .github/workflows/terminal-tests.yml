@@ -14,6 +14,7 @@ on:
       - 'app/TerminalPaste.h'
       - 'app/TerminalOutputBuffer.h'
       - 'app/TerminalBarLayout.h'
+      - 'app/TerminalColors.h'
       - 'app/terminal/**'
       - 'tests/terminal/**'
       - 'tools/xterm-classic/**'
