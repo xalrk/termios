@@ -87,8 +87,11 @@ t_statfs() { df $M | tail -n 1; }
 t_rename_within() { echo x > $M/r1 && $P rename $M/r1 $M/r2 && test -f $M/r2 && test ! -e $M/r1; }
 t_rename_replace() { echo old > $M/target && echo new > $M/target.tmp && $P rename $M/target.tmp $M/target && test "$(cat $M/target)" = new; }
 t_rename_dir() { mkdir $M/rd && echo 1 > $M/rd/x && $P rename $M/rd $M/rd2 && test "$(cat $M/rd2/x)" = 1; }
-t_rename_to_guest() { echo c > $M/c1 && $P rename $M/c1 $G/c1 && test "$(cat $G/c1)" = c; }
-t_rename_from_guest() { echo d > $G/c2 && $P rename $G/c2 $M/c2 && test "$(cat $M/c2)" = d; }
+# A mount is another file system: rename(2) across its edge fails with EXDEV
+# even on the same host volume, and mv copies instead.
+exdev() { r=$("$@" 2>&1); echo "$r"; case $r in *"errno 18"*) return 0 ;; esac; return 1; }
+t_rename_to_guest() { echo c > $M/c1 && exdev $P rename $M/c1 $G/c1 && mv $M/c1 $G/c1 && test "$(cat $G/c1)" = c && test ! -e $M/c1; }
+t_rename_from_guest() { echo d > $G/c2 && exdev $P rename $G/c2 $M/c2 && mv $G/c2 $M/c2 && test "$(cat $M/c2)" = d && test ! -e $G/c2; }
 t_rename_other_fs_to_guest() { echo e > $T/c3 && $P rename $T/c3 $G/c3; }
 t_rename_between_mounts() { echo f > $M/c4 && $P rename $M/c4 $T/c4; }
 t_mv_between_mounts() { echo g > $M/c5 && mv $M/c5 $T/c5 && test "$(cat $T/c5)" = g && test ! -e $M/c5 && echo moved; }

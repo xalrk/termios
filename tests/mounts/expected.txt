@@ -13,8 +13,8 @@ statfs ok df on the mount
 rename_within ok rename(2) inside the mount
 rename_replace ok rename(2) over an existing file (atomic save)
 rename_dir ok rename(2) of a directory with contents
-rename_to_guest ok rename(2) from the mount into the guest filesystem, same host filesystem
-rename_from_guest ok rename(2) from the guest filesystem into the mount, same host filesystem
+rename_to_guest ok rename(2) from the mount into the guest filesystem fails with EXDEV on the same host filesystem too; mv copies
+rename_from_guest ok rename(2) from the guest filesystem into the mount fails with EXDEV on the same host filesystem too; mv copies
 rename_other_fs_to_guest no rename(2) from a mount on another host filesystem fails with EXDEV
 rename_between_mounts no rename(2) between mounts on different host filesystems fails with EXDEV
 mv_between_mounts ok mv between mounts on different host filesystems copies
