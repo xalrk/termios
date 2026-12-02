@@ -167,7 +167,7 @@ jobs:
           mkdir -p build/app-compile
           status=0
           for sdk in iphoneos iphonesimulator; do
-            for f in app/HostBus.m app/HostBusAgent.m app/HostBusClipboard.m app/HostBusCore.c \
+            for f in app/HostBus.m app/HostBusAgent.m app/HostBusClipboard.m app/HostBusVerify.m app/HostBusCore.c \
                 app/HostBusAgentProto.c app/GuestPolicyCore.c; do
               lang=(); case "$f" in *.m) lang=(-fobjc-arc -fmodules) ;; esac
               echo "== $sdk $f"
@@ -178,6 +178,10 @@ jobs:
                 -I. -Iapp -c "$f" -o "build/app-compile/$sdk-$(basename "$f").o" 2>&1 | tee -a build/app-compile/log.txt \
                 || status=1
             done
+            echo "== $sdk app/HostBusEd25519.swift"
+            xcrun --sdk "$sdk" swiftc -target "$target" -parse-as-library -warnings-as-errors -emit-object \
+              -o "build/app-compile/$sdk-HostBusEd25519.o" app/HostBusEd25519.swift 2>&1 | tee -a build/app-compile/log.txt \
+              || status=1
           done
           # Device keys: Secure Enclave with a passcode-bound access class. The
           # simulator build has the software-key path instead, never the device.
@@ -193,3 +197,16 @@ jobs:
             status=1
           fi
           exit $status
+
+      - name: Session-bind host signatures against real vectors (macOS Security and CryptoKit)
+        run: |
+          set -e
+          mkdir -p build/verify
+          xcrun swiftc -parse-as-library -emit-object -o build/verify/ed25519.o app/HostBusEd25519.swift
+          for f in app/HostBusVerify.m tests/arm64/hostbus/verify-unit.m; do
+            clang -fobjc-arc -fmodules -Wall -Wextra -Werror -I. -Iapp -c "$f" -o "build/verify/$(basename "$f").o"
+          done
+          clang -Wall -Wextra -Werror -Wno-missing-field-initializers -I. -Iapp -c app/HostBusCore.c \
+            -o build/verify/HostBusCore.o
+          xcrun swiftc build/verify/*.o -framework Foundation -framework Security -o build/verify/verify-unit
+          build/verify/verify-unit
