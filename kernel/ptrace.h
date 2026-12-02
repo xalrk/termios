@@ -21,6 +21,9 @@
 
 #define PTRACE_EVENT_FORK_ 1
 
+#define PTRACE_O_TRACESYSGOOD_ 0x01
+#define PTRACE_O_EXITKILL_ 0x100000
+
 struct user_regs_struct_ {
     dword_t ebx;
     dword_t ecx;

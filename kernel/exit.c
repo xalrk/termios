@@ -83,11 +83,31 @@ extern void arm64_fusion_stats_dump_if_enabled(void);
 extern void arm64_block_stats_dump_if_enabled(void);
 #endif
 
+// Caller holds pids_lock. Another live thread of the process, else the
+// nearest ancestor process marked with PR_SET_CHILD_SUBREAPER, else init.
 static struct task *find_new_parent(struct task *task) {
     struct task *new_parent;
     list_for_each_entry(&task->group->threads, new_parent, group_links) {
         if (!new_parent->exiting)
             return new_parent;
+    }
+    struct task *ancestor = task->group->leader != NULL ? task->group->leader->parent : NULL;
+    for (unsigned depth = 0; ancestor != NULL && depth < 4096; depth++) {
+        if (ancestor->pid == 1)
+            break;
+        if (ancestor->group != NULL && ancestor->group->child_subreaper && !ancestor->exiting &&
+                !ancestor->group->doing_group_exit) {
+            // A live thread of that process.
+            list_for_each_entry(&ancestor->group->threads, new_parent, group_links) {
+                if (!new_parent->exiting)
+                    return new_parent;
+            }
+        }
+        struct task *next = ancestor->group != NULL && ancestor->group->leader != NULL ?
+            ancestor->group->leader->parent : ancestor->parent;
+        if (next == ancestor)
+            break;
+        ancestor = next;
     }
     return pid_get_task(1);
 }
@@ -210,6 +230,18 @@ noreturn void do_exit(int status) {
         child->parent = new_parent;
         list_remove(&child->siblings);
         list_add(&new_parent->children, &child->siblings);
+        // As on Linux: the parent thread is gone, whoever adopts the child.
+        if (child->pdeathsig != 0)
+            send_process_signal_locked(child, child->pdeathsig, SIGINFO_NIL);
+        // PTRACE_O_EXITKILL: a tracee does not outlive its tracer. One held
+        // in a signal-delivery stop is let go, to take the SIGKILL.
+        if (child->ptrace.traced && (child->ptrace.options & PTRACE_O_EXITKILL_)) {
+            lock(&child->ptrace.lock);
+            child->ptrace.stopped = false;
+            notify(&child->ptrace.cond);
+            unlock(&child->ptrace.lock);
+            send_process_signal_locked(child, SIGKILL_, SIGINFO_NIL);
+        }
     }
 
     if (exit_tgroup(current)) {

@@ -619,15 +619,18 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
     if (err < 0)
         return err;
 
-    // setuid/setgid
-    if (stat.mode & S_ISUID) {
+    // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set
+    bool raise = !current->no_new_privs;
+    if (raise && (stat.mode & S_ISUID)) {
         current->suid = current->euid;
         current->euid = stat.uid;
     }
-    if (stat.mode & S_ISGID) {
+    if (raise && (stat.mode & S_ISGID)) {
         current->sgid = current->egid;
         current->egid = stat.gid;
     }
+    // A new program is dumpable again, as on Linux, unless it raised its ids.
+    current->group->not_dumpable = raise && (stat.mode & (S_ISUID | S_ISGID));
 
     // save current->comm
     lock(&current->general_lock);

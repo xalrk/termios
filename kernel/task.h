@@ -80,7 +80,14 @@ struct task {
         int signal;
         struct siginfo_ info;
         int trap_event;
+        unsigned options; // PTRACE_SETOPTIONS (only PTRACE_O_EXITKILL acts)
     } ptrace;
+    // prctl(PR_SET_PDEATHSIG): sent when the parent thread exits; not
+    // inherited by fork (locked by pids_lock)
+    int pdeathsig;
+    // prctl(PR_SET_NO_NEW_PRIVS): exec ignores set-user and set-group ID
+    // bits; inherited by fork and kept across exec, never cleared
+    bool no_new_privs;
 
     // locked by pids_lock
     struct task *parent;
@@ -226,6 +233,11 @@ struct tgroup {
     //
     // TODO locking
     bool doing_group_exit;
+    // prctl(PR_SET_DUMPABLE): kept across fork, reset by exec
+    bool not_dumpable;
+    // prctl(PR_SET_CHILD_SUBREAPER): orphaned descendants are given to this
+    // process instead of init; not inherited by fork (pids_lock)
+    bool child_subreaper;
     dword_t group_exit_code;
 
     struct rusage_ children_rusage;
