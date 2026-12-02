@@ -8,6 +8,8 @@
 // TLS/trampoline definitions come from the candidate archives, matching its
 // optional native frame ABI; do not duplicate them in this host fixture.
 
+extern void fiber_ret(void); // gadget code (entry.S)
+
 static void one_case(int sig, bool write_fault, bool precise) {
     struct fiber_frame frame = {0};
     const addr_t saved = 0x10001234, fallback = 0x20005678;
@@ -84,6 +86,13 @@ static void one_case(int sig, bool write_fault, bool precise) {
     mc=untouched_mc;
 #endif
 #endif
+    // Gadget replay trusts x1 only in gadget code: a fault in C code that a
+    // gadget called (x1 is an argument there) is left alone.
+    host_ctx_aarch64_set_pc(&uc, (uintptr_t) one_case);
+    assert(ish_native_fault_recover(sig, &info, &uc, 1) == ISH_FAULT_UNHANDLED);
+    assert(!memcmp(&frame, &untouched_frame, sizeof(frame)));
+    host_ctx_aarch64_set_pc(&uc, (uintptr_t) fiber_ret);
+    assert(ish_pc_in_gadgets((uintptr_t) fiber_ret) && !ish_pc_in_gadgets((uintptr_t) one_case));
     crash_handler(sig, &info, &uc);
     in_jit = 0;
     // The handler normally unblocks its signal before returning to a

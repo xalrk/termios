@@ -284,6 +284,81 @@ if command -v python3 >/dev/null 2>&1; then
     result INFO tcgetattr "TCGETS on the session terminal: $attrs"
 fi
 
+# A kernel copy and a futex word in a shared mapping past the end of its
+# 1-byte file: the host faults there; the app must recover (EFAULT) instead
+# of ending (platform/native_fault_app.c).
+if command -v python3 >/dev/null 2>&1; then
+    past=$(python3 - "$WORK/past-eof" <<'PY' 2>&1
+import ctypes, errno, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+os.write(f, b"x")
+p = libc.mmap(None, 65536, 3, 1, f, 0)  # PROT_READ|PROT_WRITE, MAP_SHARED
+z = os.open("/dev/zero", os.O_RDONLY)
+try:
+    os.readv(z, [(ctypes.c_char * 1).from_address(p + 32768)])
+    read = "no error"
+except OSError as e:
+    read = errno.errorcode.get(e.errno, str(e.errno))
+class timespec(ctypes.Structure):
+    _fields_ = [("s", ctypes.c_long), ("ns", ctypes.c_long)]
+ctypes.set_errno(0)
+r = libc.syscall(98, ctypes.c_void_p(p + 32768), 0, 0, ctypes.byref(timespec(0, 1000000)))  # futex WAIT
+futex = errno.errorcode.get(ctypes.get_errno(), "no error") if r < 0 else "no error"
+print("read %s futex %s" % (read, futex))
+PY
+)
+    if [ "$past" = "read EFAULT futex EFAULT" ]; then
+        result PASS past-eof-fault "$past, and the app is still running"
+    else
+        result FAIL past-eof-fault "$past (want read EFAULT futex EFAULT)"
+    fi
+else
+    result SKIP past-eof-fault "needs python3 from the network stage"
+fi
+
+# Guest code's own load and store (the interpreter's gadgets) on a page wholly
+# past the end of a writable over-length shared mapping: SIGBUS in a child,
+# as on Linux, and the app keeps running. A read-only one reads zeros there
+# in the app (fs/real.c), as it did before.
+if command -v python3 >/dev/null 2>&1; then
+    past=$(python3 - "$WORK/past-eof-gadget" <<'PY' 2>&1
+import ctypes, os, signal, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+os.write(f, b"x")
+out = []
+for name, prot, store in (("ro-load", 1, False), ("rw-load", 3, False), ("rw-store", 3, True)):
+    p = libc.mmap(None, 65536, prot, 1, f, 0)  # MAP_SHARED
+    pid = os.fork()
+    if pid == 0:
+        if store:
+            ctypes.memmove(p + 32768, b"y", 1)
+            os._exit(0)
+        os._exit(1 + ctypes.string_at(p + 32768, 1)[0])
+    _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGBUS:
+        out.append("%s SIGBUS" % name)
+    elif os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1:
+        out.append("%s zeros" % name)
+    else:
+        out.append("%s status %#x" % (name, status))
+print(", ".join(out))
+PY
+)
+    if [ "$past" = "ro-load zeros, rw-load SIGBUS, rw-store SIGBUS" ]; then
+        result PASS past-eof-gadget "$past, and the app is still running"
+    else
+        result FAIL past-eof-gadget "$past (want zeros for the read-only map, SIGBUS for the writable one)"
+    fi
+else
+    result SKIP past-eof-gadget "needs python3 from the network stage"
+fi
+
 # ---------------------------------------------------------------------------
 stage cmd "guest commands"
 

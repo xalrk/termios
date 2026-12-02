@@ -136,16 +136,14 @@ int_t sys_memfd_create(addr_t name_addr, uint_t flags) {
     STRACE("memfd_create(\"%s\", %#x)", name_addr ? name : "", flags);
     if (flags & ~(MFD_CLOEXEC_ | MFD_ALLOW_SEALING_))
         return _EINVAL;
-    int host_fd = platform_create_shared_memory_fd(0);
-    if (host_fd < 0)
-        return errno_map();
-    struct fd *fd = adhoc_fd_create(&realfs_fdops);
-    if (fd == NULL) {
-        close(host_fd);
-        return _ENOMEM;
-    }
-    fd->real_fd = host_fd;
-    fd->stat.mode = S_IFREG | 0600;
+    if (name_addr == 0)
+        return _EFAULT;
+    if (strlen(name) > 249) // Linux: at most 249 bytes
+        return _EINVAL;
+    // A tmpfs file: resizable, mappable, and its pages charged like tmpfs.
+    struct fd *fd = tmpfs_memfd_create(name);
+    if (IS_ERR(fd))
+        return PTR_ERR(fd);
     return f_install(fd, (flags & MFD_CLOEXEC_) ? O_CLOEXEC_ : 0);
 }
 
@@ -824,12 +822,20 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
 dword_t sys_getcwd(addr_t buf_addr, dword_t size) {
     STRACE("getcwd(%#x, %#x)", buf_addr, size);
     lock(&current->fs->lock);
-    struct fd *wd = current->fs->pwd;
-    char pwd[MAX_PATH + 1];
-    int err = generic_getpath(wd, pwd);
+    struct fd *wd = fd_retain(current->fs->pwd);
     unlock(&current->fs->lock);
+    // Inside a chroot, from its root; a directory outside it is shown, as
+    // Linux does, as "(unreachable)" before its full path.
+    char pwd[MAX_PATH + 1 + sizeof("(unreachable)")];
+    bool outside;
+    int err = generic_getpath_seen(wd, pwd, &outside);
+    fd_close(wd);
     if (err < 0)
         return err;
+    if (outside) {
+        memmove(pwd + strlen("(unreachable)"), pwd, strlen(pwd) + 1);
+        memcpy(pwd, "(unreachable)", strlen("(unreachable)"));
+    }
 
     if (strlen(pwd) + 1 > size)
         return _ERANGE;

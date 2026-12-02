@@ -139,12 +139,38 @@ void tlb_free(struct tlb *tlb) {
     free(tlb);
 }
 
+// The host pointer for a helper's access to guest memory, or NULL with
+// segfault_addr set when the page is unmapped or has no host memory under
+// it (a page of a file mapping past the file's end, or of a file truncated
+// meanwhile). The page is probed with ish_fetch_u32, one load whose fault
+// is fixed up by exact PC, so the access that follows does not fault on the
+// host: a load more per call, no recovery point to arm, and nothing around
+// the translation (tlb_handle_miss, which may hold mem->lock). A truncation
+// between the probe and the access is not covered.
+static bool helper_backed(struct tlb *tlb, addr_t addr, const void *ptr) {
+    uint32_t word;
+    if (ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &word))
+        return true;
+    tlb->segfault_addr = addr;
+    return false;
+}
+
+static inline void *helper_read_ptr(struct tlb *tlb, addr_t addr) {
+    void *ptr = __tlb_read_ptr(tlb, addr);
+    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
+}
+
+static inline void *helper_write_ptr(struct tlb *tlb, addr_t addr) {
+    void *ptr = __tlb_write_ptr(tlb, addr);
+    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
+}
+
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
-    char *ptr1 = __tlb_read_ptr(tlb, addr);
+    char *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL)
         return false;
-    char *ptr2 = __tlb_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+    char *ptr2 = helper_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
     if (ptr2 == NULL)
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
@@ -159,11 +185,11 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned s
 // gap. Translate both again until neither miss saw the mappings change.
 static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr2) {
     for (int attempt = 0; ; attempt++) {
-        *ptr1 = __tlb_write_ptr(tlb, addr);
+        *ptr1 = helper_write_ptr(tlb, addr);
         if (*ptr1 == NULL)
             return false;
         uint64_t changes = tlb->mem_changes;
-        *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+        *ptr2 = helper_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
         if (*ptr2 == NULL)
             return false;
         if (tlb->mem_changes == changes || attempt >= 8)
@@ -186,7 +212,7 @@ bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, uns
 bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     if (part1 >= size) {
-        char *ptr1 = __tlb_write_ptr(tlb, addr);
+        char *ptr1 = helper_write_ptr(tlb, addr);
         if (ptr1 == NULL)
             return false;
         memset(ptr1, 0, size);
@@ -306,7 +332,7 @@ __no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
         // Unaligned - read each byte separately (little-endian)
         uint64_t result = 0;
         for (int i = 0; i < 8; i++) {
-            void *ptr = __tlb_read_ptr(tlb, addr + i);
+            void *ptr = helper_read_ptr(tlb, addr + i);
             if (ptr == NULL) {
                 return -1;
             }
@@ -316,7 +342,7 @@ __no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
         return 0;
     }
 
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;  // segfault_addr already set by tlb_handle_miss
     }
@@ -325,7 +351,7 @@ __no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
 }
 
 __no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -334,7 +360,7 @@ __no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
 }
 
 __no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -343,7 +369,7 @@ __no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
 }
 
 __no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -353,7 +379,7 @@ __no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
 
 // Sign-extending load functions
 __no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -362,7 +388,7 @@ __no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
 }
 
 __no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -371,7 +397,7 @@ __no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
 }
 
 __no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -380,7 +406,7 @@ __no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
 }
 
 __no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -389,7 +415,7 @@ __no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
 }
 
 __no_instrument int c_load8_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -403,7 +429,7 @@ __no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
     if ((addr & 7) != 0) {
         // Unaligned - write each byte separately (little-endian)
         for (int i = 0; i < 8; i++) {
-            void *ptr = __tlb_write_ptr(tlb, addr + i);
+            void *ptr = helper_write_ptr(tlb, addr + i);
             if (ptr == NULL) {
                 return -1;
             }
@@ -412,7 +438,7 @@ __no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
         return 0;
     }
 
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;  // segfault_addr already set
     }
@@ -421,7 +447,7 @@ __no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
 }
 
 __no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -430,7 +456,7 @@ __no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
 }
 
 __no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -439,7 +465,7 @@ __no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
 }
 
 __no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -475,7 +501,7 @@ __no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value,
     if (old_out == NULL)
         return -1;
 
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -556,7 +582,7 @@ __no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected
         return -1;
 
     // Get writable host pointer (CAS needs both read and write)
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -605,7 +631,7 @@ __no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected
 __no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr,
                                uint64_t expected_val, uint64_t new_val,
                                uint32_t size) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -644,11 +670,11 @@ __no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr,
 static lock_t pair_atomic_lock = LOCK_INITIALIZER;
 
 __no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
-    void *ptr1 = __tlb_read_ptr(tlb, addr);
+    void *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_read_ptr(tlb, addr + 8);
+    void *ptr2 = helper_read_ptr(tlb, addr + 8);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -659,11 +685,11 @@ __no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64
 }
 
 __no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
-    void *ptr1 = __tlb_read_ptr(tlb, addr);
+    void *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_read_ptr(tlb, addr + 4);
+    void *ptr2 = helper_read_ptr(tlb, addr + 4);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -673,11 +699,11 @@ __no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32
 }
 
 __no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
-    void *ptr1 = __tlb_write_ptr(tlb, addr);
+    void *ptr1 = helper_write_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_write_ptr(tlb, addr + 8);
+    void *ptr2 = helper_write_ptr(tlb, addr + 8);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -687,11 +713,11 @@ __no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_
 }
 
 __no_instrument int c_stp32(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
-    void *ptr1 = __tlb_write_ptr(tlb, addr);
+    void *ptr1 = helper_write_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_write_ptr(tlb, addr + 4);
+    void *ptr2 = helper_write_ptr(tlb, addr + 4);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -706,7 +732,7 @@ __no_instrument int c_stxp_pair(struct tlb *tlb, addr_t addr,
                                 uint64_t expected_lo, uint64_t expected_hi,
                                 uint64_t new_lo, uint64_t new_hi,
                                 uint32_t size) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -749,8 +775,8 @@ __no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr,
 
     lock(&pair_atomic_lock);
     if (size == 2) {
-        void *ptr1 = __tlb_write_ptr(tlb, addr);
-        void *ptr2 = __tlb_write_ptr(tlb, addr + 4);
+        void *ptr1 = helper_write_ptr(tlb, addr);
+        void *ptr2 = helper_write_ptr(tlb, addr + 4);
         if (ptr1 != NULL && ptr2 != NULL) {
             uint32_t expected_lo = (uint32_t)*old_lo;
             uint32_t expected_hi = (uint32_t)*old_hi;
@@ -765,8 +791,8 @@ __no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr,
             result = 0;
         }
     } else if (size == 3) {
-        void *ptr1 = __tlb_write_ptr(tlb, addr);
-        void *ptr2 = __tlb_write_ptr(tlb, addr + 8);
+        void *ptr1 = helper_write_ptr(tlb, addr);
+        void *ptr2 = helper_write_ptr(tlb, addr + 8);
         if (ptr1 != NULL && ptr2 != NULL) {
             uint64_t expected_lo = *old_lo;
             uint64_t expected_hi = *old_hi;
@@ -804,7 +830,7 @@ __no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *t
     uint8_t buf[64];
     if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
         // Fast path: entire access fits within one page
-        char *ptr = __tlb_read_ptr(tlb, addr);
+        char *ptr = helper_read_ptr(tlb, addr);
         if (ptr == NULL) return -1;
         memcpy(buf, ptr, total_bytes);
     } else {
@@ -849,7 +875,7 @@ __no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *
 
     // Write all bytes to guest memory (bulk write via host pointer)
     if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
-        char *ptr = __tlb_write_ptr(tlb, addr);
+        char *ptr = helper_write_ptr(tlb, addr);
         if (ptr == NULL) return -1;
         memcpy(ptr, buf, total_bytes);
     } else {

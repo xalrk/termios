@@ -56,6 +56,7 @@ help:
 	@echo "  make test-arm64-proc-zombie        Run /proc for a zombie: listed, stat and status with state Z"
 	@echo "  make test-arm64-short-read         Run short reads: no byte past the count read reaches the guest"
 	@echo "  make test-arm64-tmpfs-limits       Run tmpfs size limit and memory accounting"
+	@echo "  make test-arm64-private-file-charge Run charging of written private file pages"
 	@echo "  make test-arm64-net-policy         Run the guest network policy: device services refused"
 	@echo "  make test-arm64-bind-links         Run host links in a bind-mounted folder: nothing leads out of it"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
@@ -313,6 +314,26 @@ test-arm64-exec-truncate: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-exec-truncate.sh
 
+.PHONY: test-arm64-cow-truncate
+test-arm64-cow-truncate: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-cow-truncate.sh
+
+.PHONY: test-arm64-etxtbsy
+test-arm64-etxtbsy: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-etxtbsy.sh
+
+.PHONY: test-arm64-session-stdio
+test-arm64-session-stdio: build-arm64-linux
+	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
+	bash tests/arm64/fs/run-session-stdio.sh
+
+.PHONY: test-arm64-chroot-paths
+test-arm64-chroot-paths: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-chroot-paths.sh
+
 .PHONY: test-arm64-pty-burst
 test-arm64-pty-burst: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
@@ -327,6 +348,11 @@ test-arm64-pty-kill: build-arm64-linux
 test-arm64-net-policy: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-net-policy.sh
+
+.PHONY: test-arm64-scm-rights
+test-arm64-scm-rights: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-scm-rights.sh
 
 .PHONY: test-arm64-tmpfs-limits
 test-arm64-tmpfs-limits: build-arm64-linux
@@ -343,6 +369,11 @@ test-arm64-uname-release: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-uname-release.sh
 
+.PHONY: test-arm64-memfd-prctl
+test-arm64-memfd-prctl: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-memfd-prctl.sh
+
 .PHONY: test-arm64-proc-zombie
 test-arm64-proc-zombie: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
@@ -352,6 +383,11 @@ test-arm64-proc-zombie: build-arm64-linux
 test-arm64-proc-status: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-proc-status.sh
+
+.PHONY: test-arm64-lock-bench
+test-arm64-lock-bench: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/threads/run-lock-bench.sh
 
 .PHONY: test-arm64-thread-churn
 test-arm64-thread-churn: build-arm64-linux
@@ -390,6 +426,17 @@ test-arm64-anon-commit: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/memory/run-anon-commit.sh
+
+.PHONY: test-arm64-private-file-charge
+test-arm64-private-file-charge: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	./tests/arm64/memory/run-private-file-charge.sh
+
+.PHONY: test-arm64-helper-fault
+test-arm64-helper-fault: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/memory/run-helper-fault.sh
 
 .PHONY: test-arm64-range-cost
 test-arm64-range-cost: build-arm64-linux $(DEBIAN_ROOTFS_DIR)

@@ -20,6 +20,10 @@ bool sock_device_services_allowed(void);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);
+// Releases messages in flight that only sockets in flight could receive
+// (fs/sock.c); fd_close calls it.
+void sock_scm_collect(void);
+extern const struct fd_ops socket_fdops;
 
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol);
 int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len);
@@ -109,8 +113,20 @@ struct cmsghdr64_ {
         ? NULL : (struct cmsghdr64_ *)CMSG_NEXT64_(cmsg))
 #endif
 
+// Guest descriptors passed with one message (fs/sock.c, scm_sweep).
 struct scm {
-    struct list queue;
+    struct list link;   // on the list of descriptors in flight
+    // The sending process, and the receiving socket when it is known (a
+    // socket pair or a connected stream): no reference; taken and published
+    // under peer_lock and scm_lock together, and cleared, with both held,
+    // when that socket closes (fs/sock.c).
+    pid_t_ sender;
+    struct fd *receiver;
+    uint64_t id;        // unique, to find it again after the host send
+    bool sending;       // the host send has not returned yet (scm_lock)
+    dev_t dev;          // identity of the host descriptor that names them
+    ino_t ino;
+    int keep;           // the other end of that pipe, or -1
     unsigned num_fds;
     struct fd *fds[];
 };
@@ -192,6 +208,7 @@ static inline int sock_type_to_real(int type, int protocol) {
 #define MSG_EOR_    0x80
 #define MSG_WAITALL_ 0x100
 #define MSG_ERRQUEUE_ 0x2000
+#define MSG_CMSG_CLOEXEC_ 0x40000000
 
 static inline int sock_flags_to_real(int fake) {
     int real = 0;

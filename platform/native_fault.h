@@ -1,6 +1,7 @@
 #ifndef ISH_NATIVE_FAULT_H
 #define ISH_NATIVE_FAULT_H
 #include <setjmp.h>
+#include <stddef.h>
 #include <signal.h>
 // Called only from an installed SA_SIGINFO adapter, on the faulting thread.
 // No handler installation, allocation, locks or signal-mask changes here.
@@ -21,8 +22,27 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 // return at once.
 #include <stdbool.h>
 bool ish_user_copy_fault_recover(int sig, void *context);
-extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
-// Install once before starting guest threads. Preserve the previous policy for
-// non-native faults; unmatched native faults terminate instead of replaying.
+// Whether a host PC lies in the gadget code section (gadgets.h GADGET_TEXT).
+#include <stdint.h>
+bool ish_pc_in_gadgets(uintptr_t pc);
+// The calling thread's armed recovery point, or NULL (a thread-local; the
+// handler reads it only on threads that have armed one: platform/
+// native_fault.c).
+extern __thread sigjmp_buf *volatile ish_copy_recovery;
+extern __thread bool ish_copy_recovery_marked;
+void ish_copy_recovery_mark(void);
+static inline sigjmp_buf *ish_copy_recovery_get(void) {
+    return ish_copy_recovery;
+}
+static inline void ish_copy_recovery_set(sigjmp_buf *env) {
+    if (__builtin_expect(!ish_copy_recovery_marked, 0) && env != NULL)
+        ish_copy_recovery_mark();
+    ish_copy_recovery = env;
+}
+// Install once before starting guest threads, in every aarch64 app build.
+// Preserve the previous policy for other faults; unmatched native faults
+// terminate. Without ISH_JIT, kernel copies, the fetch probe and faults in
+// gadget code while a block runs are recovered (gadget replay, as in the
+// CLI); with it, only exact native checkpoints, as before.
 int ish_app_native_fault_install(void);
 #endif

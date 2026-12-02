@@ -64,6 +64,15 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low 
 
 .extern fiber_exit
 
+// Gadget code goes in a section of its own, so that the fault handler can
+// tell a fault in a gadget (where _cpu is x1) from one in C code that a
+// gadget called (platform/native_fault.c, ish_pc_in_gadgets).
+#ifdef __APPLE__
+#define GADGET_TEXT .section __TEXT,__ish_gadgets,regular,pure_instructions
+#else
+#define GADGET_TEXT .section ish_gadgets,"ax",%progbits
+#endif
+
 .macro .gadget name
     .global NAME(gadget_\()\name)
     .align 4

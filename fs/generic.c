@@ -55,6 +55,18 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (err < 0)
         return ERR_PTR(err);
     struct mount *mount = find_mount_and_trim_path(path);
+    // A running program's file is not truncated on open (ETXTBSY). Checked
+    // before the open, which would truncate it; other opens for writing are
+    // checked below, once the inode is known.
+    bool for_writing = (flags & (O_WRONLY_ | O_RDWR_)) && !(flags & O_PATH_);
+    if (for_writing && (flags & O_TRUNC_) && mount->fs->stat != NULL) {
+        struct statbuf existing;
+        if (mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
+                inode_is_executing(mount, existing.inode)) {
+            mount_release(mount);
+            return ERR_PTR(_ETXTBSY);
+        }
+    }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
@@ -123,6 +135,9 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     err = _EISDIR;
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
         goto error;
+    err = _ETXTBSY;
+    if (for_writing && S_ISREG(fd->type) && inode_is_executing(mount, stat.inode))
+        goto error;
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
@@ -166,6 +181,55 @@ int generic_getpath(struct fd *fd, char *buf) {
     memcpy(buf, fd->mount->point, strlen(fd->mount->point));
     if (buf[0] == '\0')
         strcpy(buf, "/");
+    return 0;
+}
+
+int current_root_path(char *out) {
+    out[0] = '\0';
+    if (current == NULL || current->fs == NULL)
+        return 0;
+    lock(&current->fs->lock);
+    struct fd *root = current->fs->root != NULL ? fd_retain(current->fs->root) : NULL;
+    unlock(&current->fs->lock);
+    if (root == NULL)
+        return 0;
+    int err = generic_getpath(root, out);
+    fd_close(root);
+    if (err < 0) {
+        out[0] = '\0';
+        return err;
+    }
+    if (strcmp(out, "/") == 0)
+        out[0] = '\0';
+    return 0;
+}
+
+bool path_strip_root(char *path, const char *root) {
+    size_t n = strlen(root);
+    if (path[0] != '/')
+        return false;
+    if (n == 0)
+        return true;
+    if (strncmp(path, root, n) != 0 || (path[n] != '\0' && path[n] != '/'))
+        return false;
+    if (path[n] == '\0')
+        strcpy(path, "/");
+    else
+        memmove(path, path + n, strlen(path + n) + 1);
+    return true;
+}
+
+int generic_getpath_seen(struct fd *fd, char *buf, bool *outside) {
+    if (outside != NULL)
+        *outside = false;
+    int err = generic_getpath(fd, buf);
+    if (err < 0 || buf[0] != '/')
+        return err;
+    char root[MAX_PATH];
+    if (current_root_path(root) < 0 || root[0] == '\0')
+        return 0;
+    if (!path_strip_root(buf, root) && outside != NULL)
+        *outside = true;
     return 0;
 }
 
@@ -320,7 +384,12 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
     err = _EPERM;
-    if (mount->fs->setattr)
+    struct statbuf existing;
+    if (attr.type == attr_size && mount->fs->stat != NULL &&
+            mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
+            inode_is_executing(mount, existing.inode))
+        err = _ETXTBSY; // truncate() of a running program's file
+    else if (mount->fs->setattr)
         err = mount->fs->setattr(mount, path, attr);
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);

@@ -9,7 +9,7 @@
 
 #include "gadgets.h"
 
-.text
+GADGET_TEXT
 
 // Mach-O uses GOTPAGE relocations; ELF uses GOT relocations (also PIC-safe).
 .macro sha512_check name

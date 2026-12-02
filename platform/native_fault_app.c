@@ -12,7 +12,13 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 #endif
 }
 
-#if defined(ISH_JIT) && defined(__aarch64__)
+// The handler is installed in every aarch64 app build (AppDelegate -boot).
+// It recovers what is inert unless it matches: a kernel copy's armed
+// per-thread recovery point, the exact-PC fix-up of the ish_fetch_u32 probe
+// (ish_user_copy_fault_recover), and, without the native JIT, a fault in
+// gadget code while a block runs (gadget replay, as in the CLI). Every other
+// fault goes to the previous handler or the default action.
+#if defined(__aarch64__)
 static struct sigaction previous_segv, previous_bus;
 static pthread_once_t install_once = PTHREAD_ONCE_INIT;
 static int install_error;
@@ -33,7 +39,15 @@ static void default_fault(int sig, const siginfo_t *info) {
 static void app_fault_handler(int sig, siginfo_t *info, void *context) {
     if (ish_user_copy_fault_recover(sig, context))
         return;
+#ifdef ISH_JIT
     enum ish_fault_result result = ish_app_native_fault_recover(sig, info, context);
+#else
+    // A gadget's own load or store (a mapped page past a file's end):
+    // replayed into a guest fault as in the command-line build. Only for a
+    // PC in the gadget section, where x1 is the cpu frame, and while a block
+    // runs (in_jit); anything else is left to the previous handler.
+    enum ish_fault_result result = ish_native_fault_recover(sig, info, context, 1);
+#endif
     if (result == ISH_FAULT_REDIRECTED)
         return;
     const struct sigaction *previous = sig == SIGBUS ? &previous_bus : &previous_segv;
@@ -84,7 +98,7 @@ static void install_handler(void) {
 #endif
 
 int ish_app_native_fault_install(void) {
-#if defined(ISH_JIT) && defined(__aarch64__)
+#if defined(__aarch64__)
     int error = pthread_once(&install_once, install_handler);
     if (error || install_error) {
         errno = error ? error : install_error;

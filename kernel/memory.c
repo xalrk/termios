@@ -795,7 +795,8 @@ int pt_map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned flags)
 // Metadata flags that must be preserved across mprotect — they track
 // allocation type and state, not user-visible protection bits. A written page
 // keeps its contents, and so its charge, whatever its protection.
-#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED)
+#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY | \
+        P_FILE_TOUCH | P_FILE_TOUCHED)
 
 // The high bit serializes shared-backing upgrade claims. Debt below it is
 // owned by this allocation, never by individual aliases. Claim through host
@@ -1054,7 +1055,8 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
     unsigned flags = __atomic_load_n(&entry->flags, __ATOMIC_RELAXED);
     // An uncharged page is not writable here, so a read miss cannot hand out
     // a writable TLB entry and the first write still reaches mem_ptr.
-    if (type == MEM_WRITE && (!P_WRITABLE(flags) || anon_page_needs_charge(flags)))
+    if (type == MEM_WRITE && (!P_WRITABLE(flags) || anon_page_needs_charge(flags) ||
+            (flags & (P_FILE_TOUCH | P_FILE_TOUCHED)) == P_FILE_TOUCH))
         return NULL;
     return entry->data->data + entry->offset + PGOFFSET(addr);
 }
@@ -1087,7 +1089,28 @@ bool mem_take_charge_refusal(void) {
 // Several threads may race here: each reserves a page, and only the one that
 // sets P_CHARGED keeps it. A loser refunds at once, so the counter is exact
 // after the race; during it, it can be high by one page per racing thread.
+//
+// A private file page (P_PRIVATE_COPY) gets its host memory only now, when
+// the host copies it for the write: it also goes through memory admission,
+// and the debt stays on its backing until the backing is unmapped, as for
+// anonymous backing.
 static bool anon_charge_first_write(struct pt_entry *entry) {
+    if (__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_PRIVATE_COPY) {
+        struct ish_memory_ticket ticket = {0};
+        if (!ish_memory_reserve_ticket(1, PAGE_SIZE, &ticket)) {
+            if (__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_CHARGED)
+                return true;
+            if (g_trace_faults)
+                printk("LAZYDIAG first write to a private file page refused: anon_pages=%ld\n",
+                    lazydiag_anon_pages());
+            return false;
+        }
+        unsigned old = __atomic_fetch_or(&entry->flags, P_CHARGED, __ATOMIC_RELAXED);
+        uint64_t debt = anon_pages_finish_ticket(&ticket, !(old & P_CHARGED));
+        if (debt)
+            atomic_fetch_add(&entry->data->policy_bytes, debt);
+        return true;
+    }
 #if ANON_MMAP_LIMIT_PAGES > 0
     if (!anon_pages_reserve(1)) {
         // Another thread may be charging this very page with the last one.
@@ -1309,7 +1332,7 @@ have_entry:
                 // charged. A charged original hands its charge over when
                 // pt_map_accounted unmaps it; an uncharged one needs a new page.
                 bool precharged = false;
-                if (flags & P_ANONYMOUS) {
+                if (flags & (P_ANONYMOUS | P_PRIVATE_COPY)) {
                     precharged = !(flags & P_CHARGED);
                     flags |= P_CHARGED;
                 }
@@ -1325,8 +1348,19 @@ have_entry:
                     failed = copy == MAP_FAILED;
                 }
                 if (!failed) {
-                    memcpy(copy, (char *)entry->data->data + entry->offset, PAGE_SIZE);
-                    failed = pt_map_accounted(mem, page, 1, copy, 0, flags, precharged, true) < 0;
+                    // A file page past its file's end (the file was truncated
+                    // since it was mapped) faults on the host: the copy fails,
+                    // which the guest sees as SIGBUS, as on Linux. Nothing is
+                    // held across the jump but this frame's state, so the
+                    // cleanup below releases the copy, the ticket and the lock.
+                    const char *src = (const char *)entry->data->data + entry->offset;
+                    if (entry->data->fd != NULL ? host_copy_guarded(copy, src, PAGE_SIZE) != 0 :
+                            (memcpy(copy, src, PAGE_SIZE), false)) {
+                        failed = true;
+                        charge_refused = true;
+                    }
+                    if (!failed)
+                        failed = pt_map_accounted(mem, page, 1, copy, 0, flags, precharged, true) < 0;
                 }
                 bool orphaned = failed && copy != MAP_FAILED && munmap(copy, PAGE_SIZE) < 0;
                 if (ticket.active) {
@@ -1350,6 +1384,23 @@ have_entry:
                     P_WRITABLE(entry->flags) && !anon_charge_first_write(entry)) {
                 charge_refused = true;
                 return NULL;
+            }
+        }
+        // First write through a mapping to a file page charged by the page
+        // (a memfd): the file charges it once, whatever maps it.
+        if (type == MEM_WRITE) {
+            entry = mem_pt(mem, page);
+            unsigned flags = entry != NULL ? __atomic_load_n(&entry->flags, __ATOMIC_RELAXED) : 0;
+            if ((flags & (P_FILE_TOUCH | P_FILE_TOUCHED)) == P_FILE_TOUCH && P_WRITABLE(flags)) {
+                struct fd *file = entry->data->fd;
+                uint64_t offset = entry->offset +
+                    (uint64_t) (entry->data->file_offset / real_page_size * real_page_size);
+                if (file != NULL && file->ops->charge_write != NULL &&
+                        file->ops->charge_write(file, offset) < 0) {
+                    charge_refused = true;
+                    return NULL;
+                }
+                __atomic_fetch_or(&entry->flags, P_FILE_TOUCHED, __ATOMIC_RELAXED);
             }
         }
         // Also invalidate ordinary writes to already-writable backing.

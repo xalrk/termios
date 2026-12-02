@@ -45,9 +45,9 @@
 #import "NativeProgram.h"
 #import "SelfTest.h"
 #endif
+#include "platform/native_fault.h"
 #ifdef ISH_AOT_BOOTSTRAP
 #include "asbestos/guest-arm64/jit.h"
-#include "platform/native_fault.h"
 #endif
 #ifdef ISH_FFMPEG_TEST
 extern void native_builtins_init(void);
@@ -148,6 +148,10 @@ static int bootError;
     if (![layoutData writeToURL:[documents URLByAppendingPathComponent:@"aot-layout.json"] options:NSDataWritingAtomic error:&layoutError])
         NSLog(@"AOT layout evidence write failed: %@", layoutError);
     NSLog(@"AOT target layout: %s", layout);
+#else
+    // Host faults on guest pages: recovered, not fatal (native_fault_app.c).
+    if (ish_app_native_fault_install() != 0)
+        NSLog(@"host fault handler not installed: %s", strerror(errno));
 #endif
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 

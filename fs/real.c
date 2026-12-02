@@ -1,4 +1,7 @@
 #include <string.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -638,7 +641,19 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         // for its posix_fallocate + mmap(MAP_SHARED) extraction pattern.
         // We must NOT extend the file via ftruncate, because apk doesn't
         // truncate it back, leaving trailing null bytes that corrupt files.
+        // Read-only shared mappings too: a database (bbolt, LMDB) maps more
+        // than its file and grows the file with write(2) afterwards; the
+        // mapping must then show the new pages, as on Linux, not anonymous
+        // zeros. A page still past the end faults on the host and the guest
+        // gets SIGBUS (kernel/calls.c), as on Linux. In the iOS app the
+        // recovery of such a fault in the interpreter's own loads is not yet
+        // verified on a device or the simulator, so there a read-only one
+        // keeps reading zeros past the end, as before.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
         if ((mmap_flags & MAP_SHARED) && (mmap_prot & PROT_WRITE)) {
+#else
+        if (mmap_flags & MAP_SHARED) {
+#endif
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
@@ -678,7 +693,9 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         if (!(mmap_prot & PROT_WRITE) && file_map_size < map_size)
             mprotect(memory + file_map_size, map_size - file_map_size, mmap_prot);
 
-        return pt_map(mem, start, pages, memory, correction, prot);
+        // Past the end of the file the backing is anonymous, also under a
+        // shared mapping: a written page is charged (P_PRIVATE_COPY).
+        return pt_map(mem, start, pages, memory, correction, prot | P_PRIVATE_COPY);
     }
 
     char *memory = mmap(NULL, map_size,
@@ -827,9 +844,14 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
     if (err < 0)
         return err;
     if (S_ISFIFO(mode)) {
-        lock_fchdir(at.dirfd);
-        err = mkfifo(at.leaf, mode & ~S_IFMT);
-        unlock_fchdir();
+        // Only this thread's working directory moves (util/fchdir.h).
+        err = lock_fchdir(at.dirfd);
+        if (err == 0) {
+            err = mkfifo(at.leaf, mode & ~S_IFMT);
+            int saved = errno;
+            unlock_fchdir();
+            errno = saved;
+        }
     } else if (S_ISREG(mode)) {
         err = openat(at.dirfd, at.leaf, O_CREAT|O_EXCL|O_RDONLY|O_NOFOLLOW, mode & ~S_IFMT);
         if (err >= 0)
@@ -856,7 +878,12 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
                 realfs_at_done(&at);
                 return err;
             }
-            lock_fchdir(at.dirfd);
+            if (lock_fchdir(at.dirfd) < 0) {
+                err = errno_map();
+                close(sock);
+                realfs_at_done(&at);
+                return err;
+            }
             if (strlen(name) < sizeof(addr.sun_path)) {
                 strcpy(addr.sun_path, name);
                 err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
@@ -868,8 +895,8 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
                 err = -1;
                 errno = ENAMETOOLONG;
             }
-            unlock_fchdir();
             int saved = errno;
+            unlock_fchdir();
             close(sock);
             errno = saved;
         }

@@ -127,6 +127,16 @@ struct pt_entry {
 #define P_ANONYMOUS (1 << 6)
 // mapping was created with MAP_SHARED, should not CoW
 #define P_SHARED (1 << 7)
+// A page of a private file mapping (or anonymous backing a file mapping
+// gives for its part past the end of the file): its first write makes a
+// host copy, so it is charged on that write like a private anonymous page
+// (P_CHARGED), and released when it is unmapped.
+#define P_PRIVATE_COPY (1 << 8)
+// A shared page of a file charged by the page when first written (a memfd):
+// the first write through a mapping calls the file's charge_write, then
+// P_FILE_TOUCHED is set on the entry. No effect on anon_page_count.
+#define P_FILE_TOUCH (1 << 9)
+#define P_FILE_TOUCHED (1 << 10)
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages);
 page_t pt_find_hole(struct mem *mem, pages_t size);
@@ -162,9 +172,14 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages);
 
 // Must call with mem read-locked.
 void *mem_ptr(struct mem *mem, addr_t addr, int type);
+// memcpy that returns nonzero instead of ending the process when the host
+// faults on src or dst (a file page past its file's end; kernel/user.c).
+int host_copy_guarded(void *dst, const void *src, size_t n);
 // True if the last mem_ptr call on this thread returned NULL because the
 // first write to an anonymous page was refused by the anonymous page cap or
-// memory admission. Clears the indication.
+// memory admission, or because the page to copy for a copy-on-write has no
+// host memory under it any more (its file was truncated). Either is a
+// SIGBUS for a guest access. Clears the indication.
 bool mem_take_charge_refusal(void);
 // See kernel/memory.c: the translator's no-wait mode for mem->lock upgrades.
 extern __thread bool mem_upgrade_no_wait;

@@ -5,6 +5,7 @@
 #include "kernel/errno.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "kernel/memory.h"
 #include "kernel/mm.h"
 #include "kernel/memory_policy.h"
@@ -103,6 +104,8 @@ struct mm *mm_copy(struct mm *mm) {
     new_mm->refcount = 1;
     mem_init(&new_mm->mem);
     fd_retain(new_mm->exefile);
+    if (new_mm->exefile != NULL && new_mm->exefile->inode != NULL)
+        inode_executing_add(new_mm->exefile->inode, 1);
     write_wrlock(&mm->mem.lock);
     pt_copy_on_write(&mm->mem, &new_mm->mem, 0, MEM_PAGES);
     write_wrunlock(&mm->mem.lock);
@@ -115,8 +118,11 @@ void mm_retain(struct mm *mm) {
 
 void mm_release(struct mm *mm) {
     if (--mm->refcount == 0) {
-        if (mm->exefile != NULL)
+        if (mm->exefile != NULL) {
+            if (mm->exefile->inode != NULL)
+                inode_executing_add(mm->exefile->inode, -1);
             fd_close(mm->exefile);
+        }
         mem_destroy(&mm->mem);
         free(mm);
     }
@@ -236,6 +242,9 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             return _ENODEV;
         if (flags & MMAP_FIXED)
             mem_remove_reservations(current->mem, page, pages);
+        // A written private page is a host copy: charged on its first write.
+        if (!(flags & MMAP_SHARED))
+            prot |= P_PRIVATE_COPY;
         if ((err = fd->ops->mmap(fd, current->mem, page, pages, offset, prot, flags)) < 0)
             return err;
         mem_pt(current->mem, page)->data->fd = fd_retain(fd);

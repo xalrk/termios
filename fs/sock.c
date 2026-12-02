@@ -232,18 +232,6 @@ static lock_t peer_lock = LOCK_INITIALIZER;
 static struct list unix_pending_connects = {&unix_pending_connects, &unix_pending_connects};
 static uint64_t unix_next_token;
 
-// Wait (peer_lock held) until accept() has paired a socket whose connect()
-// is still pending, for passing descriptors, which needs the peer itself.
-// The listener may never accept, so a signal ends the wait (_EINTR).
-static int unix_wait_for_peer(struct fd *sock) {
-    while (sock->socket.unix_peer == NULL && sock->socket.unix_connect_token != 0) {
-        int err = wait_for(&sock->socket.unix_got_peer, &peer_lock, NULL);
-        if (err == _EINTR)
-            return err;
-    }
-    return 0;
-}
-
 // Consumes the host fd on every path, including allocation failure. Keep
 // construction separate from publication so callers can pin the original object.
 static struct fd *sock_fd_alloc(int sock_fd, int domain, int type, int protocol) {
@@ -258,10 +246,8 @@ static struct fd *sock_fd_alloc(int sock_fd, int domain, int type, int protocol)
     fd->socket.type = type & SOCKET_TYPE_MASK;
     fd->socket.protocol = protocol;
     fd->socket.netlink_peer_fd = -1;
-    if (domain == AF_LOCAL_) {
+    if (domain == AF_LOCAL_)
         cond_init(&fd->socket.unix_got_peer);
-        list_init(&fd->socket.unix_scm);
-    }
     return fd;
 }
 
@@ -1593,10 +1579,123 @@ out:
 #define CMSG_NXTHDR_GUEST CMSG_NXTHDR_
 #endif
 
+// --- Descriptors in flight (SCM_RIGHTS) ---
+//
+// A guest message passing descriptors carries one host descriptor of our
+// own: the read end of a fresh pipe. Its identity (device and inode) names
+// the guest descriptors, kept in scm_in_flight until a receiver finds it
+// among the descriptors the host hands over. So the message that carried
+// them, and nothing else, brings them: whatever socket it went through
+// (connected or not, stream or datagram), in whatever order messages are
+// sent and received, peeked or not. A receiver that peeks takes copies and
+// leaves the entry; one that receives takes it out.
+//
+// The pipe's write end stays here. When the host destroys the message
+// unread (the receiving socket was closed, or read() or a receive without
+// room for control data discarded it), the write end reports that no reader
+// is left, and scm_sweep releases the guest descriptors. Descriptors are
+// released only outside scm_lock and any socket lock: releasing a socket
+// in flight closes it, which sweeps again.
+static lock_t scm_lock = LOCK_INITIALIZER;
+static struct list scm_in_flight = {&scm_in_flight, &scm_in_flight};
+
+// Each message in flight costs the app one descriptor (the pipe's write
+// end). Linux bounds descriptors in flight per user (RLIMIT_NOFILE, then
+// ETOOMANYREFS); here messages are bounded per sending process, and in all
+// as a backstop for the app's own descriptor table.
+#define SCM_IN_FLIGHT_MAX 512
+#define SCM_IN_FLIGHT_PROCESS_MAX 128
+
+// Caller holds scm_lock. Publication counts each descriptor's reference as
+// one held in flight (fd->scm_refs), for the collector. The entry stays the
+// sender's (sending) until its host send has returned: nobody else frees it
+// before (sock_close and the collector leave it; a receiver cannot have it).
+static uint64_t scm_next_id;
+static void scm_publish_locked(struct scm *scm) {
+    scm->id = ++scm_next_id;
+    scm->sending = true;
+    list_add_tail(&scm_in_flight, &scm->link);
+    for (unsigned i = 0; i < scm->num_fds; i++)
+        atomic_fetch_add(&scm->fds[i]->scm_refs, 1);
+}
+
+static void scm_unpublish_locked(struct scm *scm) {
+    list_remove(&scm->link);
+    for (unsigned i = 0; i < scm->num_fds; i++)
+        if (scm->fds[i] != NULL)
+            atomic_fetch_sub(&scm->fds[i]->scm_refs, 1);
+}
+
 static void scm_free(struct scm *scm) {
     for (unsigned i = 0; i < scm->num_fds; i++)
-        fd_close(scm->fds[i]);
+        if (scm->fds[i] != NULL)
+            fd_close(scm->fds[i]);
+    if (scm->keep >= 0)
+        close(scm->keep);
     free(scm);
+}
+
+static void scm_sweep(void) {
+    struct list gone;
+    list_init(&gone);
+    struct scm *scm, *tmp;
+    lock(&scm_lock);
+    size_t count = 0;
+    list_for_each_entry(&scm_in_flight, scm, link)
+        count++;
+    struct pollfd *polls = count != 0 ? malloc(count * sizeof(*polls)) : NULL;
+    if (polls != NULL) {
+        size_t i = 0;
+        list_for_each_entry(&scm_in_flight, scm, link)
+            polls[i++] = (struct pollfd) {.fd = scm->keep, .events = POLLOUT};
+        // A pipe with no reader left: POLLERR on Linux, POLLHUP on Darwin.
+        if (poll(polls, (nfds_t) count, 0) > 0) {
+            i = 0;
+            list_for_each_entry_safe(&scm_in_flight, scm, tmp, link) {
+                if (polls[i++].revents & (POLLERR | POLLHUP)) {
+                    scm_unpublish_locked(scm);
+                    list_add_tail(&gone, &scm->link);
+                }
+            }
+        }
+        free(polls);
+    }
+    unlock(&scm_lock);
+    list_for_each_entry_safe(&gone, scm, tmp, link) {
+        list_remove(&scm->link);
+        scm_free(scm);
+    }
+}
+
+// The entry a host descriptor received with a message names, or NULL. With
+// peek the entry stays and *copy gets new references to its descriptors;
+// otherwise it is taken out and returned.
+static struct scm *scm_claim(int host_fd, bool peek) {
+    struct stat info;
+    if (fstat(host_fd, &info) < 0)
+        return NULL;
+    struct scm *found = NULL, *scm;
+    lock(&scm_lock);
+    list_for_each_entry(&scm_in_flight, scm, link) {
+        if (scm->dev == info.st_dev && scm->ino == info.st_ino) {
+            found = scm;
+            break;
+        }
+    }
+    if (found != NULL && peek) {
+        struct scm *copy = malloc(sizeof(struct scm) + found->num_fds * sizeof(struct fd *));
+        if (copy != NULL) {
+            copy->keep = -1;
+            copy->num_fds = found->num_fds;
+            for (unsigned i = 0; i < found->num_fds; i++)
+                copy->fds[i] = fd_retain(found->fds[i]);
+        }
+        found = copy;
+    } else if (found != NULL) {
+        scm_unpublish_locked(found);
+    }
+    unlock(&scm_lock);
+    return found;
 }
 
 int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
@@ -1701,6 +1800,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     msg.msg_controllen = 0;
 
     struct scm *scm = NULL;
+    bool scm_published = false;
+    int scm_in_flight_fd = -1;
     char real_msg_control[CMSG_SPACE(sizeof(int))]; // only used if actually sending an fd
     if (sock->socket.domain == AF_LOCAL_ && msg_control != NULL && msg_fake.msg_controllen >= sizeof(struct cmsghdr_guest)) {
         // figure out how many file descriptors we're sending
@@ -1721,41 +1822,24 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
             }
             num_fds += (cmsg->len - sizeof(struct cmsghdr_guest)) / sizeof(fd_t);
         }
-        if (num_fds > 253) { // *magic*
+        if (num_fds > 253) { // SCM_MAX_FD
             err = _EINVAL;
             goto out_free_iov;
         }
 
         if (num_fds > 0) {
-            // send one (1) real fd and put the rest in a struct scm
-            static int real_fd = -1;
-            if (real_fd == -1) {
-                real_fd = open(".", O_RDONLY);
-                if (real_fd < 0)
-                    ERRNO_DIE("no");
-            }
-            msg.msg_control = real_msg_control;
-            msg.msg_controllen = sizeof(real_msg_control);
-            struct cmsghdr *real_cmsg = CMSG_FIRSTHDR(&msg);
-            real_cmsg->cmsg_level = SOL_SOCKET;
-            real_cmsg->cmsg_type = SCM_RIGHTS;
-            real_cmsg->cmsg_len = CMSG_LEN(sizeof(real_fd));
-            memcpy(CMSG_DATA(real_cmsg), &real_fd, sizeof(real_fd));
-
+            scm_sweep();
             scm = malloc(sizeof(struct scm) + num_fds * sizeof(struct fd *));
             if (scm == NULL) {
                 err = _ENOMEM;
                 goto out_free_iov;
             }
-            list_init(&scm->queue);
+            scm->sender = current->tgid;
+            scm->receiver = NULL;
+            scm->keep = -1;
             scm->num_fds = 0;
             unsigned fd_i = 0;
             for (cmsg = (void *) msg_control; cmsg != NULL; cmsg = CMSG_NXTHDR_GUEST(cmsg, mhdr_end)) {
-                size_t remaining = (size_t)(mhdr_end - (uint8_t *)cmsg);
-                if (cmsg->len < sizeof(struct cmsghdr_guest) || cmsg->len > remaining) {
-                    err = _EINVAL;
-                    goto out_free_scm;
-                }
                 if (cmsg->level != SOL_SOCKET_)
                     continue;
                 fd_t *fds = (void *) cmsg->data;
@@ -1770,22 +1854,58 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
                     scm->num_fds = fd_i;
                 }
             }
+            // The host descriptor that names them (see scm_sweep).
+            int ends[2];
+            struct stat info;
+            if (pipe(ends) < 0) {
+                err = errno_map();
+                goto out_free_scm;
+            }
+            fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+            fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+            if (fstat(ends[0], &info) < 0) {
+                err = errno_map();
+                close(ends[0]);
+                close(ends[1]);
+                goto out_free_scm;
+            }
+            scm->dev = info.st_dev;
+            scm->ino = info.st_ino;
+            scm->keep = ends[1];
+            scm_in_flight_fd = ends[0];
+            msg.msg_control = real_msg_control;
+            msg.msg_controllen = sizeof(real_msg_control);
+            struct cmsghdr *real_cmsg = CMSG_FIRSTHDR(&msg);
+            real_cmsg->cmsg_level = SOL_SOCKET;
+            real_cmsg->cmsg_type = SCM_RIGHTS;
+            real_cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(real_cmsg), &scm_in_flight_fd, sizeof(int));
+            // Published before the host send: the receiver may look at once.
+            // The receiving socket (known for a socket pair or a connected
+            // stream, for the collector of sockets passed in circles) is
+            // taken in the same critical section: sock_close clears it under
+            // both locks, so it never points at a closed socket.
             lock(&peer_lock);
-            if (unix_wait_for_peer(sock) == _EINTR) {
+            lock(&scm_lock);
+            if (msg.msg_name == NULL)
+                scm->receiver = sock->socket.unix_peer;
+            unsigned total = 0, mine = 0;
+            struct scm *other;
+            list_for_each_entry(&scm_in_flight, other, link) {
+                total++;
+                mine += other->sender == scm->sender;
+            }
+            if (total >= SCM_IN_FLIGHT_MAX || mine >= SCM_IN_FLIGHT_PROCESS_MAX) {
+                unlock(&scm_lock);
                 unlock(&peer_lock);
-                err = _EINTR;
+                scm->receiver = NULL;
+                err = _ETOOMANYREFS;
                 goto out_free_scm;
             }
-            struct fd *peer = sock->socket.unix_peer;
-            if (peer == NULL) {
-                unlock(&peer_lock);
-                err = _EPIPE;
-                goto out_free_scm;
-            }
-            lock(&peer->lock);
-            list_add_tail(&peer->socket.unix_scm, &scm->queue);
-            unlock(&peer->lock);
+            scm_publish_locked(scm);
+            unlock(&scm_lock);
             unlock(&peer_lock);
+            scm_published = true;
         }
     }
 
@@ -1802,6 +1922,24 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         err = errno_map();
         goto out_free_scm;
     }
+    // Sent: the descriptors belong to the message now (the receiver or
+    // scm_sweep frees them), and the pipe's read end is in flight. A
+    // receiver may already have taken the entry: it is found by its id.
+    if (scm_published) {
+        uint64_t id = scm->id;
+        struct scm *entry;
+        lock(&scm_lock);
+        list_for_each_entry(&scm_in_flight, entry, link) {
+            if (entry->id == id) {
+                entry->sending = false;
+                break;
+            }
+        }
+        unlock(&scm_lock);
+    }
+    if (scm_in_flight_fd >= 0)
+        close(scm_in_flight_fd);
+    scm = NULL;
     // A stream goes on chunk after chunk; the control data went with the
     // first.
     size_t done = (size_t) sent;
@@ -1821,14 +1959,14 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
 
 out_free_scm:
     if (scm != NULL) {
-        lock(&peer_lock);
-        struct fd *peer = sock->socket.unix_peer;
-        if (peer != NULL) {
-            lock(&peer->lock);
-            list_remove_safe(&scm->queue);
-            unlock(&peer->lock);
+        // Not sent: nobody can have found it.
+        if (scm_published) {
+            lock(&scm_lock);
+            scm_unpublish_locked(scm);
+            unlock(&scm_lock);
         }
-        unlock(&peer_lock);
+        if (scm_in_flight_fd >= 0)
+            close(scm_in_flight_fd);
         scm_free(scm);
     }
 out_free_iov:
@@ -1882,9 +2020,12 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         msg.msg_namelen = 0;
     }
 
-    char real_msg_control[CMSG_SPACE(sizeof(int))] = {}; // only used if needed
-    if (msg_fake.msg_controllen != 0) {
-        // msg_control, include room for one (1) fd
+    // Room for the host descriptors that name passed guest descriptors (one
+    // per message, a few in case the host joins messages), also when the
+    // guest gave none: then they are taken and released here, as Linux
+    // releases descriptors that do not fit, instead of being lost.
+    char real_msg_control[CMSG_SPACE(sizeof(int) * 8)] = {};
+    if (msg_fake.msg_controllen != 0 || sock->socket.domain == AF_LOCAL_) {
         msg.msg_control = real_msg_control;
         msg.msg_controllen = sizeof(real_msg_control);
     } else {
@@ -1892,6 +2033,9 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         msg.msg_controllen = 0;
     }
 
+    // MSG_CMSG_CLOEXEC is applied here, to the descriptors installed.
+    bool cmsg_cloexec = (flags & MSG_CMSG_CLOEXEC_) != 0;
+    flags &= ~MSG_CMSG_CLOEXEC_;
     int real_flags = sock_flags_to_real(flags);
     if (real_flags < 0)
         return _EINVAL;
@@ -1999,63 +2143,76 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (err < 0 && res >= 0)
         return err;
 
-    // msg_control (changed)
+    // msg_control (changed): the guest descriptors named by the host
+    // descriptors received, as many as fit; the rest are released and
+    // MSG_CTRUNC is set, as on Linux.
     uint_t msg_control_buffer_len = msg_fake.msg_controllen;
     msg_fake.msg_controllen = 0;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (sock->socket.domain == AF_LOCAL_ && cmsg != NULL &&
-            cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-        int dummy_fd = ((int *) CMSG_DATA(cmsg))[0];
-        close(dummy_fd);
-
-        lock(&sock->lock);
-        if (list_empty(&sock->socket.unix_scm)) {
-            unlock(&sock->lock);
-            return _EINVAL;
-        }
-        struct scm *scm = list_first_entry(&sock->socket.unix_scm, struct scm, queue);
-        list_remove(&scm->queue);
-        unlock(&sock->lock);
-
-        if (res < 0) {
-            scm_free(scm);
-            return err;
-        }
-
-        uint8_t msg_control[sizeof(struct cmsghdr_guest) + scm->num_fds * sizeof(fd_t)];
-        struct cmsghdr_guest *cmsg = (void *) msg_control;
-        cmsg->len = sizeof(msg_control);
-        cmsg->level = SOL_SOCKET_;
-        cmsg->type = SCM_RIGHTS_;
-        if (msg_fake.msg_control == 0 || msg_control_buffer_len < cmsg->len) {
-            scm_free(scm);
-            return _EINVAL;
-        }
-        fd_t installed_fds[253];
-        unsigned installed_count = 0;
-        fd_t *fds = (void *) cmsg->data;
-        for (unsigned i = 0; i < scm->num_fds; i++) {
-            fds[i] = f_install(scm->fds[i], 0);
-            STRACE(" receiving fd %d", fds[i]);
-            if (fds[i] < 0) {
-                for (unsigned j = 0; j < installed_count; j++)
-                    sys_close(installed_fds[j]);
-                for (unsigned j = i + 1; j < scm->num_fds; j++)
-                    fd_close(scm->fds[j]);
-                int install_err = fds[i];
-                free(scm);
-                return install_err;
+    bool ctrunc = false;
+    if (res >= 0 && msg.msg_control != NULL && msg.msg_controllen >= sizeof(struct cmsghdr)) {
+        bool peek = (real_flags & MSG_PEEK) != 0;
+        struct fd *passed[253 * 8];
+        unsigned passed_count = 0;
+        for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+            if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+                continue;
+            size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            for (size_t i = 0; i < count; i++) {
+                int host_fd;
+                memcpy(&host_fd, CMSG_DATA(cmsg) + i * sizeof(int), sizeof(int));
+                struct scm *scm = sock->socket.domain == AF_LOCAL_ ? scm_claim(host_fd, peek) : NULL;
+                close(host_fd);
+                if (scm == NULL)
+                    continue;
+                for (unsigned j = 0; j < scm->num_fds; j++) {
+                    if (passed_count < sizeof(passed) / sizeof(passed[0]))
+                        passed[passed_count++] = scm->fds[j];
+                    else
+                        fd_close(scm->fds[j]);
+                    scm->fds[j] = NULL;
+                }
+                scm_free(scm);
             }
-            installed_fds[installed_count++] = fds[i];
         }
-        if (user_write(msg_fake.msg_control, cmsg, cmsg->len)) {
-            for (unsigned i = 0; i < installed_count; i++)
-                sys_close(installed_fds[i]);
-            free(scm);
-            return _EFAULT;
+        if (msg.msg_flags & MSG_CTRUNC)
+            ctrunc = true;
+        msg.msg_flags &= ~MSG_CTRUNC;
+        if (passed_count > 0) {
+            size_t header = sizeof(struct cmsghdr_guest);
+            unsigned room = msg_fake.msg_control != 0 && msg_control_buffer_len >= header ?
+                (unsigned) ((msg_control_buffer_len - header) / sizeof(fd_t)) : 0;
+            unsigned installed = 0;
+            uint8_t guest_control[sizeof(struct cmsghdr_guest) + sizeof(passed) / sizeof(passed[0]) * sizeof(fd_t)];
+            struct cmsghdr_guest *guest_cmsg = (void *) guest_control;
+            fd_t *fds = (void *) guest_cmsg->data;
+            for (unsigned i = 0; i < passed_count; i++) {
+                if (installed < room && err >= 0) {
+                    fd_t f = f_install(passed[i], cmsg_cloexec ? O_CLOEXEC_ : 0); // releases it on failure
+                    if (f >= 0) {
+                        STRACE(" receiving fd %d", f);
+                        fds[installed++] = f;
+                        continue;
+                    }
+                    ctrunc = true;
+                    continue;
+                }
+                fd_close(passed[i]);
+                ctrunc = true;
+            }
+            if (installed > 0) {
+                guest_cmsg->len = header + installed * sizeof(fd_t);
+                guest_cmsg->level = SOL_SOCKET_;
+                guest_cmsg->type = SCM_RIGHTS_;
+                if (user_write(msg_fake.msg_control, guest_cmsg, guest_cmsg->len)) {
+                    for (unsigned i = 0; i < installed; i++)
+                        sys_close(fds[i]);
+                    return _EFAULT;
+                }
+                // The space used, padding included, as Linux reports it.
+                size_t used = (guest_cmsg->len + sizeof(addr_t) - 1) & ~(sizeof(addr_t) - 1);
+                msg_fake.msg_controllen = used < msg_control_buffer_len ? used : msg_control_buffer_len;
+            }
         }
-        free(scm);
-        msg_fake.msg_controllen = cmsg->len;
     }
 
     // by now the iovecs and scm have been freed so we can return
@@ -2071,7 +2228,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     msg_fake.msg_namelen = msg.msg_namelen;
 
     // msg_flags (changed)
-    msg_fake.msg_flags = sock_flags_from_real(msg.msg_flags);
+    msg_fake.msg_flags = sock_flags_from_real(msg.msg_flags) | (ctrunc ? MSG_CTRUNC_ : 0);
 
     // Write back the updated msghdr to guest memory
 #ifdef GUEST_ARM64
@@ -2262,23 +2419,102 @@ static int sock_close(struct fd *fd) {
     inode_release_if_exist(fd->socket.unix_name_inode);
     if (fd->socket.unix_name_abstract != NULL)
         unix_abstract_release(fd->socket.unix_name_abstract);
+    // The peer link goes, and messages known to be on this socket are taken
+    // off the list, under both locks (the order sendmsg uses), so no message
+    // published afterwards can name this socket as its receiver. They are
+    // gone with the host socket; the sweep finds the rest by their pipes,
+    // which on Darwin relies on poll reporting a pipe without a reader
+    // (POLLHUP). One whose host send has not returned is left to its
+    // sender, with the receiver forgotten.
+    struct list gone;
+    list_init(&gone);
+    struct scm *scm, *tmp;
     lock(&peer_lock);
     struct fd *peer = fd->socket.unix_peer;
     if (peer != NULL)
         peer->socket.unix_peer = NULL;
     if (fd->socket.unix_connect_token != 0)
         list_remove(&fd->socket.unix_pending);
-    unlock(&peer_lock);
     if (fd->socket.domain == AF_LOCAL_) {
-        lock(&fd->lock);
-        struct scm *scm, *tmp;
-        list_for_each_entry_safe(&fd->socket.unix_scm, scm, tmp, queue) {
-            list_remove(&scm->queue);
+        lock(&scm_lock);
+        list_for_each_entry_safe(&scm_in_flight, scm, tmp, link) {
+            if (scm->receiver != fd)
+                continue;
+            if (scm->sending) {
+                scm->receiver = NULL;
+                continue;
+            }
+            scm_unpublish_locked(scm);
+            list_add_tail(&gone, &scm->link);
+        }
+        unlock(&scm_lock);
+    }
+    unlock(&peer_lock);
+    int err = realfs_close(fd);
+    if (fd->socket.domain == AF_LOCAL_) {
+        list_for_each_entry_safe(&gone, scm, tmp, link) {
+            list_remove(&scm->link);
             scm_free(scm);
         }
-        unlock(&fd->lock);
+        scm_sweep();
     }
-    return realfs_close(fd);
+    return err;
+}
+
+// Sockets passed in circles: a socket whose only references are held by
+// messages in flight, on sockets that are themselves only in flight, can
+// never be received, as Linux's unix_gc finds. Messages on such sockets are
+// released, which closes them. Messages whose receiving socket is not known
+// (sent by name) keep what they carry. Called by fd_close when a socket's
+// last reference outside messages goes.
+void sock_scm_collect(void) {
+    struct list gone;
+    list_init(&gone);
+    struct scm *scm, *tmp;
+    lock(&scm_lock);
+    bool any = false;
+    list_for_each_entry(&scm_in_flight, scm, link) {
+        struct fd *r = scm->receiver;
+        if (r != NULL) {
+            r->scm_gc_candidate = atomic_load(&r->refcount) == atomic_load(&r->scm_refs);
+            any |= r->scm_gc_candidate;
+        }
+    }
+    if (any) {
+        // Whatever a message on a live (or unknown) socket carries is
+        // reachable, and so is everything on what it carries.
+        bool changed;
+        do {
+            changed = false;
+            list_for_each_entry(&scm_in_flight, scm, link) {
+                if (scm->receiver != NULL && scm->receiver->scm_gc_candidate)
+                    continue;
+                for (unsigned i = 0; i < scm->num_fds; i++) {
+                    if (scm->fds[i]->scm_gc_candidate) {
+                        scm->fds[i]->scm_gc_candidate = false;
+                        changed = true;
+                    }
+                }
+            }
+        } while (changed);
+        list_for_each_entry_safe(&scm_in_flight, scm, tmp, link) {
+            if (scm->receiver != NULL && scm->receiver->scm_gc_candidate && !scm->sending) {
+                scm_unpublish_locked(scm);
+                list_add_tail(&gone, &scm->link);
+            }
+        }
+    }
+    list_for_each_entry(&scm_in_flight, scm, link)
+        if (scm->receiver != NULL)
+            scm->receiver->scm_gc_candidate = false;
+    list_for_each_entry(&gone, scm, link)
+        if (scm->receiver != NULL)
+            scm->receiver->scm_gc_candidate = false;
+    unlock(&scm_lock);
+    list_for_each_entry_safe(&gone, scm, tmp, link) {
+        list_remove(&scm->link);
+        scm_free(scm);
+    }
 }
 
 const struct fd_ops socket_fdops = {

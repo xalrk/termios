@@ -117,12 +117,12 @@ static int futex_load(struct futex *futex, dword_t *out) {
 // end (kernel/user.c). Returns false if the access faulted.
 static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uint32_t arg, uint32_t *old) {
     sigjmp_buf env;
-    sigjmp_buf *volatile saved = ish_user_copy_recovery;
+    sigjmp_buf *volatile saved = ish_copy_recovery_get();
     if (sigsetjmp(env, 0) != 0) {
-        ish_user_copy_recovery = saved;
+        ish_copy_recovery_set(saved);
         return false;
     }
-    ish_user_copy_recovery = &env;
+    ish_copy_recovery_set(&env);
     switch (op) {
         case FUTEX_OP_SET: *old = __atomic_exchange_n(ptr, arg, __ATOMIC_SEQ_CST); break;
         case FUTEX_OP_ADD: *old = __atomic_fetch_add(ptr, arg, __ATOMIC_SEQ_CST); break;
@@ -130,7 +130,7 @@ static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uin
         case FUTEX_OP_ANDN: *old = __atomic_fetch_and(ptr, ~arg, __ATOMIC_SEQ_CST); break;
         case FUTEX_OP_XOR: *old = __atomic_fetch_xor(ptr, arg, __ATOMIC_SEQ_CST); break;
     }
-    ish_user_copy_recovery = saved;
+    ish_copy_recovery_set(saved);
     return true;
 }
 

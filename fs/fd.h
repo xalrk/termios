@@ -14,6 +14,10 @@
 
 struct fd {
     atomic_uint refcount;
+    // References held by descriptor-passing messages in flight (fs/sock.c),
+    // and that collector's mark (scm_lock).
+    atomic_uint scm_refs;
+    bool scm_gc_candidate;
     unsigned flags;
     mode_t_ type; // just the S_IFMT part, it can't change
     const struct fd_ops *ops;
@@ -76,9 +80,6 @@ struct fd {
             bool netlink_bound;
             struct list netlink_link;
             cond_t unix_got_peer;
-            // Queue of struct scm for sending file descriptors
-            // locked by fd->lock
-            struct list unix_scm;
             struct ucred_ {
                 pid_t_ pid;
                 uid_t_ uid;
@@ -191,6 +192,9 @@ struct fd_ops {
 
     // map the file
     int (*mmap)(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off_t offset, int prot, int flags);
+    // For pages mapped with P_FILE_TOUCH: charges the file's page at this
+    // byte offset when a mapping first writes it. 0 or a negative errno.
+    int (*charge_write)(struct fd *fd, uint64_t offset);
 
     // returns a bitmask of operations that won't block
     int (*poll)(struct fd *fd);

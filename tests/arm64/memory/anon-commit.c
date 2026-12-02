@@ -69,16 +69,17 @@ static void *map(size_t len, int prot, int flags) {
     return p;
 }
 
-// Write every page the case could reach in advance (stack, .bss, this
-// buffer), so that only the case's own pages move the counter.
-extern char __bss_start[], _end[];
+// Write every page the case could reach in advance (stack, .data, .bss,
+// this buffer), so that only the case's own pages move the counter. Written
+// pages of the program's own file mapping (.data) are charged too.
+extern char __data_start[], _end[];
 static void __attribute__((noinline)) pretouch_stack(void) {
     volatile char area[768 << 10];
     for (size_t i = sizeof(area); i > 0; i -= PG) area[i - 1] = 0;
 }
 static void pretouch(void) {
     pretouch_stack();
-    for (volatile char *p = __bss_start; p < _end; p += PG) *p = *p;
+    for (volatile char *p = __data_start; p < _end; p += PG) *p = *p;
     anon();
 }
 

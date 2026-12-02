@@ -2,24 +2,93 @@
 #include <stdatomic.h>
 #include "kernel/calls.h"
 #include "kernel/task.h"
+#include "kernel/signal.h"
 
-#define PRCTL_SET_KEEPCAPS_ 8
-#define PRCTL_SET_NAME_ 15
+#define PR_SET_PDEATHSIG_ 1
+#define PR_GET_PDEATHSIG_ 2
+#define PR_GET_DUMPABLE_ 3
+#define PR_SET_DUMPABLE_ 4
+#define PR_GET_KEEPCAPS_ 7
+#define PR_SET_KEEPCAPS_ 8
+#define PR_SET_NAME_ 15
+#define PR_GET_NAME_ 16
+#define PR_CAPBSET_READ_ 23
+#define PR_SET_CHILD_SUBREAPER_ 36
+#define PR_GET_CHILD_SUBREAPER_ 37
+#define PR_SET_NO_NEW_PRIVS_ 38
+#define PR_GET_NO_NEW_PRIVS_ 39
+#define CAP_LAST_CAP_ 40 // CAP_CHECKPOINT_RESTORE
 
-int_t sys_prctl(dword_t option, addr_t arg2, addr_t UNUSED(arg3), addr_t UNUSED(arg4), addr_t UNUSED(arg5)) {
+int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t arg5) {
     switch (option) {
-        case PRCTL_SET_KEEPCAPS_:
-            // stub
+        case PR_SET_KEEPCAPS_:
+            // stub: capabilities are not modelled
+            return arg2 > 1 ? _EINVAL : 0;
+        case PR_GET_KEEPCAPS_:
             return 0;
-        case PRCTL_SET_NAME_: {
+        case PR_SET_NAME_: {
             char name[16];
             if (user_read_string(arg2, name, sizeof(name) - 1))
                 return _EFAULT;
             name[sizeof(name) - 1] = '\0';
-            STRACE("prctl(PRCTL_SET_NAME, \"%s\")", name);
+            STRACE("prctl(PR_SET_NAME, \"%s\")", name);
+            lock(&current->general_lock);
             strcpy(current->comm, name);
+            unlock(&current->general_lock);
             return 0;
         }
+        case PR_GET_NAME_: {
+            char name[16] = {0};
+            lock(&current->general_lock);
+            strncpy(name, current->comm, sizeof(name) - 1);
+            unlock(&current->general_lock);
+            STRACE("prctl(PR_GET_NAME) \"%s\"", name);
+            return user_write(arg2, name, sizeof(name)) ? _EFAULT : 0;
+        }
+        case PR_SET_PDEATHSIG_:
+            STRACE("prctl(PR_SET_PDEATHSIG, %d)", (int) arg2);
+            if (arg2 > NUM_SIGS)
+                return _EINVAL;
+            lock(&pids_lock);
+            current->pdeathsig = (int) arg2;
+            unlock(&pids_lock);
+            return 0;
+        case PR_GET_PDEATHSIG_: {
+            lock(&pids_lock);
+            int_t sig = current->pdeathsig;
+            unlock(&pids_lock);
+            return user_put(arg2, sig) ? _EFAULT : 0;
+        }
+        case PR_GET_DUMPABLE_:
+            return current->group->not_dumpable ? 0 : 1;
+        case PR_SET_DUMPABLE_:
+            if (arg2 > 1)
+                return _EINVAL;
+            current->group->not_dumpable = arg2 == 0;
+            return 0;
+        case PR_CAPBSET_READ_:
+            // Every capability is in the bounding set, as for root.
+            return arg2 <= CAP_LAST_CAP_ ? 1 : _EINVAL;
+        case PR_SET_CHILD_SUBREAPER_:
+            lock(&pids_lock);
+            current->group->child_subreaper = arg2 != 0;
+            unlock(&pids_lock);
+            return 0;
+        case PR_GET_CHILD_SUBREAPER_: {
+            lock(&pids_lock);
+            int_t value = current->group->child_subreaper;
+            unlock(&pids_lock);
+            return user_put(arg2, value) ? _EFAULT : 0;
+        }
+        case PR_SET_NO_NEW_PRIVS_:
+            if (arg2 != 1 || arg3 != 0 || arg4 != 0 || arg5 != 0)
+                return _EINVAL;
+            current->no_new_privs = true;
+            return 0;
+        case PR_GET_NO_NEW_PRIVS_:
+            if (arg2 != 0 || arg3 != 0 || arg4 != 0 || arg5 != 0)
+                return _EINVAL;
+            return current->no_new_privs ? 1 : 0;
         default:
             STRACE("prctl(%#x)", option);
             return _EINVAL;

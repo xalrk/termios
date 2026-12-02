@@ -47,6 +47,7 @@
 #include "kernel/mm.h"
 #include "kernel/fs.h"
 #include "fs/dev.h"
+#include "fs/inode.h"
 #include "fs/path.h"
 #include "fs/real.h"
 #include "platform/platform.h"
@@ -97,6 +98,14 @@ struct tmp_inode {
     uint64_t nodes;       // index nodes of pages, charged the same way
     int host_fd; // -1 until the file is first mapped
     uint64_t host_length; // of the host file, which never shrinks (see file_resize_locked)
+    // memfd files: a mapped file is charged by the page when a page is first
+    // written (by write(2) or through a mapping, P_FILE_TOUCH), not for its
+    // whole host file, so large sparse mappings stay free. touched marks
+    // the host file's charged pages; the marks stay until the data is
+    // freed, also when the file shrinks (lock).
+    bool touch_charge;
+    uint8_t *touched;
+    uint64_t touched_bytes; // of the bitmap, whose pages count in nodes
 
     // symbolic links
     char *target;
@@ -623,7 +632,10 @@ static uint64_t page_tree_trim(void **slot, unsigned level, uint64_t base, uint6
 
 // Frees every data page and the charge of the file. Caller holds the inode's
 // lock or the last reference.
+static void touched_free(struct tmp_inode *inode);
+
 static void file_free_data(struct tmp_inode *inode) {
+    touched_free(inode);
     uint64_t nodes = 0;
     page_tree_trim(&inode->pages, inode->pages_height, 0, 0, &nodes);
     inode->pages = NULL;
@@ -672,6 +684,71 @@ static void file_set_size_locked(struct tmp_inode *inode, uint64_t size) {
     inode->stat.blocks = inode->charged * (TMPFS_BLOCK / 512);
 }
 
+// ======== CHARGED BY THE PAGE (memfd) ========
+
+// The bitmap's pages are charged with the index nodes (inode->nodes), and
+// given back with them by file_free_data.
+static void touched_free(struct tmp_inode *inode) {
+    free(inode->touched);
+    inode->touched = NULL;
+    inode->touched_bytes = 0;
+}
+
+// Makes the bitmap at least bytes long, charging its new pages. Caller holds
+// inode->lock (not fs->lock, which nests outside it).
+static int touched_grow_locked(struct tmp_inode *inode, uint64_t bytes) {
+    if (bytes <= inode->touched_bytes)
+        return 0;
+    uint64_t more = size_blocks(bytes) - size_blocks(inode->touched_bytes);
+    int err = pages_charge(inode->fs, more);
+    if (err < 0)
+        return err;
+    uint8_t *grown = realloc(inode->touched, bytes);
+    if (grown == NULL) {
+        pages_uncharge(inode->fs, more);
+        return _ENOMEM;
+    }
+    memset(grown + inode->touched_bytes, 0, bytes - inode->touched_bytes);
+    inode->touched = grown;
+    inode->touched_bytes = bytes;
+    inode->nodes += more;
+    return 0;
+}
+
+// Charges the host file's pages from..to (bytes) that are not charged yet.
+// Caller holds inode->lock. 0, or a negative errno with what was charged
+// before the failure kept.
+static int touched_charge_locked(struct tmp_inode *inode, uint64_t from, uint64_t to) {
+    uint64_t first = from / TMPFS_BLOCK, end = (to + TMPFS_BLOCK - 1) / TMPFS_BLOCK;
+    if (end <= first)
+        return 0;
+    int grow_err = touched_grow_locked(inode, (end + 7) / 8);
+    if (grow_err < 0)
+        return grow_err;
+    for (uint64_t index = first; index < end; index++) {
+        uint8_t bit = (uint8_t) (1u << (index % 8));
+        if (inode->touched[index / 8] & bit)
+            continue;
+        int err = pages_charge(inode->fs, 1);
+        if (err < 0)
+            return err;
+        inode->touched[index / 8] |= bit;
+        inode->charged++;
+    }
+    file_set_size_locked(inode, inode->stat.size);
+    return 0;
+}
+
+static int tmpfs_charge_write(struct fd *fd, uint64_t offset) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (inode == NULL || !inode->touch_charge)
+        return 0;
+    lock(&inode->lock);
+    int err = touched_charge_locked(inode, offset, offset + 1);
+    unlock(&inode->lock);
+    return err;
+}
+
 // A mapped file (one with a host file) is charged for every page of its
 // host file, holes included: stores through a mapping go straight into the
 // host file and are never seen, so the host file may only be as long as the
@@ -679,6 +756,13 @@ static void file_set_size_locked(struct tmp_inode *inode, uint64_t size) {
 static int file_host_cover_locked(struct tmp_inode *inode, uint64_t length) {
     if (length <= inode->host_length)
         return 0;
+    if (inode->touch_charge) {
+        // Holes cost nothing: pages are charged when first written.
+        if (ftruncate(inode->host_fd, (off_t) length) < 0)
+            return errno_map();
+        inode->host_length = length;
+        return 0;
+    }
     uint64_t need = size_blocks(length);
     uint64_t grow = need > inode->charged ? need - inode->charged : 0;
     int err = pages_charge(inode->fs, grow);
@@ -804,6 +888,11 @@ static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_
             if (err < 0)
                 return err;
         }
+        if (inode->touch_charge) {
+            int err = touched_charge_locked(inode, off, off + bufsize);
+            if (err < 0)
+                return err;
+        }
         size_t done = 0;
         ssize_t res = 0;
         while (done < bufsize) {
@@ -858,6 +947,19 @@ static int file_make_host_locked(struct tmp_inode *inode) {
     int err;
     uint64_t size = inode->stat.size, need = size_blocks(size);
     uint64_t grow = need > inode->charged ? need - inode->charged : 0;
+    if (inode->touch_charge) {
+        // Only the pages present are charged (already), and marked below.
+        grow = 0;
+        // The bitmap reaches only as far as the last page present.
+        for (uint64_t index = 0; index < need && inode->charged > 0; index++) {
+            if (page_lookup(inode, index) == NULL)
+                continue;
+            err = touched_grow_locked(inode, index / 8 + 1);
+            if (err < 0)
+                return err;
+            inode->touched[index / 8] |= (uint8_t) (1u << (index % 8));
+        }
+    }
     err = pages_charge(inode->fs, grow);
     if (err < 0)
         return err;
@@ -1888,6 +1990,9 @@ static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t page
     if (err == 0 && offset >= 0)
         err = file_host_extend_locked(inode, (uint64_t) offset + ((uint64_t) pages << PAGE_BITS));
     int host_fd = inode->host_fd;
+    // A memfd is charged by the page as mappings first write it.
+    if (inode->touch_charge && (flags & MMAP_SHARED))
+        prot |= P_FILE_TOUCH;
     unlock(&inode->lock);
     if (err < 0)
         return err;
@@ -1899,6 +2004,91 @@ static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t page
 
 static int tmpfs_fsync(struct fd *UNUSED(fd)) {
     return 0;
+}
+
+// ======== MEMFD ========
+//
+// memfd_create(2): files of one tmpfs instance the app makes for them, never
+// mounted and never named in a directory (nlink 0), so their pages and
+// metadata are charged as every tmpfs page is (pages_charge), against the
+// shared tmpfs budget and memory admission, and given back when the last
+// descriptor and mapping go. ftruncate, mmap and sealing-free resizing work
+// as on any tmpfs file.
+static lock_t memfd_lock = LOCK_INITIALIZER;
+static struct mount *memfd_mount;
+
+static struct mount *memfd_mount_get(void) {
+    lock(&memfd_lock);
+    if (memfd_mount == NULL) {
+        struct mount *mount = calloc(1, sizeof(struct mount));
+        if (mount != NULL) {
+            mount->point = strdup("");
+            mount->source = strdup("memfd");
+            mount->info = strdup("");
+            mount->fs = &tmpfs;
+            mount->id = 0xfff;
+            // Held for the app's lifetime: never freed, never listed.
+            mount->refcount = 1;
+            if (mount->point == NULL || mount->source == NULL || mount->info == NULL ||
+                    tmpfs_mount(mount) < 0) {
+                free((void *) mount->point);
+                free((void *) mount->source);
+                free((void *) mount->info);
+                free(mount);
+                mount = NULL;
+            }
+        }
+        memfd_mount = mount;
+    }
+    struct mount *mount = memfd_mount;
+    if (mount != NULL)
+        mount_retain(mount);
+    unlock(&memfd_lock);
+    return mount;
+}
+
+struct fd *tmpfs_memfd_create(const char *name) {
+    struct mount *mount = memfd_mount_get();
+    if (mount == NULL)
+        return ERR_PTR(_ENOMEM);
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL) {
+        mount_release(mount);
+        return ERR_PTR(_ENOMEM);
+    }
+    // Linux names it "/memfd:NAME (deleted)" in /proc/PID/fd and maps.
+    char path[MAX_NAME + 32];
+    snprintf(path, sizeof(path), "/memfd:%s (deleted)", name);
+    lock(&fs->lock);
+    struct tmp_inode *inode = inode_new(fs, S_IFREG | 0777);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : meta_charge(fs, strlen(path) + 1);
+    if (err < 0) {
+        if (!IS_ERR(inode))
+            inode_free(inode);
+        unlock(&fs->lock);
+        free(fd);
+        mount_release(mount);
+        return ERR_PTR(err);
+    }
+    inode->stat.nlink = 0;
+    inode->touch_charge = true;
+    inode->deleted_path = strdup(path);
+    if (inode->deleted_path == NULL)
+        meta_uncharge(fs, strlen(path) + 1);
+    fd->tmpfs.inode = tmp_inode_get(inode);
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    unlock(&fs->lock);
+    fd->mount = mount;
+    fd->type = S_IFREG;
+    fd->flags = O_RDWR_;
+    fd->inode = inode_get(mount, inode->stat.inode);
+    if (fd->inode == NULL) {
+        fd_close(fd);
+        return ERR_PTR(_ENOMEM);
+    }
+    return fd;
 }
 
 const struct fs_ops tmpfs = {
@@ -1933,5 +2123,6 @@ const struct fd_ops tmpfs_fdops = {
     .lseek = tmpfs_lseek,
     .readdir = tmpfs_readdir,
     .mmap = tmpfs_mmap,
+    .charge_write = tmpfs_charge_write,
     .fsync = tmpfs_fsync,
 };

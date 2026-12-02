@@ -135,6 +135,7 @@ jobs:
           mk test-arm64-lseek-width
           mk test-arm64-poke-stress
           mk test-arm64-anon-commit
+          mk test-arm64-private-file-charge
           mk test-arm64-range-cost
           mk test-arm64-load64-fault-pc
           mk test-arm64-poll-regular
@@ -153,15 +154,22 @@ jobs:
           mk test-arm64-thread-churn
           mk test-arm64-proc-status
           mk test-arm64-proc-zombie
+          mk test-arm64-memfd-prctl
           mk test-arm64-umount-tmpfs
           mk test-arm64-tmpfs-ops
           mk test-arm64-tmpfs-limits
           mk test-arm64-net-policy
+          mk test-arm64-scm-rights
           mk test-arm64-short-read
           mk test-arm64-bind-links
           mk test-arm64-pty-hangup
           mk test-arm64-pty-kill
+          mk test-arm64-session-stdio
           mk test-arm64-exec-truncate
+          mk test-arm64-cow-truncate
+          mk test-arm64-helper-fault
+          mk test-arm64-etxtbsy
+          mk test-arm64-chroot-paths
           mk test-arm64-pty-burst
           mk test-arm64-opath
           mk test-arm64-pty-resize-exit

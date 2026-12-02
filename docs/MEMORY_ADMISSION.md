@@ -59,8 +59,9 @@ paths, **not** an RSS ceiling, OOM guarantee or iOS jetsam protection.
   preserves current metadata, CoW, ptrace, stack and signal revalidation.
 
 The policy does not cover every host allocation: page-table nodes, executable
-AOT/JIT mappings, file-backed memory, runtime/host libraries and unrelated
-process allocations are outside its admission scope. Existing `pt_map` callers
+AOT/JIT mappings, the page cache of file-backed memory, runtime/host libraries
+and unrelated process allocations are outside its admission scope. Written
+pages of private file mappings are covered (see below). Existing `pt_map` callers
 and fork accounting retain their contracts. No reservation prevents siblings or
 the host from consuming headroom after a sample.
 
@@ -76,6 +77,27 @@ them (JavaScriptCore's gigacage and heaps, Go's arenas) therefore count only
 what they write. `/proc/meminfo` reports the counter as `AnonPages`, and
 `MemFree` is `MemTotal` minus it.
 
+Private file mappings follow the same rule. The host maps the file
+privately, so reading costs only page cache, but the first write to a page
+makes the host copy it into anonymous memory. That write charges the page
+(`P_PRIVATE_COPY` marks such pages), as does the first write to the
+anonymous backing a file mapping gets past the end of the file. Libraries,
+which the dynamic linker maps privately, are charged only for the pages it
+relocates. A mapping of a large sparse file, written page by page, therefore
+stops at the cap with `SIGBUS` like anonymous memory. Admission debt for such
+a page stays on the mapping's backing until the whole backing is unmapped,
+and is counted per guest page rounded up to a host page, so on a 16 KiB host
+it is conservative by up to four times. Under memory braking such a first
+write can therefore be refused: a program then gets `SIGBUS` at its first
+store to a page of a library's `.data` or `.got`, or of its own, where it
+used to run.
+
+A `memfd_create` file is a tmpfs file charged by the page as it is first
+written, by `write(2)` or through a shared mapping, and not for the whole
+length of a mapping: a large sparse memfd mapping costs only what is written
+into it. The pages stay charged until the file's last descriptor and mapping
+go, also when the file is made shorter.
+
 | Operation | Effect on the counter |
 |---|---|
 | `mmap` private anonymous, any protection, with or without `MAP_NORESERVE` | none |
@@ -87,6 +109,9 @@ what they write. `/proc/meminfo` reports the counter as `AnonPages`, and
 | `mremap` move | charges move with the contents |
 | `madvise(MADV_DONTNEED)` | written private pages become zero and are uncharged; shared pages keep their contents and charge, as on Linux |
 | `madvise(MADV_FREE)` | none (pages stay until reclaimed, as on Linux before memory pressure) |
+| `mmap` of a file with `MAP_PRIVATE` (also by `exec` and the dynamic linker), any protection | none |
+| first write to a page of a private file mapping, or to the anonymous backing past the end of a mapped file | +1, and the page's host bytes go through memory admission (the host makes a private copy of the page) |
+| reading a page of a private file mapping | none |
 | `fork` | +1 per charged page; reservations and unwritten pages are inherited without a charge |
 | `exec`, exit | all charges of the old address space are released |
 

@@ -14,6 +14,7 @@
 #include "kernel/random.h"
 #include "kernel/errno.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "kernel/elf.h"
 #include "kernel/vdso.h"
 #include "kernel/mm.h"
@@ -91,9 +92,10 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
     if (ph.flags & PH_W) flags |= P_WRITE;
     if (ph.flags & PH_X) flags |= P_EXEC;
 
+    // A private file mapping: a written page is charged (P_PRIVATE_COPY).
     if ((err = fd->ops->mmap(fd, current->mem, PAGE(addr),
                     PAGE_ROUND_UP(filesize + PGOFFSET(addr)),
-                    offset - PGOFFSET(addr), flags, MMAP_PRIVATE)) < 0)
+                    offset - PGOFFSET(addr), flags | P_PRIVATE_COPY, MMAP_PRIVATE)) < 0)
         return err;
     // TODO find a better place for these to avoid code duplication
     mem_pt(current->mem, PAGE(addr))->data->fd = fd_retain(fd);
@@ -227,6 +229,8 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     write_wrlock(&current->mem->lock);
 
     current->mm->exefile = fd_retain(fd);
+    if (fd->inode != NULL)
+        inode_executing_add(fd->inode, 1);
 
     addr_t load_addr = 0; // used for AX_PHDR
     bool load_addr_set = false;
@@ -615,15 +619,18 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
     if (err < 0)
         return err;
 
-    // setuid/setgid
-    if (stat.mode & S_ISUID) {
+    // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set
+    bool raise = !current->no_new_privs;
+    if (raise && (stat.mode & S_ISUID)) {
         current->suid = current->euid;
         current->euid = stat.uid;
     }
-    if (stat.mode & S_ISGID) {
+    if (raise && (stat.mode & S_ISGID)) {
         current->sgid = current->egid;
         current->egid = stat.gid;
     }
+    // A new program is dumpable again, as on Linux, unless it raised its ids.
+    current->group->not_dumpable = raise && (stat.mode & (S_ISUID | S_ISGID));
 
     // save current->comm
     lock(&current->general_lock);

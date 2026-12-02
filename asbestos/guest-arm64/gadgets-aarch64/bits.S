@@ -6,7 +6,7 @@
 
 #include "gadgets.h"
 
-.text
+GADGET_TEXT
 
 /*
  * Shift operations (64-bit)

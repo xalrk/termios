@@ -18,6 +18,10 @@ struct inode_data {
     cond_t posix_unlock;
 
     uint32_t socket_id;
+    // Address spaces running this file as their program (mm->exefile),
+    // protected by inodes_lock. While it is not zero, the file cannot be
+    // opened for writing or truncated by name (ETXTBSY), as on Linux.
+    unsigned executing;
 
     lock_t lock;
 };
@@ -40,6 +44,10 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t inode);
 void inode_check_orphaned(struct mount *mount, ino_t ino);
 // true while something (an open file, a lock, a socket name) holds the inode
 bool inode_in_use(struct mount *mount, ino_t ino);
+// A program started from the file, or one fewer (delta +1 or -1).
+void inode_executing_add(struct inode_data *inode, int delta);
+// Whether a running program was started from the file (see executing).
+bool inode_is_executing(struct mount *mount, ino_t ino);
 
 // file locking stuff (maybe should go in kernel/calls.h?)
 

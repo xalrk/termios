@@ -2,10 +2,11 @@
 // and run in-process when the guest executes one of their command names.
 //
 // A framework opts in with the Info.plist key LKNativeCommands (array of
-// command names) and may set LKNativeEnvironment (dictionary of strings) and
-// LKNativeRepeatable (Boolean).
+// command names) and may set LKNativeEnvironment (dictionary of strings),
+// LKNativeRepeatable (Boolean) and LKNativePathArguments (dictionary).
 // Each name is registered as a legacy native offload handler, so the handler
-// receives host-translated argv, the host CWD and pipe-backed stdout/stderr.
+// receives host-translated argv, the host CWD as its thread's working
+// directory and pipe-backed stdout/stderr.
 //
 // The program's image is loaded with dlopen and its own imports of exit and of
 // the process-introspection functions listed in run_program() are rebound to
@@ -41,6 +42,7 @@
 #include "kernel/native_offload.h"
 #include "fs/fd.h"
 #include "fs/path.h"
+#include "util/fchdir.h"
 
 #define NATIVE_ENTRY_STACK_SIZE ((size_t) 32 << 20)
 #define NATIVE_STUB_DIR "/usr/local/bin"
@@ -60,6 +62,16 @@ struct native_program {
     bool repeatable;      // LKNativeRepeatable: may run again after a run ends
     bool abandoned;       // a run was cancelled by a guest signal; never run again
     bool verbose;         // LKNativeVerbose: report rebinding on stderr
+    bool path_args;       // LKNativePathArguments was given
+    // Images the framework's first dlopen brought in besides its own, outside
+    // the system (its dependent dylibs): rebound for threads and chdir too.
+    bool dependents_scanned;
+    unsigned dependent_count;
+    const struct mach_header_64 *dependents[32];
+    intptr_t dependent_slides[32];
+    char *path_options[NATIVE_PATH_ARGS_MAX + 1];
+    int path_positions[NATIVE_PATH_ARGS_MAX];
+    unsigned path_position_count;
     struct native_run *run;
 };
 
@@ -81,6 +93,7 @@ struct native_run {
     char *progname;
     char *apple[2];
     pthread_t thread;
+    int cwd_fd;          // the guest's working directory, for the entry thread
     bool done;
     bool entry_finished;
     bool discard_output; // ended through _exit or _Exit
@@ -442,6 +455,83 @@ static native_entry_func find_entry(void *handle, const struct mach_header_64 *h
     return (native_entry_func) dlsym(handle, "main");
 }
 
+// --- Working directories of the program's threads ---
+//
+// The kernel does not give a new thread the per-thread working directory of
+// the thread that creates it, so threads the program creates with
+// pthread_create start in the directory of the thread that created them, as
+// the program expects; chdir and fchdir move only the calling thread. Threads
+// made for the program by system libraries (dispatch queues) work in the
+// app's directory.
+
+int pthread_chdir_np(const char *path);
+int pthread_fchdir_np(int fd);
+
+// Set on threads that run the program (the entry thread and threads made by
+// the rebound pthread_create). Only those may change their directory: a
+// dispatch worker would keep it when the pool reuses it for the app.
+static __thread bool native_thread;
+
+struct native_thread_start {
+    void *(*routine)(void *);
+    void *arg;
+    int cwd;
+};
+
+static void *native_thread_trampoline(void *pointer) {
+    struct native_thread_start start = *(struct native_thread_start *) pointer;
+    free(pointer);
+    int saved;
+    bool entered = thread_cwd_enter(start.cwd, &saved) == 0;
+    close(start.cwd);
+    if (!entered) {
+        // Anywhere else, the program's names would resolve in the app's
+        // directory: the thread does nothing.
+        NSLog(@"native program: a new thread could not enter its working directory");
+        return NULL;
+    }
+    native_thread = true;
+    return start.routine(start.arg);
+}
+
+static int native_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+        void *(*routine)(void *), void *arg) {
+    struct native_thread_start *start = malloc(sizeof(*start));
+    if (start == NULL)
+        return EAGAIN;
+    *start = (struct native_thread_start) {routine, arg, open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (start->cwd < 0) {
+        free(start);
+        return EAGAIN;
+    }
+    int err = pthread_create(thread, attr, native_thread_trampoline, start);
+    if (err != 0) {
+        close(start->cwd);
+        free(start);
+    }
+    return err;
+}
+
+static int native_chdir(const char *path) {
+    if (!native_thread) {
+        errno = EACCES;
+        return -1;
+    }
+    return pthread_chdir_np(path);
+}
+
+static int native_fchdir(int fd) {
+    if (fd < 0) { // -1 would mean "back to the app's directory"
+        errno = EBADF;
+        return -1;
+    }
+    if (!native_thread) {
+        errno = EACCES;
+        return -1;
+    }
+    return pthread_fchdir_np(fd);
+}
+
 static char **copy_strings(char *const *strings, size_t count) {
     char **copy = calloc(count + 1, sizeof(char *));
     if (copy == NULL)
@@ -458,6 +548,20 @@ static void *entry_thread(void *arg) {
     struct native_run *run = arg;
     entry_thread_run = run;
     pthread_setname_np(run->program->name);
+    // The program resolves relative names in the guest's working directory,
+    // as this thread's own; the app's stays where it is.
+    int saved;
+    bool entered = thread_cwd_enter(run->cwd_fd, &saved) == 0;
+    int error = errno;
+    native_thread = entered;
+    close(run->cwd_fd);
+    run->cwd_fd = -1;
+    if (!entered) {
+        fprintf(stderr, "%s: cannot enter the working directory: %s\n", run->progname, strerror(error));
+        fflush(stderr);
+        finish_run(run, NATIVE_EXIT_CANNOT_RUN, true);
+        return NULL;
+    }
     int status = run->entry(run->argc, run->argv, run->envp, run->apple);
     fflush(stdout);
     fflush(stderr);
@@ -537,6 +641,7 @@ static void restore_stdio(int saved[3], enum stream_end end) {
 
 static int run_program(struct native_program *program, const char *command,
         int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    uint32_t images_before = _dyld_image_count();
     void *handle = dlopen(program->path, RTLD_NOW | RTLD_LOCAL);
     if (handle == NULL) {
         const char *error = dlerror();
@@ -553,6 +658,22 @@ static int run_program(struct native_program *program, const char *command,
     if (!find_image(program->path, &run->header, &run->slide)) {
         dprintf(stderr_fd, "%s: cannot find the loaded image of %s\n", command, program->path);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // Dependent dylibs loaded with the framework (not system libraries, not
+    // the program's own image), remembered at the first load: they create
+    // threads and change directory on the program's behalf.
+    if (!program->dependents_scanned) {
+        program->dependents_scanned = true;
+        uint32_t images_after = _dyld_image_count();
+        for (uint32_t i = images_before; i < images_after && program->dependent_count < 32; i++) {
+            const char *name = _dyld_get_image_name(i);
+            const struct mach_header_64 *header = (const struct mach_header_64 *) _dyld_get_image_header(i);
+            if (name == NULL || header == NULL || header == run->header ||
+                    strncmp(name, "/usr/lib/", 9) == 0 || strncmp(name, "/System/", 8) == 0)
+                continue;
+            program->dependent_slides[program->dependent_count] = _dyld_get_image_vmaddr_slide(i);
+            program->dependents[program->dependent_count++] = header;
+        }
     }
     run->entry = find_entry(handle, run->header);
     if (run->entry == NULL) {
@@ -608,6 +729,9 @@ static int run_program(struct native_program *program, const char *command,
         {"_dyld_get_image_header", (void *) native_dyld_get_image_header, NULL, 0},
         {"_dyld_get_image_name", (void *) native_dyld_get_image_name, NULL, 0},
         {"_dyld_get_image_vmaddr_slide", (void *) native_dyld_get_image_vmaddr_slide, NULL, 0},
+        {"pthread_create", (void *) native_pthread_create, NULL, 0},
+        {"chdir", (void *) native_chdir, NULL, 0},
+        {"fchdir", (void *) native_fchdir, NULL, 0},
     };
     size_t rebinding_count = sizeof(rebindings) / sizeof(rebindings[0]);
     int rebind_result = native_rebind_image(run->header, run->slide, rebindings, rebinding_count);
@@ -626,6 +750,21 @@ static int run_program(struct native_program *program, const char *command,
     if (rebind_result != 0) {
         dprintf(stderr_fd, "%s: cannot rebind the imports of %s\n", command, program->name);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // The dependent dylibs: their threads start in their creator's
+    // directory, their chdir moves one thread, their exit ends the run.
+    for (unsigned d = 0; d < program->dependent_count; d++) {
+        struct native_rebinding dependent[] = {
+            {"pthread_create", (void *) native_pthread_create, NULL, 0, 0},
+            {"chdir", (void *) native_chdir, NULL, 0, 0},
+            {"fchdir", (void *) native_fchdir, NULL, 0, 0},
+            {"exit", (void *) native_exit, NULL, 0, 0},
+            {"_exit", (void *) native__exit, NULL, 0, 0},
+            {"_Exit", (void *) native__Exit, NULL, 0, 0},
+        };
+        if (native_rebind_image(program->dependents[d], program->dependent_slides[d], dependent,
+                sizeof(dependent) / sizeof(dependent[0])) != 0)
+            NSLog(@"native program %s: cannot rebind a dependent library", program->name);
     }
     // An exit function the image imports but that was not rewritten would end
     // the whole app; refuse to run rather than risk it.
@@ -655,12 +794,26 @@ static int run_program(struct native_program *program, const char *command,
         return NATIVE_EXIT_CANNOT_RUN;
     }
 
+    // This thread works in the guest's working directory for the run (the
+    // offload set it as the thread's own); the entry thread takes it over
+    // and closes the descriptor.
+    run->cwd_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (run->cwd_fd < 0) {
+        int error = errno;
+        restore_stdio(saved, STREAMS_FLUSH);
+        if (null_fd >= 0)
+            close(null_fd);
+        dprintf(stderr_fd, "%s: cannot open the working directory: %s\n", command, strerror(error));
+        return NATIVE_EXIT_CANNOT_RUN;
+    }
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, NATIVE_ENTRY_STACK_SIZE);
     int err = pthread_create(&run->thread, &attr, entry_thread, run);
     pthread_attr_destroy(&attr);
     if (err != 0) {
+        close(run->cwd_fd);
+        run->cwd_fd = -1;
         restore_stdio(saved, STREAMS_FLUSH);
         if (null_fd >= 0)
             close(null_fd);
@@ -918,6 +1071,36 @@ static char **environment_from_plist(id object, NSString *framework) {
     return environment;
 }
 
+// LKNativePathArguments: {Options: [option names], Positions: [integers]}.
+static bool path_args_from_plist(struct native_program *program, id value, NSString *framework) {
+    (void) framework;
+    if (![value isKindOfClass:NSDictionary.class])
+        return false;
+    NSDictionary *dictionary = value;
+    id options = dictionary[@"Options"], positions = dictionary[@"Positions"];
+    if ((options != nil && ![options isKindOfClass:NSArray.class]) ||
+            (positions != nil && ![positions isKindOfClass:NSArray.class]))
+        return false;
+    unsigned count = 0;
+    for (id option in (NSArray *) options) {
+        if (![option isKindOfClass:NSString.class] || ![option hasPrefix:@"-"] || count == NATIVE_PATH_ARGS_MAX)
+            return false;
+        program->path_options[count] = strdup([option UTF8String]);
+        if (program->path_options[count++] == NULL)
+            return false;
+    }
+    program->path_options[count] = NULL;
+    count = 0;
+    for (id position in (NSArray *) positions) {
+        if (![position isKindOfClass:NSNumber.class] || [position intValue] == 0 || count == NATIVE_PATH_ARGS_MAX)
+            return false;
+        program->path_positions[count++] = [position intValue];
+    }
+    program->path_position_count = count;
+    program->path_args = true;
+    return true;
+}
+
 void native_programs_init(void) {
     @autoreleasepool {
         NSString *directory = NSBundle.mainBundle.privateFrameworksPath;
@@ -952,6 +1135,10 @@ void native_programs_init(void) {
             program->repeatable = [repeatable isKindOfClass:NSNumber.class] && [repeatable boolValue];
             id verbose = info[@"LKNativeVerbose"];
             program->verbose = [verbose isKindOfClass:NSNumber.class] && [verbose boolValue];
+            if (info[@"LKNativePathArguments"] != nil && !path_args_from_plist(program, info[@"LKNativePathArguments"], framework)) {
+                NSLog(@"native program %@: LKNativePathArguments is not valid; every argument is checked as a path", framework);
+                program->path_args = false;
+            }
             if (program->name == NULL || program->path == NULL)
                 break;
 
@@ -973,6 +1160,15 @@ void native_programs_init(void) {
                     NSLog(@"native program %@: cannot register %@", framework, name);
                     free(command);
                     continue;
+                }
+                if (program->path_args) {
+                    struct native_path_args spec = {
+                        .options = (const char *const *) program->path_options,
+                        .positions = program->path_positions,
+                        .position_count = program->path_position_count,
+                    };
+                    if (native_offload_set_path_args(command, &spec) != 0)
+                        NSLog(@"native program %@: cannot declare the path arguments of %@", framework, name);
                 }
                 commands[command_count++] = (struct native_command) {
                     .name = command, .program = program,

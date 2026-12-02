@@ -13,17 +13,24 @@
 // host SIGBUS would end the app. Copies to and from such pages run with a
 // recovery point that the fault adapters (main.c, platform/native_fault_app.c)
 // jump back to, and the copy fails as an unmapped page would (EFAULT).
+// The recovery point is honoured whatever in_jit says: while it is armed this
+// thread runs only the memcpy below, also when the copy was reached from
+// translated code (a copy-on-write on a translation miss).
 static int __attribute__((noinline)) guarded_memcpy(void *dst, const void *src, size_t n) {
     sigjmp_buf env;
-    sigjmp_buf *volatile saved = ish_user_copy_recovery;
+    sigjmp_buf *volatile saved = ish_copy_recovery_get();
     if (sigsetjmp(env, 0) != 0) {
-        ish_user_copy_recovery = saved;
+        ish_copy_recovery_set(saved);
         return 1;
     }
-    ish_user_copy_recovery = &env;
+    ish_copy_recovery_set(&env);
     memcpy(dst, src, n);
-    ish_user_copy_recovery = saved;
+    ish_copy_recovery_set(saved);
     return 0;
+}
+
+int host_copy_guarded(void *dst, const void *src, size_t n) {
+    return guarded_memcpy(dst, src, n);
 }
 
 // Whether the page holding addr is backed by a host file mapping.
