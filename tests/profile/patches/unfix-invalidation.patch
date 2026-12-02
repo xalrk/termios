@@ -1,22 +1,24 @@
 diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
-index c15b2be2..2bd0f8da 100644
+index bcff410a..e961c9c7 100644
 --- a/asbestos/asbestos.c
 +++ b/asbestos/asbestos.c
-@@ -828,13 +828,15 @@ void asbestos_invalidate_range(struct asbestos *absestos, page_t start, page_t e
-                     continue;
-                 }
-                 PROF_ADD(PROF_INVALIDATE_BLOCKS, 1);
+@@ -813,6 +813,8 @@ static void fiber_retire(struct asbestos *asbestos, struct fiber_block *block) {
+ // its block cache, the in-gadget lookup, its return cache or a chain after
+ // its own patch and flush.
+ static void fiber_finish_invalidate(struct asbestos *asbestos, size_t dropped) {
++    // Rule 1 undone: invalidate_range_locked lowered the counts already.
++    dropped = 0;
+     if (dropped == 0)
+         return;
+     struct fiber_block *block;
+@@ -856,6 +858,10 @@ static size_t invalidate_range_locked(struct asbestos *absestos, page_t start, p
+                         block->end_addr >= asbestos_invalidate_line)
+                     prof_add(PROF_INV_ICACHE_OVERLAP, 1);
+ #endif
 +                // Rule 1 undone: the counts go down before the block is retired.
 +                page_filter_add(absestos, PAGE(block->addr), -1, memory_order_release);
 +                if (PAGE(block->addr) != PAGE(block->end_addr))
 +                    page_filter_add(absestos, PAGE(block->end_addr), -1, memory_order_release);
                  fiber_block_disconnect(absestos, block);
                  fiber_retire(absestos, block);
--                dropped++;
-             }
-         }
-     }
--    fiber_finish_invalidate(absestos, dropped);
-     unlock(&absestos->lock);
- }
- 
+                 dropped++;
