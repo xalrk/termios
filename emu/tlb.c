@@ -247,7 +247,14 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
         return NULL;
     }
 
-    tlb->dirty_page = TLB_PAGE(addr);
+    // Only a write makes the page dirty (its translations are dropped after
+    // the block). A read miss leaves it alone: marking it retired the page's
+    // blocks after every code fetch or literal load that missed. A write
+    // through an entry a read miss made (page_if_writable set speculatively
+    // below) still marks the page: the gadgets' write_prep stores dirty_page
+    // before the TLB check, and __tlb_write_ptr stores it on a hit.
+    if (type != MEM_READ)
+        tlb->dirty_page = TLB_PAGE(addr);
     if (!cacheable)
         return ptr + PGOFFSET(addr);
 
