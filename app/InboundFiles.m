@@ -94,7 +94,7 @@ static void apply_owner_and_times(NSString *guest, const struct stat *st, const 
 }
 
 static int copy_file(const char *host, NSString *guest, const struct stat *st, const struct copy_context *context) {
-    int in = open(host, O_RDONLY | O_CLOEXEC);
+    int in = open(host, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (in < 0)
         return err_map(errno);
     struct fd *out = generic_open(guest.UTF8String, O_WRONLY_ | O_CREAT_ | O_EXCL_, (st->st_mode & 0111) ? 0755 : 0644);
@@ -285,6 +285,13 @@ static NSString *login_user(NSArray<NSString *> *command) {
             flag != NSNotFound && flag + 1 < command.count)
         return command[flag + 1];
     return @"root";
+}
+
+void inbound_default_user(int *uid, int *gid, NSString **home, NSString **name) {
+    NSString *user = login_user(UserPreferences.shared.launchCommand);
+    find_default_user(user, uid, gid, home);
+    if (name != NULL)
+        *name = user;
 }
 
 // Makes the inbox directory, owned by the user, if it is missing.

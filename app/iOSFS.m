@@ -20,6 +20,9 @@
 #include "fs/path.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestPolicy.h"
+#import "InboundFiles.h"
+#import "Theme.h"
+#include "kernel/task.h"
 #endif
 #include "fs/real.h"
 #include "MountPointPolicy.h"
@@ -144,6 +147,10 @@ static void sync_bookmarks(void) {
     ensure_ios_mount_bookmarks_loaded();
     [NSUserDefaults.standardUserDefaults setObject:ios_mount_bookmarks forKey:kMountBookmarks];
 }
+static NSString *mount_point_for_external_mount(NSString *name, NSDictionary<NSString *, id> *entry);
+static BOOL is_shared_mount_name(NSString *name) {
+    return [name isEqualToString:SHARED_MOUNT_NAME];
+}
 static void ensure_external_folder_mounts_loaded(void) {
     if (external_folder_mounts != nil)
         return;
@@ -154,6 +161,19 @@ static void ensure_external_folder_mounts_loaded(void) {
     external_folder_mount_urls = [NSMutableDictionary new];
     external_folder_mount_errors = [NSMutableDictionary new];
     external_folder_mounts_renewed = [NSMutableSet new];
+    // The shared folder's name is reserved: a mount picked under that name
+    // before it existed is renamed, and keeps its mount point.
+    NSDictionary<NSString *, id> *taken = external_folder_mounts[SHARED_MOUNT_NAME];
+    if (taken != nil) {
+        NSString *name = SHARED_MOUNT_NAME;
+        for (NSUInteger suffix = 2; suffix < EXTERNAL_MOUNT_NAME_ATTEMPTS && external_folder_mounts[name] != nil; suffix++)
+            name = [NSString stringWithFormat:@"%@-%lu", SHARED_MOUNT_NAME, (unsigned long) suffix];
+        NSMutableDictionary<NSString *, id> *entry = taken.mutableCopy;
+        entry[kExternalFolderMountPointKey] = mount_point_for_external_mount(SHARED_MOUNT_NAME, taken);
+        [external_folder_mounts removeObjectForKey:SHARED_MOUNT_NAME];
+        external_folder_mounts[name] = entry;
+        [NSUserDefaults.standardUserDefaults setObject:external_folder_mounts forKey:kExternalFolderMounts];
+    }
 }
 static void sync_external_folder_mounts(void) {
     ensure_external_folder_mounts_loaded();
@@ -254,6 +274,10 @@ static int external_mount_point_check(NSString *point) {
         return _EINVAL;
     if (g_fakefs_mount == NULL)
         return _ENODEV;
+    // The shared folder's place is reserved, mounted or not.
+    if ([point isEqualToString:SHARED_MOUNT_POINT] || [point hasPrefix:[SHARED_MOUNT_POINT stringByAppendingString:@"/"]] ||
+            [SHARED_MOUNT_POINT hasPrefix:[point stringByAppendingString:@"/"]])
+        return _EBUSY;
     for (NSString *name in external_folder_mounts) {
         NSString *other = mount_point_for_external_mount(name, external_folder_mounts[name]);
         if ([point isEqualToString:other] || [point hasPrefix:[other stringByAppendingString:@"/"]] ||
@@ -315,7 +339,7 @@ static NSString *unique_external_folder_name(NSString *baseName, BOOL defaultPoi
     NSString *candidate = baseName;
     for (NSUInteger suffix = 2; suffix < EXTERNAL_MOUNT_NAME_ATTEMPTS; suffix++) {
         int err = defaultPoint ? external_mount_point_check(mount_point_for_external_folder_name(candidate)) : 0;
-        if (external_folder_mounts[candidate] == nil && err != _EEXIST && err != _EBUSY)
+        if (external_folder_mounts[candidate] == nil && !is_shared_mount_name(candidate) && err != _EEXIST && err != _EBUSY)
             break;
         candidate = [NSString stringWithFormat:@"%@-%lu", baseName, (unsigned long) suffix];
     }
@@ -469,10 +493,174 @@ static void unbind_external_mount(NSString *name) {
     [external_folder_mounts_renewed removeObject:name];
 }
 
+// --- The shared folder ---
+//
+// The app's Documents directory, which the Files app shows as On My iPhone >
+// Termios, is bound at SHARED_MOUNT_POINT at every launch through the same
+// mount point rules and fakefs bind mount as a picked folder. It has no
+// bookmark: the container path can change with every app update, so the
+// path is looked up at each launch. It is listed with the picked mounts under
+// SHARED_MOUNT_NAME, which picked mounts never get, and cannot be removed;
+// only its read-only flag can change.
+
+static NSString *const kSharedReadOnlyKey = @"Shared Folder Read-only";
+static NSString *const kSharedReadmeKey = @"Shared Folder Readme Written";
+static NSString *const kSharedLinkKey = @"Shared Folder Link Offered";
+// Why the shared folder is not mounted in this launch; nil once it is.
+static NSString *shared_mount_error = @"Not mounted yet.";
+static BOOL shared_mount_bound;
+
+static NSString *shared_folder_path(void) {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+
+static BOOL shared_mount_read_only(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kSharedReadOnlyKey];
+}
+
+// Where the shared folder would collide with a picked mount, or nil.
+static NSString *shared_mount_conflict(void) {
+    NSString *point = SHARED_MOUNT_POINT;
+    for (NSString *name in external_folder_mounts) {
+        NSString *other = mount_point_for_external_mount(name, external_folder_mounts[name]);
+        if ([point isEqualToString:other] || [point hasPrefix:[other stringByAppendingString:@"/"]] ||
+                [other hasPrefix:[point stringByAppendingString:@"/"]])
+            return name;
+    }
+    return nil;
+}
+
+// The mount point may be missing, an empty directory, or the host link a
+// bind mount of an earlier launch left; anything else is guest files, and a
+// mount is never placed over those.
+static int shared_mount_point_check(void) {
+    if (g_fakefs_mount == NULL)
+        return _ENODEV;
+    if (shared_mount_conflict() != nil)
+        return _EBUSY;
+    const char *relative = fix_path(SHARED_MOUNT_POINT.fileSystemRepresentation);
+    struct stat st;
+    if (fstatat(g_fakefs_mount->root_fd, "mnt", &st, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISDIR(st.st_mode))
+        return _ENOENT;
+    if (fstatat(g_fakefs_mount->root_fd, relative, &st, AT_SYMLINK_NOFOLLOW) < 0)
+        return errno == ENOENT ? 0 : _EEXIST;
+    if (S_ISLNK(st.st_mode))
+        return 0;
+    if (S_ISDIR(st.st_mode) && host_directory_is_empty(g_fakefs_mount->root_fd, relative))
+        return 0;
+    return _EEXIST;
+}
+
+static NSString *shared_mount_failure(int err) {
+    switch (err) {
+        case _EEXIST:
+            return [NSString stringWithFormat:@"%@ already holds files in Linux, so the shared folder is not "
+                    "mounted over them. Move them away and run termios mounts refresh.", SHARED_MOUNT_POINT];
+        case _EBUSY:
+            return [NSString stringWithFormat:@"The mount %@ uses %@; remove it and run termios mounts refresh.",
+                    shared_mount_conflict() ?: @"", SHARED_MOUNT_POINT];
+        default:
+            return external_mount_point_failure(err, SHARED_MOUNT_POINT);
+    }
+}
+
+// Files the app reads back must not live in a folder Linux programs and
+// other apps can write: themes move to Application Support (app/Theme.m), and
+// a short note explains the folder on a fresh install.
+static void prepare_shared_folder(NSString *documents) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    (void) Theme.themesDirectory;
+#endif
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults boolForKey:kSharedReadmeKey])
+        return;
+    [defaults setBool:YES forKey:kSharedReadmeKey];
+    NSString *readme = [documents stringByAppendingPathComponent:@"README.txt"];
+    NSString *text = [NSString stringWithFormat:
+            @"This folder is shared between the Files app and Linux in Termios.\n\n"
+            "In Linux it is %@, and ~/Termios links to it. Files put here in the Files app or by other apps "
+            "appear there at once, and files written there in Linux appear here.\n\n"
+            "Modes, owners and symbolic links made in Linux exist only for Linux. Settings > Mounts in Termios "
+            "can make the folder read-only for Linux programs.\n\n"
+            "This note can be deleted; it is not created again.\n", SHARED_MOUNT_POINT];
+    [[text dataUsingEncoding:NSUTF8StringEncoding] writeToFile:readme options:NSDataWritingWithoutOverwriting error:nil];
+}
+
+// ~/Termios for the user the terminal logs in as, once: a link the user
+// removes stays removed. Needs init as the current task (at boot).
+static void offer_shared_link(void) {
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults boolForKey:kSharedLinkKey] || current == NULL)
+        return;
+    [defaults setBool:YES forKey:kSharedLinkKey];
+    int uid, gid;
+    NSString *home;
+    inbound_default_user(&uid, &gid, &home, NULL);
+    struct statbuf info;
+    if (generic_statat(AT_PWD, home.fileSystemRepresentation, &info, true) < 0 || (info.mode & S_IFMT) != S_IFDIR)
+        return;
+    NSString *link = [home stringByAppendingPathComponent:SHARED_MOUNT_NAME];
+    if (generic_statat(AT_PWD, link.fileSystemRepresentation, &info, false) == 0)
+        return; // never replace what is there
+    if (generic_symlinkat(SHARED_MOUNT_POINT.fileSystemRepresentation, AT_PWD, link.fileSystemRepresentation) == 0) {
+        generic_setattrat(AT_PWD, link.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
+        generic_setattrat(AT_PWD, link.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+    }
+#endif
+}
+
+// Binds the shared folder, or rebinds it with a new read-only flag.
+static void apply_shared_mount(void) {
+    ensure_external_folder_mounts_loaded();
+    NSString *documents = shared_folder_path();
+    if (documents == nil) {
+        shared_mount_error = @"The app has no Documents folder.";
+        return;
+    }
+    prepare_shared_folder(documents);
+    // A picked folder's rules: /mnt/NAME is allowed without confirmation.
+    int err = external_mount_point_policy(SHARED_MOUNT_POINT, NO);
+    if (err == 0 && !shared_mount_bound)
+        err = shared_mount_point_check();
+    if (err == 0)
+        err = fakefs_bind_mount(SHARED_MOUNT_POINT.fileSystemRepresentation, documents.fileSystemRepresentation,
+                shared_mount_read_only());
+    if (err < 0) {
+        NSLog(@"mounting the shared folder failed with error %d", err);
+        shared_mount_error = err == _ENOMEM ? external_mount_bind_failure(err, SHARED_MOUNT_POINT) :
+                shared_mount_failure(err);
+        if (!shared_mount_bound)
+            park_unbound_mount_point(SHARED_MOUNT_POINT);
+        return;
+    }
+    shared_mount_bound = YES;
+    shared_mount_error = nil;
+}
+
+static NSDictionary<NSString *, id> *describe_shared_mount(void) {
+    NSMutableDictionary<NSString *, id> *description = [@{
+        @"name": SHARED_MOUNT_NAME,
+        @"displayName": @"Termios (On My iPhone)",
+        @"path": shared_folder_path() ?: @"",
+        @"mountPoint": SHARED_MOUNT_POINT,
+        @"kind": @"folder",
+        @"readOnly": @(shared_mount_read_only()),
+        @"mounted": @(shared_mount_bound && shared_mount_error == nil),
+        @"renewed": @NO,
+        @"builtin": @YES,
+    } mutableCopy];
+    if (shared_mount_error != nil)
+        description[@"error"] = shared_mount_error;
+    return description;
+}
+
 void iosfs_init(void) {
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-    if (guest_policy_safe_mode()) // safe mode: Files folders stay unmounted
+    if (guest_policy_safe_mode()) { // safe mode: Files folders stay unmounted
+        shared_mount_error = @"Safe mode is on.";
         return;
+    }
 #endif
     ensure_ios_mount_bookmarks_loaded();
 
@@ -488,6 +676,9 @@ void iosfs_init(void) {
     mount_from_bookmarks = false;
     sync_bookmarks();
     apply_external_folder_mounts();
+    apply_shared_mount();
+    if (shared_mount_bound)
+        offer_shared_link();
 }
 
 void iosfs_clear_all_bookmarks(void) {
@@ -504,7 +695,7 @@ void iosfs_clear_all_bookmarks(void) {
 NSArray<NSDictionary<NSString *, id> *> *iosfs_external_folder_mounts(void) {
     ensure_external_folder_mounts_loaded();
 
-    NSMutableArray<NSDictionary<NSString *, id> *> *mounts = [NSMutableArray new];
+    NSMutableArray<NSDictionary<NSString *, id> *> *mounts = [NSMutableArray arrayWithObject:describe_shared_mount()];
     NSArray<NSString *> *names = [external_folder_mounts.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     for (NSString *name in names)
         [mounts addObject:describe_external_mount(name)];
@@ -596,6 +787,21 @@ BOOL iosfs_remove_external_folder_mount(NSString *name) {
 
 BOOL iosfs_set_external_mount_read_only(NSString *name, BOOL readOnly, NSError **error) {
     ensure_external_folder_mounts_loaded();
+    if (is_shared_mount_name(name)) {
+        BOOL was = shared_mount_read_only();
+        [NSUserDefaults.standardUserDefaults setBool:readOnly forKey:kSharedReadOnlyKey];
+        if (shared_mount_bound) {
+            int err = fakefs_bind_mount(SHARED_MOUNT_POINT.fileSystemRepresentation,
+                    shared_folder_path().fileSystemRepresentation, readOnly);
+            if (err < 0) {
+                [NSUserDefaults.standardUserDefaults setBool:was forKey:kSharedReadOnlyKey];
+                if (error != NULL)
+                    *error = external_folder_mount_error(err, external_mount_bind_failure(err, SHARED_MOUNT_POINT));
+                return NO;
+            }
+        }
+        return YES;
+    }
 
     NSDictionary<NSString *, id> *entry = external_folder_mounts[name];
     if (entry == nil)
@@ -619,6 +825,10 @@ BOOL iosfs_set_external_mount_read_only(NSString *name, BOOL readOnly, NSError *
 
 NSArray<NSDictionary<NSString *, id> *> *iosfs_refresh_external_mounts(void) {
     apply_external_folder_mounts();
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
+    if (!guest_policy_safe_mode())
+#endif
+        apply_shared_mount();
     return iosfs_external_folder_mounts();
 }
 

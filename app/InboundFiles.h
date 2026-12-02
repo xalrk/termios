@@ -23,6 +23,10 @@
 NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *name, bool coordinate,
         int uid, int gid, bool (^cancelled)(void), NSString **error);
 
+// The user the terminal logs in as ("login -f USER" in the launch command,
+// or root), with uid, gid and home from the guest's /etc/passwd. Call with a
+// current task that may use the guest filesystem.
+void inbound_default_user(int *uid, int *gid, NSString **home, NSString **name);
 // Scene delegate hooks: files the scene was opened with or is later asked to
 // open. Connecting a scene also lets files be dropped on its terminal.
 void inbound_files_scene_connected(UIScene *scene, NSSet<UIOpenURLContext *> *contexts) API_AVAILABLE(ios(13.0));

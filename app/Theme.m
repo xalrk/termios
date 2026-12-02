@@ -636,8 +636,24 @@ char *(*get_documents_directory)(void);
     return defaultThemes;
 }
 
+// User themes live in Application Support. Documents is shared with the
+// Files app and mounted into Linux, and the app never reads back files from
+// a folder other apps or Linux programs can write; themes kept there by
+// earlier versions move once, before Documents is first mounted.
 + (NSURL *)themesDirectory {
-    return [[NSURL fileURLWithPath:NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject] URLByAppendingPathComponent:@"themes"];
+    static NSURL *directory;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSFileManager *manager = NSFileManager.defaultManager;
+        NSURL *support = [manager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
+                                appropriateForURL:nil create:YES error:nil];
+        directory = [support URLByAppendingPathComponent:@"themes" isDirectory:YES];
+        NSURL *documents = [manager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        NSURL *old = [documents URLByAppendingPathComponent:@"themes" isDirectory:YES];
+        if (support != nil && [manager fileExistsAtPath:old.path] && ![manager fileExistsAtPath:directory.path])
+            [manager moveItemAtURL:old toURL:directory error:nil];
+    });
+    return directory;
 }
 
 + (NSArray<Theme *> *)userThemes {
