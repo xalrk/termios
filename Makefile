@@ -313,6 +313,11 @@ test-arm64-exec-truncate: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-exec-truncate.sh
 
+.PHONY: test-arm64-pty-burst
+test-arm64-pty-burst: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-pty-burst.sh
+
 .PHONY: test-arm64-pty-kill
 test-arm64-pty-kill: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
