@@ -127,9 +127,21 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
 }
 
 static int proc_show_uptime(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uptime_info uptime_info = get_uptime();
-    unsigned long uptime = uptime_info.uptime_ticks;
-    proc_printf(buf, "%lu.00 %lu.00\n", uptime, uptime);
+    // To the hundredth of a second, as on Linux: programs time things with
+    // it (BusyBox ash, which has no clock variable, does).
+    struct timespec ts;
+#if defined(CLOCK_BOOTTIME)
+    clockid_t clock = CLOCK_BOOTTIME;
+#else
+    clockid_t clock = CLOCK_MONOTONIC;
+#endif
+    if (clock_gettime(clock, &ts) < 0) {
+        struct uptime_info uptime_info = get_uptime();
+        ts.tv_sec = uptime_info.uptime_ticks;
+        ts.tv_nsec = 0;
+    }
+    unsigned long seconds = (unsigned long) ts.tv_sec, hundredths = (unsigned long) (ts.tv_nsec / 10000000);
+    proc_printf(buf, "%lu.%02lu %lu.%02lu\n", seconds, hundredths, seconds, hundredths);
     return 0;
 }
 

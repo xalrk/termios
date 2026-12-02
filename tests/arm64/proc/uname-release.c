@@ -2,6 +2,7 @@
 // must agree, and the release must start with a version number. With an
 // argument, the release must also end with that suffix.
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/utsname.h>
@@ -49,6 +50,19 @@ int main(int argc, char **argv) {
     char prefix[300];
     snprintf(prefix, sizeof(prefix), "%s version %s ", u.sysname, u.release);
     CHECK(strncmp(line, prefix, strlen(prefix)) == 0, "/proc/version is \"%s\", expected it to start with \"%s\"", line, prefix);
+
+    // /proc/uptime to the hundredth of a second: 300 ms apart, two reads
+    // differ by about that much (whole seconds give 0 or 1).
+    double up[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(read_line("/proc/uptime", line, sizeof(line)) == 0, "cannot read /proc/uptime");
+        up[i] = atof(line);
+        if (i == 0) {
+            struct timespec ts = {0, 300 * 1000 * 1000};
+            nanosleep(&ts, NULL);
+        }
+    }
+    CHECK(up[1] - up[0] > 0.2 && up[1] - up[0] < 2.0, "/proc/uptime moved by %.2f s in 0.3 s", up[1] - up[0]);
 
     if (failures)
         return 1;
