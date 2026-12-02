@@ -1124,13 +1124,9 @@ static struct proc_children proc_sys_fs_inotify_children = PROC_CHILDREN({
     {"stats", .show = stats_show},
 });
 
-static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
+// /proc/sys/fs, listed in /proc/sys by fs/proc/root.c.
+struct proc_children proc_sys_fs_children = PROC_CHILDREN({
     {"inotify", S_IFDIR, .children = &proc_sys_fs_inotify_children},
-});
-
-struct proc_children proc_sys_children = PROC_CHILDREN({
-    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
-    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children}, // fs/proc/root.c
 });
 
 // ---------------------------------------------------------------------------

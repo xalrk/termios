@@ -44,7 +44,7 @@ static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data
 }
 
 // in alphabetical order
-struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
+static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
     {"hostname", .show = proc_show_hostname},
     {"osrelease", .show = proc_show_osrelease},
     {"ostype", .show = proc_show_ostype},
@@ -283,7 +283,10 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
-extern struct proc_children proc_sys_children; // kernel/fsnotify.c
+static struct proc_children proc_sys_children = PROC_CHILDREN({
+    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children},
+});
 
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
