@@ -21,7 +21,8 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [REMOTE_EXECUTION.md](REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |
 | [GUEST_SETUP.md](GUEST_SETUP.md) | First-run setup with termios setup: profiles, sizes, phone tips. |
 | [TOOL_COMPATIBILITY.md](TOOL_COMPATIBILITY.md) | Generated table of developer tools under the emulator versus native. |
-| [FILES.md](FILES.md) | Mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
+| [FILES.md](FILES.md) | The shared folder, mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
+| [SHORTCUTS.md](SHORTCUTS.md) | Shortcuts in both directions: `termios shortcut`, and the Run Command, Run Script File and Open Terminal with Command actions. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, the event log, notifications that ask, memory and scheduled launches. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | The permission policy for Linux programs: capabilities, prompts, Keychain storage, safe mode and `termios permissions`. |
 | [TERMUX_COMPAT.md](TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux: what works, what differs, what iOS does not allow. |
