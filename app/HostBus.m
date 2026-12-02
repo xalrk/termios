@@ -1,6 +1,7 @@
 // The app side of the host bus. See HostBus.h and docs/HOST_BUS.md.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #import "HostBus.h"
@@ -60,52 +61,68 @@ static NSString *what_text(const struct hostbus_policy_request *req) {
             req->request] : [NSString stringWithFormat:@"Host bus %s %s", req->service, req->method];
 }
 
+// Broker requests wait for the consent prompt, so they run here, one at a
+// time, and never on the bus thread or the shared global queues (a guest
+// cannot tie up the app's worker threads with pending prompts).
+static dispatch_queue_t broker_queue;
+
 // Bus thread. Never blocks: a broker request (which may show the consent
-// prompt and wait for the user) runs on a worker queue and answers through
+// prompt and wait for the user) runs on broker_queue and answers through
 // hostbus_policy_complete.
 static int app_policy(void *ctx, const struct hostbus_policy_request *req) {
     (void) ctx;
     @autoreleasepool {
         const struct hb_rule *rule = hb_policy_rule(req->service, req->method, req->request);
-        if (rule == NULL) {
-            host_bus_record(what_text(req), @"", @"denied: not offered by TermiOS", req->caller, NO);
-            return HOSTBUS_DENY;
-        }
-        if (rule->kind == HB_RULE_ALLOW)
-            return HOSTBUS_ALLOW;
-        // Capabilities are looked up by name, so this file builds against a
-        // broker without them; then every such request is denied.
-        int capability = guest_capability_from_id(rule->capability);
+        int capability = rule != NULL ? guest_capability_from_id(rule->capability) : -1;
         if (capability < 0) {
-            host_bus_record(what_text(req), @"", [NSString stringWithFormat:@"denied: the broker has no %s capability",
-                    rule->capability], req->caller, NO);
+            host_bus_record(what_text(req), @"", @"denied: not offered by Termios", req->caller, NO);
             return HOSTBUS_DENY;
         }
-        bool preapproved = false;
-        NSString *extra = nil;
-        host_bus_describer describer = describer_for(req->service);
+        enum guest_level level = guest_policy_level_now((enum guest_capability) capability);
+        bool preapproved = false, refused = false;
+        NSString *rows = nil;
+        host_bus_describer describer = level != GUEST_LEVEL_OFF ? describer_for(req->service) : nil;
         if (describer != nil)
-            extra = describer(req, &preapproved);
-        if (preapproved) {
-            // A window skips the prompt, never safe mode or the level "off".
-            struct guest_policy policy;
-            guest_policy_copy(&policy);
-            if (guest_policy_effective_level(&policy, (enum guest_capability) capability) == GUEST_LEVEL_OFF) {
-                host_bus_record(what_text(req), extra ?: @"", @"denied: off or safe mode", req->caller, NO);
+            rows = describer(req, &preapproved, &refused);
+        if (refused) {
+            host_bus_record(what_text(req), @"", @"denied: the service would refuse it", req->caller, NO);
+            return HOSTBUS_DENY;
+        }
+        switch (hb_policy_step(rule, level, preapproved)) {
+            case HB_STEP_DENY:
+                host_bus_record(what_text(req), @"", level == GUEST_LEVEL_OFF ?
+                        [NSString stringWithFormat:@"denied: %s is off, or safe mode is on", rule->capability] :
+                        [NSString stringWithFormat:@"denied: needs %s set to once per session or always",
+                                rule->capability], req->caller, NO);
                 return HOSTBUS_DENY;
-            }
-            host_bus_record(what_text(req), extra ?: @"", @"allowed: within the approval window", req->caller, YES);
-            return HOSTBUS_ALLOW;
+            case HB_STEP_ALLOW:
+                // Allowed listings and session-binds are recorded by app_audit.
+                if (preapproved)
+                    host_bus_record(what_text(req), @"", @"allowed: within the approval window", req->caller, YES);
+                return HOSTBUS_ALLOW;
+            case HB_STEP_BROKER:
+                break;
         }
         const char *service_plain = hb_service_plain(req->service);
-        NSMutableString *detail = [NSMutableString stringWithFormat:@"%@ asks to %s through %s.",
-                host_bus_caller_text(req->caller), rule->plain, service_plain != NULL ? service_plain : req->service];
-        if (extra.length > 0)
-            [detail appendFormat:@"\n%@", extra];
+        NSString *detail = [NSString stringWithFormat:@"Request: %s, through %s", rule->plain,
+                service_plain != NULL ? service_plain : req->service];
+        if (rows.length > 0)
+            detail = [detail stringByAppendingFormat:@"%s%@", GUEST_POLICY_ROW, rows];
         uint64_t token = req->token;
-        NSString *detailCopy = [detail copy];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            int status = guest_policy_request((enum guest_capability) capability, "", detailCopy.UTF8String);
+        bool standing = rule->kind == HB_RULE_STANDING;
+        // As the kernel names the program; the broker escapes it for display.
+        char *process = NULL;
+        if (asprintf(&process, "%s (pid %d)", req->caller->exe[0] != '\0' ? req->caller->exe :
+                "an unknown program", req->caller->pid) < 0)
+            process = NULL;
+        dispatch_async(broker_queue, ^{
+            int status = guest_policy_request_for((enum guest_capability) capability, "", detail.UTF8String,
+                    process);
+            free(process);
+            // A channel that keeps reading needs a grant that lasts: "Allow
+            // once" is not one.
+            if (status == 0 && standing && !guest_policy_allowed_now((enum guest_capability) capability, ""))
+                status = GUEST_EXIT_DENIED;
             hostbus_policy_complete(token, status == 0 ? HOSTBUS_ALLOW : HOSTBUS_DENY);
         });
         return HOSTBUS_DEFER;
@@ -131,14 +148,14 @@ static void app_audit(void *ctx, const struct hostbus_audit_record *rec) {
             return;
         }
         const struct hb_rule *rule = hb_policy_rule(rec->service, rec->method, rec->request);
-        if (rule != NULL && rule->kind == HB_RULE_ALLOW && rec->decision == HOSTBUS_ALLOW)
+        if (rule != NULL && rule->kind == HB_RULE_ENABLED && rec->decision == HOSTBUS_ALLOW)
             host_bus_record(what, @"", @"allowed: exposes nothing private", rec->caller, YES);
     }
 }
 
 // --- Lifecycle, in step with the keep-alive coordinator ---
 //
-// Leaving the screen is a suspension only when nothing keeps TermiOS alive
+// Leaving the screen is a suspension only when nothing keeps Termios alive
 // (keepalive_held). While the keep-alive holds the app, programs keep running
 // and providers keep streaming, so no notice is sent. A suspension the
 // coordinator's gap detector finds later (the keep-alive was lost, or iOS
@@ -196,6 +213,7 @@ static void lifecycle_observe(void) {
 void host_bus_app_init(void) {
     describers = [NSMutableDictionary dictionary];
     describers_lock = [NSLock new];
+    broker_queue = dispatch_queue_create("dev.termios.hostbus.policy", DISPATCH_QUEUE_SERIAL);
     int err = hostbus_init();
     if (err != 0) {
         NSLog(@"host bus: device registration failed (%d)", err);

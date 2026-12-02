@@ -1,5 +1,6 @@
 // Unit tests of the app's platform-free host-bus code (app/HostBusCore.c and
-// app/HostBusAgentProto.c): policy table, SHA-256 and fingerprints, DER and
+// app/HostBusAgentProto.c, with the broker's table from
+// app/GuestPolicyCore.c): policy table and steps, SHA-256 and fingerprints, DER and
 // SSH signature encodings, session-bind parsing, key names and policies.
 //   app-core-unit [BASE64-KEY-BLOB EXPECTED-FINGERPRINT]...
 // Extra pairs (from ssh-keygen -lf) are checked as well. Prints
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "app/GuestPolicyCore.h"
 #include "app/HostBusCore.h"
 #include "app/HostBusAgentProto.h"
 
@@ -294,22 +296,100 @@ static void test_sign_parse(void) {
     CHECK(strcmp(agent_method_for(AGENTC_EXTENSION), "message") == 0, "method for extension");
 }
 
+// The table, and what the app policy does with it at each level of the
+// broker's capability (the real table in app/GuestPolicyCore.c).
 static void test_policy(void) {
     const struct hb_rule *r = hb_policy_rule("ssh-agent", "sign", NULL);
     CHECK(r && r->kind == HB_RULE_ASK && strcmp(r->capability, "ssh.sign") == 0, "sign asks");
-    r = hb_policy_rule("ssh-agent", "request-identities", NULL);
-    CHECK(r && r->kind == HB_RULE_ALLOW, "listing allowed");
-    r = hb_policy_rule("clipboard", "get", NULL);
-    CHECK(r && strcmp(r->capability, "clipboard.read") == 0, "clipboard get");
-    r = hb_policy_rule("clipboard", "set", NULL);
-    CHECK(r && strcmp(r->capability, "clipboard.write") == 0, "clipboard set");
+    for (int i = 0; i < 3; i++) {
+        static const char *const quiet[] = {"request-identities", "session-bind", "message"};
+        r = hb_policy_rule("ssh-agent", quiet[i], NULL);
+        CHECK(r && r->kind == HB_RULE_ENABLED && strcmp(r->capability, "ssh.sign") == 0, "%s", quiet[i]);
+    }
+    // The clipboard: reading and replacing are termios clipboard's; the bus
+    // only has change notices, under the capability termios clipboard get
+    // asks for, and only with a standing grant.
+    CHECK(hb_policy_rule("clipboard", "get", NULL) == NULL, "no clipboard get over the bus");
+    CHECK(hb_policy_rule("clipboard", "set", NULL) == NULL, "no clipboard set over the bus");
     r = hb_policy_rule("clipboard", "changes", NULL);
-    CHECK(r && strcmp(r->capability, "clipboard.read") == 0, "clipboard changes");
-    CHECK(hb_policy_rule("clipboard", "get", "x") == NULL, "unknown request denied");
+    CHECK(r && r->kind == HB_RULE_STANDING, "clipboard changes");
+    CHECK(strcmp(r->capability, guest_capability_get(GUEST_CAP_CLIPBOARD_READ)->id) == 0, "clipboard.read");
+    CHECK(hb_policy_rule("clipboard", "changes", "x") == NULL, "unknown request denied");
     CHECK(hb_policy_rule("clipboard", "delete", NULL) == NULL, "unknown method denied");
     CHECK(hb_policy_rule("camera", "get", NULL) == NULL, "unknown service denied");
     CHECK(hb_policy_rule(NULL, "get", NULL) == NULL && hb_policy_rule("clipboard", NULL, NULL) == NULL, "null");
     CHECK(hb_service_plain("ssh-agent") != NULL && hb_service_plain("nope") == NULL, "plain names");
+
+    // Every capability the table names exists in the broker.
+    static const char *const listed[][2] = {
+        {"clipboard", "changes"}, {"ssh-agent", "request-identities"}, {"ssh-agent", "session-bind"},
+        {"ssh-agent", "message"}, {"ssh-agent", "sign"},
+    };
+    for (size_t i = 0; i < sizeof(listed) / sizeof(listed[0]); i++) {
+        r = hb_policy_rule(listed[i][0], listed[i][1], NULL);
+        CHECK(r && guest_capability_from_id(r->capability) >= 0, "%s %s", listed[i][0], listed[i][1]);
+    }
+
+    // Steps with the broker's defaults, the levels the user can choose and
+    // safe mode.
+    struct guest_policy *policy = malloc(sizeof(*policy));
+    CHECK(policy != NULL, "memory");
+    guest_policy_defaults(policy);
+    const struct hb_rule *sign = hb_policy_rule("ssh-agent", "sign", NULL);
+    const struct hb_rule *list = hb_policy_rule("ssh-agent", "request-identities", NULL);
+    const struct hb_rule *bind = hb_policy_rule("ssh-agent", "session-bind", NULL);
+    const struct hb_rule *changes = hb_policy_rule("clipboard", "changes", NULL);
+#define LEVEL(cap) ((int) guest_policy_effective_level(policy, (cap)))
+    // Defaults: the SSH agent is off, so nothing reaches it, not even a
+    // listing or a session-bind, and an approval window changes nothing.
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "sign off");
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_DENY, "window while off");
+    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "listing off");
+    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "bind off");
+    // Clipboard reads default to once per session: the broker asks.
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_BROKER, "changes asks");
+    CHECK(hb_policy_step(NULL, GUEST_LEVEL_ALWAYS, true) == HB_STEP_DENY, "unknown");
+    // ssh.sign at ask: the listing and session-bind pass, every signature
+    // goes to the broker unless a window covers it.
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK), "set ask");
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_BROKER, "sign asks");
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_ALLOW, "window");
+    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_ALLOW, "listing");
+    CHECK(hb_policy_step(bind, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_ALLOW, "bind");
+    // Clipboard reads at ask: no standing grant can exist, so change notices
+    // are refused without a prompt; at always the broker allows at once.
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ASK), "clipboard ask");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "changes at ask");
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS), "clipboard always");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_BROKER, "changes at always");
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF), "clipboard off");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "changes off");
+    // Safe mode: everything off, windows included.
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS), "clipboard always");
+    policy->safe_mode = true;
+    CHECK(hb_policy_step(sign, LEVEL(GUEST_CAP_SSH_SIGN), true) == HB_STEP_DENY, "safe mode window");
+    CHECK(hb_policy_step(list, LEVEL(GUEST_CAP_SSH_SIGN), false) == HB_STEP_DENY, "safe mode listing");
+    CHECK(hb_policy_step(changes, LEVEL(GUEST_CAP_CLIPBOARD_READ), false) == HB_STEP_DENY, "safe mode changes");
+#undef LEVEL
+    free(policy);
+}
+
+// A signature on a connection that sent a session-bind must be for that
+// session: user authentication data starts with the session identifier.
+static void test_sign_session(void) {
+    const uint8_t sid[] = {0xaa, 0xbb, 0xcc, 0xdd};
+    uint8_t data[64];
+    size_t n = ssh_put_string(data, sid, sizeof(sid));
+    data[n++] = 50; // SSH_MSG_USERAUTH_REQUEST
+    n += ssh_put_string(data + n, "git", 3);
+    CHECK(agent_sign_data_in_session(data, n, sid, sizeof(sid)), "same session");
+    const uint8_t other[] = {0xaa, 0xbb, 0xcc, 0xde};
+    CHECK(!agent_sign_data_in_session(data, n, other, sizeof(other)), "other session");
+    CHECK(!agent_sign_data_in_session(data, n, sid, 3), "prefix of the identifier");
+    CHECK(!agent_sign_data_in_session(data, n, sid, 0), "empty identifier");
+    CHECK(!agent_sign_data_in_session(data, 6, sid, sizeof(sid)), "truncated");
+    CHECK(!agent_sign_data_in_session((const uint8_t *) "SSHSIG\0\0\0\1", 10, sid, sizeof(sid)), "sshsig");
+    CHECK(!agent_sign_data_in_session(NULL, 0, sid, sizeof(sid)), "no data");
 }
 
 static void test_keys(void) {
@@ -339,6 +419,7 @@ int main(int argc, char **argv) {
     test_session_bind();
     test_sign_parse();
     test_policy();
+    test_sign_session();
     test_keys();
     printf("hostbus-app-core-ok checks=%d external-fingerprints=%d\n", checks, (argc - 1) / 2);
     return 0;

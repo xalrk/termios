@@ -2,18 +2,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "GuestPolicyCore.h"
 #include "HostBusCore.h"
 
 // --- Policy table ---
 
 // Every service and method the app offers. Anything not listed is denied.
+// Reading or replacing the clipboard is termios clipboard's job (the same
+// capabilities, with images and the terminal-safe output); the bus adds only
+// change notices, under clipboard.read with a standing grant.
 static const struct hb_rule rules[] = {
-    {"clipboard", "get", "clipboard.read", HB_RULE_ASK, "read the text on the clipboard"},
-    {"clipboard", "set", "clipboard.write", HB_RULE_ASK, "replace the text on the clipboard"},
-    {"clipboard", "changes", "clipboard.read", HB_RULE_ASK, "be told whenever the clipboard changes"},
-    {"ssh-agent", "request-identities", NULL, HB_RULE_ALLOW, "list your SSH public keys"},
-    {"ssh-agent", "session-bind", NULL, HB_RULE_ALLOW, "name the server an SSH login is for"},
-    {"ssh-agent", "message", NULL, HB_RULE_ALLOW, "send other SSH agent messages (all refused)"},
+    {"clipboard", "changes", "clipboard.read", HB_RULE_STANDING, "be told whenever the clipboard changes"},
+    {"ssh-agent", "request-identities", "ssh.sign", HB_RULE_ENABLED, "list your SSH public keys"},
+    {"ssh-agent", "session-bind", "ssh.sign", HB_RULE_ENABLED, "name the server an SSH login is for"},
+    {"ssh-agent", "message", "ssh.sign", HB_RULE_ENABLED, "send other SSH agent messages (all refused)"},
     {"ssh-agent", "sign", "ssh.sign", HB_RULE_ASK, "sign in with one of your SSH keys"},
 };
 
@@ -37,6 +39,18 @@ const struct hb_rule *hb_policy_rule(const char *service, const char *method, co
             return &rules[i];
     }
     return NULL;
+}
+
+enum hb_step hb_policy_step(const struct hb_rule *rule, int level, bool preapproved) {
+    if (rule == NULL || level <= GUEST_LEVEL_OFF)
+        return HB_STEP_DENY;
+    switch (rule->kind) {
+        case HB_RULE_ENABLED: return HB_STEP_ALLOW;
+        case HB_RULE_ASK: return preapproved ? HB_STEP_ALLOW : HB_STEP_BROKER;
+        // At ask, nothing is ever a standing grant.
+        case HB_RULE_STANDING: return level == GUEST_LEVEL_ASK ? HB_STEP_DENY : HB_STEP_BROKER;
+    }
+    return HB_STEP_DENY;
 }
 
 const char *hb_service_plain(const char *service) {

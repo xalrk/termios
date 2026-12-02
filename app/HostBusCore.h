@@ -12,14 +12,22 @@
 // --- Policy table ---
 
 enum hb_rule_kind {
-    HB_RULE_ALLOW, // no broker request: the method exposes nothing private
-    HB_RULE_ASK,   // ask the broker for the capability (it may prompt)
+    // No prompt: allowed while the capability is not off (so never in safe
+    // mode); for methods that expose nothing private but belong to a feature
+    // the user may have turned off.
+    HB_RULE_ENABLED,
+    // Ask the broker for the capability (it may prompt).
+    HB_RULE_ASK,
+    // Ask the broker, and only with a standing grant (session grant or
+    // always): a channel that keeps reading after one decision. The provider
+    // checks the grant again for everything it sends.
+    HB_RULE_STANDING,
 };
 
 struct hb_rule {
     const char *service;
     const char *method;     // "method" or "method/request" for requests on a stream
-    const char *capability; // broker capability id for HB_RULE_ASK
+    const char *capability; // broker capability id
     enum hb_rule_kind kind;
     const char *plain;      // what the program asks for, in plain words, for prompts
 };
@@ -28,6 +36,19 @@ struct hb_rule {
 const struct hb_rule *hb_policy_rule(const char *service, const char *method, const char *request);
 // A service's description in plain words, or NULL when unknown.
 const char *hb_service_plain(const char *service);
+
+enum hb_step {
+    HB_STEP_DENY,
+    HB_STEP_ALLOW,
+    HB_STEP_BROKER, // ask the broker (on a worker thread: it may prompt)
+};
+
+// The policy's first step for a request, taken on the bus thread without a
+// prompt. level is the capability's effective level now (enum guest_level
+// in GuestPolicyCore.h; off in safe mode); preapproved is true when a
+// provider's own approval window covers the request (the SSH agent's
+// per-key window), which skips the prompt but never the level off.
+enum hb_step hb_policy_step(const struct hb_rule *rule, int level, bool preapproved);
 
 // --- Hashes and text encodings ---
 

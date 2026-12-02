@@ -3,7 +3,7 @@
 //
 // Keys are P-256 keys created in the Secure Enclave; the private key never
 // leaves it. Every signature needs, in this order: a consent tap in the
-// broker's prompt (capability ssh.sign, levels off and ask only), then the
+// broker's prompt (capability ssh.sign: off by default, ask or off), then the
 // system's Face ID, Touch ID or passcode prompt from the key's access
 // control. A key's approval window ("window:N") skips both for N minutes
 // after one approved signature by reusing the evaluated context.
@@ -28,6 +28,11 @@
 #endif
 
 static NSString *const tag_prefix = @"dev.termios.ssh-key.";
+// Session-binds need no prompt, so what a guest can make the app keep from
+// them is bounded: bindings of live agent connections, and host key
+// fingerprints seen (the oldest are forgotten first).
+#define MAX_BINDINGS 64
+#define MAX_KNOWN_HOSTS 512
 static NSString *const settings_service = @"termios-ssh-keys";
 
 @interface HBKey : NSObject
@@ -46,6 +51,7 @@ static NSString *const settings_service = @"termios-ssh-keys";
 @property (copy) NSString *fingerprint;
 @property (copy) NSString *hint;     // from the guest's known_hosts; a claim
 @property (copy) NSString *checked;  // "checked", "not checked (...)" or "bad signature"
+@property (copy) NSData *sessionID;  // the session's identifier: signatures must be for it
 @property BOOL seenBefore;
 @property BOOL forwarding;
 @property (copy) NSDate *date;
@@ -56,7 +62,7 @@ static NSString *const settings_service = @"termios-ssh-keys";
 static dispatch_queue_t agent_queue;
 static NSLock *state_lock;
 static NSArray<HBKey *> *key_cache;
-static NSMutableDictionary<NSNumber *, HBBinding *> *bindings;     // conn_id
+static NSMutableDictionary<NSNumber *, HBBinding *> *bindings;     // conn_id, at most MAX_BINDINGS
 static NSMutableDictionary<NSString *, NSDictionary *> *windows;   // name -> context, expiry
 static NSMutableDictionary<NSValue *, LAContext *> *in_flight;     // chan -> context
 
@@ -242,8 +248,17 @@ static BOOL remember_host(NSString *fingerprint) {
     NSURL *url = known_hosts_url();
     NSMutableDictionary *hosts = [[NSDictionary dictionaryWithContentsOfURL:url] mutableCopy] ?:
             [NSMutableDictionary dictionary];
-    BOOL seen = hosts[fingerprint] != nil;
+    BOOL seen = [hosts[fingerprint] isKindOfClass:NSDate.class];
     hosts[fingerprint] = NSDate.date;
+    while (hosts.count > MAX_KNOWN_HOSTS) {
+        NSString *oldest = nil;
+        for (NSString *key in hosts) {
+            id date = hosts[key];
+            if (oldest == nil || ![date isKindOfClass:NSDate.class] || [date compare:hosts[oldest]] == NSOrderedAscending)
+                oldest = key;
+        }
+        [hosts removeObjectForKey:oldest];
+    }
     [hosts writeToURL:url atomically:YES];
     return seen;
 }
@@ -302,32 +317,50 @@ static NSString *check_host_signature(const struct agent_session_bind *sb) {
 
 // --- The prompt's description (bus thread) ---
 
-static NSString *describe_sign(const struct hostbus_policy_request *req, bool *preapproved) {
+#define ROW @GUEST_POLICY_ROW
+
+// The binding of the connection, when the data to sign is not for its
+// session: such a signature is refused, as OpenSSH's own agent does.
+static bool outside_session(HBBinding *binding, const uint8_t *data, size_t data_len) {
+    return binding != nil && !agent_sign_data_in_session(data, data_len, binding.sessionID.bytes,
+            binding.sessionID.length);
+}
+
+static NSString *describe_sign(const struct hostbus_policy_request *req, bool *preapproved, bool *refused) {
     const uint8_t *blob, *data;
     size_t blob_len, data_len;
     uint32_t flags;
     if (req->params == NULL || agent_parse_sign(req->params, req->params_len, &blob, &blob_len, &data, &data_len,
-            &flags) < 0)
-        return @"The request is not a valid signature request.";
+            &flags) < 0) {
+        *refused = true;
+        return nil;
+    }
     HBKey *key = cached_key_for_blob(blob, blob_len);
-    if (key == nil)
-        return @"Key: not one of TermiOS's keys (the request will fail).";
-    *preapproved = window_active(key.name);
-    NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", key.name, key.fingerprint,
-            key.software ? @", simulator software key" : @""];
+    if (key == nil) {
+        *refused = true;
+        return nil;
+    }
     [state_lock lock];
     HBBinding *binding = bindings[@(req->caller->conn_id)];
     [state_lock unlock];
+    if (outside_session(binding, data, data_len)) {
+        *refused = true;
+        return nil;
+    }
+    *preapproved = window_active(key.name);
+    NSMutableString *text = [NSMutableString stringWithFormat:@"Key: %@ (%@)%@", key.name, key.fingerprint,
+            key.software ? @", simulator software key" : @""];
     if (binding == nil) {
-        [text appendString:@"\nServer: not named (no session-bind from ssh; for example ssh-keygen -Y sign)"];
+        [text appendString:ROW @"Server: not named (no session-bind from ssh; for example ssh-keygen -Y sign)"];
     } else {
         if (binding.hint.length > 0)
-            [text appendFormat:@"\nServer: %@ (as named by the guest's known_hosts)", binding.hint];
+            [text appendFormat:ROW @"Server: %@ (as named by the guest's known_hosts)", binding.hint];
         else
-            [text appendString:@"\nServer: not in the guest's known_hosts"];
-        [text appendFormat:@"\nHost key: %@, signature %@, %@%@", binding.fingerprint, binding.checked,
-                binding.seenBefore ? @"seen before" : @"first time seen",
-                binding.forwarding ? @"\nThis request is forwarded from another machine." : @""];
+            [text appendString:ROW @"Server: not in the guest's known_hosts"];
+        [text appendFormat:ROW @"Host key: %@, signature %@, %@", binding.fingerprint, binding.checked,
+                binding.seenBefore ? @"seen before" : @"first time seen"];
+        if (binding.forwarding)
+            [text appendString:ROW @"Forwarded: the request comes from another machine"];
     }
     return text;
 }
@@ -377,6 +410,7 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     binding.fingerprint = @(fp);
     binding.hint = [[NSString alloc] initWithBytes:hint length:hint_len encoding:NSASCIIStringEncoding] ?: @"";
     binding.checked = check_host_signature(&sb);
+    binding.sessionID = [NSData dataWithBytes:sb.session_id length:sb.session_id_len];
     binding.forwarding = sb.forwarding;
     binding.date = NSDate.date;
     const struct hostbus_caller *caller = hostbus_chan_caller(chan);
@@ -388,12 +422,21 @@ static void do_session_bind(struct hostbus_chan *chan, NSData *params) {
     }
     binding.seenBefore = remember_host(binding.fingerprint);
     [state_lock lock];
-    // Bindings of connections that ended long ago are dropped.
+    // Bindings of connections that ended long ago are dropped, and the
+    // oldest when there are too many.
     for (NSNumber *conn in bindings.allKeys) {
         if ([bindings[conn].date timeIntervalSinceNow] < -3600)
             [bindings removeObjectForKey:conn];
     }
     bindings[@(caller->conn_id)] = binding;
+    while (bindings.count > MAX_BINDINGS) {
+        NSNumber *oldest = nil;
+        for (NSNumber *conn in bindings) {
+            if (oldest == nil || [bindings[conn].date compare:bindings[oldest].date] == NSOrderedAscending)
+                oldest = conn;
+        }
+        [bindings removeObjectForKey:oldest];
+    }
     [state_lock unlock];
     reply_message(chan, out, agent_success(out));
 }
@@ -418,6 +461,12 @@ static void do_sign(struct hostbus_chan *chan, NSData *params) {
     [state_lock lock];
     HBBinding *binding = bindings[@(caller->conn_id)];
     [state_lock unlock];
+    if (outside_session(binding, data, data_len)) {
+        host_bus_record(@"SSH signature", key.name, @"refused: not for the login this connection named",
+                caller, NO);
+        reply_message(chan, failure, 1);
+        return;
+    }
     LAContext *context = window_context(key.name);
     bool reused = context != nil;
     if (context == nil)
@@ -563,10 +612,11 @@ int host_bus_agent_register(void) {
     dispatch_async(agent_queue, ^{
         load_keys();
     });
-    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *preapproved) {
+    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *preapproved,
+            bool *refused) {
         if (strcmp(req->method, "sign") != 0)
             return nil;
-        return describe_sign(req, preapproved);
+        return describe_sign(req, preapproved, refused);
     });
     return hostbus_register(&agent_service);
 }
@@ -671,8 +721,9 @@ int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     if (guest_wants_help(argc, argv)) {
         ssh_key_usage(stdout_fd, cmd);
         dprintf(stdout_fd, "Keys live in the Secure Enclave of this device and cannot be exported, backed up or\n"
-                "restored. The termios-ssh-agent shim offers them to ssh. Creating, deleting and changing\n"
-                "the policy of a key needs your consent and authentication.\n");
+                "restored. termios ssh-agent offers them to ssh. Creating, deleting and changing the\n"
+                "policy of a key needs your consent and authentication; signing needs ssh.sign turned on\n"
+                "in the permission settings (termios permissions open).\n");
         return 0;
     }
     if (argc < 2) {

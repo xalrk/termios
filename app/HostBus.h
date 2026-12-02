@@ -22,10 +22,15 @@ void host_bus_app_init(void);
 NSString *host_bus_caller_text(const struct hostbus_caller *caller);
 
 // A provider describes a request for the consent prompt. Runs on the bus
-// thread and must not block. Returns the detail text; sets *preapproved when
-// the user's own earlier approval covers the request (the SSH agent's
-// per-key approval window), so no prompt is shown.
-typedef NSString *(^host_bus_describer)(const struct hostbus_policy_request *request, bool *preapproved);
+// thread and must not block. Returns labelled rows ("Name: value", joined by
+// GUEST_POLICY_ROW, values without that separator) for the prompt, or nil;
+// sets *preapproved when the user's own earlier approval covers the request
+// (the SSH agent's per-key approval window), so no prompt is shown, and
+// *refused when the provider would refuse the request anyway (malformed, an
+// unknown key), so none is shown either. Not called while the capability is
+// off.
+typedef NSString *(^host_bus_describer)(const struct hostbus_policy_request *request, bool *preapproved,
+        bool *refused);
 void host_bus_set_describer(const char *service, host_bus_describer describer);
 
 // Records a host-bus event in the activity log.
