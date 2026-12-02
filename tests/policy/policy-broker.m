@@ -678,6 +678,51 @@ static void test_host_bus_requests(void) {
     free(policy);
 }
 
+// termios jit-exec: the dispatcher leaves the check to the handler, which
+// asks for jit with labelled rows. Off by default and in safe mode, without a
+// prompt; at ask it prompts every time and offers no session grant.
+static void test_jit_requests(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    int null_fd = open("/dev/null", O_WRONLY);
+    const char *rows = "Tool: tsc" GUEST_POLICY_ROW "Arguments: --noEmit -p ." GUEST_POLICY_ROW "Directory: /root/p";
+    CHECK(on_thread(^int {
+        char *argv[] = {"termios jit-exec", "/tmp/request", "/tmp/response", NULL};
+        return guest_policy_command_gate("jit-exec", 3, argv, null_fd);
+    }) == 0 && prompts == 0);
+    CHECK(guest_policy_level_now(GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+    CHECK([guest_policy_status()[@"capabilities"][@"jit"][@"level"] isEqual:@"off"]);
+    CHECK(on_thread(^int {
+        int result = guest_policy_check_rows(null_fd, "termios jit-exec", GUEST_CAP_JIT, "", rows);
+        return result == GUEST_EXIT_DENIED && denial_contains("jit") && denial_contains("turned off") ? 0 : 1;
+    }) == 0 && prompts == 0);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_JIT, GUEST_LEVEL_ASK));
+    guest_policy_apply(policy);
+    next_answer = GUEST_ANSWER_ONCE;
+    CHECK(on_thread(^int {
+        return guest_policy_check_rows(null_fd, "termios jit-exec", GUEST_CAP_JIT, "", rows);
+    }) == 0 && prompts == 1 && seen.rows && !seen.offer_session && strcmp(seen.detail, rows) == 0);
+    CHECK(on_thread(^int {
+        return guest_policy_check_rows(null_fd, "termios jit-exec", GUEST_CAP_JIT, "", rows);
+    }) == 0 && prompts == 2);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        int result = guest_policy_check_rows(null_fd, "termios jit-exec", GUEST_CAP_JIT, "", rows);
+        return result == GUEST_EXIT_DENIED && denial_contains("safe mode") ? 0 : 1;
+    }) == 0 && prompts == 2);
+    CHECK(guest_policy_level_now(GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+    policy->safe_mode = false;
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    next_answer = GUEST_ANSWER_DENY;
+    close(null_fd);
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -750,6 +795,7 @@ int main(void) {
         test_activity();
         test_device_services();
         test_host_bus_requests();
+        test_jit_requests();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);
