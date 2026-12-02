@@ -1,14 +1,13 @@
-// Guest accesses that the interpreter makes in C helpers (atomics, exclusive
-// pairs, LD4, loads crossing a page, LDP) on a page of a shared file mapping
-// past the file's end, where the host faults: each must give the guest
-// SIGBUS (as Linux does) and leave the emulator running. A plain load is the
-// baseline. Each case runs in a child.
+// Guest accesses on a page of a shared file mapping past the file's end,
+// where the host faults, made by the gadgets themselves (a plain load, LDXR,
+// STP) or in C helpers (atomics, LD4, loads crossing a page, LDP): each must
+// give the guest SIGBUS at the faulting address (as Linux does) and leave
+// the emulator running. Each case runs in a child.
 //   helper-fault DIR
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
-#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,10 +20,12 @@
 static char *p; // 1-byte file mapped 64 KiB: pages from 1 on lie past its end
 static sigjmp_buf env;
 static volatile int code;
+static char *volatile fault_at;
 
 static void on_bus(int sig, siginfo_t *info, void *uc) {
     (void) uc;
     code = sig == SIGBUS ? info->si_code : -sig;
+    fault_at = info->si_addr;
     siglongjmp(env, 1);
 }
 
@@ -57,13 +58,14 @@ static void stp(void) {
     __asm__ volatile("stp %0, %0, [%1]" : : "r"((uint64_t) 7), "r"(p + 3 * PG) : "memory");
 }
 
-// gadget: the access is made by a gadget itself, not a C helper. The
-// emulator survives it, but reports SIGSEGV where Linux sends SIGBUS (the
-// address the gadget replay derives is not the page's), so either is taken.
-static const struct { const char *name; void (*run)(void); bool gadget; } cases[] = {
-    {"plain-load", plain_load, true}, {"ldadd", ldadd, false}, {"cas", cas, false},
-    {"ldxr-stxr", exclusive, true}, {"ld4", ld4, false}, {"cross-page-load", cross_load, false},
-    {"cross-page-ldp", cross_ldp, false}, {"stp", stp, true},
+// Where the fault may be reported, as offsets from p: the access itself, or
+// for an access that crosses into the bad page, anywhere from its start to
+// that page's first byte. Runtimes (Go, JavaScriptCore) read si_addr.
+static const struct { const char *name; void (*run)(void); long lo, hi; } cases[] = {
+    {"plain-load", plain_load, 2 * PG, 2 * PG}, {"ldadd", ldadd, 2 * PG, 2 * PG},
+    {"cas", cas, 2 * PG, 2 * PG}, {"ldxr-stxr", exclusive, 2 * PG, 2 * PG},
+    {"ld4", ld4, 2 * PG, 2 * PG + 63}, {"cross-page-load", cross_load, PG - 3, PG},
+    {"cross-page-ldp", cross_ldp, PG - 8, PG}, {"stp", stp, 3 * PG, 3 * PG + 15},
 };
 
 int main(int argc, char **argv) {
@@ -92,8 +94,9 @@ int main(int argc, char **argv) {
                 printf("%s: no fault\n", cases[i].name);
                 _exit(1);
             }
-            printf("%s: %s, code %d\n", cases[i].name, code > 0 ? "SIGBUS" : "SIGSEGV", code);
-            _exit(code == BUS_ADRERR || (cases[i].gadget && code == -SIGSEGV) ? 0 : 1);
+            long at = fault_at - p;
+            printf("%s: %s, code %d, at p%+ld\n", cases[i].name, code > 0 ? "SIGBUS" : "SIGSEGV", code, at);
+            _exit(code == BUS_ADRERR && at >= cases[i].lo && at <= cases[i].hi ? 0 : 1);
         }
         int status = 0;
         waitpid(pid, &status, 0);

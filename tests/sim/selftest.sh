@@ -319,6 +319,42 @@ else
     result SKIP past-eof-fault "needs python3 from the network stage"
 fi
 
+# Guest code's own load and store (the interpreter's gadgets) on a page wholly
+# past the end of a read-only and of a writable over-length shared mapping:
+# SIGBUS in a child, as on Linux, and the app keeps running.
+if command -v python3 >/dev/null 2>&1; then
+    past=$(python3 - "$WORK/past-eof-gadget" <<'PY' 2>&1
+import ctypes, os, signal, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+os.write(f, b"x")
+out = []
+for name, prot, store in (("ro-load", 1, False), ("rw-load", 3, False), ("rw-store", 3, True)):
+    p = libc.mmap(None, 65536, prot, 1, f, 0)  # MAP_SHARED
+    pid = os.fork()
+    if pid == 0:
+        if store:
+            ctypes.memmove(p + 32768, b"y", 1)
+        else:
+            ctypes.string_at(p + 32768, 1)
+        os._exit(0)
+    _, status = os.waitpid(pid, 0)
+    out.append("%s %s" % (name, "SIGBUS" if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGBUS
+                          else "status %#x" % status))
+print(", ".join(out))
+PY
+)
+    if [ "$past" = "ro-load SIGBUS, rw-load SIGBUS, rw-store SIGBUS" ]; then
+        result PASS past-eof-gadget "$past, and the app is still running"
+    else
+        result FAIL past-eof-gadget "$past (want SIGBUS for each)"
+    fi
+else
+    result SKIP past-eof-gadget "needs python3 from the network stage"
+fi
+
 # ---------------------------------------------------------------------------
 stage cmd "guest commands"
 
