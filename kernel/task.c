@@ -57,7 +57,8 @@ struct task *task_create_(struct task *parent) {
     list_init(&pid->session);
     list_init(&pid->pgroup);
 
-    struct task *task = malloc(sizeof(struct task));
+    // A parent that is exiting (init during a halt) gets no new children.
+    struct task *task = parent != NULL && parent->exiting ? NULL : malloc(sizeof(struct task));
     if (task == NULL) {
         // Release pids_lock before bailing out. Returning while still holding
         // it wedged the whole kernel: every later task_create_, pid_get_task
@@ -75,6 +76,7 @@ struct task *task_create_(struct task *parent) {
         *task = *parent;
     task->pid = pid->id;
     pid->task = task;
+    task->started = false;
     // Offload state belongs to one execution, never a copied/forked child.
     task->native_pid = 0;
     task->is_native_proxy = false;
@@ -320,9 +322,12 @@ void task_discard_unstarted(struct task *task) {
 
 int task_start(struct task *task) {
     native_offload_freeze_registry();
+    __atomic_store_n(&task->started, true, __ATOMIC_RELEASE);
     int err = pthread_create(&task->thread, &task_thread_attr, task_thread, task);
-    if (err != 0)
+    if (err != 0) {
+        __atomic_store_n(&task->started, false, __ATOMIC_RELEASE);
         return err == EAGAIN ? _EAGAIN : _ENOMEM;
+    }
     return 0;
 }
 

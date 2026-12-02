@@ -457,11 +457,18 @@ noreturn void do_exit_group(int status) {
 }
 
 // always called from init process
+// A task to stop: not the caller, and running on a host thread of its own.
+// One that was set up and never started (a session the app was preparing)
+// would wait for signals it never takes, and its thread field may be a copy
+// of its parent's, which a host SIGTERM would hit.
+static bool halt_target(struct task *task) {
+    return task != NULL && task != current && __atomic_load_n(&task->started, __ATOMIC_ACQUIRE);
+}
+
 static int halt_count_tasks(void) {
     int n = 0;
     for (int i = 2; i < MAX_PID; i++) {
-        struct task *task = pid_get_task(i);
-        if (task != NULL && task != current)
+        if (halt_target(pid_get_task(i)))
             n++;
     }
     return n;
@@ -474,7 +481,7 @@ static void halt_system(void) {
         for (int i = 2; i < MAX_PID; i++) {
             struct task *task = pid_get_task(i);
             // The caller can be any thread of init's group, not only pid 1.
-            if (task != NULL && task != current) {
+            if (halt_target(task)) {
                 tasks_found++;
                 switch (state) {
                 case 0:
