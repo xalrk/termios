@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #import "HostBus.h"
 #import "GuestActivity.h"
 #import "GuestPolicy.h"
@@ -62,16 +63,56 @@ static NSString *what_text(const struct hostbus_policy_request *req) {
 }
 
 // Broker requests wait for the consent prompt, so they never run on the bus
-// thread or the shared global queues. They run concurrently, one per
-// program: the broker shows one prompt at a time and makes a request wait
-// for another program's prompt no longer than that prompt may stay open.
+// thread or the shared global queues. They are decided one at a time on
+// broker_queue, in the fair order of HostBusCore.h: a program is its
+// executable path (its forks and connections share it), a process its pid
+// and path; each process has one request waiting at most, one program half
+// the places, and the last place is kept for a program with nothing waiting.
+// The next decided is the request of the program served least recently, so
+// a program that has not asked recently waits behind at most the prompt
+// that is open. Each waiting request holds its frame's params (up to 64 KiB)
+// in the kernel until it is decided.
 static dispatch_queue_t broker_queue;
-// Waiting requests: at most one per program (its connection), and a backstop
-// for all together. Each holds its frame's params (up to 64 KiB) in the
-// kernel until it is decided.
-#define MAX_WAITING 16
 static NSLock *waiting_lock;
-static NSMutableSet<NSNumber *> *waiting_programs;
+
+@interface HBWaitingRequest : NSObject
+@property (copy) NSString *program, *process, *detail;
+@property uint64_t token;
+@property int capability;
+@property BOOL standing;
+@property double enqueued;
+@property char *processText; // malloc'd, freed once decided
+@end
+@implementation HBWaitingRequest
+@end
+
+static NSMutableArray<HBWaitingRequest *> *waiting_requests;
+static NSMutableDictionary<NSString *, NSNumber *> *program_served, *process_served;
+
+static double monotonic_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
+}
+
+// waiting_lock held. The C view of the waiting requests (strings owned by
+// the objects, valid while the lock is held).
+static struct hb_waiting *waiting_view_locked(size_t *count) {
+    size_t n = waiting_requests.count;
+    struct hb_waiting *list = calloc(n + 1, sizeof(*list));
+    if (list == NULL)
+        return NULL;
+    for (size_t i = 0; i < n; i++) {
+        HBWaitingRequest *r = waiting_requests[i];
+        NSNumber *program = program_served[r.program], *process = process_served[r.process];
+        list[i] = (struct hb_waiting) {r.program.UTF8String, r.process.UTF8String, r.enqueued,
+                program != nil ? program.doubleValue : -1, process != nil ? process.doubleValue : -1};
+    }
+    *count = n;
+    return list;
+}
+
+static void decide_next(void);
 
 static bool still_waiting(void *context) {
     return hostbus_policy_waiting((uint64_t) (uintptr_t) context);
@@ -129,42 +170,81 @@ static int app_policy(void *ctx, const struct hostbus_policy_request *req) {
                 service_plain != NULL ? service_plain : req->service];
         if (rows.length > 0)
             detail = [detail stringByAppendingFormat:@"%s%@", GUEST_POLICY_ROW, rows];
-        NSNumber *program = @(req->caller->conn_id);
+        HBWaitingRequest *request = [HBWaitingRequest new];
+        const char *exe = req->caller->exe[0] != '\0' ? req->caller->exe : "unknown";
+        request.program = [[NSString alloc] initWithBytes:exe length:strlen(exe) encoding:NSISOLatin1StringEncoding];
+        request.process = [NSString stringWithFormat:@"%d:%@", req->caller->pid, request.program];
+        request.detail = detail;
+        request.token = req->token;
+        request.capability = capability;
+        request.standing = rule->kind == HB_RULE_STANDING;
+        request.enqueued = monotonic_seconds();
         [waiting_lock lock];
-        bool busy = [waiting_programs containsObject:program], full = waiting_programs.count >= MAX_WAITING;
-        if (!busy && !full)
-            [waiting_programs addObject:program];
+        size_t n = 0;
+        struct hb_waiting *list = waiting_view_locked(&n);
+        enum hb_admit admit = list != NULL ? hb_admit(list, n, request.program.UTF8String, request.process.UTF8String) :
+                HB_ADMIT_FULL;
+        free(list);
+        if (admit == HB_ADMIT)
+            [waiting_requests addObject:request];
         [waiting_lock unlock];
-        if (busy || full) {
-            host_bus_record(what_text(req), @"", busy ? @"denied: this program already has a request waiting" :
-                    @"denied: too many requests waiting for a decision", req->caller, NO);
+        if (admit != HB_ADMIT) {
+            host_bus_record(what_text(req), @"", admit == HB_ADMIT_PROCESS_BUSY ?
+                    @"denied: this process already has a request waiting" :
+                    @"denied: too many requests from this program are waiting", req->caller, NO);
             return HOSTBUS_DENY;
         }
-        uint64_t token = req->token;
-        bool standing = rule->kind == HB_RULE_STANDING;
-        char *process = program_text(req->caller);
-        char id[32];
-        snprintf(id, sizeof(id), "bus:%llu", (unsigned long long) req->caller->conn_id);
-        NSString *idText = @(id);
+        request.processText = program_text(req->caller);
         dispatch_async(broker_queue, ^{
-            int status = GUEST_EXIT_DENIED;
-            // A program that stopped waiting while queued gets no prompt.
-            if (hostbus_policy_waiting(token)) {
-                struct guest_requester who = {process, idText.UTF8String, still_waiting,
-                        (void *) (uintptr_t) token};
-                status = guest_policy_request_for((enum guest_capability) capability, "", detail.UTF8String, &who);
-            }
-            free(process);
-            // A channel that keeps reading needs a grant that lasts: "Allow
-            // once" is not one.
-            if (status == 0 && standing && !guest_policy_allowed_now((enum guest_capability) capability, ""))
-                status = GUEST_EXIT_DENIED;
-            hostbus_policy_complete(token, status == 0 ? HOSTBUS_ALLOW : HOSTBUS_DENY);
-            [waiting_lock lock];
-            [waiting_programs removeObject:program];
-            [waiting_lock unlock];
+            decide_next();
         });
         return HOSTBUS_DEFER;
+    }
+}
+
+// broker_queue: decides the fairest waiting request (one per call; each
+// admitted request schedules one call).
+static void decide_next(void) {
+    @autoreleasepool {
+        [waiting_lock lock];
+        size_t n = 0;
+        struct hb_waiting *list = waiting_view_locked(&n);
+        HBWaitingRequest *request = nil;
+        if (list != NULL && n > 0) {
+            request = waiting_requests[hb_pick_next(list, n)];
+            [waiting_requests removeObject:request];
+        }
+        free(list);
+        [waiting_lock unlock];
+        if (request == nil)
+            return;
+        int status = GUEST_EXIT_DENIED;
+        uint64_t token = request.token;
+        // A program that stopped waiting while queued gets no prompt.
+        if (hostbus_policy_waiting(token)) {
+            NSString *id = [@"exe:" stringByAppendingString:request.program];
+            struct guest_requester who = {request.processText, id.UTF8String, still_waiting,
+                    (void *) (uintptr_t) token};
+            status = guest_policy_request_for((enum guest_capability) request.capability, "",
+                    request.detail.UTF8String, &who);
+            double now = monotonic_seconds();
+            [waiting_lock lock];
+            program_served[request.program] = @(now);
+            process_served[request.process] = @(now);
+            if (process_served.count > 256)
+                [process_served removeAllObjects];
+            if (program_served.count > 256)
+                [program_served removeAllObjects];
+            [waiting_lock unlock];
+        }
+        free(request.processText);
+        request.processText = NULL;
+        // A channel that keeps reading needs a grant that lasts: "Allow
+        // once" is not one.
+        if (status == 0 && request.standing &&
+                !guest_policy_allowed_now((enum guest_capability) request.capability, ""))
+            status = GUEST_EXIT_DENIED;
+        hostbus_policy_complete(token, status == 0 ? HOSTBUS_ALLOW : HOSTBUS_DENY);
     }
 }
 
@@ -252,9 +332,11 @@ static void lifecycle_observe(void) {
 void host_bus_app_init(void) {
     describers = [NSMutableDictionary dictionary];
     describers_lock = [NSLock new];
-    broker_queue = dispatch_queue_create("dev.termios.hostbus.policy", DISPATCH_QUEUE_CONCURRENT);
+    broker_queue = dispatch_queue_create("dev.termios.hostbus.policy", DISPATCH_QUEUE_SERIAL);
     waiting_lock = [NSLock new];
-    waiting_programs = [NSMutableSet set];
+    waiting_requests = [NSMutableArray array];
+    program_served = [NSMutableDictionary dictionary];
+    process_served = [NSMutableDictionary dictionary];
     int err = hostbus_init();
     if (err != 0) {
         NSLog(@"host bus: device registration failed (%d)", err);

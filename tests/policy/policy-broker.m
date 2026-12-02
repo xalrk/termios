@@ -629,10 +629,24 @@ static void test_host_bus_requests(void) {
             prompts == before + 2);
     CHECK(on_thread(^int { return guest_policy_request(GUEST_CAP_SSH_SIGN, "", NULL); }) == 0 &&
             prompts == before + 3);
+    // A flood from one program (its many connections share one id) uses up
+    // only its own prompts: the next program still gets its prompt at once.
+    guest_policy_clear_session();
+    static const struct guest_requester flood = {"/tmp/flood (pid 20)", "exe:/tmp/flood", NULL, NULL};
+    static const struct guest_requester ssh = {"through the SSH agent socket (pid 21)",
+            "exe:/usr/local/libexec/termios-bus/termios-ssh-agent", NULL, NULL};
+    next_answer = GUEST_ANSWER_ONCE;
+    int flooded = prompts;
+    for (int i = 0; i < 3; i++)
+        CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, &flood); }) == 0);
+    CHECK(prompts == flooded + 3);
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, &ssh); }) == 0 &&
+            prompts == flooded + 4 && strstr(seen.process, "SSH agent socket") != NULL);
+    before = prompts;
     // A program that stopped waiting gets no prompt.
     static const struct guest_requester gone = {"/usr/bin/gone (pid 9)", "bus:9", not_wanted, NULL};
     CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_SSH_SIGN, "", rows, &gone); }) != 0 &&
-            prompts == before + 3);
+            prompts == before);
     guest_policy_defaults(policy);
     guest_policy_apply(policy);
 
