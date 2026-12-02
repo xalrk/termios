@@ -112,6 +112,12 @@ Two refusals keep the cap meaningful:
   `EFAULT`. Two threads first-writing the same page with one page left both
   succeed: the one that loses the reservation sees the page already charged.
 
+A `MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS` mapping placed over charged pages
+can fail with `ENOMEM` close to the cap although it gives back as many pages
+as it takes: its pages are reserved before the old mapping is removed (so that
+a failure leaves the old mapping in place), and until then the old pages stay
+charged. The same request succeeds after a `munmap` of the range.
+
 When the counter frees up again, later writes succeed. Opt-in pressure
 admission still covers host backing: it admits the bytes of an accessible
 anonymous mapping when it is mapped, and of a `PROT_NONE` one when it first
