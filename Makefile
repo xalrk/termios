@@ -324,6 +324,11 @@ test-arm64-etxtbsy: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-etxtbsy.sh
 
+.PHONY: test-arm64-session-stdio
+test-arm64-session-stdio: build-arm64-linux
+	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
+	bash tests/arm64/fs/run-session-stdio.sh
+
 .PHONY: test-arm64-pty-burst
 test-arm64-pty-burst: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
