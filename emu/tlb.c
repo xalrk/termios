@@ -7,7 +7,16 @@
 #include "util/sync.h"
 #include "asbestos/frame.h"
 #if defined(__aarch64__)
+#include <stdlib.h>
 #include <ucontext.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_ATOMICS
+#define HWCAP_ATOMICS (1 << 8)
+#endif
+#endif
 #include "platform/host_context_aarch64.h"
 #endif
 
@@ -39,12 +48,32 @@ __asm__(
     "    ret\n");
 void ish_fetch_u32_fault(void);
 
+// The guest accesses of the C memory helpers (emu/tlb_access.S): the PC of
+// each instruction that may fault, and where such a fault resumes.
+extern const uintptr_t ish_access_fixups[], ish_access_fixups_end[];
+void ish_access_fault(void);
+
+// Reads no thread-local and allocates nothing: the handlers call it first.
 bool ish_fetch_fault_fixup(void *context) {
     ucontext_t *uc = context;
-    if (uc == NULL || host_ctx_aarch64_pc(uc) != (uint64_t) (uintptr_t) ish_fetch_u32)
+    if (uc == NULL)
         return false;
-    host_ctx_aarch64_set_pc(uc, (uint64_t) (uintptr_t) ish_fetch_u32_fault);
-    return true;
+    uint64_t pc = host_ctx_aarch64_pc(uc);
+    if (pc == (uint64_t) (uintptr_t) ish_fetch_u32) {
+        host_ctx_aarch64_set_pc(uc, (uint64_t) (uintptr_t) ish_fetch_u32_fault);
+        return true;
+    }
+    for (const uintptr_t *fixup = ish_access_fixups; fixup < ish_access_fixups_end; fixup++) {
+        if (*fixup == pc) {
+            host_ctx_aarch64_set_pc(uc, (uint64_t) (uintptr_t) ish_access_fault);
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t ish_access_fixup_count(void) {
+    return (size_t) (ish_access_fixups_end - ish_access_fixups);
 }
 #else
 bool ish_fetch_u32(const void *ptr, uint32_t *out) {
@@ -55,6 +84,10 @@ bool ish_fetch_u32(const void *ptr, uint32_t *out) {
 bool ish_fetch_fault_fixup(void *context) {
     (void) context;
     return false;
+}
+
+size_t ish_access_fixup_count(void) {
+    return 0;
 }
 #endif
 
@@ -139,44 +172,159 @@ void tlb_free(struct tlb *tlb) {
     free(tlb);
 }
 
-// The host pointer for a helper's access to guest memory, or NULL with
-// segfault_addr set when the page is unmapped or has no host memory under
-// it (a page of a file mapping past the file's end, or of a file truncated
-// meanwhile). The page is probed with ish_fetch_u32, one load whose fault
-// is fixed up by exact PC, so the access that follows does not fault on the
-// host: a load more per call, no recovery point to arm, and nothing around
-// the translation (tlb_handle_miss, which may hold mem->lock). A truncation
-// between the probe and the access is not covered.
-static bool helper_backed(struct tlb *tlb, addr_t addr, const void *ptr) {
-    uint32_t word;
-    if (ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &word))
-        return true;
+// Guest memory accesses of the C helpers below (emu/tlb_access.S). Each
+// takes a host pointer from the TLB and returns false, instead of ending the
+// process, when the host faults there: a page of a file mapping past the
+// file's end, or of a file truncated meanwhile (by another guest thread or
+// process, or another app). The fault handlers resume such a fault through
+// a fix-up table (ish_fetch_fault_fixup), so nothing is armed per call and
+// there is no window between a check and the access.
+bool ish_load32(const void *guest, uint32_t *out);
+bool ish_load64(const void *guest, uint64_t *out);
+bool ish_store32(void *guest, uint32_t value);
+bool ish_store64(void *guest, uint64_t value);
+bool ish_copy_in(void *dst, const void *guest, size_t n);
+bool ish_copy_out(void *guest, const void *src, size_t n);
+bool ish_zero(void *guest, size_t n);
+typedef bool ish_rmw_fn(void *guest, uint64_t value, unsigned op, uint64_t *old);
+typedef bool ish_cas_fn(void *guest, uint64_t expected, uint64_t desired, uint64_t *old);
+bool ish_cas128_lse(void *guest, uint64_t expected_lo, uint64_t expected_hi,
+        uint64_t desired_lo, uint64_t desired_hi, uint64_t old[2]);
+bool ish_cas128_llsc(void *guest, uint64_t expected_lo, uint64_t expected_hi,
+        uint64_t desired_lo, uint64_t desired_hi, uint64_t old[2]);
+#if defined(__aarch64__)
+ish_rmw_fn ish_rmw8_lse, ish_rmw16_lse, ish_rmw32_lse, ish_rmw64_lse;
+ish_rmw_fn ish_rmw8_llsc, ish_rmw16_llsc, ish_rmw32_llsc, ish_rmw64_llsc;
+ish_cas_fn ish_cas8_lse, ish_cas16_lse, ish_cas32_lse, ish_cas64_lse;
+ish_cas_fn ish_cas8_llsc, ish_cas16_llsc, ish_cas32_llsc, ish_cas64_llsc;
+#endif
+
+// The low `bytes` bytes of a value, and their sign-extension.
+static inline uint64_t width_mask(unsigned bytes) {
+    return bytes >= 8 ? ~(uint64_t) 0 : ((uint64_t) 1 << (bytes * 8)) - 1;
+}
+static inline int64_t width_signed(uint64_t value, unsigned bytes) {
+    unsigned shift = 64 - bytes * 8;
+    return (int64_t) (value << shift) >> shift;
+}
+
+// LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN, SWP (op 0-8)
+// at a width: the new value from the old one.
+static uint64_t rmw_apply(unsigned op, uint64_t old, uint64_t value, unsigned bytes) {
+    uint64_t mask = width_mask(bytes);
+    old &= mask;
+    value &= mask;
+    switch (op) {
+        case 0: return (old + value) & mask;
+        case 1: return old & ~value;
+        case 2: return old ^ value;
+        case 3: return old | value;
+        case 4: return width_signed(old, bytes) > width_signed(value, bytes) ? old : value;
+        case 5: return width_signed(old, bytes) < width_signed(value, bytes) ? old : value;
+        case 6: return old > value ? old : value;
+        case 7: return old < value ? old : value;
+        default: return value;
+    }
+}
+
+#if !defined(__aarch64__)
+// Hosts other than AArch64 run no guest code; plain accesses for the code
+// that links these helpers there.
+bool ish_load32(const void *guest, uint32_t *out) { memcpy(out, guest, 4); return true; }
+bool ish_load64(const void *guest, uint64_t *out) { memcpy(out, guest, 8); return true; }
+bool ish_store32(void *guest, uint32_t value) { memcpy(guest, &value, 4); return true; }
+bool ish_store64(void *guest, uint64_t value) { memcpy(guest, &value, 8); return true; }
+bool ish_copy_in(void *dst, const void *guest, size_t n) { memcpy(dst, guest, n); return true; }
+bool ish_copy_out(void *guest, const void *src, size_t n) { memcpy(guest, src, n); return true; }
+bool ish_zero(void *guest, size_t n) { memset(guest, 0, n); return true; }
+#define GENERIC_RMW(bits) \
+    static bool ish_rmw##bits(void *guest, uint64_t value, unsigned op, uint64_t *old) { \
+        uint##bits##_t *p = guest, cur = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+        while (!__atomic_compare_exchange_n(p, &cur, (uint##bits##_t) rmw_apply(op, cur, value, bits / 8), \
+                false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {} \
+        *old = cur; \
+        return true; \
+    } \
+    static bool ish_cas##bits(void *guest, uint64_t expected, uint64_t desired, uint64_t *old) { \
+        uint##bits##_t cur = (uint##bits##_t) expected; \
+        __atomic_compare_exchange_n((uint##bits##_t *) guest, &cur, (uint##bits##_t) desired, \
+                false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+        *old = cur; \
+        return true; \
+    }
+GENERIC_RMW(8) GENERIC_RMW(16) GENERIC_RMW(32) GENERIC_RMW(64)
+#undef GENERIC_RMW
+bool ish_cas128_llsc(void *guest, uint64_t expected_lo, uint64_t expected_hi,
+        uint64_t desired_lo, uint64_t desired_hi, uint64_t old[2]) {
+    __uint128_t cur = ((__uint128_t) expected_hi << 64) | expected_lo;
+    __atomic_compare_exchange_n((__uint128_t *) guest, &cur, ((__uint128_t) desired_hi << 64) | desired_lo,
+            false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    old[0] = (uint64_t) cur;
+    old[1] = (uint64_t) (cur >> 64);
+    return true;
+}
+#define ish_cas128_lse ish_cas128_llsc
+static ish_rmw_fn *const rmw_lse[4] = {ish_rmw8, ish_rmw16, ish_rmw32, ish_rmw64};
+static ish_cas_fn *const cas_lse[4] = {ish_cas8, ish_cas16, ish_cas32, ish_cas64};
+#define rmw_llsc rmw_lse
+#define cas_llsc cas_lse
+static const bool host_lse = false;
+#else
+static ish_rmw_fn *const rmw_lse[4] = {ish_rmw8_lse, ish_rmw16_lse, ish_rmw32_lse, ish_rmw64_lse};
+static ish_rmw_fn *const rmw_llsc[4] = {ish_rmw8_llsc, ish_rmw16_llsc, ish_rmw32_llsc, ish_rmw64_llsc};
+static ish_cas_fn *const cas_lse[4] = {ish_cas8_lse, ish_cas16_lse, ish_cas32_lse, ish_cas64_lse};
+static ish_cas_fn *const cas_llsc[4] = {ish_cas8_llsc, ish_cas16_llsc, ish_cas32_llsc, ish_cas64_llsc};
+
+// Whether the host has the ARMv8.1 atomic instructions (LSE). iOS 15 still
+// runs on ARMv8.0 devices (A9 to A11), which have only exclusive pairs.
+// ISH_HOST_ATOMICS=llsc selects the exclusive-pair accessors on any host,
+// so that a test run covers them too.
+static bool host_lse;
+__attribute__((constructor)) static void host_lse_init(void) {
+    const char *force = getenv("ISH_HOST_ATOMICS");
+    if (force != NULL && strcmp(force, "llsc") == 0)
+        return;
+#if defined(__APPLE__)
+    int value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname("hw.optional.arm.FEAT_LSE", &value, &size, NULL, 0) != 0) {
+        value = 0;
+        size = sizeof(value);
+        if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &size, NULL, 0) != 0)
+            value = 0;
+    }
+    host_lse = value != 0;
+#elif defined(__linux__)
+    host_lse = (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
+#endif
+}
+#endif
+
+// A helper's fault at addr: the guest gets SIGBUS or SIGSEGV there.
+static inline bool fault_at(struct tlb *tlb, addr_t addr) {
     tlb->segfault_addr = addr;
     return false;
 }
-
-static inline void *helper_read_ptr(struct tlb *tlb, addr_t addr) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
-    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
-}
-
-static inline void *helper_write_ptr(struct tlb *tlb, addr_t addr) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
-    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
+static inline int helper_fault(struct tlb *tlb, addr_t addr) {
+    tlb->segfault_addr = addr;
+    return -1;
 }
 
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
-    char *ptr1 = helper_read_ptr(tlb, addr);
-    if (ptr1 == NULL)
-        return false;
-    char *ptr2 = helper_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
-    if (ptr2 == NULL)
-        return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     assert(part1 < size);
-    memcpy(value, ptr1, part1);
-    memcpy(value + part1, ptr2, size - part1);
+    addr_t page2 = (PAGE(addr) + 1) << PAGE_BITS;
+    char *ptr1 = __tlb_read_ptr(tlb, addr);
+    if (ptr1 == NULL)
+        return false;
+    if (!ish_copy_in(value, ptr1, part1))
+        return fault_at(tlb, addr);
+    char *ptr2 = __tlb_read_ptr(tlb, page2);
+    if (ptr2 == NULL)
+        return false;
+    if (!ish_copy_in(value + part1, ptr2, size - part1))
+        return fault_at(tlb, page2);
     return true;
 }
 
@@ -185,11 +333,11 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned s
 // gap. Translate both again until neither miss saw the mappings change.
 static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr2) {
     for (int attempt = 0; ; attempt++) {
-        *ptr1 = helper_write_ptr(tlb, addr);
+        *ptr1 = __tlb_write_ptr(tlb, addr);
         if (*ptr1 == NULL)
             return false;
         uint64_t changes = tlb->mem_changes;
-        *ptr2 = helper_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+        *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
         if (*ptr2 == NULL)
             return false;
         if (tlb->mem_changes == changes || attempt >= 8)
@@ -197,6 +345,11 @@ static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr
     }
 }
 
+// A store that faults on its second page has written its first part. The
+// Arm architecture does not make such a store all-or-nothing: a store made
+// of several accesses (unaligned across pages, a pair, a vector structure)
+// that takes a synchronous data abort may have written some of its bytes,
+// and Linux on hardware leaves them written too.
 bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
     char *ptr1, *ptr2;
@@ -204,26 +357,55 @@ bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, uns
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     assert(part1 < size);
-    memcpy(ptr1, value, part1);
-    memcpy(ptr2, value + part1, size - part1);
+    if (!ish_copy_out(ptr1, value, part1))
+        return fault_at(tlb, addr);
+    if (!ish_copy_out(ptr2, value + part1, size - part1))
+        return fault_at(tlb, (PAGE(addr) + 1) << PAGE_BITS);
     return true;
 }
 
 bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     if (part1 >= size) {
-        char *ptr1 = helper_write_ptr(tlb, addr);
+        char *ptr1 = __tlb_write_ptr(tlb, addr);
         if (ptr1 == NULL)
             return false;
-        memset(ptr1, 0, size);
+        if (!ish_zero(ptr1, size))
+            return fault_at(tlb, addr);
         return true;
     }
 
     char *ptr1, *ptr2;
     if (!tlb_write_pair(tlb, addr, &ptr1, &ptr2))
         return false;
-    memset(ptr1, 0, part1);
-    memset(ptr2, 0, size - part1);
+    if (!ish_zero(ptr1, part1))
+        return fault_at(tlb, addr);
+    if (!ish_zero(ptr2, size - part1))
+        return fault_at(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+    return true;
+}
+
+// n bytes (n <= PAGE_SIZE) of guest memory at addr, in or across pages.
+// False with segfault_addr set when a page is unmapped or faults.
+static bool guest_read(struct tlb *tlb, addr_t addr, void *buf, unsigned n) {
+    if (PGOFFSET(addr) + n > PAGE_SIZE)
+        return __tlb_read_cross_page(tlb, addr, buf, n);
+    void *ptr = __tlb_read_ptr(tlb, addr);
+    if (ptr == NULL)
+        return false;
+    if (!ish_copy_in(buf, ptr, n))
+        return fault_at(tlb, addr);
+    return true;
+}
+
+static bool guest_write(struct tlb *tlb, addr_t addr, const void *buf, unsigned n) {
+    if (PGOFFSET(addr) + n > PAGE_SIZE)
+        return __tlb_write_cross_page(tlb, addr, buf, n);
+    void *ptr = __tlb_write_ptr(tlb, addr);
+    if (ptr == NULL)
+        return false;
+    if (!ish_copy_out(ptr, buf, n))
+        return fault_at(tlb, addr);
     return true;
 }
 
@@ -312,165 +494,83 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
 
 #if defined(GUEST_ARM64)
 /*
- * C-based memory access functions for ARM64 guest gadgets.
- * These provide reliable memory access by using the proven C-based TLB code.
+ * C memory helpers for ARM64 guest gadgets. Every guest access goes through
+ * an accessor (emu/tlb_access.S), so a host fault there becomes the helper's
+ * fault result.
  *
- * Return value convention for loads:
- * - Returns the loaded value through the 'out' pointer
- * - Returns 0 on success, -1 on segfault (tlb->segfault_addr is set)
- *
- * Return value convention for stores:
- * - Returns 0 on success, -1 on segfault (tlb->segfault_addr is set)
+ * Loads return the value through 'out'. Loads and stores return 0 on
+ * success, -1 on a fault (tlb->segfault_addr is the guest address to report).
  */
 
+// One lock for the operations emulated in C: the CASP pair and atomics the
+// host refuses (misaligned, or across a page).
+static lock_t pair_atomic_lock = LOCK_INITIALIZER;
 
+// Aligned accesses that fit in their page take one accessor; others go
+// through guest_read/guest_write (unaligned, or across a page).
+#define C_LOAD(name, type, bits, convert) \
+    __no_instrument int name(struct tlb *tlb, addr_t addr, type *out) { \
+        uint##bits##_t value; \
+        if (!guest_read(tlb, addr, &value, sizeof(value))) \
+            return -1; \
+        *out = convert; \
+        return 0; \
+    }
+C_LOAD(c_load8, uint8_t, 8, value)
+C_LOAD(c_load16, uint16_t, 16, value)
+C_LOAD(c_load32_sx, int64_t, 32, (int64_t) (int32_t) value)
+C_LOAD(c_load16_sx64, int64_t, 16, (int64_t) (int16_t) value)
+C_LOAD(c_load16_sx32, int32_t, 16, (int32_t) (int16_t) value)
+C_LOAD(c_load8_sx64, int64_t, 8, (int64_t) (int8_t) value)
+C_LOAD(c_load8_sx32, int32_t, 8, (int32_t) (int8_t) value)
+#undef C_LOAD
 
-// Load functions - return 0 on success, -1 on segfault
 __no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
-    // Handle unaligned access by reading byte-by-byte
-    if ((addr & 7) != 0) {
-        // Unaligned - read each byte separately (little-endian)
-        uint64_t result = 0;
-        for (int i = 0; i < 8; i++) {
-            void *ptr = helper_read_ptr(tlb, addr + i);
-            if (ptr == NULL) {
-                return -1;
-            }
-            result |= ((uint64_t)*(uint8_t *)ptr) << (i * 8);
-        }
-        *out = result;
-        return 0;
+    if ((addr & 7) == 0) {
+        void *ptr = __tlb_read_ptr(tlb, addr);
+        if (ptr == NULL)
+            return -1;
+        return ish_load64(ptr, out) ? 0 : helper_fault(tlb, addr);
     }
-
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;  // segfault_addr already set by tlb_handle_miss
-    }
-    *out = *(uint64_t *)ptr;
-    return 0;
+    return guest_read(tlb, addr, out, 8) ? 0 : -1;
 }
 
 __no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
+    if ((addr & 3) == 0) {
+        void *ptr = __tlb_read_ptr(tlb, addr);
+        if (ptr == NULL)
+            return -1;
+        return ish_load32(ptr, out) ? 0 : helper_fault(tlb, addr);
     }
-    *out = *(uint32_t *)ptr;
-    return 0;
+    return guest_read(tlb, addr, out, 4) ? 0 : -1;
 }
 
-__no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
+#define C_STORE(name, type) \
+    __no_instrument int name(struct tlb *tlb, addr_t addr, type value) { \
+        return guest_write(tlb, addr, &value, sizeof(value)) ? 0 : -1; \
     }
-    *out = *(uint16_t *)ptr;
-    return 0;
-}
+C_STORE(c_store16, uint16_t)
+C_STORE(c_store8, uint8_t)
+#undef C_STORE
 
-__no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = *(uint8_t *)ptr;
-    return 0;
-}
-
-// Sign-extending load functions
-__no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = (int64_t)(int32_t)*(uint32_t *)ptr;
-    return 0;
-}
-
-__no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = (int64_t)(int16_t)*(uint16_t *)ptr;
-    return 0;
-}
-
-__no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = (int32_t)(int16_t)*(uint16_t *)ptr;
-    return 0;
-}
-
-__no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = (int64_t)(int8_t)*(uint8_t *)ptr;
-    return 0;
-}
-
-__no_instrument int c_load8_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = helper_read_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *out = (int32_t)(int8_t)*(uint8_t *)ptr;
-    return 0;
-}
-
-// Store functions - return 0 on success, -1 on segfault
 __no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
-    // Handle unaligned access by writing byte-by-byte
-    if ((addr & 7) != 0) {
-        // Unaligned - write each byte separately (little-endian)
-        for (int i = 0; i < 8; i++) {
-            void *ptr = helper_write_ptr(tlb, addr + i);
-            if (ptr == NULL) {
-                return -1;
-            }
-            *(uint8_t *)ptr = (value >> (i * 8)) & 0xFF;
-        }
-        return 0;
+    if ((addr & 7) == 0) {
+        void *ptr = __tlb_write_ptr(tlb, addr);
+        if (ptr == NULL)
+            return -1;
+        return ish_store64(ptr, value) ? 0 : helper_fault(tlb, addr);
     }
-
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;  // segfault_addr already set
-    }
-    *(uint64_t *)ptr = value;
-    return 0;
+    return guest_write(tlb, addr, &value, 8) ? 0 : -1;
 }
 
 __no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
+    if ((addr & 3) == 0) {
+        void *ptr = __tlb_write_ptr(tlb, addr);
+        if (ptr == NULL)
+            return -1;
+        return ish_store32(ptr, value) ? 0 : helper_fault(tlb, addr);
     }
-    *(uint32_t *)ptr = value;
-    return 0;
-}
-
-__no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *(uint16_t *)ptr = value;
-    return 0;
-}
-
-__no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL) {
-        return -1;
-    }
-    *(uint8_t *)ptr = value;
-    return 0;
+    return guest_write(tlb, addr, &value, 4) ? 0 : -1;
 }
 
 // IC IVAU: the guest modified code at `addr` and is invalidating its icache.
@@ -483,327 +583,222 @@ __no_instrument void c_ic_ivau(struct tlb *tlb, addr_t addr) {
     asbestos_invalidate_page(tlb->mmu->asbestos, PAGE(addr));
 }
 
-// Atomic memory operations (LSE): LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP
-// Return: 0 on success, -1 on segfault or unsupported op
-// Helper macros for atomic RMW with CAS loop (for min/max that lack atomic builtins)
-#define ATOMIC_RMW_CAS_LOOP(type, ptr, val, op_expr) do { \
-    type old = __atomic_load_n((type *)(ptr), __ATOMIC_SEQ_CST); \
-    type newv; \
-    do { \
-        newv = (op_expr); \
-    } while (!__atomic_compare_exchange_n((type *)(ptr), &old, newv, \
-             true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); \
-    *old_out = old; \
-} while(0)
-
-__no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value,
-                                 uint32_t size, uint32_t op, uint64_t *old_out) {
-    if (old_out == NULL)
-        return -1;
-
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL)
-        return -1;
-
-    switch (size) {
-        case 0: { // 8-bit
-            uint8_t val = (uint8_t)value;
-            switch (op) {
-                case 0: *old_out = __atomic_fetch_add((uint8_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 1: *old_out = __atomic_fetch_and((uint8_t *)ptr, ~val, __ATOMIC_SEQ_CST); return 0;
-                case 2: *old_out = __atomic_fetch_xor((uint8_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 3: *old_out = __atomic_fetch_or((uint8_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 4: ATOMIC_RMW_CAS_LOOP(uint8_t, ptr, val, ((int8_t)old > (int8_t)val) ? old : val); return 0;
-                case 5: ATOMIC_RMW_CAS_LOOP(uint8_t, ptr, val, ((int8_t)old < (int8_t)val) ? old : val); return 0;
-                case 6: ATOMIC_RMW_CAS_LOOP(uint8_t, ptr, val, (old > val) ? old : val); return 0;
-                case 7: ATOMIC_RMW_CAS_LOOP(uint8_t, ptr, val, (old < val) ? old : val); return 0;
-                case 8: *old_out = __atomic_exchange_n((uint8_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                default: return -1;
-            }
+// An atomic the host instruction cannot do (misaligned, so refused by the
+// host or across a page), emulated under pair_atomic_lock: atomic against
+// the other emulated ones only, as for CASP below. A host with the ARMv8.4
+// LSE2 extension does misaligned atomics within 16 bytes itself, so only
+// what it refuses comes here.
+static int locked_rmw(struct tlb *tlb, addr_t addr, uint64_t value, unsigned bytes,
+                      unsigned op, uint64_t *old_out) {
+    uint64_t old = 0;
+    int result = -1;
+    lock(&pair_atomic_lock);
+    if (guest_read(tlb, addr, &old, bytes)) {
+        uint64_t updated = rmw_apply(op, old, value, bytes);
+        if (guest_write(tlb, addr, &updated, bytes)) {
+            *old_out = old;
+            result = 0;
         }
-        case 1: { // 16-bit
-            uint16_t val = (uint16_t)value;
-            switch (op) {
-                case 0: *old_out = __atomic_fetch_add((uint16_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 1: *old_out = __atomic_fetch_and((uint16_t *)ptr, ~val, __ATOMIC_SEQ_CST); return 0;
-                case 2: *old_out = __atomic_fetch_xor((uint16_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 3: *old_out = __atomic_fetch_or((uint16_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 4: ATOMIC_RMW_CAS_LOOP(uint16_t, ptr, val, ((int16_t)old > (int16_t)val) ? old : val); return 0;
-                case 5: ATOMIC_RMW_CAS_LOOP(uint16_t, ptr, val, ((int16_t)old < (int16_t)val) ? old : val); return 0;
-                case 6: ATOMIC_RMW_CAS_LOOP(uint16_t, ptr, val, (old > val) ? old : val); return 0;
-                case 7: ATOMIC_RMW_CAS_LOOP(uint16_t, ptr, val, (old < val) ? old : val); return 0;
-                case 8: *old_out = __atomic_exchange_n((uint16_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                default: return -1;
-            }
-        }
-        case 2: { // 32-bit
-            uint32_t val = (uint32_t)value;
-            switch (op) {
-                case 0: *old_out = __atomic_fetch_add((uint32_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 1: *old_out = __atomic_fetch_and((uint32_t *)ptr, ~val, __ATOMIC_SEQ_CST); return 0;
-                case 2: *old_out = __atomic_fetch_xor((uint32_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 3: *old_out = __atomic_fetch_or((uint32_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 4: ATOMIC_RMW_CAS_LOOP(uint32_t, ptr, val, ((int32_t)old > (int32_t)val) ? old : val); return 0;
-                case 5: ATOMIC_RMW_CAS_LOOP(uint32_t, ptr, val, ((int32_t)old < (int32_t)val) ? old : val); return 0;
-                case 6: ATOMIC_RMW_CAS_LOOP(uint32_t, ptr, val, (old > val) ? old : val); return 0;
-                case 7: ATOMIC_RMW_CAS_LOOP(uint32_t, ptr, val, (old < val) ? old : val); return 0;
-                case 8: *old_out = __atomic_exchange_n((uint32_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                default: return -1;
-            }
-        }
-        case 3: { // 64-bit
-            uint64_t val = value;
-            switch (op) {
-                case 0: *old_out = __atomic_fetch_add((uint64_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 1: *old_out = __atomic_fetch_and((uint64_t *)ptr, ~val, __ATOMIC_SEQ_CST); return 0;
-                case 2: *old_out = __atomic_fetch_xor((uint64_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 3: *old_out = __atomic_fetch_or((uint64_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                case 4: ATOMIC_RMW_CAS_LOOP(uint64_t, ptr, val, ((int64_t)old > (int64_t)val) ? old : val); return 0;
-                case 5: ATOMIC_RMW_CAS_LOOP(uint64_t, ptr, val, ((int64_t)old < (int64_t)val) ? old : val); return 0;
-                case 6: ATOMIC_RMW_CAS_LOOP(uint64_t, ptr, val, (old > val) ? old : val); return 0;
-                case 7: ATOMIC_RMW_CAS_LOOP(uint64_t, ptr, val, (old < val) ? old : val); return 0;
-                case 8: *old_out = __atomic_exchange_n((uint64_t *)ptr, val, __ATOMIC_SEQ_CST); return 0;
-                default: return -1;
-            }
-        }
-        default:
-            return -1;
     }
+    unlock(&pair_atomic_lock);
+    return result;
 }
 
-#undef ATOMIC_RMW_CAS_LOOP
+static int locked_cas(struct tlb *tlb, addr_t addr, uint64_t expected, uint64_t desired,
+                      unsigned bytes, uint64_t *old_out) {
+    uint64_t old = 0;
+    int result = -1;
+    lock(&pair_atomic_lock);
+    if (guest_read(tlb, addr, &old, bytes)) {
+        result = 0;
+        if (old == (expected & width_mask(bytes)) && !guest_write(tlb, addr, &desired, bytes))
+            result = -1;
+        if (result == 0)
+            *old_out = old;
+    }
+    unlock(&pair_atomic_lock);
+    return result;
+}
 
-// Atomic compare-and-swap (CAS/CASA/CASL/CASAL)
-// Uses host atomic CAS for thread safety.
-// Return: 0 on success, -1 on segfault or unsupported size
-__no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected,
-                                 uint64_t desired, uint32_t size, uint64_t *old_out) {
-    if (old_out == NULL)
-        return -1;
-
-    // Get writable host pointer (CAS needs both read and write)
-    void *ptr = helper_write_ptr(tlb, addr);
+// Atomic memory operations (LSE): LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP
+// (op 0-8) at size 0-3 (8 to 64 bits). Return: 0 on success, -1 on a fault.
+__no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value,
+                                 uint32_t size, uint32_t op, uint64_t *old_out) {
+    if (old_out == NULL || size > 3 || op > 8)
+        return helper_fault(tlb, addr);
+    unsigned bytes = 1u << size;
+    if (PGOFFSET(addr) + bytes > PAGE_SIZE)
+        return locked_rmw(tlb, addr, value, bytes, op, old_out);
+    void *ptr = __tlb_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
+    if ((host_lse ? rmw_lse : rmw_llsc)[size](ptr, value, op, old_out))
+        return 0;
+    if (addr & (bytes - 1))
+        return locked_rmw(tlb, addr, value, bytes, op, old_out);
+    return helper_fault(tlb, addr);
+}
 
-    switch (size) {
-        case 0: { // 8-bit
-            uint8_t exp = (uint8_t)expected;
-            __atomic_compare_exchange_n((uint8_t *)ptr, &exp, (uint8_t)desired,
-                                       false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-            *old_out = exp;  // exp is updated to actual value on failure
-            return 0;
-        }
-        case 1: { // 16-bit
-            uint16_t exp = (uint16_t)expected;
-            __atomic_compare_exchange_n((uint16_t *)ptr, &exp, (uint16_t)desired,
-                                       false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-            *old_out = exp;
-            return 0;
-        }
-        case 2: { // 32-bit
-            uint32_t exp = (uint32_t)expected;
-            __atomic_compare_exchange_n((uint32_t *)ptr, &exp, (uint32_t)desired,
-                                       false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-            *old_out = exp;
-            return 0;
-        }
-        case 3: { // 64-bit
-            uint64_t exp = expected;
-            __atomic_compare_exchange_n((uint64_t *)ptr, &exp, desired,
-                                       false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-            *old_out = exp;
-            return 0;
-        }
-        default:
-            return -1;
-    }
+// Compare-and-swap at size 0-3: 0 with *old_out the value found (the swap
+// happened when it equals expected at the width), -1 on a fault.
+static int atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected, uint64_t desired,
+                      uint32_t size, uint64_t *old_out) {
+    unsigned bytes = 1u << size;
+    if (PGOFFSET(addr) + bytes > PAGE_SIZE)
+        return locked_cas(tlb, addr, expected, desired, bytes, old_out);
+    void *ptr = __tlb_write_ptr(tlb, addr);
+    if (ptr == NULL)
+        return -1;
+    if ((host_lse ? cas_lse : cas_llsc)[size](ptr, expected, desired, old_out))
+        return 0;
+    if (addr & (bytes - 1))
+        return locked_cas(tlb, addr, expected, desired, bytes, old_out);
+    return helper_fault(tlb, addr);
+}
+
+// Atomic compare-and-swap (CAS/CASA/CASL/CASAL)
+// Return: 0 on success, -1 on a fault or an unsupported size
+__no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected,
+                                 uint64_t desired, uint32_t size, uint64_t *old_out) {
+    if (old_out == NULL || size > 3)
+        return helper_fault(tlb, addr);
+    return atomic_cas(tlb, addr, expected, desired, size, old_out);
 }
 
 // STXR atomic compare-and-swap helper for LDXR/STXR emulation.
 // Compares memory at addr with expected_val, if equal stores new_val.
 // Returns 0 on success (CAS succeeded), 1 on failure (CAS lost race),
-// or -1 on segfault.
-//
-// To prevent CoW from invalidating the host pointer between getting it
-// and the CAS, we snapshot mmu->changes before and after. If it changed,
-// another thread did CoW/mmap, so we retry with a fresh TLB lookup.
+// or -1 on a fault.
 __no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr,
                                uint64_t expected_val, uint64_t new_val,
                                uint32_t size) {
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL)
+    if (size > 3)
+        return helper_fault(tlb, addr);
+    uint64_t old;
+    if (atomic_cas(tlb, addr, expected_val, new_val, size, &old) < 0)
         return -1;
-
-    switch (size) {
-        case 0: { // 8-bit
-            uint8_t exp = (uint8_t)expected_val;
-            uint8_t des = (uint8_t)new_val;
-            return __atomic_compare_exchange_n((uint8_t *)ptr, &exp, des,
-                                              false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 0 : 1;
-        }
-        case 1: { // 16-bit
-            uint16_t exp = (uint16_t)expected_val;
-            uint16_t des = (uint16_t)new_val;
-            return __atomic_compare_exchange_n((uint16_t *)ptr, &exp, des,
-                                              false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 0 : 1;
-        }
-        case 2: { // 32-bit
-            uint32_t exp = (uint32_t)expected_val;
-            uint32_t des = (uint32_t)new_val;
-            return __atomic_compare_exchange_n((uint32_t *)ptr, &exp, des,
-                                              false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 0 : 1;
-        }
-        case 3: { // 64-bit
-            uint64_t exp = expected_val;
-            uint64_t des = new_val;
-            return __atomic_compare_exchange_n((uint64_t *)ptr, &exp, des,
-                                              false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 0 : 1;
-        }
-        default:
-            return -1;
-    }
+    return old == (expected_val & width_mask(1u << size)) ? 0 : 1;
 }
 
-// LDP/STP helper functions for pair loads/stores
-// Return: 0 on success, -1 on segfault
-static lock_t pair_atomic_lock = LOCK_INITIALIZER;
-
+// LDP/LDXP helpers: two loads. Return: 0 on success, -1 on a fault.
 __no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
-    void *ptr1 = helper_read_ptr(tlb, addr);
-    if (ptr1 == NULL) {
+    if (c_load64(tlb, addr, val1) < 0)
         return -1;
-    }
-    void *ptr2 = helper_read_ptr(tlb, addr + 8);
-    if (ptr2 == NULL) {
-        return -1;
-    }
-    *val1 = *(uint64_t *)ptr1;
-    *val2 = *(uint64_t *)ptr2;
-    (void)0;
-    return 0;
+    return c_load64(tlb, addr + 8, val2);
 }
 
 __no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
-    void *ptr1 = helper_read_ptr(tlb, addr);
-    if (ptr1 == NULL) {
+    if (c_load32(tlb, addr, val1) < 0)
         return -1;
-    }
-    void *ptr2 = helper_read_ptr(tlb, addr + 4);
-    if (ptr2 == NULL) {
-        return -1;
-    }
-    *val1 = *(uint32_t *)ptr1;
-    *val2 = *(uint32_t *)ptr2;
-    return 0;
+    return c_load32(tlb, addr + 4, val2);
 }
 
+// STP: both words translated for writing first, then two stores. The
+// second can fault after the first was written: an STP is two single-copy
+// atomic accesses, and the architecture leaves the first written when the
+// second takes a data abort (see __tlb_write_cross_page).
 __no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
-    void *ptr1 = helper_write_ptr(tlb, addr);
-    if (ptr1 == NULL) {
+    if (__tlb_write_ptr(tlb, addr) == NULL || __tlb_write_ptr(tlb, addr + 8) == NULL)
         return -1;
-    }
-    void *ptr2 = helper_write_ptr(tlb, addr + 8);
-    if (ptr2 == NULL) {
+    if (c_store64(tlb, addr, val1) < 0)
         return -1;
-    }
-    *(uint64_t *)ptr1 = val1;
-    *(uint64_t *)ptr2 = val2;
-    return 0;
+    return c_store64(tlb, addr + 8, val2);
 }
 
 __no_instrument int c_stp32(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
-    void *ptr1 = helper_write_ptr(tlb, addr);
-    if (ptr1 == NULL) {
+    if (__tlb_write_ptr(tlb, addr) == NULL || __tlb_write_ptr(tlb, addr + 4) == NULL)
         return -1;
-    }
-    void *ptr2 = helper_write_ptr(tlb, addr + 4);
-    if (ptr2 == NULL) {
+    if (c_store32(tlb, addr, val1) < 0)
         return -1;
-    }
-    *(uint32_t *)ptr1 = val1;
-    *(uint32_t *)ptr2 = val2;
-    return 0;
+    return c_store32(tlb, addr + 4, val2);
 }
 
-// STXP/STLXP pair compare-and-store helper.
+// STXP/STLXP pair compare-and-store helper: one compare-and-swap of the
+// whole pair, so it is all-or-nothing.
 // Returns 0 on success, 1 on exclusive-store failure, -1 on fault.
 __no_instrument int c_stxp_pair(struct tlb *tlb, addr_t addr,
                                 uint64_t expected_lo, uint64_t expected_hi,
                                 uint64_t new_lo, uint64_t new_hi,
                                 uint32_t size) {
-    void *ptr = helper_write_ptr(tlb, addr);
-    if (ptr == NULL)
-        return -1;
-
     if (size == 2) {
         if (addr & 7)
-            return -1;
+            return helper_fault(tlb, addr);
         uint64_t expected = (uint32_t)expected_lo |
                 ((uint64_t)(uint32_t)expected_hi << 32);
         uint64_t desired = (uint32_t)new_lo |
                 ((uint64_t)(uint32_t)new_hi << 32);
-        return __atomic_compare_exchange_n((uint64_t *)ptr, &expected, desired,
-                                           false, __ATOMIC_SEQ_CST,
-                                           __ATOMIC_SEQ_CST) ? 0 : 1;
+        uint64_t old;
+        if (atomic_cas(tlb, addr, expected, desired, 3, &old) < 0)
+            return -1;
+        return old == expected ? 0 : 1;
     }
 
     if (size == 3) {
-        if ((addr & 0xf) || PGOFFSET(addr) + 16 > PAGE_SIZE)
+        if (addr & 0xf)
+            return helper_fault(tlb, addr);
+        void *ptr = __tlb_write_ptr(tlb, addr);
+        if (ptr == NULL)
             return -1;
-        __uint128_t expected = ((__uint128_t)expected_hi << 64) | expected_lo;
-        __uint128_t desired = ((__uint128_t)new_hi << 64) | new_lo;
-        return __atomic_compare_exchange_n((__uint128_t *)ptr, &expected, desired,
-                                           false, __ATOMIC_SEQ_CST,
-                                           __ATOMIC_SEQ_CST) ? 0 : 1;
+        uint64_t old[2];
+        if (!(host_lse ? ish_cas128_lse : ish_cas128_llsc)(ptr, expected_lo, expected_hi, new_lo, new_hi, old))
+            return helper_fault(tlb, addr);
+        return old[0] == expected_lo && old[1] == expected_hi ? 0 : 1;
     }
 
-    return -1;
+    return helper_fault(tlb, addr);
 }
 
 // CASP/CASPA/CASPL/CASPAL helper. *old_lo/*old_hi enter with the expected
 // pair and are replaced with the actual memory pair, matching AArch64 CASP
-// writeback semantics. Returns 0 on a valid access, -1 on segfault.
+// writeback semantics. Returns 0 on a valid access, -1 on a fault.
+//
+// Emulated under pair_atomic_lock with one read and, on a match, one write
+// of the whole pair. An aligned pair lies in one page, so the write can
+// fail only if that page lost its host memory after the read (the file was
+// truncated): its contents are gone then, and a fault before any byte
+// reached the guest. The lock is released on every path.
 __no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr,
                                 uint64_t *old_lo, uint64_t *old_hi,
                                 uint64_t new_lo, uint64_t new_hi,
                                 uint32_t size) {
-    if (size == 3 && (addr & 0xf))
-        return -1;
-
+    if ((size != 2 && size != 3) || (size == 3 && (addr & 0xf)))
+        return helper_fault(tlb, addr);
+    unsigned bytes = 2u << size;  // the whole pair
+    union { uint32_t w[2]; uint64_t d[2]; } cur, want;
     int result = -1;
 
     lock(&pair_atomic_lock);
-    if (size == 2) {
-        void *ptr1 = helper_write_ptr(tlb, addr);
-        void *ptr2 = helper_write_ptr(tlb, addr + 4);
-        if (ptr1 != NULL && ptr2 != NULL) {
-            uint32_t expected_lo = (uint32_t)*old_lo;
-            uint32_t expected_hi = (uint32_t)*old_hi;
-            uint32_t cur_lo = *(uint32_t *)ptr1;
-            uint32_t cur_hi = *(uint32_t *)ptr2;
-            if (cur_lo == expected_lo && cur_hi == expected_hi) {
-                *(uint32_t *)ptr1 = (uint32_t)new_lo;
-                *(uint32_t *)ptr2 = (uint32_t)new_hi;
+    // In a page (always, when aligned), translated for writing: the
+    // instruction needs write permission whether or not the pair matches.
+    bool in_page = PGOFFSET(addr) + bytes <= PAGE_SIZE;
+    void *ptr = NULL;
+    bool read;
+    if (in_page) {
+        ptr = __tlb_write_ptr(tlb, addr);
+        read = ptr != NULL && (ish_copy_in(&cur, ptr, bytes) || fault_at(tlb, addr));
+    } else {
+        read = guest_read(tlb, addr, &cur, bytes);
+    }
+    if (read) {
+        uint64_t lo = size == 2 ? cur.w[0] : cur.d[0];
+        uint64_t hi = size == 2 ? cur.w[1] : cur.d[1];
+        bool match = size == 2 ? lo == (uint32_t) *old_lo && hi == (uint32_t) *old_hi
+                : lo == *old_lo && hi == *old_hi;
+        bool written = true;
+        if (match) {
+            if (size == 2) {
+                want.w[0] = (uint32_t) new_lo;
+                want.w[1] = (uint32_t) new_hi;
+            } else {
+                want.d[0] = new_lo;
+                want.d[1] = new_hi;
             }
-            *old_lo = cur_lo;
-            *old_hi = cur_hi;
-            result = 0;
+            written = in_page ? (ish_copy_out(ptr, &want, bytes) || fault_at(tlb, addr))
+                    : guest_write(tlb, addr, &want, bytes);
         }
-    } else if (size == 3) {
-        void *ptr1 = helper_write_ptr(tlb, addr);
-        void *ptr2 = helper_write_ptr(tlb, addr + 8);
-        if (ptr1 != NULL && ptr2 != NULL) {
-            uint64_t expected_lo = *old_lo;
-            uint64_t expected_hi = *old_hi;
-            uint64_t cur_lo = *(uint64_t *)ptr1;
-            uint64_t cur_hi = *(uint64_t *)ptr2;
-            if (cur_lo == expected_lo && cur_hi == expected_hi) {
-                *(uint64_t *)ptr1 = new_lo;
-                *(uint64_t *)ptr2 = new_hi;
-            }
-            *old_lo = cur_lo;
-            *old_hi = cur_hi;
+        if (written) {
+            *old_lo = lo;
+            *old_hi = hi;
             result = 0;
         }
     }
@@ -818,26 +813,19 @@ __no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr,
 // elem_size: 0=byte, 1=halfword, 2=word, 3=doubleword
 // Q: 0=64-bit (lower half), 1=128-bit (full register)
 // rt: first destination register (Vt, Vt+1, ..., Vt+num_regs-1 mod 32)
+// The registers change only after the whole load succeeded.
 __no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *tlb,
                                              addr_t addr, uint32_t rt, uint32_t num_regs,
                                              uint32_t elem_size, uint32_t Q) {
     unsigned elem_bytes = 1u << elem_size;
     unsigned elems_per_reg = (Q ? 16 : 8) / elem_bytes;
     unsigned total_bytes = num_regs * elems_per_reg * elem_bytes;
-    if (total_bytes > 64 || num_regs > 4 || elem_size > 3) return -1;
+    if (total_bytes > 64 || num_regs > 4 || elem_size > 3)
+        return helper_fault(tlb, addr);
 
-    // Read all raw bytes from guest memory (bulk read via host pointer)
     uint8_t buf[64];
-    if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
-        // Fast path: entire access fits within one page
-        char *ptr = helper_read_ptr(tlb, addr);
-        if (ptr == NULL) return -1;
-        memcpy(buf, ptr, total_bytes);
-    } else {
-        // Slow path: crosses page boundary
-        if (!__tlb_read_cross_page(tlb, addr, (char *)buf, total_bytes))
-            return -1;
-    }
+    if (!guest_read(tlb, addr, buf, total_bytes))
+        return -1;
 
     // Deinterleave: memory has [elem0_reg0, elem0_reg1, ..., elem0_regN-1, elem1_reg0, ...]
     for (unsigned r = 0; r < num_regs; r++) {
@@ -854,13 +842,16 @@ __no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *t
 
 // Interleaved SIMD store (ST2/ST3/ST4)
 // Reads consecutive Vt registers and writes interleaved elements to memory.
+// Across a page, a fault on the second page leaves the first part written
+// (see __tlb_write_cross_page).
 __no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *tlb,
                                               addr_t addr, uint32_t rt, uint32_t num_regs,
                                               uint32_t elem_size, uint32_t Q) {
     unsigned elem_bytes = 1u << elem_size;
     unsigned elems_per_reg = (Q ? 16 : 8) / elem_bytes;
     unsigned total_bytes = num_regs * elems_per_reg * elem_bytes;
-    if (total_bytes > 64 || num_regs > 4 || elem_size > 3) return -1;
+    if (total_bytes > 64 || num_regs > 4 || elem_size > 3)
+        return helper_fault(tlb, addr);
 
     // Interleave register data into buffer
     uint8_t buf[64];
@@ -873,15 +864,6 @@ __no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *
         }
     }
 
-    // Write all bytes to guest memory (bulk write via host pointer)
-    if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
-        char *ptr = helper_write_ptr(tlb, addr);
-        if (ptr == NULL) return -1;
-        memcpy(ptr, buf, total_bytes);
-    } else {
-        if (!__tlb_write_cross_page(tlb, addr, (char *)buf, total_bytes))
-            return -1;
-    }
-    return 0;
+    return guest_write(tlb, addr, buf, total_bytes) ? 0 : -1;
 }
 #endif

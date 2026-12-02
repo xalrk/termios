@@ -91,8 +91,11 @@ bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *out, unsigned siz
 // instruction fetch and the kernel's probes, outside guest code.
 bool ish_fetch_u32(const void *ptr, uint32_t *out);
 // From a SIGBUS/SIGSEGV handler: true when the fault was ish_fetch_u32's
-// load, which then returns false.
+// load or a guest access of a C memory helper (emu/tlb_access.S), which then
+// returns false. Reads no thread-local and allocates nothing.
 bool ish_fetch_fault_fixup(void *context);
+// The number of helper instructions ish_fetch_fault_fixup recovers.
+size_t ish_access_fixup_count(void);
 
 forceinline __no_instrument bool tlb_read(struct tlb *tlb, addr_t addr, void *out, unsigned size) {
     if (PGOFFSET(addr) > PAGE_SIZE - size)
