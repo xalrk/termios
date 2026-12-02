@@ -108,7 +108,10 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "MemFree:        ", usage.free);
     show_kb(buf, "MemShared:      ", 0);
     // a bunch of fields busybox top expects to see.
-    show_kb(buf, "Shmem:          ", 0);
+    // tmpfs pages; they share the cap (and MemFree) with anonymous pages.
+    long shmem_pages = atomic_load(&shmem_page_count);
+    uint64_t shmem_bytes = (uint64_t) (shmem_pages > 0 ? shmem_pages : 0) * 4096;
+    show_kb(buf, "Shmem:          ", shmem_bytes);
     show_kb(buf, "Buffers:        ", 0);
     show_kb(buf, "Cached:         ", 0);
     show_kb(buf, "SwapTotal:      ", 0);
@@ -117,7 +120,7 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "Writeback:      ", 0);
     // Written anonymous pages of all guest processes (the anonymous page
     // cap's counter), like Linux's system-wide AnonPages.
-    show_kb(buf, "AnonPages:      ", used_bytes);
+    show_kb(buf, "AnonPages:      ", used_bytes > shmem_bytes ? used_bytes - shmem_bytes : 0);
     show_kb(buf, "Mapped:         ", 0);
     show_kb(buf, "Slab:           ", 0);
     return 0;

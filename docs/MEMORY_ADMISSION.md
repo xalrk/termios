@@ -149,6 +149,35 @@ the whole backing is unmapped. Pressure-admission debt of such a backing is
 held until then too. `MADV_DONTNEED` zeroes written pages in place and does not
 release host memory.
 
+## tmpfs pages
+
+A tmpfs (`mount -t tmpfs`) keeps file data in host memory, so its pages
+count against the same cap as anonymous pages (`ANON_MMAP_LIMIT_PAGES`) and
+show in `/proc/meminfo` as `Shmem` (and no longer as `AnonPages`); `MemFree`
+drops for both.
+
+| Operation | Effect |
+|---|---|
+| `write`/`pwrite` to a page that holds no data yet | +1 for that page, against the mount's size and the cap |
+| growing a file (`ftruncate`, `truncate`, a write past a hole) | none: a hole reads as zeros and allocates nothing |
+| shrinking a file | -1 per page past the new end |
+| the last name and the last descriptor or mapping of a file gone | all of its pages released |
+| `umount` | all of its pages released |
+| first `mmap` of a file | the file moves to a host shared-memory file, and every page up to its size is charged from then on (stores through a mapping are not seen page by page); growing and shrinking such a file charge and release by size |
+
+A write that needs a page past the mount's `size` fails with `ENOSPC`, and
+one that needs a page past the cap fails with `ENOMEM`, as Linux's tmpfs
+answers when its own limit or the memory accounting refuses; a write that
+got some bytes in returns that short count. An `mmap` whose charge does not
+fit fails with `ENOSPC` or `ENOMEM` the same way.
+
+The default `size` is half of the smaller of RAM and the cap (2 GiB with the
+default cap), and `nr_inodes` half as many inodes as that has 4 KiB pages.
+`size=0` and `nr_inodes=0`, unlimited on Linux, mean these defaults here, and
+a percentage refers to the same smaller amount. A larger explicit `size` is
+accepted, but the cap still applies. Directory entries, inodes and the small
+index nodes of each file are host memory outside the cap.
+
 ## Linux adapter
 
 `kernel/memory_pressure_linux.c` is a standalone synchronous sampler;

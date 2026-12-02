@@ -35,6 +35,24 @@ void anon_pages_unreserve(long pages) {
 }
 #endif
 
+_Atomic long shmem_page_count;
+
+bool shmem_pages_charge(long pages) {
+#if ANON_MMAP_LIMIT_PAGES > 0
+    if (!anon_pages_reserve(pages))
+        return false;
+#endif
+    atomic_fetch_add(&shmem_page_count, pages);
+    return true;
+}
+
+void shmem_pages_uncharge(long pages) {
+    atomic_fetch_sub(&shmem_page_count, pages);
+#if ANON_MMAP_LIMIT_PAGES > 0
+    anon_pages_unreserve(pages);
+#endif
+}
+
 struct mm *mm_new() {
     struct mm *mm = malloc(sizeof(struct mm));
     if (mm == NULL)

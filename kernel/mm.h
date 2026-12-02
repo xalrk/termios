@@ -20,6 +20,11 @@ extern _Atomic long anon_page_count;
 bool anon_pages_reserve(long pages);
 void anon_pages_unreserve(long pages);
 #endif
+// tmpfs file pages: charged to the same cap as anonymous pages (when there
+// is one) and counted apart for /proc/meminfo's Shmem.
+extern _Atomic long shmem_page_count;
+bool shmem_pages_charge(long pages);
+void shmem_pages_uncharge(long pages);
 static inline bool anon_page_is_charged(unsigned flags) {
     return (flags & P_CHARGED) != 0;
 }
