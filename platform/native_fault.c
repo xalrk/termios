@@ -45,6 +45,25 @@ bool ish_user_copy_fault_recover(int sig, void *context) {
     siglongjmp(*env, 1);
 }
 
+// The gadget section (GADGET_TEXT, gadgets.h). Weak on ELF: a test that links
+// the fault core without the gadgets has no such section, and no gadget.
+#if defined(__APPLE__)
+extern const char ish_gadgets_start[] __asm("section$start$__TEXT$__ish_gadgets");
+extern const char ish_gadgets_end[] __asm("section$end$__TEXT$__ish_gadgets");
+#else
+extern const char __start_ish_gadgets[] __attribute__((weak));
+extern const char __stop_ish_gadgets[] __attribute__((weak));
+#define ish_gadgets_start __start_ish_gadgets
+#define ish_gadgets_end __stop_ish_gadgets
+#endif
+
+// Whether pc is in gadget code, where x1 is the pinned _cpu register. In a C
+// helper a gadget called, x1 is an argument.
+bool ish_pc_in_gadgets(uintptr_t pc) {
+    uintptr_t start = (uintptr_t) ish_gadgets_start, end = (uintptr_t) ish_gadgets_end;
+    return start != 0 && pc >= start && pc < end;
+}
+
 enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
         void *context,int allow_gadget_replay) {
 #if defined(__aarch64__)
@@ -57,6 +76,9 @@ enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
     if(native<0) return ISH_FAULT_FATAL;
 #endif
     if(!native && !allow_gadget_replay) return ISH_FAULT_UNHANDLED;
+    // Replay trusts x1 as the frame: only in gadget code, never in a C
+    // helper (F2): such a fault is not recovered here.
+    if(!native && !ish_pc_in_gadgets(host_ctx_aarch64_pc(uc))) return ISH_FAULT_UNHANDLED;
     uintptr_t cpu_ptr=host_ctx_aarch64_reg(uc,1);
     uint64_t x7=host_ctx_aarch64_reg(uc,7), x10=host_ctx_aarch64_reg(uc,10);
     // Native recovery validated x1 against dispatch's trusted frame. The CLI

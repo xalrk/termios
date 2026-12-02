@@ -17,7 +17,7 @@
 .extern fiber_ret
 .extern fiber_exit
 
-.text
+GADGET_TEXT
 
 /*
  * Macro: inline_chain reg

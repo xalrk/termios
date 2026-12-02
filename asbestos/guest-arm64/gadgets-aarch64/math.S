@@ -7,7 +7,7 @@
 
 #include "gadgets.h"
 
-.text
+GADGET_TEXT
 
 /*
  * Register load/store helpers

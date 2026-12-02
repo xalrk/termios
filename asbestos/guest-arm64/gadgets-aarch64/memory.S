@@ -10,7 +10,7 @@
 
 #include "gadgets.h"
 
-.text
+GADGET_TEXT
 
 /*
  * Address calculation gadgets

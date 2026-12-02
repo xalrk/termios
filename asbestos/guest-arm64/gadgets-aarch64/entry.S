@@ -20,7 +20,7 @@
 #include "gadgets.h"
 #include "emu/interrupt.h"
 
-.text
+GADGET_TEXT
 
 /*
  * fiber_enter - Enter the fiber (guest) execution context
