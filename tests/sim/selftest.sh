@@ -320,8 +320,9 @@ else
 fi
 
 # Guest code's own load and store (the interpreter's gadgets) on a page wholly
-# past the end of a read-only and of a writable over-length shared mapping:
-# SIGBUS in a child, as on Linux, and the app keeps running.
+# past the end of a writable over-length shared mapping: SIGBUS in a child,
+# as on Linux, and the app keeps running. A read-only one reads zeros there
+# in the app (fs/real.c), as it did before.
 if command -v python3 >/dev/null 2>&1; then
     past=$(python3 - "$WORK/past-eof-gadget" <<'PY' 2>&1
 import ctypes, os, signal, sys
@@ -337,19 +338,22 @@ for name, prot, store in (("ro-load", 1, False), ("rw-load", 3, False), ("rw-sto
     if pid == 0:
         if store:
             ctypes.memmove(p + 32768, b"y", 1)
-        else:
-            ctypes.string_at(p + 32768, 1)
-        os._exit(0)
+            os._exit(0)
+        os._exit(1 + ctypes.string_at(p + 32768, 1)[0])
     _, status = os.waitpid(pid, 0)
-    out.append("%s %s" % (name, "SIGBUS" if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGBUS
-                          else "status %#x" % status))
+    if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGBUS:
+        out.append("%s SIGBUS" % name)
+    elif os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1:
+        out.append("%s zeros" % name)
+    else:
+        out.append("%s status %#x" % (name, status))
 print(", ".join(out))
 PY
 )
-    if [ "$past" = "ro-load SIGBUS, rw-load SIGBUS, rw-store SIGBUS" ]; then
+    if [ "$past" = "ro-load zeros, rw-load SIGBUS, rw-store SIGBUS" ]; then
         result PASS past-eof-gadget "$past, and the app is still running"
     else
-        result FAIL past-eof-gadget "$past (want SIGBUS for each)"
+        result FAIL past-eof-gadget "$past (want zeros for the read-only map, SIGBUS for the writable one)"
     fi
 else
     result SKIP past-eof-gadget "needs python3 from the network stage"
