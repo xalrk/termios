@@ -10,41 +10,6 @@
 #include <ucontext.h>
 #include "platform/host_context_aarch64.h"
 #endif
-#include <setjmp.h>
-#include "platform/native_fault.h"
-
-// A host fault on the guest memory a helper touches (a page of a file
-// mapped past the file's end, or of a file truncated meanwhile) returns the
-// helper's fault result, with segfault_addr at the access, instead of ending
-// the process: the per-thread recovery point of kernel copies
-// (ish_user_copy_fault_recover, platform/native_fault.c) is armed for the
-// helper's run. The guest then gets SIGBUS from the GPF probe
-// (kernel/calls.c). cleanup undoes what the helper holds at the access.
-// span is how far from addr the helper may touch: the fault is reported at
-// the first page in it that has no host memory, so that the GPF handler
-// probes that page (and does not retry the access for ever).
-#define HELPER_GUARD(span, cleanup, fault_result) \
-    sigjmp_buf helper_env_; \
-    sigjmp_buf *volatile helper_saved_ = ish_user_copy_recovery; \
-    if (sigsetjmp(helper_env_, 0) != 0) { \
-        ish_user_copy_recovery = helper_saved_; \
-        cleanup; \
-        tlb->segfault_addr = helper_fault_addr(tlb, addr, (span)); \
-        return fault_result; \
-    } \
-    ish_user_copy_recovery = &helper_env_
-#define HELPER_UNGUARD() (ish_user_copy_recovery = helper_saved_)
-
-static addr_t helper_fault_addr(struct tlb *tlb, addr_t addr, unsigned span) {
-    for (addr_t page = PAGE(addr) << PAGE_BITS; page < addr + span; page += PAGE_SIZE) {
-        addr_t at = page < addr ? addr : page;
-        char *ptr = __tlb_read_ptr(tlb, at);
-        uint32_t word;
-        if (ptr == NULL || !ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &word))
-            return at;
-    }
-    return addr;
-}
 
 // ish_fetch_u32 (emu/tlb.h): one load whose fault is turned into a false
 // return by ish_fetch_fault_fixup, which moves the faulting PC to the
@@ -174,12 +139,38 @@ void tlb_free(struct tlb *tlb) {
     free(tlb);
 }
 
-static __attribute__((noinline)) bool __tlb_read_cross_page_body(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
+// The host pointer for a helper's access to guest memory, or NULL with
+// segfault_addr set when the page is unmapped or has no host memory under
+// it (a page of a file mapping past the file's end, or of a file truncated
+// meanwhile). The page is probed with ish_fetch_u32, one load whose fault
+// is fixed up by exact PC, so the access that follows does not fault on the
+// host: a load more per call, no recovery point to arm, and nothing around
+// the translation (tlb_handle_miss, which may hold mem->lock). A truncation
+// between the probe and the access is not covered.
+static bool helper_backed(struct tlb *tlb, addr_t addr, const void *ptr) {
+    uint32_t word;
+    if (ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &word))
+        return true;
+    tlb->segfault_addr = addr;
+    return false;
+}
+
+static inline void *helper_read_ptr(struct tlb *tlb, addr_t addr) {
+    void *ptr = __tlb_read_ptr(tlb, addr);
+    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
+}
+
+static inline void *helper_write_ptr(struct tlb *tlb, addr_t addr) {
+    void *ptr = __tlb_write_ptr(tlb, addr);
+    return ptr != NULL && helper_backed(tlb, addr, ptr) ? ptr : NULL;
+}
+
+bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
-    char *ptr1 = __tlb_read_ptr(tlb, addr);
+    char *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL)
         return false;
-    char *ptr2 = __tlb_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+    char *ptr2 = helper_read_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
     if (ptr2 == NULL)
         return false;
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
@@ -194,11 +185,11 @@ static __attribute__((noinline)) bool __tlb_read_cross_page_body(struct tlb *tlb
 // gap. Translate both again until neither miss saw the mappings change.
 static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr2) {
     for (int attempt = 0; ; attempt++) {
-        *ptr1 = __tlb_write_ptr(tlb, addr);
+        *ptr1 = helper_write_ptr(tlb, addr);
         if (*ptr1 == NULL)
             return false;
         uint64_t changes = tlb->mem_changes;
-        *ptr2 = __tlb_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
+        *ptr2 = helper_write_ptr(tlb, (PAGE(addr) + 1) << PAGE_BITS);
         if (*ptr2 == NULL)
             return false;
         if (tlb->mem_changes == changes || attempt >= 8)
@@ -206,7 +197,7 @@ static bool tlb_write_pair(struct tlb *tlb, addr_t addr, char **ptr1, char **ptr
     }
 }
 
-static __attribute__((noinline)) bool __tlb_write_cross_page_body(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
+bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
     PROF_ADD(PROF_TLB_CROSS_PAGE, 1);
     char *ptr1, *ptr2;
     if (!tlb_write_pair(tlb, addr, &ptr1, &ptr2))
@@ -218,10 +209,10 @@ static __attribute__((noinline)) bool __tlb_write_cross_page_body(struct tlb *tl
     return true;
 }
 
-static __attribute__((noinline)) bool __tlb_zero_body(struct tlb *tlb, addr_t addr, unsigned size) {
+bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
     size_t part1 = PAGE_SIZE - PGOFFSET(addr);
     if (part1 >= size) {
-        char *ptr1 = __tlb_write_ptr(tlb, addr);
+        char *ptr1 = helper_write_ptr(tlb, addr);
         if (ptr1 == NULL)
             return false;
         memset(ptr1, 0, size);
@@ -234,27 +225,6 @@ static __attribute__((noinline)) bool __tlb_zero_body(struct tlb *tlb, addr_t ad
     memset(ptr1, 0, part1);
     memset(ptr2, 0, size - part1);
     return true;
-}
-
-bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
-    HELPER_GUARD(size, (void) 0, false);
-    bool result = __tlb_read_cross_page_body(tlb, addr, value, size);
-    HELPER_UNGUARD();
-    return result;
-}
-
-bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
-    HELPER_GUARD(size, (void) 0, false);
-    bool result = __tlb_write_cross_page_body(tlb, addr, value, size);
-    HELPER_UNGUARD();
-    return result;
-}
-
-bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
-    HELPER_GUARD(size, (void) 0, false);
-    bool result = __tlb_zero_body(tlb, addr, size);
-    HELPER_UNGUARD();
-    return result;
 }
 
 __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
@@ -356,13 +326,13 @@ __no_instrument void *tlb_handle_miss(struct tlb *tlb, addr_t addr, int type) {
 
 
 // Load functions - return 0 on success, -1 on segfault
-static __attribute__((noinline)) __no_instrument int c_load64_body(struct tlb *tlb, addr_t addr, uint64_t *out) {
+__no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
     // Handle unaligned access by reading byte-by-byte
     if ((addr & 7) != 0) {
         // Unaligned - read each byte separately (little-endian)
         uint64_t result = 0;
         for (int i = 0; i < 8; i++) {
-            void *ptr = __tlb_read_ptr(tlb, addr + i);
+            void *ptr = helper_read_ptr(tlb, addr + i);
             if (ptr == NULL) {
                 return -1;
             }
@@ -372,7 +342,7 @@ static __attribute__((noinline)) __no_instrument int c_load64_body(struct tlb *t
         return 0;
     }
 
-    void *ptr = __tlb_read_ptr(tlb, addr);
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;  // segfault_addr already set by tlb_handle_miss
     }
@@ -380,8 +350,8 @@ static __attribute__((noinline)) __no_instrument int c_load64_body(struct tlb *t
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load32_body(struct tlb *tlb, addr_t addr, uint32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -389,8 +359,8 @@ static __attribute__((noinline)) __no_instrument int c_load32_body(struct tlb *t
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load16_body(struct tlb *tlb, addr_t addr, uint16_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -398,8 +368,8 @@ static __attribute__((noinline)) __no_instrument int c_load16_body(struct tlb *t
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load8_body(struct tlb *tlb, addr_t addr, uint8_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -408,8 +378,8 @@ static __attribute__((noinline)) __no_instrument int c_load8_body(struct tlb *tl
 }
 
 // Sign-extending load functions
-static __attribute__((noinline)) __no_instrument int c_load32_sx_body(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -417,8 +387,8 @@ static __attribute__((noinline)) __no_instrument int c_load32_sx_body(struct tlb
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load16_sx64_body(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -426,8 +396,8 @@ static __attribute__((noinline)) __no_instrument int c_load16_sx64_body(struct t
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load16_sx32_body(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -435,8 +405,8 @@ static __attribute__((noinline)) __no_instrument int c_load16_sx32_body(struct t
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load8_sx64_body(struct tlb *tlb, addr_t addr, int64_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -444,8 +414,8 @@ static __attribute__((noinline)) __no_instrument int c_load8_sx64_body(struct tl
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_load8_sx32_body(struct tlb *tlb, addr_t addr, int32_t *out) {
-    void *ptr = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_load8_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
+    void *ptr = helper_read_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -454,12 +424,12 @@ static __attribute__((noinline)) __no_instrument int c_load8_sx32_body(struct tl
 }
 
 // Store functions - return 0 on success, -1 on segfault
-static __attribute__((noinline)) __no_instrument int c_store64_body(struct tlb *tlb, addr_t addr, uint64_t value) {
+__no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
     // Handle unaligned access by writing byte-by-byte
     if ((addr & 7) != 0) {
         // Unaligned - write each byte separately (little-endian)
         for (int i = 0; i < 8; i++) {
-            void *ptr = __tlb_write_ptr(tlb, addr + i);
+            void *ptr = helper_write_ptr(tlb, addr + i);
             if (ptr == NULL) {
                 return -1;
             }
@@ -468,7 +438,7 @@ static __attribute__((noinline)) __no_instrument int c_store64_body(struct tlb *
         return 0;
     }
 
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;  // segfault_addr already set
     }
@@ -476,8 +446,8 @@ static __attribute__((noinline)) __no_instrument int c_store64_body(struct tlb *
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_store32_body(struct tlb *tlb, addr_t addr, uint32_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+__no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -485,8 +455,8 @@ static __attribute__((noinline)) __no_instrument int c_store32_body(struct tlb *
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_store16_body(struct tlb *tlb, addr_t addr, uint16_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+__no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -494,8 +464,8 @@ static __attribute__((noinline)) __no_instrument int c_store16_body(struct tlb *
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_store8_body(struct tlb *tlb, addr_t addr, uint8_t value) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+__no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL) {
         return -1;
     }
@@ -526,12 +496,12 @@ __no_instrument void c_ic_ivau(struct tlb *tlb, addr_t addr) {
     *old_out = old; \
 } while(0)
 
-static __attribute__((noinline)) __no_instrument int c_atomic_rmw_body(struct tlb *tlb, addr_t addr, uint64_t value,
+__no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value,
                                  uint32_t size, uint32_t op, uint64_t *old_out) {
     if (old_out == NULL)
         return -1;
 
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -606,13 +576,13 @@ static __attribute__((noinline)) __no_instrument int c_atomic_rmw_body(struct tl
 // Atomic compare-and-swap (CAS/CASA/CASL/CASAL)
 // Uses host atomic CAS for thread safety.
 // Return: 0 on success, -1 on segfault or unsupported size
-static __attribute__((noinline)) __no_instrument int c_atomic_cas_body(struct tlb *tlb, addr_t addr, uint64_t expected,
+__no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected,
                                  uint64_t desired, uint32_t size, uint64_t *old_out) {
     if (old_out == NULL)
         return -1;
 
     // Get writable host pointer (CAS needs both read and write)
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -658,10 +628,10 @@ static __attribute__((noinline)) __no_instrument int c_atomic_cas_body(struct tl
 // To prevent CoW from invalidating the host pointer between getting it
 // and the CAS, we snapshot mmu->changes before and after. If it changed,
 // another thread did CoW/mmap, so we retry with a fresh TLB lookup.
-static __attribute__((noinline)) __no_instrument int c_stxr_cas_body(struct tlb *tlb, addr_t addr,
+__no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr,
                                uint64_t expected_val, uint64_t new_val,
                                uint32_t size) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -699,12 +669,12 @@ static __attribute__((noinline)) __no_instrument int c_stxr_cas_body(struct tlb 
 // Return: 0 on success, -1 on segfault
 static lock_t pair_atomic_lock = LOCK_INITIALIZER;
 
-static __attribute__((noinline)) __no_instrument int c_ldp64_body(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
-    void *ptr1 = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
+    void *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_read_ptr(tlb, addr + 8);
+    void *ptr2 = helper_read_ptr(tlb, addr + 8);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -714,12 +684,12 @@ static __attribute__((noinline)) __no_instrument int c_ldp64_body(struct tlb *tl
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_ldp32_body(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
-    void *ptr1 = __tlb_read_ptr(tlb, addr);
+__no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
+    void *ptr1 = helper_read_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_read_ptr(tlb, addr + 4);
+    void *ptr2 = helper_read_ptr(tlb, addr + 4);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -728,12 +698,12 @@ static __attribute__((noinline)) __no_instrument int c_ldp32_body(struct tlb *tl
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_stp64_body(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
-    void *ptr1 = __tlb_write_ptr(tlb, addr);
+__no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
+    void *ptr1 = helper_write_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_write_ptr(tlb, addr + 8);
+    void *ptr2 = helper_write_ptr(tlb, addr + 8);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -742,12 +712,12 @@ static __attribute__((noinline)) __no_instrument int c_stp64_body(struct tlb *tl
     return 0;
 }
 
-static __attribute__((noinline)) __no_instrument int c_stp32_body(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
-    void *ptr1 = __tlb_write_ptr(tlb, addr);
+__no_instrument int c_stp32(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
+    void *ptr1 = helper_write_ptr(tlb, addr);
     if (ptr1 == NULL) {
         return -1;
     }
-    void *ptr2 = __tlb_write_ptr(tlb, addr + 4);
+    void *ptr2 = helper_write_ptr(tlb, addr + 4);
     if (ptr2 == NULL) {
         return -1;
     }
@@ -758,11 +728,11 @@ static __attribute__((noinline)) __no_instrument int c_stp32_body(struct tlb *tl
 
 // STXP/STLXP pair compare-and-store helper.
 // Returns 0 on success, 1 on exclusive-store failure, -1 on fault.
-static __attribute__((noinline)) __no_instrument int c_stxp_pair_body(struct tlb *tlb, addr_t addr,
+__no_instrument int c_stxp_pair(struct tlb *tlb, addr_t addr,
                                 uint64_t expected_lo, uint64_t expected_hi,
                                 uint64_t new_lo, uint64_t new_hi,
                                 uint32_t size) {
-    void *ptr = __tlb_write_ptr(tlb, addr);
+    void *ptr = helper_write_ptr(tlb, addr);
     if (ptr == NULL)
         return -1;
 
@@ -794,7 +764,7 @@ static __attribute__((noinline)) __no_instrument int c_stxp_pair_body(struct tlb
 // CASP/CASPA/CASPL/CASPAL helper. *old_lo/*old_hi enter with the expected
 // pair and are replaced with the actual memory pair, matching AArch64 CASP
 // writeback semantics. Returns 0 on a valid access, -1 on segfault.
-static __attribute__((noinline)) __no_instrument int c_casp_pair_body(struct tlb *tlb, addr_t addr,
+__no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr,
                                 uint64_t *old_lo, uint64_t *old_hi,
                                 uint64_t new_lo, uint64_t new_hi,
                                 uint32_t size) {
@@ -805,8 +775,8 @@ static __attribute__((noinline)) __no_instrument int c_casp_pair_body(struct tlb
 
     lock(&pair_atomic_lock);
     if (size == 2) {
-        void *ptr1 = __tlb_write_ptr(tlb, addr);
-        void *ptr2 = __tlb_write_ptr(tlb, addr + 4);
+        void *ptr1 = helper_write_ptr(tlb, addr);
+        void *ptr2 = helper_write_ptr(tlb, addr + 4);
         if (ptr1 != NULL && ptr2 != NULL) {
             uint32_t expected_lo = (uint32_t)*old_lo;
             uint32_t expected_hi = (uint32_t)*old_hi;
@@ -821,8 +791,8 @@ static __attribute__((noinline)) __no_instrument int c_casp_pair_body(struct tlb
             result = 0;
         }
     } else if (size == 3) {
-        void *ptr1 = __tlb_write_ptr(tlb, addr);
-        void *ptr2 = __tlb_write_ptr(tlb, addr + 8);
+        void *ptr1 = helper_write_ptr(tlb, addr);
+        void *ptr2 = helper_write_ptr(tlb, addr + 8);
         if (ptr1 != NULL && ptr2 != NULL) {
             uint64_t expected_lo = *old_lo;
             uint64_t expected_hi = *old_hi;
@@ -848,7 +818,7 @@ static __attribute__((noinline)) __no_instrument int c_casp_pair_body(struct tlb
 // elem_size: 0=byte, 1=halfword, 2=word, 3=doubleword
 // Q: 0=64-bit (lower half), 1=128-bit (full register)
 // rt: first destination register (Vt, Vt+1, ..., Vt+num_regs-1 mod 32)
-static __attribute__((noinline)) __no_instrument int c_simd_load_interleaved_body(struct cpu_state *cpu, struct tlb *tlb,
+__no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *tlb,
                                              addr_t addr, uint32_t rt, uint32_t num_regs,
                                              uint32_t elem_size, uint32_t Q) {
     unsigned elem_bytes = 1u << elem_size;
@@ -860,7 +830,7 @@ static __attribute__((noinline)) __no_instrument int c_simd_load_interleaved_bod
     uint8_t buf[64];
     if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
         // Fast path: entire access fits within one page
-        char *ptr = __tlb_read_ptr(tlb, addr);
+        char *ptr = helper_read_ptr(tlb, addr);
         if (ptr == NULL) return -1;
         memcpy(buf, ptr, total_bytes);
     } else {
@@ -884,7 +854,7 @@ static __attribute__((noinline)) __no_instrument int c_simd_load_interleaved_bod
 
 // Interleaved SIMD store (ST2/ST3/ST4)
 // Reads consecutive Vt registers and writes interleaved elements to memory.
-static __attribute__((noinline)) __no_instrument int c_simd_store_interleaved_body(struct cpu_state *cpu, struct tlb *tlb,
+__no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *tlb,
                                               addr_t addr, uint32_t rt, uint32_t num_regs,
                                               uint32_t elem_size, uint32_t Q) {
     unsigned elem_bytes = 1u << elem_size;
@@ -905,7 +875,7 @@ static __attribute__((noinline)) __no_instrument int c_simd_store_interleaved_bo
 
     // Write all bytes to guest memory (bulk write via host pointer)
     if (PGOFFSET(addr) + total_bytes <= PAGE_SIZE) {
-        char *ptr = __tlb_write_ptr(tlb, addr);
+        char *ptr = helper_write_ptr(tlb, addr);
         if (ptr == NULL) return -1;
         memcpy(ptr, buf, total_bytes);
     } else {
@@ -913,173 +883,5 @@ static __attribute__((noinline)) __no_instrument int c_simd_store_interleaved_bo
             return -1;
     }
     return 0;
-}
-// The helpers gadgets call, each with its recovery point (HELPER_GUARD).
-__no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_load64_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
-    HELPER_GUARD(4, (void) 0, -1);
-    int result = c_load32_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
-    HELPER_GUARD(2, (void) 0, -1);
-    int result = c_load16_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
-    HELPER_GUARD(1, (void) 0, -1);
-    int result = c_load8_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(4, (void) 0, -1);
-    int result = c_load32_sx_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(2, (void) 0, -1);
-    int result = c_load16_sx64_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    HELPER_GUARD(2, (void) 0, -1);
-    int result = c_load16_sx32_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(1, (void) 0, -1);
-    int result = c_load8_sx64_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_load8_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    HELPER_GUARD(1, (void) 0, -1);
-    int result = c_load8_sx32_body(tlb, addr, out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_store64_body(tlb, addr, value);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
-    HELPER_GUARD(4, (void) 0, -1);
-    int result = c_store32_body(tlb, addr, value);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
-    HELPER_GUARD(2, (void) 0, -1);
-    int result = c_store16_body(tlb, addr, value);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
-    HELPER_GUARD(1, (void) 0, -1);
-    int result = c_store8_body(tlb, addr, value);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value, uint32_t size, uint32_t op, uint64_t *old_out) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_atomic_rmw_body(tlb, addr, value, size, op, old_out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected, uint64_t desired, uint32_t size, uint64_t *old_out) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_atomic_cas_body(tlb, addr, expected, desired, size, old_out);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr, uint64_t expected_val, uint64_t new_val, uint32_t size) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_stxr_cas_body(tlb, addr, expected_val, new_val, size);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
-    HELPER_GUARD(16, (void) 0, -1);
-    int result = c_ldp64_body(tlb, addr, val1, val2);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_ldp32_body(tlb, addr, val1, val2);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
-    HELPER_GUARD(16, (void) 0, -1);
-    int result = c_stp64_body(tlb, addr, val1, val2);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_stp32(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
-    HELPER_GUARD(8, (void) 0, -1);
-    int result = c_stp32_body(tlb, addr, val1, val2);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_stxp_pair(struct tlb *tlb, addr_t addr, uint64_t expected_lo, uint64_t expected_hi, uint64_t new_lo, uint64_t new_hi, uint32_t size) {
-    HELPER_GUARD(16, (void) 0, -1);
-    int result = c_stxp_pair_body(tlb, addr, expected_lo, expected_hi, new_lo, new_hi, size);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr, uint64_t *old_lo, uint64_t *old_hi, uint64_t new_lo, uint64_t new_hi, uint32_t size) {
-    HELPER_GUARD(16, unlock(&pair_atomic_lock), -1);
-    int result = c_casp_pair_body(tlb, addr, old_lo, old_hi, new_lo, new_hi, size);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *tlb, addr_t addr, uint32_t rt, uint32_t num_regs, uint32_t elem_size, uint32_t Q) {
-    HELPER_GUARD(64, (void) 0, -1);
-    int result = c_simd_load_interleaved_body(cpu, tlb, addr, rt, num_regs, elem_size, Q);
-    HELPER_UNGUARD();
-    return result;
-}
-
-__no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *tlb, addr_t addr, uint32_t rt, uint32_t num_regs, uint32_t elem_size, uint32_t Q) {
-    HELPER_GUARD(64, (void) 0, -1);
-    int result = c_simd_store_interleaved_body(cpu, tlb, addr, rt, num_regs, elem_size, Q);
-    HELPER_UNGUARD();
-    return result;
 }
 #endif
