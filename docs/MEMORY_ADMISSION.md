@@ -167,7 +167,7 @@ cap (2 GiB with the default cap).
 | an inode, a name (also a hard link), a symbolic link's target, the remembered name of an unlinked open file | their bytes, charged in whole pages for the mount |
 | the last name and the last descriptor or mapping of a file gone | all of its pages and metadata released |
 | `umount` | everything released |
-| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once; from then on it is charged for the blocks the host file holds, so holes and pages past the end that a mapping covers cost nothing until data lands in them. Stores through a mapping are charged at the next `write`, size change or `close`, also past the limits (the data is already there) |
+| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once. From then on every page of the host file is charged, holes included, since stores through a mapping go straight into it and are not seen: making it a mapped file charges its size, and a mapping, `ftruncate` or `write` that makes the host file longer charges the growth first and fails with `ENOSPC` or `ENOMEM` when it does not fit. A map larger than the file (LMDB's map over a small file) therefore works as long as its length fits the mount and the budget |
 
 A write that needs a page past the mount's `size` fails with `ENOSPC`, and
 one that needs a page past the shared budget or the cap fails with `ENOMEM`,

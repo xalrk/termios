@@ -259,27 +259,54 @@ static void global_budget(void) {
     CHECK(umount(base) == 0, "umount a");
 }
 
-// Mapping a large sparse file, or far past a small file's end, charges no
-// holes: only pages that get data.
+// A mapped file is charged for every page of its host file, holes
+// included, since stores through a mapping are not seen: a map larger than
+// what is left fails, one that fits works and costs its length (an LMDB-style
+// map over a small file, within the budget), and windows mapped and filled
+// one after another stop at the mount's size. Nothing gets past the budget.
 static void sparse_map(long start) {
     int fd = open(P("lmdb"), O_RDWR | O_CREAT, 0644);
     long made = shmem_kb();
     CHECK(fd >= 0 && ftruncate(fd, 3LL << 30) == 0, "a 3 GiB sparse file");
+    errno = 0;
     char *p = mmap(NULL, 3LL << 30, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    CHECK(p != MAP_FAILED, "map all 3 GiB of it on a 64 MiB mount (errno %d)", errno);
-    if (p != MAP_FAILED) {
-        p[1LL << 30] = 'd';
-        munmap(p, 3LL << 30);
-    }
-    CHECK(ftruncate(fd, 4096) == 0, "make it 4 KiB");
-    p = mmap(NULL, 1LL << 30, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    CHECK(p != MAP_FAILED, "map 1 GiB of a 4 KiB file (errno %d)", errno);
+    CHECK(p == MAP_FAILED && (errno == ENOSPC || errno == ENOMEM),
+          "map all 3 GiB of it on a 64 MiB mount: refused (errno %d)", errno);
     if (p != MAP_FAILED)
-        munmap(p, 1LL << 30);
-    close(fd);
+        munmap(p, 3LL << 30);
+    CHECK(ftruncate(fd, 4096) == 0, "make it 4 KiB");
+    p = mmap(NULL, 32 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "map 32 MiB of a 4 KiB file (errno %d)", errno);
+    if (p != MAP_FAILED) {
+        p[0] = 'd';
+        munmap(p, 32 << 20);
+    }
     long held = shmem_kb() - made;
-    CHECK(held >= 0 && held <= 64, "charged after the maps: %ld kB", held);
+    CHECK(held >= 32 * 1024 && held <= 32 * 1024 + 64, "the 32 MiB map is charged: %ld kB", held);
+    close(fd);
     unlink(P("lmdb"));
+    CHECK(shmem_kb() - start == 0, "unlink frees it (Shmem +%ld kB)", shmem_kb() - start);
+
+    // mmap, fill, munmap at growing offsets: stops at the mount's size.
+    fd = open(P("windows"), O_RDWR | O_CREAT, 0644);
+    const size_t window = 8 << 20;
+    long long filled = 0;
+    for (off_t off = 0; off < (1LL << 30); off += window) {
+        p = mmap(NULL, window, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off);
+        if (p == MAP_FAILED)
+            break;
+        memset(p, 1, window);
+        munmap(p, window);
+        filled += window;
+    }
+    int err = errno;
+    CHECK(filled < (64LL << 20) && (err == ENOSPC || err == ENOMEM),
+          "mapped windows stop at %lld MiB (errno %d)", filled >> 20, err);
+    struct statfs sf;
+    statfs(base, &sf);
+    CHECK(shmem_kb() - start <= 64 * 1024, "Shmem stays within the mount: +%ld kB", shmem_kb() - start);
+    close(fd);
+    unlink(P("windows"));
     CHECK(shmem_kb() - start == 0, "unlink frees it (Shmem +%ld kB)", shmem_kb() - start);
 }
 
