@@ -26,7 +26,9 @@ name: Simulator tests
 
 env:
   # Set to 'true' to make failed self-test checks fail the job. 'false' while
-  # the self-test has known failures: they are reported as warnings.
+  # the self-test has known failures: they are reported as warnings. Still to
+  # pass first: boot/ttyname and probe/probe-cwd-file, probe-heartbeat,
+  # probe-heartbeat-gap and probe-heartbeat-file (kernel fixes).
   SELFTEST_BLOCKING: 'false'
 
 on:
