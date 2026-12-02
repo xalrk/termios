@@ -153,6 +153,8 @@ Darwin builds can also map a guest command to a host executable through the `-n 
 
 Do not use the inherited upload lane for this fork until its scheme, bundle identifiers, signing repository, TestFlight groups and GitHub repository are changed and reviewed. The generated `fastlane/README.md` only lists lane names; it is not a release runbook for `ios-linuxkit`.
 
+The `Gemfile` and `Gemfile.lock` that pinned Fastlane's Ruby dependencies were removed: nothing in this fork runs them, and their pinned versions had known vulnerabilities. Recreate them with current versions before using any lane.
+
 ## Device checks
 
 Build and smoke-test the exact signed archive on a physical device before
