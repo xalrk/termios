@@ -726,9 +726,7 @@ static int file_make_host_locked(struct tmp_inode *inode) {
 static int fifo_host_path(struct tmp_inode *inode, char *path, size_t size) {
     struct tmp_fs *fs = inode->fs;
     if (fs->fifo_dir == NULL) {
-        const char *base = getenv("TMPDIR");
-        if (base == NULL || base[0] == '\0')
-            base = "/tmp";
+        const char *base = platform_temp_dir();
         char dir[PATH_MAX];
         snprintf(dir, sizeof(dir), "%s/termios-tmpfs-XXXXXX", base);
         if (mkdtemp(dir) == NULL)
