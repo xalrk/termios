@@ -860,8 +860,10 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
             if (strlen(name) < sizeof(addr.sun_path)) {
                 strcpy(addr.sun_path, name);
                 err = bind(sock, (struct sockaddr *) &addr, sizeof(addr));
+                // The name itself: a link renamed into place since the
+                // bind is not followed.
                 if (err == 0)
-                    err = chmod(name, mode & 0777);
+                    err = fchmodat(at.dirfd, at.leaf, mode & 0777, AT_SYMLINK_NOFOLLOW);
             } else {
                 err = -1;
                 errno = ENAMETOOLONG;
