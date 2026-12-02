@@ -50,14 +50,19 @@ static const char *P(const char *rel) {
     return b;
 }
 
+// start: Shmem with the mount made. Data pages and the index nodes above
+// them (three for these: one per level under the root, which a 3 GiB file
+// has three of) are charged; metadata is charged too, so the file's own
+// baseline is taken after it is made.
 static void sparse(long start) {
     int fd = open(P("sparse"), O_RDWR | O_CREAT, 0644);
+    long made = shmem_kb();
     CHECK(fd >= 0 && ftruncate(fd, 3LL << 30) == 0, "ftruncate 3 GiB on a 64 MiB mount (errno %d)", errno);
     struct stat st;
     fstat(fd, &st);
     CHECK(st.st_size == 3LL << 30 && st.st_blocks == 0, "sparse: size %lld, blocks %lld", (long long) st.st_size,
           (long long) st.st_blocks);
-    CHECK(shmem_kb() - start == 0, "growing charges nothing (Shmem +%ld kB)", shmem_kb() - start);
+    CHECK(shmem_kb() - made == 0, "growing charges nothing (Shmem +%ld kB)", shmem_kb() - made);
     char zero[8] = {1};
     CHECK(pread(fd, zero, 8, 2LL << 30) == 8 && memcmp(zero, "\0\0\0\0\0\0\0\0", 8) == 0, "a hole reads zeros");
     off_t at[3] = {0, 1LL << 30, (3LL << 30) - 4096};
@@ -66,11 +71,12 @@ static void sparse(long start) {
             CHECK(0, "pwrite at %lld (errno %d)", (long long) at[i], errno);
     fstat(fd, &st);
     CHECK(st.st_blocks == 3 * 8, "three pages written: blocks %lld", (long long) st.st_blocks);
-    CHECK(shmem_kb() - start == 12, "three pages charged (Shmem +%ld kB)", shmem_kb() - start);
+    CHECK(shmem_kb() - made == 12 + 28, "three pages and seven index nodes charged (Shmem +%ld kB)", shmem_kb() - made);
     char back[4];
     CHECK(pread(fd, back, 4, 1LL << 30) == 4 && memcmp(back, "page", 4) == 0, "written page reads back");
     CHECK(ftruncate(fd, 4096) == 0, "shrink to one page");
-    CHECK(shmem_kb() - start == 4, "shrinking frees the pages past the end (Shmem +%ld kB)", shmem_kb() - start);
+    CHECK(shmem_kb() - made == 4 + 12, "shrinking frees the pages and nodes past the end (Shmem +%ld kB)",
+          shmem_kb() - made);
     CHECK(ftruncate(fd, 2) == 0 && ftruncate(fd, 4096) == 0 && pread(fd, back, 4, 0) == 4 &&
           memcmp(back, "pa\0\0", 4) == 0, "shrink then grow reads zeros past the old end");
     close(fd);
@@ -96,7 +102,8 @@ static void fill(long start) {
     CHECK(held >= 60 * 1024, "the data is charged (Shmem +%ld kB)", held);
     // Unlinked but open: still charged until the last close.
     unlink(P("fill"));
-    CHECK(shmem_kb() - start == held, "unlinked while open: still charged");
+    long now = shmem_kb() - start;
+    CHECK(now <= held && now >= held - 4, "unlinked while open: still charged (only the name went)");
     close(fd);
     CHECK(shmem_kb() - start == 0, "last close frees it (Shmem +%ld kB)", shmem_kb() - start);
 }
@@ -147,6 +154,126 @@ static void mapped(void) {
     unlink(P("m"));
 }
 
+static int mount_at(const char *rel, const char *options) {
+    mkdir(P(rel), 0755);
+    return mount("none", P(rel), "tmpfs", 0, options);
+}
+
+// Single bytes 2^39 bytes apart: each needs its own index nodes, which are
+// charged, so a 64 MiB mount takes about a quarter as many as it has pages.
+static void far_apart(void) {
+    CHECK(mount("none", base, "tmpfs", 0, "size=64m") == 0, "mount size=64m");
+    int fd = open(P("far"), O_RDWR | O_CREAT, 0644);
+    long i = 0;
+    while (i < 20000 && pwrite(fd, "x", 1, (off_t) i << 39) == 1)
+        i++;
+    int err = errno;
+    CHECK(i < 20000 && err == ENOSPC, "far-apart bytes stop with ENOSPC (errno %d)", err);
+    CHECK(i > 3000 && i < 4400, "%ld far-apart bytes in 16384 pages", i);
+    close(fd);
+    unlink(P("far"));
+    CHECK(umount(base) == 0, "umount");
+}
+
+// Link targets, names and inodes are charged and counted.
+static void metadata(void) {
+    CHECK(mount("none", base, "tmpfs", 0, "size=1m") == 0, "mount size=1m");
+    static char target[4001];
+    memset(target, 'a', 4000);
+    int i = 0;
+    char name[32];
+    for (; i < 3000; i++) {
+        snprintf(name, sizeof(name), "l%d", i);
+        if (symlink(target, P(name)) < 0)
+            break;
+    }
+    int err = errno;
+    CHECK(i < 300 && err == ENOSPC, "4000-byte links on a 1 MiB mount: %d, then errno %d", i, err);
+    for (int j = 0; j < i; j++) {
+        snprintf(name, sizeof(name), "l%d", j);
+        unlink(P(name));
+    }
+    CHECK(umount(base) == 0, "umount");
+    CHECK(mount("none", base, "tmpfs", 0, "nr_inodes=64") == 0, "mount nr_inodes=64");
+    int fd = open(P("f"), O_WRONLY | O_CREAT, 0644);
+    close(fd);
+    for (i = 0; i < 3000; i++) {
+        snprintf(name, sizeof(name), "h%d", i);
+        if (link(P("f"), P(name)) < 0)
+            break;
+    }
+    err = errno;
+    CHECK(i < 64 && err == ENOSPC, "hard links with nr_inodes=64: %d, then errno %d", i, err);
+    for (int j = 0; j < i; j++) {
+        snprintf(name, sizeof(name), "h%d", j);
+        unlink(P(name));
+    }
+    unlink(P("f"));
+    CHECK(umount(base) == 0, "umount");
+}
+
+// What a guest asks for is bounded by the budget of all mounts together.
+static void clamps(void) {
+    struct statfs sf;
+    CHECK(mount("none", base, "tmpfs", 0, "size=100g,nr_inodes=100000000") == 0, "mount size=100g,nr_inodes=1e8");
+    statfs(base, &sf);
+    unsigned long long bytes = (unsigned long long) sf.f_blocks * sf.f_bsize;
+    CHECK(bytes > 0 && bytes <= (2ULL << 30), "size=100g gives %llu MiB", bytes >> 20);
+    CHECK(sf.f_files > 0 && sf.f_files <= (1ULL << 19), "nr_inodes=1e8 gives %llu", (unsigned long long) sf.f_files);
+    CHECK(umount(base) == 0, "umount");
+}
+
+// Two mounts share one budget: filling the first leaves the second nothing.
+static void global_budget(void) {
+    CHECK(mount("none", base, "tmpfs", 0, NULL) == 0, "mount a");
+    CHECK(mount_at("b", NULL) == 0, "mount b inside it"); // charges come from both
+    static char block[1 << 20];
+    memset(block, 'g', sizeof(block));
+    int fd = open(P("a"), O_WRONLY | O_CREAT, 0644);
+    long long total = 0;
+    ssize_t n;
+    while ((n = write(fd, block, sizeof(block))) > 0)
+        total += n;
+    int err = errno;
+    CHECK(err == ENOSPC || err == ENOMEM, "the first mount fills at %lld MiB (errno %d)", total >> 20, err);
+    int fb = open(P("b/x"), O_WRONLY | O_CREAT, 0644);
+    n = fb < 0 ? -1 : write(fb, block, sizeof(block));
+    err = errno;
+    CHECK(n < 0 && (err == ENOMEM || err == ENOSPC), "the second mount has no room left: %zd (errno %d)", n, err);
+    if (fb >= 0)
+        close(fb);
+    close(fd);
+    unlink(P("b/x"));
+    CHECK(umount(P("b")) == 0, "umount b");
+    unlink(P("a"));
+    rmdir(P("b"));
+    CHECK(umount(base) == 0, "umount a");
+}
+
+// Mapping a large sparse file, or far past a small file's end, charges no
+// holes: only pages that get data.
+static void sparse_map(long start) {
+    int fd = open(P("lmdb"), O_RDWR | O_CREAT, 0644);
+    long made = shmem_kb();
+    CHECK(fd >= 0 && ftruncate(fd, 3LL << 30) == 0, "a 3 GiB sparse file");
+    char *p = mmap(NULL, 3LL << 30, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "map all 3 GiB of it on a 64 MiB mount (errno %d)", errno);
+    if (p != MAP_FAILED) {
+        p[1LL << 30] = 'd';
+        munmap(p, 3LL << 30);
+    }
+    CHECK(ftruncate(fd, 4096) == 0, "make it 4 KiB");
+    p = mmap(NULL, 1LL << 30, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(p != MAP_FAILED, "map 1 GiB of a 4 KiB file (errno %d)", errno);
+    if (p != MAP_FAILED)
+        munmap(p, 1LL << 30);
+    close(fd);
+    long held = shmem_kb() - made;
+    CHECK(held >= 0 && held <= 64, "charged after the maps: %ld kB", held);
+    unlink(P("lmdb"));
+    CHECK(shmem_kb() - start == 0, "unlink frees it (Shmem +%ld kB)", shmem_kb() - start);
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc == 3 && strcmp(argv[1], "map") == 0) {
@@ -172,24 +299,32 @@ int main(int argc, char **argv) {
     }
     snprintf(base, sizeof(base), "%s/tmpfs-limits-mnt", argv[1]);
     mkdir(base, 0755);
-    long start = shmem_kb();
-    CHECK(start >= 0, "Shmem in /proc/meminfo: %ld kB", start);
+    long before = shmem_kb();
+    CHECK(before >= 0, "Shmem in /proc/meminfo: %ld kB", before);
     if (mount("none", base, "tmpfs", 0, "size=64m") < 0) {
         printf("FAIL mount: %s\n", strerror(errno));
         return 1;
     }
+    long start = shmem_kb();
+    CHECK(start - before <= 4, "an empty mount: its root (Shmem +%ld kB)", start - before);
     sparse(start);
     fill(start);
     mapped();
     CHECK(shmem_kb() - start == 0, "a mapped file's pages go with it (Shmem +%ld kB)", shmem_kb() - start);
+    sparse_map(start);
     // A file left behind is freed by the umount.
     int fd = open(P("kept"), O_WRONLY | O_CREAT, 0644);
     CHECK(fd >= 0 && write(fd, "kept", 4) == 4, "write a file to leave behind");
     CHECK(umount(base) < 0 && errno == EBUSY, "umount with the file open: EBUSY");
     close(fd);
-    CHECK(shmem_kb() - start == 4, "left behind: one page (Shmem +%ld kB)", shmem_kb() - start);
+    long left = shmem_kb() - start;
+    CHECK(left >= 4 && left <= 8, "left behind: one page and its metadata (Shmem +%ld kB)", left);
     CHECK(umount(base) == 0, "umount");
-    CHECK(shmem_kb() - start == 0, "umount frees it (Shmem +%ld kB)", shmem_kb() - start);
+    CHECK(shmem_kb() - before == 0, "umount frees it (Shmem +%ld kB)", shmem_kb() - before);
+    far_apart();
+    metadata();
+    clamps();
+    global_budget();
 
     // size=0 is the default size: bounded, at most half of the memory cap.
     CHECK(mount("none", base, "tmpfs", 0, "size=0") == 0, "mount size=0");
