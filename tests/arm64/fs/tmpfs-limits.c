@@ -107,6 +107,7 @@ static void fill(long start) {
 static void mapped(void) {
     int fd = open(P("m"), O_RDWR | O_CREAT, 0644);
     CHECK(fd >= 0 && ftruncate(fd, 16384) == 0 && pwrite(fd, "data", 4, 0) == 4, "a 16 KiB file");
+    errno = 0;
     char *p = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(p != MAP_FAILED, "mmap shared (errno %d)", errno);
     if (p == MAP_FAILED) {

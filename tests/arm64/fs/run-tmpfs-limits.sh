@@ -20,13 +20,6 @@ cleanup() {
 trap cleanup EXIT
 "${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/tmpfs-limits.c" -o "$TMP/tmpfs-limits"
 tar -C "$TMP" -cf - tmpfs-limits | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
-status=0
-timeout -k 3 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /tmp/tmpfs-limits /tmp > "$TMP/guest.log" 2>&1 || status=$?
-cat "$TMP/guest.log"
-if [ "$status" != 0 ] || ! grep -qx tmpfs-limits-ok "$TMP/guest.log"; then
-    echo "tmpfs-limits: FAILED in the guest (exit $status; 124 is the timeout)"
-    exit 1
-fi
 if sudo -n true 2> /dev/null && command -v unshare > /dev/null && command -v setpriv > /dev/null; then
     hosttmp=$(mktemp -d "$(dirname "$ROOTFS")/tmpfs-limits-tmpdir.XXXXXX")
     status=0
@@ -46,4 +39,11 @@ if sudo -n true 2> /dev/null && command -v unshare > /dev/null && command -v set
     fi
 else
     echo "note: no password-less sudo; the read-only /tmp run was skipped"
+fi
+status=0
+timeout -k 3 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" /tmp/tmpfs-limits /tmp > "$TMP/guest.log" 2>&1 || status=$?
+cat "$TMP/guest.log"
+if [ "$status" != 0 ] || ! grep -qx tmpfs-limits-ok "$TMP/guest.log"; then
+    echo "tmpfs-limits: FAILED in the guest (exit $status; 124 is the timeout)"
+    exit 1
 fi
