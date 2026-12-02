@@ -7,6 +7,7 @@
 
 #import "Theme.h"
 #import "UserPreferences.h"
+#import "TerminalColors.h"
 #import "fs/proc/ish.h"
 
 char *get_documents_directory_impl(void) {
@@ -259,10 +260,37 @@ char *(*get_documents_directory)(void);
                            appearance:appearance];
 }
 
+static NSArray<NSString *> *paletteArray(const char *const colors[16]) {
+    NSMutableArray<NSString *> *array = [NSMutableArray arrayWithCapacity:16];
+    for (int i = 0; i < 16; i++)
+        [array addObject:@(colors[i])];
+    return array;
+}
+
+// The default themes. Termios uses Termios Dark or Termios Light by the
+// system appearance and the Color Scheme setting; the other two keep one.
+// The colours and their contrast are in TerminalColors.h. No cursor colour:
+// the cursor takes the accent.
++ (NSArray<Theme *> *)termiosThemes {
+    Palette *dark = [[Palette alloc] initWithForegroundColor:@TERMINAL_DARK_FOREGROUND
+                                             backgroundColor:@TERMINAL_DARK_BACKGROUND
+                                                 cursorColor:nil
+                                       colorPaletteOverrides:paletteArray(terminal_dark_palette)];
+    Palette *light = [[Palette alloc] initWithForegroundColor:@TERMINAL_LIGHT_FOREGROUND
+                                              backgroundColor:@TERMINAL_LIGHT_BACKGROUND
+                                                  cursorColor:nil
+                                        colorPaletteOverrides:paletteArray(terminal_light_palette)];
+    return @[
+        [[self alloc] initWithName:@TERMINAL_THEME_DEFAULT lightPalette:light darkPalette:dark appearance:nil],
+        [[self alloc] initWithName:@TERMINAL_THEME_DARK palette:dark appearance:ThemeAppearance.alwaysDark],
+        [[self alloc] initWithName:@TERMINAL_THEME_LIGHT palette:light appearance:ThemeAppearance.alwaysLight],
+    ];
+}
+
 + (NSArray<Theme *> *)defaultThemes {
     static NSArray<Theme *> *defaultThemes;
     if (!defaultThemes) {
-        defaultThemes = @[
+        defaultThemes = [self.termiosThemes arrayByAddingObjectsFromArray:@[
             [self themeWithName:@"xterm"
                   foreground:@"#e5e5e5"
                   background:@"#000000"
@@ -631,7 +659,7 @@ char *(*get_documents_directory)(void);
                             @"#7dcfff",
                             @"#c0caf5",
                       ]],
-        ];
+        ]];
     }
     return defaultThemes;
 }

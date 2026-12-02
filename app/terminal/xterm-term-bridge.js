@@ -475,6 +475,8 @@ if (typeof module === 'object' && module.exports)
     let oldProps = {};
     let xtermAppActive = null;
     let selectionAnchor = null;
+    // The settings preview shows a selection and a solid cursor.
+    let previewSelection = null;
     let replaying = 0;
     let reportedFocus = null;
     const applicationScrollState = {remainder: 0};
@@ -497,12 +499,7 @@ if (typeof module === 'object' && module.exports)
         rows: 24,
         fontSize: styleState.fontSize,
         fontFamily: styleState.fontFamily,
-        theme: {
-            foreground: styleState.foregroundColor,
-            background: styleState.backgroundColor,
-            cursor: styleState.cursorColor || styleState.foregroundColor,
-            cursorAccent: styleState.backgroundColor,
-        },
+        theme: themeForXterm(styleState),
         cursorBlink: styleState.blinkCursor,
         cursorStyle: cursorStyleForXterm(styleState.cursorShape),
         allowTransparency: true,
@@ -747,6 +744,11 @@ if (typeof module === 'object' && module.exports)
             term.select(start % term.cols, Math.floor(start / term.cols), Math.abs(a - b) + 1);
         },
         selectAll() { term.selectAll(); },
+        showPreviewMarks(col, row, length) {
+            previewSelection = {col, row, length};
+            term.options.cursorInactiveStyle = 'block';
+            term.select(col, row, length);
+        },
         // The URL of the link at a point: OSC 8 hyperlinks and plain URLs
         // found by the web links addon, both through xterm.js's link
         // providers, which answer synchronously.
@@ -810,6 +812,8 @@ if (typeof module === 'object' && module.exports)
             await useInlineImages(!!styleState.inlineImages);
 
             fitTerminal();
+            if (previewSelection)
+                term.select(previewSelection.col, previewSelection.row, previewSelection.length);
             term.refresh(0, term.rows - 1);
             scheduleScrollSync();
         },
@@ -1395,15 +1399,24 @@ if (typeof module === 'object' && module.exports)
         }
     }
 
+    // The cursor is a block of the accent (the foreground ink by default)
+    // with the character in the background colour. The selection is the
+    // accent's translucent fill ("#rrggbbaa") with text in its own colour;
+    // without one, selected text is inverted as before.
     function themeForXterm(style) {
         const theme = {
             foreground: style.foregroundColor,
             background: style.backgroundColor,
             cursor: style.cursorColor || style.foregroundColor,
             cursorAccent: style.backgroundColor,
-            selectionBackground: style.foregroundColor,
-            selectionForeground: style.backgroundColor,
         };
+        if (style.selectionColor) {
+            theme.selectionBackground = style.selectionColor;
+            theme.selectionInactiveBackground = style.selectionColor;
+        } else {
+            theme.selectionBackground = style.foregroundColor;
+            theme.selectionForeground = style.backgroundColor;
+        }
         if (Array.isArray(style.colorPaletteOverrides)) {
             for (let i = 0; i < Math.min(ansiColorNames.length, style.colorPaletteOverrides.length); i++)
                 theme[ansiColorNames[i]] = style.colorPaletteOverrides[i];

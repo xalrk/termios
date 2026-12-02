@@ -60,6 +60,13 @@ extern NSString *const kThemeBackgroundColor;
 @property (readonly) UIFont *approximateFont;
 @property NSNumber *fontSize;
 @property ColorScheme colorScheme;
+// The accent: "monochrome" (the default), "verdigris", "sodium", "cyanotype"
+// or "plum". It colours the cursor, the selection, the app's controls, the
+// key bar's latched keys and the active session tab; ANSI colours stay the
+// theme's. See TerminalColors.h.
+@property (nonatomic) NSString *accent;
+@property (readonly) UIColor *tintColor;
+@property (readonly) CGFloat accentFillAlpha;
 @property (readonly) BOOL requestingDarkAppearance;
 @property (readonly) UIUserInterfaceStyle userInterfaceStyle API_AVAILABLE(ios(12.0));
 @property (readonly) UIKeyboardAppearance keyboardAppearance;
@@ -76,6 +83,16 @@ extern NSString *const kThemeBackgroundColor;
 + (instancetype)shared;
 
 - (BOOL)hasChangedLaunchCommand;
+
++ (NSArray<NSString *> *)accentNames;
++ (NSString *)labelForAccent:(NSString *)accent;
+// A dynamic colour: the accent against the light paper or the dark ink.
++ (UIColor *)tintColorForAccent:(NSString *)accent;
+- (UIColor *)accentColorOnDarkBackground:(BOOL)dark;
+// The brand ink to draw on a fill of the accent colour.
+- (UIColor *)inkOnAccentOnDarkBackground:(BOOL)dark;
+// cursorColor and selectionColor (with alpha) for the terminal.
+- (NSDictionary<NSString *, NSString *> *)terminalColorsForPalette:(Palette *)palette;
 
 @end
 

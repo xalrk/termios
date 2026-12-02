@@ -450,7 +450,6 @@ static CFAbsoluteTime spareCreated;
         @"fontSize": prefs.fontSize,
         @"foregroundColor": palette.foregroundColor,
         @"backgroundColor": palette.backgroundColor,
-        @"cursorColor": palette.cursorColor ?: palette.foregroundColor,
         @"blinkCursor": @(prefs.blinkCursor),
         @"cursorShape": prefs.htermCursorShape,
         @"renderer": [NSUserDefaults.standardUserDefaults boolForKey:@"Use WebGL Renderer"] ? @"webgl" : @"canvas",
@@ -458,6 +457,7 @@ static CFAbsoluteTime spareCreated;
     } mutableCopy];
     if (palette.colorPaletteOverrides)
         themeInfo[@"colorPaletteOverrides"] = palette.colorPaletteOverrides;
+    [themeInfo addEntriesFromDictionary:[prefs terminalColorsForPalette:palette]];
 
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:themeInfo options:0 error:nil];
     NSString *json = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
