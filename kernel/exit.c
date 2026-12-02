@@ -796,7 +796,9 @@ dword_t sys_wait4(pid_t_ id, addr_t status_addr, dword_t options, addr_t rusage_
     }
 
     struct siginfo_ info = {.child.pid = 0xbaba};
-    struct rusage_ rusage;
+    // Only a reaped zombie fills this in; a stopped or traced child leaves it
+    // as it is, and it is copied out either way.
+    struct rusage_ rusage = {};
     int_t res = do_wait(idtype, id, &info, &rusage, options | WEXITED_);
     if (res < 0 || (res == 0 && info.child.pid == 0))
         return res;
