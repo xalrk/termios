@@ -34,14 +34,14 @@ static bool still_allowed(void) {
 
 // Any thread. Ends a subscription whose grant is gone; the provider's close
 // callback then drops it.
-static void revoke(struct hostbus_chan *chan) {
+static void end_subscription(struct hostbus_chan *chan) {
     hostbus_fail(chan, 0, EACCES, "denied", "clipboard.read is no longer allowed");
 }
 
 // Any thread; emits the latest change to one subscriber or marks it pending.
 static void emit_to(struct hostbus_chan *chan, NSInteger change, BOOL has_text) {
     if (!still_allowed()) {
-        revoke(chan);
+        end_subscription(chan);
         return;
     }
     NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"change": @(change), @"has_text": @(has_text)}
@@ -95,7 +95,7 @@ static void start_watching(void) {
         if (still_allowed())
             return;
         for (NSValue *chan in subscribed())
-            revoke(chan.pointerValue);
+            end_subscription(chan.pointerValue);
     }];
     // Changes made by other apps arrive without a notification.
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
