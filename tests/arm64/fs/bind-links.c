@@ -96,7 +96,8 @@ static void statics(void) {
         {"unlink through absolute link", unlink("/mnt/bl/link_abs/secret.txt") == 0 ? 0 : errno, ENOENT},
         {"chmod through absolute link", chmod("/mnt/bl/link_abs/secret.txt", 0777) == 0 ? 0 : errno, ENOENT},
         {"truncate through link to ..", truncate("/mnt/bl/link_up/outside/secret.txt", 0) == 0 ? 0 : errno, ENOENT},
-        {"rename out through absolute link", rename("/mnt/bl/inside/file.txt", "/mnt/bl/link_abs/moved") == 0 ? 0 : errno, ENOENT},
+        // The link leads to a guest path outside the mount: another mount.
+        {"rename out through absolute link", rename("/mnt/bl/inside/file.txt", "/mnt/bl/link_abs/moved") == 0 ? 0 : errno, EXDEV},
         {"link out through absolute link", link("/mnt/bl/inside/file.txt", "/mnt/bl/link_abs/hard") == 0 ? 0 : errno, EXDEV},
         {"symlink out through link to ..", symlink("x", "/mnt/bl/link_up/outside/ln") == 0 ? 0 : errno, ENOENT},
     };
