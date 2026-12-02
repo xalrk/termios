@@ -242,6 +242,64 @@ int realfs_host_openat(struct mount *mount, const char *path, int real_flags, in
     return res;
 }
 
+// a and b name the same path, also when one has Darwin's /private prefix on
+// /var or /tmp and the other does not.
+static bool same_host_path(const char *a, const char *b) {
+    if (strcmp(a, b) == 0)
+        return true;
+    if (strncmp(a, "/private/", 9) == 0 && strcmp(a + 8, b) == 0)
+        return true;
+    return strncmp(b, "/private/", 9) == 0 && strcmp(b + 8, a) == 0;
+}
+
+int realfs_contained_host_path(struct mount *mount, const char *path, char *out, size_t size) {
+    char expected[MAX_PATH];
+    if (realfs_strict(mount)) {
+        size_t source = strlen(mount->source);
+        while (source > 0 && mount->source[source - 1] == '/')
+            source--;
+        const char *rest = fix_path(path);
+        int n = snprintf(expected, sizeof(expected), "%.*s/%s", (int) source, mount->source,
+                strcmp(rest, ".") == 0 ? "" : rest);
+        if (n < 0 || (size_t) n >= sizeof(expected))
+            return _ENAMETOOLONG;
+    } else if (!fakefs_bind_mount_translate_path(path, expected, sizeof(expected))) {
+        const char *rest = fix_path(path);
+        int n = snprintf(expected, sizeof(expected), "%s/%s", mount->source, strcmp(rest, ".") == 0 ? "" : rest);
+        if (n < 0 || (size_t) n >= sizeof(expected))
+            return _ENAMETOOLONG;
+    } else if (expected[0] == '\0') {
+        return _ENAMETOOLONG;
+    }
+    size_t length = strlen(expected);
+    while (length > 1 && expected[length - 1] == '/')
+        expected[--length] = '\0';
+#if defined(O_PATH)
+    int flags = O_PATH | O_CLOEXEC;
+#elif defined(O_EVTONLY)
+    int flags = O_EVTONLY | O_NONBLOCK | O_CLOEXEC;
+#else
+    int flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
+#endif
+    int fd = realfs_host_openat(mount, path, flags, 0);
+    if (fd < 0)
+        return fd;
+    char actual[MAX_PATH];
+    struct stat info;
+    int err = fstat(fd, &info) < 0 ? errno_map() : S_ISLNK(info.st_mode) ? _ELOOP : 0;
+    if (err == 0 && platform_fd_get_path(fd, actual, sizeof(actual)) < 0)
+        err = _ENAMETOOLONG;
+    close(fd);
+    if (err < 0)
+        return err;
+    if (!same_host_path(actual, expected))
+        return _EXDEV;
+    if (strlen(actual) >= size)
+        return _ENAMETOOLONG;
+    strcpy(out, actual);
+    return 0;
+}
+
 int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st) {
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);

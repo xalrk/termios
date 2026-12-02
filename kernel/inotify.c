@@ -51,15 +51,19 @@ static struct fsnotify_group *inotify_group(struct fd *fd) {
     return fd->data;
 }
 
-// The host path behind a guest path, for the optional host-watch backend.
+// The host path behind a guest path, for the optional host-watch backend:
+// on a realfs mount or in a bind-mounted folder, and only when it leads to
+// the file itself inside the mount. A host link (watched with IN_DONT_FOLLOW)
+// gets no host watch, since the host would watch where it leads.
 static bool host_path_for(struct mount *mount, const char *path, char *out, size_t size) {
-    if (mount->fs == &realfs) {
-        int n = snprintf(out, size, "%s%s", mount->source, path);
-        return n > 0 && (size_t) n < size;
+    if (mount->fs == &fakefs) {
+        char joined[MAX_PATH];
+        if (!fakefs_bind_mount_translate_path(path, joined, sizeof(joined)))
+            return false;
+    } else if (mount->fs != &realfs) {
+        return false;
     }
-    if (mount->fs == &fakefs)
-        return fakefs_bind_mount_translate_path(path, out, size);
-    return false;
+    return realfs_contained_host_path(mount, path, out, size) == 0;
 }
 
 int_t sys_inotify_add_watch(fd_t inotify_f, addr_t path_addr, uint_t mask) {
