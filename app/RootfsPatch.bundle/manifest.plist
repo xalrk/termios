@@ -174,72 +174,8 @@
 			<key>src</key>
 			<string>files/etc/profile.d/termios-terminal.sh</string>
 		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/pbcopy</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/pbpaste</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/xclip</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/xsel</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/wl-copy</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/wl-paste</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/termux-clipboard-get</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
-		<dict>
-			<key>dst</key>
-			<string>/usr/local/bin/termux-clipboard-set</string>
-			<key>src</key>
-			<string>files/usr/local/bin/termios-clipboard</string>
-			<key>mode</key>
-			<integer>493</integer>
-		</dict>
 	</array>
 	<key>version</key>
-	<integer>13</integer>
+	<integer>14</integer>
 </dict>
 </plist>

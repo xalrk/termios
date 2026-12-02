@@ -181,9 +181,10 @@ sequence can always set the clipboard; reading it that way needs
 ### Links
 
 Web addresses and OSC 8 hyperlinks in the output are recognised. Tapping a
-link does not open it, so that taps reach programs that use the mouse: touch
-and hold the link and choose **Open Link**. Only `http` and `https` links
-open, in the browser.
+link shows its full address and asks before opening it; touching and holding
+it offers **Open Link** in the menu. While a program uses the mouse, a tap
+goes to the program instead. Only `http` and `https` links open, in the
+browser.
 
 ### Font size and appearance
 
@@ -197,8 +198,13 @@ selection and the cursor.
 The default theme, **Termios**, is a pair: **Termios Dark** (`#ebeef0` on
 `#12141a`) and **Termios Light** (`#12141a` on `#f0f0ec`). It follows the
 system appearance unless the colour scheme is set to Light or Dark; picking
-Termios Dark or Termios Light keeps one. The other built-in themes (xterm,
-tango, dracula and the rest) keep their names. An install that never picked
+Termios Dark or Termios Light keeps one. Two classic looks sit beside it:
+**phosphor-green** (`#3dff7a` on `#060d05`) and **phosphor-amber** (`#ffb000`
+on `#110a02`), after the monochrome terminals of old. Their 16 colours stay
+in the phosphor's hue family but differ in lightness and tint, so red and
+green, blue and cyan and the other pairs programs use stay distinguishable,
+and each colour meets the same contrast minimums as Termios Dark. The other
+built-in themes (xterm, tango, dracula and the rest) keep their names. An install that never picked
 a theme moves from xterm, the earlier default, to Termios; an install that
 picked another theme keeps it. Earlier versions recorded xterm even when it
 was not picked, so someone who did pick xterm picks it again once.

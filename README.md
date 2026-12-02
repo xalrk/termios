@@ -22,11 +22,13 @@ What this fork adds to ios-linuxkit:
 - [files in and out](docs/FILES.md): the app's own folder in the Files app (On My iPhone > Termios), mounted at `/mnt/Termios`; folders mounted from the Files app, import, export and the Inbox;
 - [Shortcuts](docs/SHORTCUTS.md) in both directions: `termios shortcut` runs a shortcut from Linux, and the Run Command, Run Script File and Open Terminal with Command actions let shortcuts and automations run Linux commands (off until allowed in Settings);
 - [background work](docs/BACKGROUND.md): keep-alive, busy jobs and notifications that ask;
+- a [job spool](docs/JOB_SPOOL.md): `termios job` queues commands for the `termios jobd` daemon to run later, and `termios service` keeps it running; guest tools installed by hand, the app side is not built yet;
 - [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
 - [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
 - [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
 - [guest setup](docs/GUEST_SETUP.md): `termios setup`, installed with the app, and its profiles for language toolchains, tools and agent programs;
 - [remote execution](docs/REMOTE_EXECUTION.md): `termios remote` runs selected commands on a faster machine over SSH;
+- [snapshots](docs/SNAPSHOTS.md) and a [session journal](docs/SESSION_JOURNAL.md): guest tools, installed by hand, that keep deduplicated snapshots of directory trees (`termios snapshot`) and record what each shell was running when the app was ended (`termios journal`);
 - [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
 - the [host bus](docs/HOST_BUS.md): the kernel side, the `termios bus` client and an SSH key agent shim; the app does not use it yet;
 - the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios jit` front end for `tsc` and esbuild; the app side is not built yet;

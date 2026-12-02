@@ -357,9 +357,8 @@ sh tests/arm64/fsnotify/tools.sh /tmp/t inotifyd inotifywait node python entr
 `run.sh` needs an AArch64 Linux host, `musl-gcc` (Ubuntu `musl-tools`) for
 the static guest fixtures (threads of static glibc programs do not start under
 the emulator: `pthread_create` returns `EINVAL`), and an Alpine fakefs (`ROOTFS`, default
-`alpine-arm64-fakefs`). The guest tmpfs implements only create, mkdir, read
-and write, so the tmpfs run of the fixture is reported without being required
-to match. `tools.sh` runs inside the guest after
+`alpine-arm64-fakefs`). Each run of the fixture, the tmpfs one included, must
+match native Linux. `tools.sh` runs inside the guest after
 `apk add inotify-tools nodejs python3 entr`, and natively as a reference.
 `host-core.c` drives the shared host logic with a fake backend that drops,
 delays, duplicates and reorders reports. `macos-backend.c` builds the core

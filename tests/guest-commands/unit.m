@@ -256,6 +256,49 @@ static void test_managed_decision(void) {
     memcpy(late + 600, "Termios-managed", 15);
     check(guest_managed_decision(true, true, sizeof(late), late, sizeof(late)) == GUEST_MANAGED_LEAVE,
             "managed: the marker counts only in the first 512 bytes");
+    const char *old_clipboard = "#!/bin/sh\n# Clipboard commands of other systems, for programs and scripts that call\n"
+            "# them, on top of /dev/clipboard (the iOS clipboard, text only). Installed by\n";
+    check(guest_managed_decision(true, true, strlen(old_clipboard), old_clipboard, strlen(old_clipboard)) ==
+            GUEST_MANAGED_REPLACE, "managed: the clipboard commands of earlier versions are replaced");
+}
+
+// termios clipboard -t TYPE, termios clipboard types, and the image check of
+// termios clipboard set.
+static void test_clipboard_types(void) {
+    const char *text[] = {"text", "text/plain", "text/plain;charset=utf-8", "text/plain; charset=UTF-8",
+            "UTF8_STRING", "STRING", "TEXT"};
+    bool all = true;
+    for (size_t i = 0; i < sizeof(text) / sizeof(text[0]); i++)
+        all = all && guest_clipboard_kind(text[i], false) == GUEST_CLIP_TEXT &&
+                guest_clipboard_kind(text[i], true) == GUEST_CLIP_TEXT;
+    check(all, "clipboard types: text names");
+    check(guest_clipboard_kind("image/png", false) == GUEST_CLIP_IMAGE &&
+            guest_clipboard_kind("image", false) == GUEST_CLIP_IMAGE, "clipboard types: reading an image as PNG");
+    check(guest_clipboard_kind("image/jpeg", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("image/jpeg", true) == GUEST_CLIP_IMAGE &&
+            guest_clipboard_kind("image/", true) == GUEST_CLIP_UNKNOWN,
+            "clipboard types: only PNG is offered, any image can be written");
+    check(guest_clipboard_kind("text/html", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("text/plain;charset=latin1", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("TARGETS", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("", false) == GUEST_CLIP_UNKNOWN && guest_clipboard_kind(NULL, true) == GUEST_CLIP_UNKNOWN,
+            "clipboard types: other types are unknown");
+    check([guest_clipboard_types(true, true) isEqual:@[@"text/plain;charset=utf-8", @"text/plain", @"image/png"]] &&
+            [guest_clipboard_types(false, true) isEqual:@[@"image/png"]] &&
+            guest_clipboard_types(false, false).count == 0, "clipboard types: the list for what is there");
+    const unsigned char png[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0};
+    const unsigned char jpeg[] = {0xff, 0xd8, 0xff, 0xe0};
+    const unsigned char heic[] = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'};
+    const unsigned char mp4[] = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+    check([guest_image_magic(png, sizeof(png)) isEqual:@"image/png"] &&
+            [guest_image_magic(jpeg, sizeof(jpeg)) isEqual:@"image/jpeg"] &&
+            [guest_image_magic((const unsigned char *) "GIF89a..", 8) isEqual:@"image/gif"] &&
+            [guest_image_magic(heic, sizeof(heic)) isEqual:@"image/heic"] &&
+            [guest_image_magic((const unsigned char *) "RIFF\0\0\0\0WEBP", 12) isEqual:@"image/webp"],
+            "clipboard types: image formats from their first bytes");
+    check(guest_image_magic(mp4, sizeof(mp4)) == nil && guest_image_magic(png, 4) == nil &&
+            guest_image_magic((const unsigned char *) "hello", 5) == nil && guest_image_magic(NULL, 0) == nil,
+            "clipboard types: text, video and short input are not images");
 }
 
 static int request(const char *text) {
@@ -629,6 +672,212 @@ static void test_secret_store(void) {
             "secret: other failures are status 1");
 }
 
+// The image options of termios pick and termios convert-image, the output
+// names and sizes, and the metadata a re-encoded image keeps.
+static void test_image_options(void) {
+    struct guest_image_options o;
+    NSString *error = nil;
+    const char *a[] = {"pick", "--jpeg", "-n", "3", "--max-edge", "2048", "dir", "--strip-location", NULL};
+    char *args[9];
+    memcpy(args, a, sizeof(a));
+    int argc = guest_image_take_options(8, args, "van:T:", &o, &error);
+    check(argc == 4 && !strcmp(args[1], "-n") && !strcmp(args[2], "3") && !strcmp(args[3], "dir") &&
+            args[4] == NULL && o.format == GUEST_IMAGE_JPEG && o.max_edge == 2048 && o.strip_location,
+            "image options: long options are taken out, the rest keep their order");
+    const char *b[] = {"pick", "-T", "--png", "--max-edge=640", "--", "--jpeg", NULL};
+    memcpy(args, b, sizeof(b));
+    argc = guest_image_take_options(6, args, "van:T:", &o, &error);
+    check(argc == 5 && !strcmp(args[1], "-T") && !strcmp(args[2], "--png") && !strcmp(args[3], "--") &&
+            !strcmp(args[4], "--jpeg") && o.format == GUEST_IMAGE_KEEP && o.max_edge == 640 && !o.strip_location,
+            "image options: a short option's value and everything after -- stay");
+    const char *c[] = {"pick", "--jpeg", "--png", NULL};
+    memcpy(args, c, sizeof(c));
+    check(guest_image_take_options(3, args, "", &o, &error) == -1 && error != nil, "image options: --jpeg with --png");
+    const char *bad[][3] = {{"x", "--max-edge", NULL}, {"x", "--max-edge", "abc"}, {"x", "--max-edge", "8"},
+            {"x", "--max-edge", "99999"}, {"x", "--max-edge=12px", NULL}};
+    bool refused = true;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        memcpy(args, bad[i], sizeof(bad[i]));
+        int n = bad[i][2] != NULL ? 3 : 2;
+        error = nil;
+        refused = refused && guest_image_take_options(n, args, "", &o, &error) == -1 && error != nil;
+    }
+    check(refused, "image options: a missing, non-numeric or out-of-range --max-edge is refused");
+    const char *d[] = {"pick", "dir", NULL};
+    memcpy(args, d, sizeof(d));
+    check(guest_image_take_options(2, args, "", &o, &error) == 2 && !guest_image_options_active(&o),
+            "image options: none given changes nothing");
+    o = (struct guest_image_options) {GUEST_IMAGE_KEEP, 0, true};
+    check(guest_image_options_active(&o), "image options: --strip-location alone is active");
+
+    double w, h;
+    guest_image_scaled_size(4032, 3024, 2048, &w, &h);
+    check(w == 2048 && h == 1536, "image size: the longer edge is capped");
+    guest_image_scaled_size(3024, 4032, 1000, &w, &h);
+    check(w == 750 && h == 1000, "image size: portrait");
+    guest_image_scaled_size(800, 600, 2048, &w, &h);
+    check(w == 800 && h == 600, "image size: never enlarged");
+    guest_image_scaled_size(10000, 1, 100, &w, &h);
+    check(w == 100 && h == 1, "image size: a side never reaches zero");
+    guest_image_scaled_size(640, 480, 0, &w, &h);
+    check(w == 640 && h == 480, "image size: no limit");
+
+    check(guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_JPEG).length > 0 &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_JPEG) isEqualToString:@"IMG_0001.jpg"] &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_PNG) isEqualToString:@"IMG_0001.png"] &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_KEEP) isEqualToString:@"IMG_0001.HEIC"] &&
+            [guest_image_output_name(@"photo", GUEST_IMAGE_JPEG) isEqualToString:@"photo.jpg"] &&
+            [guest_image_output_name(@"a.b.heic", GUEST_IMAGE_JPEG) isEqualToString:@"a.b.jpg"] &&
+            [guest_image_output_name(@"", GUEST_IMAGE_PNG) isEqualToString:@"image.png"],
+            "image names: the original name with the new extension");
+    check(guest_image_format_for_name(@"x.JPG") == GUEST_IMAGE_JPEG &&
+            guest_image_format_for_name(@"x.jpeg") == GUEST_IMAGE_JPEG &&
+            guest_image_format_for_name(@"x.Png") == GUEST_IMAGE_PNG &&
+            guest_image_format_for_name(@"x.heic") == GUEST_IMAGE_KEEP &&
+            guest_image_format_for_name(@"x") == GUEST_IMAGE_KEEP, "image names: format from the extension");
+
+    NSDictionary *source = @{
+        @"Orientation": @6, @"PixelWidth": @4032, @"ProfileName": @"Display P3",
+        @"{Exif}": @{@"DateTimeOriginal": @"2026:01:02 03:04:05", @"FNumber": @1.8, @"MakerNote": @"x",
+                @"UserComment": @"secret", @"BodySerialNumber": @"123"},
+        @"{TIFF}": @{@"Make": @"Apple", @"Model": @"iPhone", @"Orientation": @6, @"Artist": @"someone"},
+        @"{GPS}": @{@"Latitude": @48.1, @"Longitude": @11.5},
+        @"{MakerApple}": @{@"1": @2}, @"{IPTC}": @{@"Byline": @"someone"},
+    };
+    NSDictionary *safe = guest_image_safe_properties(source, false);
+    check(safe[@"{GPS}"] == nil && safe[@"{MakerApple}"] == nil && safe[@"{IPTC}"] == nil &&
+            safe[@"PixelWidth"] == nil && safe[@"ProfileName"] == nil, "image metadata: no location, maker notes or IPTC");
+    check([safe[@"Orientation"] isEqual:@1] && [safe[@"{TIFF}"][@"Orientation"] isEqual:@1],
+            "image metadata: the orientation says upright");
+    check([safe[@"{Exif}"][@"DateTimeOriginal"] isEqual:@"2026:01:02 03:04:05"] &&
+            [safe[@"{Exif}"][@"FNumber"] isEqual:@1.8] && safe[@"{Exif}"][@"MakerNote"] == nil &&
+            safe[@"{Exif}"][@"UserComment"] == nil && safe[@"{Exif}"][@"BodySerialNumber"] == nil &&
+            [safe[@"{TIFF}"][@"Make"] isEqual:@"Apple"] && safe[@"{TIFF}"][@"Artist"] == nil,
+            "image metadata: capture time and camera settings stay, comments, serials and names go");
+    check([guest_image_safe_properties(source, true)[@"{GPS}"][@"Latitude"] isEqual:@48.1],
+            "image metadata: location kept when not stripped");
+    check([guest_image_safe_properties(@{@"{Exif}": @"not a dictionary"}, true)[@"Orientation"] isEqual:@1] &&
+            guest_image_safe_properties(@{}, false)[@"{Exif}"] == nil, "image metadata: malformed or empty input");
+}
+
+// termios diff: bytes that are not UTF-8, the JSON in the page, and the page.
+static NSString *utf8(NSData *data) {
+    return data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+static void test_diff_page(void) {
+    // e2 82 is one maximal subpart (one U+FFFD); ed a0 80 is three (ed cannot
+    // start a surrogate); f0 9f 99 82 is a valid emoji.
+    const unsigned char mixed[] = {'a', 0xff, 'b', 0xc3, 0xa9, 0xe2, 0x82, 'c', 0xed, 0xa0, 0x80, 0xf0, 0x9f, 0x99, 0x82,
+            0xf0, 0x9f, 0x99};
+    NSString *text = guest_utf8_lossy([NSData dataWithBytes:mixed length:sizeof(mixed)]);
+    check([text isEqualToString:@"a\uFFFDb\u00E9\uFFFDc\uFFFD\uFFFD\uFFFD\U0001F642\uFFFD"],
+            "diff: each maximal invalid UTF-8 subpart becomes one U+FFFD, valid characters stay");
+    check([guest_utf8_lossy([@"plain" dataUsingEncoding:NSUTF8StringEncoding]) isEqualToString:@"plain"] &&
+            [guest_utf8_lossy([NSData data]) isEqualToString:@""], "diff: valid UTF-8 and empty input");
+    const unichar separators[] = {0x2028, 0x2029};
+    NSString *hostile = [NSString stringWithFormat:@"</script><script>alert(1)</script><!-- & %@",
+            [NSString stringWithCharacters:separators length:2]];
+    NSString *json = utf8(guest_json_for_html(@{@"diff": hostile}));
+    check(json != nil && [json rangeOfString:@"<"].location == NSNotFound && [json rangeOfString:@">"].location == NSNotFound &&
+            [json rangeOfString:@"&"].location == NSNotFound &&
+            [json rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x2028, 2)]].location == NSNotFound,
+            "diff: no markup characters or line separators in the JSON");
+    NSDictionary *back = json != nil ? [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+            options:0 error:nil] : nil;
+    check([back[@"diff"] isEqualToString:hostile], "diff: the escaped JSON reads back the same");
+    check(guest_json_for_html(@{@"x": [NSDate date]}) == nil, "diff: what JSON cannot hold is refused");
+
+    NSString *nonce = @"QUJDREVGR0hJSktMTU5PUA==";
+    NSDictionary *theme = @{@"dark": @YES, @"red": @"#cc6352"};
+    NSString *page = utf8(guest_diff_page(@"var x = 1;", hostile, true, theme, nonce));
+    // The page is tests/terminal/diff_page_template.html filled in, the
+    // template the browser test loads.
+    NSString *template = [NSString stringWithContentsOfFile:@"tests/terminal/diff_page_template.html"
+                                                   encoding:NSUTF8StringEncoding error:nil];
+    NSString *data = utf8(guest_json_for_html(@{@"diff": hostile, @"truncated": @YES, @"theme": theme}));
+    NSString *expected = [[[template stringByReplacingOccurrencesOfString:@"{{NONCE}}" withString:nonce]
+            stringByReplacingOccurrencesOfString:@"{{DATA}}" withString:data ?: @""]
+            stringByReplacingOccurrencesOfString:@"{{SCRIPT}}" withString:@"var x = 1;"];
+    check(template != nil && page != nil && [page isEqualToString:expected],
+            "diff: the page is the shared template filled in (run from the repository root)");
+    check([page containsString:@"default-src 'none'"] && [page containsString:@"\"truncated\":true"],
+            "diff: the page carries the policy and the data");
+    NSRange start = [page rangeOfString:@"id=\"termios-diff-data\">"];
+    NSRange end = start.location != NSNotFound ? [page rangeOfString:@"</script>" options:0
+            range:NSMakeRange(NSMaxRange(start), page.length - NSMaxRange(start))] : NSMakeRange(NSNotFound, 0);
+    NSString *block = end.location != NSNotFound ? [page substringWithRange:NSMakeRange(NSMaxRange(start),
+            end.location - NSMaxRange(start))] : @"<";
+    check([block rangeOfString:@"<"].location == NSNotFound && [block containsString:@"alert(1)"],
+            "diff: the data block holds the whole diff and ends where the page ends it");
+    check(guest_diff_page(@"x = '</SCRIPT>'", @"", false, nil, nonce) == nil &&
+            guest_diff_page(@"x = '<!--'", @"", false, nil, nonce) == nil,
+            "diff: a script that could end its element is refused");
+    check(guest_diff_page(@"x", @"", false, nil, @"short") == nil &&
+            guest_diff_page(@"x", @"", false, nil, @"QUJDREVGR0hJSktMTU5P\"><x") == nil,
+            "diff: a nonce must be long base64 text");
+    // 4 MiB of '<' is the worst case for escaping: six bytes each.
+    NSString *worst = [@"" stringByPaddingToLength:(4 << 20) withString:@"<" startingAtIndex:0];
+    NSData *big = guest_diff_page(@"x", worst, false, nil, nonce);
+    check(big != nil && big.length < (size_t) 6 * (4 << 20) + 4096, "diff: the largest page stays within six times its input");
+}
+
+// The line for an image slot: first come, first served, bounded, and a
+// waiter that gives up does not block the ones behind it.
+static void test_image_queue(void) {
+    struct guest_image_queue q = {0};
+    unsigned long a = 0, b = 0, c = 0, d = 0;
+    check(guest_image_queue_join(&q, 3, &a) && guest_image_queue_join(&q, 3, &b) && guest_image_queue_join(&q, 3, &c),
+            "image queue: three join");
+    check(!guest_image_queue_join(&q, 3, &d), "image queue: a fourth waiter is refused");
+    check(!guest_image_queue_take(&q, b) && guest_image_queue_take(&q, a), "image queue: the first in line goes first");
+    check(!guest_image_queue_take(&q, b), "image queue: one holder at a time");
+    check(guest_image_queue_join(&q, 3, &d), "image queue: taking the slot leaves room in line");
+    guest_image_queue_leave(&q, b);
+    guest_image_queue_release(&q);
+    check(!guest_image_queue_take(&q, d) && guest_image_queue_take(&q, c),
+            "image queue: a waiter that left is skipped, order is kept");
+    guest_image_queue_release(&q);
+    check(guest_image_queue_take(&q, d) && q.count == 0, "image queue: the last one");
+    guest_image_queue_release(&q);
+    struct guest_image_queue big = {0};
+    int joined = 0;
+    for (int i = 0; i < 100; i++)
+        joined += guest_image_queue_join(&big, 1000, &a);
+    check(joined == GUEST_IMAGE_QUEUE_MAX, "image queue: never more than GUEST_IMAGE_QUEUE_MAX waiters");
+}
+
+// termios diff reads its input with a stall limit: end of file, a cut at the
+// limit, nothing arriving, and cancellation.
+static void test_read_stream(void) {
+    int p[2];
+    enum guest_read_end end;
+    pipe(p);
+    write(p[1], "hello\n", 6);
+    close(p[1]);
+    NSData *data = guest_read_stream(p[0], 100, 2, nil, &end);
+    check(end == GUEST_READ_EOF && data.length == 6, "read stream: to the end");
+    close(p[0]);
+    pipe(p);
+    write(p[1], "0123456789", 10);
+    close(p[1]);
+    data = guest_read_stream(p[0], 4, 2, nil, &end);
+    check(end == GUEST_READ_TRUNCATED && data.length == 4, "read stream: cut at the limit");
+    close(p[0]);
+    pipe(p);
+    write(p[1], "partial", 7);
+    NSDate *start = [NSDate date];
+    data = guest_read_stream(p[0], 100, 2, nil, &end);
+    double waited = -start.timeIntervalSinceNow;
+    check(end == GUEST_READ_STALLED && data.length == 7 && waited >= 1.5 && waited < 5,
+            "read stream: a writer that stops sending gives up after the stall limit");
+    __block int asked = 0;
+    data = guest_read_stream(p[0], 100, 30, ^bool { return ++asked >= 2; }, &end);
+    check(end == GUEST_READ_CANCELLED && asked == 2, "read stream: cancellation is asked once a second");
+    close(p[0]);
+    close(p[1]);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -646,6 +895,11 @@ int main(void) {
         test_managed_decision();
         test_inbox_sweep();
         test_secret_store();
+        test_image_options();
+        test_clipboard_types();
+        test_diff_page();
+        test_image_queue();
+        test_read_stream();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

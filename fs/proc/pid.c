@@ -28,6 +28,22 @@ static void proc_put_task(struct task *UNUSED(task)) {
     unlock(&pids_lock);
 }
 
+// As proc_get_task, but also returns a zombie (an exited process its parent
+// has not waited for), for the files Linux still shows for one: stat and
+// status. A zombie's signal, file, fs and memory state is gone; its group
+// stays until the parent reaps it, which needs pids_lock, held until
+// proc_put_task.
+static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zombie) {
+    lock(&pids_lock);
+    struct task *task = pid_get_task_zombie(entry->pid);
+    *zombie = task != NULL && task->zombie && task->group != NULL;
+    if (task != NULL && !*zombie && (task->zombie || task->exiting || task->sighand == NULL || task->group == NULL))
+        task = NULL;
+    if (task == NULL)
+        unlock(&pids_lock);
+    return task;
+}
+
 // The state letter and name of /proc/PID/stat and status. Called with
 // group->lock held. A thread is sleeping while it waits or runs a system call.
 static const char *proc_task_state(struct task *task) {
@@ -43,24 +59,27 @@ static const char *proc_task_state(struct task *task) {
 }
 
 static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
         return _ESRCH;
     // pids_lock keeps task/sighand alive. Snapshot signals separately: signal
     // delivery holds sighand while writing a frame, and stack growth asks for
     // rlimit under group->lock. Holding group (or general) while acquiring
     // sighand reverses that order and can freeze all PID operations.
-    lock(&task->sighand->lock);
-    uint32_t pending = task->pending & 0xffffffff;
-    uint32_t blocked = task->blocked & 0xffffffff;
-    uint32_t ignored = 0, caught = 0;
-    for (int i = 0; i < 32; i++) {
-        if (task->sighand->action[i].handler == SIG_IGN_)
-            ignored |= 1u << i;
-        else if (task->sighand->action[i].handler != SIG_DFL_)
-            caught |= 1u << i;
+    uint32_t pending = 0, blocked = 0, ignored = 0, caught = 0;
+    if (!zombie) {
+        lock(&task->sighand->lock);
+        pending = task->pending & 0xffffffff;
+        blocked = task->blocked & 0xffffffff;
+        for (int i = 0; i < 32; i++) {
+            if (task->sighand->action[i].handler == SIG_IGN_)
+                ignored |= 1u << i;
+            else if (task->sighand->action[i].handler != SIG_DFL_)
+                caught |= 1u << i;
+        }
+        unlock(&task->sighand->lock);
     }
-    unlock(&task->sighand->lock);
     lock(&task->general_lock);
     lock(&task->group->lock);
 
@@ -208,28 +227,39 @@ static void proc_print_cpu_mask(struct proc_data *buf, unsigned cpus) {
 #define PROC_CAP_FULL 0x000001ffffffffffull
 
 static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct task *task = proc_get_task(entry);
+    bool zombie;
+    struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
         return _ESRCH;
     // Everything is copied first and printed after pids_lock is dropped.
     // Same lock order as stat: a signal snapshot under sighand->lock alone,
     // then general_lock (comm, mm) and group->lock. pids_lock, held from
-    // proc_get_task, keeps the task and its group from being freed.
-    lock(&task->sighand->lock);
-    sigset_t_ pending = task->pending, blocked = task->blocked;
-    sigset_t_ ignored = 0, caught = 0;
-    for (int sig = 1; sig < NUM_SIGS; sig++) {
-        if (task->sighand->action[sig].handler == SIG_IGN_)
-            ignored |= sig_mask(sig);
-        else if (task->sighand->action[sig].handler != SIG_DFL_)
-            caught |= sig_mask(sig);
+    // proc_get_task, keeps the task and its group from being freed. A zombie
+    // has no signal, fs, file or memory state left: as on Linux, its masks
+    // are empty and Umask and the Vm lines are left out.
+    sigset_t_ pending = 0, blocked = 0, ignored = 0, caught = 0;
+    unsigned long queued = 0;
+    if (!zombie) {
+        lock(&task->sighand->lock);
+        pending = task->pending;
+        blocked = task->blocked;
+        for (int sig = 1; sig < NUM_SIGS; sig++) {
+            if (task->sighand->action[sig].handler == SIG_IGN_)
+                ignored |= sig_mask(sig);
+            else if (task->sighand->action[sig].handler != SIG_DFL_)
+                caught |= sig_mask(sig);
+        }
+        queued = list_size(&task->queue);
+        unlock(&task->sighand->lock);
     }
-    unsigned long queued = list_size(&task->queue);
-    unlock(&task->sighand->lock);
 
-    lock(&task->fs->lock);
-    mode_t_ umask = task->fs->umask;
-    unlock(&task->fs->lock);
+    bool has_umask = task->fs != NULL;
+    mode_t_ umask = 0;
+    if (has_umask) {
+        lock(&task->fs->lock);
+        umask = task->fs->umask;
+        unlock(&task->fs->lock);
+    }
 
     char comm[sizeof(task->comm)];
     struct proc_vm_pages vm = {0};
@@ -263,12 +293,16 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     // As in the fd directory: retain the table, drop pids_lock, then take
     // files->lock, since other paths take them in the opposite order.
     struct fdtable *files = task->files;
-    files->refcount++;
+    if (files != NULL)
+        files->refcount++;
     proc_put_task(task);
-    lock(&files->lock);
-    unsigned fdsize = files->size;
-    unlock(&files->lock);
-    fdtable_release(files);
+    unsigned fdsize = 0;
+    if (files != NULL) {
+        lock(&files->lock);
+        fdsize = files->size;
+        unlock(&files->lock);
+        fdtable_release(files);
+    }
     if (mm != NULL) {
         proc_vm_count(&mm->mem, &vm);
         mm_release(mm);
@@ -284,7 +318,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
             proc_printf(buf, "%c", *c);
     }
     proc_printf(buf, "\n");
-    proc_printf(buf, "Umask:\t%04o\n", umask & 0777);
+    if (has_umask)
+        proc_printf(buf, "Umask:\t%04o\n", umask & 0777);
     proc_printf(buf, "State:\t%s\n", state);
     proc_printf(buf, "Tgid:\t%d\n", tgid);
     proc_printf(buf, "Ngid:\t0\n");

@@ -122,4 +122,107 @@ NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate 
 NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
         NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep);
 
+// --- Image conversion: termios pick, termios convert-image, shared photos ---
+
+enum guest_image_format { GUEST_IMAGE_KEEP, GUEST_IMAGE_JPEG, GUEST_IMAGE_PNG };
+struct guest_image_options {
+    enum guest_image_format format;  // --jpeg, --png; KEEP writes the source's own format
+    long max_edge;                   // --max-edge PIXELS; 0 keeps the size
+    bool strip_location;             // --strip-location
+};
+#define GUEST_IMAGE_EDGE_MIN 16
+#define GUEST_IMAGE_EDGE_MAX 16384
+// JPEG (and HEIC, when kept) quality: visually close to the camera's own
+// files at about half their size.
+#define GUEST_IMAGE_QUALITY 0.85
+// Takes the long options --jpeg, --png, --max-edge PIXELS (or
+// --max-edge=PIXELS) and --strip-location out of argv, up to "--", and
+// leaves the other arguments in order; the value of a short option that
+// takes one in spec (as guest_parse_options reads it) is never taken.
+// Returns the new argc, or -1 with *error set: --jpeg with --png, or a
+// missing or bad PIXELS.
+int guest_image_take_options(int argc, char **argv, const char *spec, struct guest_image_options *options,
+        NSString **error);
+// Whether the options change a file at all.
+bool guest_image_options_active(const struct guest_image_options *options);
+// The size that fits width x height in max_edge on its longer side; never
+// larger than the original, each side at least 1, rounded.
+void guest_image_scaled_size(double width, double height, long max_edge, double *out_width, double *out_height);
+// The format a file name's extension names: .jpg and .jpeg JPEG, .png PNG,
+// anything else KEEP. Case does not matter.
+enum guest_image_format guest_image_format_for_name(NSString *name);
+// name with the extension of format (".jpg" or ".png"); KEEP returns name.
+// An empty name becomes "image".
+NSString *guest_image_output_name(NSString *name, enum guest_image_format format);
+// The metadata to write with a re-encoded image, from the source's
+// properties (as CGImageSourceCopyPropertiesAtIndex gives them): only the
+// listed camera and time fields of {Exif} and {TIFF}, the orientation set to
+// 1 (the pixels are already upright), and {GPS} only when keep_location.
+// Maker notes, IPTC, XMP, thumbnails and every other dictionary are left
+// out. The keys are ImageIO's documented property names.
+NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location);
+
+// --- termios clipboard: types ---
+
+// What a clipboard type names. Text: the generic "text", text/plain with or
+// without a charset, and the X11 atoms UTF8_STRING, STRING, TEXT. Image: the
+// generic "image" and image/png for reading (the image is always given as
+// PNG); for writing, any image/ type (the bytes say which format it is).
+enum guest_clip_kind { GUEST_CLIP_UNKNOWN, GUEST_CLIP_TEXT, GUEST_CLIP_IMAGE };
+enum guest_clip_kind guest_clipboard_kind(const char *type, bool writing);
+// The MIME types termios clipboard types prints for what the clipboard holds,
+// most specific first: text/plain;charset=utf-8 and text/plain for text,
+// image/png for an image.
+NSArray<NSString *> *guest_clipboard_types(bool has_text, bool has_image);
+// The image format of the first bytes of a file (PNG, JPEG, GIF, TIFF, BMP,
+// WebP, HEIC/HEIF/AVIF) as a MIME type, or nil.
+NSString *guest_image_magic(const unsigned char *bytes, size_t length);
+
+// --- termios diff ---
+
+// Text from bytes that need not be UTF-8: each maximal invalid subpart (as
+// the WHATWG decoder counts them) becomes U+FFFD.
+NSString *guest_utf8_lossy(NSData *data);
+// JSON as UTF-8 to put inside an HTML data block: '<', '>', '&', U+2028 and
+// U+2029 become \u escapes, so the text can neither end the block nor be
+// read as markup. nil when the object cannot be encoded.
+NSData *guest_json_for_html(id object);
+// The page of the diff view, as UTF-8: a Content-Security-Policy that allows
+// only the inline script and style carrying nonce (no network, images,
+// frames or forms), the diff, truncated flag and theme as a JSON data block,
+// then script (app/GuestDiffView.js), which must not contain "</script" or
+// "<!--". nil when it does, or nonce is not base64 text. The template is
+// tests/terminal/diff_page_template.html.
+NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce);
+
+// --- Reading a stream with a stall limit (termios diff) ---
+
+// How guest_read_stream ended.
+enum guest_read_end { GUEST_READ_EOF, GUEST_READ_TRUNCATED, GUEST_READ_STALLED, GUEST_READ_CANCELLED };
+// Reads a host descriptor to its end, keeping at most limit bytes (then
+// stops: TRUNCATED). Stops when nothing arrives for stall_seconds (STALLED)
+// or when cancelled, asked once a second, says so (CANCELLED). A read error
+// ends it like end of file.
+NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (^cancelled)(void), enum guest_read_end *end);
+
+// --- The image slots (GuestImage.m) ---
+
+// One slot with a first-come, first-served line of at most
+// GUEST_IMAGE_QUEUE_MAX waiters; the caller guards it with a lock. join
+// gives a ticket, or false when limit waiters are already in line. take
+// gives the slot to ticket when it is free and ticket is first in line.
+// leave takes a waiter out of line (timeout, cancellation); release frees
+// the slot.
+#define GUEST_IMAGE_QUEUE_MAX 16
+struct guest_image_queue {
+    bool held;
+    int count;
+    unsigned long waiting[GUEST_IMAGE_QUEUE_MAX];
+    unsigned long next;
+};
+bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket);
+bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket);
+void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
+void guest_image_queue_release(struct guest_image_queue *queue);
+
 #endif

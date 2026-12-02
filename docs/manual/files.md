@@ -139,11 +139,18 @@ echo hello > /dev/clipboard     # copy
 cat /dev/clipboard              # paste
 termios clipboard set "some text"
 termios clipboard get
+termios clipboard types                          # what is there: text, image/png
+termios clipboard get -t image/png -o shot.png   # paste an image
+termios clipboard set -t image/png photo.jpg     # copy an image
 ```
 
-`/dev/clipboard` and `termios clipboard` work on text only. The command form
-reports a refusal as an exit status, which the device cannot. The usual
-clipboard commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`,
-`wl-copy`, `wl-paste`, `termux-clipboard-get` and `termux-clipboard-set`, are
-installed in `/usr/local/bin` and use the same clipboard. iOS may ask whether
-Termios may paste text that another app copied.
+`/dev/clipboard` works on text only; `termios clipboard` also reads the
+clipboard's image as PNG and copies an image file. The command form reports a
+refusal as an exit status, which the device cannot. The usual clipboard
+commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,
+`wl-paste`, `termux-clipboard-get` and `termux-clipboard-set`, are installed
+in `/usr/local/bin` and use the same clipboard through `termios clipboard`;
+`xclip`, `wl-copy` and `wl-paste` also copy and paste images, so a program
+that pastes a picture by running one of them works. A real `xclip` or
+`wl-paste` installed with `apk` runs instead of these. iOS may ask whether
+Termios may paste what another app copied.

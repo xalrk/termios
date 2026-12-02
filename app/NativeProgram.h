@@ -20,4 +20,8 @@ void native_command_install_stub(const char *name);
 // file someone else put there. Creates parent directories.
 void native_command_install_managed(const char *path, const void *content, size_t length, bool executable);
 
+// Whether anything exists at a guest path (a link is not followed). For
+// startup code, like the functions above.
+bool native_command_exists(const char *path);
+
 #endif

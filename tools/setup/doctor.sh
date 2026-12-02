@@ -195,7 +195,8 @@ doc_terminal() {
            doc_fix "export LANG=C.UTF-8 (termios setup base adds it to ~/.profile)" ;;
     esac
     if [ -n "${NO_COLOR-}" ]; then
-        doc_note "NO_COLOR=$NO_COLOR is set (the runtime adds it to every program it starts unless NO_COLOR is already in the environment); programs print without colour"
+        # Termios does not set NO_COLOR; a profile or the parent process did.
+        doc_note "NO_COLOR=$NO_COLOR is set in this environment, so programs that follow the NO_COLOR convention print without colour; unset NO_COLOR (and remove it from your shell profile) for colour"
     fi
     if [ -t 1 ] && _size=$(stty size 2>/dev/null); then
         _cols=${_size#* }

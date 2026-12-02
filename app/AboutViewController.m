@@ -24,6 +24,8 @@
 @property (weak, nonatomic) IBOutlet UITableViewCell *capsLockMappingCell;
 @property (weak, nonatomic) IBOutlet UITableViewCell *themeCell;
 @property (weak, nonatomic) IBOutlet UISwitch *disableDimmingSwitch;
+@property (weak, nonatomic) IBOutlet UISwitch *sharedPhotosJPEGSwitch;
+@property (weak, nonatomic) IBOutlet UISwitch *sharedPhotosLocationSwitch;
 @property (weak, nonatomic) IBOutlet UITextField *launchCommandField;
 @property (weak, nonatomic) IBOutlet UITextField *bootCommandField;
 
@@ -87,6 +89,8 @@
 - (void)_updateUI {
     NSAssert(NSThread.isMainThread, @"This method needs to be called on the main thread");
     self.disableDimmingSwitch.on = UserPreferences.shared.shouldDisableDimming;
+    self.sharedPhotosJPEGSwitch.on = UserPreferences.shared.convertSharedPhotosToJPEG;
+    self.sharedPhotosLocationSwitch.on = UserPreferences.shared.removeLocationFromSharedPhotos;
     self.launchCommandField.text = [UserPreferences.shared.launchCommand componentsJoinedByString:@" "];
     self.bootCommandField.text = [UserPreferences.shared.bootCommand componentsJoinedByString:@" "];
 
@@ -128,6 +132,14 @@
 
 - (IBAction)disableDimmingChanged:(id)sender {
     UserPreferences.shared.shouldDisableDimming = self.disableDimmingSwitch.on;
+}
+
+- (IBAction)sharedPhotosJPEGChanged:(id)sender {
+    UserPreferences.shared.convertSharedPhotosToJPEG = self.sharedPhotosJPEGSwitch.on;
+}
+
+- (IBAction)sharedPhotosLocationChanged:(id)sender {
+    UserPreferences.shared.removeLocationFromSharedPhotos = self.sharedPhotosLocationSwitch.on;
 }
 
 - (IBAction)textBoxSubmit:(id)sender {

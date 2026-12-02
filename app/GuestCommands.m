@@ -16,6 +16,7 @@
 #import "GuestFiles.h"
 #import "GuestPolicy.h"
 #include "NativeProgram.h"
+#import "GuestImage.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
@@ -80,11 +81,11 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
         @"termios": @2, @"version": @1, @"info": @3, @"open": @2, @"notify": @2, @"keepalive": @2,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
+        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @2, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
-        @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
-        @"quicklook": @1, @"permissions": @1,
+        @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
+        @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1,
     };
 }
 
@@ -114,7 +115,9 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
                 @"scroll", @"press", @"eval", @"text", @"html", @"query", @"snapshot", @"console", @"network",
                 @"viewport", @"cookies", @"storage", @"show", @"hide", @"close", @"sessions", @"--session",
                 @"--headless", @"--persistent", @"--viewport", @"--user-agent", @"-T"],
-        @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--"],
+        @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
+        @"convert-image": @[@"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
+        @"diff": @[@"-", @"stdin"],
         @"camera": @[@"-c", @"-T", @"--"],
         @"contacts": @[@"-m", @"-T", @"--"],
         @"scan": @[@"-T", @"--"],
@@ -133,7 +136,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"download": @[@"-o", @"-T", @"--list", @"--collect", @"--forget", @"--"],
         @"serve": @[@"-p", @"-a", @"--"],
         @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],
-        @"clipboard": @[@"get", @"set", @"--", @"stdin"],
+        @"clipboard": @[@"get", @"set", @"types", @"-t", @"-o", @"--", @"stdin"],
         @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"--git", @"-T"],
         @"mounts": @[@"list", @"remove", @"refresh"],
         @"export": @[@"--to-files", @"-T", @"--"],
@@ -177,9 +180,10 @@ static const struct {
     {"haptic", guest_haptic_main, "play a haptic pattern"},
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
+    {"diff", guest_diff_main, "show git diff, or a diff on stdin, in a view made for the phone"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
     {"serve", guest_serve_main, "serve a guest directory over HTTP on 127.0.0.1"},
-    {"clipboard", guest_clipboard_main, "print or replace the text on the clipboard (get|set)"},
+    {"clipboard", guest_clipboard_main, "print or replace the clipboard's text or image (get|set|types)"},
     {"facts", guest_facts_main, "print the app's signature, entitlements, memory and permission states"},
     {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
     {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
@@ -188,6 +192,7 @@ static const struct {
     {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
     {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
     {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
+    {"convert-image", guest_convert_image_main, "convert an image to JPEG or PNG, scale it down or remove its location"},
     {"record", guest_record_main, "record from the microphone to a file"},
     {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
     {"voices", guest_voices_main, "list the speech voices"},
@@ -249,6 +254,7 @@ static const struct guest_command guest_commands[] = {
     {"termios-haptic", guest_haptic_main},
     {"termios-shortcut", guest_shortcut_main},
     {"termios-preview", guest_preview_main},
+    {"termios-diff", guest_diff_main},
     {"termios-install-ipa", guest_install_ipa_main},
 };
 
@@ -287,7 +293,9 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // from TermiosDispatch.h, which runs as an ordinary guest process.
 static bool termios_accept(void *context, const char *first) {
     (void) context;
-    if (first == NULL)
+    // termios diff runs git in the guest first; the script hands the output
+    // to termios-diff.
+    if (first == NULL || strcmp(first, "diff") == 0)
         return false;
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
         if (strcmp(first, subcommands[i].name) == 0)
@@ -331,8 +339,43 @@ static void install_launcher(const char *path, const char *command) {
         native_command_install_managed(path, script, (size_t) length, true);
 }
 
+// The clipboard commands of other systems (app/termios-clipboard.sh): one
+// shared script and a launcher for each name. A program of the same name
+// from the package manager keeps the name: no launcher is created beside it,
+// and a launcher made earlier hands over to it.
+static const char *const clipboard_commands[] = {
+    "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "termux-clipboard-get", "termux-clipboard-set",
+};
+
+static void install_clipboard_commands(void) {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"termios-clipboard" ofType:@"sh"];
+    NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+    if (script == nil)
+        return;
+    native_command_install_managed("/usr/local/share/termios/clipboard.sh", script.bytes, script.length, true);
+    static const char *const system_dirs[] = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"};
+    for (size_t i = 0; i < sizeof(clipboard_commands) / sizeof(clipboard_commands[0]); i++) {
+        char launcher[128], other[128];
+        snprintf(launcher, sizeof(launcher), "/usr/local/bin/%s", clipboard_commands[i]);
+        bool installed = false;
+        for (size_t d = 0; d < sizeof(system_dirs) / sizeof(system_dirs[0]) && !installed; d++) {
+            snprintf(other, sizeof(other), "%s/%s", system_dirs[d], clipboard_commands[i]);
+            installed = native_command_exists(other);
+        }
+        if (installed && !native_command_exists(launcher))
+            continue;
+        char text[512];
+        int length = snprintf(text, sizeof(text), "#!/bin/sh\n"
+                "# Termios-managed: %s, one of the clipboard commands of other systems.\n"
+                "exec /bin/sh /usr/local/share/termios/clipboard.sh %s \"$@\"\n", launcher, clipboard_commands[i]);
+        if (length > 0 && (size_t) length < sizeof(text))
+            native_command_install_managed(launcher, text, (size_t) length, true);
+    }
+}
+
 static void install_guest_files(void) {
     install_termios_script();
+    install_clipboard_commands();
     NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script != nil)
@@ -351,6 +394,8 @@ static void install_guest_files(void) {
 }
 
 void guest_commands_init(void) {
+    // A command waiting for the image decoder stops when it is cancelled.
+    guest_image_set_cancel_check(guest_cancelled);
     // Copies made for share, open-in and install-ipa by a session that ended
     // before it could remove them.
     NSString *temporary = NSTemporaryDirectory();

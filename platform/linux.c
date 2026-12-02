@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,8 +132,23 @@ int platform_get_random_bytes(char *buf, size_t len) {
     return 0;
 }
 
+const char *platform_temp_dir(void) {
+    const char *dir = getenv("TMPDIR");
+    return dir != NULL && dir[0] != '\0' ? dir : "/tmp";
+}
+
+// A file in the process's temporary directory (an iOS app may write only
+// its own, which TMPDIR names), removed at once: only the descriptor stays.
 int platform_create_shared_memory_fd(size_t size) {
-    char path[] = "/tmp/ish-shm-XXXXXX";
+    const char *dir = platform_temp_dir();
+    size_t length = strlen(dir);
+    while (length > 1 && dir[length - 1] == '/')
+        length--;
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%.*s/termios-shm-XXXXXX", (int) length, dir) >= (int) sizeof(path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     int fd = mkstemp(path);
     if (fd < 0)
         return -1;

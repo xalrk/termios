@@ -1,7 +1,7 @@
 # Web apps and iOS apps
 
 Part of the [Termios manual](README.md). The reference pages are
-[Web preview, web driver and file server](../guest-commands/web.md) and
+[Web preview, diff view, web driver and file server](../guest-commands/web.md) and
 [Building iOS apps](../BUILDING_IOS_APPS.md). The web commands are covered by
 the self-test, and the iOS app build runs in CI inside the guest on Linux;
 neither is yet verified on a device.

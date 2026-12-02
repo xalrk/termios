@@ -9,7 +9,9 @@ int get_random(char *buf, size_t len) {
 dword_t sys_getrandom(addr_t buf_addr, dword_t len, dword_t UNUSED(flags)) {
     if (len > 1 << 20)
         return _EIO;
-    char *buf = malloc(len);
+    char *buf = malloc(len ? len : 1);
+    if (buf == NULL)
+        return _ENOMEM;
     if (get_random(buf, len) != 0) {
         free(buf);
         return _EIO;

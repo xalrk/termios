@@ -94,17 +94,9 @@ is the full checklist for a new phone or build.
 - Only 64-bit ARM (`aarch64`) programs run.
 - Background running depends on mechanisms iOS offers for other purposes and
   can change with any iOS update.
-- The permission checks are not yet connected to the commands
-  ([Permissions and safe mode](permissions.md#what-is-in-place-on-this-version)).
-- Links open only from the long-press menu, not with a tap.
 - Caps Lock can be remapped only system-wide, in the iOS Settings app.
-- Programs print without colour unless told otherwise: `NO_COLOR=1` is set
-  for every program. `export NO_COLOR=` in `~/.profile` brings colour back
-  for programs that follow the `NO_COLOR` convention
-  ([The Linux system](linux.md#what-is-slow)).
 - Restoring sessions restores their screens, not the programs or the working
   directory.
-- Some Settings screens still say ios-linuxkit.
 - The security boundary is the iOS app sandbox, not Termios: a Linux
   program that exploits a bug in the interpreter runs with the app's rights
   ([SECURITY.md](../../SECURITY.md)).

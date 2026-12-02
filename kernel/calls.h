@@ -20,6 +20,10 @@ int must_check user_read(addr_t addr, void *buf, size_t count);
 int must_check user_write(addr_t addr, const void *buf, size_t count);
 int must_check user_read_task(struct task *task, addr_t addr, void *buf, size_t count);
 int must_check user_write_task(struct task *task, addr_t addr, const void *buf, size_t count);
+// How many of the count bytes at addr the current task can write (or read),
+// counted from addr up to the first page that would fault. A write probe
+// makes the pages writable as a store would (copy on write, first charge).
+size_t user_accessible(addr_t addr, size_t count, bool write);
 int must_check user_write_task_ptrace(struct task *task, addr_t addr, const void *buf, size_t count);
 int must_check user_read_string(addr_t addr, char *buf, size_t max);
 int must_check user_write_string(addr_t addr, const char *buf);
@@ -277,7 +281,7 @@ int_t sys_reboot(int_t magic, int_t magic2, int_t cmd);
 struct uname {
     char system[UNAME_LENGTH];   // Linux
     char hostname[UNAME_LENGTH]; // my-compotar
-    char release[UNAME_LENGTH];  // 1.2.3-linuxkit
+    char release[UNAME_LENGTH];  // 4.20.69-termios
     char version[UNAME_LENGTH];  // Block Emulation
     char arch[UNAME_LENGTH];     // aarch64
     char domain[UNAME_LENGTH];   // lol

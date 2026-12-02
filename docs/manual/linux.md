@@ -12,7 +12,7 @@ the basic commands and musl as its C library, and installs software with
 `apk`. The [Alpine wiki](https://wiki.alpinelinux.org/) applies to Termios
 for everything that does not depend on the kernel or on hardware.
 
-`uname -r` reports `4.20.69-linuxkit`: the kernel is Termios's own
+`uname -r` reports `4.20.69-termios`: the kernel is Termios's own
 implementation of the Linux system calls, not a Linux kernel. The host name is
 the device name on iOS 16 and later, and programs cannot change it.
 
@@ -68,12 +68,11 @@ handles some runtimes badly otherwise:
 | `GOMAXPROCS=2`, `GODEBUG=asyncpreemptoff=1` | Go programs use two threads and no asynchronous pre-emption. |
 | `JSC_useConcurrentGC=0`, `JSC_numberOfGCMarkers=1` (also with the `BUN_` prefix) | JavaScriptCore and Bun collect garbage on one thread. |
 | `PYTHONMALLOC=malloc`, `PYTHONDONTWRITEBYTECODE=1` | Python uses the system allocator and writes no `.pyc` files. |
-| `NO_COLOR=1`, `PIP_PROGRESS_BAR=off` | Programs that honour these print no colour or progress bars. |
+| `PIP_PROGRESS_BAR=off` | pip prints no progress bars. |
 
 All but `PYTHONMALLOC` are added to each program's environment only when the
-variable is not already there, so `export NO_COLOR=` (set, but empty) in a
-shell profile brings colour back to programs that follow the `NO_COLOR`
-convention; `unset NO_COLOR` does not, since it is added again.
+variable is not already there, so a value set in a shell profile wins.
+`NO_COLOR` is not set: programs print in colour unless the user sets it.
 Overriding the Go and JavaScriptCore settings can bring back the failures
 they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
 
@@ -97,10 +96,14 @@ deleting the app removes is decided by iOS.
 
 When an update of the app brings new versions of a few files it manages,
 they replace the old ones at the next start: `/etc/motd`, `/etc/resolv.conf`,
-`/etc/profile.d/termios-terminal.sh`, the clipboard helpers `pbcopy`,
-`pbpaste`, `xclip`, `xsel`, `wl-copy`, `wl-paste`, `termux-clipboard-get` and
-`termux-clipboard-set` in `/usr/local/bin`, and two JavaScript helper files in
-`/lib`. Changes made to those files are lost at such an update.
+`/etc/profile.d/termios-terminal.sh` and two JavaScript helper files in
+`/lib`. Changes made to those files are lost at such an update. The
+clipboard helpers `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,
+`wl-paste`, `termux-clipboard-get` and `termux-clipboard-set` in
+`/usr/local/bin` and their script `/usr/local/share/termios/clipboard.sh`
+are rewritten at every start while they carry the `Termios-managed` line;
+a file of the same name without it is left alone, and none is created next
+to a program of that name installed with `apk`.
 
 ## Disk space
 

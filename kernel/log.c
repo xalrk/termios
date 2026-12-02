@@ -37,14 +37,15 @@ static lock_t log_lock = LOCK_INITIALIZER;
 static int syslog_read(addr_t buf_addr, int_t len, int flags) {
     if (len < 0)
         return _EINVAL;
-    if (flags & FIFO_LAST) {
-        if ((size_t) len > log_max_since_clear)
-            len = log_max_since_clear;
-    } else {
-        if ((size_t) len > fifo_capacity(&log_buf))
-            len = fifo_capacity(&log_buf);
-    }
-    char *buf = malloc(len);
+    if ((flags & FIFO_LAST) && (size_t) len > log_max_since_clear)
+        len = log_max_since_clear;
+    // Never more than the buffer holds: fifo_read copies nothing when asked
+    // for more, and the whole buffer goes to the guest.
+    if ((size_t) len > fifo_size(&log_buf))
+        len = fifo_size(&log_buf);
+    char *buf = malloc(len ? len : 1);
+    if (buf == NULL)
+        return _ENOMEM;
     fifo_read(&log_buf, buf, len, flags);
     int fail = user_write(buf_addr, buf, len);
     free(buf);

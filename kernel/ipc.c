@@ -11,6 +11,7 @@
 #include "kernel/time.h"
 #include "platform/platform.h"
 #include "util/sync.h"
+#include "fs/poll.h"
 
 #define IPC_PRIVATE_ 0
 #define IPC_CREAT_ 01000
@@ -115,7 +116,14 @@ struct mq_message {
     struct mq_message *next;
 };
 
+// A descriptor open on a queue, woken when the queue's readiness changes.
+struct mq_watch {
+    struct fd *fd;
+    struct mq_watch *next;
+};
+
 struct mq_queue {
+    struct mq_watch *watchers; // shm_lock
     char name[256];
     int unlinked;
     int open_count;
@@ -139,11 +147,20 @@ static ssize_t mqfd_write(struct fd *fd, const void *buf, size_t bufsize);
 static int mqfd_close(struct fd *fd);
 static int mqfd_getflags(struct fd *fd);
 static int mqfd_setflags(struct fd *fd, dword_t flags);
-// Message-queue readiness is not modelled; never ready keeps poll/select
-// from spinning (fds without a poll operation are always ready in fs/poll.c).
+// Readable with a message queued, writable with room for one, as on Linux.
+// Called under the poll lock, so the count is read without shm_lock; every
+// change of the count wakes the queue's descriptors (mq_wake_locked).
 static int mqfd_poll(struct fd *fd) {
-    (void) fd;
-    return 0;
+    struct mq_queue *queue = fd->data;
+    if (queue == NULL)
+        return 0;
+    int64_t count = __atomic_load_n(&queue->curmsgs, __ATOMIC_RELAXED);
+    int types = 0;
+    if (count > 0)
+        types |= POLL_READ;
+    if (count < queue->maxmsg)
+        types |= POLL_WRITE;
+    return types;
 }
 static const struct fd_ops mqfd_ops = {
     .read = mqfd_read,
@@ -245,10 +262,25 @@ static void mq_fill_attr(struct mq_queue *queue, struct mq_attr_ *attr) {
     attr->curmsgs = queue->curmsgs;
 }
 
+// Wakes the polls watching the queue. Caller holds shm_lock, which comes
+// before the poll locks (nothing takes shm_lock under a poll lock).
+static void mq_wake_locked(struct mq_queue *queue) {
+    for (struct mq_watch *w = queue->watchers; w != NULL; w = w->next)
+        poll_wakeup(w->fd, POLL_READ | POLL_WRITE);
+}
+
 static int mqfd_close(struct fd *fd) {
     lock(&shm_lock);
     struct mq_queue *queue = fd->data;
     if (queue != NULL) {
+        for (struct mq_watch **w = &queue->watchers; *w != NULL; w = &(*w)->next) {
+            if ((*w)->fd == fd) {
+                struct mq_watch *gone = *w;
+                *w = gone->next;
+                free(gone);
+                break;
+            }
+        }
         queue->open_count--;
         mq_maybe_free_unlocked(queue);
     }
@@ -306,6 +338,7 @@ static ssize_t mqfd_read(struct fd *fd, void *buf, size_t bufsize) {
     free(msg->data);
     free(msg);
     notify(&mq_cond);
+    mq_wake_locked(queue);
     unlock(&shm_lock);
     return size;
 }
@@ -348,6 +381,7 @@ static ssize_t mqfd_write(struct fd *fd, const void *buf, size_t bufsize) {
     *tail = msg;
     queue->curmsgs++;
     notify(&mq_cond);
+    mq_wake_locked(queue);
     unlock(&shm_lock);
     return bufsize;
 }
@@ -405,6 +439,16 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
     }
     fd->data = queue;
     fd->stat.mode = S_IFIFO | (mode & 0777);
+    struct mq_watch *watch = malloc(sizeof(*watch));
+    if (watch == NULL) {
+        fd_close(fd);
+        return _ENOMEM;
+    }
+    watch->fd = fd;
+    lock(&shm_lock);
+    watch->next = queue->watchers;
+    queue->watchers = watch;
+    unlock(&shm_lock);
     return f_install(fd, oflag);
 }
 
@@ -476,6 +520,7 @@ int_t sys_mq_timedsend(fd_t mqdes, addr_t msg_ptr, size_t msg_len, uint_t msg_pr
     *slot = msg;
     queue->curmsgs++;
     notify(&mq_cond);
+    mq_wake_locked(queue);
     unlock(&shm_lock);
     return 0;
 }
@@ -511,6 +556,7 @@ ssize_t sys_mq_timedreceive(fd_t mqdes, addr_t msg_ptr, size_t msg_len, addr_t m
     char *data = msg->data;
     free(msg);
     notify(&mq_cond);
+    mq_wake_locked(queue);
     unlock(&shm_lock);
     int err = user_write(msg_ptr, data, size);
     free(data);

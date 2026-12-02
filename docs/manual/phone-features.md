@@ -99,6 +99,8 @@ See [Files in and out](files.md).
 | Read a QR code with the camera | `termios camera -c | jq -r '.codes[0].payload'` |
 | Scan a paper document to PDF | `termios scan receipt.pdf` |
 | Recognise text in an image | `termios ocr screenshot.png | jq -r .text` |
+| Pick a photo as a JPEG without its location | `termios pick --jpeg --max-edge 2048 --strip-location ~/shots` |
+| Convert a HEIC already in Linux | `termios convert-image IMG_0001.HEIC IMG_0001.jpg` |
 | Read codes in an image file | `termios barcode label.png` |
 | Pick contacts | `termios contacts -m` |
 
@@ -147,6 +149,39 @@ termios secret list
 apps, backups and someone holding the unlocked phone; it does not protect
 against a malicious Linux program, which can ask for the secret and receive it
 if the owner approves without reading.
+
+## Working with an agent program on the phone
+
+Agent programs, such as a coding assistant that runs in the terminal, read
+files, run commands and ask questions while they work. These parts of
+Termios make that comfortable on a phone:
+
+- **Photos a program can read.** iPhone photos are usually HEIC, which many
+  programs cannot open, and carry the place they were taken.
+  `termios pick --jpeg --max-edge 2048 --strip-location DIR` hands over an
+  upright JPEG of a sensible size without the location;
+  `termios convert-image` does the same for a file already in Linux. Photos
+  and videos shared to Termios land in `~/Inbox` without their location
+  where it can be removed without re-encoding (the import notice names any
+  file it could not be removed from), and photos as JPEG when Settings >
+  Shared Photos says so
+  ([shared photos and videos](../guest-commands/media.md#shared-photos-and-videos)).
+- **Pasting a screenshot.** Programs that paste an image by running
+  `wl-paste --type image/png` or `xclip -selection clipboard -t image/png -o`
+  get the image on the iOS clipboard as PNG, through `termios clipboard`
+  ([clipboard commands](../GUEST_COMMANDS.md#clipboard-commands-of-other-systems)).
+- **Reviewing a change.** `termios diff` shows `git diff` (any `git diff`
+  arguments work) in a view made for a narrow screen: a file list, word
+  highlights, unchanged lines folded until tapped, and side by side when the
+  phone is turned sideways. `git diff | termios diff -` shows a diff from
+  any source ([termios diff](../guest-commands/web.md#termios-diff)).
+- **Questions that reach the lock screen.** A program waiting for an answer
+  can ask with `termios notify --ask ... --wait SECONDS`, answered from a
+  notification while the phone is in a pocket
+  ([Notifications and questions](background.md#notifications-and-questions)).
+- **Staying alive.** `termios busy run -- COMMAND` keeps Termios running
+  while a long task works, with a notification at the end
+  ([Busy jobs](background.md#busy-jobs)).
 
 ## Background work, web pages and the self-test
 

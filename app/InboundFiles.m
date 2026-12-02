@@ -16,6 +16,8 @@
 #import "TerminalView.h"
 #import "TerminalViewController.h"
 #import "GuestPure.h"
+#import "GuestCommandsSupport.h"
+#import "GuestImage.h"
 #import "UserPreferences.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
@@ -35,6 +37,8 @@
 #define INBOUND_NOTICE_SECONDS 6
 #define INBOUND_COORDINATION_SECONDS 120
 #define INBOUND_KEEP_FAILED_DAYS 7
+// How long a shared photo or movie waits for the user image slot.
+#define INBOUND_IMAGE_WAIT 5.0
 
 // --- Copying into the guest ---
 
@@ -332,8 +336,90 @@ static dispatch_queue_t inbound_queue(void) {
 @implementation TermiosInboundItem
 @end
 
-static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures);
+static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *notes);
 static void record_failed_copy(NSURL *url);
+
+static NSURL *temporary_folder(void) {
+    NSURL *folder = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
+            [@"termios-photo-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    return [NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil
+                                                        error:nil] ? folder : nil;
+}
+
+// A shared or dropped item as the Shared Photos settings want it: a photo
+// converted to JPEG and without its location, a movie without its location,
+// in a temporary directory of its own (the caller removes it with its
+// directory). nil when the original is to be imported, and then *problem
+// says why when the user should know: the location could not be removed
+// from a photo or movie, or the item is a folder or bundle, which is never
+// changed. *problem is set only after every autorelease pool here has ended.
+static NSURL *shared_media_copy(NSURL *url, NSString *name, NSString **problem) {
+    UserPreferences *preferences = UserPreferences.shared;
+    struct guest_image_options options = {
+        preferences.convertSharedPhotosToJPEG ? GUEST_IMAGE_JPEG : GUEST_IMAGE_KEEP, 0,
+        preferences.removeLocationFromSharedPhotos,
+    };
+    BOOL directory = NO;
+    if (!guest_image_options_active(&options) ||
+            ![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&directory])
+        return nil;
+    NSString *note = nil;
+    NSURL *result = nil;
+    // The user slot: only the user's own imports and picks use it, so the
+    // wait is short; past INBOUND_IMAGE_WAIT the original is imported.
+    bool needs_slot = !directory && (guest_media_is_movie(url) ? options.strip_location : guest_image_is_still(url));
+    enum guest_image_slot slot = needs_slot ? guest_image_slot_take(GUEST_IMAGE_WORK_USER, INBOUND_IMAGE_WAIT) :
+            GUEST_IMAGE_SLOT_TAKEN;
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        note = [NSString stringWithFormat:@"%@: imported unchanged, with any location it holds (another image job "
+                "was still running).", name];
+    } else if (directory) {
+        if (options.strip_location)
+            note = [NSString stringWithFormat:@"%@: a folder or bundle is imported unchanged, with any location in the "
+                    "photos and videos inside it.", name];
+    } else if (guest_media_is_movie(url)) {
+        if (options.strip_location) {
+            NSURL *folder = temporary_folder();
+            NSURL *copy = [folder URLByAppendingPathComponent:usable_name(name)];
+            NSString *failure = nil;
+            if (folder != nil && guest_movie_strip_location(url, copy, &failure)) {
+                result = copy;
+            } else {
+                if (folder != nil)
+                    [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
+                note = [NSString stringWithFormat:@"%@: imported unchanged, with any location it holds (%@).", name,
+                        failure ?: @"no temporary folder"];
+            }
+        }
+    } else if (guest_image_is_still(url)) {
+        NSString *failure = nil;
+        enum guest_image_format format = GUEST_IMAGE_KEEP;
+        @autoreleasepool {
+            // failure is a strong local: it outlives this pool.
+            NSData *data = guest_image_process_file(url, &options, &format, &failure);
+            if (data != nil) {
+                NSURL *folder = temporary_folder();
+                NSURL *copy = [folder URLByAppendingPathComponent:usable_name(guest_image_output_name(name, format))];
+                if (folder != nil && [data writeToURL:copy atomically:NO]) {
+                    result = copy;
+                } else {
+                    if (folder != nil)
+                        [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
+                    failure = @"the changed copy could not be saved";
+                }
+            }
+        }
+        if (result == nil && failure != nil)
+            note = [NSString stringWithFormat:options.strip_location ?
+                    @"%@: imported unchanged, with any location it holds (%@)." :
+                    @"%@: imported unchanged, not converted (%@).", name, failure];
+    }
+    if (needs_slot && slot == GUEST_IMAGE_SLOT_TAKEN)
+        guest_image_slot_release(GUEST_IMAGE_WORK_USER);
+    if (problem != NULL)
+        *problem = note;
+    return result;
+}
 
 static bool linux_running(void) {
     lock(&pids_lock);
@@ -372,6 +458,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
         NSMutableArray<NSString *> *failures = [NSMutableArray array];
+        NSMutableArray<NSString *> *notes = [NSMutableArray array];
         struct task *saved = current;
         struct task *importer = become_import_task();
         if (importer == NULL) {
@@ -402,9 +489,17 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                         continue;
                     }
                     BOOL accessing = item.securityScoped && [item.url startAccessingSecurityScopedResource];
-                    NSString *error = nil;
-                    NSString *path = inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped,
-                            uid, gid, nil, &error);
+                    NSString *error = nil, *problem = nil;
+                    NSString *name = item.name.length > 0 ? item.name : item.url.lastPathComponent;
+                    NSURL *photo = shared_media_copy(item.url, name, &problem);
+                    NSString *path = photo != nil ?
+                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, uid, gid, nil, &error) :
+                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, uid, gid, nil,
+                                    &error);
+                    if (photo != nil)
+                        [NSFileManager.defaultManager removeItemAtURL:photo.URLByDeletingLastPathComponent error:nil];
+                    if (problem != nil)
+                        [notes addObject:problem];
                     if (accessing)
                         [item.url stopAccessingSecurityScopedResource];
                     if (path != nil) {
@@ -421,7 +516,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
             import_done(importer, saved);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            show_notice(landed, failures);
+            show_notice(landed, failures, notes);
         });
     });
 }
@@ -526,7 +621,7 @@ static UIWindow *foreground_window(void) {
 
 @end
 
-static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures) {
+static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *notes) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     NSString *pathToCopy = nil;
     if (landed.count == 1) {
@@ -540,6 +635,8 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     }
     for (NSString *failure in failures)
         [lines addObject:[NSString stringWithFormat:@"Not imported: %@", guest_clean_line(failure, 300)]];
+    for (NSString *note in notes)
+        [lines addObject:guest_clean_line(note, 300)];
     NSString *text = [lines componentsJoinedByString:@"\n"];
     NSLog(@"inbound files: %@", text);
     if (landed.count > 0)

@@ -63,6 +63,16 @@ jobs:
             sh -c 'apk add --no-cache --quiet shellcheck && shellcheck -s sh -S warning /src/app/termux-compat.sh &&
               sh /src/tests/termux-compat/run.sh /out'
 
+      # The clipboard commands of other systems (xclip, wl-paste and the
+      # rest): their translation to termios clipboard, under busybox ash
+      # against a stand-in termios, plus shellcheck.
+      - name: Run the clipboard command tests
+        run: |
+          docker run --rm -v "$PWD:/src:ro" \
+            alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
+            sh -c 'apk add --no-cache --quiet shellcheck && shellcheck -s sh -S warning /src/app/termios-clipboard.sh &&
+              sh /src/tests/terminal/clipboard_test.sh'
+
       - name: Check the Termux compatibility output
         run: python3 -I tests/termux-compat/check_json.py "$RUNNER_TEMP/termux"
 

@@ -55,6 +55,11 @@ extern NSString *const kThemeBackgroundColor;
 @property (nonatomic) Theme *theme;
 @property (nonatomic) Palette *palette;
 @property BOOL shouldDisableDimming;
+// Photos that arrive through the share sheet or drag and drop into ~/Inbox:
+// converted to JPEG (off by default), and without their location (on by
+// default). Not settable from Linux.
+@property BOOL convertSharedPhotosToJPEG;
+@property BOOL removeLocationFromSharedPhotos;
 @property (null_resettable) NSString *fontFamily;
 @property (readonly) NSString *fontFamilyUserFacingName;
 @property (readonly) UIFont *approximateFont;

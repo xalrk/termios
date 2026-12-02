@@ -89,8 +89,8 @@ The subcommands are described on one page per area:
 | [Links, sharing and other apps](guest-commands/links.md) | `open`, `xdg-open`, `share`, `open-in`, `shortcut`, `install-ipa` |
 | [Notifications, keep-alive and downloads](guest-commands/notifications.md) | `notify`, `keepalive`, `download` |
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
-| [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
-| [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
+| [Web preview, diff view, web driver and file server](guest-commands/web.md) | `preview`, `diff`, `web`, `serve` |
+| [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
@@ -141,13 +141,21 @@ Run a Shortcut and print its result. See [the termios shortcut section](guest-co
 
 Show a web page, with snapshot, script and console capture. See [the termios preview section](guest-commands/web.md#termios-preview).
 
+## termios diff
+
+Show git diff, or a diff on stdin, in a view made for the phone. See [the termios diff section](guest-commands/web.md#termios-diff).
+
 ## termios web
 
 Drive a web page for testing: open, click, type, wait, query, snapshot. See [the termios web section](guest-commands/web.md#termios-web).
 
 ## termios pick
 
-Copy photos or videos the user picks into a directory. See [the termios pick section](guest-commands/media.md#termios-pick).
+Copy photos or videos the user picks into a directory, optionally as JPEG or PNG, scaled down or without their location. See [the termios pick section](guest-commands/media.md#termios-pick).
+
+## termios convert-image
+
+Convert an image file to JPEG or PNG, scale it down or remove its location. See [the termios convert-image section](guest-commands/media.md#termios-convert-image).
 
 ## termios camera
 
@@ -215,8 +223,9 @@ The terminal exposes the iOS clipboard as the device `/dev/clipboard`, and
 echo hello > /dev/clipboard   # copy
 cat /dev/clipboard            # paste
 
-termios clipboard set [--] [TEXT...]
-termios clipboard get
+termios clipboard set [-t TYPE] [--] [TEXT... | FILE]
+termios clipboard get [-t TYPE] [-o FILE]
+termios clipboard types
 ```
 
 `set` replaces the clipboard with the words of `TEXT` joined by spaces, or,
@@ -225,19 +234,78 @@ text must be UTF-8 and at most 8 MiB, the device's limit. `get` prints the
 text on the clipboard exactly, with no newline added, and nothing when it
 holds no text; when stdout is a terminal, control characters other than
 newline and tab are removed. iOS may ask whether Termios may paste text that
-another app copied.
+another app copied. `-o FILE` writes the clipboard to a guest file instead of
+stdout.
+
+`TYPE` is `text` (the default; `text/plain`, `text/plain;charset=utf-8`,
+`UTF8_STRING` and `STRING` mean the same) or `image/png` (also `image`).
+`get -t image/png` writes the clipboard's image as an upright PNG of at most
+4096 pixels on its longer edge and 64 MiB, without its metadata. It refuses
+to write to a terminal (status 2) and exits 1 when the clipboard holds no
+image, or one that is not opened (see below). `set -t image/png FILE` (any
+`image/` type is accepted) copies the image in `FILE`, or stdin, of at most
+32 MiB. The bytes never reach the clipboard as they are, since other apps,
+and other devices through Universal Clipboard, decode what is pasted: the
+image is written again, upright and without metadata, as JPEG for a JPEG or
+HEIC image and as PNG for the rest. Both directions decode inside the app
+under the rules of `termios convert-image` (JPEG, PNG, HEIC/HEIF, GIF and
+WebP only, at most 64 megapixels, one job at a time with a short line;
+status 6 when the line is full). `types` prints what the clipboard
+holds, one MIME type per line: `text/plain;charset=utf-8` and `text/plain`
+for text, `image/png` for an image, nothing when it is empty; it does not
+make iOS show its paste prompt. Like `get`, `types` asks for
+`clipboard.read`, since it tells a program what was copied.
+
+### Clipboard commands of other systems
+
+Programs written for Linux or macOS often call `xclip`, `xsel`, `wl-copy`,
+`wl-paste`, `pbcopy` or `pbpaste`, and Termux scripts call
+`termux-clipboard-get` and `termux-clipboard-set`. Termios installs launchers
+of these names in `/usr/local/bin` that translate the calls to
+`termios clipboard` (the script is `/usr/local/share/termios/clipboard.sh`).
+None is created where a program of that name is installed in `/usr/bin` or
+`/bin`, and a launcher made earlier runs such a program instead of itself
+when it can work (see the end of this section), so a real `xclip` or
+`wl-clipboard` from `apk` is not shadowed.
+
+The image calls follow the tools' manual pages,
+[xclip(1)](https://github.com/astrand/xclip/blob/master/xclip.1) and
+[wl-clipboard(1)](https://github.com/bugaevc/wl-clipboard/blob/master/data/wl-clipboard.1),
+and their sources for the exit statuses:
+
+| Call | Result |
+|---|---|
+| `wl-paste --list-types`, `wl-paste -l` | The types from `termios clipboard types`; status 1 ("Nothing is copied") when empty. |
+| `wl-paste --type image/png`, `-t image` | The image as PNG, with no newline added; status 1 when there is no image. |
+| `wl-paste` with no type | The text with a newline added (`-n`: none), or the image when there is no text. |
+| `wl-copy --type image/png < FILE`, or `wl-copy < FILE` for a file that starts like an image | Copies the image. |
+| `xclip -selection clipboard -t TARGETS -o` | `TARGETS`, then `UTF8_STRING`, `STRING`, `text/plain;charset=utf-8` and `text/plain` for text and `image/png` for an image; status 1 when empty. |
+| `xclip -selection clipboard -t image/png -o` | The image as PNG; status 1 ("target image/png not available") when there is none. |
+| `xclip -selection clipboard -t image/png -i FILE` | Copies the image in `FILE` (or stdin). |
+| `xclip -o`, `xclip -i`, `xsel`, `wl-copy TEXT`, `pbcopy`, `pbpaste` and the rest | Text, as before. |
+
+Any other type is reported as not available, with status 1. Every failure,
+a refusal by the permission policy included, is status 1, the only failure
+status these tools have; the reason is on stderr. Text printed to a terminal
+has its control characters removed, as `termios clipboard get` does; text
+printed to a pipe or file is exact, as with the real tools. File names given
+to `xclip` are read as they are, spaces and wildcard characters included.
+
+A real `xclip` or `xsel` installed with `apk` runs instead of these only while
+`DISPLAY` is set, and a real `wl-copy` or `wl-paste` only while
+`WAYLAND_DISPLAY` is set: without a display server they cannot reach any
+clipboard.
 
 | Status | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | `get`: pasting was not allowed. |
-| 2 | Usage error; `set`: stdin unreadable, not UTF-8 or more than 8 MiB. |
+| 1 | `get`: pasting was not allowed; with `-t image/png`, no image on the clipboard, or one that is not opened or too large; `-o FILE` not written; `set -t image/png`: the image could not be written again. |
+| 2 | Usage error or an unsupported type; `set`: stdin unreadable, not UTF-8 or more than 8 MiB, or not an image with `-t image/png`; `get -t image/png` with stdout a terminal. |
 | 5 | Denied by the permission policy. |
 
 The command form exists so that a refusal is reported as an exit status:
-reading or writing the device can only fail with an I/O error. Only text is
-supported; images on the clipboard are left alone by `get` and replaced by
-`set`.
+reading or writing the device can only fail with an I/O error. Text `set`
+replaces an image on the clipboard, and `set -t image/png` replaces text.
 
 ## Location
 

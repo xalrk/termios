@@ -23,10 +23,10 @@ program, even one running as `root`, cannot read or change the decision.
 | Storage of the policy in the iOS Keychain, outside the guest | In place. |
 | Linux programs can mount only folders inside the app's Documents folder with `mount -t real` | In place. |
 | Linux programs can change only appearance settings and the key bar through `/proc/ish/defaults` | In place. |
-| Each `termios` command asking the policy before it acts, the consent prompt for real requests, exit status 5 | Planned. Each command has a marked place for the check; until it is connected, the levels in Settings do not stop any command, and safe mode does not either. |
+| Each `termios` command, `/dev/clipboard` and `/dev/location` asking the policy before they act, the consent prompt for real requests, exit status 5 on a denial | In place. A command without a rule in the policy is refused. |
 
-Until the checks are connected, these protections apply whatever the
-settings say:
+These protections apply in addition to the levels, whatever the settings
+say:
 
 - The system pickers (photos, files, contacts, documents) and the share sheet
   give a program only what the person picks.
@@ -60,7 +60,10 @@ defaults:
 | `clipboard.read` | session | Reading the clipboard. |
 | `location` | off | Reading `/dev/location`. |
 | `install.link` | ask | Installing through an installer's link; always needs authentication. |
-| `web`, `camera`, `photos`, `contacts`, `record`, `secret`, `download` | ask | Defaults to be settled when each command is reviewed. |
+| `photos`, `camera`, `contacts` | always | The system picker, or the shutter the user presses, is the consent. |
+| `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |
+| `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
+| `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
 
 The full table, with rate limits, is in the
 [reference](../GUEST_POLICY.md#capabilities). Raising a capability to
@@ -70,7 +73,7 @@ cannot make those changes.
 
 ## The consent prompt
 
-Once the checks are connected, a request at level `ask`, or `session` without
+A request at level `ask`, or `session` without
 an earlier answer, opens the consent prompt: a Termios window above
 everything else in the app, naming the capability, the target (such as the
 web host) and the program that asked. Its buttons are **Deny**, **Allow
@@ -94,16 +97,15 @@ termios permissions test open.web example.com
 
 Settings > Permissions > Activity lists the latest 200 requests the policy
 decided since Termios started, with the time, capability, target, decision
-and the program's name as the program gives it. On this version only test
-requests appear there. **Forget Session Permissions** withdraws every
+and the program's name as the program gives it. **Forget Session Permissions** withdraws every
 "Allow for This Session" answer.
 
 ## Safe mode
 
 Safe mode is a switch in Settings > Permissions. Turning it on forgets
 session permissions and switches off the location updates the keep-alive
-uses, at once. Once the checks
-are connected, it denies every request except `info` and `haptic`. Turning it
+uses, at once. While it is on, the policy denies every request except
+`info` and `haptic`. Turning it
 off needs Face ID, Touch ID or the passcode. A Linux program cannot turn it
 off; the switch is not in the iOS Settings app either.
 

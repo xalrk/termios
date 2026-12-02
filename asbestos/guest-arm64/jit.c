@@ -3735,7 +3735,7 @@ void jit_step_end(struct jit_units *U, const struct jit_step *step,
     u->n = consumed == 4 ? 1 : consumed == 8 ? 2 : 0;
     u->w[0] = u->w[1] = 0;
     for (unsigned k = 0; k < u->n; k++)
-        tlb_read(tlb, step->ip + 4 * k, &u->w[k], 4);
+        tlb_read_insn(tlb, step->ip + 4 * k, &u->w[k]);
 }
 
 void jit_block_init(struct fiber_block *b) {

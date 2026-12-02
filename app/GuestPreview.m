@@ -15,10 +15,16 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#import "TerminalColors.h"
+#import "Theme.h"
+#import "UserPreferences.h"
 
 #define PREVIEW_LOAD_TIMEOUT 30
 #define PREVIEW_READY_MARGIN 60
@@ -527,6 +533,230 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             return status;
         return reported ? outcome : 1;
     }
+}
+
+// --- termios diff ---
+//
+// Shows a unified diff read from stdin in a sheet made for a phone
+// (app/GuestDiffView.js). "termios diff [GIT-DIFF-ARGUMENTS]" runs git in the
+// guest first: the guest script /usr/local/bin/termios does that, as the
+// user's own program, and pipes the output here (termios-diff). The page is
+// built from the diff text alone, allows no network, navigation or script
+// other than its own, and every part of the diff is shown as text.
+
+// A diff of 4 MiB is about 80,000 lines, more than the view draws without a
+// tap; the cap bounds the page (JSON escaping can make it six times the
+// input) and the memory one view holds.
+#define DIFF_INPUT_LIMIT ((size_t) 4 << 20)
+
+@interface TermiosDiffController : UIViewController <WKNavigationDelegate, WKUIDelegate>
+@property NSData *page;
+@property UIColor *background;
+@property WKWebView *webView;
+@property BOOL loaded;
+@property (copy) void (^finish)(int);
+@end
+
+@implementation TermiosDiffController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
+    configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    self.webView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:configuration];
+    self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.webView.navigationDelegate = self;
+    self.webView.UIDelegate = self;
+    self.webView.opaque = NO;
+    self.webView.backgroundColor = self.background;
+    self.view.backgroundColor = self.background;
+    [self.view addSubview:self.webView];
+    self.title = @"Diff";
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Close"
+            style:UIBarButtonItemStyleDone target:self action:@selector(close)];
+    [self.webView loadData:self.page MIMEType:@"text/html" characterEncodingName:@"utf-8"
+                   baseURL:[NSURL URLWithString:@"about:blank"]];
+    // The web view has its own copy now.
+    self.page = nil;
+}
+
+// The page's own load and nothing else: no link, form, redirect or script
+// can take it anywhere.
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
+        decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    bool first = !self.loaded;
+    self.loaded = YES;
+    decisionHandler(first ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+        forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+    return nil;
+}
+
+// iOS ended the page's process, usually for memory: say so instead of a
+// blank sheet. Close still works.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    UILabel *label = [UILabel new];
+    label.text = @"The diff was too large to show. Close this and narrow it, for example with "
+            "termios diff -- PATH.";
+    label.numberOfLines = 0;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.textColor = UIColor.labelColor;
+    label.frame = CGRectInset(self.view.bounds, 24, 24);
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [webView removeFromSuperview];
+    [self.view addSubview:label];
+}
+
+- (void)close {
+    void (^finish)(int) = self.finish;
+    self.finish = nil;
+    UIViewController *presenting = self.navigationController.presentingViewController;
+    if (presenting == nil) {
+        if (finish != nil)
+            finish(0);
+        return;
+    }
+    [presenting dismissViewControllerAnimated:YES completion:^{
+        if (finish != nil)
+            finish(0);
+    }];
+}
+
+@end
+
+// Main thread: the colours of the terminal's current theme and accent.
+static NSDictionary *diff_theme(void) {
+    UserPreferences *preferences = UserPreferences.shared;
+    Palette *palette = preferences.palette;
+    NSString *background = palette.backgroundColor ?: @TERMINAL_DARK_BACKGROUND;
+    NSString *foreground = palette.foregroundColor ?: @TERMINAL_DARK_FOREGROUND;
+    NSArray<NSString *> *colors = palette.colorPaletteOverrides;
+    bool light = terminal_background_is_light(background.UTF8String);
+    const char *const *fallback = light ? terminal_light_palette : terminal_dark_palette;
+    NSString *(^slot)(int) = ^NSString *(int index) {
+        return colors.count == 16 && [colors[index] isKindOfClass:NSString.class] ? colors[index] : @(fallback[index]);
+    };
+    int accent = terminal_accent_parse(preferences.accent.UTF8String);
+    const char *accent_color = terminal_accent_color(accent >= 0 ? accent : TERMINAL_ACCENT_DEFAULT,
+            background.UTF8String, foreground.UTF8String);
+    return @{@"dark": @(!light), @"background": background, @"foreground": foreground, @"red": slot(1),
+            @"green": slot(2), @"muted": slot(8), @"accent": @(accent_color)};
+}
+
+static void diff_usage(int fd, const char *name) {
+    dprintf(fd, "usage: termios diff [GIT-DIFF-ARGUMENTS...]\n"
+            "       termios diff - < FILE.diff\n"
+            "       %s < FILE.diff\n", name);
+}
+
+// One termios diff at a time, from reading its input to closing its sheet.
+static atomic_flag diff_running = ATOMIC_FLAG_INIT;
+// A diff whose input stops arriving for this long gives up, so a program
+// that never writes cannot keep termios diff to itself.
+#define DIFF_STALL_SECONDS 30
+
+static int diff_show(int stdin_fd, int stderr_fd, const char *name);
+
+int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        diff_usage(stdout_fd, name);
+        dprintf(stdout_fd, "Shows a diff in a view made for the phone: a file list, word highlights,\n"
+                "unchanged lines folded, side by side on a wide screen. With git arguments it shows\n"
+                "git diff with them; with - (or as termios-diff) it reads a unified diff from stdin\n"
+                "(at most 4 MiB are shown).\n");
+        return 0;
+    }
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "-") != 0) || stdin_fd < 0) {
+        diff_usage(stderr_fd, name);
+        return GUEST_EXIT_USAGE;
+    }
+    // Refused before anything is read or built.
+    if (guest_ui_busy()) {
+        dprintf(stderr_fd, "%s: another sheet is open; close it first\n", name);
+        return GUEST_EXIT_BUSY;
+    }
+    if (atomic_flag_test_and_set(&diff_running)) {
+        dprintf(stderr_fd, "%s: another termios diff is reading its input or showing its view\n", name);
+        return GUEST_EXIT_BUSY;
+    }
+    int status = diff_show(stdin_fd, stderr_fd, name);
+    atomic_flag_clear(&diff_running);
+    return status;
+}
+
+static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
+    __block NSData *page = nil;
+    @autoreleasepool {
+        // Up to the limit; a longer diff is cut at a line end and says so.
+        enum guest_read_end end;
+        NSMutableData *input = guest_read_stream(stdin_fd, DIFF_INPUT_LIMIT, DIFF_STALL_SECONDS, ^bool {
+            return guest_cancelled();
+        }, &end);
+        if (end == GUEST_READ_CANCELLED)
+            return 1;
+        if (end == GUEST_READ_STALLED) {
+            dprintf(stderr_fd, "%s: no input for %d seconds; nothing was shown\n", name, DIFF_STALL_SECONDS);
+            return GUEST_EXIT_TIMEOUT;
+        }
+        bool truncated = end == GUEST_READ_TRUNCATED;
+        if (truncated) {
+            const char *bytes = input.bytes;
+            size_t end = input.length;
+            while (end > 0 && bytes[end - 1] != '\n')
+                end--;
+            if (end == 0) {
+                dprintf(stderr_fd, "%s: more than 4 MiB without a line break; not a diff that can be shown\n", name);
+                return 1;
+            }
+            input.length = end;
+        }
+        NSString *diff = guest_utf8_lossy(input);
+        input = nil;
+        if ([diff stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
+            dprintf(stderr_fd, "%s: no changes\n", name);
+            return 0;
+        }
+        NSString *path = [NSBundle.mainBundle pathForResource:@"GuestDiffView" ofType:@"js"];
+        NSString *script = path != nil ? [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil]
+                : nil;
+        uint8_t random[18];
+        arc4random_buf(random, sizeof(random));
+        NSString *nonce = [[NSData dataWithBytes:random length:sizeof(random)] base64EncodedStringWithOptions:0];
+        // Only the theme is read on the main thread; the page is built here.
+        __block NSDictionary *theme = nil;
+        if (!guest_on_main(5, ^{
+            theme = diff_theme();
+        }) || theme == nil) {
+            dprintf(stderr_fd, "%s: the diff view is not available\n", name);
+            return 1;
+        }
+        page = guest_diff_page(script, diff, truncated, theme, nonce);
+        if (page == nil) {
+            dprintf(stderr_fd, "%s: the diff view is not available\n", name);
+            return 1;
+        }
+    }
+    __block UIColor *background = nil;
+    int status = guest_run_ui(0, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        TermiosDiffController *controller = [TermiosDiffController new];
+        controller.page = page;
+        page = nil;
+        NSString *color = UserPreferences.shared.palette.backgroundColor;
+        background = color != nil ? [[UIColor alloc] ish_initWithHexString:color] : nil;
+        controller.background = background ?: UIColor.systemBackgroundColor;
+        controller.finish = finish;
+        UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+        // Close only with the button, so the command always learns of it.
+        if (@available(iOS 13.0, *))
+            navigation.modalInPresentation = YES;
+        [presenter presentViewController:navigation animated:YES completion:nil];
+        return navigation;
+    }, NULL);
+    page = nil;
+    return status;
 }
 
 #endif

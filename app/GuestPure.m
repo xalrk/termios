@@ -6,9 +6,12 @@
 #import <Foundation/Foundation.h>
 #import <Security/SecBase.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #import "GuestPure.h"
@@ -445,7 +448,13 @@ enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, uns
     if (!regular || size > GUEST_MANAGED_READ_LIMIT || head == NULL)
         return GUEST_MANAGED_LEAVE;
     static const char marker[] = "Termios-managed", placeholder[] = "# Placeholder for the command";
+    // The clipboard commands as earlier versions installed them, before they
+    // carried the marker.
+    static const char old_clipboard[] = "#!/bin/sh\n# Clipboard commands of other systems, for programs and scripts"
+            " that call\n# them, on top of /dev/clipboard";
     if (length >= sizeof(placeholder) - 1 && memcmp(head, placeholder, sizeof(placeholder) - 1) == 0)
+        return GUEST_MANAGED_REPLACE;
+    if (length >= sizeof(old_clipboard) - 1 && memcmp(head, old_clipboard, sizeof(old_clipboard) - 1) == 0)
         return GUEST_MANAGED_REPLACE;
     size_t limit = length < GUEST_MANAGED_HEAD ? length : GUEST_MANAGED_HEAD;
     for (size_t i = 0; i + sizeof(marker) - 1 <= limit; i++) {
@@ -574,6 +583,393 @@ NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString
     if (keep != NULL)
         *keep = kept;
     return expired;
+}
+
+// --- Image conversion ---
+
+int guest_image_take_options(int argc, char **argv, const char *spec, struct guest_image_options *options,
+        NSString **error) {
+    *options = (struct guest_image_options) {GUEST_IMAGE_KEEP, 0, false};
+    bool jpeg = false, png = false;
+    int kept = 1;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--") == 0) {
+            while (i < argc)
+                argv[kept++] = argv[i++];
+            break;
+        }
+        const char *value = NULL;
+        if (strcmp(arg, "--jpeg") == 0) {
+            jpeg = true;
+            continue;
+        }
+        if (strcmp(arg, "--png") == 0) {
+            png = true;
+            continue;
+        }
+        if (strcmp(arg, "--strip-location") == 0) {
+            options->strip_location = true;
+            continue;
+        }
+        if (strcmp(arg, "--max-edge") == 0) {
+            if (i + 1 >= argc) {
+                *error = @"--max-edge needs a number of pixels";
+                return -1;
+            }
+            value = argv[++i];
+        } else if (strncmp(arg, "--max-edge=", 11) == 0) {
+            value = arg + 11;
+        }
+        if (value != NULL) {
+            char *end = NULL;
+            long edge = strtol(value, &end, 10);
+            if (end == value || *end != '\0' || edge < GUEST_IMAGE_EDGE_MIN || edge > GUEST_IMAGE_EDGE_MAX) {
+                *error = [NSString stringWithFormat:@"--max-edge takes %d to %d pixels", GUEST_IMAGE_EDGE_MIN,
+                        GUEST_IMAGE_EDGE_MAX];
+                return -1;
+            }
+            options->max_edge = edge;
+            continue;
+        }
+        argv[kept++] = argv[i];
+        // A short option's value stays with it.
+        if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-' && arg[2] == '\0' && spec != NULL) {
+            const char *letter = strchr(spec, arg[1]);
+            if (letter != NULL && letter[1] == ':' && i + 1 < argc)
+                argv[kept++] = argv[++i];
+        }
+    }
+    if (jpeg && png) {
+        *error = @"--jpeg and --png cannot be combined";
+        return -1;
+    }
+    options->format = jpeg ? GUEST_IMAGE_JPEG : png ? GUEST_IMAGE_PNG : GUEST_IMAGE_KEEP;
+    if (kept < argc)
+        argv[kept] = NULL;
+    return kept;
+}
+
+bool guest_image_options_active(const struct guest_image_options *options) {
+    return options->format != GUEST_IMAGE_KEEP || options->max_edge > 0 || options->strip_location;
+}
+
+void guest_image_scaled_size(double width, double height, long max_edge, double *out_width, double *out_height) {
+    double longer = MAX(width, height);
+    double scale = max_edge > 0 && longer > max_edge ? (double) max_edge / longer : 1;
+    *out_width = MAX(1, round(width * scale));
+    *out_height = MAX(1, round(height * scale));
+}
+
+enum guest_image_format guest_image_format_for_name(NSString *name) {
+    NSString *extension = name.pathExtension.lowercaseString;
+    if ([extension isEqualToString:@"jpg"] || [extension isEqualToString:@"jpeg"])
+        return GUEST_IMAGE_JPEG;
+    if ([extension isEqualToString:@"png"])
+        return GUEST_IMAGE_PNG;
+    return GUEST_IMAGE_KEEP;
+}
+
+NSString *guest_image_output_name(NSString *name, enum guest_image_format format) {
+    if (name.length == 0)
+        name = @"image";
+    if (format == GUEST_IMAGE_KEEP)
+        return name;
+    NSString *stem = name.pathExtension.length > 0 ? name.stringByDeletingPathExtension : name;
+    if (stem.length == 0 || [stem hasSuffix:@"/"])
+        stem = @"image";
+    return [stem stringByAppendingString:format == GUEST_IMAGE_JPEG ? @".jpg" : @".png"];
+}
+
+NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location) {
+    // Camera settings and capture times; nothing that names a person, a
+    // place or a device serial number.
+    static NSArray<NSString *> *exif_keys, *tiff_keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        exif_keys = @[@"DateTimeOriginal", @"DateTimeDigitized", @"OffsetTime", @"OffsetTimeOriginal",
+                @"OffsetTimeDigitized", @"SubsecTimeOriginal", @"SubsecTimeDigitized", @"ExposureTime", @"FNumber",
+                @"ExposureProgram", @"ISOSpeedRatings", @"ExposureBiasValue", @"MeteringMode", @"Flash",
+                @"FocalLength", @"FocalLenIn35mmFilm", @"WhiteBalance", @"LensMake", @"LensModel"];
+        tiff_keys = @[@"Make", @"Model", @"DateTime"];
+    });
+    NSMutableDictionary *safe = [NSMutableDictionary dictionary];
+    NSDictionary *exif = [properties[@"{Exif}"] isKindOfClass:NSDictionary.class] ? properties[@"{Exif}"] : nil;
+    NSMutableDictionary *exif_out = [NSMutableDictionary dictionary];
+    for (NSString *key in exif_keys) {
+        if (exif[key] != nil)
+            exif_out[key] = exif[key];
+    }
+    if (exif_out.count > 0)
+        safe[@"{Exif}"] = exif_out;
+    NSDictionary *tiff = [properties[@"{TIFF}"] isKindOfClass:NSDictionary.class] ? properties[@"{TIFF}"] : nil;
+    NSMutableDictionary *tiff_out = [NSMutableDictionary dictionary];
+    for (NSString *key in tiff_keys) {
+        if (tiff[key] != nil)
+            tiff_out[key] = tiff[key];
+    }
+    tiff_out[@"Orientation"] = @1;
+    safe[@"{TIFF}"] = tiff_out;
+    safe[@"Orientation"] = @1;
+    if (keep_location && [properties[@"{GPS}"] isKindOfClass:NSDictionary.class])
+        safe[@"{GPS}"] = properties[@"{GPS}"];
+    return safe;
+}
+
+// --- termios clipboard: types ---
+
+enum guest_clip_kind guest_clipboard_kind(const char *type, bool writing) {
+    if (type == NULL)
+        return GUEST_CLIP_UNKNOWN;
+    static const char *const text[] = {"text", "text/plain", "UTF8_STRING", "STRING", "TEXT", NULL};
+    for (const char *const *name = text; *name != NULL; name++) {
+        if (strcmp(type, *name) == 0)
+            return GUEST_CLIP_TEXT;
+    }
+    // text/plain;charset=utf-8, in any case and spacing.
+    if (strncasecmp(type, "text/plain;", 11) == 0) {
+        const char *p = type + 11;
+        while (*p == ' ')
+            p++;
+        if (strcasecmp(p, "charset=utf-8") == 0 || strcasecmp(p, "charset=utf8") == 0)
+            return GUEST_CLIP_TEXT;
+        return GUEST_CLIP_UNKNOWN;
+    }
+    if (strcmp(type, "image") == 0 || strcmp(type, "image/png") == 0)
+        return GUEST_CLIP_IMAGE;
+    if (writing && strncmp(type, "image/", 6) == 0 && type[6] != '\0')
+        return GUEST_CLIP_IMAGE;
+    return GUEST_CLIP_UNKNOWN;
+}
+
+NSArray<NSString *> *guest_clipboard_types(bool has_text, bool has_image) {
+    NSMutableArray *types = [NSMutableArray array];
+    if (has_text)
+        [types addObjectsFromArray:@[@"text/plain;charset=utf-8", @"text/plain"]];
+    if (has_image)
+        [types addObject:@"image/png"];
+    return types;
+}
+
+NSString *guest_image_magic(const unsigned char *b, size_t n) {
+    if (n >= 8 && memcmp(b, "\x89PNG\r\n\x1a\n", 8) == 0)
+        return @"image/png";
+    if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff)
+        return @"image/jpeg";
+    if (n >= 6 && (memcmp(b, "GIF87a", 6) == 0 || memcmp(b, "GIF89a", 6) == 0))
+        return @"image/gif";
+    if (n >= 4 && (memcmp(b, "II*\0", 4) == 0 || memcmp(b, "MM\0*", 4) == 0))
+        return @"image/tiff";
+    if (n >= 2 && b[0] == 'B' && b[1] == 'M')
+        return @"image/bmp";
+    if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0)
+        return @"image/webp";
+    if (n >= 12 && memcmp(b + 4, "ftyp", 4) == 0) {
+        if (memcmp(b + 8, "avif", 4) == 0 || memcmp(b + 8, "avis", 4) == 0)
+            return @"image/avif";
+        static const char *const brands[] = {"heic", "heix", "hevc", "heim", "heis", "mif1", "msf1", NULL};
+        for (const char *const *brand = brands; *brand != NULL; brand++) {
+            if (memcmp(b + 8, *brand, 4) == 0)
+                return @"image/heic";
+        }
+    }
+    return nil;
+}
+
+// --- termios diff ---
+
+NSString *guest_utf8_lossy(NSData *data) {
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (text != nil)
+        return text;
+    const unsigned char *b = data.bytes;
+    size_t n = data.length;
+    NSMutableData *clean = [NSMutableData dataWithCapacity:n + 16];
+    static const unsigned char replacement[] = {0xef, 0xbf, 0xbd};
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = b[i];
+        if (c < 0x80) {
+            [clean appendBytes:b + i length:1];
+            i++;
+            continue;
+        }
+        size_t length = (c >= 0xc2 && c <= 0xdf) ? 2 : (c >= 0xe0 && c <= 0xef) ? 3 : (c >= 0xf0 && c <= 0xf4) ? 4 : 0;
+        // The longest valid start of a sequence (a "maximal subpart", as
+        // the WHATWG decoder counts them) becomes one U+FFFD.
+        size_t k = 1;
+        while (length > 0 && k < length && i + k < n) {
+            unsigned char lower = 0x80, upper = 0xbf;
+            if (k == 1) {
+                if (c == 0xe0)
+                    lower = 0xa0;
+                else if (c == 0xed)
+                    upper = 0x9f;
+                else if (c == 0xf0)
+                    lower = 0x90;
+                else if (c == 0xf4)
+                    upper = 0x8f;
+            }
+            if (b[i + k] < lower || b[i + k] > upper)
+                break;
+            k++;
+        }
+        if (length > 0 && k == length) {
+            [clean appendBytes:b + i length:length];
+        } else {
+            [clean appendBytes:replacement length:sizeof(replacement)];
+            if (length == 0)
+                k = 1;
+        }
+        i += k;
+    }
+    return [[NSString alloc] initWithData:clean encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Appends JSON's UTF-8 with '<', '>', '&', U+2028 and U+2029 as \u escapes,
+// in one pass. Each appears in JSON only inside strings, where an escape
+// means the same character.
+static void append_json_for_html(NSMutableData *out, NSData *json) {
+    const unsigned char *b = json.bytes;
+    size_t n = json.length, start = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *escape = NULL;
+        size_t skip = 1;
+        if (b[i] == '<')
+            escape = "\\u003c";
+        else if (b[i] == '>')
+            escape = "\\u003e";
+        else if (b[i] == '&')
+            escape = "\\u0026";
+        else if (b[i] == 0xe2 && i + 2 < n && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)) {
+            escape = b[i + 2] == 0xa8 ? "\\u2028" : "\\u2029";
+            skip = 3;
+        }
+        if (escape == NULL)
+            continue;
+        [out appendBytes:b + start length:i - start];
+        [out appendBytes:escape length:6];
+        i += skip - 1;
+        start = i + 1;
+    }
+    [out appendBytes:b + start length:n - start];
+}
+
+NSData *guest_json_for_html(id object) {
+    if (![NSJSONSerialization isValidJSONObject:object])
+        return nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+    if (json == nil)
+        return nil;
+    NSMutableData *out = [NSMutableData dataWithCapacity:json.length + json.length / 8];
+    append_json_for_html(out, json);
+    return out;
+}
+
+static void append_text(NSMutableData *out, NSString *text) {
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+    [out appendData:bytes];
+}
+
+NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce) {
+    NSCharacterSet *base64 = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="];
+    if (script == nil || nonce.length < 16 || [nonce rangeOfCharacterFromSet:base64.invertedSet].location != NSNotFound ||
+            [script rangeOfString:@"</script" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [script rangeOfString:@"<!--"].location != NSNotFound)
+        return nil;
+    NSMutableData *page = nil;
+    @autoreleasepool {
+        NSData *json = [NSJSONSerialization isValidJSONObject:@{@"theme": theme ?: @{}}] ?
+                [NSJSONSerialization dataWithJSONObject:@{@"diff": diff ?: @"", @"truncated": @(truncated),
+                        @"theme": theme ?: @{}} options:NSJSONWritingSortedKeys error:nil] : nil;
+        if (json == nil)
+            return nil;
+        page = [NSMutableData dataWithCapacity:json.length + json.length / 8 + script.length + 1024];
+        append_text(page, [NSString stringWithFormat:@"<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-%@'; "
+                "style-src 'nonce-%@'; img-src 'none'; base-uri 'none'; form-action 'none'\">\n"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
+                "<title>Diff</title>\n</head><body>\n"
+                "<script type=\"application/json\" id=\"termios-diff-data\">", nonce, nonce]);
+        append_json_for_html(page, json);
+        append_text(page, [NSString stringWithFormat:@"</script>\n<script nonce=\"%@\">", nonce]);
+        append_text(page, script);
+        append_text(page, @"\nTermiosDiff.start(document);</script>\n</body></html>\n");
+    }
+    return page;
+}
+
+// --- Reading a stream with a stall limit ---
+
+NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (^cancelled)(void), enum guest_read_end *end) {
+    NSMutableData *data = [NSMutableData data];
+    char buffer[65536];
+    int idle = 0;
+    *end = GUEST_READ_EOF;
+    for (;;) {
+        struct pollfd ready = {fd, POLLIN, 0};
+        int polled = poll(&ready, 1, 1000);
+        if (polled < 0 && errno != EINTR)
+            break;
+        if (cancelled != NULL && cancelled()) {
+            *end = GUEST_READ_CANCELLED;
+            break;
+        }
+        if (polled <= 0) {
+            if (++idle >= stall_seconds) {
+                *end = GUEST_READ_STALLED;
+                break;
+            }
+            continue;
+        }
+        idle = 0;
+        ssize_t n = read(fd, buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        size_t room = limit - data.length;
+        [data appendBytes:buffer length:MIN((size_t) n, room)];
+        if ((size_t) n > room) {
+            *end = GUEST_READ_TRUNCATED;
+            break;
+        }
+    }
+    return data;
+}
+
+// --- The image slots ---
+
+bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket) {
+    if (limit > GUEST_IMAGE_QUEUE_MAX)
+        limit = GUEST_IMAGE_QUEUE_MAX;
+    if (queue->count >= limit)
+        return false;
+    *ticket = ++queue->next;
+    queue->waiting[queue->count++] = *ticket;
+    return true;
+}
+
+bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket) {
+    if (queue->held || queue->count == 0 || queue->waiting[0] != ticket)
+        return false;
+    guest_image_queue_leave(queue, ticket);
+    queue->held = true;
+    return true;
+}
+
+void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket) {
+    int kept = 0;
+    for (int i = 0; i < queue->count; i++) {
+        if (queue->waiting[i] != ticket)
+            queue->waiting[kept++] = queue->waiting[i];
+    }
+    queue->count = kept;
+}
+
+void guest_image_queue_release(struct guest_image_queue *queue) {
+    queue->held = false;
 }
 
 // --- termios secret set ---

@@ -6,7 +6,8 @@ exit statuses and cancellation rules are described.
 ## termios pick
 
 ```sh
-termios pick [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY
+termios pick [-v | -a] [-n COUNT] [-T SECONDS] [--jpeg | --png] [--max-edge PIXELS]
+             [--strip-location] DIRECTORY
 ```
 
 Shows the system photo picker and copies the photos (videos with `-v`, either
@@ -16,8 +17,106 @@ outside Termios and gives the app only what the user picks, so no photo
 library permission is involved. Prints `{"files": [...], "failed": N}` with
 the guest paths and the number of picked items that could not be copied;
 exits 1 when the picker is cancelled or none of the picked items could be
-copied. Picked photos keep their metadata, including the location where they
-were taken.
+copied. Without the options below, picked photos arrive exactly as stored,
+usually HEIC, with all their metadata, including the location where they were
+taken.
+
+| Option | Effect on each picked still image (videos are never changed) |
+|---|---|
+| `--jpeg`, `--png` | Converts it to JPEG (quality 0.85) or PNG, keeping the original name with the new extension. |
+| `--max-edge PIXELS` | Scales it down so the longer edge is at most `PIXELS` (16 to 16384); smaller images keep their size. |
+| `--strip-location` | Removes the location and other identifying metadata (below). |
+
+A converted or scaled image is written upright (the orientation is applied to
+the pixels) and keeps only its capture time and camera settings: no location
+unless it was asked for, no maker notes, comments, serial numbers or
+embedded thumbnails. Transparent parts become white in a JPEG. Images of
+more than 64 megapixels are not decoded, and an image written is at most 50
+megapixels.
+
+`--strip-location` alone never re-encodes. It copies the file with the same
+pixels and metadata, less the GPS position (in EXIF and XMP), the IPTC and
+XMP place names (city, state, country, sub-location and the IPTC Extension
+location structures), camera and lens serial numbers and the camera owner's
+name, then reads the copy back to check. A maker's own notes (Apple's
+MakerNote, for example) usually stay; they hold no GPS position. When ImageIO cannot
+copy a format that way, the file arrives unchanged instead. Tested with
+macOS's ImageIO, which iOS shares (`tests/guest-commands/image.m`): JPEG and
+HEIC lose all of these without re-encoding; PNG keeps its GPS and TIFF its
+serial numbers, so those arrive unchanged; formats ImageIO cannot write
+(WebP, camera RAW such as ProRAW DNG) always arrive unchanged. Images with
+several frames are copied the same way.
+
+Images ImageIO cannot read, images too large to decode, and files the
+location could not be removed from arrive unchanged; with any of these
+options the output lists them in `"unconverted": [{"name": ..., "reason":
+...}]`. For programs that cannot open HEIC, or that send images elsewhere,
+`--jpeg --max-edge 2048 --strip-location` is a good combination; large images
+are also slow to process under the interpreter.
+
+Without options `termios pick` behaves as before, so scripts that rely on the
+original files are not affected.
+
+### Shared photos and videos
+
+Files sent through the share sheet or dropped on the terminal land in
+`~/Inbox` and follow two settings in Settings > Shared Photos instead:
+
+- **Convert Shared Photos to JPEG** (off by default) converts still images as
+  `--jpeg` does.
+- **Remove Location from Shared Photos** (on by default, since a shared photo
+  is often passed on by a program without the user thinking of its location)
+  treats still images as `--strip-location` does. Images are recognised by
+  their extension or, without one, by their first bytes. Movies (QuickTime
+  and MPEG-4, the video half of a Live Photo included) are copied without
+  their location and other identifying metadata through AVFoundation's
+  pass-through export, which does not re-encode them.
+
+A movie's copy is read back, the file's and each track's metadata in every
+format AVFoundation reads, before it is used. When the location cannot be
+removed (a format that cannot be copied without re-encoding, a movie
+AVFoundation cannot export or whose copy still names a place, a folder or
+bundle, which is never changed, or another of the user's own image jobs
+still running after five seconds), the file is imported unchanged and the
+notice that reports the import says so. Movies are never converted to JPEG.
+
+## termios convert-image
+
+```sh
+termios convert-image [--jpeg | --png] [--max-edge PIXELS] [--strip-location] INPUT OUTPUT
+```
+
+Converts an image file already in the guest, natively and at full speed, with
+the same options and rules as `termios pick`. Without `--jpeg` or `--png`,
+an `OUTPUT` ending in `.jpg`, `.jpeg` or `.png` names the format, and other
+names keep the input's format; an option that disagrees with the extension
+is a usage error. `INPUT` and `OUTPUT` may be the same file: the new file is
+written beside `OUTPUT` and renamed over it, so a failed write leaves
+`OUTPUT` as it was. A symlink `OUTPUT` is written through in place, as `cp`
+does, and so is a file in a directory where nothing new may be created.
+
+The image is decoded inside the app, so only JPEG, PNG, HEIC/HEIF, GIF and
+WebP files are opened, checked by their first bytes and by ImageIO's reading
+of the type before anything is decoded; files are read up to 32 MiB; and
+images of more than 64 megapixels are refused.
+
+Image work that programs ask for (`convert-image`, `ocr`, `barcode` and the
+clipboard's images) runs one job at a time, holding its turn from before it
+reads its input until it has written its output, so the memory it takes is
+bounded whatever programs do. At most four more wait in line, first come,
+first served; further ones are refused at once with status 6. The user's own
+image work (shared and dropped files, `termios pick`) has a turn of its own
+and never waits behind programs.
+
+It needs the `vision` capability, like `ocr` and `barcode`, so turning Image
+recognition off in Settings > Permissions, or safe mode, stops it. Exits 1
+when the image cannot be read, converted or written, 2 for a usage error, 5
+when denied and 6 when too many image jobs are waiting.
+
+```sh
+termios convert-image IMG_0001.HEIC IMG_0001.jpg
+termios convert-image --max-edge 1600 --strip-location photo.jpg small.jpg
+```
 
 ## termios camera
 
@@ -68,8 +167,11 @@ and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
 language such as `en-US`. `barcode` prints each code's symbology and content.
 Boxes are fractions of the image, measured from the top left. This lets a
 program read a screenshot, for example one saved by `termios web snapshot`.
-Files are read up to 64 MiB; an image of more than 50 megapixels is decoded
-scaled down to about that size.
+Only JPEG, PNG, HEIC/HEIF, GIF and WebP files are opened, of at most 32 MiB
+and 64 megapixels; an image of more than 50 megapixels is decoded scaled down
+to about that size. Reading, decoding and recognition take the programs'
+image turn described under `termios convert-image` (status 6 when too many
+are waiting).
 
 ## termios record, termios listen, termios voices
 

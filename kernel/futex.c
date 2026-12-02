@@ -1,3 +1,5 @@
+#include <setjmp.h>
+#include "platform/native_fault.h"
 #include <poll.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -103,15 +105,33 @@ static void futex_put(struct futex *futex) {
     unlock(&futex_lock);
 }
 
+// Through user_read: under the memory lock, and with the recovery point
+// that turns a fault on a file mapping past its end into EFAULT.
 static int futex_load(struct futex *futex, dword_t *out) {
     assert(futex->mem == current->mem);
-    read_wrlock(&current->mem->lock);
-    dword_t *ptr = mem_ptr(current->mem, futex->addr, MEM_READ);
-    read_wrunlock(&current->mem->lock);
-    if (ptr == NULL)
-        return 1;
-    *out = *ptr;
-    return 0;
+    return user_read(futex->addr, out, sizeof(*out));
+}
+
+// The atomic operation of FUTEX_WAKE_OP on a host pointer to a guest word,
+// with a recovery point: the word may lie in a file mapping past the file's
+// end (kernel/user.c). Returns false if the access faulted.
+static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uint32_t arg, uint32_t *old) {
+    sigjmp_buf env;
+    sigjmp_buf *volatile saved = ish_user_copy_recovery;
+    if (sigsetjmp(env, 0) != 0) {
+        ish_user_copy_recovery = saved;
+        return false;
+    }
+    ish_user_copy_recovery = &env;
+    switch (op) {
+        case FUTEX_OP_SET: *old = __atomic_exchange_n(ptr, arg, __ATOMIC_SEQ_CST); break;
+        case FUTEX_OP_ADD: *old = __atomic_fetch_add(ptr, arg, __ATOMIC_SEQ_CST); break;
+        case FUTEX_OP_OR: *old = __atomic_fetch_or(ptr, arg, __ATOMIC_SEQ_CST); break;
+        case FUTEX_OP_ANDN: *old = __atomic_fetch_and(ptr, ~arg, __ATOMIC_SEQ_CST); break;
+        case FUTEX_OP_XOR: *old = __atomic_fetch_xor(ptr, arg, __ATOMIC_SEQ_CST); break;
+    }
+    ish_user_copy_recovery = saved;
+    return true;
 }
 
 static int futex_wait(addr_t uaddr, dword_t val, struct timespec *timeout) {
@@ -213,11 +233,9 @@ static int futex_wait(addr_t uaddr, dword_t val, struct timespec *timeout) {
                 if (sig_pending) { err = _EINTR; break; }
             }
             // Check value periodically (every ~100ms instead of every 10ms)
-            read_wrlock(&current->mem->lock);
-            dword_t *ptr = mem_ptr(current->mem, uaddr, MEM_READ);
-            read_wrunlock(&current->mem->lock);
-            if (ptr == NULL) { err = _EFAULT; break; }
-            if (*ptr != val) { err = 0; break; }
+            dword_t now;
+            if (user_read(uaddr, &now, sizeof(now))) { err = _EFAULT; break; }
+            if (now != val) { err = 0; break; }
         }
         current->blocking = false;
 
@@ -352,28 +370,16 @@ static int futex_wake_op(addr_t uaddr, dword_t wake_max1, addr_t uaddr2,
         read_wrunlock(&current->mem->lock);
         return _EFAULT;
     }
-    uint32_t oldval;
-    switch (op_code) {
-        case FUTEX_OP_SET:
-            oldval = __atomic_exchange_n(ptr, (uint32_t)oparg, __ATOMIC_SEQ_CST);
-            break;
-        case FUTEX_OP_ADD:
-            oldval = __atomic_fetch_add(ptr, (uint32_t)oparg, __ATOMIC_SEQ_CST);
-            break;
-        case FUTEX_OP_OR:
-            oldval = __atomic_fetch_or(ptr, (uint32_t)oparg, __ATOMIC_SEQ_CST);
-            break;
-        case FUTEX_OP_ANDN:
-            oldval = __atomic_fetch_and(ptr, (uint32_t)~oparg, __ATOMIC_SEQ_CST);
-            break;
-        case FUTEX_OP_XOR:
-            oldval = __atomic_fetch_xor(ptr, (uint32_t)oparg, __ATOMIC_SEQ_CST);
-            break;
-        default:
-            read_wrunlock(&current->mem->lock);
-            return _ENOSYS;
+    uint32_t oldval = 0;
+    if (op_code != FUTEX_OP_SET && op_code != FUTEX_OP_ADD && op_code != FUTEX_OP_OR &&
+            op_code != FUTEX_OP_ANDN && op_code != FUTEX_OP_XOR) {
+        read_wrunlock(&current->mem->lock);
+        return _ENOSYS;
     }
+    bool ok = futex_atomic_op(ptr, op_code, (uint32_t) oparg, &oldval);
     read_wrunlock(&current->mem->lock);
+    if (!ok)
+        return _EFAULT;
 
     int32_t sold = (int32_t)oldval;
     bool cmp_true;

@@ -113,7 +113,7 @@ targets) and `always`.
 | `clipboard.write` | `clipboard` | always | off | | Logged. |
 | `location` | `location` | off | session, always | | Separate from keep-alive. |
 | `keepalive` | `keepalive` | session | always, off | | |
-| `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. |
+| `preview.local` | `preview` | always | off | | Loopback hosts: 127.0.0.0/8, ::1, 0.0.0.0, localhost. Also `termios diff`, a sheet of local text, one at a time. |
 | `preview.remote` | `preview` | session | off | hosts: always, off | Every other host. |
 | `install.link` | `install-ipa` | ask | off | | Every install needs Face ID, Touch ID or the passcode; `always` does not exist. |
 | `automation` | `automation` | off | session | | Each session needs authentication. |
@@ -139,7 +139,7 @@ subcommand's review settles them:
 | `speech` | `listen` | ask | session, always, off | `termios listen` |
 | `record` | `record` | ask | session, always, off | `termios record` |
 | `download` | `download` | session | ask, off; hosts: always, off | `termios download`, per host of the canonical URL |
-| `vision` | `vision` | always | off | `termios ocr`, `termios barcode` |
+| `vision` | `vision` | always | off | `termios ocr`, `termios barcode`, `termios convert-image` (images are decoded inside the app) |
 | `torch` | `torch` | always | off | `termios torch` |
 | `brightness` | `brightness` | always | off | `termios brightness` |
 | `audio` | `audio` | always | off | `termios audio` |
@@ -473,6 +473,37 @@ Other ways a guest program names host paths:
 | `ioctl` | No realfs ioctl takes a path. |
 | Unix sockets | Bound to app-chosen names under `tmp`, never to guest-supplied host paths. |
 
+## The phone's device services
+
+With a loopback VPN on (SideStore's StosVPN or LocalDevVPN, as used by
+sideloading and debugging tools), the phone's own device services, such as
+`lockdownd` on TCP port 62078, become reachable from any app at the VPN's
+target address (10.7.0.1 by default, in 10.7.0.0/24). Guest sockets do not
+reach them: `connect` fails with `ECONNREFUSED`, as a rejecting firewall rule
+answers on Linux, and `sendto` or `sendmsg` with an address fails with
+`EPERM`, as for a datagram a local firewall rule drops. Refused, in
+`fs/net_policy.h`:
+
+| Destination | Refused |
+|---|---|
+| any address in 10.7.0.0/24 | while one of the phone's interfaces has an address in it (the VPN is on) |
+| port 62078 | on loopback (127.0.0.0/8, `::1`), the unspecified address, any link-local address (fe80::/10, 169.254.0.0/16), or any address of the phone's interfaces |
+
+IPv4-mapped IPv6 forms (`::ffff:10.7.0.1`) count as their IPv4 address. A
+socket connected while the VPN was off is checked again on each `write`,
+`send` or `sendmsg` without an address. If the phone's interface addresses
+cannot be read, the destination is refused. Other loopback and local network
+traffic is not affected. The switch is a C
+function, `sock_set_device_services_allowed(bool)` in `fs/sock.h`, off by
+default; a setting for it does not exist yet. Each refusal is logged as
+`NETPOLICY`. Native programs open their own sockets and are not covered.
+
+Sources for the addresses and the port: the defaults of SideStore's StosVPN
+(`StosVPN/ContentView.swift`: device 10.7.0.0, target 10.7.0.1, mask
+255.255.255.0), StikDebug's target address
+(`StikDebug/Device/DeviceConnectionContext.swift`), and the lockdown port in
+the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
+
 ## Impossible regardless of settings
 
 - A guest program changing the policy, safe mode or session grants.
@@ -503,10 +534,11 @@ Other ways a guest program names host paths:
   host never follows a symbolic link: every path is opened one directory at a
   time with `O_NOFOLLOW`, so a link swapped in after the guest resolved the
   path fails with `ELOOP` (tested in
-  `tests/arm64/upstream/guest-policy-fs.c`). Files folders mounted through
-  fakefs bind mounts (`termios files --in-place`) do not have this yet: the
-  host follows links inside the picked folder, and the read-only switch is
-  tied to the guest path of the mount.
+  `tests/arm64/upstream/guest-policy-fs.c`). Fakefs paths, Files folders
+  mounted through bind mounts (`termios files --in-place`) included, are
+  opened the same way; `rename` and `link` across a mounted folder's edge
+  fail with `EXDEV` (tested in `tests/arm64/fs/bind-links.c`). The read-only
+  switch is tied to the guest path of the mount.
 - A page in `termios web` can navigate by itself (links, redirects, scripts);
   the navigation goes through only to hosts already allowed. `termios
   download` follows redirects without asking.

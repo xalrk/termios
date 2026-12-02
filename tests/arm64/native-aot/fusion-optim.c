@@ -13,6 +13,7 @@ bool asbestos_should_trace_guest_pc(addr_t pc) { return false; }
 static unsigned misses;
 void *tlb_handle_miss(struct tlb *t, addr_t a, int type) { misses++; t->segfault_addr=a; return NULL; }
 bool __tlb_read_cross_page(struct tlb *t, addr_t a, char *out, unsigned n) { abort(); }
+bool ish_fetch_u32(const void *p, uint32_t *out) { memcpy(out, p, sizeof(*out)); return true; }
 static uint32_t page[2048] __attribute__((aligned(4096)));
 static struct tlb tlb;
 static struct mmu mmu;

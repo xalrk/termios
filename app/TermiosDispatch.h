@@ -1,6 +1,7 @@
 // The guest file /usr/local/bin/termios. The app runs its own subcommands
 // natively (termios_accept in GuestCommands.m); every other invocation runs
-// this script as an ordinary guest process: help, the self-test, and,
+// this script as an ordinary guest process: help, the self-test, termios diff
+// (which runs git, then the app's viewer termios-diff), and,
 // git-style, "termios SUB ARGS..." as the program termios-SUB from PATH.
 // That program gets no native privilege: it is the same exec a user typing
 // termios-SUB would make.
@@ -67,10 +68,39 @@ static const char termios_dispatch_body[] =
     "    echo 'termios SUBCOMMAND -h shows the options of a subcommand.'\n"
     "}\n"
     "\n"
+    "# termios diff: git diff runs here, as the user's own program; the app's\n"
+    "# viewer, termios-diff, gets only its output.\n"
+    "diff_view() {\n"
+    "    if [ $# -eq 1 ] && [ \"$1\" = - ]; then\n"
+    "        exec termios-diff\n"
+    "    fi\n"
+    "    case ${1-} in -h|--help) exec termios-diff --help ;; esac\n"
+    "    if ! command -v git > /dev/null 2>&1; then\n"
+    "        echo 'termios diff: git is not installed (apk add git); termios diff - reads a diff from stdin' >&2\n"
+    "        exit 127\n"
+    "    fi\n"
+    "    diff_file=$(mktemp \"${TMPDIR:-/tmp}/termios-diff.XXXXXX\") || exit 1\n"
+    "    # The file goes however the command ends, Ctrl-C included.\n"
+    "    trap 'rm -f \"$diff_file\"' EXIT\n"
+    "    trap 'exit 130' INT\n"
+    "    trap 'exit 143' TERM\n"
+    "    trap 'exit 129' HUP\n"
+    "    git --no-pager diff --no-color --no-ext-diff \"$@\" > \"$diff_file\"\n"
+    "    git_status=$?\n"
+    "    # 1 is git diff --exit-code finding differences.\n"
+    "    if [ \"$git_status\" -le 1 ]; then\n"
+    "        termios-diff < \"$diff_file\"\n"
+    "        view_status=$?\n"
+    "        [ \"$view_status\" -eq 0 ] || git_status=$view_status\n"
+    "    fi\n"
+    "    exit \"$git_status\"\n"
+    "}\n"
+    "\n"
     "case ${1-} in\n"
     "'') usage >&2; exit 2 ;;\n"
     "help|-h|--help) usage; exit 0 ;;\n"
     "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
+    "diff) shift; diff_view \"$@\" ;;\n"
     "-*|*/*) printf \"termios: '%s' is not a subcommand name\\n\" \"$1\" >&2; exit 2 ;;\n"
     "esac\n"
     "# An app subcommand reaches this script only when the app cannot run it.\n"

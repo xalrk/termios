@@ -21,7 +21,7 @@ static const char *const web_actions[] = {
     "hide", "close", "sessions", NULL,
 };
 
-static const char *const clipboard_actions[] = {"get", "set", NULL};
+static const char *const clipboard_actions[] = {"get", "set", "types", NULL};
 static const char *const download_actions[] = {"--list", "--collect", "--forget", NULL};
 
 static const struct guest_command_rule rules[] = {
@@ -44,6 +44,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("haptic", GUEST_CAP_HAPTIC),
     HANDLER("shortcut", NULL),
     HANDLER("preview", NULL),
+    // A sheet of the diff text the command was given, like a local preview.
+    DISPATCH("diff", GUEST_CAP_PREVIEW_LOOPBACK),
     HANDLER("install-ipa", NULL),
     ACTIONS("web", web_actions),
     DISPATCH("pick", GUEST_CAP_PHOTOS),
@@ -52,6 +54,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("contacts", GUEST_CAP_CONTACTS),
     DISPATCH("ocr", GUEST_CAP_VISION),
     DISPATCH("barcode", GUEST_CAP_VISION),
+    // The program's own files, decoded in the app like ocr and barcode.
+    DISPATCH("convert-image", GUEST_CAP_VISION),
     DISPATCH("record", GUEST_CAP_RECORD),
     DISPATCH("listen", GUEST_CAP_SPEECH),
     DISPATCH("torch", GUEST_CAP_TORCH),

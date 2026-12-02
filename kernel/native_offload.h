@@ -158,6 +158,14 @@ int native_offload_add(const char *spec);
 // Returns native host path, "[builtin]" for handler-only, or NULL.
 const char *native_offload_lookup(const char *guest_path);
 
+// The host path to give a native program for a guest path (absolute, or
+// relative to the current task's working directory), proven to lie inside
+// the guest's tree or a mounted folder without crossing a host link. A name
+// that does not exist yet gets its directory's host path with the name
+// appended. Returns 0 or a negative errno (see native_offload_policy.h for
+// how arguments use it).
+int native_offload_host_path(const char *guest_path, char *out, size_t out_size);
+
 // Exec-aware lookup: restrict ffmpeg/ffprobe to exact system bin paths and
 // honour packed-env opt-outs. Exec separately rejects generic shebang scripts.
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp,

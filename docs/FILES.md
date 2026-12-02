@@ -181,7 +181,7 @@ filesystem's metadata database, keyed by path:
 | Case | Follows the volume that holds the folder. FAT32, exFAT and case-insensitive APFS drives treat names that differ only in case as one file. |
 | Timestamps | Modification times set in the guest reach the file, with nanoseconds. |
 | Locks | `flock` locks are real locks on the file, also against other apps that use `flock`. POSIX record locks (`fcntl`) apply only between guest processes. |
-| Renames across the mount boundary | `rename` between a mount and the rest of the guest works when both are on the same volume and fails with `EXDEV` otherwise; `mv` then copies. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
+| Renames across the mount boundary | `rename` and `link` between a mount and the rest of the guest, or another mount, fail with `EXDEV`, as across file systems on Linux; `mv` then copies. A host link in the folder therefore never moves into the rest of the guest's tree. Renaming or removing a mount point, or renaming a directory that contains one, fails with `EBUSY`. |
 | Read-only mounts | Creating, writing, deleting, renaming, `chmod`, `chown` (also through a descriptor), setting times and making hard links to files on the mount fail with `EROFS`. Switching a mount to read-only applies to files opened afterwards: descriptors and shared mappings already open for writing keep working until closed. |
 
 `tests/mounts/run-mounts.sh` checks this behaviour on Linux with the same

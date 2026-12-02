@@ -17,7 +17,7 @@ if grep -q -- "-DISH_JIT=1" "$BUILD_DIR/compile_commands.json"; then HOST_DEFS+=
 libs=(-Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3)
 for fixture in proc-pid-lookup proc-open-locks proc-stat-locks; do
     wraps=()
-    if [ "$fixture" = proc-pid-lookup ]; then wraps=(-Wl,--wrap=pid_get_task); fi
+    if [ "$fixture" = proc-pid-lookup ]; then wraps=(-Wl,--wrap=pid_get_task -Wl,--wrap=pid_get_task_zombie); fi
     if [ "$fixture" = proc-stat-locks ]; then wraps=(-Wl,--wrap=pthread_mutex_lock); fi
     "${CC:-clang}" -O2 "${HOST_DEFS[@]}" -I"$PROJECT" -I"$BUILD_DIR" -pthread \
         "$HERE/$fixture.c" "${wraps[@]}" "${libs[@]}" -o "$TMP/$fixture"

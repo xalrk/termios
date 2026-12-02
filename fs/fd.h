@@ -55,6 +55,9 @@ struct fd {
             int domain;
             int type;
             int protocol;
+            // Connected to a destination fs/net_policy.h might refuse later
+            // (a loopback VPN turned on after connect): sends recheck it.
+            bool policy_recheck;
 
             // These are only used as strong references, to keep the inode
             // alive while there is a listener.
@@ -111,8 +114,9 @@ struct fd {
             int num;
         } devpts;
         struct {
-            struct tmp_dirent *dirent;
-            struct tmp_dirent *dir_pos;
+            struct tmp_inode *inode;
+            struct tmp_dirent *dir_pos; // last entry read (fs/tmp.c)
+            int flock;
         } tmpfs;
         void *fs_data;
     };

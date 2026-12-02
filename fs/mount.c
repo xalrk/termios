@@ -126,6 +126,7 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
         if (err < 0) {
             free((void *) new_mount->point);
             free((void *) new_mount->source);
+            free((void *) new_mount->info);
             free(new_mount);
             return err;
         }

@@ -24,6 +24,8 @@ static NSString *const kPreferenceThemeKey = @"ModernTheme";
 static NSString *const kPreferenceThemeChosenKey = @"Theme Chosen";
 static NSString *const kPreferenceAccentKey = @"Accent";
 static NSString *const kPreferenceDisableDimmingKey = @"Disable Dimming";
+static NSString *const kPreferenceConvertSharedPhotosKey = @"Convert Shared Photos";
+static NSString *const kPreferenceRemoveSharedPhotoLocationKey = @"Remove Shared Photo Location";
 NSString *const kPreferenceLaunchCommandKey = @"Init Command";
 NSString *const kPreferenceBootCommandKey = @"Boot Command";
 static NSString *const kPreferenceCursorStyleKey = @"Cursor Style";
@@ -184,6 +186,8 @@ bool (*user_default_guest_writable)(const char *name);
             kPreferenceHideExtraKeysWithExternalKeyboardKey: @(NO),
             kPreferenceOverrideControlSpaceKey: @(NO),
             kPreferenceDisableDimmingKey: @(NO),
+            kPreferenceConvertSharedPhotosKey: @(NO),
+            kPreferenceRemoveSharedPhotoLocationKey: @(YES),
             kPreferenceLaunchCommandKey: @[@"/bin/login", @"-f", @"root"],
             kPreferenceBootCommandKey: @[@"/sbin/init"],
             kPreferenceBlinkCursorKey: @(NO),
@@ -591,6 +595,23 @@ bool (*user_default_guest_writable)(const char *name);
 
 - (BOOL)validateShouldDisableDimming:(id *)value error:(NSError **)error {
     return [*value isKindOfClass:NSNumber.class];
+}
+
+// MARK: Shared photos
+- (BOOL)convertSharedPhotosToJPEG {
+    return [_defaults boolForKey:kPreferenceConvertSharedPhotosKey];
+}
+
+- (void)setConvertSharedPhotosToJPEG:(BOOL)convert {
+    [_defaults setBool:convert forKey:kPreferenceConvertSharedPhotosKey];
+}
+
+- (BOOL)removeLocationFromSharedPhotos {
+    return [_defaults boolForKey:kPreferenceRemoveSharedPhotoLocationKey];
+}
+
+- (void)setRemoveLocationFromSharedPhotos:(BOOL)remove {
+    [_defaults setBool:remove forKey:kPreferenceRemoveSharedPhotoLocationKey];
 }
 
 // MARK: launchCommand

@@ -18,8 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 #import "GuestCommandsSupport.h"
+#import "GuestImage.h"
 
-#define MEDIA_IMAGE_LIMIT ((size_t) 64 << 20)
 #define MEDIA_PICK_LIMIT 50
 // Larger images are decoded scaled down to this many pixels.
 #define MEDIA_PIXEL_LIMIT 50e6
@@ -119,7 +119,17 @@ API_AVAILABLE(ios(14.0))
 
 @end
 
+#define PICK_USAGE "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] [--jpeg | --png] [--max-edge PIXELS]\n" \
+        "       [--strip-location] DIRECTORY\n"
+
 static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
+    struct guest_image_options image = {0};
+    NSString *image_error = nil;
+    argc = guest_image_take_options(argc, argv, "van:T:", &image, &image_error);
+    if (argc < 0) {
+        dprintf(stderr_fd, "%s: %s\n" PICK_USAGE, name, image_error.UTF8String, name);
+        return GUEST_EXIT_USAGE;
+    }
     __block bool videos = false, any = false;
     __block long limit = 1;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
@@ -134,7 +144,7 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return false;
     }, positional);
     if (count != 1 || (videos && any)) {
-        dprintf(stderr_fd, "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY\n", name);
+        dprintf(stderr_fd, PICK_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     const char *directory = positional[0];
@@ -163,7 +173,9 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             return picker;
         }, NULL);
         NSMutableArray *written = [NSMutableArray array];
+        NSMutableArray *unconverted = [NSMutableArray array];
         NSString *error = nil;
+        bool convert = guest_image_options_active(&image);
         if (status == 0) {
             NSArray<NSURL *> *files;
             @synchronized (delegate.files) {
@@ -171,8 +183,37 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             }
             for (NSURL *file in files) {
                 NSString *original = [file.lastPathComponent substringFromIndex:MIN(37u, file.lastPathComponent.length)];
-                NSString *target = join_path(directory, unique_name(directory, original.length > 0 ? original : @"item"));
-                if (!guest_copy_into_guest(file, target.UTF8String, &error))
+                if (original.length == 0)
+                    original = @"item";
+                NSURL *source = file;
+                // Still images are converted when asked; videos never are.
+                if (convert && guest_image_is_still(file)) {
+                    @autoreleasepool {
+                        enum guest_image_format format = GUEST_IMAGE_KEEP;
+                        NSString *failure = nil;
+                        // The user's own pick: the user slot, never behind
+                        // Linux programs' image work.
+                        enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_USER, 0);
+                        NSData *data = nil;
+                        if (slot == GUEST_IMAGE_SLOT_TAKEN) {
+                            data = guest_image_process_file(file, &image, &format, &failure);
+                            guest_image_slot_release(GUEST_IMAGE_WORK_USER);
+                        } else {
+                            failure = @(guest_image_slot_failure(slot));
+                        }
+                        NSURL *converted = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+                                [@"converted-" stringByAppendingString:guest_image_output_name(original, format)]];
+                        if (data != nil && [data writeToURL:converted atomically:NO]) {
+                            source = converted;
+                            original = guest_image_output_name(original, format);
+                        } else if (failure != nil || data != nil) {
+                            [unconverted addObject:@{@"name": original,
+                                    @"reason": failure ?: @"the converted copy could not be saved"}];
+                        }
+                    }
+                }
+                NSString *target = join_path(directory, unique_name(directory, original));
+                if (!guest_copy_into_guest(source, target.UTF8String, &error))
                     break;
                 [written addObject:target];
             }
@@ -183,7 +224,10 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             return 1;
         }
         if (status == 0) {
-            guest_print_json(stdout_fd, @{@"files": written, @"failed": @(delegate.failed)});
+            NSMutableDictionary *result = [@{@"files": written, @"failed": @(delegate.failed)} mutableCopy];
+            if (convert)
+                result[@"unconverted"] = unconverted;
+            guest_print_json(stdout_fd, result);
             if (written.count == 0 && delegate.selected > 0) {
                 dprintf(stderr_fd, "%s: none of the picked items could be copied\n", name);
                 return 1;
@@ -518,39 +562,45 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
 
 // --- termios ocr, termios barcode ---
 
-// Images above MEDIA_PIXEL_LIMIT (a small file can describe a huge image)
-// are decoded as an upright thumbnail of about that many pixels instead.
+// A guest image file for Vision: only the formats GuestImage.h opens for
+// guest bytes, no more than GUEST_IMAGE_DECODE_PIXEL_LIMIT pixels, decoded
+// upright and scaled to at most MEDIA_PIXEL_LIMIT. The caller holds the
+// decode limiter.
 static UIImage *guest_image(const char *path, NSString **error) {
-    NSData *data = guest_read_file(path, MEDIA_IMAGE_LIMIT, error);
+    NSData *data = guest_read_file(path, GUEST_IMAGE_INPUT_LIMIT, error);
     if (data == nil)
         return nil;
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef) data, NULL);
-    NSDictionary *properties = source != NULL ?
-            CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL)) : nil;
+    NSString *failure = nil;
+    CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, &failure);
+    if (source == NULL) {
+        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), failure];
+        return nil;
+    }
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     double width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
     double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
-    if (source != NULL && width * height > MEDIA_PIXEL_LIMIT) {
-        double side = MAX(width, height) * sqrt(MEDIA_PIXEL_LIMIT / (width * height));
-        CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
-            (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(floor(side)),
-        });
+    if (!(width > 0 && height > 0) || width * height > GUEST_IMAGE_DECODE_PIXEL_LIMIT) {
         CFRelease(source);
-        if (thumbnail == NULL) {
-            *error = [NSString stringWithFormat:@"%@: the image is too large to decode", guest_string(path)];
-            return nil;
-        }
-        UIImage *scaled = [UIImage imageWithCGImage:thumbnail];
-        CGImageRelease(thumbnail);
-        return scaled;
+        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), width > 0 && height > 0 ?
+                @"too many pixels to decode" : @"the image has no size"];
+        return nil;
     }
-    if (source != NULL)
-        CFRelease(source);
-    UIImage *image = [UIImage imageWithData:data];
-    if (image == nil || image.CGImage == NULL)
-        *error = [NSString stringWithFormat:@"%@: not an image", guest_string(path)];
-    return image.CGImage != NULL ? image : nil;
+    double side = MAX(width, height);
+    if (width * height > MEDIA_PIXEL_LIMIT)
+        side *= sqrt(MEDIA_PIXEL_LIMIT / (width * height));
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
+        (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(floor(side)),
+    });
+    CFRelease(source);
+    if (image == NULL) {
+        *error = [NSString stringWithFormat:@"%@: the image cannot be decoded", guest_string(path)];
+        return nil;
+    }
+    UIImage *result = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+    return result;
 }
 
 static NSDictionary *box_json(CGRect box) {
@@ -576,6 +626,9 @@ static NSArray *barcodes_in(CGImageRef image, CGImagePropertyOrientation orienta
     return codes;
 }
 
+static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
+        const char *name);
+
 static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name, bool barcode) {
     __block bool fast = false;
     __block NSString *language = nil;
@@ -591,9 +644,25 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
         dprintf(stderr_fd, barcode ? "usage: %s IMAGE\n" : "usage: %s [-f] [-l LANGUAGE] IMAGE\n", name);
         return GUEST_EXIT_USAGE;
     }
+    // Reading, decoding and recognition hold the guest image slot: the
+    // decoded image is in memory until recognition ends, so releasing the
+    // slot earlier would let decoded images pile up. The user's own imports
+    // have a slot of their own and never wait for this.
+    enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+    }
+    int status = ocr_run(positional[0], fast, language, barcode, stdout_fd, stderr_fd, name);
+    guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+    return status;
+}
+
+static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
+        const char *name) {
     @autoreleasepool {
         NSString *error = nil;
-        UIImage *image = guest_image(positional[0], &error);
+        UIImage *image = guest_image(path, &error);
         if (image == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
@@ -637,14 +706,102 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
     }
 }
 
+// --- termios convert-image ---
+
+#define CONVERT_USAGE "usage: %s [--jpeg | --png] [--max-edge PIXELS] [--strip-location] INPUT OUTPUT\n"
+
+static int convert_image_run(char **positional, bool from_name, enum guest_image_format named,
+        struct guest_image_options *options_in, int stderr_fd, const char *name);
+
+static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
+    struct guest_image_options options = {0};
+    NSString *error = nil;
+    argc = guest_image_take_options(argc, argv, "", &options, &error);
+    char *positional[argc > 0 ? argc : 1];
+    int count = argc < 0 ? -1 : guest_parse_options(argc, argv, "", ^bool(char option, const char *value) {
+        return false;
+    }, positional);
+    if (count != 2) {
+        if (error != nil)
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        dprintf(stderr_fd, CONVERT_USAGE, name);
+        return GUEST_EXIT_USAGE;
+    }
+    // The output's extension names the format when no option does.
+    enum guest_image_format named = guest_image_format_for_name(guest_string(positional[1]));
+    bool from_name = options.format == GUEST_IMAGE_KEEP && named != GUEST_IMAGE_KEEP;
+    if (options.format == GUEST_IMAGE_KEEP)
+        options.format = named;
+    else if (named != GUEST_IMAGE_KEEP && named != options.format) {
+        dprintf(stderr_fd, "%s: %s does not end in .%s\n", name, positional[1],
+                options.format == GUEST_IMAGE_JPEG ? "jpg" : "png");
+        return GUEST_EXIT_USAGE;
+    }
+    // The slot is taken before the input is read, so waiting callers hold
+    // no image bytes.
+    enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+    }
+    int status = convert_image_run(positional, from_name, named, &options, stderr_fd, name);
+    guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+    return status;
+}
+
+static int convert_image_run(char **positional, bool from_name, enum guest_image_format named,
+        struct guest_image_options *options_in, int stderr_fd, const char *name) {
+    struct guest_image_options options = *options_in;
+    NSString *error = nil, *failure = nil;
+    @autoreleasepool {
+        NSData *input = guest_read_file(positional[0], GUEST_IMAGE_INPUT_LIMIT, &error);
+        if (input == nil) {
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            return GUEST_EXIT_USAGE;
+        }
+        CGImageSourceRef source = guest_image_open_data(input, GUEST_IMAGE_FROM_GUEST, &failure);
+        if (source == NULL) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
+            return 1;
+        }
+        // An OUTPUT named like the input's own format is no conversion.
+        CFStringRef type = CGImageSourceGetType(source);
+        if (from_name && type != NULL && CFEqual(type, named == GUEST_IMAGE_PNG ? CFSTR("public.png") : CFSTR("public.jpeg")))
+            options.format = GUEST_IMAGE_KEEP;
+        enum guest_image_format written;
+        NSData *output = guest_image_process(source, &options, &written, &failure);
+        CFRelease(source);
+        if (output == nil && failure != nil) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], failure.UTF8String);
+            return 1;
+        }
+        // Nothing asked for that changes the image: OUTPUT is a copy.
+        if (output == nil)
+            output = input;
+        if (options.format == GUEST_IMAGE_KEEP && written != GUEST_IMAGE_KEEP)
+            dprintf(stderr_fd, "%s: this format cannot be written; wrote JPEG\n", name);
+        // Written beside OUTPUT and renamed over it, so a failed write
+        // (a full disk) leaves OUTPUT as it was, even when it is INPUT.
+        if (!guest_replace_file(positional[1], output, &error)) {
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // --- Entry points ---
 
 int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY\n"
-                "Copies photos (or videos with -v, either with -a) the user picks into DIRECTORY.\n", name);
+        dprintf(stdout_fd, PICK_USAGE
+                "Copies photos (or videos with -v, either with -a) the user picks into DIRECTORY.\n"
+                "  --jpeg, --png      convert each still image to JPEG or PNG, upright\n"
+                "  --max-edge PIXELS  scale images down so the longer edge is at most PIXELS\n"
+                "  --strip-location   remove the location (GPS) from images\n"
+                "Without these options the files arrive exactly as stored, with all metadata.\n", name);
         return 0;
     }
     return pick_main(argc, argv, stdout_fd, stderr_fd, name);
@@ -690,6 +847,22 @@ int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         return 0;
     }
     return ocr_main(argc, argv, stdout_fd, stderr_fd, name, false);
+}
+
+int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, CONVERT_USAGE
+                "Converts an image file (JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP) on the device.\n"
+                "  --jpeg, --png      write JPEG or PNG; otherwise OUTPUT's extension decides,\n"
+                "                     and other names keep the input's format\n"
+                "  --max-edge PIXELS  scale down so the longer edge is at most PIXELS\n"
+                "  --strip-location   remove the location (GPS)\n"
+                "A converted image is upright and keeps only capture time and camera settings.\n", name);
+        return 0;
+    }
+    return convert_image_main(argc, argv, stdout_fd, stderr_fd, name);
 }
 
 int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
