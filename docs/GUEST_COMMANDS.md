@@ -15,7 +15,7 @@ termios SUBCOMMAND -h         # options of a subcommand
 
 Any other subcommand runs, git-style, the guest program `termios-NAME` found
 on `PATH`: `termios setup`, `termios remote`, `termios mcp`, `termios jit`,
-`termios bus`, `termios ssh-agent`, `termios busy`, `termios wake-lock` and
+`termios bus`, `termios ssh-agent`, `termios sshd`, `termios session`, `termios busy`, `termios wake-lock` and
 `termios wake-unlock` are such programs, and `termios help` lists the ones
 installed. The program runs as an ordinary guest process with the arguments
 and exit status unchanged; it gains nothing from being started through
@@ -95,6 +95,7 @@ The subcommands are described on one page per area:
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
 | [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
+| [Log in from another computer](INBOUND_ACCESS.md) | `sshd`, `session` |
 
 The sections below link each subcommand to its page.
 
