@@ -6,7 +6,7 @@
 
 struct test_provider_stats {
     atomic_int opened, closed, peer_gone, canceled, timeouts, eagain;
-    atomic_int suspends, resumes, policy_calls;
+    atomic_int suspends, resumes, policy_calls, sync_decisions;
 };
 extern struct test_provider_stats test_stats;
 

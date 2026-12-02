@@ -145,9 +145,14 @@ subcommand's review settles them:
 | `audio` | `audio` | always | off | `termios audio` |
 | `sensor` | `sensor` | session | ask, always, off | `termios sensor` |
 | `network` | `network` | always | off | `termios network` |
+| `ssh.sign` | `ssh` | ask | off | host bus `ssh-agent sign` ([host bus](HOST_BUS.md#ssh-key-agent)) |
+| `ssh.key` | `ssh` | ask | off | `termios ssh-key create`, `policy`, `delete` |
 
 For these, `always` on a capability whose default is not `always` needs
-authentication, and the prompt offers "Allow for this session".
+authentication, and the prompt offers "Allow for this session". `ssh.sign`
+and `ssh.key` have no `session` or `always`: every signature and every key
+change shows the prompt, and `ssh.key` also needs device owner
+authentication.
 
 Commands whose system picker, sheet or the user's own choice is the consent,
 and newer actions:

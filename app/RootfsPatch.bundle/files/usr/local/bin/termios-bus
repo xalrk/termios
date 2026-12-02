@@ -1,0 +1,15 @@
+#!/bin/sh
+# Termios-managed: the host bus client (docs/HOST_BUS.md). Runs the compiled
+# client from /usr/local/libexec/termios-bus, building it first when a C
+# compiler is installed; without one, list and call use the shell client.
+bin=/usr/local/libexec/termios-bus/termios-bus
+if [ ! -x "$bin" ] && command -v cc >/dev/null 2>&1; then
+    termios-bus-build >&2 || true
+fi
+[ -x "$bin" ] && exec "$bin" "$@"
+case "${1:-}" in
+    list|call)
+        [ "${2:-}" = -b ] || exec /bin/sh /usr/local/share/termios-bus/termios-bus.sh "$@" ;;
+esac
+echo "termios bus: this needs the compiled client: apk add build-base && termios bus-build" >&2
+exit 69

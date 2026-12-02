@@ -174,8 +174,72 @@
 			<key>src</key>
 			<string>files/etc/profile.d/termios-terminal.sh</string>
 		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-bus</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-bus</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-ssh-agent</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-ssh-agent</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-bus-build</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-bus-build</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/share/termios-bus/termios-bus.sh</string>
+			<key>src</key>
+			<string>files/usr/local/share/termios-bus/termios-bus.sh</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/src/termios-bus/termios-bus.c</string>
+			<key>src</key>
+			<string>files/usr/local/src/termios-bus/termios-bus.c</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/src/termios-bus/termios-ssh-agent.c</string>
+			<key>src</key>
+			<string>files/usr/local/src/termios-bus/termios-ssh-agent.c</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/src/termios-bus/termios_bus.h</string>
+			<key>src</key>
+			<string>files/usr/local/src/termios-bus/termios_bus.h</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/include/termios_bus.h</string>
+			<key>src</key>
+			<string>files/usr/local/src/termios-bus/termios_bus.h</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
 	</array>
 	<key>version</key>
-	<integer>14</integer>
+	<integer>15</integer>
 </dict>
 </plist>

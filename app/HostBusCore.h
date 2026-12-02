@@ -1,0 +1,90 @@
+// Platform-free parts of the app's host-bus integration, unit-tested on any
+// host (tests/arm64/hostbus/app-core-unit.c): the table that maps each
+// (service, method) to a broker capability, SSH key and signature encodings,
+// SHA-256 fingerprints and the per-key approval policy. See docs/HOST_BUS.md.
+#ifndef HOSTBUS_CORE_H
+#define HOSTBUS_CORE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// --- Policy table ---
+
+enum hb_rule_kind {
+    HB_RULE_ALLOW, // no broker request: the method exposes nothing private
+    HB_RULE_ASK,   // ask the broker for the capability (it may prompt)
+};
+
+struct hb_rule {
+    const char *service;
+    const char *method;     // "method" or "method/request" for requests on a stream
+    const char *capability; // broker capability id for HB_RULE_ASK
+    enum hb_rule_kind kind;
+    const char *plain;      // what the program asks for, in plain words, for prompts
+};
+
+// The rule for a call, open or request; NULL (deny) for anything unknown.
+const struct hb_rule *hb_policy_rule(const char *service, const char *method, const char *request);
+// A service's description in plain words, or NULL when unknown.
+const char *hb_service_plain(const char *service);
+
+// --- Hashes and text encodings ---
+
+void hb_sha256(const void *data, size_t len, uint8_t out[32]);
+// Standard base64. Returns the length written (without the NUL), or 0 when
+// cap is too small.
+size_t hb_base64(const uint8_t *in, size_t len, char *out, size_t cap, bool pad);
+// "SHA256:" and the unpadded base64 of the digest, as ssh-keygen -l prints.
+#define HB_FINGERPRINT_SIZE 52
+void hb_fingerprint(const uint8_t *blob, size_t len, char out[HB_FINGERPRINT_SIZE]);
+
+// --- SSH keys and signatures ---
+
+// ecdsa-sha2-nistp256 public key blob from a 65-byte uncompressed point
+// (what SecKeyCopyExternalRepresentation returns for a P-256 public key).
+// Returns the length, or 0 when the point is not uncompressed.
+#define HB_P256_BLOB_SIZE 104
+size_t hb_p256_blob(const uint8_t *point, size_t point_len, uint8_t out[HB_P256_BLOB_SIZE]);
+
+// ECDSA signature in DER (X9.62, what SecKeyCreateSignature returns) to the
+// SSH signature blob: string algorithm, string (mpint r, mpint s).
+// 0, or -1 when der is malformed or out too small.
+int hb_ecdsa_der_to_ssh(const uint8_t *der, size_t der_len, const char *algorithm,
+        uint8_t *out, size_t cap, size_t *out_len);
+// The inner (mpint r, mpint s) of an SSH ECDSA signature back to DER, for
+// verification with SecKeyVerifySignature. 0 or -1.
+int hb_ecdsa_ssh_to_der(const uint8_t *inner, size_t inner_len, uint8_t *der, size_t cap, size_t *der_len);
+
+struct hb_ssh_pubkey {
+    char type[40];     // "ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa", ...
+    const uint8_t *a;  // ed25519: the key; ecdsa: the point; rsa: e
+    size_t a_len;
+    const uint8_t *b;  // rsa: n
+    size_t b_len;
+    char curve[16];    // ecdsa: "nistp256" and so on
+};
+// 0, or -1 for a malformed or unknown blob.
+int hb_ssh_parse_pubkey(const uint8_t *blob, size_t len, struct hb_ssh_pubkey *out);
+// PKCS#1 RSAPublicKey DER (SEQUENCE of INTEGER n, INTEGER e) from the SSH
+// mpints, for SecKeyCreateWithData. 0, or -1 when out is too small.
+int hb_rsa_public_der(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len,
+        uint8_t *out, size_t cap, size_t *out_len);
+// Splits an SSH signature blob into algorithm name and signature bytes.
+int hb_ssh_parse_signature(const uint8_t *blob, size_t len, char *algorithm, size_t cap,
+        const uint8_t **sig, size_t *sig_len);
+
+// --- Keys and their approval policy ---
+
+// Key names: 1 to 32 characters of [A-Za-z0-9._-], not starting with "." or "-".
+bool hb_key_name_valid(const char *name);
+
+// Per-key policy text: "ask" (every signature asks: a consent tap, then the
+// system's biometric or passcode prompt) or "window:N" (after one approval,
+// signatures with this key need no further prompt for N minutes, 1 to 5:
+// the evaluated authentication context is reused, then invalidated).
+#define HB_WINDOW_MAX_MINUTES 5
+int hb_key_policy_parse(const char *text, unsigned *minutes);
+void hb_key_policy_format(unsigned minutes, char *out, size_t cap);
+
+#endif

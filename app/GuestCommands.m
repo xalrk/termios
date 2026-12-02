@@ -85,7 +85,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
-        @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1,
+        @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1, @"ssh-key": @1,
     };
 }
 
@@ -142,6 +142,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"export": @[@"--to-files", @"-T", @"--"],
         @"quicklook": @[@"-T", @"--"],
         @"permissions": @[@"show", @"open", @"test"],
+        @"ssh-key": @[@"create", @"list", @"public", @"policy", @"delete", @"--approve-for", @"--biometry-only", @"--json"],
     };
 }
 
@@ -209,6 +210,7 @@ static const struct {
     {"export", guest_export_main, "save copies of files to a place the user picks in Files"},
     {"quicklook", guest_quicklook_main, "preview files with Quick Look"},
     {"permissions", guest_permissions_main, "print what programs may do, or open the permission settings"},
+    {"ssh-key", guest_ssh_key_main, "create, list or delete SSH keys kept in the Secure Enclave"},
 };
 
 // Reached only for the app's own subcommands: termios_accept declines every

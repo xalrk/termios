@@ -53,6 +53,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_ssh_key_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd); // HostBusAgent.m
 // Offers a temporary copy (from guest_copy_to_temporary) to another app, as
 // termios open-in does; the copy is removed afterwards.
 int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name);

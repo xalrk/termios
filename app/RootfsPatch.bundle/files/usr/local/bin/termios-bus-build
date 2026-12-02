@@ -1,0 +1,17 @@
+#!/bin/sh
+# Termios-managed: builds the host bus client and the SSH agent shim from the
+# sources the app installs in /usr/local/src/termios-bus, with the guest's own
+# compiler (apk add build-base). Rerun after a Termios update.
+set -eu
+src=${TERMIOS_BUS_SRC:-/usr/local/src/termios-bus}
+out=${TERMIOS_BUS_LIBEXEC:-/usr/local/libexec/termios-bus}
+if ! command -v cc >/dev/null 2>&1; then
+    echo "termios bus-build: no C compiler; install one with: apk add build-base" >&2
+    exit 69
+fi
+mkdir -p "$out"
+for p in termios-bus termios-ssh-agent; do
+    cc -O2 -Wall -I"$src" -o "$out/$p.new" "$src/$p.c"
+    mv "$out/$p.new" "$out/$p"
+done
+echo "termios bus-build: built $out/termios-bus and $out/termios-ssh-agent"

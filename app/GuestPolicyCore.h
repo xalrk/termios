@@ -71,6 +71,9 @@ enum guest_capability {
     // A switch for the kernel's socket policy: guest connections to the
     // phone's own device services (fs/net_policy.h). Never asked at a request.
     GUEST_CAP_DEVICE_SERVICES,
+    // Host bus SSH agent (docs/HOST_BUS.md): never session or always.
+    GUEST_CAP_SSH_SIGN,
+    GUEST_CAP_SSH_KEY,
     GUEST_CAP_COUNT,
 };
 

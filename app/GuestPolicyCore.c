@@ -165,6 +165,18 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "file could then do what a development tool on a computer can, such as installing apps or attaching a "
         "debugger.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
+    // The host bus SSH agent (docs/HOST_BUS.md). Off until the user turns
+    // them on, with authentication; never session or always, since Face ID is
+    // passive and the tap on Allow is the consent for each signature.
+    [GUEST_CAP_SSH_SIGN] = {"ssh.sign", "ssh", "Sign in with SSH keys",
+        "Programs ask to sign in to servers, or sign commits, with an SSH key kept in the Secure Enclave. "
+        "Each signature asks here, then needs Face ID, Touch ID or the passcode, unless the key's own "
+        "approval window is open. A program allowed to sign can log in to every server that trusts the key.",
+        GUEST_LEVEL_OFF, OFF_ASK, .flash = true},
+    [GUEST_CAP_SSH_KEY] = {"ssh.key", "ssh", "Manage SSH keys",
+        "Programs create SSH keys in the Secure Enclave, change how often a key asks, or delete a key, "
+        "which cannot be undone.",
+        GUEST_LEVEL_OFF, OFF_ASK, .auth_every_use = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

@@ -41,6 +41,7 @@
 #import "KeepAlive.h"
 #import "FsnotifyBackend.h"
 #import "GuestPolicy.h"
+#import "HostBus.h"
 #import "NativeProgram.h"
 #import "SelfTest.h"
 #endif
@@ -219,6 +220,9 @@ static int bootError;
     if (err != 0)
         return err;
     generic_mknodat(AT_PWD, "/dev/location", S_IFCHR|0666, dev_make(DYN_DEV_MAJOR, DEV_LOCATION_MINOR));
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+    host_bus_app_init(); // /dev/termios-bus, its policy and providers (docs/HOST_BUS.md)
+#endif
 
     do_mount(&procfs, "proc", "/proc", "", 0);
     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);

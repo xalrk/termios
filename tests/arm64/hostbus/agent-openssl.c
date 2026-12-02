@@ -9,9 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <openssl/core_names.h>
-#include <openssl/ecdsa.h>
 #include <openssl/evp.h>
-#include "tests/arm64/hostbus/agent-proto.h"
+#include "tests/arm64/hostbus/agent-service.h"
+#include "app/HostBusCore.h"
 
 struct soft_key {
     struct agent_key pub;
@@ -47,22 +47,9 @@ static int key_sign(void *ctx, size_t i, const uint8_t *data, size_t len, uint32
             EVP_DigestSign(md, der, &der_len, data, len) != 1)
         goto out;
     if (k->ecdsa) {
-        const uint8_t *p = der;
-        ECDSA_SIG *sig = d2i_ECDSA_SIG(NULL, &p, (long) der_len);
-        if (sig == NULL)
+        // The app's conversion (app/HostBusCore.c), so the login test covers it.
+        if (hb_ecdsa_der_to_ssh(der, der_len, "ecdsa-sha2-nistp256", out, cap, out_len) < 0)
             goto out;
-        const BIGNUM *r, *s;
-        ECDSA_SIG_get0(sig, &r, &s);
-        uint8_t rb[33], sb[33], inner[80];
-        int rl = BN_bn2bin(r, rb), sl = BN_bn2bin(s, sb);
-        size_t il = ssh_put_mpint(inner, rb, (size_t) rl);
-        il += ssh_put_mpint(inner + il, sb, (size_t) sl);
-        ECDSA_SIG_free(sig);
-        if (cap < 4 + 19 + 4 + il)
-            goto out;
-        size_t o = ssh_put_string(out, "ecdsa-sha2-nistp256", 19);
-        o += ssh_put_string(out + o, inner, il);
-        *out_len = o;
     } else {
         if (der_len != 64 || cap < 4 + 11 + 4 + 64)
             goto out;
@@ -76,10 +63,32 @@ out:
     return err;
 }
 
+// Ed25519 host keys only: the CI sshd uses one.
+static int verify_host(void *ctx, const struct agent_session_bind *sb) {
+    (void) ctx;
+    struct hb_ssh_pubkey k;
+    char alg[40];
+    const uint8_t *sig;
+    size_t sig_len;
+    if (hb_ssh_parse_pubkey(sb->host_key, sb->host_key_len, &k) < 0 ||
+            hb_ssh_parse_signature(sb->signature, sb->signature_len, alg, sizeof(alg), &sig, &sig_len) < 0)
+        return 0;
+    if (strcmp(k.type, "ssh-ed25519") != 0 || strcmp(alg, "ssh-ed25519") != 0)
+        return -1;
+    EVP_PKEY *pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, k.a, k.a_len);
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    int ok = pkey && md && EVP_DigestVerifyInit(md, NULL, NULL, NULL, pkey) == 1 &&
+            EVP_DigestVerify(md, sig, sig_len, sb->session_id, sb->session_id_len) == 1;
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_free(pkey);
+    return ok ? 1 : 0;
+}
+
 static const struct agent_backend backend = {
     .count = key_count,
     .key = key_at,
     .sign = key_sign,
+    .verify_host = verify_host,
 };
 
 static int make_keys(void) {
@@ -93,9 +102,9 @@ static int make_keys(void) {
             sizeof(point), &point_len) != 1 || point_len != 65)
         return -EIO;
     struct agent_key *p = &keys[0].pub;
-    p->blob_len = ssh_put_string(p->blob, "ecdsa-sha2-nistp256", 19);
-    p->blob_len += ssh_put_string(p->blob + p->blob_len, "nistp256", 8);
-    p->blob_len += ssh_put_string(p->blob + p->blob_len, point, point_len);
+    p->blob_len = hb_p256_blob(point, point_len, p->blob);
+    if (p->blob_len == 0)
+        return -EIO;
     snprintf(p->comment, sizeof(p->comment), "termios-test-p256");
     keys[0].pkey = ec;
     keys[0].ecdsa = true;

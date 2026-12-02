@@ -60,6 +60,7 @@ static void test_table(void) {
         {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
+        {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();

@@ -26,6 +26,7 @@
 #define HB_MAX_CHANNELS 64           // stream and event channels per connection
 #define HB_MAX_SLOTS 64              // unanswered calls and requests
 #define HB_MAX_ERRSLOTS 64           // unread errors for frames with no reply slot
+#define HB_MAX_WORK 256              // queued or parked OPEN, REQUEST and DATA items
 #define HB_QUEUE_LIMIT (4u << 20)    // DATA and EVENT bytes queued per connection
 #define HB_MAX_WINDOW (1u << 20)     // credit cap per channel and direction
 #define HB_MAX_SERVICES 64
@@ -43,6 +44,7 @@ struct hb_work {
     enum hb_work_type type;
     struct hostbus_chan *chan;
     bool embedded;   // part of the channel; never freed, holds no reference
+    bool counted;    // counts against the connection's HB_MAX_WORK
     bool decided;    // a deferred policy decision is attached
     int decision;
     uint64_t token;
@@ -117,10 +119,14 @@ struct hostbus_chan {
 
 struct hb_conn {
     int refs; // atomic
+    uint64_t id;
     lock_t lock;
     cond_t cond;
     struct fd *fd;  // NULL once the last descriptor closed
     int wakers;
+    int sleepers;   // threads waiting in read or write; close waits for them
+    int32_t frame_pid; // process that wrote the first byte of the frame being assembled
+    unsigned n_work;   // queued and parked work items from guest frames
     bool dead, broken;
     struct list chans;
     struct list out;
@@ -258,9 +264,21 @@ static struct hb_work *work_new(enum hb_work_type type, struct hostbus_chan *cha
     return w;
 }
 
+static void conn_wake(struct hb_conn *conn, int events);
+
 static void work_free(struct hb_work *w) {
     if (w->embedded)
         return;
+    if (w->counted) {
+        struct hb_conn *conn = w->chan->conn;
+        lock(&conn->lock);
+        bool was_full = conn->n_work-- >= HB_MAX_WORK;
+        if (was_full)
+            notify(&conn->cond);
+        unlock(&conn->lock);
+        if (was_full)
+            conn_wake(conn, POLL_WRITE);
+    }
     if (w->chan)
         hostbus_chan_release(w->chan);
     free(w);
@@ -566,9 +584,19 @@ static bool needs_slot(const struct tb_hdr *h) {
     return (h->type == TB_OPEN && (h->flags & TB_F_CALL)) || h->type == TB_REQUEST;
 }
 
+// OPEN, REQUEST and DATA queue a work item; their number is bounded.
+static bool counts_work(const struct tb_hdr *h) {
+    return h->type == TB_OPEN || h->type == TB_REQUEST || h->type == TB_DATA;
+}
+
+static bool frame_would_block(struct hb_conn *conn) {
+    return (needs_slot(&conn->h) && conn->n_slots >= HB_MAX_SLOTS) ||
+        (counts_work(&conn->h) && conn->n_work >= HB_MAX_WORK);
+}
+
 static bool conn_writable(struct hb_conn *conn) {
     return !conn->broken && !conn->held_blocked && conn->n_slots < HB_MAX_SLOTS &&
-        conn->n_errslots < HB_MAX_ERRSLOTS;
+        conn->n_errslots < HB_MAX_ERRSLOTS && conn->n_work < HB_MAX_WORK;
 }
 
 static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller) {
@@ -647,6 +675,8 @@ static int admit_open(struct hb_conn *conn, const struct hostbus_caller *caller)
     }
 
     w->type = W_OPEN;
+    w->counted = true;
+    conn->n_work++;
     w->data = (uint8_t *) (w + 1);
     w->chan = chan;
     hostbus_chan_retain(chan);
@@ -685,6 +715,8 @@ static int admit_request(struct hb_conn *conn, const struct hostbus_caller *call
     r->binary = h->flags & TB_F_BINARY;
     list_add_tail(&chan->reqs, &r->link);
     conn->n_slots++;
+    w->counted = true;
+    conn->n_work++;
     w->id = h->arg;
     w->caller = *caller;
     w->binary = r->binary;
@@ -708,6 +740,8 @@ static int admit_data(struct hb_conn *conn) {
     struct hb_work *w = work_new(W_DATA, chan, h->len);
     if (w == NULL)
         return _ENOMEM;
+    w->counted = true;
+    conn->n_work++;
     chan->in_credit -= h->len;
     chan->bytes_in += h->len;
     if (h->flags & TB_F_EOF)
@@ -762,6 +796,8 @@ static int admit_credit(struct hb_conn *conn) {
 }
 
 static int admit(struct hb_conn *conn, const struct hostbus_caller *caller) {
+    if (counts_work(&conn->h) && conn->n_work >= HB_MAX_WORK)
+        return HB_BLOCK;
     switch (conn->h.type) {
         case TB_OPEN: return admit_open(conn, caller);
         case TB_REQUEST: return admit_request(conn, caller);
@@ -779,6 +815,20 @@ static bool frame_needs_caller(const struct tb_hdr *h) {
 
 // ---- device operations (guest threads) ----
 
+// Waits on the connection (conn->lock held). After the descriptor is closed
+// the sleeper leaves with _EBADF and must not touch the descriptor again:
+// hb_close waits for every sleeper to leave before the descriptor is freed.
+static int conn_sleep(struct hb_conn *conn) {
+    conn->sleepers++;
+    int e = wait_for(&conn->cond, &conn->lock, NULL);
+    conn->sleepers--;
+    if (conn->dead) {
+        notify(&conn->cond);
+        return _EBADF;
+    }
+    return e;
+}
+
 static void bus_thread_start(void);
 
 static int hb_open(int major, int minor, struct fd *fd) {
@@ -789,6 +839,8 @@ static int hb_open(int major, int minor, struct fd *fd) {
     if (conn == NULL)
         return _ENOMEM;
     conn->refs = 1;
+    static uint64_t next_conn_id;
+    conn->id = __atomic_add_fetch(&next_conn_id, 1, __ATOMIC_RELAXED);
     lock_init(&conn->lock);
     cond_init(&conn->cond);
     list_init(&conn->chans);
@@ -820,9 +872,10 @@ static int hb_close(struct fd *fd) {
     unlock(&bus.conns_lock);
     lock(&conn->lock);
     conn->fd = NULL;
-    while (conn->wakers > 0)
-        wait_for_ignore_signals(&conn->cond, &conn->lock, NULL);
     conn->dead = true;
+    notify(&conn->cond);
+    while (conn->wakers > 0 || conn->sleepers > 0)
+        wait_for_ignore_signals(&conn->cond, &conn->lock, NULL);
     struct hostbus_chan *chan, *tmp;
     list_for_each_entry_safe(&conn->chans, chan, tmp, link)
         chan_end(chan, HOSTBUS_CLOSE_PEER_GONE, false);
@@ -887,22 +940,33 @@ static bool next_frame(struct hb_conn *conn, bool *freed) {
 
 static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
     struct hb_conn *conn = fd->data;
+    if (conn == NULL)
+        return _EBADF;
     if (size == 0)
         return 0;
+    bool nonblock = fd->flags & O_NONBLOCK_;
     uint8_t *out = buf;
     size_t done = 0;
     ssize_t err = 0;
-    bool freed = false;
+    bool freed = false, gone = false;
+    conn_retain(conn);
     lock(&conn->lock);
     while (done < size) {
+        if (conn->dead) {
+            gone = true;
+            err = _EBADF;
+            break;
+        }
         if (!conn->cur_valid && !next_frame(conn, &freed)) {
             if (done > 0 || conn->broken)
                 break;
-            if (fd->flags & O_NONBLOCK_) {
+            if (nonblock) {
                 err = _EAGAIN;
                 break;
             }
-            int e = wait_for(&conn->cond, &conn->lock, NULL);
+            int e = conn_sleep(conn);
+            if (e == _EBADF)
+                gone = true;
             if (e < 0) {
                 err = e;
                 break;
@@ -946,24 +1010,55 @@ static ssize_t hb_read(struct fd *fd, void *buf, size_t size) {
         }
     }
     unlock(&conn->lock);
-    if (freed)
+    if (freed && !gone)
         poll_wakeup(fd, POLL_WRITE);
+    conn_release(conn);
     if (done > 0)
         return (ssize_t) done;
     return err;
 }
 
+static int32_t writer_pid(void) {
+    return current != NULL ? current->tgid : -1;
+}
+
+static void drop_assembly(struct hb_conn *conn) {
+    free(conn->apay);
+    conn->apay = NULL;
+    conn->held = conn->held_blocked = false;
+    conn->ahave = conn->apay_have = 0;
+}
+
 static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
     struct hb_conn *conn = fd->data;
+    if (conn == NULL)
+        return _EBADF;
+    bool nonblock = fd->flags & O_NONBLOCK_;
     const uint8_t *in = buf;
     size_t consumed = 0;
     size_t frame_begin = 0; // bytes of this write before the current frame
+    bool frame_here = false; // the current frame began in this write
     ssize_t ret = 0;
+    bool gone = false;
+    int32_t me = writer_pid();
     struct hostbus_caller caller = {.pid = -1};
     bool have_caller = false;
+    conn_retain(conn);
     lock(&conn->lock);
     for (;;) {
+        if (conn->dead) {
+            gone = true;
+            ret = consumed ? (ssize_t) consumed : _EBADF;
+            break;
+        }
         if (conn->broken) {
+            ret = consumed ? (ssize_t) consumed : _EPROTO;
+            break;
+        }
+        // The process that wrote a frame's first byte must write the rest:
+        // the policy names it, so nobody else may complete its frame.
+        if ((conn->ahave > 0 || conn->held) && !frame_here && conn->frame_pid != me) {
+            conn_break(conn, HOSTBUS_CLOSE_PROTOCOL);
             ret = consumed ? (ssize_t) consumed : _EPROTO;
             break;
         }
@@ -973,32 +1068,40 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 // it without the connection lock.
                 unlock(&conn->lock);
                 capture_caller(&caller);
+                caller.conn_id = conn->id;
                 have_caller = true;
                 lock(&conn->lock);
                 continue;
             }
             int r = admit(conn, &caller);
             if (r == HB_BLOCK) {
-                conn->held_blocked = true;
+                if (frame_here) {
+                    // Give the frame back unconsumed; the guest writes it
+                    // again, so no reported byte waits unadmitted.
+                    drop_assembly(conn);
+                    consumed = frame_begin;
+                    frame_here = false;
+                } else {
+                    conn->held_blocked = true;
+                }
                 if (consumed) {
                     ret = (ssize_t) consumed;
                     break;
                 }
-                if (fd->flags & O_NONBLOCK_) {
+                if (nonblock) {
                     ret = _EAGAIN;
                     break;
                 }
-                int e = wait_for(&conn->cond, &conn->lock, NULL);
+                int e = conn_sleep(conn);
+                if (e == _EBADF)
+                    gone = true;
                 if (e < 0) {
                     ret = e;
                     break;
                 }
                 continue;
             }
-            free(conn->apay);
-            conn->apay = NULL;
-            conn->held = conn->held_blocked = false;
-            conn->ahave = conn->apay_have = 0;
+            drop_assembly(conn);
             if (r < 0) {
                 // Report the frames before the bad one; the next write fails.
                 conn_break(conn, HOSTBUS_CLOSE_PROTOCOL);
@@ -1006,16 +1109,18 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 break;
             }
             frame_begin = consumed;
+            frame_here = false;
         }
         if (consumed == size) {
             ret = (ssize_t) consumed;
             break;
         }
         if (conn->ahave < TB_HDR_SIZE) {
-            bool fresh = conn->ahave == 0;
-            size_t start = consumed;
-            if (fresh)
+            if (conn->ahave == 0) {
                 frame_begin = consumed;
+                frame_here = true;
+                conn->frame_pid = me;
+            }
             size_t n = TB_HDR_SIZE - conn->ahave;
             if (n > size - consumed)
                 n = size - consumed;
@@ -1031,20 +1136,23 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
                 ret = frame_begin ? (ssize_t) frame_begin : _EPROTO;
                 break;
             }
-            if (fresh && needs_slot(&conn->h) && conn->n_slots >= HB_MAX_SLOTS) {
-                // No reply slot: leave the frame unconsumed so that frames
-                // needing no slot (CANCEL, CLOSE, CREDIT, DATA) still pass.
+            if (frame_here && frame_would_block(conn)) {
+                // No reply slot or work-item room: leave the frame
+                // unconsumed so that CANCEL, CLOSE and CREDIT still pass.
                 conn->ahave = 0;
-                consumed = start;
+                consumed = frame_begin;
+                frame_here = false;
                 if (consumed) {
                     ret = (ssize_t) consumed;
                     break;
                 }
-                if (fd->flags & O_NONBLOCK_) {
+                if (nonblock) {
                     ret = _EAGAIN;
                     break;
                 }
-                int e = wait_for(&conn->cond, &conn->lock, NULL);
+                int e = conn_sleep(conn);
+                if (e == _EBADF)
+                    gone = true;
                 if (e < 0) {
                     ret = e;
                     break;
@@ -1075,8 +1183,9 @@ static ssize_t hb_write(struct fd *fd, const void *buf, size_t size) {
     }
     bool readable = !list_empty(&conn->out) || !list_empty(&conn->grants) || conn->broken;
     unlock(&conn->lock);
-    if (readable)
+    if (readable && !gone)
         poll_wakeup(fd, POLL_READ);
+    conn_release(conn);
     return ret;
 }
 
@@ -1260,7 +1369,8 @@ int hostbus_close(struct hostbus_chan *chan, int err_host) {
         return 0;
     }
     if (err_host)
-        chan_end_error(chan, -err_map(err_host), "provider", "closed by the provider", HOSTBUS_CLOSE_DONE);
+        chan_end_error(chan, err_host > 0 ? -err_map(err_host) : 5, "provider", "closed by the provider",
+                HOSTBUS_CLOSE_DONE);
     else
         chan_end_with(chan, chan->call ? TB_REPLY : TB_CLOSE, 0, NULL, 0, HOSTBUS_CLOSE_DONE);
     provider_unlock(chan, true);
@@ -1340,17 +1450,27 @@ static int decide(struct hb_work *w, const char *operation, const char *request)
     struct hostbus_policy_request req = {
         .caller = &w->caller, .service = chan->svc->name, .method = chan->method_name,
         .operation = operation, .request = request, .token = token,
+        .params = w->data, .params_len = w->len, .binary = w->binary,
     };
+    // Park the item before asking: a policy may complete the decision from
+    // another thread, or inside the callback, before it returns DEFER.
+    w->token = token;
+    chan->deferred = true;
+    chan->deferred_work = w;
+    lock(&bus.lock);
+    list_add_tail(&bus.deferred, &w->link);
+    unlock(&bus.lock);
     int d = fn(ctx, &req);
-    if (d == HOSTBUS_DEFER) {
-        w->token = token;
-        chan->deferred = true;
-        chan->deferred_work = w;
-        lock(&bus.lock);
-        list_add_tail(&bus.deferred, &w->link);
-        unlock(&bus.lock);
-        return HOSTBUS_DEFER;
-    }
+    if (d == HOSTBUS_DEFER)
+        return HOSTBUS_DEFER; // on bus.deferred, or already back on bus.work
+    // Answered at once: take the item back from whichever list holds it. A
+    // policy that also completed the token is ignored.
+    lock(&bus.lock);
+    list_remove_safe(&w->link);
+    unlock(&bus.lock);
+    chan->deferred = false;
+    chan->deferred_work = NULL;
+    w->decided = false;
     return d == HOSTBUS_ALLOW ? HOSTBUS_ALLOW : HOSTBUS_DENY;
 }
 

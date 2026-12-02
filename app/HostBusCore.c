@@ -1,0 +1,434 @@
+// Platform-free parts of the app's host-bus integration. See HostBusCore.h.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "HostBusCore.h"
+
+// --- Policy table ---
+
+// Every service and method the app offers. Anything not listed is denied.
+static const struct hb_rule rules[] = {
+    {"clipboard", "get", "clipboard.read", HB_RULE_ASK, "read the text on the clipboard"},
+    {"clipboard", "set", "clipboard.write", HB_RULE_ASK, "replace the text on the clipboard"},
+    {"clipboard", "changes", "clipboard.read", HB_RULE_ASK, "be told whenever the clipboard changes"},
+    {"ssh-agent", "request-identities", NULL, HB_RULE_ALLOW, "list your SSH public keys"},
+    {"ssh-agent", "session-bind", NULL, HB_RULE_ALLOW, "name the server an SSH login is for"},
+    {"ssh-agent", "message", NULL, HB_RULE_ALLOW, "send other SSH agent messages (all refused)"},
+    {"ssh-agent", "sign", "ssh.sign", HB_RULE_ASK, "sign in with one of your SSH keys"},
+};
+
+static const struct {
+    const char *service, *plain;
+} services[] = {
+    {"clipboard", "the clipboard"},
+    {"ssh-agent", "your SSH keys (kept in the Secure Enclave)"},
+};
+
+const struct hb_rule *hb_policy_rule(const char *service, const char *method, const char *request) {
+    if (service == NULL || method == NULL)
+        return NULL;
+    char key[160];
+    if (request != NULL)
+        snprintf(key, sizeof(key), "%s/%s", method, request);
+    else
+        snprintf(key, sizeof(key), "%s", method);
+    for (size_t i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) {
+        if (strcmp(rules[i].service, service) == 0 && strcmp(rules[i].method, key) == 0)
+            return &rules[i];
+    }
+    return NULL;
+}
+
+const char *hb_service_plain(const char *service) {
+    for (size_t i = 0; service != NULL && i < sizeof(services) / sizeof(services[0]); i++) {
+        if (strcmp(services[i].service, service) == 0)
+            return services[i].plain;
+    }
+    return NULL;
+}
+
+// --- SHA-256 (FIPS 180-4) ---
+
+static const uint32_t K[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+};
+
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void sha256_block(uint32_t h[8], const uint8_t *p) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++)
+        w[i] = (uint32_t) p[4 * i] << 24 | (uint32_t) p[4 * i + 1] << 16 | (uint32_t) p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t t1 = hh + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i];
+        uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+void hb_sha256(const void *data, size_t len, uint8_t out[32]) {
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    const uint8_t *p = data;
+    size_t left = len;
+    while (left >= 64) {
+        sha256_block(h, p);
+        p += 64;
+        left -= 64;
+    }
+    uint8_t tail[128] = {0};
+    memcpy(tail, p, left);
+    tail[left] = 0x80;
+    size_t tail_len = left + 9 <= 64 ? 64 : 128;
+    uint64_t bits = (uint64_t) len * 8;
+    for (int i = 0; i < 8; i++)
+        tail[tail_len - 1 - i] = (uint8_t) (bits >> (8 * i));
+    sha256_block(h, tail);
+    if (tail_len == 128)
+        sha256_block(h, tail + 64);
+    for (int i = 0; i < 8; i++) {
+        out[4 * i] = (uint8_t) (h[i] >> 24);
+        out[4 * i + 1] = (uint8_t) (h[i] >> 16);
+        out[4 * i + 2] = (uint8_t) (h[i] >> 8);
+        out[4 * i + 3] = (uint8_t) h[i];
+    }
+}
+
+size_t hb_base64(const uint8_t *in, size_t len, char *out, size_t cap, bool pad) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t need = (len + 2) / 3 * 4;
+    if (need + 1 > cap)
+        return 0;
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = (uint32_t) in[i] << 16;
+        if (i + 1 < len)
+            v |= (uint32_t) in[i + 1] << 8;
+        if (i + 2 < len)
+            v |= in[i + 2];
+        out[o++] = alphabet[(v >> 18) & 63];
+        out[o++] = alphabet[(v >> 12) & 63];
+        if (i + 1 < len)
+            out[o++] = alphabet[(v >> 6) & 63];
+        else if (pad)
+            out[o++] = '=';
+        if (i + 2 < len)
+            out[o++] = alphabet[v & 63];
+        else if (pad)
+            out[o++] = '=';
+    }
+    out[o] = 0;
+    return o;
+}
+
+void hb_fingerprint(const uint8_t *blob, size_t len, char out[HB_FINGERPRINT_SIZE]) {
+    uint8_t digest[32];
+    hb_sha256(blob, len, digest);
+    memcpy(out, "SHA256:", 7);
+    hb_base64(digest, sizeof(digest), out + 7, HB_FINGERPRINT_SIZE - 7, false);
+}
+
+// --- SSH keys and signatures ---
+
+static size_t put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t) (v >> 24); p[1] = (uint8_t) (v >> 16); p[2] = (uint8_t) (v >> 8); p[3] = (uint8_t) v;
+    return 4;
+}
+
+static uint32_t get32(const uint8_t *p) {
+    return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
+}
+
+static size_t put_string(uint8_t *out, const void *data, size_t len) {
+    put32(out, (uint32_t) len);
+    if (len)
+        memcpy(out + 4, data, len);
+    return 4 + len;
+}
+
+struct reader {
+    const uint8_t *p;
+    size_t left;
+};
+
+static int read_string(struct reader *r, const uint8_t **data, size_t *len) {
+    if (r->left < 4)
+        return -1;
+    uint32_t n = get32(r->p);
+    if (n > r->left - 4)
+        return -1;
+    *data = r->p + 4;
+    *len = n;
+    r->p += 4 + n;
+    r->left -= 4 + n;
+    return 0;
+}
+
+static int read_name(struct reader *r, char *out, size_t cap) {
+    const uint8_t *s;
+    size_t n;
+    if (read_string(r, &s, &n) < 0 || n == 0 || n >= cap)
+        return -1;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < 0x21 || s[i] > 0x7e)
+            return -1;
+    }
+    memcpy(out, s, n);
+    out[n] = 0;
+    return 0;
+}
+
+size_t hb_p256_blob(const uint8_t *point, size_t point_len, uint8_t out[HB_P256_BLOB_SIZE]) {
+    if (point_len != 65 || point[0] != 0x04)
+        return 0;
+    size_t o = put_string(out, "ecdsa-sha2-nistp256", 19);
+    o += put_string(out + o, "nistp256", 8);
+    o += put_string(out + o, point, 65);
+    return o; // 4+19 + 4+8 + 4+65 = 104
+}
+
+// Reads a DER length at *p (definite form, at most 2 length bytes).
+static int der_length(const uint8_t **p, const uint8_t *end, size_t *len) {
+    if (*p >= end)
+        return -1;
+    uint8_t b = *(*p)++;
+    if (b < 0x80) {
+        *len = b;
+        return 0;
+    }
+    int n = b & 0x7f;
+    if (n == 0 || n > 2 || end - *p < n)
+        return -1;
+    size_t v = 0;
+    for (int i = 0; i < n; i++)
+        v = v << 8 | *(*p)++;
+    if (v < 0x80)
+        return -1; // not minimal
+    *len = v;
+    return 0;
+}
+
+static int der_integer(const uint8_t **p, const uint8_t *end, const uint8_t **value, size_t *len) {
+    if (*p >= end || *(*p)++ != 0x02)
+        return -1;
+    if (der_length(p, end, len) < 0 || *len == 0 || (size_t) (end - *p) < *len)
+        return -1;
+    *value = *p;
+    *p += *len;
+    if ((*value)[0] & 0x80)
+        return -1; // negative: never an ECDSA r or s
+    return 0;
+}
+
+static size_t put_mpint(uint8_t *out, const uint8_t *be, size_t len) {
+    while (len > 0 && be[0] == 0) {
+        be++;
+        len--;
+    }
+    size_t pad = len > 0 && (be[0] & 0x80) ? 1 : 0;
+    put32(out, (uint32_t) (len + pad));
+    out[4] = 0;
+    if (len)
+        memcpy(out + 4 + pad, be, len);
+    return 4 + pad + len;
+}
+
+int hb_ecdsa_der_to_ssh(const uint8_t *der, size_t der_len, const char *algorithm,
+        uint8_t *out, size_t cap, size_t *out_len) {
+    const uint8_t *p = der, *end = der + der_len, *r, *s;
+    size_t seq_len, r_len, s_len;
+    if (der_len < 2 || *p++ != 0x30 || der_length(&p, end, &seq_len) < 0 || (size_t) (end - p) != seq_len)
+        return -1;
+    if (der_integer(&p, end, &r, &r_len) < 0 || der_integer(&p, end, &s, &s_len) < 0 || p != end)
+        return -1;
+    if (r_len > 67 || s_len > 67)
+        return -1; // larger than P-521 allows
+    size_t alg_len = strlen(algorithm);
+    uint8_t inner[2 * (4 + 68)];
+    size_t il = put_mpint(inner, r, r_len);
+    il += put_mpint(inner + il, s, s_len);
+    if (4 + alg_len + 4 + il > cap)
+        return -1;
+    size_t o = put_string(out, algorithm, alg_len);
+    o += put_string(out + o, inner, il);
+    *out_len = o;
+    return 0;
+}
+
+static size_t der_put_integer(uint8_t *out, const uint8_t *be, size_t len) {
+    while (len > 1 && be[0] == 0) {
+        be++;
+        len--;
+    }
+    size_t pad = (be[0] & 0x80) ? 1 : 0;
+    out[0] = 0x02;
+    out[1] = (uint8_t) (len + pad);
+    out[2] = 0;
+    memcpy(out + 2 + pad, be, len);
+    return 2 + pad + len;
+}
+
+int hb_ecdsa_ssh_to_der(const uint8_t *inner, size_t inner_len, uint8_t *der, size_t cap, size_t *der_len) {
+    struct reader rd = {inner, inner_len};
+    const uint8_t *r, *s;
+    size_t r_len, s_len;
+    if (read_string(&rd, &r, &r_len) < 0 || read_string(&rd, &s, &s_len) < 0 || rd.left != 0)
+        return -1;
+    if (r_len == 0 || s_len == 0 || r_len > 67 || s_len > 67 || (r[0] & 0x80) || (s[0] & 0x80))
+        return -1;
+    uint8_t body[2 * (3 + 67)];
+    size_t bl = der_put_integer(body, r, r_len);
+    bl += der_put_integer(body + bl, s, s_len);
+    size_t header = bl < 0x80 ? 2 : 3;
+    if (header + bl > cap)
+        return -1;
+    der[0] = 0x30;
+    if (bl < 0x80) {
+        der[1] = (uint8_t) bl;
+    } else {
+        der[1] = 0x81;
+        der[2] = (uint8_t) bl;
+    }
+    memcpy(der + header, body, bl);
+    *der_len = header + bl;
+    return 0;
+}
+
+int hb_ssh_parse_pubkey(const uint8_t *blob, size_t len, struct hb_ssh_pubkey *out) {
+    memset(out, 0, sizeof(*out));
+    struct reader r = {blob, len};
+    if (read_name(&r, out->type, sizeof(out->type)) < 0)
+        return -1;
+    if (strcmp(out->type, "ssh-ed25519") == 0) {
+        if (read_string(&r, &out->a, &out->a_len) < 0 || out->a_len != 32 || r.left != 0)
+            return -1;
+        return 0;
+    }
+    if (strncmp(out->type, "ecdsa-sha2-", 11) == 0) {
+        if (read_name(&r, out->curve, sizeof(out->curve)) < 0 || strcmp(out->type + 11, out->curve) != 0)
+            return -1;
+        if (read_string(&r, &out->a, &out->a_len) < 0 || out->a_len < 65 || out->a[0] != 0x04 || r.left != 0)
+            return -1;
+        return 0;
+    }
+    if (strcmp(out->type, "ssh-rsa") == 0) {
+        if (read_string(&r, &out->a, &out->a_len) < 0 || read_string(&r, &out->b, &out->b_len) < 0 ||
+                out->a_len == 0 || out->b_len == 0 || r.left != 0)
+            return -1;
+        return 0;
+    }
+    return -1;
+}
+
+static size_t der_header(uint8_t *out, uint8_t tag, size_t len) {
+    out[0] = tag;
+    if (len < 0x80) {
+        out[1] = (uint8_t) len;
+        return 2;
+    }
+    if (len < 0x100) {
+        out[1] = 0x81;
+        out[2] = (uint8_t) len;
+        return 3;
+    }
+    out[1] = 0x82;
+    out[2] = (uint8_t) (len >> 8);
+    out[3] = (uint8_t) len;
+    return 4;
+}
+
+static size_t der_unsigned_size(const uint8_t *be, size_t len, size_t *strip, size_t *pad) {
+    *strip = 0;
+    while (*strip + 1 < len && be[*strip] == 0)
+        (*strip)++;
+    *pad = (be[*strip] & 0x80) ? 1 : 0;
+    size_t body = len - *strip + *pad;
+    return (body < 0x80 ? 2 : body < 0x100 ? 3 : 4) + body;
+}
+
+static size_t der_put_unsigned(uint8_t *out, const uint8_t *be, size_t len) {
+    size_t strip, pad;
+    der_unsigned_size(be, len, &strip, &pad);
+    size_t body = len - strip + pad;
+    size_t o = der_header(out, 0x02, body);
+    if (pad)
+        out[o++] = 0;
+    memcpy(out + o, be + strip, len - strip);
+    return o + len - strip;
+}
+
+int hb_rsa_public_der(const uint8_t *n, size_t n_len, const uint8_t *e, size_t e_len,
+        uint8_t *out, size_t cap, size_t *out_len) {
+    if (n_len == 0 || e_len == 0 || n_len > 2048 || e_len > 64)
+        return -1;
+    size_t strip, pad;
+    size_t body = der_unsigned_size(n, n_len, &strip, &pad) + der_unsigned_size(e, e_len, &strip, &pad);
+    if (body > 0xffff)
+        return -1;
+    size_t header = body < 0x80 ? 2 : body < 0x100 ? 3 : 4;
+    if (header + body > cap)
+        return -1;
+    size_t o = der_header(out, 0x30, body);
+    o += der_put_unsigned(out + o, n, n_len);
+    o += der_put_unsigned(out + o, e, e_len);
+    *out_len = o;
+    return 0;
+}
+
+int hb_ssh_parse_signature(const uint8_t *blob, size_t len, char *algorithm, size_t cap,
+        const uint8_t **sig, size_t *sig_len) {
+    struct reader r = {blob, len};
+    if (read_name(&r, algorithm, cap) < 0 || read_string(&r, sig, sig_len) < 0 || r.left != 0)
+        return -1;
+    return 0;
+}
+
+// --- Keys and their approval policy ---
+
+bool hb_key_name_valid(const char *name) {
+    size_t n = name != NULL ? strlen(name) : 0;
+    if (n == 0 || n > 32 || name[0] == '.' || name[0] == '-')
+        return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '.' || c == '_' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+int hb_key_policy_parse(const char *text, unsigned *minutes) {
+    if (text == NULL)
+        return -1;
+    if (strcmp(text, "ask") == 0) {
+        *minutes = 0;
+        return 0;
+    }
+    if (strncmp(text, "window:", 7) == 0 && text[7] >= '1' && text[7] <= '0' + HB_WINDOW_MAX_MINUTES &&
+            text[8] == 0) {
+        *minutes = (unsigned) (text[7] - '0');
+        return 0;
+    }
+    return -1;
+}
+
+void hb_key_policy_format(unsigned minutes, char *out, size_t cap) {
+    if (minutes == 0 || minutes > HB_WINDOW_MAX_MINUTES)
+        snprintf(out, cap, "ask");
+    else
+        snprintf(out, cap, "window:%u", minutes);
+}
