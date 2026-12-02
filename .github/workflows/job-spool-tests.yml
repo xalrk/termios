@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - integration
+      - merge/job-spool  # TEMPORARY: remove before merging
     paths:
       - 'tools/guest/termios-job'
       - 'tools/guest/termios-jobd'
