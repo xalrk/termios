@@ -2,6 +2,11 @@ name: IPA build
 
 on:
   workflow_dispatch:
+    inputs:
+      native_rg:
+        description: Build ripgrep as Rg.framework (tools/native/rg) and embed it in both IPAs
+        type: boolean
+        default: false
   push:
     branches:
       - dev
@@ -152,6 +157,10 @@ jobs:
           echo "--- exported main"
           nm -gU "$fw/NativeProbe" | grep ' _main$'
 
+      - name: Build Rg framework
+        if: inputs.native_rg
+        run: bash tools/native/rg/build.sh ios build/rg "$BUNDLE_ID"
+
       - name: Package IPAs
         run: |
           package() {
@@ -161,6 +170,10 @@ jobs:
             rm -rf "$stage"
             mkdir -p "$stage/Payload"
             cp -R "$APP_PATH" "$stage/Payload/"
+            if [ -d build/rg/Rg.framework ]; then
+              mkdir -p "$app/Frameworks"
+              cp -R build/rg/Rg.framework "$app/Frameworks/"
+            fi
             if [ "$variant" = probe ]; then
               mkdir -p "$app/Frameworks"
               cp -R build/probe/NativeProbe.framework "$app/Frameworks/"
