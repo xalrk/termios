@@ -81,7 +81,7 @@ Status:
 
 | Feature | Status | Doc |
 |---|---|---|
-| Permission policy, settings screen, safe mode and `termios permissions` | Built; core and broker tested in CI; the commands do not consult it yet | [Permissions and safe mode](permissions.md) |
+| Permission policy, settings screen, safe mode and `termios permissions` | Built; core and broker tested in CI; every command consults it | [Permissions and safe mode](permissions.md) |
 | Restrictions on which host folders and settings Linux programs can change | Built; tested in CI | [Guest permission policy](../GUEST_POLICY.md#host-folders-and-preferences) |
 | `termios selftest` and `termios facts` | Built; the script tested in CI with stand-in commands | [Self-test](../SELFTEST.md) |
 | Host bus, a message channel for future phone services | Built in the Linux command-line runtime and tested there; not yet in the app | [Host bus](../HOST_BUS.md) |

@@ -181,9 +181,10 @@ sequence can always set the clipboard; reading it that way needs
 ### Links
 
 Web addresses and OSC 8 hyperlinks in the output are recognised. Tapping a
-link does not open it, so that taps reach programs that use the mouse: touch
-and hold the link and choose **Open Link**. Only `http` and `https` links
-open, in the browser.
+link shows its full address and asks before opening it; touching and holding
+it offers **Open Link** in the menu. While a program uses the mouse, a tap
+goes to the program instead. Only `http` and `https` links open, in the
+browser.
 
 ### Font size and appearance
 

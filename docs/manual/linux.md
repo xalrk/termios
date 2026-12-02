@@ -68,12 +68,11 @@ handles some runtimes badly otherwise:
 | `GOMAXPROCS=2`, `GODEBUG=asyncpreemptoff=1` | Go programs use two threads and no asynchronous pre-emption. |
 | `JSC_useConcurrentGC=0`, `JSC_numberOfGCMarkers=1` (also with the `BUN_` prefix) | JavaScriptCore and Bun collect garbage on one thread. |
 | `PYTHONMALLOC=malloc`, `PYTHONDONTWRITEBYTECODE=1` | Python uses the system allocator and writes no `.pyc` files. |
-| `NO_COLOR=1`, `PIP_PROGRESS_BAR=off` | Programs that honour these print no colour or progress bars. |
+| `PIP_PROGRESS_BAR=off` | pip prints no progress bars. |
 
 All but `PYTHONMALLOC` are added to each program's environment only when the
-variable is not already there, so `export NO_COLOR=` (set, but empty) in a
-shell profile brings colour back to programs that follow the `NO_COLOR`
-convention; `unset NO_COLOR` does not, since it is added again.
+variable is not already there, so a value set in a shell profile wins.
+`NO_COLOR` is not set: programs print in colour unless the user sets it.
 Overriding the Go and JavaScriptCore settings can bring back the failures
 they avoid ([Limitations](../LIMITATIONS.md#runtime-compatibility-settings)).
 

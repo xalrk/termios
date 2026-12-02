@@ -124,10 +124,9 @@ markers is left alone:
   command;
 - `~/.bashrc` or `~/.zshrc` and `~/.zprofile` when that shell is chosen.
 
-The runtime adds `NO_COLOR=1` to the environment of every program unless
-`NO_COLOR` is already set, so most tools print without colour. Exporting an
-empty `NO_COLOR=` in `~/.profile` stops that for programs that follow the
-`NO_COLOR` convention.
+The runtime does not set `NO_COLOR`, so programs print in colour.
+`export NO_COLOR=1` in `~/.profile` turns colour off for programs that
+follow the `NO_COLOR` convention.
 
 ## Profiles
 
