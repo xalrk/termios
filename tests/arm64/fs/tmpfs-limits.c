@@ -154,9 +154,12 @@ static void mapped(void) {
     unlink(P("m"));
 }
 
-static int mount_at(const char *rel, const char *options) {
-    mkdir(P(rel), 0755);
-    return mount("none", P(rel), "tmpfs", 0, options);
+static char base_b[220];
+
+// A second mount beside the first.
+static int mount_b(const char *options) {
+    mkdir(base_b, 0755);
+    return mount("none", base_b, "tmpfs", 0, options);
 }
 
 // Single bytes 2^39 bytes apart: each needs its own index nodes, which are
@@ -227,7 +230,7 @@ static void clamps(void) {
 // in the first, the second takes well under its own default size.
 static void global_budget(void) {
     CHECK(mount("none", base, "tmpfs", 0, "size=1200m") == 0, "mount a, size=1200m");
-    CHECK(mount_at("b", NULL) == 0, "mount b inside it (default size)");
+    CHECK(mount_b(NULL) == 0, "mount b beside it (default size)");
     static char block[1 << 20];
     memset(block, 'g', sizeof(block));
     int fd = open(P("a"), O_WRONLY | O_CREAT, 0644);
@@ -237,7 +240,9 @@ static void global_budget(void) {
         total += n;
     int err = errno;
     CHECK(err == ENOSPC && total > (1100LL << 20), "a fills at %lld MiB (errno %d)", total >> 20, err);
-    int fb = open(P("b/x"), O_WRONLY | O_CREAT, 0644);
+    char bx[240];
+    snprintf(bx, sizeof(bx), "%s/x", base_b);
+    int fb = open(bx, O_WRONLY | O_CREAT, 0644);
     long long in_b = 0;
     while (fb >= 0 && in_b < (1500LL << 20) && (n = write(fb, block, sizeof(block))) > 0)
         in_b += n;
@@ -247,10 +252,10 @@ static void global_budget(void) {
     if (fb >= 0)
         close(fb);
     close(fd);
-    unlink(P("b/x"));
-    CHECK(umount(P("b")) == 0, "umount b");
+    unlink(bx);
+    CHECK(umount(base_b) == 0, "umount b");
+    rmdir(base_b);
     unlink(P("a"));
-    rmdir(P("b"));
     CHECK(umount(base) == 0, "umount a");
 }
 
@@ -302,6 +307,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     snprintf(base, sizeof(base), "%s/tmpfs-limits-mnt", argv[1]);
+    snprintf(base_b, sizeof(base_b), "%s/tmpfs-limits-b", argv[1]);
     mkdir(base, 0755);
     long before = shmem_kb();
     CHECK(before >= 0, "Shmem in /proc/meminfo: %ld kB", before);

@@ -13,33 +13,16 @@
 // host SIGBUS would end the app. Copies to and from such pages run with a
 // recovery point that the fault adapters (main.c, platform/native_fault_app.c)
 // jump back to, and the copy fails as an unmapped page would (EFAULT).
-static __thread sigjmp_buf *volatile user_copy_recovery;
-
-void ish_user_copy_fault_recover(int sig) {
-    extern __thread volatile sig_atomic_t in_jit;
-    sigjmp_buf *env = user_copy_recovery;
-    if ((sig != SIGBUS && sig != SIGSEGV) || env == NULL || in_jit)
-        return;
-    user_copy_recovery = NULL;
-    // The handler runs with sig blocked, and the jump does not restore the
-    // mask: unblock it, or the next such fault would end the process.
-    sigset_t set;
-    sigemptyset(&set);
-    sigaddset(&set, sig);
-    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
-    siglongjmp(*env, 1);
-}
-
 static int __attribute__((noinline)) guarded_memcpy(void *dst, const void *src, size_t n) {
     sigjmp_buf env;
-    sigjmp_buf *volatile saved = user_copy_recovery;
+    sigjmp_buf *volatile saved = ish_user_copy_recovery;
     if (sigsetjmp(env, 0) != 0) {
-        user_copy_recovery = saved;
+        ish_user_copy_recovery = saved;
         return 1;
     }
-    user_copy_recovery = &env;
+    ish_user_copy_recovery = &env;
     memcpy(dst, src, n);
-    user_copy_recovery = saved;
+    ish_user_copy_recovery = saved;
     return 0;
 }
 
