@@ -34,9 +34,10 @@ static inline bool anon_page_is_charged(unsigned flags) {
     return (flags & P_CHARGED) != 0;
 }
 // An anonymous page that has not been charged yet: a private one that has not
-// been written (shared ones are charged when they get backing).
+// been written (shared ones are charged when they get backing), or a private
+// file page that has not been written (P_PRIVATE_COPY).
 static inline bool anon_page_needs_charge(unsigned flags) {
-    return (flags & (P_ANONYMOUS | P_CHARGED)) == P_ANONYMOUS;
+    return (flags & (P_ANONYMOUS | P_PRIVATE_COPY)) != 0 && !(flags & P_CHARGED);
 }
 // Linux's heuristic overcommit refuses a single private writable mapping
 // larger than all memory; here the cap stands for all memory.

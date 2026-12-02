@@ -678,7 +678,9 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         if (!(mmap_prot & PROT_WRITE) && file_map_size < map_size)
             mprotect(memory + file_map_size, map_size - file_map_size, mmap_prot);
 
-        return pt_map(mem, start, pages, memory, correction, prot);
+        // Past the end of the file the backing is anonymous, also under a
+        // shared mapping: a written page is charged (P_PRIVATE_COPY).
+        return pt_map(mem, start, pages, memory, correction, prot | P_PRIVATE_COPY);
     }
 
     char *memory = mmap(NULL, map_size,

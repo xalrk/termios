@@ -795,7 +795,7 @@ int pt_map_nothing(struct mem *mem, page_t start, pages_t pages, unsigned flags)
 // Metadata flags that must be preserved across mprotect — they track
 // allocation type and state, not user-visible protection bits. A written page
 // keeps its contents, and so its charge, whatever its protection.
-#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED)
+#define P_META_FLAGS (P_ANONYMOUS | P_GROWSDOWN | P_COW | P_SHARED | P_CHARGED | P_PRIVATE_COPY)
 
 // The high bit serializes shared-backing upgrade claims. Debt below it is
 // owned by this allocation, never by individual aliases. Claim through host
@@ -1079,7 +1079,28 @@ bool mem_take_charge_refusal(void) {
 // Several threads may race here: each reserves a page, and only the one that
 // sets P_CHARGED keeps it. A loser refunds at once, so the counter is exact
 // after the race; during it, it can be high by one page per racing thread.
+//
+// A private file page (P_PRIVATE_COPY) gets its host memory only now, when
+// the host copies it for the write: it also goes through memory admission,
+// and the debt stays on its backing until the backing is unmapped, as for
+// anonymous backing.
 static bool anon_charge_first_write(struct pt_entry *entry) {
+    if (__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_PRIVATE_COPY) {
+        struct ish_memory_ticket ticket = {0};
+        if (!ish_memory_reserve_ticket(1, PAGE_SIZE, &ticket)) {
+            if (__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_CHARGED)
+                return true;
+            if (g_trace_faults)
+                printk("LAZYDIAG first write to a private file page refused: anon_pages=%ld\n",
+                    lazydiag_anon_pages());
+            return false;
+        }
+        unsigned old = __atomic_fetch_or(&entry->flags, P_CHARGED, __ATOMIC_RELAXED);
+        uint64_t debt = anon_pages_finish_ticket(&ticket, !(old & P_CHARGED));
+        if (debt)
+            atomic_fetch_add(&entry->data->policy_bytes, debt);
+        return true;
+    }
 #if ANON_MMAP_LIMIT_PAGES > 0
     if (!anon_pages_reserve(1)) {
         // Another thread may be charging this very page with the last one.
@@ -1299,7 +1320,7 @@ have_entry:
                 // charged. A charged original hands its charge over when
                 // pt_map_accounted unmaps it; an uncharged one needs a new page.
                 bool precharged = false;
-                if (flags & P_ANONYMOUS) {
+                if (flags & (P_ANONYMOUS | P_PRIVATE_COPY)) {
                     precharged = !(flags & P_CHARGED);
                     flags |= P_CHARGED;
                 }

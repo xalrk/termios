@@ -236,6 +236,9 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             return _ENODEV;
         if (flags & MMAP_FIXED)
             mem_remove_reservations(current->mem, page, pages);
+        // A written private page is a host copy: charged on its first write.
+        if (!(flags & MMAP_SHARED))
+            prot |= P_PRIVATE_COPY;
         if ((err = fd->ops->mmap(fd, current->mem, page, pages, offset, prot, flags)) < 0)
             return err;
         mem_pt(current->mem, page)->data->fd = fd_retain(fd);

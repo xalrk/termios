@@ -127,6 +127,11 @@ struct pt_entry {
 #define P_ANONYMOUS (1 << 6)
 // mapping was created with MAP_SHARED, should not CoW
 #define P_SHARED (1 << 7)
+// A page of a private file mapping (or anonymous backing a file mapping
+// gives for its part past the end of the file): its first write makes a
+// host copy, so it is charged on that write like a private anonymous page
+// (P_CHARGED), and released when it is unmapped.
+#define P_PRIVATE_COPY (1 << 8)
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages);
 page_t pt_find_hole(struct mem *mem, pages_t size);

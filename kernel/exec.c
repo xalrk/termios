@@ -91,9 +91,10 @@ static int load_entry(exec_prg_header ph, addr_t bias, struct fd *fd) {
     if (ph.flags & PH_W) flags |= P_WRITE;
     if (ph.flags & PH_X) flags |= P_EXEC;
 
+    // A private file mapping: a written page is charged (P_PRIVATE_COPY).
     if ((err = fd->ops->mmap(fd, current->mem, PAGE(addr),
                     PAGE_ROUND_UP(filesize + PGOFFSET(addr)),
-                    offset - PGOFFSET(addr), flags, MMAP_PRIVATE)) < 0)
+                    offset - PGOFFSET(addr), flags | P_PRIVATE_COPY, MMAP_PRIVATE)) < 0)
         return err;
     // TODO find a better place for these to avoid code duplication
     mem_pt(current->mem, PAGE(addr))->data->fd = fd_retain(fd);
