@@ -238,6 +238,8 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
         struct fd *fd = f_get(fd_no);
         if (fd == NULL || (fd->flags & O_PATH_))
             return _EBADF;
+        if ((flags & MMAP_SHARED) && (prot & P_WRITE) && (fd->flags & O_ACCMODE_) == O_RDONLY_)
+            return _EACCES;
         if (fd->ops->mmap == NULL)
             return _ENODEV;
         if (flags & MMAP_FIXED)
@@ -440,7 +442,20 @@ int_t sys_mprotect(addr_t addr, addr_t len, int_t prot) {
         return _EINVAL;
     pages_t pages = PAGE_ROUND_UP(len);
     write_wrlock(&current->mem->lock);
-    int err = pt_set_flags(current->mem, PAGE(addr), pages, prot);
+    int err = 0;
+    // Write access to a shared map of a file opened read-only: EACCES.
+    struct data *checked = NULL;
+    for (page_t page = PAGE(addr); (prot & P_WRITE) && err == 0 && page < PAGE(addr) + pages;
+            mem_next_page(current->mem, &page)) {
+        struct pt_entry *pt = mem_pt(current->mem, page);
+        if (pt == NULL || pt->data == checked)
+            continue;
+        checked = pt->data;
+        if ((pt->flags & P_SHARED) && pt->data->fd != NULL && (pt->data->fd->flags & O_ACCMODE_) == O_RDONLY_)
+            err = _EACCES;
+    }
+    if (err == 0)
+        err = pt_set_flags(current->mem, PAGE(addr), pages, prot);
     write_wrunlock(&current->mem->lock);
     return err;
 }

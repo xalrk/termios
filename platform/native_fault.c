@@ -93,6 +93,11 @@ bool ish_pc_in_gadgets(uintptr_t pc) {
     return start != 0 && pc >= start && pc < end;
 }
 
+void ish_gadget_section(uintptr_t *start, uintptr_t *end) {
+    *start = (uintptr_t) ish_gadgets_start;
+    *end = (uintptr_t) ish_gadgets_end;
+}
+
 #include "emu/tlb.h"
 // The guest address of a host fault in gadget code: the TLB holds the entry
 // whose host page the access went to. x2, the pinned _tlb register there,
@@ -118,18 +123,28 @@ static bool gadget_guest_addr(uintptr_t entries, uintptr_t host, uint64_t *guest
 enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
         void *context,int allow_gadget_replay) {
 #if defined(__aarch64__)
-    if((sig!=SIGSEGV && sig!=SIGBUS) || !in_jit || !context || !info)
+    if((sig!=SIGSEGV && sig!=SIGBUS) || !context || !info)
         return ISH_FAULT_UNHANDLED;
     ucontext_t *uc=context;
+    // Replay trusts x1 as the frame: only in gadget code, never in a C
+    // helper (F2): such a fault is not recovered here. Decided from the PC
+    // alone, before any thread-local is read: on a thread that never
+    // touched this image's thread-locals (a system thread that crashed,
+    // perhaps inside malloc), the first access can allocate them.
+    bool in_gadgets=allow_gadget_replay && ish_pc_in_gadgets(host_ctx_aarch64_pc(uc));
+#ifndef ISH_JIT
+    if(!in_gadgets) return ISH_FAULT_UNHANDLED;
+#endif
+    if(!in_jit) return ISH_FAULT_UNHANDLED;
     int native=0;
 #ifdef ISH_JIT
+    // Native code is recognised by jit_crash_recover, which reads the
+    // thread's active frame (a thread-local) first: in ISH_JIT builds a
+    // fault outside gadget code still reads in_jit and that frame.
     native=jit_crash_recover(uc);
     if(native<0) return ISH_FAULT_FATAL;
 #endif
-    if(!native && !allow_gadget_replay) return ISH_FAULT_UNHANDLED;
-    // Replay trusts x1 as the frame: only in gadget code, never in a C
-    // helper (F2): such a fault is not recovered here.
-    if(!native && !ish_pc_in_gadgets(host_ctx_aarch64_pc(uc))) return ISH_FAULT_UNHANDLED;
+    if(!native && !in_gadgets) return ISH_FAULT_UNHANDLED;
     uintptr_t cpu_ptr=host_ctx_aarch64_reg(uc,1);
     uint64_t x7=host_ctx_aarch64_reg(uc,7), x10=host_ctx_aarch64_reg(uc,10);
     // Native recovery validated x1 against dispatch's trusted frame. The CLI

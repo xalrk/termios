@@ -25,6 +25,8 @@ bool ish_user_copy_fault_recover(int sig, void *context);
 // Whether a host PC lies in the gadget code section (gadgets.h GADGET_TEXT).
 #include <stdint.h>
 bool ish_pc_in_gadgets(uintptr_t pc);
+// The bounds of that section, as the linker gave them (0 when absent).
+void ish_gadget_section(uintptr_t *start, uintptr_t *end);
 // The calling thread's armed recovery point, or NULL (a thread-local; the
 // handler reads it only on threads that have armed one: platform/
 // native_fault.c).

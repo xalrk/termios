@@ -71,6 +71,7 @@ offsets = custom_target('offsets',
 # Common emu sources
 emu_src = [
     'emu/tlb.c',
+    'emu/tlb_access.S',
 ]
 
 gadgets = 'asbestos/guest-arm64/gadgets-' + host_machine.cpu_family()

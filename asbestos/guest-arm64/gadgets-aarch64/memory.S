@@ -12,6 +12,22 @@
 
 GADGET_TEXT
 
+// The exit of a gadget whose C helper reported a fault (emu/tlb.c): the
+// guest address the helper reported (tlb->segfault_addr: the access, or
+// the first byte of its second page when only that one faults) and the PC
+// of the faulting instruction (LOCAL_jit_saved_pc), so that a signal
+// handler that removes the cause and returns resumes at that instruction.
+.macro helper_fault_exit write
+    ldr x8, [_tlb, #(-TLB_entries+TLB_segfault_addr)]
+    str x8, [_cpu, #CPU_segfault_addr]
+    mov w8, #\write
+    strb w8, [_cpu, #CPU_segfault_was_write]
+    ldr x8, [_cpu, #LOCAL_jit_saved_pc]
+    str x8, [_cpu, #CPU_pc]
+    mov w0, #INT_GPF
+    b fiber_exit
+.endm
+
 /*
  * Address calculation gadgets
  */
@@ -1152,11 +1168,7 @@ fused_ldr32_cbnz_have_base:
 
 atomic_rmw_segfault:
     add sp, sp, #16
-    str x23, [_cpu, #CPU_segfault_addr]  // 64-bit address for ARM64 guest
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 .gadget atomic_cas
     mov x23, _addr              // save address
@@ -1203,11 +1215,7 @@ atomic_rmw_segfault:
 
 atomic_cas_segfault:
     add sp, sp, #16
-    str x23, [_cpu, #CPU_segfault_addr]  // 64-bit address for ARM64 guest
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 .gadget atomic_casp
     mov x23, _addr              // save address
@@ -1277,11 +1285,7 @@ atomic_cas_segfault:
 
 atomic_casp_segfault:
     add sp, sp, #16
-    str x23, [_cpu, #CPU_segfault_addr]
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 /*
  * Memory barrier/system-synchronization gadgets.
@@ -1835,11 +1839,16 @@ atomic_casp_segfault:
  * When ADRP Xd, #page is immediately followed by LDR Xt, [Xd, #offset],
  * we can compute the final address directly and do a single TLB lookup.
  * Code stream: [gadget addr][ldr_rt(0:4) | rd(5:9) | ldr_offset(16:31)][adrp_target (48-bit)]
+ *              [ldr_guest_pc]
+ * Xd is stored before the load, and the LDR guest PC is written to
+ * LOCAL_jit_saved_pc, so a fault resumes at the LDR.
  */
 .gadget fused_adrp_ldr64
     ldr x22, [_pc]
     ldr x23, [_pc, #8]          // adrp_target (48-bit address in 64-bit word)
-    add _pc, _pc, #16
+    ldr x8, [_pc, #16]          // precise LDR guest PC for fault recovery
+    add _pc, _pc, #24
+    str x8, [_cpu, #LOCAL_jit_saved_pc]
 
     // Store ADRP result to rd (so subsequent code can use it)
     ubfx x9, x22, #5, #5        // rd (ADRP destination register)
@@ -3025,10 +3034,7 @@ fused_ldr8_cbnz_t_unchained:
     gret
 
 simd_interleaved_read_segfault:
-    str x23, [_cpu, #CPU_segfault_addr]
-    strb wzr, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 0
 
 .gadget simd_store_interleaved
     ldr x22, [_pc]
@@ -3052,11 +3058,7 @@ simd_interleaved_read_segfault:
     gret
 
 simd_interleaved_write_segfault:
-    str x23, [_cpu, #CPU_segfault_addr]
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 /*
  * Address manipulation gadgets
@@ -3822,11 +3824,7 @@ stxr_segfault:
     // Invalidate exclusive monitor
     movn x8, #0
     str x8, [_cpu, #CPU_excl_addr]
-    str x24, [_cpu, #CPU_segfault_addr]
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 /*
  * LDXP via C helper — avoids assembly TLB for pair exclusive loads.
@@ -3887,10 +3885,7 @@ ldxp_c_done:
 2:  gret
 
 ldxp_c_segfault:
-    str x24, [_cpu, #CPU_segfault_addr]
-    strb wzr, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 0
 
 /*
  * STXP/STLXP via C helper.
@@ -3971,11 +3966,7 @@ stxp_c_fail:
 7:  gret
 
 stxp_c_segfault:
-    str x27, [_cpu, #CPU_segfault_addr]
-    mov w8, #1
-    strb w8, [_cpu, #CPU_segfault_was_write]
-    mov w0, #INT_GPF
-    b fiber_exit
+    helper_fault_exit 1
 
 // 32-bit CASP (sz=0): an 8-byte atomic over the {Ws,W(s+1)} / {Wt,W(t+1)}
 // register pairs. Ws is the low word, W(s+1) the high word of a 64-bit value.

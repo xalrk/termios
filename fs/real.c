@@ -1,7 +1,4 @@
 #include <string.h>
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#endif
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -645,20 +642,18 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         // than its file and grows the file with write(2) afterwards; the
         // mapping must then show the new pages, as on Linux, not anonymous
         // zeros. A page still past the end faults on the host and the guest
-        // gets SIGBUS (kernel/calls.c), as on Linux. In the iOS app the
-        // recovery of such a fault in the interpreter's own loads is not yet
-        // verified on a device or the simulator, so there a read-only one
-        // keeps reading zeros past the end, as before.
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-        if ((mmap_flags & MAP_SHARED) && (mmap_prot & PROT_WRITE)) {
-#else
+        // gets SIGBUS (kernel/calls.c), as on Linux; the app recovers the
+        // host fault as the command-line build does (platform/native_fault*.c).
         if (mmap_flags & MAP_SHARED) {
-#endif
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
                 return pt_map(mem, start, pages, memory, correction, prot);
             }
+            // A file opened without write access cannot be mapped shared
+            // and writable: EACCES, as on Linux, not a private copy.
+            if (errno == EACCES)
+                return _EACCES;
             // mmap failed — fall through to anonymous path
         }
 
@@ -701,7 +696,7 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
     char *memory = mmap(NULL, map_size,
             mmap_prot, mmap_flags, fd->real_fd, real_offset);
     if (memory == MAP_FAILED)
-        return _ENOMEM;
+        return errno == EACCES ? _EACCES : _ENOMEM;
 
     return pt_map(mem, start, pages, memory, correction, prot);
 }
