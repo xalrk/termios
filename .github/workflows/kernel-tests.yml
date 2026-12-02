@@ -155,6 +155,7 @@ jobs:
           mk test-arm64-umount-tmpfs
           mk test-arm64-tmpfs-ops
           mk test-arm64-short-read
+          mk test-arm64-bind-links
           mk test-arm64-pty-hangup
           mk test-arm64-opath
           mk test-arm64-pty-resize-exit
