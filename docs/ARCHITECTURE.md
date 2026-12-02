@@ -60,6 +60,8 @@ Large lazy reservations record ranges and permissions without allocating every p
 
 `emu/tlb.h` defines an 8,192-entry TLB and a 4,096-entry persistent block cache. Guest stores mark translated pages dirty. Page invalidation discards stale blocks before later execution, which is required for guest self-modifying code.
 
+Invalidation retires a block: it is unlinked from the lookup hash, every chained jump into or out of it is reset and it is marked retired. Per-thread block and return caches are not wiped; each cached block is checked for retirement before it runs (in the C dispatcher, in the indirect-branch lookup inside the gadgets and in native code). Retired blocks stay allocated until about 2 MiB of them are waiting and no thread is running guest code; they are then freed together, and every thread drops its cached block pointers on its next entry. A block-cache miss reads the lookup hash without the translation lock and takes the lock only to translate. The rules are in `asbestos/asbestos.h`.
+
 ## Fault recovery
 
 A host `SIGSEGV` or `SIGBUS` can occur inside a memory gadget when a guest access needs copy-on-write, stack growth or page materialisation. Faultable operations save their guest instruction address in `fiber_frame::jit_saved_pc`. The shared core in `platform/native_fault.c` reads the OS context through `platform/host_context_aarch64.h` and redirects execution to `jit_crash_trampoline`; the CLI adapter in `main.c` keeps its signal policy. The dispatch loop resolves the guest fault and retries that instruction. The separate AOT test app installs native fault recovery; reference apps retain their existing fault handling.
