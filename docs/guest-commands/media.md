@@ -72,10 +72,13 @@ Files sent through the share sheet or dropped on the terminal land in
   their location and other identifying metadata through AVFoundation's
   pass-through export, which does not re-encode them.
 
-When the location cannot be removed (a format that cannot be copied without
-re-encoding, a movie AVFoundation cannot export, a folder or bundle, which is
-never changed), the file is imported unchanged and the notice that reports
-the import says so. Movies are never converted to JPEG.
+A movie's copy is read back, the file's and each track's metadata in every
+format AVFoundation reads, before it is used. When the location cannot be
+removed (a format that cannot be copied without re-encoding, a movie
+AVFoundation cannot export or whose copy still names a place, a folder or
+bundle, which is never changed, or another of the user's own image jobs
+still running after five seconds), the file is imported unchanged and the
+notice that reports the import says so. Movies are never converted to JPEG.
 
 ## termios convert-image
 
@@ -89,17 +92,26 @@ an `OUTPUT` ending in `.jpg`, `.jpeg` or `.png` names the format, and other
 names keep the input's format; an option that disagrees with the extension
 is a usage error. `INPUT` and `OUTPUT` may be the same file: the new file is
 written beside `OUTPUT` and renamed over it, so a failed write leaves
-`OUTPUT` as it was.
+`OUTPUT` as it was. A symlink `OUTPUT` is written through in place, as `cp`
+does, and so is a file in a directory where nothing new may be created.
 
-The image is decoded inside the app, so only JPEG, PNG, HEIC/HEIF, GIF,
-WebP, TIFF and BMP files are opened, checked by their first bytes and by
-ImageIO's reading of the type before anything is decoded; files are read up
-to 32 MiB; images of more than 64 megapixels are refused; and one image is
-decoded at a time in the whole app (with `ocr`, `barcode`, `pick`, the
-clipboard and shared photos). It needs the `vision` capability, like `ocr`
-and `barcode`, so turning Image recognition off in Settings > Permissions, or
-safe mode, stops it. Exits 1 when the image cannot be read, converted or
-written, 2 for a usage error and 5 when denied.
+The image is decoded inside the app, so only JPEG, PNG, HEIC/HEIF, GIF and
+WebP files are opened, checked by their first bytes and by ImageIO's reading
+of the type before anything is decoded; files are read up to 32 MiB; and
+images of more than 64 megapixels are refused.
+
+Image work that programs ask for (`convert-image`, `ocr`, `barcode` and the
+clipboard's images) runs one job at a time, holding its turn from before it
+reads its input until it has written its output, so the memory it takes is
+bounded whatever programs do. At most four more wait in line, first come,
+first served; further ones are refused at once with status 6. The user's own
+image work (shared and dropped files, `termios pick`) has a turn of its own
+and never waits behind programs.
+
+It needs the `vision` capability, like `ocr` and `barcode`, so turning Image
+recognition off in Settings > Permissions, or safe mode, stops it. Exits 1
+when the image cannot be read, converted or written, 2 for a usage error, 5
+when denied and 6 when too many image jobs are waiting.
 
 ```sh
 termios convert-image IMG_0001.HEIC IMG_0001.jpg
@@ -155,9 +167,11 @@ and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
 language such as `en-US`. `barcode` prints each code's symbology and content.
 Boxes are fractions of the image, measured from the top left. This lets a
 program read a screenshot, for example one saved by `termios web snapshot`.
-Only JPEG, PNG, HEIC/HEIF, GIF, WebP, TIFF and BMP files are opened, of at
-most 32 MiB and 64 megapixels; an image of more than 50 megapixels is decoded
-scaled down to about that size, one image at a time in the whole app.
+Only JPEG, PNG, HEIC/HEIF, GIF and WebP files are opened, of at most 32 MiB
+and 64 megapixels; an image of more than 50 megapixels is decoded scaled down
+to about that size. Reading, decoding and recognition take the programs'
+image turn described under `termios convert-image` (status 6 when too many
+are waiting).
 
 ## termios record, termios listen, termios voices
 

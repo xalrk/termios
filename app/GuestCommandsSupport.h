@@ -123,8 +123,10 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
 NSData *guest_read_file(const char *path, size_t limit, NSString **error);
 bool guest_write_file(const char *path, NSData *data, NSString **error);
 // Writes a new file beside path and renames it over path, so path is either
-// the old file or the whole new one. A path that is not a regular file (a
-// device, a FIFO) is written in place.
+// the old file or the whole new one. A symlink, or anything else that is
+// not a regular file, is written through in place as cp does, and so is a
+// file in a directory where nothing new may be created. If Termios stops
+// mid-write, a PATH.termios-XXXXXXXX file can be left beside it.
 bool guest_replace_file(const char *path, NSData *data, NSString **error);
 // True while a guest command shows a sheet or alert (guest_run_ui), when a
 // second one would be refused with GUEST_EXIT_BUSY. Any thread.

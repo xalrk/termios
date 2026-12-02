@@ -92,10 +92,6 @@ static NSData *pasteboard_png(UIPasteboard *pasteboard, NSString **error) {
     }
     double out_width, out_height;
     guest_image_scaled_size(width, height, CLIPBOARD_IMAGE_EDGE, &out_width, &out_height);
-    if (!guest_image_decode_begin()) {
-        *error = @"cancelled";
-        return nil;
-    }
     NSData *png = nil;
     @autoreleasepool {
         // Drawing applies the orientation.
@@ -107,7 +103,6 @@ static NSData *pasteboard_png(UIPasteboard *pasteboard, NSString **error) {
             [image drawInRect:CGRectMake(0, 0, out_width, out_height)];
         }];
     }
-    guest_image_decode_end();
     if (png == nil)
         *error = @"the image cannot be read";
     return png;
@@ -121,7 +116,15 @@ static int clipboard_get(UIPasteboard *pasteboard, enum guest_clip_kind kind, co
             return 1;
         }
         NSString *error = nil;
+        // The slot is held from fetching the pasteboard's bytes to writing
+        // the PNG.
+        enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+        if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+            dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+            return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+        }
         NSData *png = pasteboard_png(pasteboard, &error);
+        guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
         if (png == nil || png.length > CLIPBOARD_IMAGE_BYTES) {
             dprintf(stderr_fd, "%s: %s\n", name, png == nil ? error.UTF8String : "the image is too large");
             return 1;
@@ -236,8 +239,18 @@ int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             }
             return clipboard_get(pasteboard, kind, file, stdout_fd, stderr_fd, name);
         }
-        if (kind == GUEST_CLIP_IMAGE)
-            return clipboard_set_image(pasteboard, count > 1 ? positional[1] : NULL, stdin_fd, stderr_fd, name);
+        if (kind == GUEST_CLIP_IMAGE) {
+            // Taken before the image is read, so waiting callers hold no
+            // image bytes.
+            enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+            if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+                dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+                return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+            }
+            int status = clipboard_set_image(pasteboard, count > 1 ? positional[1] : NULL, stdin_fd, stderr_fd, name);
+            guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+            return status;
+        }
 
         NSString *text;
         if (count > 1) {

@@ -195,20 +195,34 @@ NSData *guest_json_for_html(id object);
 // tests/terminal/diff_page_template.html.
 NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce);
 
-// A guest command's sheet that the user closes within
-// GUEST_SHEET_QUICK_SECONDS of its opening, GUEST_SHEET_QUICK_LIMIT times
-// within GUEST_SHEET_BACKOFF_SECONDS, is not shown again for
-// GUEST_SHEET_BACKOFF_SECONDS: a program that reopens it in a loop cannot
-// keep the terminal covered. Times are in seconds on any steady clock.
-#define GUEST_SHEET_QUICK_SECONDS 3.0
-#define GUEST_SHEET_QUICK_LIMIT 3
-#define GUEST_SHEET_BACKOFF_SECONDS 60.0
-struct guest_sheet_backoff {
-    double quick[GUEST_SHEET_QUICK_LIMIT];
+// --- Reading a stream with a stall limit (termios diff) ---
+
+// How guest_read_stream ended.
+enum guest_read_end { GUEST_READ_EOF, GUEST_READ_TRUNCATED, GUEST_READ_STALLED, GUEST_READ_CANCELLED };
+// Reads a host descriptor to its end, keeping at most limit bytes (then
+// stops: TRUNCATED). Stops when nothing arrives for stall_seconds (STALLED)
+// or when cancelled, asked once a second, says so (CANCELLED). A read error
+// ends it like end of file.
+NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (^cancelled)(void), enum guest_read_end *end);
+
+// --- The image slots (GuestImage.m) ---
+
+// One slot with a first-come, first-served line of at most
+// GUEST_IMAGE_QUEUE_MAX waiters; the caller guards it with a lock. join
+// gives a ticket, or false when limit waiters are already in line. take
+// gives the slot to ticket when it is free and ticket is first in line.
+// leave takes a waiter out of line (timeout, cancellation); release frees
+// the slot.
+#define GUEST_IMAGE_QUEUE_MAX 16
+struct guest_image_queue {
+    bool held;
     int count;
-    double blocked_until;
+    unsigned long waiting[GUEST_IMAGE_QUEUE_MAX];
+    unsigned long next;
 };
-bool guest_sheet_backoff_allowed(const struct guest_sheet_backoff *backoff, double now);
-void guest_sheet_backoff_closed(struct guest_sheet_backoff *backoff, double opened, double closed);
+bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket);
+bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket);
+void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
+void guest_image_queue_release(struct guest_image_queue *queue);
 
 #endif

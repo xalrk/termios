@@ -37,6 +37,8 @@
 #define INBOUND_NOTICE_SECONDS 6
 #define INBOUND_COORDINATION_SECONDS 120
 #define INBOUND_KEEP_FAILED_DAYS 7
+// How long a shared photo or movie waits for the user image slot.
+#define INBOUND_IMAGE_WAIT 5.0
 
 // --- Copying into the guest ---
 
@@ -363,7 +365,15 @@ static NSURL *shared_media_copy(NSURL *url, NSString *name, NSString **problem) 
         return nil;
     NSString *note = nil;
     NSURL *result = nil;
-    if (directory) {
+    // The user slot: only the user's own imports and picks use it, so the
+    // wait is short; past INBOUND_IMAGE_WAIT the original is imported.
+    bool needs_slot = !directory && (guest_media_is_movie(url) ? options.strip_location : guest_image_is_still(url));
+    enum guest_image_slot slot = needs_slot ? guest_image_slot_take(GUEST_IMAGE_WORK_USER, INBOUND_IMAGE_WAIT) :
+            GUEST_IMAGE_SLOT_TAKEN;
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        note = [NSString stringWithFormat:@"%@: imported unchanged, with any location it holds (another image job "
+                "was still running).", name];
+    } else if (directory) {
         if (options.strip_location)
             note = [NSString stringWithFormat:@"%@: a folder or bundle is imported unchanged, with any location in the "
                     "photos and videos inside it.", name];
@@ -404,6 +414,8 @@ static NSURL *shared_media_copy(NSURL *url, NSString *name, NSString **problem) 
                     @"%@: imported unchanged, with any location it holds (%@)." :
                     @"%@: imported unchanged, not converted (%@).", name, failure];
     }
+    if (needs_slot && slot == GUEST_IMAGE_SLOT_TAKEN)
+        guest_image_slot_release(GUEST_IMAGE_WORK_USER);
     if (problem != NULL)
         *problem = note;
     return result;

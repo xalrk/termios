@@ -6,7 +6,9 @@
 #import <Foundation/Foundation.h>
 #import <Security/SecBase.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -898,34 +900,76 @@ NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDict
     return page;
 }
 
-// --- Sheets closed at once ---
+// --- Reading a stream with a stall limit ---
 
-bool guest_sheet_backoff_allowed(const struct guest_sheet_backoff *backoff, double now) {
-    return now >= backoff->blocked_until;
+NSMutableData *guest_read_stream(int fd, size_t limit, int stall_seconds, bool (^cancelled)(void), enum guest_read_end *end) {
+    NSMutableData *data = [NSMutableData data];
+    char buffer[65536];
+    int idle = 0;
+    *end = GUEST_READ_EOF;
+    for (;;) {
+        struct pollfd ready = {fd, POLLIN, 0};
+        int polled = poll(&ready, 1, 1000);
+        if (polled < 0 && errno != EINTR)
+            break;
+        if (cancelled != NULL && cancelled()) {
+            *end = GUEST_READ_CANCELLED;
+            break;
+        }
+        if (polled <= 0) {
+            if (++idle >= stall_seconds) {
+                *end = GUEST_READ_STALLED;
+                break;
+            }
+            continue;
+        }
+        idle = 0;
+        ssize_t n = read(fd, buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        size_t room = limit - data.length;
+        [data appendBytes:buffer length:MIN((size_t) n, room)];
+        if ((size_t) n > room) {
+            *end = GUEST_READ_TRUNCATED;
+            break;
+        }
+    }
+    return data;
 }
 
-void guest_sheet_backoff_closed(struct guest_sheet_backoff *backoff, double opened, double closed) {
-    if (closed - opened >= GUEST_SHEET_QUICK_SECONDS) {
-        backoff->count = 0;
-        return;
-    }
-    // The quick closes of the last minute, the newest last.
+// --- The image slots ---
+
+bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned long *ticket) {
+    if (limit > GUEST_IMAGE_QUEUE_MAX)
+        limit = GUEST_IMAGE_QUEUE_MAX;
+    if (queue->count >= limit)
+        return false;
+    *ticket = ++queue->next;
+    queue->waiting[queue->count++] = *ticket;
+    return true;
+}
+
+bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket) {
+    if (queue->held || queue->count == 0 || queue->waiting[0] != ticket)
+        return false;
+    guest_image_queue_leave(queue, ticket);
+    queue->held = true;
+    return true;
+}
+
+void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket) {
     int kept = 0;
-    for (int i = 0; i < backoff->count; i++) {
-        if (closed - backoff->quick[i] < GUEST_SHEET_BACKOFF_SECONDS)
-            backoff->quick[kept++] = backoff->quick[i];
+    for (int i = 0; i < queue->count; i++) {
+        if (queue->waiting[i] != ticket)
+            queue->waiting[kept++] = queue->waiting[i];
     }
-    if (kept == GUEST_SHEET_QUICK_LIMIT) {
-        for (int i = 1; i < kept; i++)
-            backoff->quick[i - 1] = backoff->quick[i];
-        kept--;
-    }
-    backoff->quick[kept++] = closed;
-    backoff->count = kept;
-    if (kept >= GUEST_SHEET_QUICK_LIMIT) {
-        backoff->blocked_until = closed + GUEST_SHEET_BACKOFF_SECONDS;
-        backoff->count = 0;
-    }
+    queue->count = kept;
+}
+
+void guest_image_queue_release(struct guest_image_queue *queue) {
+    queue->held = false;
 }
 
 // --- termios secret set ---

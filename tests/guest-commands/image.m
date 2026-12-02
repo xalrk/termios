@@ -1,7 +1,7 @@
 // Tests for app/GuestImage.m with the real ImageIO and AVFoundation of
 // macOS, which share their image and movie code with iOS: what removing the
 // location keeps and removes for each format, conversions, the checks on
-// guest-supplied bytes, the pixel limit and the decode limiter. Built and
+// guest-supplied bytes, the pixel limit and the image slots. Built and
 // run on a Mac by .github/workflows/guest-commands-tests.yml:
 //   clang -fobjc-arc -DGUEST_ARM64=1 -Iapp app/GuestImage.m app/GuestPure.m app/GuestPolicyCore.c \
 //       tests/guest-commands/image.m -framework Foundation -framework ImageIO -framework CoreGraphics \
@@ -244,6 +244,7 @@ static void test_guest_bytes(void) {
             "guest bytes: empty input is not opened");
     // A TIFF container that ImageIO reads as another type is refused by type.
     check(guest_image_type_allowed(CFSTR("public.jpeg")) && !guest_image_type_allowed(CFSTR("com.adobe.raw-image")) &&
+            !guest_image_type_allowed(CFSTR("public.tiff")) && !guest_image_type_allowed(CFSTR("com.microsoft.bmp")) &&
             !guest_image_type_allowed(CFSTR("com.adobe.photoshop-image")) && !guest_image_type_allowed(NULL),
             "guest bytes: only the listed types");
     // 9000 x 8000 (72 MP), one flat grey: a small PNG that would take
@@ -268,24 +269,36 @@ static void test_guest_bytes(void) {
             "guest bytes: a 72 MP image is opened but not decoded");
 }
 
-// --- One decode at a time ---
+// --- The image slots ---
 
-static void test_limiter(void) {
-    check(guest_image_decode_begin(), "limiter: free at first");
-    __block bool second = false;
-    dispatch_semaphore_t started = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-        dispatch_semaphore_signal(started);
-        guest_image_decode_begin();
-        second = true;
-        guest_image_decode_end();
-    });
-    dispatch_semaphore_wait(started, DISPATCH_TIME_FOREVER);
+static void test_slots(void) {
+    check(guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0) == GUEST_IMAGE_SLOT_TAKEN, "slots: the guest slot is free");
+    // The user's own work never waits for guest work.
+    check(guest_image_slot_take(GUEST_IMAGE_WORK_USER, 0.5) == GUEST_IMAGE_SLOT_TAKEN,
+            "slots: the user slot is separate");
+    guest_image_slot_release(GUEST_IMAGE_WORK_USER);
+    check(guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0.3) == GUEST_IMAGE_SLOT_TIMEOUT,
+            "slots: a guest waiter gives up after its time");
+    // Fill the line; the next caller is refused at once.
+    __block int granted = 0;
+    dispatch_group_t group = dispatch_group_create();
+    for (int i = 0; i < GUEST_IMAGE_GUEST_WAITERS; i++) {
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            if (guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 10) == GUEST_IMAGE_SLOT_TAKEN) {
+                @synchronized (group) {
+                    granted++;
+                }
+                guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+            }
+        });
+    }
     usleep(300000);
-    check(!second, "limiter: a second decode waits");
-    guest_image_decode_end();
-    usleep(300000);
-    check(second, "limiter: and runs once the first ends");
+    check(guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 5) == GUEST_IMAGE_SLOT_BUSY,
+            "slots: more guest waiters than the limit are refused");
+    check(granted == 0, "slots: waiters wait while the slot is held");
+    guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+    dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+    check(granted == GUEST_IMAGE_GUEST_WAITERS, "slots: every waiter in line gets its turn");
 }
 
 // --- Movies ---
@@ -350,11 +363,12 @@ static void test_movie(void) {
     if (movie == nil) {
         note("this Mac cannot write a test movie; movies not tested");
     } else {
-        check(movie_has_location(movie), "movie: the test movie has a location");
+        check(movie_has_location(movie) && guest_movie_has_location(movie), "movie: the test movie has a location");
         NSURL *out = [folder URLByAppendingPathComponent:@"clean.mov"];
         NSString *error = nil;
         bool ok = guest_movie_strip_location(movie, out, &error);
-        check(ok && !movie_has_location(out), "movie: copied without its location");
+        check(ok && !movie_has_location(out) && !guest_movie_has_location(out),
+                "movie: copied without its location, checked by reading it back");
         check(guest_media_is_movie(movie) && !guest_media_is_movie([NSURL fileURLWithPath:@"/x/a.jpg"]),
                 "movie: recognised by extension");
     }
@@ -382,7 +396,7 @@ int main(void) {
         test_strip_formats();
         test_convert();
         test_guest_bytes();
-        test_limiter();
+        test_slots();
         test_kinds();
         test_movie();
     }

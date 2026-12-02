@@ -189,9 +189,18 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
                 // Still images are converted when asked; videos never are.
                 if (convert && guest_image_is_still(file)) {
                     @autoreleasepool {
-                        enum guest_image_format format;
+                        enum guest_image_format format = GUEST_IMAGE_KEEP;
                         NSString *failure = nil;
-                        NSData *data = guest_image_process_file(file, &image, &format, &failure);
+                        // The user's own pick: the user slot, never behind
+                        // Linux programs' image work.
+                        enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_USER, 0);
+                        NSData *data = nil;
+                        if (slot == GUEST_IMAGE_SLOT_TAKEN) {
+                            data = guest_image_process_file(file, &image, &format, &failure);
+                            guest_image_slot_release(GUEST_IMAGE_WORK_USER);
+                        } else {
+                            failure = @(guest_image_slot_failure(slot));
+                        }
                         NSURL *converted = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:
                                 [@"converted-" stringByAppendingString:guest_image_output_name(original, format)]];
                         if (data != nil && [data writeToURL:converted atomically:NO]) {
@@ -635,11 +644,17 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
         dprintf(stderr_fd, barcode ? "usage: %s IMAGE\n" : "usage: %s [-f] [-l LANGUAGE] IMAGE\n", name);
         return GUEST_EXIT_USAGE;
     }
-    // The decode and the recognition hold the app's one image slot.
-    if (!guest_image_decode_begin())
-        return 1;
+    // Reading, decoding and recognition hold the guest image slot: the
+    // decoded image is in memory until recognition ends, so releasing the
+    // slot earlier would let decoded images pile up. The user's own imports
+    // have a slot of their own and never wait for this.
+    enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+    }
     int status = ocr_run(positional[0], fast, language, barcode, stdout_fd, stderr_fd, name);
-    guest_image_decode_end();
+    guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
     return status;
 }
 
@@ -695,6 +710,9 @@ static int ocr_run(const char *path, bool fast, NSString *language, bool barcode
 
 #define CONVERT_USAGE "usage: %s [--jpeg | --png] [--max-edge PIXELS] [--strip-location] INPUT OUTPUT\n"
 
+static int convert_image_run(char **positional, bool from_name, enum guest_image_format named,
+        struct guest_image_options *options_in, int stderr_fd, const char *name);
+
 static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
     struct guest_image_options options = {0};
     NSString *error = nil;
@@ -719,7 +737,22 @@ static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_f
                 options.format == GUEST_IMAGE_JPEG ? "jpg" : "png");
         return GUEST_EXIT_USAGE;
     }
-    NSString *failure = nil;
+    // The slot is taken before the input is read, so waiting callers hold
+    // no image bytes.
+    enum guest_image_slot slot = guest_image_slot_take(GUEST_IMAGE_WORK_GUEST, 0);
+    if (slot != GUEST_IMAGE_SLOT_TAKEN) {
+        dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
+        return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
+    }
+    int status = convert_image_run(positional, from_name, named, &options, stderr_fd, name);
+    guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
+    return status;
+}
+
+static int convert_image_run(char **positional, bool from_name, enum guest_image_format named,
+        struct guest_image_options *options_in, int stderr_fd, const char *name) {
+    struct guest_image_options options = *options_in;
+    NSString *error = nil, *failure = nil;
     @autoreleasepool {
         NSData *input = guest_read_file(positional[0], GUEST_IMAGE_INPUT_LIMIT, &error);
         if (input == nil) {

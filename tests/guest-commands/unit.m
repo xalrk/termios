@@ -822,29 +822,60 @@ static void test_diff_page(void) {
     check(big != nil && big.length < (size_t) 6 * (4 << 20) + 4096, "diff: the largest page stays within six times its input");
 }
 
-// A sheet closed at once three times within a minute is refused for a minute.
-static void test_sheet_backoff(void) {
-    struct guest_sheet_backoff b = {0};
-    check(guest_sheet_backoff_allowed(&b, 0), "backoff: allowed at first");
-    guest_sheet_backoff_closed(&b, 10, 11);
-    guest_sheet_backoff_closed(&b, 12, 13);
-    check(guest_sheet_backoff_allowed(&b, 14), "backoff: two quick closes are fine");
-    guest_sheet_backoff_closed(&b, 14, 15);
-    check(!guest_sheet_backoff_allowed(&b, 16) && !guest_sheet_backoff_allowed(&b, 74) &&
-            guest_sheet_backoff_allowed(&b, 75), "backoff: the third quick close blocks for a minute");
-    struct guest_sheet_backoff c = {0};
-    guest_sheet_backoff_closed(&c, 0, 1);
-    guest_sheet_backoff_closed(&c, 2, 3);
-    guest_sheet_backoff_closed(&c, 4, 30);
-    guest_sheet_backoff_closed(&c, 31, 32);
-    check(guest_sheet_backoff_allowed(&c, 33), "backoff: a sheet that was read resets the count");
-    struct guest_sheet_backoff d = {0};
-    guest_sheet_backoff_closed(&d, 0, 1);
-    guest_sheet_backoff_closed(&d, 70, 71);
-    guest_sheet_backoff_closed(&d, 72, 73);
-    check(guest_sheet_backoff_allowed(&d, 74), "backoff: quick closes more than a minute apart do not add up");
-    guest_sheet_backoff_closed(&d, 74, 75);
-    check(!guest_sheet_backoff_allowed(&d, 76), "backoff: three within the minute do");
+// The line for an image slot: first come, first served, bounded, and a
+// waiter that gives up does not block the ones behind it.
+static void test_image_queue(void) {
+    struct guest_image_queue q = {0};
+    unsigned long a, b, c, d;
+    check(guest_image_queue_join(&q, 3, &a) && guest_image_queue_join(&q, 3, &b) && guest_image_queue_join(&q, 3, &c),
+            "image queue: three join");
+    check(!guest_image_queue_join(&q, 3, &d), "image queue: a fourth waiter is refused");
+    check(!guest_image_queue_take(&q, b) && guest_image_queue_take(&q, a), "image queue: the first in line goes first");
+    check(!guest_image_queue_take(&q, b), "image queue: one holder at a time");
+    check(guest_image_queue_join(&q, 3, &d), "image queue: taking the slot leaves room in line");
+    guest_image_queue_leave(&q, b);
+    guest_image_queue_release(&q);
+    check(!guest_image_queue_take(&q, d) && guest_image_queue_take(&q, c),
+            "image queue: a waiter that left is skipped, order is kept");
+    guest_image_queue_release(&q);
+    check(guest_image_queue_take(&q, d) && q.count == 0, "image queue: the last one");
+    guest_image_queue_release(&q);
+    struct guest_image_queue big = {0};
+    int joined = 0;
+    for (int i = 0; i < 100; i++)
+        joined += guest_image_queue_join(&big, 1000, &a);
+    check(joined == GUEST_IMAGE_QUEUE_MAX, "image queue: never more than GUEST_IMAGE_QUEUE_MAX waiters");
+}
+
+// termios diff reads its input with a stall limit: end of file, a cut at the
+// limit, nothing arriving, and cancellation.
+static void test_read_stream(void) {
+    int p[2];
+    enum guest_read_end end;
+    pipe(p);
+    write(p[1], "hello\n", 6);
+    close(p[1]);
+    NSData *data = guest_read_stream(p[0], 100, 2, nil, &end);
+    check(end == GUEST_READ_EOF && data.length == 6, "read stream: to the end");
+    close(p[0]);
+    pipe(p);
+    write(p[1], "0123456789", 10);
+    close(p[1]);
+    data = guest_read_stream(p[0], 4, 2, nil, &end);
+    check(end == GUEST_READ_TRUNCATED && data.length == 4, "read stream: cut at the limit");
+    close(p[0]);
+    pipe(p);
+    write(p[1], "partial", 7);
+    NSDate *start = [NSDate date];
+    data = guest_read_stream(p[0], 100, 2, nil, &end);
+    double waited = -start.timeIntervalSinceNow;
+    check(end == GUEST_READ_STALLED && data.length == 7 && waited >= 1.5 && waited < 5,
+            "read stream: a writer that stops sending gives up after the stall limit");
+    __block int asked = 0;
+    data = guest_read_stream(p[0], 100, 30, ^bool { return ++asked >= 2; }, &end);
+    check(end == GUEST_READ_CANCELLED && asked == 2, "read stream: cancellation is asked once a second");
+    close(p[0]);
+    close(p[1]);
 }
 
 int main(void) {
@@ -867,7 +898,8 @@ int main(void) {
         test_image_options();
         test_clipboard_types();
         test_diff_page();
-        test_sheet_backoff();
+        test_image_queue();
+        test_read_stream();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -8,8 +8,8 @@
 // Decoders run in the app's own process, so what reaches them is bounded:
 // bytes a Linux program supplied are opened only when their first bytes and
 // ImageIO's own reading of the type name one of a few common formats; no
-// image above GUEST_IMAGE_DECODE_PIXEL_LIMIT is decoded; and one decode runs
-// at a time in the whole app. Foundation, ImageIO and AVFoundation only, so
+// image above GUEST_IMAGE_DECODE_PIXEL_LIMIT is decoded; and image work runs
+// one job at a time per slot (below). Foundation, ImageIO and AVFoundation only, so
 // tests/guest-commands/image.m runs this file on macOS.
 
 #import <Foundation/Foundation.h>
@@ -27,7 +27,7 @@
 
 // Where image bytes come from. FROM_GUEST: a Linux program supplied them
 // (convert-image, ocr, barcode, clipboard set, an image on the clipboard):
-// only JPEG, PNG, HEIC/HEIF, GIF, WebP, TIFF and BMP are opened. FROM_USER:
+// only JPEG, PNG, HEIC/HEIF, GIF and WebP are opened. FROM_USER:
 // a file the user picked or shared: any still image type ImageIO reads.
 enum guest_image_origin { GUEST_IMAGE_FROM_GUEST, GUEST_IMAGE_FROM_USER };
 
@@ -38,14 +38,30 @@ bool guest_image_type_allowed(CFStringRef type);
 CGImageSourceRef guest_image_open_data(NSData *data, enum guest_image_origin origin, NSString **error);
 CGImageSourceRef guest_image_open_file(NSURL *file, enum guest_image_origin origin, NSString **error);
 
-// One decode or encode at a time in the app. A caller on a guest thread
-// stops waiting when the command is cancelled: set the check once at
-// startup (guest_cancelled); begin then returns false.
+// Image work holds a slot from before it reads its input until it has
+// written its output, so the memory image work holds is bounded whatever
+// guest programs do. Two slots: one for work Linux programs ask for
+// (convert-image, ocr, barcode, clipboard images), with at most
+// GUEST_IMAGE_GUEST_WAITERS waiting in line and the rest refused; one for
+// the user's own actions (shared and dropped files, termios pick), which
+// therefore never wait behind Linux programs. Each line is first come,
+// first served. A waiter on a guest thread stops when its command is
+// cancelled: set the check once at startup (guest_cancelled).
+enum guest_image_work { GUEST_IMAGE_WORK_GUEST, GUEST_IMAGE_WORK_USER };
+enum guest_image_slot {
+    GUEST_IMAGE_SLOT_TAKEN, GUEST_IMAGE_SLOT_BUSY, GUEST_IMAGE_SLOT_TIMEOUT, GUEST_IMAGE_SLOT_CANCELLED,
+};
+#define GUEST_IMAGE_GUEST_WAITERS 4
+#define GUEST_IMAGE_USER_WAITERS 16
 void guest_image_set_cancel_check(bool (*check)(void));
-bool guest_image_decode_begin(void);
-void guest_image_decode_end(void);
+// Waits up to seconds (<= 0: no limit) for the slot.
+enum guest_image_slot guest_image_slot_take(enum guest_image_work work, double seconds);
+void guest_image_slot_release(enum guest_image_work work);
+// The message for a slot that was not taken.
+const char *guest_image_slot_failure(enum guest_image_slot result);
 
-// Converts per options and returns the new file's bytes, with *written the
+// The caller holds a slot. Converts per options and returns the new file's
+// bytes, with *written the
 // format written (KEEP: the source's own). nil with *error when it cannot be
 // done; nil without an error when the options change nothing for this image.
 //   - A conversion or scaling is upright, at most max_edge on its longer
@@ -59,7 +75,8 @@ void guest_image_decode_end(void);
 //     keeps the original.
 NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_options *options,
         enum guest_image_format *written, NSString **error);
-// The same for a file the user picked or shared.
+// The same for a file the user picked or shared (the caller holds the user
+// slot).
 NSData *guest_image_process_file(NSURL *file, const struct guest_image_options *options,
         enum guest_image_format *written, NSString **error);
 // The metadata tags (XMP paths, which ImageIO maps to EXIF and IPTC) that
@@ -74,7 +91,12 @@ bool guest_image_is_still(NSURL *file);
 bool guest_media_is_movie(NSURL *file);
 // Copies a movie to output (which must not exist) without its location and
 // other identifying metadata, without re-encoding: AVFoundation's pass-
-// through export with its sharing metadata filter. False with *error.
+// through export with its sharing metadata filter, then reads the copy back
+// (guest_movie_has_location). False with *error.
 bool guest_movie_strip_location(NSURL *input, NSURL *output, NSString **error);
+// Whether a movie carries location metadata in any format AVFoundation
+// reads: the file's and each track's metadata, and the identifiers of timed
+// metadata tracks.
+bool guest_movie_has_location(NSURL *movie);
 
 #endif

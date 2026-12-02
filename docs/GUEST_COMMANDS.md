@@ -248,8 +248,9 @@ image, or one that is not opened (see below). `set -t image/png FILE` (any
 and other devices through Universal Clipboard, decode what is pasted: the
 image is written again, upright and without metadata, as JPEG for a JPEG or
 HEIC image and as PNG for the rest. Both directions decode inside the app
-under the rules of `termios convert-image` (JPEG, PNG, HEIC/HEIF, GIF, WebP,
-TIFF and BMP only, at most 64 megapixels, one image at a time). `types` prints what the clipboard
+under the rules of `termios convert-image` (JPEG, PNG, HEIC/HEIF, GIF and
+WebP only, at most 64 megapixels, one job at a time with a short line;
+status 6 when the line is full). `types` prints what the clipboard
 holds, one MIME type per line: `text/plain;charset=utf-8` and `text/plain`
 for text, `image/png` for an image, nothing when it is empty; it does not
 make iOS show its paste prompt. Like `get`, `types` asks for

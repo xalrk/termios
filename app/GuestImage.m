@@ -6,15 +6,19 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <math.h>
+#include <pthread.h>
+#include <sys/time.h>
+#include <time.h>
 
 // --- Opening ---
 
 static NSArray<NSString *> *allowed_types(void) {
     return @[@"public.jpeg", @"public.png", @"public.heic", @"public.heif", @"com.compuserve.gif",
-            @"org.webmproject.webp", @"public.tiff", @"com.microsoft.bmp"];
+            @"org.webmproject.webp"];
 }
 
 bool guest_image_type_allowed(CFStringRef type) {
@@ -48,8 +52,7 @@ static NSDictionary *open_options(NSString *hint) {
 
 static NSString *type_for_magic(NSString *mime) {
     NSDictionary *types = @{@"image/png": @"public.png", @"image/jpeg": @"public.jpeg", @"image/gif": @"com.compuserve.gif",
-            @"image/tiff": @"public.tiff", @"image/bmp": @"com.microsoft.bmp", @"image/webp": @"org.webmproject.webp",
-            @"image/heic": @"public.heic"};
+            @"image/webp": @"org.webmproject.webp", @"image/heic": @"public.heic"};
     return mime != nil ? types[mime] : nil;
 }
 
@@ -58,7 +61,7 @@ CGImageSourceRef guest_image_open_data(NSData *data, enum guest_image_origin ori
     if (origin == GUEST_IMAGE_FROM_GUEST) {
         hint = type_for_magic(guest_image_magic(data.bytes, data.length));
         if (hint == nil) {
-            *error = @"not a JPEG, PNG, HEIC, GIF, WebP, TIFF or BMP image";
+            *error = @"not a JPEG, PNG, HEIC, GIF or WebP image";
             return NULL;
         }
     }
@@ -79,34 +82,72 @@ CGImageSourceRef guest_image_open_file(NSURL *file, enum guest_image_origin orig
             origin, error);
 }
 
-// --- One decode at a time ---
+// --- The slots ---
 
 static bool (*cancel_check)(void);
+static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t slot_changed = PTHREAD_COND_INITIALIZER;
+static struct guest_image_queue slots[2];
 
 void guest_image_set_cancel_check(bool (*check)(void)) {
     cancel_check = check;
 }
 
-static dispatch_semaphore_t decode_semaphore(void) {
-    static dispatch_semaphore_t semaphore;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        semaphore = dispatch_semaphore_create(1);
-    });
-    return semaphore;
-}
-
-bool guest_image_decode_begin(void) {
-    for (;;) {
-        if (dispatch_semaphore_wait(decode_semaphore(), dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10)) == 0)
-            return true;
-        if (cancel_check != NULL && cancel_check())
-            return false;
+enum guest_image_slot guest_image_slot_take(enum guest_image_work work, double seconds) {
+    struct guest_image_queue *queue = &slots[work];
+    unsigned long ticket;
+    pthread_mutex_lock(&slot_lock);
+    if (!guest_image_queue_join(queue, work == GUEST_IMAGE_WORK_GUEST ? GUEST_IMAGE_GUEST_WAITERS :
+            GUEST_IMAGE_USER_WAITERS, &ticket)) {
+        pthread_mutex_unlock(&slot_lock);
+        return GUEST_IMAGE_SLOT_BUSY;
     }
+    struct timespec started;
+    clock_gettime(CLOCK_MONOTONIC, &started);
+    enum guest_image_slot result = GUEST_IMAGE_SLOT_TAKEN;
+    while (!guest_image_queue_take(queue, ticket)) {
+        struct timeval now;
+        gettimeofday(&now, NULL);
+        long long nanoseconds = (long long) now.tv_usec * 1000 + 100000000LL;
+        struct timespec until = {now.tv_sec + nanoseconds / 1000000000LL, (long) (nanoseconds % 1000000000LL)};
+        pthread_cond_timedwait(&slot_changed, &slot_lock, &until);
+        struct timespec current;
+        clock_gettime(CLOCK_MONOTONIC, &current);
+        double waited = (double) (current.tv_sec - started.tv_sec) + (current.tv_nsec - started.tv_nsec) / 1e9;
+        bool cancelled = false;
+        if (cancel_check != NULL) {
+            pthread_mutex_unlock(&slot_lock);
+            cancelled = cancel_check();
+            pthread_mutex_lock(&slot_lock);
+        }
+        if (cancelled || (seconds > 0 && waited >= seconds)) {
+            // Another waiter may take the slot now.
+            if (guest_image_queue_take(queue, ticket))
+                break;
+            guest_image_queue_leave(queue, ticket);
+            pthread_cond_broadcast(&slot_changed);
+            result = cancelled ? GUEST_IMAGE_SLOT_CANCELLED : GUEST_IMAGE_SLOT_TIMEOUT;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&slot_lock);
+    return result;
 }
 
-void guest_image_decode_end(void) {
-    dispatch_semaphore_signal(decode_semaphore());
+void guest_image_slot_release(enum guest_image_work work) {
+    pthread_mutex_lock(&slot_lock);
+    guest_image_queue_release(&slots[work]);
+    pthread_cond_broadcast(&slot_changed);
+    pthread_mutex_unlock(&slot_lock);
+}
+
+const char *guest_image_slot_failure(enum guest_image_slot result) {
+    switch (result) {
+        case GUEST_IMAGE_SLOT_BUSY: return "too many image jobs are waiting; try again when they are done";
+        case GUEST_IMAGE_SLOT_TIMEOUT: return "another image job took too long";
+        case GUEST_IMAGE_SLOT_CANCELLED: return "cancelled";
+        default: return "";
+    }
 }
 
 // --- Converting ---
@@ -147,7 +188,11 @@ static NSString *removed_metadata_left(CGImageSourceRef source) {
         }
     }
     // GPS in XMP (exif:GPSLatitude and the rest).
-    CGImageMetadataEnumerateTagsUsingBlock(metadata, NULL, NULL, ^bool(CFStringRef path, CGImageMetadataTagRef tag) {
+    // GPS anywhere, nested structures included (the IPTC Extension
+    // locations carry their own).
+    NSDictionary *recursive = @{(__bridge id) kCGImageMetadataEnumerateRecursively: @YES};
+    CGImageMetadataEnumerateTagsUsingBlock(metadata, NULL, (__bridge CFDictionaryRef) recursive,
+            ^bool(CFStringRef path, CGImageMetadataTagRef tag) {
         if (found == nil && [(__bridge NSString *) path rangeOfString:@":GPS"].location != NSNotFound)
             found = [(__bridge NSString *) path copy];
         return found == nil;
@@ -267,13 +312,7 @@ NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_op
         // without any of the removed metadata is left as it is.
         if (!options->strip_location || !has_removed_metadata(source))
             return nil;
-        if (!guest_image_decode_begin()) {
-            *error = @"cancelled";
-            return nil;
-        }
-        NSData *data = lossless_without_location(source, type, error);
-        guest_image_decode_end();
-        return data;
+        return lossless_without_location(source, type, error);
     }
     if (frames > 1) {
         *error = [NSString stringWithFormat:@"has %zu frames; only single images are converted", frames];
@@ -309,10 +348,6 @@ NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_op
     double edge = MAX(out_width, out_height);
     if (out_width * out_height > GUEST_IMAGE_OUTPUT_PIXEL_LIMIT)
         edge = floor(edge * sqrt(GUEST_IMAGE_OUTPUT_PIXEL_LIMIT / (out_width * out_height)));
-    if (!guest_image_decode_begin()) {
-        *error = @"cancelled";
-        return nil;
-    }
     NSMutableData *data = [NSMutableData data];
     bool ok = false;
     @autoreleasepool {
@@ -344,7 +379,6 @@ NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_op
             CGImageRelease(image);
         }
     }
-    guest_image_decode_end();
     if (!ok) {
         *error = @"the image could not be converted";
         return nil;
@@ -417,7 +451,62 @@ bool guest_movie_strip_location(NSURL *input, NSURL *output, NSString **error) {
         *error = session.error.localizedDescription ?: @"the movie could not be copied";
         return false;
     }
+    if (guest_movie_has_location(output)) {
+        [NSFileManager.defaultManager removeItemAtURL:output error:nil];
+        *error = @"the copy still carries a location";
+        return false;
+    }
     return true;
+}
+
+static bool location_item(AVMetadataItem *item) {
+    NSString *identifier = item.identifier ?: @"";
+    NSString *key = [item.key isKindOfClass:NSString.class] ? (NSString *) item.key : @"";
+    NSString *all = [NSString stringWithFormat:@"%@ %@", identifier, key].lowercaseString;
+    // ISO 6709 locations (QuickTime metadata and user data), the 3GPP
+    // location, and the user-data key "\xa9xyz" (shown as %A9xyz).
+    return [all containsString:@"location"] || [all containsString:@"iso6709"] || [all containsString:@"xyz"] ||
+            [all containsString:@"gps"];
+}
+
+static bool items_have_location(NSArray<AVMetadataItem *> *items) {
+    for (AVMetadataItem *item in items) {
+        if (location_item(item))
+            return true;
+    }
+    return false;
+}
+
+bool guest_movie_has_location(NSURL *movie) {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:movie options:nil];
+    if (items_have_location(asset.metadata))
+        return true;
+    for (AVMetadataFormat format in asset.availableMetadataFormats) {
+        if (items_have_location([asset metadataForFormat:format]))
+            return true;
+    }
+    for (AVAssetTrack *track in asset.tracks) {
+        if (items_have_location(track.metadata))
+            return true;
+        for (AVMetadataFormat format in track.availableMetadataFormats) {
+            if (items_have_location([track metadataForFormat:format]))
+                return true;
+        }
+        // Timed metadata (a location track, as some cameras write).
+        if ([track.mediaType isEqualToString:AVMediaTypeMetadata]) {
+            for (id description in track.formatDescriptions) {
+                NSArray *identifiers = (__bridge NSArray *) CMMetadataFormatDescriptionGetIdentifiers(
+                        (__bridge CMMetadataFormatDescriptionRef) description);
+                for (NSString *identifier in identifiers) {
+                    NSString *lower = identifier.lowercaseString;
+                    if ([lower containsString:@"location"] || [lower containsString:@"iso6709"] ||
+                            [lower containsString:@"gps"])
+                        return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 #pragma clang diagnostic pop
 

@@ -460,7 +460,9 @@ bool guest_write_file(const char *path, NSData *data, NSString **error) {
 
 bool guest_replace_file(const char *path, NSData *data, NSString **error) {
     struct statbuf stat;
-    int err = generic_statat(AT_PWD, path, &stat, true);
+    // A symlink is written through, in place, as cp does; so is anything
+    // that is not a regular file.
+    int err = generic_statat(AT_PWD, path, &stat, false);
     if (err == 0 && (stat.mode & S_IFMT) != S_IFREG)
         return guest_write_file(path, data, error);
     char temporary[MAX_PATH];
@@ -470,6 +472,9 @@ bool guest_replace_file(const char *path, NSData *data, NSString **error) {
     }
     struct fd *fd = generic_open(temporary, O_WRONLY_ | O_CREAT_ | O_EXCL_, err == 0 ? stat.mode & 0777 : 0644);
     if (IS_ERR(fd)) {
+        // A directory where the file may be rewritten but nothing created.
+        if (err == 0 && PTR_ERR(fd) == _EACCES)
+            return guest_write_file(path, data, error);
         *error = guest_error(path, PTR_ERR(fd));
         return false;
     }
