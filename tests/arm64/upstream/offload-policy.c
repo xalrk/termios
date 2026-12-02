@@ -114,16 +114,23 @@ int main(void) {
     size_t at = 0;
 #define KIND(arg, kind, pre) (native_offload_split_arg(arg, &at) == (kind) && at == (pre))
     check("option kept",            KIND("-i", NATIVE_ARG_KEEP, 0), true);
+    check("flags kept",             KIND("-vvv", NATIVE_ARG_KEEP, 0), true);
+    check("-o4 kept",               KIND("-o4", NATIVE_ARG_KEEP, 0), true);
     check("long option kept",       KIND("--threads", NATIVE_ARG_KEEP, 0), true);
     check("URL kept",               KIND("https://x/y", NATIVE_ARG_KEEP, 0), true);
     check("empty kept",             KIND("", NATIVE_ARG_KEEP, 0), true);
+    check("word",                   KIND("in.mp4", NATIVE_ARG_WORD, 0), true);
     check("absolute",               KIND("/mnt/a", NATIVE_ARG_ABSOLUTE, 0), true);
     check("relative",               KIND("a/b", NATIVE_ARG_RELATIVE, 0), true);
+    check(".. is a path",           KIND("..", NATIVE_ARG_RELATIVE, 0), true);
     check("not a scheme: a path",   KIND("/x://y", NATIVE_ARG_ABSOLUTE, 0), true);
     check("-o/abs",                 KIND("-o/private/x", NATIVE_ARG_ABSOLUTE, 2), true);
+    check("-o../rel",               KIND("-o../../x", NATIVE_ARG_RELATIVE, 2), true);
+    check("-o..",                   KIND("-o..", NATIVE_ARG_RELATIVE, 2), true);
+    check("-ifile..: kept whole",   KIND("-ifile", NATIVE_ARG_KEEP, 0), true);
     check("--out=/abs",             KIND("--out=/x", NATIVE_ARG_ABSOLUTE, 6), true);
     check("-k=rel",                 KIND("-k=a/b", NATIVE_ARG_RELATIVE, 3), true);
-    check("--k=4: a value",         KIND("--threads=4", NATIVE_ARG_RELATIVE, 10), true);
+    check("--k=4: a word",          KIND("--threads=4", NATIVE_ARG_WORD, 10), true);
     check("--url=https://",         KIND("--url=https://x", NATIVE_ARG_KEEP, 6), true);
     check("--in=file:///abs",       KIND("--in=file:///x", NATIVE_ARG_ABSOLUTE, 12), true);
     check("file:///abs",            KIND("file:///x", NATIVE_ARG_ABSOLUTE, 7), true);
@@ -132,13 +139,18 @@ int main(void) {
     check("file:rel",               KIND("file:a", NATIVE_ARG_RELATIVE, 5), true);
     check("file://host refused",    KIND("file://server/x", NATIVE_ARG_REFUSE, 0), true);
     check("file: alone refused",    KIND("file:", NATIVE_ARG_REFUSE, 5), true);
+    check("movie=../x is a path",   KIND("movie=../../x", NATIVE_ARG_RELATIVE, 0), true);
+    check("concat:/abs is a path",  KIND("concat:/private/x", NATIVE_ARG_RELATIVE, 0), true);
+    check("subtitles=/x is a path", KIND("subtitles=/x", NATIVE_ARG_RELATIVE, 0), true);
+    check("fps=30000/1001 a path",  KIND("fps=30000/1001", NATIVE_ARG_RELATIVE, 0), true);
     check("dot dot component",      native_offload_has_dot_dot("a/../b"), true);
     check("leading dot dot",        native_offload_has_dot_dot("../b"), true);
     check("trailing dot dot",       native_offload_has_dot_dot("a/.."), true);
     check("dots in a name",         native_offload_has_dot_dot("a..b/c..."), false);
-    check("resolved: host path",    native_offload_path_action(0, false) == NATIVE_ARG_HOST_PATH, true);
-    check("nothing there: as is",   native_offload_path_action(-2, true) == NATIVE_ARG_PASS, true);
-    check("otherwise refused",      native_offload_path_action(-40, false) == NATIVE_ARG_REFUSE_RUN, true);
+    check("resolved: host path",    native_offload_path_action(NATIVE_ARG_RELATIVE, 0) == NATIVE_ARG_HOST_PATH, true);
+    check("a word to nothing: text", native_offload_path_action(NATIVE_ARG_WORD, -2) == NATIVE_ARG_PASS, true);
+    check("a path to nothing: refused", native_offload_path_action(NATIVE_ARG_RELATIVE, -2) == NATIVE_ARG_REFUSE_RUN, true);
+    check("absolute to nothing: refused", native_offload_path_action(NATIVE_ARG_ABSOLUTE, -2) == NATIVE_ARG_REFUSE_RUN, true);
     char parent[64];
     const char *leaf = NULL;
     check("split /a/b",             native_offload_split_leaf("/a/b", parent, sizeof parent, &leaf) &&

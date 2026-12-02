@@ -53,20 +53,28 @@ static const struct {
     {"abs-link", "/mnt/f/L", "refused"},
     {"abs-through-link", "/mnt/f/D/secret", "refused"},
     {"abs-escape", "/../../outside-of-everything/x", "refused"},
-    {"rel-file", "file", "F/file"},
-    {"rel-new", "new.out", "="},
-    {"rel-link", "L", "refused"},
+    {"word-file", "file", "F/file"},
+    {"word-new", "new.out", "="},
+    {"word-value", "4", "="},
+    {"word-link", "L", "refused"},
+    {"rel-new", "./new.out", "F/new.out"},
     {"rel-up", "../../a/item", "R/a/item"},
-    {"rel-missing-dir", "nosuch/out", "="},
-    {"rel-new-in-dir", "../f/new.out", "refused"},
-    {"rel-filter", "fps=30000/1001", "="},
+    {"rel-missing-dir", "nosuch/out", "refused"},
+    {"rel-filter-slash", "fps=30000/1001", "refused"},
+    {"rel-new-in-dir", "../f/new.out", "F/new.out"},
     // A host link whose target the guest has a place for: the guest's own
     // file, never the host's.
     {"rel-host-link-guest-dir", "X/secret", "R/mnt/outside/secret"},
     {"rel-through-link-missing", "D/nothing", "refused"},
+    // Paths inside strings that programs such as ffmpeg take apart.
+    {"movie-up", "movie=../../../Library/x", "refused"},
+    {"concat-abs", "concat:/private/var/mobile/x", "refused"},
+    {"subtitles-abs", "subtitles=/etc/x", "refused"},
     {"opt-short", "-o/mnt/f/file", "-o|F/file"},
+    {"opt-short-rel-up", "-o../../../../Library/x", "refused"},
+    {"opt-short-dotdot", "-o..", "-o|R/mnt"},
     {"opt-long", "--out=/mnt/f/new.out", "--out=|F/new.out"},
-    {"opt-long-rel", "--in=file", "--in=|F/file"},
+    {"opt-long-word", "--in=file", "--in=|F/file"},
     {"opt-escape", "--out=/../../outside-of-everything/x", "refused"},
     {"opt-short-link", "-i/mnt/f/L", "refused"},
     {"opt-value", "--threads=4", "="},
@@ -77,9 +85,11 @@ static const struct {
     {"url-http", "https://example.invalid/x", "="},
 };
 
+
 int main(int argc, char **argv) {
     assert(argc == 4);
-    char data[PATH_MAX], folder[PATH_MAX];
+    char data[PATH_MAX], folder[PATH_MAX], start_cwd[PATH_MAX];
+    assert(getcwd(start_cwd, sizeof(start_cwd)) != NULL);
     assert(realpath(argv[2], data) && realpath(argv[3], folder));
     unsigned which = 0;
     while (which < sizeof(cases) / sizeof(cases[0]) && strcmp(cases[which].name, argv[1]) != 0)
@@ -124,8 +134,9 @@ int main(int argc, char **argv) {
             printf("FAIL: want %s (ret %d)\n", want, ret);
             return 1;
         }
-        if (strcmp(seen_cwd, folder) != 0) {
-            printf("FAIL: working directory %s, want %s\n", seen_cwd, folder);
+        // The program runs in the process's working directory, unmoved.
+        if (strcmp(seen_cwd, start_cwd) != 0) {
+            printf("FAIL: working directory %s, want %s (unchanged)\n", seen_cwd, start_cwd);
             return 1;
         }
     }

@@ -33,8 +33,9 @@ SRC=$(cd "$BUILD_DIR/.." && pwd)
     "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/offload-paths"
 status=0
 for c in abs-inside abs-new abs-dotdot abs-guest-link abs-link abs-through-link abs-escape \
-    rel-file rel-new rel-link rel-up rel-missing-dir rel-new-in-dir rel-filter rel-host-link-guest-dir rel-through-link-missing \
-    opt-short opt-long opt-long-rel opt-escape opt-short-link opt-value opt-flag \
+    word-file word-new word-value word-link rel-new rel-up rel-missing-dir rel-filter-slash rel-new-in-dir \
+    rel-host-link-guest-dir rel-through-link-missing movie-up concat-abs subtitles-abs \
+    opt-short opt-short-rel-up opt-short-dotdot opt-long opt-long-word opt-escape opt-short-link opt-value opt-flag \
     url-file url-file-link url-file-host url-http; do
     if ! timeout -k 3 30 "$TMP/offload-paths" "$c" "$TMP/fake/data" "$TMP/folder" > "$TMP/$c.log" 2>&1 ||
             ! grep -q "^offload-paths-ok $c\$" "$TMP/$c.log"; then
