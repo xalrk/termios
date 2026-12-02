@@ -2670,7 +2670,7 @@ struct aot_place {
 };
 
 static bool aot_slot_usable(struct aot_place *p, const struct aot_module *m, const struct aot_trans *t,
-                            const struct fiber_block *b) {
+                            const struct fiber_block *b, uint64_t dbase) {
     if (p->m != m) {
         p->ctx = ctx_get(p->a, p->mod, p->base, m);
         p->m = m;
@@ -2679,8 +2679,10 @@ static bool aot_slot_usable(struct aot_place *p, const struct aot_module *m, con
     if (!ctx)
         return false;
     struct fiber_block *owner = __atomic_load_n(&ctx->slot[t->idx].blk, __ATOMIC_ACQUIRE);
-    // A retired owner may be replaced at the same place (slot_claim()).
-    return !owner || owner == b || __atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED);
+    // A retired owner may be replaced only at the same place, as slot_claim()
+    // (aot_install) will require; otherwise look for another copy.
+    return !owner || owner == b ||
+           slot_retired_same_place(ctx, t->idx, owner, b->addr - t->off, dbase);
 }
 
 // Would recorded translation t (key tk) run block b (key k, at file offset
@@ -2751,7 +2753,7 @@ static const struct aot_trans *aot_find_moved(const struct aot_module *m, const 
         // The same code is often recorded at several places (short
         // epilogues and the like, one per function): take a copy whose slot
         // is free rather than give up on the first.
-        if (same && aot_fits_moved(t, key, nkey, off, b, dbase, fixed) && aot_slot_usable(place, m, t, b))
+        if (same && aot_fits_moved(t, key, nkey, off, b, dbase, fixed) && aot_slot_usable(place, m, t, b, *dbase))
             return t;
     }
     return NULL;
