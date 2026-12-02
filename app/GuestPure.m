@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #import "GuestPure.h"
@@ -445,7 +446,13 @@ enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, uns
     if (!regular || size > GUEST_MANAGED_READ_LIMIT || head == NULL)
         return GUEST_MANAGED_LEAVE;
     static const char marker[] = "Termios-managed", placeholder[] = "# Placeholder for the command";
+    // The clipboard commands as earlier versions installed them, before they
+    // carried the marker.
+    static const char old_clipboard[] = "#!/bin/sh\n# Clipboard commands of other systems, for programs and scripts"
+            " that call\n# them, on top of /dev/clipboard";
     if (length >= sizeof(placeholder) - 1 && memcmp(head, placeholder, sizeof(placeholder) - 1) == 0)
+        return GUEST_MANAGED_REPLACE;
+    if (length >= sizeof(old_clipboard) - 1 && memcmp(head, old_clipboard, sizeof(old_clipboard) - 1) == 0)
         return GUEST_MANAGED_REPLACE;
     size_t limit = length < GUEST_MANAGED_HEAD ? length : GUEST_MANAGED_HEAD;
     for (size_t i = 0; i + sizeof(marker) - 1 <= limit; i++) {
@@ -705,6 +712,66 @@ NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_lo
     if (keep_location && [properties[@"{GPS}"] isKindOfClass:NSDictionary.class])
         safe[@"{GPS}"] = properties[@"{GPS}"];
     return safe;
+}
+
+// --- termios clipboard: types ---
+
+enum guest_clip_kind guest_clipboard_kind(const char *type, bool writing) {
+    if (type == NULL)
+        return GUEST_CLIP_UNKNOWN;
+    static const char *const text[] = {"text", "text/plain", "UTF8_STRING", "STRING", "TEXT", NULL};
+    for (const char *const *name = text; *name != NULL; name++) {
+        if (strcmp(type, *name) == 0)
+            return GUEST_CLIP_TEXT;
+    }
+    // text/plain;charset=utf-8, in any case and spacing.
+    if (strncasecmp(type, "text/plain;", 11) == 0) {
+        const char *p = type + 11;
+        while (*p == ' ')
+            p++;
+        if (strcasecmp(p, "charset=utf-8") == 0 || strcasecmp(p, "charset=utf8") == 0)
+            return GUEST_CLIP_TEXT;
+        return GUEST_CLIP_UNKNOWN;
+    }
+    if (strcmp(type, "image") == 0 || strcmp(type, "image/png") == 0)
+        return GUEST_CLIP_IMAGE;
+    if (writing && strncmp(type, "image/", 6) == 0 && type[6] != '\0')
+        return GUEST_CLIP_IMAGE;
+    return GUEST_CLIP_UNKNOWN;
+}
+
+NSArray<NSString *> *guest_clipboard_types(bool has_text, bool has_image) {
+    NSMutableArray *types = [NSMutableArray array];
+    if (has_text)
+        [types addObjectsFromArray:@[@"text/plain;charset=utf-8", @"text/plain"]];
+    if (has_image)
+        [types addObject:@"image/png"];
+    return types;
+}
+
+NSString *guest_image_magic(const unsigned char *b, size_t n) {
+    if (n >= 8 && memcmp(b, "\x89PNG\r\n\x1a\n", 8) == 0)
+        return @"image/png";
+    if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff)
+        return @"image/jpeg";
+    if (n >= 6 && (memcmp(b, "GIF87a", 6) == 0 || memcmp(b, "GIF89a", 6) == 0))
+        return @"image/gif";
+    if (n >= 4 && (memcmp(b, "II*\0", 4) == 0 || memcmp(b, "MM\0*", 4) == 0))
+        return @"image/tiff";
+    if (n >= 2 && b[0] == 'B' && b[1] == 'M')
+        return @"image/bmp";
+    if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0)
+        return @"image/webp";
+    if (n >= 12 && memcmp(b + 4, "ftyp", 4) == 0) {
+        if (memcmp(b + 8, "avif", 4) == 0 || memcmp(b + 8, "avis", 4) == 0)
+            return @"image/avif";
+        static const char *const brands[] = {"heic", "heix", "hevc", "heim", "heis", "mif1", "msf1", NULL};
+        for (const char *const *brand = brands; *brand != NULL; brand++) {
+            if (memcmp(b + 8, *brand, 4) == 0)
+                return @"image/heic";
+        }
+    }
+    return nil;
 }
 
 // --- termios secret set ---

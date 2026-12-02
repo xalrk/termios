@@ -21,7 +21,7 @@ static const char *const web_actions[] = {
     "hide", "close", "sessions", NULL,
 };
 
-static const char *const clipboard_actions[] = {"get", "set", NULL};
+static const char *const clipboard_actions[] = {"get", "set", "types", NULL};
 static const char *const download_actions[] = {"--list", "--collect", "--forget", NULL};
 
 static const struct guest_command_rule rules[] = {

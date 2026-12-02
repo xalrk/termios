@@ -869,6 +869,11 @@ void native_command_install_managed(const char *path, const void *content, size_
     generic_setattrat(AT_PWD, path, (struct attr) {.type = attr_mode, .mode = executable ? 0755 : 0644}, false);
 }
 
+bool native_command_exists(const char *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, path, &stat, false) == 0;
+}
+
 static bool valid_command_name(id object) {
     if (![object isKindOfClass:NSString.class])
         return false;

@@ -256,6 +256,49 @@ static void test_managed_decision(void) {
     memcpy(late + 600, "Termios-managed", 15);
     check(guest_managed_decision(true, true, sizeof(late), late, sizeof(late)) == GUEST_MANAGED_LEAVE,
             "managed: the marker counts only in the first 512 bytes");
+    const char *old_clipboard = "#!/bin/sh\n# Clipboard commands of other systems, for programs and scripts that call\n"
+            "# them, on top of /dev/clipboard (the iOS clipboard, text only). Installed by\n";
+    check(guest_managed_decision(true, true, strlen(old_clipboard), old_clipboard, strlen(old_clipboard)) ==
+            GUEST_MANAGED_REPLACE, "managed: the clipboard commands of earlier versions are replaced");
+}
+
+// termios clipboard -t TYPE, termios clipboard types, and the image check of
+// termios clipboard set.
+static void test_clipboard_types(void) {
+    const char *text[] = {"text", "text/plain", "text/plain;charset=utf-8", "text/plain; charset=UTF-8",
+            "UTF8_STRING", "STRING", "TEXT"};
+    bool all = true;
+    for (size_t i = 0; i < sizeof(text) / sizeof(text[0]); i++)
+        all = all && guest_clipboard_kind(text[i], false) == GUEST_CLIP_TEXT &&
+                guest_clipboard_kind(text[i], true) == GUEST_CLIP_TEXT;
+    check(all, "clipboard types: text names");
+    check(guest_clipboard_kind("image/png", false) == GUEST_CLIP_IMAGE &&
+            guest_clipboard_kind("image", false) == GUEST_CLIP_IMAGE, "clipboard types: reading an image as PNG");
+    check(guest_clipboard_kind("image/jpeg", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("image/jpeg", true) == GUEST_CLIP_IMAGE &&
+            guest_clipboard_kind("image/", true) == GUEST_CLIP_UNKNOWN,
+            "clipboard types: only PNG is offered, any image can be written");
+    check(guest_clipboard_kind("text/html", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("text/plain;charset=latin1", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("TARGETS", false) == GUEST_CLIP_UNKNOWN &&
+            guest_clipboard_kind("", false) == GUEST_CLIP_UNKNOWN && guest_clipboard_kind(NULL, true) == GUEST_CLIP_UNKNOWN,
+            "clipboard types: other types are unknown");
+    check([guest_clipboard_types(true, true) isEqual:@[@"text/plain;charset=utf-8", @"text/plain", @"image/png"]] &&
+            [guest_clipboard_types(false, true) isEqual:@[@"image/png"]] &&
+            guest_clipboard_types(false, false).count == 0, "clipboard types: the list for what is there");
+    const unsigned char png[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0};
+    const unsigned char jpeg[] = {0xff, 0xd8, 0xff, 0xe0};
+    const unsigned char heic[] = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'};
+    const unsigned char mp4[] = {0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+    check([guest_image_magic(png, sizeof(png)) isEqual:@"image/png"] &&
+            [guest_image_magic(jpeg, sizeof(jpeg)) isEqual:@"image/jpeg"] &&
+            [guest_image_magic((const unsigned char *) "GIF89a..", 8) isEqual:@"image/gif"] &&
+            [guest_image_magic(heic, sizeof(heic)) isEqual:@"image/heic"] &&
+            [guest_image_magic((const unsigned char *) "RIFF\0\0\0\0WEBP", 12) isEqual:@"image/webp"],
+            "clipboard types: image formats from their first bytes");
+    check(guest_image_magic(mp4, sizeof(mp4)) == nil && guest_image_magic(png, 4) == nil &&
+            guest_image_magic((const unsigned char *) "hello", 5) == nil && guest_image_magic(NULL, 0) == nil,
+            "clipboard types: text, video and short input are not images");
 }
 
 static int request(const char *text) {
@@ -735,6 +778,7 @@ int main(void) {
         test_inbox_sweep();
         test_secret_store();
         test_image_options();
+        test_clipboard_types();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

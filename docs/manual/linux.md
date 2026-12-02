@@ -96,10 +96,14 @@ deleting the app removes is decided by iOS.
 
 When an update of the app brings new versions of a few files it manages,
 they replace the old ones at the next start: `/etc/motd`, `/etc/resolv.conf`,
-`/etc/profile.d/termios-terminal.sh`, the clipboard helpers `pbcopy`,
-`pbpaste`, `xclip`, `xsel`, `wl-copy`, `wl-paste`, `termux-clipboard-get` and
-`termux-clipboard-set` in `/usr/local/bin`, and two JavaScript helper files in
-`/lib`. Changes made to those files are lost at such an update.
+`/etc/profile.d/termios-terminal.sh` and two JavaScript helper files in
+`/lib`. Changes made to those files are lost at such an update. The
+clipboard helpers `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,
+`wl-paste`, `termux-clipboard-get` and `termux-clipboard-set` in
+`/usr/local/bin` and their script `/usr/local/share/termios/clipboard.sh`
+are rewritten at every start while they carry the `Termios-managed` line;
+a file of the same name without it is left alone, and none is created next
+to a program of that name installed with `apk`.
 
 ## Disk space
 

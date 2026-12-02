@@ -162,4 +162,20 @@ NSString *guest_image_output_name(NSString *name, enum guest_image_format format
 // out. The keys are ImageIO's documented property names.
 NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location);
 
+// --- termios clipboard: types ---
+
+// What a clipboard type names. Text: the generic "text", text/plain with or
+// without a charset, and the X11 atoms UTF8_STRING, STRING, TEXT. Image: the
+// generic "image" and image/png for reading (the image is always given as
+// PNG); for writing, any image/ type (the bytes say which format it is).
+enum guest_clip_kind { GUEST_CLIP_UNKNOWN, GUEST_CLIP_TEXT, GUEST_CLIP_IMAGE };
+enum guest_clip_kind guest_clipboard_kind(const char *type, bool writing);
+// The MIME types termios clipboard types prints for what the clipboard holds,
+// most specific first: text/plain;charset=utf-8 and text/plain for text,
+// image/png for an image.
+NSArray<NSString *> *guest_clipboard_types(bool has_text, bool has_image);
+// The image format of the first bytes of a file (PNG, JPEG, GIF, TIFF, BMP,
+// WebP, HEIC/HEIF/AVIF) as a MIME type, or nil.
+NSString *guest_image_magic(const unsigned char *bytes, size_t length);
+
 #endif

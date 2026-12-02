@@ -219,8 +219,9 @@ The terminal exposes the iOS clipboard as the device `/dev/clipboard`, and
 echo hello > /dev/clipboard   # copy
 cat /dev/clipboard            # paste
 
-termios clipboard set [--] [TEXT...]
-termios clipboard get
+termios clipboard set [-t TYPE] [--] [TEXT... | FILE]
+termios clipboard get [-t TYPE] [-o FILE]
+termios clipboard types
 ```
 
 `set` replaces the clipboard with the words of `TEXT` joined by spaces, or,
@@ -229,19 +230,63 @@ text must be UTF-8 and at most 8 MiB, the device's limit. `get` prints the
 text on the clipboard exactly, with no newline added, and nothing when it
 holds no text; when stdout is a terminal, control characters other than
 newline and tab are removed. iOS may ask whether Termios may paste text that
-another app copied.
+another app copied. `-o FILE` writes the clipboard to a guest file instead of
+stdout.
+
+`TYPE` is `text` (the default; `text/plain`, `text/plain;charset=utf-8`,
+`UTF8_STRING` and `STRING` mean the same) or `image/png` (also `image`).
+`get -t image/png` writes the clipboard's image as PNG: PNG data as copied,
+any other image converted. It refuses to write to a terminal (status 2) and
+exits 1 when the clipboard holds no image. `set -t image/png FILE` (any
+`image/` type is accepted) copies the image in `FILE`, or stdin, as it is,
+under its own format, after checking that it is a PNG, JPEG, GIF, TIFF, BMP,
+WebP or HEIC image of at most 64 MiB. `types` prints what the clipboard
+holds, one MIME type per line: `text/plain;charset=utf-8` and `text/plain`
+for text, `image/png` for an image, nothing when it is empty; it does not
+make iOS show its paste prompt. Like `get`, `types` asks for
+`clipboard.read`, since it tells a program what was copied.
+
+### Clipboard commands of other systems
+
+Programs written for Linux or macOS often call `xclip`, `xsel`, `wl-copy`,
+`wl-paste`, `pbcopy` or `pbpaste`, and Termux scripts call
+`termux-clipboard-get` and `termux-clipboard-set`. Termios installs launchers
+of these names in `/usr/local/bin` that translate the calls to
+`termios clipboard` (the script is `/usr/local/share/termios/clipboard.sh`).
+None is created where a program of that name is installed in `/usr/bin` or
+`/bin`, and a launcher made earlier runs such a program instead of itself, so
+a real `xclip` or `wl-clipboard` from `apk` is never shadowed.
+
+The image calls follow the tools' manual pages,
+[xclip(1)](https://github.com/astrand/xclip/blob/master/xclip.1) and
+[wl-clipboard(1)](https://github.com/bugaevc/wl-clipboard/blob/master/data/wl-clipboard.1),
+and their sources for the exit statuses:
+
+| Call | Result |
+|---|---|
+| `wl-paste --list-types`, `wl-paste -l` | The types from `termios clipboard types`; status 1 ("Nothing is copied") when empty. |
+| `wl-paste --type image/png`, `-t image` | The image as PNG, with no newline added; status 1 when there is no image. |
+| `wl-paste` with no type | The text with a newline added (`-n`: none), or the image when there is no text. |
+| `wl-copy --type image/png < FILE`, or `wl-copy < FILE` for a file that starts like an image | Copies the image. |
+| `xclip -selection clipboard -t TARGETS -o` | `TARGETS`, then `UTF8_STRING`, `STRING`, `text/plain;charset=utf-8` and `text/plain` for text and `image/png` for an image; status 1 when empty. |
+| `xclip -selection clipboard -t image/png -o` | The image as PNG; status 1 ("target image/png not available") when there is none. |
+| `xclip -selection clipboard -t image/png -i FILE` | Copies the image in `FILE` (or stdin). |
+| `xclip -o`, `xclip -i`, `xsel`, `wl-copy TEXT`, `pbcopy`, `pbpaste` and the rest | Text, as before. |
+
+Any other type is reported as not available, with status 1. Every failure,
+a refusal by the permission policy included, is status 1, the only failure
+status these tools have.
 
 | Status | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | `get`: pasting was not allowed. |
-| 2 | Usage error; `set`: stdin unreadable, not UTF-8 or more than 8 MiB. |
+| 1 | `get`: pasting was not allowed; with `-t image/png`, no image on the clipboard; `-o FILE` not written. |
+| 2 | Usage error or an unsupported type; `set`: stdin unreadable, not UTF-8 or more than 8 MiB, or not an image with `-t image/png`; `get -t image/png` with stdout a terminal. |
 | 5 | Denied by the permission policy. |
 
 The command form exists so that a refusal is reported as an exit status:
-reading or writing the device can only fail with an I/O error. Only text is
-supported; images on the clipboard are left alone by `get` and replaced by
-`set`.
+reading or writing the device can only fail with an I/O error. Text `set`
+replaces an image on the clipboard, and `set -t image/png` replaces text.
 
 ## Location
 

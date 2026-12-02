@@ -83,7 +83,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @2, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
-        @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
+        @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1, @"permissions": @1, @"convert-image": @1,
     };
 }
@@ -134,7 +134,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"download": @[@"-o", @"-T", @"--list", @"--collect", @"--forget", @"--"],
         @"serve": @[@"-p", @"-a", @"--"],
         @"selftest": @[@"--interactive", @"--resume", @"--no-memory", @"--quick"],
-        @"clipboard": @[@"get", @"set", @"--", @"stdin"],
+        @"clipboard": @[@"get", @"set", @"types", @"-t", @"-o", @"--", @"stdin"],
         @"files": @[@"-m", @"-t", @"--to", @"--in-place", @"--ro", @"-d", @"--at", @"--git", @"-T"],
         @"mounts": @[@"list", @"remove", @"refresh"],
         @"export": @[@"--to-files", @"-T", @"--"],
@@ -180,7 +180,7 @@ static const struct {
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
     {"serve", guest_serve_main, "serve a guest directory over HTTP on 127.0.0.1"},
-    {"clipboard", guest_clipboard_main, "print or replace the text on the clipboard (get|set)"},
+    {"clipboard", guest_clipboard_main, "print or replace the clipboard's text or image (get|set|types)"},
     {"facts", guest_facts_main, "print the app's signature, entitlements, memory and permission states"},
     {"web", guest_web_main, "drive a web page for testing: open, click, type, wait, query, snapshot"},
     {"pick", guest_pick_main, "copy photos or videos the user picks into a directory"},
@@ -333,8 +333,43 @@ static void install_launcher(const char *path, const char *command) {
         native_command_install_managed(path, script, (size_t) length, true);
 }
 
+// The clipboard commands of other systems (app/termios-clipboard.sh): one
+// shared script and a launcher for each name. A program of the same name
+// from the package manager keeps the name: no launcher is created beside it,
+// and a launcher made earlier hands over to it.
+static const char *const clipboard_commands[] = {
+    "pbcopy", "pbpaste", "xclip", "xsel", "wl-copy", "wl-paste", "termux-clipboard-get", "termux-clipboard-set",
+};
+
+static void install_clipboard_commands(void) {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"termios-clipboard" ofType:@"sh"];
+    NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+    if (script == nil)
+        return;
+    native_command_install_managed("/usr/local/share/termios/clipboard.sh", script.bytes, script.length, true);
+    static const char *const system_dirs[] = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"};
+    for (size_t i = 0; i < sizeof(clipboard_commands) / sizeof(clipboard_commands[0]); i++) {
+        char launcher[128], other[128];
+        snprintf(launcher, sizeof(launcher), "/usr/local/bin/%s", clipboard_commands[i]);
+        bool installed = false;
+        for (size_t d = 0; d < sizeof(system_dirs) / sizeof(system_dirs[0]) && !installed; d++) {
+            snprintf(other, sizeof(other), "%s/%s", system_dirs[d], clipboard_commands[i]);
+            installed = native_command_exists(other);
+        }
+        if (installed && !native_command_exists(launcher))
+            continue;
+        char text[512];
+        int length = snprintf(text, sizeof(text), "#!/bin/sh\n"
+                "# Termios-managed: %s, one of the clipboard commands of other systems.\n"
+                "exec /bin/sh /usr/local/share/termios/clipboard.sh %s \"$@\"\n", launcher, clipboard_commands[i]);
+        if (length > 0 && (size_t) length < sizeof(text))
+            native_command_install_managed(launcher, text, (size_t) length, true);
+    }
+}
+
 static void install_guest_files(void) {
     install_termios_script();
+    install_clipboard_commands();
     NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script != nil)
