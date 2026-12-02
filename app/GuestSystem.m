@@ -503,6 +503,23 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         return GUEST_EXIT_USAGE;
     }
     NSString *secret = list ? nil : guest_string(positional[1]);
+    // A value from stdin is read and its size checked first: one over the
+    // limit is a usage error (status 2), not a request worth a prompt.
+    bool set = strcmp(action, "set") == 0;
+    NSData *value = nil;
+    if (set && !prompt && stdin_fd >= 0) {
+        value = guest_read_fd(stdin_fd, SECRET_LIMIT);
+        if (value == nil) {
+            if (guest_cancelled())
+                return 1;
+            dprintf(stderr_fd, "%s: cannot read stdin, or a value over 64 KiB\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        if (value.length > SECRET_LIMIT) {
+            dprintf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+    }
     // Every action, before the Keychain is touched; for get the consent window
     // precedes the passive Face ID check.
     int denied = guest_policy_check(stderr_fd, name, GUEST_CAP_SECRET, "",
@@ -542,11 +559,11 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
         guest_print_json(stdout_fd, @{@"deleted": @(status == errSecSuccess), @"name": secret});
         return status == errSecSuccess ? 0 : 1;
     }
-    if (strcmp(action, "set") == 0) {
+    if (set) {
         // An existing value is replaced in place and never deleted first,
-        // so a failure leaves it as it was. Check first what makes the
-        // Keychain unusable, before reading a value: no passcode, or a
-        // locked phone.
+        // so a failure leaves it as it was. Check what makes the Keychain
+        // unusable before prompting for a value: no passcode, or a locked
+        // phone.
         LAContext *check = [LAContext new];
         if (![check canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:nil]) {
             dprintf(stderr_fd, "%s: set a device passcode first; secrets need one\n", name);
@@ -560,21 +577,12 @@ int guest_secret_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
             dprintf(stderr_fd, "%s: the phone is locked\n", name);
             return GUEST_SECRET_EXIT_UNAVAILABLE;
         }
-        NSData *value = nil;
-        if (prompt || stdin_fd < 0) {
+        if (value == nil) {
             int outcome = 1;
             NSString *typed = prompt_secret(secret, stderr_fd, name, &outcome);
             if (typed == nil)
                 return outcome == 0 ? 1 : outcome;
             value = [typed dataUsingEncoding:NSUTF8StringEncoding];
-        } else {
-            value = guest_read_fd(stdin_fd, SECRET_LIMIT);
-            if (value == nil) {
-                if (guest_cancelled())
-                    return 1;
-                dprintf(stderr_fd, "%s: cannot read stdin, or a value over 64 KiB\n", name);
-                return GUEST_EXIT_USAGE;
-            }
         }
         if (value.length > SECRET_LIMIT) {
             dprintf(stderr_fd, "%s: a secret is at most 64 KiB\n", name);
