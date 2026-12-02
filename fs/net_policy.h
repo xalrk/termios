@@ -9,7 +9,12 @@
 //   - every address in a loopback VPN subnet below, while one of the phone's
 //     own interfaces has an address in that subnet (the VPN is on);
 //   - a device-service port below on any address of the phone itself:
-//     loopback, the unspecified address, or an interface address.
+//     loopback, the unspecified address, an interface address, or any
+//     link-local address (fe80::/10, 169.254.0.0/16): a link-local
+//     destination with a scope such as fe80::1%lo0 names one of the phone's
+//     own interfaces, and Darwin's getifaddrs reports such addresses with
+//     the interface index embedded in bytes 2-3, so a byte compare misses
+//     them.
 // Everything else, loopback and LAN included, is allowed. The app may allow
 // these destinations with sock_set_device_services_allowed() (fs/sock.h).
 //
@@ -48,7 +53,14 @@ static inline bool net_policy_device_port(uint16_t port) {
     return false;
 }
 
-// An IPv4-mapped IPv6 address (::ffff:a.b.c.d) becomes the IPv4 address.
+static inline bool net_policy_link_local(const struct net_policy_addr *a) {
+    if (a->family == AF_INET)
+        return a->bytes[0] == 169 && a->bytes[1] == 254;
+    return a->family == AF_INET6 && a->bytes[0] == 0xfe && (a->bytes[1] & 0xc0) == 0x80;
+}
+
+// An IPv4-mapped IPv6 address (::ffff:a.b.c.d) becomes the IPv4 address,
+// and a link-local IPv6 address loses a scope embedded in bytes 2-3.
 static inline struct net_policy_addr net_policy_normalize(struct net_policy_addr a) {
     static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
     if (a.family == AF_INET6 && memcmp(a.bytes, mapped, 12) == 0) {
@@ -56,6 +68,8 @@ static inline struct net_policy_addr net_policy_normalize(struct net_policy_addr
         memcpy(v4.bytes, a.bytes + 12, 4);
         return v4;
     }
+    if (net_policy_link_local(&a))
+        a.bytes[2] = a.bytes[3] = 0;
     return a;
 }
 
@@ -111,7 +125,7 @@ static inline bool net_policy_refuses(struct net_policy_addr dest, uint16_t port
     }
     if (!net_policy_device_port(port))
         return false;
-    if (net_policy_self(&dest))
+    if (net_policy_self(&dest) || net_policy_link_local(&dest))
         return true;
     for (size_t i = 0; i < n; i++) {
         struct net_policy_addr local = net_policy_normalize(locals[i]);

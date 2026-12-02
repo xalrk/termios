@@ -618,48 +618,84 @@ bool sock_device_services_allowed(void) {
     return atomic_load(&device_services_allowed);
 }
 
+// A host-format INET or INET6 destination as the classifier takes it.
+static bool sock_policy_dest(const void *sockaddr, size_t len, struct net_policy_addr *dest, uint16_t *port) {
+    const struct sockaddr *sa = sockaddr;
+    *dest = (struct net_policy_addr) {.family = sa->sa_family};
+    if (sa->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *in = sockaddr;
+        memcpy(dest->bytes, &in->sin_addr, 4);
+        *port = ntohs(in->sin_port);
+        return true;
+    }
+    if (sa->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *in6 = sockaddr;
+        memcpy(dest->bytes, &in6->sin6_addr, 16);
+        *port = ntohs(in6->sin6_port);
+        return true;
+    }
+    return false;
+}
+
+// Whether a host-format destination is one the quick look cannot clear.
+static bool sock_policy_candidate(const void *sockaddr, size_t len) {
+    struct net_policy_addr dest;
+    uint16_t port;
+    return sockaddr != NULL && sock_policy_dest(sockaddr, len, &dest, &port) &&
+        net_policy_candidate(dest, port);
+}
+
 // Whether the policy refuses a host-format destination. The phone's interface
-// addresses are read only for a destination the quick look cannot clear.
+// addresses are read only for a destination the quick look cannot clear, all
+// of them however many there are; if they cannot be read, it refuses.
 static bool sock_policy_refuses(const void *sockaddr, size_t len) {
     if (sockaddr == NULL || atomic_load(&device_services_allowed))
         return false;
-    const struct sockaddr *sa = sockaddr;
-    struct net_policy_addr dest = {.family = sa->sa_family};
+    struct net_policy_addr dest;
     uint16_t port;
-    if (sa->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
-        const struct sockaddr_in *in = sockaddr;
-        memcpy(dest.bytes, &in->sin_addr, 4);
-        port = ntohs(in->sin_port);
-    } else if (sa->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
-        const struct sockaddr_in6 *in6 = sockaddr;
-        memcpy(dest.bytes, &in6->sin6_addr, 16);
-        port = ntohs(in6->sin6_port);
-    } else {
+    if (!sock_policy_dest(sockaddr, len, &dest, &port) || !net_policy_candidate(dest, port))
         return false;
-    }
-    if (!net_policy_candidate(dest, port))
-        return false;
-    struct net_policy_addr locals[64];
-    size_t n = 0;
     struct ifaddrs *list = NULL;
+    bool refused = true;
     if (getifaddrs(&list) == 0) {
-        for (struct ifaddrs *i = list; i != NULL && n < 64; i = i->ifa_next) {
-            if (i->ifa_addr == NULL)
-                continue;
-            if (i->ifa_addr->sa_family == AF_INET) {
-                locals[n].family = AF_INET;
-                memcpy(locals[n++].bytes, &((struct sockaddr_in *) i->ifa_addr)->sin_addr, 4);
-            } else if (i->ifa_addr->sa_family == AF_INET6) {
-                locals[n].family = AF_INET6;
-                memcpy(locals[n++].bytes, &((struct sockaddr_in6 *) i->ifa_addr)->sin6_addr, 16);
+        size_t count = 0;
+        for (struct ifaddrs *i = list; i != NULL; i = i->ifa_next)
+            count++;
+        struct net_policy_addr *locals = calloc(count ? count : 1, sizeof(*locals));
+        if (locals != NULL) {
+            size_t n = 0;
+            for (struct ifaddrs *i = list; i != NULL; i = i->ifa_next) {
+                if (i->ifa_addr == NULL)
+                    continue;
+                if (i->ifa_addr->sa_family == AF_INET) {
+                    locals[n].family = AF_INET;
+                    memcpy(locals[n++].bytes, &((struct sockaddr_in *) i->ifa_addr)->sin_addr, 4);
+                } else if (i->ifa_addr->sa_family == AF_INET6) {
+                    locals[n].family = AF_INET6;
+                    memcpy(locals[n++].bytes, &((struct sockaddr_in6 *) i->ifa_addr)->sin6_addr, 16);
+                }
             }
+            refused = net_policy_refuses(dest, port, locals, n);
+            free(locals);
         }
         freeifaddrs(list);
     }
-    bool refused = net_policy_refuses(dest, port, locals, n);
     if (refused)
         printk("NETPOLICY refused pid=%d comm=%s port=%u (device services)\n", current->pid, current->comm, port);
     return refused;
+}
+
+// A send without an address on a socket connected to a destination the
+// policy might refuse: the peer is checked again, since the loopback VPN may
+// have come up since the connect.
+static bool sock_policy_refuses_peer(struct fd *sock) {
+    if (!sock->socket.policy_recheck || atomic_load(&device_services_allowed))
+        return false;
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(sock->real_fd, (struct sockaddr *) &peer, &len) < 0)
+        return false;
+    return sock_policy_refuses(&peer, len);
 }
 
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
@@ -674,6 +710,7 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // As a firewall rule that rejects: the connection is refused at once.
     if (sock_policy_refuses(&sockaddr, sockaddr_len))
         return _ECONNREFUSED;
+    sock->socket.policy_recheck = sock_policy_candidate(&sockaddr, sockaddr_len);
 
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
@@ -988,6 +1025,65 @@ out_refs:
     return err;
 }
 
+// --- Sends through a bounded host buffer ---
+//
+// The guest's bytes pass through a host buffer, which is never larger than
+// SEND_CHUNK_: a stream socket sends chunk after chunk (stopping at a short
+// send, as a non-blocking one makes), a message socket sends one message of
+// at most SEND_MESSAGE_MAX_ bytes (both hosts refuse datagrams far smaller
+// with EMSGSIZE anyway). The guest range is checked before it is copied:
+// a stream sends what precedes the first page it cannot read, a message
+// is not sent at all (EFAULT), as on Linux.
+#define SEND_CHUNK_ (1u << 20)
+#define SEND_MESSAGE_MAX_ (256u << 10)
+#define SEND_MAX_ 0x7ffff000u
+
+struct send_vec {
+    addr_t base;
+    uint64_t len;
+};
+
+bool sock_is_message_socket(struct fd *fd) {
+    return fd->ops == &socket_fdops && fd->socket.type != SOCK_STREAM_;
+}
+
+static size_t send_vec_total(const struct send_vec *v, unsigned n) {
+    uint64_t total = 0;
+    for (unsigned i = 0; i < n && total < SEND_MAX_; i++)
+        total += v[i].len > SEND_MAX_ ? SEND_MAX_ : v[i].len;
+    return total > SEND_MAX_ ? SEND_MAX_ : (size_t) total;
+}
+
+// Copies up to max bytes from the guest vector, from element *i offset *in
+// on, into buf and moves the position on. *faulted is set when a page the
+// guest cannot read stopped it.
+static size_t send_gather(const struct send_vec *v, unsigned n, unsigned *i, uint64_t *in,
+                          char *buf, size_t max, bool *faulted) {
+    size_t done = 0;
+    *faulted = false;
+    while (done < max && *i < n) {
+        uint64_t left = v[*i].len - *in;
+        size_t len = left > max - done ? max - done : (size_t) left;
+        if (len > 0) {
+            addr_t at = v[*i].base + *in;
+            size_t ok = user_accessible(at, len, false);
+            if (ok > 0 && user_read(at, buf + done, ok))
+                ok = 0;
+            done += ok;
+            *in += ok;
+            if (ok < len) {
+                *faulted = true;
+                break;
+            }
+        }
+        if (*in == v[*i].len) {
+            (*i)++;
+            *in = 0;
+        }
+    }
+    return done;
+}
+
 int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, dword_t sockaddr_len) {
     struct fd *sock = sock_getfd(sock_fd);
     if (sock == NULL)
@@ -1001,40 +1097,53 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
         if (len && user_read(buffer_addr, req, len)) return _EFAULT;
         return netlink_stub_reply(sock, req, len);
     }
-    char *buffer = malloc((size_t) len + 1);
-    if (buffer == NULL)
-        return _ENOMEM;
-    if (user_read(buffer_addr, buffer, len)) {
-        free(buffer);
-        return _EFAULT;
-    }
-    buffer[len] = '\0';
-    STRACE("sendto(%d, \"%.100s\", %d, %d, 0x%x, %d)", sock_fd, buffer, len, flags, sockaddr_addr, sockaddr_len);
+    STRACE("sendto(%d, %#x, %d, %d, 0x%x, %d)", sock_fd, buffer_addr, len, flags, sockaddr_addr, sockaddr_len);
     int real_flags = sock_flags_to_real(flags);
-    int err = _EINVAL;
     if (real_flags < 0)
-        goto error;
+        return _EINVAL;
     struct sockaddr_max_ sockaddr;
     if (sockaddr_addr) {
-        err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
+        int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
         if (err < 0)
-            goto error;
+            return err;
         // A datagram a local firewall rule drops: EPERM, as on Linux.
-        err = _EPERM;
         if (sock_policy_refuses(&sockaddr, sockaddr_len))
-            goto error;
+            return _EPERM;
+    } else if (sock_policy_refuses_peer(sock)) {
+        return _EPERM;
     }
-
-    ssize_t res = sendto(sock->real_fd, buffer, len, real_flags,
-            sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_len);
+    struct send_vec v = {buffer_addr, len};
+    size_t total = send_vec_total(&v, 1);
+    bool message = sock_is_message_socket(sock);
+    if (message && total > SEND_MESSAGE_MAX_)
+        return _EMSGSIZE;
+    size_t chunk = total < SEND_CHUNK_ ? total : SEND_CHUNK_;
+    char *buffer = malloc(chunk ? chunk : 1);
+    if (buffer == NULL)
+        return _ENOMEM;
+    unsigned i = 0;
+    uint64_t in = 0;
+    size_t done = 0;
+    ssize_t err = 0;
+    do {
+        bool faulted;
+        size_t got = send_gather(&v, 1, &i, &in, buffer, chunk, &faulted);
+        if (faulted && (message || got == 0)) {
+            err = _EFAULT;
+            break;
+        }
+        ssize_t res = sendto(sock->real_fd, buffer, got, real_flags,
+                sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_addr ? sockaddr_len : 0);
+        if (res < 0) {
+            err = errno_map();
+            break;
+        }
+        done += (size_t) res;
+        if ((size_t) res < got || faulted || message)
+            break;
+    } while (done < total);
     free(buffer);
-    if (res < 0)
-        return errno_map();
-    return res;
-
-error:
-    free(buffer);
-    return err;
+    return done > 0 || (total == 0 && err == 0) ? (int_t) done : (int_t) err;
 }
 
 // Read a socket timeout option as milliseconds. Returns 0 if unset or error.
@@ -1534,49 +1643,46 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         msg.msg_name = &msg_name;
         msg.msg_namelen = msg_fake.msg_namelen;
     } else {
+        if (sock_policy_refuses_peer(sock))
+            return _EPERM;
         msg.msg_name = NULL;
     }
 
-    // msg_iovec
+    // msg_iovec: the guest's elements, then one bounded host buffer.
+    struct send_vec vec[msg_fake.msg_iovlen ? msg_fake.msg_iovlen : 1];
 #ifdef GUEST_ARM64
-    struct iovec64_ msg_iov_fake64[msg_fake.msg_iovlen];
-    if (user_read(msg_fake.msg_iov, msg_iov_fake64, sizeof(msg_iov_fake64)))
+    struct iovec64_ msg_iov_fake64[msg_fake.msg_iovlen ? msg_fake.msg_iovlen : 1];
+    if (msg_fake.msg_iovlen && user_read(msg_fake.msg_iov, msg_iov_fake64, sizeof(struct iovec64_) * msg_fake.msg_iovlen))
         return _EFAULT;
-    struct iovec msg_iov[msg_fake.msg_iovlen];
-    memset(msg_iov, 0, sizeof(msg_iov));
-    msg.msg_iov = msg_iov;
-    msg.msg_iovlen = msg_fake.msg_iovlen;
-    for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
-        msg_iov[i].iov_len = (size_t)msg_iov_fake64[i].len;
-        msg_iov[i].iov_base = malloc(msg_iov[i].iov_len);
-        if (msg_iov[i].iov_len != 0 && msg_iov[i].iov_base == NULL) {
-            err = _ENOMEM;
-            goto out_free_iov;
-        }
-        err = _EFAULT;
-        if (user_read((addr_t)msg_iov_fake64[i].base, msg_iov[i].iov_base, msg_iov[i].iov_len))
-            goto out_free_iov;
-    }
+    for (unsigned i = 0; i < msg_fake.msg_iovlen; i++)
+        vec[i] = (struct send_vec) {(addr_t) msg_iov_fake64[i].base, msg_iov_fake64[i].len};
 #else
-    struct iovec_ msg_iov_fake[msg_fake.msg_iovlen];
-    if (user_get(msg_fake.msg_iov, msg_iov_fake))
+    struct iovec_ msg_iov_fake[msg_fake.msg_iovlen ? msg_fake.msg_iovlen : 1];
+    if (msg_fake.msg_iovlen && user_read(msg_fake.msg_iov, msg_iov_fake, sizeof(struct iovec_) * msg_fake.msg_iovlen))
         return _EFAULT;
-    struct iovec msg_iov[msg_fake.msg_iovlen];
-    memset(msg_iov, 0, sizeof(msg_iov));
-    msg.msg_iov = msg_iov;
-    msg.msg_iovlen = sizeof(msg_iov) / sizeof(msg_iov[0]);
-    for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++) {
-        msg_iov[i].iov_len = msg_iov_fake[i].len;
-        msg_iov[i].iov_base = malloc(msg_iov_fake[i].len);
-        if (msg_iov[i].iov_len != 0 && msg_iov[i].iov_base == NULL) {
-            err = _ENOMEM;
-            goto out_free_iov;
-        }
-        err = _EFAULT;
-        if (user_read(msg_iov_fake[i].base, msg_iov[i].iov_base, msg_iov_fake[i].len))
-            goto out_free_iov;
-    }
+    for (unsigned i = 0; i < msg_fake.msg_iovlen; i++)
+        vec[i] = (struct send_vec) {msg_iov_fake[i].base, msg_iov_fake[i].len};
 #endif
+    size_t total = send_vec_total(vec, msg_fake.msg_iovlen);
+    bool message = sock_is_message_socket(sock);
+    if (message && total > SEND_MESSAGE_MAX_)
+        return _EMSGSIZE;
+    size_t chunk = total < SEND_CHUNK_ ? total : SEND_CHUNK_;
+    unsigned vec_i = 0;
+    uint64_t vec_in = 0;
+    bool faulted;
+    char *send_buf = malloc(chunk ? chunk : 1);
+    if (send_buf == NULL)
+        return _ENOMEM;
+    struct iovec msg_iov[1];
+    msg_iov[0].iov_base = send_buf;
+    msg_iov[0].iov_len = send_gather(vec, msg_fake.msg_iovlen, &vec_i, &vec_in, send_buf, chunk, &faulted);
+    msg.msg_iov = msg_iov;
+    msg.msg_iovlen = 1;
+    if (faulted && (message || msg_iov[0].iov_len == 0)) {
+        err = _EFAULT;
+        goto out_free_iov;
+    }
 
     // msg_control
     uint8_t msg_control_buf[2048];
@@ -1691,11 +1797,26 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (real_flags < 0)
         goto out_free_scm;
 
-    err = sendmsg(sock->real_fd, &msg, real_flags);
-    if (err < 0) {
+    ssize_t sent = sendmsg(sock->real_fd, &msg, real_flags);
+    if (sent < 0) {
         err = errno_map();
         goto out_free_scm;
     }
+    // A stream goes on chunk after chunk; the control data went with the
+    // first.
+    size_t done = (size_t) sent;
+    size_t got = msg_iov[0].iov_len;
+    while (!message && !faulted && done == got && done < total) {
+        size_t next = send_gather(vec, msg_fake.msg_iovlen, &vec_i, &vec_in, send_buf, chunk, &faulted);
+        if (next == 0)
+            break;
+        ssize_t res = send(sock->real_fd, send_buf, next, real_flags);
+        if (res < 0)
+            break;
+        done += (size_t) res;
+        got += next;
+    }
+    err = (int) done;
     goto out_free_iov;
 
 out_free_scm:
@@ -1711,8 +1832,7 @@ out_free_scm:
         scm_free(scm);
     }
 out_free_iov:
-    for (size_t i = 0; i < (size_t) msg.msg_iovlen; i++)
-        free(msg_iov[i].iov_base);
+    free(send_buf);
     return err;
 }
 
@@ -2105,6 +2225,8 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
 
 static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
     if (fd_is_netlink_stub(fd)) return netlink_stub_reply(fd, buf, size);
+    if (sock_policy_refuses_peer(fd))
+        return _EPERM;
     int err;
     int eintr_count = 0;
     for (;;) {
