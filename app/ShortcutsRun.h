@@ -17,10 +17,17 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // iOS gives an app intent running in the background 30 seconds
-// (documentation of LongRunningIntent in the App Intents framework); runs
-// stay well inside that, with time left to stop the command and answer.
-#define TERMIOS_RUN_DEFAULT_TIMEOUT 20
-#define TERMIOS_RUN_MAX_TIMEOUT 25
+// (documentation of LongRunningIntent in the App Intents framework) and ends
+// the whole app, with every terminal session, when one takes longer. A run
+// therefore answers within TERMIOS_RUN_TIME_LIMIT seconds of the moment the
+// action started (perform() was entered), a boot or a busy main thread
+// before the start included: the timeout counts from then, and
+// TERMIOS_RUN_STOP_RESERVE seconds stay for stopping the command and
+// collecting its output.
+#define TERMIOS_RUN_TIME_LIMIT 20
+#define TERMIOS_RUN_STOP_RESERVE 5
+#define TERMIOS_RUN_DEFAULT_TIMEOUT 15
+#define TERMIOS_RUN_MAX_TIMEOUT 15
 // Standard output and standard error are each kept up to this many bytes;
 // the rest is read and dropped so the command never blocks on a full pipe.
 #define TERMIOS_RUN_OUTPUT_LIMIT ((NSUInteger) 1 << 20)
@@ -56,8 +63,11 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 @property (nonatomic, copy, nullable) NSString *workingDirectory;
 // Standard input; nil: empty.
 @property (nonatomic, copy, nullable) NSData *standardInput;
-// Seconds; 0: TERMIOS_RUN_DEFAULT_TIMEOUT.
+// Seconds; 0: TERMIOS_RUN_DEFAULT_TIMEOUT. Counted from startTime.
 @property (nonatomic) double timeout;
+// When the action started, in NSProcessInfo.systemUptime seconds; 0: when
+// the runner received the request.
+@property (nonatomic) double startTime;
 // After the timeout, leave the command running instead of stopping it.
 @property (nonatomic) BOOL keepRunning;
 @end
@@ -104,6 +114,11 @@ NSArray<NSString *> *termios_run_environment(TermiosRunRequest *request, NSStrin
         NSString *_Nullable zone);
 // NUL-terminated strings followed by one more NUL, the layout do_execve takes.
 NSData *termios_run_pack(NSArray<NSString *> *strings);
+// How long to wait for the command to exit, elapsed seconds after the action
+// started: what is left of the timeout, and never so long that stopping the
+// command afterwards could pass TERMIOS_RUN_TIME_LIMIT. 0: stop it now (or
+// do not start it).
+double termios_run_wait_seconds(double timeout, double elapsed);
 // A wait status as a shell reports it: the exit code, or 128 + the signal.
 NSInteger termios_run_exit_status(int wait_status);
 // UTF-8 text from bytes; invalid sequences become U+FFFD.

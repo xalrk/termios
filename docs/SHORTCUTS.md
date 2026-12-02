@@ -123,11 +123,16 @@ Input or Input File instead, where the command reads it as data, as the
 Run Command and Run Script File do not open Termios. When Termios is not
 running, iOS starts it in the background for the action, and Linux boots as
 it does at every launch. iOS gives an action that runs in the background
-30 seconds, so the Timeout parameter is 20 seconds by default and 25 at most:
-the command is then stopped with SIGKILL, together with every process in its
-process group, and the action fails with a message that suggests Open
-Terminal with Command. A program that moved itself into another session or
-process group, such as a daemon, is not stopped.
+30 seconds and ends the whole app, with every terminal session in it, when
+one takes longer. So the Timeout parameter is 15 seconds by default and at
+most, counted from the moment the action starts, so that the time Linux takes
+to boot, or a busy Termios takes to start the command, is part of it. At the
+timeout the command is stopped with SIGKILL, together with every process in
+its process group, and the action fails with a message that suggests Open
+Terminal with Command. Stopping the command and collecting its output take
+at most a few more seconds: every run ends within 20 seconds of its start. A
+program that moved itself into another session or process group, such as a
+daemon, is not stopped.
 
 With Keep Running After Timeout on, the command is left running at the
 timeout instead, and the action returns what it wrote so far with Timed Out
@@ -136,7 +141,7 @@ then pauses until Termios runs again.
 
 Open Terminal with Command brings Termios to the front, so it needs the phone
 unlocked, and the command can read the keyboard and run for as long as it
-needs. Use it for anything interactive or longer than 25 seconds.
+needs. Use it for anything interactive or longer than 15 seconds.
 
 `termios shortcut`, the other direction, needs Termios in the foreground.
 
@@ -147,7 +152,7 @@ Settings > Permissions > Activity, as a request for `shortcuts.run` with the
 action's name, and in the session journal's `events.log`
 (`/run/termios/events.log` in the guest) as a `shortcuts` event whose detail
 names the action, the exit status and the duration, such as
-`run-script exit 0 after 3.4 s` or `run-command timeout, stopped after 20.1 s`.
+`run-script exit 0 after 3.4 s` or `run-command timeout, stopped after 15.1 s`.
 
 ## Examples
 
@@ -165,11 +170,11 @@ git pull --ff-only -q && git log --oneline --since=yesterday
 `chmod +x /root/bin/morning.sh`, then in Shortcuts: Automation > New
 Automation > Time of Day, 07:00, Daily, Run Immediately, and the actions:
 
-1. Run Script File, Script `/root/bin/morning.sh`, Timeout 25.
+1. Run Script File, Script `/root/bin/morning.sh`, Timeout 15.
 2. If Exit Status of Command Result is 0: Show Notification with Command
    Result; Otherwise: Show Notification with Standard Error of Command Result.
 
-A pull that takes longer than 25 seconds is stopped; for a large repository,
+A pull that takes longer than 15 seconds is stopped; for a large repository,
 use Open Terminal with Command `/root/bin/morning.sh` in an automation that
 runs when the phone is in use.
 

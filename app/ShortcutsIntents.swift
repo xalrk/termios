@@ -134,7 +134,7 @@ struct RunCommandIntent: AppIntent {
         Runs a Linux command or a short shell script in Termios without opening it, and passes on its \
         standard output. Get Details of Command Result gives the exit status and standard error. The \
         command runs with /bin/sh as the user the terminal logs in as, and is stopped after the timeout, \
-        at most 25 seconds; use Open Terminal with Command for anything longer or interactive. Needs \
+        at most 15 seconds; use Open Terminal with Command for anything longer or interactive. Needs \
         \"Allow Shortcuts to run commands\" in Termios: Settings > Permissions.
         """,
         categoryName: "Linux")
@@ -158,8 +158,9 @@ struct RunCommandIntent: AppIntent {
     @Parameter(title: "Input File", description: "A file given to the command as its standard input.")
     var inputFile: IntentFile?
 
-    @Parameter(title: "Timeout", description: "Seconds until the command is stopped, from 1 to 25.",
-               default: 20, inclusiveRange: (1, 25))
+    @Parameter(title: "Timeout",
+               description: "Seconds from the start of the action until the command is stopped, from 1 to 15.",
+               default: 15, inclusiveRange: (1, 15))
     var timeout: Int
 
     @Parameter(title: "Keep Running After Timeout",
@@ -178,6 +179,7 @@ struct RunCommandIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<CommandResultEntity> {
         let request = TermiosRunRequest()
+        request.startTime = ProcessInfo.processInfo.systemUptime
         request.action = .command
         request.command = command
         request.workingDirectory = workingDirectory
@@ -222,8 +224,9 @@ struct RunScriptFileIntent: AppIntent {
     @Parameter(title: "Input File", description: "A file given to the script as its standard input.")
     var inputFile: IntentFile?
 
-    @Parameter(title: "Timeout", description: "Seconds until the script is stopped, from 1 to 25.",
-               default: 20, inclusiveRange: (1, 25))
+    @Parameter(title: "Timeout",
+               description: "Seconds from the start of the action until the script is stopped, from 1 to 15.",
+               default: 15, inclusiveRange: (1, 15))
     var timeout: Int
 
     @Parameter(title: "Keep Running After Timeout",
@@ -243,6 +246,7 @@ struct RunScriptFileIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<CommandResultEntity> {
         let request = TermiosRunRequest()
+        request.startTime = ProcessInfo.processInfo.systemUptime
         request.action = .script
         request.scriptPath = path
         request.arguments = arguments ?? []

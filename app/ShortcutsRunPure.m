@@ -106,9 +106,9 @@ BOOL termios_run_check(TermiosRunRequest *request, double *timeout, NSError **er
     } else if (!(seconds >= 1)) {
         return fail(error, @"The timeout must be at least 1 second.");
     } else if (seconds > TERMIOS_RUN_MAX_TIMEOUT) {
-        return fail(error, [NSString stringWithFormat:@"The timeout can be at most %d seconds, because iOS stops "
-                "actions that run in the background after 30 seconds. Use Open Terminal with Command for longer "
-                "work.", TERMIOS_RUN_MAX_TIMEOUT]);
+        return fail(error, [NSString stringWithFormat:@"The timeout can be at most %d seconds, because iOS ends "
+                "Termios when an action runs in the background for longer than 30 seconds. Use Open Terminal with "
+                "Command for longer work.", TERMIOS_RUN_MAX_TIMEOUT]);
     }
     if (timeout != NULL)
         *timeout = seconds;
@@ -154,6 +154,16 @@ NSData *termios_run_pack(NSArray<NSString *> *strings) {
     }
     [packed appendBytes:"" length:1];
     return packed;
+}
+
+double termios_run_wait_seconds(double timeout, double elapsed) {
+    double limit = TERMIOS_RUN_TIME_LIMIT - TERMIOS_RUN_STOP_RESERVE;
+    if (!(timeout < limit))
+        timeout = limit;
+    if (!(elapsed >= 0))
+        elapsed = 0;
+    double left = timeout - elapsed;
+    return left > 0 ? left : 0;
 }
 
 NSInteger termios_run_exit_status(int wait_status) {

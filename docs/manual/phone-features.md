@@ -73,7 +73,7 @@ The other way round, Shortcuts and automations run Linux commands with the
 Run Command, Run Script File and Open Terminal with Command actions that
 Termios adds to the Shortcuts app, once "Allow Shortcuts to run commands" is
 on in Settings > Permissions. A command run in the background is stopped
-after at most 25 seconds. [Shortcuts](../SHORTCUTS.md) has both directions
+after at most 15 seconds. [Shortcuts](../SHORTCUTS.md) has both directions
 and worked examples.
 
 ## Files

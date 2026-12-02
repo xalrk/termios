@@ -371,9 +371,9 @@ static void test_run_requests(void) {
             "run: default timeout");
     check([termios_run_argv(request) isEqualToArray:@[@"/bin/sh", @"-c", @"echo hi; ls | wc -l"]],
             "run: the command is one argument of the guest's sh");
-    request.timeout = 25;
-    check(termios_run_check(request, &timeout, &error) && timeout == 25, "run: the longest timeout");
-    request.timeout = 26;
+    request.timeout = 15;
+    check(termios_run_check(request, &timeout, &error) && timeout == 15, "run: the longest timeout");
+    request.timeout = 16;
     check(!termios_run_check(request, &timeout, &error) && error.code == TermiosRunErrorInvalid &&
             [error.localizedDescription containsString:@"Open Terminal with Command"], "run: timeout over the limit");
     request.timeout = 0.5;
@@ -416,6 +416,31 @@ static void test_run_requests(void) {
         [many addObject:@"a"];
     script.arguments = many;
     check(!termios_run_check(script, &timeout, &error), "script: too many arguments");
+
+    // The time limit: whatever the timeout and whatever came before the
+    // start, the wait plus the time kept for stopping the command stays
+    // within TERMIOS_RUN_TIME_LIMIT, safely under the 30 seconds of iOS.
+    check(TERMIOS_RUN_TIME_LIMIT <= 20 && TERMIOS_RUN_MAX_TIMEOUT + TERMIOS_RUN_STOP_RESERVE <= TERMIOS_RUN_TIME_LIMIT,
+            "deadline: the longest timeout and the stop reserve fit in the limit");
+    check(TERMIOS_RUN_DEFAULT_TIMEOUT <= TERMIOS_RUN_MAX_TIMEOUT, "deadline: the default is allowed");
+    check(termios_run_wait_seconds(15, 0) == 15, "deadline: the whole timeout when the start was immediate");
+    check(termios_run_wait_seconds(15, 3.5) == 11.5, "deadline: a slow start (boot, busy main thread) counts");
+    check(termios_run_wait_seconds(10, 12) == 0 && termios_run_wait_seconds(15, 40) == 0,
+            "deadline: nothing left, stop at once");
+    check(termios_run_wait_seconds(600, 0) == TERMIOS_RUN_TIME_LIMIT - TERMIOS_RUN_STOP_RESERVE,
+            "deadline: a timeout over the limit is cut");
+    check(termios_run_wait_seconds(NAN, 0) == TERMIOS_RUN_TIME_LIMIT - TERMIOS_RUN_STOP_RESERVE &&
+            termios_run_wait_seconds(5, -3) == 5 && termios_run_wait_seconds(5, NAN) == 5,
+            "deadline: odd values are bounded");
+    bool bounded = true;
+    for (double elapsed = 0; elapsed < 30; elapsed += 0.25) {
+        for (double limit = 1; limit <= TERMIOS_RUN_MAX_TIMEOUT; limit += 1) {
+            double wait = termios_run_wait_seconds(limit, elapsed);
+            if (wait < 0 || (wait > 0 && elapsed + wait + TERMIOS_RUN_STOP_RESERVE > TERMIOS_RUN_TIME_LIMIT + 1e-9))
+                bounded = false;
+        }
+    }
+    check(bounded, "deadline: the action ends within the limit for every start delay and timeout");
 
     TermiosRunRequest *terminal = command_request(@"htop");
     terminal.action = TermiosRunActionTerminal;

@@ -31,8 +31,10 @@
 // After the command exits, how long programs it started in the background may
 // keep its output open before the app stops reading.
 #define RUN_OUTPUT_GRACE 1.0
-// After SIGKILL at the timeout, how long to wait for the exit.
-#define RUN_KILL_WAIT 2.0
+// After SIGKILL at the timeout, how long to wait for the exit. This, the
+// output grace and the notification wait below fit in
+// TERMIOS_RUN_STOP_RESERVE.
+#define RUN_KILL_WAIT 1.0
 // Open Terminal with Command: how long to wait for the terminal window after
 // the app was launched for the action.
 #define TERMINAL_WAIT 10.0
@@ -320,9 +322,10 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
     [stderr_reader start];
 
     // iOS may suspend the app as soon as the intent's own time is up; the
-    // run ends before that, so this only covers the last moments.
+    // run ends before that, so this only covers the last moments. Never
+    // waits for the main thread, whose delays count against the time limit.
     __block UIBackgroundTaskIdentifier background = UIBackgroundTaskInvalid;
-    on_main(^{
+    dispatch_async(dispatch_get_main_queue(), ^{
         background = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"Shortcuts command"
                 expirationHandler:^{
             [UIApplication.sharedApplication endBackgroundTask:background];
@@ -335,7 +338,14 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
     NSString *failure = nil;
     int host_fds[3] = {input, out[1], err[1]};
     NSDate *start = NSDate.date;
-    int pid = spawn_command(request, host_fds, ended, &failure);
+    int pid = 0;
+    if (termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime) <= 0) {
+        for (int i = 0; i < 3; i++)
+            close(host_fds[i]);
+        failure = @"Termios could not start the command within the time iOS gives an action. Run the shortcut again.";
+    } else {
+        pid = spawn_command(request, host_fds, ended, &failure);
+    }
     TermiosRunResult *result = nil;
     if (pid == 0) {
         [stdout_reader stop];
@@ -343,7 +353,8 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         *error = termios_run_error(TermiosRunErrorFailed, failure);
         log_run(request.action, -1, NO, 0);
     } else {
-        bool exited = wait_for_exit(ended, pid, timeout);
+        bool exited = wait_for_exit(ended, pid,
+                termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime));
         if (!exited && !request.keepRunning) {
             // The whole process group: the command and what it started,
             // unless a program moved itself into a group of its own.
@@ -376,7 +387,7 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         if (!exited)
             forget_run(pid);
     }
-    on_main(^{
+    dispatch_async(dispatch_get_main_queue(), ^{
         if (background != UIBackgroundTaskInvalid)
             [UIApplication.sharedApplication endBackgroundTask:background];
         background = UIBackgroundTaskInvalid;
@@ -409,6 +420,8 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 
 + (void)runRequest:(TermiosRunRequest *)request
         completionHandler:(void (^)(TermiosRunResult *result, NSError *error))completionHandler {
+    if (request.startTime <= 0)
+        request.startTime = NSProcessInfo.processInfo.systemUptime;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
         TermiosRunResult *result = run(request, &error);
