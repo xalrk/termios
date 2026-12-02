@@ -171,6 +171,9 @@ void task_destroy(struct task *task);
 void vfork_notify(struct task *task);
 pid_t_ task_setsid(struct task *task);
 void task_leave_session(struct task *task);
+// A session leader ended: its session loses the controlling terminal
+// (pids_lock held).
+void session_drop_tty(pid_t_ sid);
 
 struct posix_timer {
     struct timer *timer;

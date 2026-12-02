@@ -226,6 +226,7 @@ noreturn void do_exit(int status) {
             unlock(&ctty->lock);
             if (fg_group != 0)
                 send_group_signal_locked(fg_group, SIGHUP_, SIGINFO_NIL);
+            session_drop_tty(leader->pid);
         }
 
         // notify parent that we died

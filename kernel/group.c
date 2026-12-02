@@ -83,13 +83,45 @@ void task_leave_session(struct task *task) {
     list_remove_safe(&group->session);
     if (group->tty) {
         lock(&ttys_lock);
-        if (list_empty(&pid_get(group->sid)->session)) {
+        // The session's pid is empty, and pid_get NULL, once its leader is
+        // reaped and this was the last process of the session: the shell
+        // on a pty killed and waited for, then its job reaped.
+        struct pid *session = pid_get(group->sid);
+        if (session == NULL || list_empty(&session->session)) {
             lock(&group->tty->lock);
             group->tty->session = 0;
             unlock(&group->tty->lock);
         }
         tty_release(group->tty);
         group->tty = NULL;
+        unlock(&ttys_lock);
+    }
+}
+
+// The end of a session leader: as on Linux (disassociate_ctty), every
+// process of the session loses the controlling terminal, and the terminal
+// its session and foreground group, so that nothing keeps a session id or
+// process group id that a new process may get. Caller holds pids_lock.
+void session_drop_tty(pid_t_ sid) {
+    struct pid *pid = pid_get(sid);
+    if (pid == NULL)
+        return;
+    struct tgroup *tgroup;
+    list_for_each_entry(&pid->session, tgroup, session) {
+        lock(&tgroup->lock);
+        struct tty *tty = tgroup->tty;
+        tgroup->tty = NULL;
+        unlock(&tgroup->lock);
+        if (tty == NULL)
+            continue;
+        lock(&ttys_lock);
+        lock(&tty->lock);
+        if (tty->session == sid) {
+            tty->session = 0;
+            tty->fg_group = 0;
+        }
+        unlock(&tty->lock);
+        tty_release(tty);
         unlock(&ttys_lock);
     }
 }
