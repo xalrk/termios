@@ -120,9 +120,12 @@ prints names, never values. Names are letters, digits, `.`, `_` and `-`.
 `set` reads the value from stdin; with `-p`, or when stdin cannot be read
 (a terminal), it asks in a secure text field instead. More than 64 KiB on
 stdin is an error, not a reason to prompt. It needs a device passcode and an
-unlocked phone, and checks both before replacing an existing value. Errors
-name the cause where known, for example a signature without the keychain
-entitlement (-34018).
+unlocked phone. An existing value is replaced in place, never deleted first,
+so a `set` that fails leaves it as it was. Exit status 8 means the Keychain
+cannot be written now (no passcode, or the phone is locked); errors name the
+cause where known, for example a signature without the keychain entitlement
+(-34018). Replacing an existing value may ask for Face ID, Touch ID or the
+passcode, since the item is protected by user presence.
 
 What it protects against: other apps, device backups and transfers to another
 phone (items are kept on this device only, as generic passwords readable
@@ -131,8 +134,9 @@ but not the owner's face, finger or passcode, since every `get` asks.
 What it does not protect against: any guest program can run `termios secret
 get`, and receives the value if the owner continues and authenticates; once
 printed, the value is in the guest's memory, pipes and possibly its files;
-`set` and `delete` need no authentication, so any guest program can replace
-or delete a secret, and `list` shows every name to every guest program.
+`delete` needs no authentication, so any guest program can delete a secret
+and set a new value under its name, and `list` shows every name to every
+guest program.
 
 Items stay in the Keychain when Termios is deleted, and an app re-signed
 under another team or bundle identifier cannot see the old ones. A changed

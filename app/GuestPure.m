@@ -4,6 +4,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #import <Foundation/Foundation.h>
+#import <Security/SecBase.h>
 #include <arpa/inet.h>
 #include <math.h>
 #include <stdlib.h>
@@ -573,4 +574,24 @@ NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString
     if (keep != NULL)
         *keep = kept;
     return expired;
+}
+
+// --- termios secret set ---
+
+int32_t guest_secret_store(int32_t (^add)(void), int32_t (^update)(void)) {
+    int32_t status = add();
+    if (status == errSecDuplicateItem)
+        status = update();
+    return status;
+}
+
+int guest_secret_exit_status(int32_t status) {
+    switch (status) {
+        case errSecSuccess:
+            return 0;
+        case errSecInteractionNotAllowed:
+        case errSecNotAvailable:
+            return GUEST_SECRET_EXIT_UNAVAILABLE;
+    }
+    return 1;
 }

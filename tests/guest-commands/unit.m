@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#import <Security/SecBase.h>
 #import "GuestPure.h"
 #import "ShortcutsRun.h"
 
@@ -602,6 +603,32 @@ static void test_inbox_sweep(void) {
     check(expired.count == 0 && keep.count == 1, "inbox: a newer record of a name counts");
 }
 
+// termios secret set never leaves a name without a value: a failed add or
+// update changes nothing, and there is no delete to fail after.
+static void test_secret_store(void) {
+    __block int adds = 0, updates = 0;
+    __block bool stored = true; // an old value exists
+    int32_t status = guest_secret_store(^int32_t { adds++; return errSecInteractionNotAllowed; },
+            ^int32_t { updates++; return errSecSuccess; });
+    check(status == errSecInteractionNotAllowed && adds == 1 && updates == 0 && stored,
+            "secret: a failing add (locked phone) leaves the old value and stops");
+    check(guest_secret_exit_status(status) == GUEST_SECRET_EXIT_UNAVAILABLE, "secret: a locked Keychain has its own status");
+    adds = updates = 0;
+    status = guest_secret_store(^int32_t { adds++; return errSecDuplicateItem; },
+            ^int32_t { updates++; return errSecInteractionNotAllowed; });
+    check(status == errSecInteractionNotAllowed && adds == 1 && updates == 1 && stored,
+            "secret: an existing value is updated in place; a failing update leaves it");
+    check(guest_secret_exit_status(status) == GUEST_SECRET_EXIT_UNAVAILABLE, "secret: a failing update while locked");
+    status = guest_secret_store(^int32_t { return errSecDuplicateItem; }, ^int32_t { return errSecSuccess; });
+    check(status == errSecSuccess && guest_secret_exit_status(status) == 0, "secret: replaced");
+    adds = updates = 0;
+    status = guest_secret_store(^int32_t { adds++; return errSecSuccess; }, ^int32_t { updates++; return errSecSuccess; });
+    check(status == errSecSuccess && adds == 1 && updates == 0, "secret: a new name is added");
+    check(guest_secret_exit_status(errSecNotAvailable) == GUEST_SECRET_EXIT_UNAVAILABLE &&
+            guest_secret_exit_status(errSecUserCanceled) == 1 && guest_secret_exit_status(-34018) == 1,
+            "secret: other failures are status 1");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -618,6 +645,7 @@ int main(void) {
         test_package_request();
         test_managed_decision();
         test_inbox_sweep();
+        test_secret_store();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
