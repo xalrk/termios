@@ -47,6 +47,7 @@
 #include "kernel/mm.h"
 #include "kernel/fs.h"
 #include "fs/dev.h"
+#include "fs/inode.h"
 #include "fs/path.h"
 #include "fs/real.h"
 #include "platform/platform.h"
@@ -1899,6 +1900,90 @@ static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t page
 
 static int tmpfs_fsync(struct fd *UNUSED(fd)) {
     return 0;
+}
+
+// ======== MEMFD ========
+//
+// memfd_create(2): files of one tmpfs instance the app makes for them, never
+// mounted and never named in a directory (nlink 0), so their pages and
+// metadata are charged as every tmpfs page is (pages_charge), against the
+// shared tmpfs budget and memory admission, and given back when the last
+// descriptor and mapping go. ftruncate, mmap and sealing-free resizing work
+// as on any tmpfs file.
+static lock_t memfd_lock = LOCK_INITIALIZER;
+static struct mount *memfd_mount;
+
+static struct mount *memfd_mount_get(void) {
+    lock(&memfd_lock);
+    if (memfd_mount == NULL) {
+        struct mount *mount = calloc(1, sizeof(struct mount));
+        if (mount != NULL) {
+            mount->point = strdup("");
+            mount->source = strdup("memfd");
+            mount->info = strdup("");
+            mount->fs = &tmpfs;
+            mount->id = 0xfff;
+            // Held for the app's lifetime: never freed, never listed.
+            mount->refcount = 1;
+            if (mount->point == NULL || mount->source == NULL || mount->info == NULL ||
+                    tmpfs_mount(mount) < 0) {
+                free((void *) mount->point);
+                free((void *) mount->source);
+                free((void *) mount->info);
+                free(mount);
+                mount = NULL;
+            }
+        }
+        memfd_mount = mount;
+    }
+    struct mount *mount = memfd_mount;
+    if (mount != NULL)
+        mount_retain(mount);
+    unlock(&memfd_lock);
+    return mount;
+}
+
+struct fd *tmpfs_memfd_create(const char *name) {
+    struct mount *mount = memfd_mount_get();
+    if (mount == NULL)
+        return ERR_PTR(_ENOMEM);
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL) {
+        mount_release(mount);
+        return ERR_PTR(_ENOMEM);
+    }
+    // Linux names it "/memfd:NAME (deleted)" in /proc/PID/fd and maps.
+    char path[MAX_NAME + 32];
+    snprintf(path, sizeof(path), "/memfd:%s (deleted)", name);
+    lock(&fs->lock);
+    struct tmp_inode *inode = inode_new(fs, S_IFREG | 0777);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : meta_charge(fs, strlen(path) + 1);
+    if (err < 0) {
+        if (!IS_ERR(inode))
+            inode_free(inode);
+        unlock(&fs->lock);
+        free(fd);
+        mount_release(mount);
+        return ERR_PTR(err);
+    }
+    inode->stat.nlink = 0;
+    inode->deleted_path = strdup(path);
+    if (inode->deleted_path == NULL)
+        meta_uncharge(fs, strlen(path) + 1);
+    fd->tmpfs.inode = tmp_inode_get(inode);
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    unlock(&fs->lock);
+    fd->mount = mount;
+    fd->type = S_IFREG;
+    fd->flags = O_RDWR_;
+    fd->inode = inode_get(mount, inode->stat.inode);
+    if (fd->inode == NULL) {
+        fd_close(fd);
+        return ERR_PTR(_ENOMEM);
+    }
+    return fd;
 }
 
 const struct fs_ops tmpfs = {

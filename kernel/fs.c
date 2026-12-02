@@ -136,16 +136,14 @@ int_t sys_memfd_create(addr_t name_addr, uint_t flags) {
     STRACE("memfd_create(\"%s\", %#x)", name_addr ? name : "", flags);
     if (flags & ~(MFD_CLOEXEC_ | MFD_ALLOW_SEALING_))
         return _EINVAL;
-    int host_fd = platform_create_shared_memory_fd(0);
-    if (host_fd < 0)
-        return errno_map();
-    struct fd *fd = adhoc_fd_create(&realfs_fdops);
-    if (fd == NULL) {
-        close(host_fd);
-        return _ENOMEM;
-    }
-    fd->real_fd = host_fd;
-    fd->stat.mode = S_IFREG | 0600;
+    if (name_addr == 0)
+        return _EFAULT;
+    if (strlen(name) > 249) // Linux: at most 249 bytes
+        return _EINVAL;
+    // A tmpfs file: resizable, mappable, and its pages charged like tmpfs.
+    struct fd *fd = tmpfs_memfd_create(name);
+    if (IS_ERR(fd))
+        return PTR_ERR(fd);
     return f_install(fd, (flags & MFD_CLOEXEC_) ? O_CLOEXEC_ : 0);
 }
 
