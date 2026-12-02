@@ -251,12 +251,13 @@ dword_t sys_ptrace(dword_t request, dword_t pid, addr_t addr, addr_t data) {
 
         case PTRACE_SETOPTIONS_: {
             STRACE("ptrace(PTRACE_SETOPTIONS, %d, %#x, %#x)", pid, addr, data);
-            // Only options that need no event stops: PTRACE_O_EXITKILL acts
-            // (kernel/exit.c), PTRACE_O_TRACESYSGOOD only marks syscall
-            // stops, which this tracer never gets. Options that ask for
-            // fork, clone, exec, exit or seccomp stops are refused rather
-            // than accepted and never delivered.
-            if (data & ~(addr_t) (PTRACE_O_TRACESYSGOOD_ | PTRACE_O_EXITKILL_))
+            // Only PTRACE_O_EXITKILL, which needs no stops (kernel/exit.c).
+            // Options that ask for syscall stops (PTRACE_O_TRACESYSGOOD, for
+            // PTRACE_SYSCALL, which is not provided), or fork, clone, exec,
+            // exit or seccomp stops are refused rather than accepted and
+            // never delivered: strace probes PTRACE_O_TRACESYSGOOD and,
+            // when it is accepted, waits for syscall stops.
+            if (data & ~(addr_t) PTRACE_O_EXITKILL_)
                 return _EINVAL;
             struct task *child = find_child(pid);
             if (!child) return _ESRCH;

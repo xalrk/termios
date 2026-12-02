@@ -87,7 +87,7 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "(%.16s) ", task->comm);
     // A process reading its own stat is running, not in a system call.
     proc_printf(buf, "%c ", task == current ? 'R' : proc_task_state(task)[0]);
-    proc_printf(buf, "%d ", task->parent ? task->parent->pid : 0);
+    proc_printf(buf, "%d ", task->parent ? task->parent->tgid : 0);
     proc_printf(buf, "%d ", task->group->pgid);
     proc_printf(buf, "%d ", task->group->sid);
     struct tty *tty = task->group->tty;
@@ -281,7 +281,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     unlock(&task->group->lock);
 
     pid_t_ pid = task->pid, tgid = task->tgid;
-    pid_t_ ppid = task->parent != NULL ? task->parent->pid : 0;
+    pid_t_ ppid = task->parent != NULL ? task->parent->tgid : 0;
     pid_t_ tracer = task->ptrace.traced ? ppid : 0;
     pid_t_ pgid = task->group->pgid, sid = task->group->sid;
     uid_t_ uid = task->uid, euid = task->euid, suid = task->suid;
