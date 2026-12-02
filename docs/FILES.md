@@ -62,9 +62,12 @@ Termios itself does not read anything back from this folder. Themes made in
 the app are kept in its private Application Support folder; themes kept in
 Documents by earlier versions move there at the first launch. Files that iOS
 copies in for Open in may pass through its `Inbox` folder on their way to
-`~/Inbox` (see [The Inbox](#the-inbox)), and the folder that Export container
-fills, `roots copy`, is in the shared folder as well, so programs in the guest
-can read that copy of every root filesystem.
+`~/Inbox` (see [The Inbox](#the-inbox)). Export container, in the advanced
+settings, hands its copy of every root filesystem to a place picked in the
+Files app and makes it in a temporary folder outside the shared folder, so
+neither guest programs nor other apps see it. Earlier versions put that copy
+in the folder `roots copy` here; delete it if it is still there, since every
+guest program can read it at `/mnt/Termios/roots copy`.
 
 ## Mounting folders
 

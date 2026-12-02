@@ -127,10 +127,10 @@ go anywhere the Files app reaches. `termios share` with no file name shares
 text from a pipe: `git diff | termios share`. `termios quicklook` shows
 images, PDFs, text, audio, video, Office documents and 3D models.
 
-The app's Documents folder is not in the Files app either; it is visible
-through file sharing in Finder or the Apple Devices app on a computer
-connected to the phone. **Export container** in the advanced settings copies
-the guest filesystems there.
+**Export container** in the advanced settings saves a copy of every guest
+filesystem, keys and stored tokens included, to a place picked in the Files
+app; the copy is made in a temporary folder that is deleted afterwards, never
+in the shared folder.
 
 ## The clipboard
 
