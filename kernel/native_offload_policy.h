@@ -179,7 +179,108 @@ static inline bool native_offload_arg_declared(const char *const *options, const
 
 // Characters around which programs such as ffmpeg take a string apart.
 static inline bool native_offload_text_separator(char c) {
-    return c != '\0' && strchr("=:,;'\"[]()|<> \t\\", c) != NULL;
+    return c != '\0' && strchr("=:,;'\"[]()|<> \t\\@", c) != NULL;
+}
+
+// Calls fn(token, length, data) for each piece of text between separators
+// (native_offload_text_separator), stopping when it returns false. Returns
+// whether every call returned true.
+static inline bool native_offload_text_tokens(const char *text,
+        bool (*fn)(const char *token, size_t length, void *data), void *data) {
+    size_t start = 0;
+    for (size_t k = 0;; k++) {
+        char c = text[k];
+        if (c == '\0' || native_offload_text_separator(c)) {
+            if (k > start && !fn(text + start, k - start, data))
+                return false;
+            start = k + 1;
+        }
+        if (c == '\0')
+            return true;
+    }
+}
+
+// --- URLs in arguments and the device-service network policy ---
+//
+// A native program opens its own sockets, outside the guest socket layer and
+// its policy (fs/net_policy.h). Until the device-services switch is on, an
+// argument may not hold a URL that names the phone itself (loopback, the
+// unspecified address, "localhost"), a link-local address, an address in a
+// loopback VPN subnet, or a device-service port on any host. A host name
+// that resolves to the phone is not caught here.
+#include "fs/net_policy.h"
+#include <arpa/inet.h>
+
+// Checks the URL whose "://" starts at colon (scheme before it).
+static inline bool native_offload_url_refused(const char *colon) {
+    const char *host = colon + 3;
+    const char *end = host;
+    while (*end != '\0' && strchr("/?#|,;\"' \t\\<>", *end) == NULL)
+        end++;
+    // userinfo@ is part of the authority: take what follows the last '@'
+    // before the end of the authority.
+    for (const char *p = host; p < end; p++)
+        if (*p == '@')
+            host = p + 1;
+    char authority[300];
+    size_t length = (size_t) (end - host);
+    if (length >= sizeof(authority))
+        return true; // no host of that length is needed
+    memcpy(authority, host, length);
+    authority[length] = '\0';
+    char *name = authority, *port = NULL;
+    if (name[0] == '[') {
+        char *close = strchr(name, ']');
+        if (close == NULL)
+            return true;
+        *close = '\0';
+        name++;
+        if (close[1] == ':')
+            port = close + 2;
+        char *zone = strchr(name, '%');
+        if (zone != NULL)
+            *zone = '\0';
+    } else {
+        port = strrchr(name, ':');
+        if (port != NULL)
+            *port++ = '\0';
+    }
+    if (port != NULL && *port != '\0') {
+        unsigned long value = 0;
+        for (const char *d = port; *d >= '0' && *d <= '9'; d++)
+            value = value * 10 + (unsigned long) (*d - '0');
+        if (value <= 65535 && net_policy_device_port((uint16_t) value))
+            return true;
+    }
+    for (char *c = name; *c; c++)
+        if (*c >= 'A' && *c <= 'Z')
+            *c = (char) (*c - 'A' + 'a');
+    size_t n = strlen(name);
+    while (n > 0 && name[n - 1] == '.')
+        name[--n] = '\0';
+    if (!strcmp(name, "localhost") || !strcmp(name, "ip6-localhost") ||
+            (n > 10 && !strcmp(name + n - 10, ".localhost")))
+        return true;
+    // inet_aton, as resolvers do, also takes "127.1" and "0x7f000001".
+    struct net_policy_addr addr = {0};
+    struct in_addr v4;
+    if (inet_aton(name, &v4) == 1) {
+        addr.family = AF_INET;
+        memcpy(addr.bytes, &v4, 4);
+    } else if (inet_pton(AF_INET6, name, addr.bytes) == 1)
+        addr.family = AF_INET6;
+    else
+        return false;
+    addr = net_policy_normalize(addr);
+    return net_policy_self(&addr) || net_policy_link_local(&addr) || net_policy_vpn_subnet(&addr) >= 0;
+}
+
+// Whether any URL in an argument names a device-service destination.
+static inline bool native_offload_arg_names_device(const char *arg) {
+    for (const char *p = arg; (p = strstr(p, "://")) != NULL; p += 3)
+        if (p > arg && native_offload_url_refused(p))
+            return true;
+    return false;
 }
 
 // No "/" at the start of the text or after a separator, and no ".."

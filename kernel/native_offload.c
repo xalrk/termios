@@ -46,6 +46,8 @@
 #include "fs/fd.h"
 #include "fs/fake-db.h"
 #include "util/fchdir.h"
+#include "fs/sock.h"
+#include <fnmatch.h>
 #ifdef ISH_INTERNAL
 #include "fs/fake.h"
 #else
@@ -897,6 +899,121 @@ static bool native_word_is_host_link(int cwd_fd, const char *word) {
     return fstatat(cwd_fd, word, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(info.st_mode);
 }
 
+// A name that exists relative to the process's own working directory (the
+// app's): a thread of the program that does not work in the run's
+// directory, such as one a system library made, would open it there (F4).
+static bool native_name_in_app_cwd(const char *name, size_t length) {
+    char component[MAX_NAME + 1];
+    size_t n = 0;
+    while (n < length && name[n] != '/')
+        n++;
+    if (n == 0 || n > MAX_NAME || (n == 1 && name[0] == '.'))
+        return false;
+    memcpy(component, name, n);
+    component[n] = '\0';
+    struct stat info;
+    return fstatat(AT_FDCWD, component, &info, AT_SYMLINK_NOFOLLOW) == 0;
+}
+
+static bool native_has_glob(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (s[i] == '*' || s[i] == '?' || s[i] == '[')
+            return true;
+    return false;
+}
+
+// Whether a relative piece of text, opened by the program from the run's
+// directory, would cross a host link: each component is looked at without
+// following anything, down to the first that does not exist; a component
+// with glob characters is matched against its directory's entries, and any
+// link among the matches counts (F3).
+static bool native_piece_crosses_link(int cwd_fd, const char *piece, size_t length) {
+    int dir = dup(cwd_fd);
+    if (dir < 0)
+        return true;
+    bool crosses = false;
+    size_t start = 0;
+    while (start < length) {
+        size_t end = start;
+        while (end < length && piece[end] != '/')
+            end++;
+        size_t n = end - start;
+        bool last = end >= length;
+        if (n == 0 || (n == 1 && piece[start] == '.')) {
+            start = end + 1;
+            continue;
+        }
+        if (n > MAX_NAME) {
+            crosses = true;
+            break;
+        }
+        char component[MAX_NAME + 1];
+        memcpy(component, piece + start, n);
+        component[n] = '\0';
+        if (native_has_glob(component, n)) {
+            int list = dup(dir);
+            DIR *entries = list >= 0 ? fdopendir(list) : NULL;
+            if (entries == NULL) {
+                if (list >= 0)
+                    close(list);
+                crosses = true;
+                break;
+            }
+            struct dirent *entry;
+            while (!crosses && (entry = readdir(entries)) != NULL) {
+                struct stat info;
+                if (fnmatch(component, entry->d_name, FNM_PERIOD) == 0 &&
+                        fstatat(dir, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(info.st_mode))
+                    crosses = true;
+            }
+            closedir(entries);
+            break; // what the pattern matches is not walked further
+        }
+        struct stat info;
+        if (fstatat(dir, component, &info, AT_SYMLINK_NOFOLLOW) < 0)
+            break; // nothing there: nothing to follow
+        if (S_ISLNK(info.st_mode)) {
+            crosses = true;
+            break;
+        }
+        if (last || !S_ISDIR(info.st_mode))
+            break;
+        int next = openat(dir, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (next < 0) {
+            crosses = true;
+            break;
+        }
+        close(dir);
+        dir = next;
+        start = end + 1;
+    }
+    close(dir);
+    return crosses;
+}
+
+struct native_text_check {
+    int cwd_fd;
+    bool unsafe;
+};
+
+static bool native_text_piece_ok(const char *piece, size_t length, void *data) {
+    struct native_text_check *check = data;
+    if (native_piece_crosses_link(check->cwd_fd, piece, length) || native_name_in_app_cwd(piece, length)) {
+        check->unsafe = true;
+        return false;
+    }
+    return true;
+}
+
+// Text a declared program gets as it is: every piece between separators
+// stays inside the run's directory as the program would resolve it, and
+// names nothing in the app's own directory.
+static bool native_text_safe_here(int cwd_fd, const char *text) {
+    struct native_text_check check = {.cwd_fd = cwd_fd};
+    native_offload_text_tokens(text, native_text_piece_ok, &check);
+    return !check.unsafe;
+}
+
 // The argument the program gets for guest argument i, or NULL with *err set
 // (the run is refused, or out of memory).
 static char *native_handler_arg(const struct offload_entry *entry, int cwd_fd, int argc,
@@ -909,9 +1026,10 @@ static char *native_handler_arg(const struct offload_entry *entry, int cwd_fd, i
         if (!native_offload_arg_declared((const char *const *) entry->path_options, entry->path_positions,
                 entry->path_position_count, argc, args, i, &prefix)) {
             // Text by declaration: passed as it is, unless it names a place
-            // outright ("/x", "movie=/x", "-o../x") or a host link here.
-            if (!native_offload_text_allowed(arg) ||
-                    (native_offload_is_word(arg) && native_word_is_host_link(cwd_fd, arg))) {
+            // outright ("/x", "movie=/x", "-o../x"), or a piece of it would
+            // cross a host link from the run's directory ("movie=L/x") or
+            // names something in the app's directory.
+            if (!native_offload_text_allowed(arg) || !native_text_safe_here(cwd_fd, arg)) {
                 *err = _EACCES;
                 return NULL;
             }
@@ -944,7 +1062,12 @@ static char *native_handler_arg(const struct offload_entry *entry, int cwd_fd, i
     // working directory although the guest sees nothing there.
     if (action == NATIVE_ARG_PASS) {
         struct statbuf stat;
-        if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT || native_word_is_host_link(cwd_fd, path))
+        if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT || native_word_is_host_link(cwd_fd, path) ||
+                (native_has_glob(path, strlen(path)) && !native_text_safe_here(cwd_fd, path)))
+            action = NATIVE_ARG_REFUSE_RUN;
+        // A thread the run's directory does not reach would open the word
+        // in the app's directory: it must name nothing there (F4).
+        if (native_name_in_app_cwd(path, strlen(path)))
             action = NATIVE_ARG_REFUSE_RUN;
     }
     if (action == NATIVE_ARG_REFUSE_RUN) {
@@ -1001,6 +1124,12 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         if (cwd_fd < 0) { err = cwd_fd; cwd_fd = -1; goto rollback; }
     }
     for (size_t i = 0; i < argc; i++) {
+        // The program's own sockets are outside the guest network policy:
+        // no URL argument may name the phone's device services (F5).
+        if (host_paths && i > 0 && !sock_device_services_allowed() && native_offload_arg_names_device(args[i])) {
+            err = _EPERM;
+            goto rollback;
+        }
         if (host_paths && i > 0) {
             handler_argv[i] = native_handler_arg(entry, cwd_fd, (int) argc, args, (int) i, &err);
         } else {
