@@ -13,6 +13,8 @@
 //   neighbour   two pages whose page numbers share the interpreter's page hash
 //               bucket and filter slot: patching one must update it and leave
 //               the other's code as it is.
+//   known empty a data page sharing both filter slots with code elsewhere,
+//               found empty under the lock, then given code that is patched.
 //   remap       code replaced by munmap and mmap(MAP_FIXED) of new code from
 //               a file, called with no flush (the kernel's job on Linux).
 //   read        code read() from a file into an executed page, then flushed.
@@ -250,6 +252,64 @@ static void neighbour(void) {
     munmap(b, PAGE);
 }
 
+// --- known empty
+// The second filter slot (FIBER_PAGE_FILTER2 without its table offset).
+static uint32_t filter_slot2(uintptr_t addr) {
+    uint64_t page = (addr >> 12) & ((1ull << 36) - 1);
+    return (uint32_t) ((page * 0xc2b2ae3d27d4eb4full) >> (64 - 15));
+}
+
+// A page near `near` whose slot (by `slot`) equals want, mapped RWX, or NULL.
+static uint32_t *map_same_slot(uintptr_t near, uint32_t (*slot)(uintptr_t), uint32_t want) {
+    int tries = 0;
+    for (uintptr_t k = 1; k < ((uintptr_t) 1 << 24) && tries < 64; k++) {
+        uintptr_t q = (near >> 12) + k;
+        if (slot(q << 12) != want)
+            continue;
+        tries++;
+        void *got = mmap((void *) (q << 12), PAGE, PROT_READ | PROT_WRITE | PROT_EXEC,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (got == (void *) (q << 12))
+            return got;
+        if (got != MAP_FAILED)
+            munmap(got, PAGE);
+    }
+    return NULL;
+}
+
+// A data page whose two filter slots are both taken by code on other pages
+// takes the locked path when written; finding no block there, the thread
+// remembers the page as empty. Code then placed on that page, run and
+// patched must still be seen: the memory must notice the new block.
+static void known_empty(void) {
+    uint32_t *p = map_code(PAGE);
+    uint32_t *q1 = map_same_slot((uintptr_t) p, filter_slot, filter_slot((uintptr_t) p));
+    uint32_t *q2 = map_same_slot((uintptr_t) p, filter_slot2, filter_slot2((uintptr_t) p));
+    if (q1 == NULL || q2 == NULL) {
+        printf("  SKIP  no mappings were placed at pages that share the filter slots\n");
+        munmap(p, PAGE);
+        return;
+    }
+    q1[0] = MOVZ_W0(1); q1[1] = RET;
+    q2[0] = MOVZ_W0(2); q2[1] = RET;
+    __builtin___clear_cache((char *) q1, (char *) (q1 + 2));
+    __builtin___clear_cache((char *) q2, (char *) (q2 + 2));
+    int ok = call(q1) == 1 && call(q2) == 2;
+    // Data on p, then a system call: the dispatcher handles the written page
+    // before the call and finds it empty.
+    ((volatile uint32_t *) p)[512] = 1;
+    syscall(SYS_getpid);
+    p[0] = MOVZ_W0(3); p[1] = RET;
+    __builtin___clear_cache((char *) p, (char *) (p + 2));
+    ok = ok && call(p) == 3;
+    put(&p[0], MOVZ_W0(4));
+    ok = ok && call(p) == 4;
+    check(ok, "a page remembered as empty, then given code and patched");
+    munmap(p, PAGE);
+    munmap(q1, PAGE);
+    munmap(q2, PAGE);
+}
+
 // --- remap
 static void remap(void) {
     char path[] = "/tmp/code-patch-XXXXXX";
@@ -454,6 +514,7 @@ int main(int argc, char **argv) {
     concurrent(iterations);
     boundary();
     neighbour();
+    known_empty();
     remap();
     read_into();
     alias();
