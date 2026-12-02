@@ -83,6 +83,56 @@ static const double terminal_light_minimum[16] = {
     3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 0,
 };
 
+// Two classic looks offered beside the default: green and amber phosphor on
+// black, after the monochrome terminals of the 1970s and 1980s. Every slot
+// stays in the phosphor's hue family; the slots that programs pair (red and
+// green, blue and cyan, ...) differ in lightness by at least 15 CIELAB units
+// and in tint, so they stay apart for every kind of colour vision, and each
+// meets the dark theme's minimum contrast (tests/terminal/colors_test.c).
+#define TERMINAL_PHOSPHOR_GREEN "phosphor-green"
+#define TERMINAL_PHOSPHOR_GREEN_BACKGROUND "#060d05"
+#define TERMINAL_PHOSPHOR_GREEN_FOREGROUND "#3dff7a"
+static const char *const terminal_phosphor_green_palette[16] = {
+    "#0e150c", // black: near the background
+    "#898b30", // red: olive
+    "#80f073", // green: the phosphor
+    "#99ba47", // yellow: yellow-green
+    "#2f967c", // blue: teal
+    "#90b799", // magenta: pale sage
+    "#23c2b3", // cyan: mint
+    "#bed1bb", // white: pale green
+    "#5d6c5b", // bright black: dim green-grey
+    "#a5a546", // bright red: bright olive
+    "#d5ffcb", // bright green: almost white
+    "#b4d65d", // bright yellow
+    "#4eb196", // bright blue
+    "#abd3b4", // bright magenta
+    "#4ddecf", // bright cyan
+    "#ecfaea", // bright white
+};
+
+#define TERMINAL_PHOSPHOR_AMBER "phosphor-amber"
+#define TERMINAL_PHOSPHOR_AMBER_BACKGROUND "#110a02"
+#define TERMINAL_PHOSPHOR_AMBER_FOREGROUND "#ffb000"
+static const char *const terminal_phosphor_amber_palette[16] = {
+    "#1a1208", // black: near the background
+    "#d9633c", // red: orange-red
+    "#ffd16e", // green: pale gold
+    "#e89f27", // yellow: the amber itself
+    "#ac7c59", // blue: brown
+    "#e19e8c", // magenta: rose
+    "#c1ae5a", // cyan: khaki
+    "#e4c7a8", // white: pale amber
+    "#786552", // bright black: dim brown-grey
+    "#f87d54", // bright red
+    "#fff2da", // bright green: almost white
+    "#febe54", // bright yellow
+    "#c89672", // bright blue: tan
+    "#ffb9a6", // bright magenta: salmon
+    "#dec974", // bright cyan: straw
+    "#fff5eb", // bright white
+};
+
 // Built-in theme names. Until a theme was picked, earlier versions stored the
 // old default, "xterm", at every launch.
 #define TERMINAL_THEME_DEFAULT "Termios"

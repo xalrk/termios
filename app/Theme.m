@@ -291,6 +291,18 @@ static NSArray<NSString *> *paletteArray(const char *const colors[16]) {
     static NSArray<Theme *> *defaultThemes;
     if (!defaultThemes) {
         defaultThemes = [self.termiosThemes arrayByAddingObjectsFromArray:@[
+            [self themeWithName:@TERMINAL_PHOSPHOR_GREEN
+                  foreground:@TERMINAL_PHOSPHOR_GREEN_FOREGROUND
+                  background:@TERMINAL_PHOSPHOR_GREEN_BACKGROUND
+                      cursor:@TERMINAL_PHOSPHOR_GREEN_FOREGROUND
+                  appearance:ThemeAppearance.alwaysDark
+                     palette:paletteArray(terminal_phosphor_green_palette)],
+            [self themeWithName:@TERMINAL_PHOSPHOR_AMBER
+                  foreground:@TERMINAL_PHOSPHOR_AMBER_FOREGROUND
+                  background:@TERMINAL_PHOSPHOR_AMBER_BACKGROUND
+                      cursor:@TERMINAL_PHOSPHOR_AMBER_FOREGROUND
+                  appearance:ThemeAppearance.alwaysDark
+                     palette:paletteArray(terminal_phosphor_amber_palette)],
             [self themeWithName:@"xterm"
                   foreground:@"#e5e5e5"
                   background:@"#000000"

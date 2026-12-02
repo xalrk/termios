@@ -1,5 +1,5 @@
-// Contrast and colour checks for the default themes and the accents in
-// app/TerminalColors.h. Prints the contrast table quoted in
+// Contrast and colour checks for the default themes, the phosphor themes and
+// the accents in app/TerminalColors.h. Prints the contrast table quoted in
 // docs/manual/getting-started.md and fails when a colour drops below its
 // threshold. Build and run with tests/terminal/run.sh.
 //
@@ -215,8 +215,22 @@ int main(void) {
     check_distinct("Termios Dark", terminal_dark_palette);
     check_distinct("Termios Light", terminal_light_palette);
     printf("\n");
+    // The phosphor looks are dark themes: the same minimums apply.
+    check_palette(TERMINAL_PHOSPHOR_GREEN, terminal_phosphor_green_palette, terminal_dark_minimum,
+                  TERMINAL_PHOSPHOR_GREEN_BACKGROUND);
+    check(terminal_color_contrast(TERMINAL_PHOSPHOR_GREEN_FOREGROUND, TERMINAL_PHOSPHOR_GREEN_BACKGROUND) >= 7,
+          "phosphor-green foreground");
+    check_distinct(TERMINAL_PHOSPHOR_GREEN, terminal_phosphor_green_palette);
+    check_palette(TERMINAL_PHOSPHOR_AMBER, terminal_phosphor_amber_palette, terminal_dark_minimum,
+                  TERMINAL_PHOSPHOR_AMBER_BACKGROUND);
+    check(terminal_color_contrast(TERMINAL_PHOSPHOR_AMBER_FOREGROUND, TERMINAL_PHOSPHOR_AMBER_BACKGROUND) >= 7,
+          "phosphor-amber foreground");
+    check_distinct(TERMINAL_PHOSPHOR_AMBER, terminal_phosphor_amber_palette);
+    printf("\n");
     check_accents("Termios Dark", TERMINAL_DARK_BACKGROUND, TERMINAL_DARK_FOREGROUND);
     check_accents("Termios Light", TERMINAL_LIGHT_BACKGROUND, TERMINAL_LIGHT_FOREGROUND);
+    check_accents(TERMINAL_PHOSPHOR_GREEN, TERMINAL_PHOSPHOR_GREEN_BACKGROUND, TERMINAL_PHOSPHOR_GREEN_FOREGROUND);
+    check_accents(TERMINAL_PHOSPHOR_AMBER, TERMINAL_PHOSPHOR_AMBER_BACKGROUND, TERMINAL_PHOSPHOR_AMBER_FOREGROUND);
     check_rules();
     if (failures) {
         printf("%d colour checks failed\n", failures);
