@@ -448,6 +448,11 @@ test-arm64-fault-resume: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/memory/run-fault-resume.sh
 
+.PHONY: test-arm64-ro-shared-mprotect
+test-arm64-ro-shared-mprotect: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/memory/run-ro-shared-mprotect.sh
+
 .PHONY: test-arm64-range-cost
 test-arm64-range-cost: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
