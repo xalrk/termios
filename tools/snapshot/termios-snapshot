@@ -1,0 +1,2189 @@
+#!/usr/bin/env python3
+# termios snapshot: deduplicated snapshots of directory trees in the guest.
+#
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
+# terms in LICENSE.IOS; see LICENSE.md.
+#
+# Standard library only. Imports are kept few and late because every module
+# costs start-up time under the interpreter. See docs/SNAPSHOTS.md.
+"""usage: termios snapshot COMMAND [OPTIONS] [ARGS]
+
+Commands:
+  create [NAME] [PATH...]   snapshot PATHs (default: configured roots, or $HOME)
+  list                      list snapshots, oldest first
+  show NAME                 details of one snapshot (--files lists entries)
+  diff NAME [PATH...]       what changed since the snapshot
+  restore NAME [PATH...]    put the snapshot back (--dry-run to preview)
+  delete NAME...            delete snapshots and their unshared data
+  prune                     apply the retention policy
+  auto [-- COMMAND...]      snapshot if anything changed, prune, then run COMMAND
+  verify [NAME...]          check manifests and object hashes
+  pin NAME / unpin NAME     protect a snapshot from prune
+  status                    store size, locks, interrupted operations
+  gc                        remove unreferenced data and leftovers
+  browse NAME DIR           read-only hard-linked view of a snapshot
+
+Run "termios snapshot COMMAND --help" for the options of one command.
+"""
+
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import sys
+import time
+
+FORMAT = "termios-snapshot/1"
+MANIFEST_FORMAT = "termios-snapshot-manifest/1"
+CHUNK = 4 << 20          # objects are at most this large; larger files are split
+ZERO_CHUNK = "0"         # a chunk of zeros, not stored (restored as a hole)
+TMP_PREFIX = ".tsnap-tmp-"
+NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+GIT_REF_PREFIX = "refs/termios/snapshots/"
+DEFAULT_EXCLUDES = ["node_modules", "target", "__pycache__", ".cache", ".npm",
+                    ".gradle", ".tox", ".mypy_cache", ".pytest_cache", TMP_PREFIX + "*"]
+DEFAULT_POLICY = {"keep-last": 10, "keep-hourly": 24, "keep-daily": 7, "keep-weekly": 0, "max-size": 0}
+
+# Test hook: seconds to sleep after each file, to widen the window in which
+# the interruption tests kill the process. Not for ordinary use.
+_DELAY = float(os.environ.get("TERMIOS_SNAPSHOT_TEST_DELAY") or 0)
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        Exception.__init__(self, msg)
+        self.code = code
+
+
+def warn(msg):
+    sys.stderr.write("termios snapshot: %s\n" % msg)
+
+
+def show_path(p):
+    """A path for humans: non-UTF-8 bytes and control characters escaped."""
+    b = os.fsencode(p)
+    s = b.decode("utf-8", "backslashreplace")
+    if any(ord(c) < 32 or c == "\x7f" for c in s):
+        s = "".join("\\x%02x" % ord(c) if ord(c) < 32 or c == "\x7f" else c for c in s)
+    return s
+
+
+def human(n):
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if abs(n) < 1024 or unit == "GiB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def parse_size(text):
+    t = text.strip().upper().rstrip("B").rstrip("I")
+    mult = 1
+    if t and t[-1] in "KMGT":
+        mult = 1024 ** ("KMGT".index(t[-1]) + 1)
+        t = t[:-1]
+    try:
+        return int(float(t) * mult)
+    except ValueError:
+        raise Fail("not a size: %s" % text, 2)
+
+
+def utc(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def local(ts):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+
+
+def valid_name(n):
+    return 0 < len(n) <= 100 and n[0] not in ".-" and set(n) <= NAME_CHARS
+
+
+def fsync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def write_atomic(path, data, sync=True):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        if sync:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+# --- Options -----------------------------------------------------------------
+
+class Opts:
+    """A small option parser: argparse costs noticeable start-up time here."""
+
+    def __init__(self, argv, flags=(), values=(), multi=(), usage=""):
+        self.pos = []
+        self.v = {}
+        self.rest = None
+        flags, values, multi = set(flags), set(values), set(multi)
+        i = 0
+        while i < len(argv):
+            a = argv[i]
+            if a == "--":
+                self.rest = argv[i + 1:]
+                break
+            if a in ("-h", "--help"):
+                sys.stdout.write(usage.strip() + "\n")
+                sys.exit(0)
+            if a.startswith("--") and len(a) > 2:
+                key, eq, val = a[2:].partition("=")
+                if key in flags and not eq:
+                    self.v[key] = True
+                elif key in values or key in multi:
+                    if not eq:
+                        i += 1
+                        if i >= len(argv):
+                            raise Fail("--%s needs a value" % key, 2)
+                        val = argv[i]
+                    if key in multi:
+                        self.v.setdefault(key, []).append(val)
+                    else:
+                        self.v[key] = val
+                else:
+                    raise Fail("unknown option --%s\n%s" % (key, usage.strip()), 2)
+            elif a.startswith("-") and len(a) > 1 and a != "-":
+                raise Fail("unknown option %s\n%s" % (a, usage.strip()), 2)
+            else:
+                self.pos.append(a)
+            i += 1
+
+    def get(self, key, default=None):
+        return self.v.get(key, default)
+
+
+# --- Configuration -----------------------------------------------------------
+
+def home():
+    return os.environ.get("HOME") or "/root"
+
+
+def load_config():
+    cfg = {"root": [], "exclude": [], "policy": dict(DEFAULT_POLICY), "auto": {}}
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home(), ".config")
+    path = os.environ.get("TERMIOS_SNAPSHOT_CONFIG") or os.path.join(base, "termios", "snapshot.conf")
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if not sep:
+            raise Fail("%s:%d: expected key = value" % (path, n), 2)
+        if key in ("root", "exclude"):
+            cfg[key].append(os.path.expanduser(val) if key == "root" else val)
+        elif key in ("store", "gitignore", "default-excludes", "fsync", "cross-devices"):
+            cfg[key] = val
+        elif key in DEFAULT_POLICY:
+            cfg["policy"][key] = parse_size(val) if key == "max-size" else int(val)
+        elif key.startswith("auto-") and (key[5:] in DEFAULT_POLICY or key[5:] == "min-interval"):
+            k = key[5:]
+            cfg["auto"][k] = parse_size(val) if k == "max-size" else int(val)
+        else:
+            raise Fail("%s:%d: unknown setting %s" % (path, n, key), 2)
+    return cfg
+
+
+def truthy(v, default=False):
+    if v is None:
+        return default
+    return str(v).lower() in ("1", "yes", "true", "on")
+
+
+# --- The store ---------------------------------------------------------------
+
+class Store:
+    def __init__(self, cfg):
+        self.root = os.path.abspath(os.environ.get("TERMIOS_SNAPSHOT_STORE") or cfg.get("store") or
+                                    os.path.join(os.environ.get("XDG_STATE_HOME") or
+                                                 os.path.join(home(), ".local", "state"),
+                                                 "termios", "snapshots"))
+        self.objects = os.path.join(self.root, "objects")
+        self.snaps = os.path.join(self.root, "snapshots")
+        self.tmp = os.path.join(self.root, "tmp")
+        self.sync = truthy(cfg.get("fsync"), True) and not os.environ.get("TERMIOS_SNAPSHOT_NO_FSYNC")
+        self.lock_fd = None
+        self._made = set()
+
+    def init(self):
+        old = os.umask(0o077)
+        try:
+            for d in (self.root, self.objects, self.snaps, self.tmp):
+                os.makedirs(d, exist_ok=True)
+        finally:
+            os.umask(old)
+        vpath = os.path.join(self.root, "VERSION")
+        if not os.path.exists(vpath):
+            write_atomic(vpath, (FORMAT + "\n").encode())
+        else:
+            with open(vpath) as f:
+                v = f.read().strip()
+            if v != FORMAT:
+                raise Fail("store %s has format %s; this program reads %s" % (self.root, v, FORMAT))
+
+    def exists(self):
+        return os.path.isdir(self.snaps)
+
+    # Locking: one writer at a time. flock is released by the kernel however
+    # the holder ends, so a killed process never leaves a stale lock.
+    def lock(self, wait=30.0):
+        self.init()
+        path = os.path.join(self.root, "lock")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                # Workaround for the realfs_flock bug in fs/real.c: the guest
+                # gets EPERM for a held lock (the host's -1 is returned
+                # instead of errno_map()). Drop EPERM once that is fixed.
+                if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EPERM):
+                    raise
+                if time.monotonic() >= deadline:
+                    holder = os.pread(fd, 64, 0).decode(errors="replace").strip()
+                    os.close(fd)
+                    raise Fail("store is busy (held by process %s); try again later" % (holder or "?"))
+                time.sleep(0.2)
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, ("%d\n" % os.getpid()).encode(), 0)
+        self.lock_fd = fd
+
+    def unlock(self):
+        if self.lock_fd is not None:
+            os.close(self.lock_fd)
+            self.lock_fd = None
+
+    def obj_path(self, h):
+        return os.path.join(self.objects, h[:2], h[2:])
+
+    def has(self, h):
+        return os.path.exists(self.obj_path(h))
+
+    def put(self, data, h):
+        """Store one chunk under its hash. Returns the bytes newly stored."""
+        path = self.obj_path(h)
+        if os.path.exists(path):
+            return 0
+        d = os.path.dirname(path)
+        if d not in self._made:
+            os.makedirs(d, exist_ok=True)
+            self._made.add(d)
+        tmp = os.path.join(self.objects, "tmp-%d-%s" % (os.getpid(), h[:16]))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o444)
+        try:
+            view = memoryview(data)
+            while view:
+                n = os.write(fd, view)
+                view = view[n:]
+            if self.sync:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, path)
+        return len(data)
+
+    def sync_object_dirs(self):
+        if self.sync:
+            for d in self._made:
+                fsync_dir(d)
+            fsync_dir(self.objects)
+
+    def read(self, h):
+        with open(self.obj_path(h), "rb") as f:
+            return f.read()
+
+    # Snapshots ---------------------------------------------------------------
+    def names(self):
+        try:
+            entries = os.listdir(self.snaps)
+        except FileNotFoundError:
+            return []
+        return [n for n in entries if valid_name(n) and os.path.exists(os.path.join(self.snaps, n, "info.json"))]
+
+    def info(self, name):
+        try:
+            with open(os.path.join(self.snaps, name, "info.json"), encoding="utf-8") as f:
+                info = json.load(f)
+        except FileNotFoundError:
+            raise Fail("no snapshot named %s" % name)
+        info["pinned"] = os.path.exists(os.path.join(self.snaps, name, "pinned"))
+        return info
+
+    def all_infos(self):
+        out = [self.info(n) for n in self.names()]
+        out.sort(key=lambda i: (i["created"], i["name"]))
+        return out
+
+    def manifest(self, name):
+        """Yields the manifest's entries. The first line is a header."""
+        path = os.path.join(self.snaps, name, "manifest")
+        with open(path, encoding="utf-8") as f:
+            header = json.loads(f.readline())
+            if header.get("format") != MANIFEST_FORMAT:
+                raise Fail("snapshot %s: unknown manifest format" % name)
+            for line in f:
+                yield json.loads(line)
+
+    def stale_tmp(self):
+        """Leftovers of interrupted creates and deletes. Only call while locked."""
+        try:
+            return sorted(os.listdir(self.tmp))
+        except FileNotFoundError:
+            return []
+
+    def restore_journal(self):
+        try:
+            with open(os.path.join(self.root, "restore.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+
+# --- Excludes and .gitignore -------------------------------------------------
+
+def _fnmatch(name, pat):
+    import fnmatch
+    return fnmatch.fnmatchcase(name, pat)
+
+
+class Excluder:
+    """Exclude patterns: a pattern without "/" matches a name at any depth;
+    one with "/" matches the path relative to the root."""
+
+    def __init__(self, patterns):
+        self.names = [p for p in patterns if "/" not in p.strip("/")]
+        self.paths = [p.strip("/") for p in patterns if "/" in p.strip("/")]
+        self.plain = set(p for p in self.names if not any(c in p for c in "*?["))
+        self.globs = [p for p in self.names if p not in self.plain]
+
+    def excluded(self, rel, name):
+        if name in self.plain:
+            return True
+        for p in self.globs:
+            if _fnmatch(name, p):
+                return True
+        for p in self.paths:
+            if _fnmatch(rel, p):
+                return True
+        return False
+
+
+class GitIgnore:
+    """The subset of gitignore(5) that matters for snapshots: per-directory
+    files, negation, anchoring, directory-only patterns and "**"."""
+
+    def __init__(self):
+        import re
+        self.re = re
+        self.stack = []  # (dir rel path, [(regex, negate, dir_only)])
+
+    def _compile(self, pat):
+        re = self.re
+        anchored = "/" in pat.rstrip("/")
+        pat = pat.strip("/")
+        out = []
+        i = 0
+        while i < len(pat):
+            c = pat[i]
+            if pat.startswith("**/", i):
+                out.append("(?:.*/)?")
+                i += 3
+                continue
+            if pat.startswith("/**", i) and i + 3 == len(pat):
+                out.append("/.*")
+                i += 3
+                continue
+            if pat.startswith("**", i):
+                out.append(".*")
+                i += 2
+                continue
+            if c == "*":
+                out.append("[^/]*")
+            elif c == "?":
+                out.append("[^/]")
+            elif c == "[":
+                j = pat.find("]", i + 1)
+                if j < 0:
+                    out.append(re.escape(c))
+                else:
+                    body = pat[i + 1:j].replace("\\", "\\\\")
+                    if body.startswith("!"):
+                        body = "^" + body[1:]
+                    out.append("[" + body + "]")
+                    i = j
+            elif c == "\\" and i + 1 < len(pat):
+                i += 1
+                out.append(re.escape(pat[i]))
+            else:
+                out.append(re.escape(c))
+            i += 1
+        body = "".join(out)
+        return re.compile(("^" if anchored else "^(?:.*/)?") + body + "$")
+
+    def push(self, rel, dirpath):
+        rules = []
+        try:
+            with open(os.path.join(dirpath, ".gitignore"), encoding="utf-8", errors="surrogateescape") as f:
+                for line in f.read().splitlines():
+                    if not line.strip() or line.startswith("#"):
+                        continue
+                    if not line.endswith("\\ "):
+                        line = line.rstrip()
+                    neg = line.startswith("!")
+                    if neg:
+                        line = line[1:]
+                    if line.startswith("\\"):
+                        line = line[1:]
+                    dir_only = line.endswith("/")
+                    rules.append((self._compile(line), neg, dir_only))
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            pass
+        self.stack.append((rel, rules))
+
+    def pop(self):
+        self.stack.pop()
+
+    def ignored(self, rel, is_dir):
+        result = False
+        for base, rules in self.stack:
+            if base and not rel.startswith(base + "/"):
+                continue
+            sub = rel[len(base) + 1:] if base else rel
+            for rx, neg, dir_only in rules:
+                if dir_only and not is_dir:
+                    continue
+                if rx.match(sub):
+                    result = not neg
+        return result
+
+
+# --- Walking a tree ----------------------------------------------------------
+
+def walk(root, excluder, gitignore, skip_ids, one_fs, warnings):
+    """Yields (rel, path, stat) in pre-order, sorted by name. rel is "" for
+    the root. Excluded entries and anything under them are skipped."""
+    try:
+        st = os.lstat(root)
+    except FileNotFoundError:
+        warnings.append("%s: does not exist" % show_path(root))
+        return
+    yield "", root, st
+    if not stat.S_ISDIR(st.st_mode):
+        return
+    dev = st.st_dev
+    gi = GitIgnore() if gitignore else None
+    # The stack holds (rel, path, depth marker for .gitignore pops).
+    stack = [("", root, False)]
+    while stack:
+        rel, path, is_pop = stack.pop()
+        if is_pop:
+            gi.pop()
+            continue
+        if gi is not None:
+            gi.push(rel, path)
+            stack.append((rel, path, True))
+        try:
+            with os.scandir(path) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as e:
+            warnings.append("%s: %s" % (show_path(path), e.strerror))
+            continue
+        children = []
+        for e in entries:
+            name = e.name
+            crel = rel + "/" + name if rel else name
+            try:
+                cst = os.lstat(e.path)
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                warnings.append("%s: %s" % (show_path(e.path), err.strerror))
+                continue
+            is_dir = stat.S_ISDIR(cst.st_mode)
+            if (cst.st_dev, cst.st_ino) in skip_ids:
+                continue
+            if excluder.excluded(crel, name):
+                continue
+            if gi is not None and (name == ".git" or gi.ignored(crel, is_dir)):
+                continue
+            yield crel, e.path, cst
+            if is_dir:
+                if one_fs and cst.st_dev != dev:
+                    warnings.append("%s: other filesystem, not entered" % show_path(e.path))
+                    continue
+                children.append((crel, e.path, False))
+        stack.extend(reversed(children))
+
+
+def entry_of(rel, ri, st):
+    m = st.st_mode
+    e = {"r": ri, "p": rel, "m": stat.S_IMODE(m), "u": st.st_uid, "g": st.st_gid,
+         "mt": st.st_mtime_ns, "at": st.st_atime_ns}
+    if stat.S_ISREG(m):
+        e["t"] = "f"
+    elif stat.S_ISDIR(m):
+        e["t"] = "d"
+    elif stat.S_ISLNK(m):
+        e["t"] = "l"
+    elif stat.S_ISFIFO(m):
+        e["t"] = "p"
+    elif stat.S_ISCHR(m):
+        e["t"] = "c"
+    elif stat.S_ISBLK(m):
+        e["t"] = "b"
+    elif stat.S_ISSOCK(m):
+        e["t"] = "s"
+    else:
+        e["t"] = "?"
+    if e["t"] in ("c", "b"):
+        e["dev"] = [os.major(st.st_rdev), os.minor(st.st_rdev)]
+    return e
+
+
+def hash_file(path, st, store, stats):
+    """Reads a regular file, storing new chunks. Returns the chunk list, or
+    None when the file changed while it was read (the caller retries)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        fst = os.fstat(fd)
+        if fst.st_ino != st.st_ino or not stat.S_ISREG(fst.st_mode):
+            return None
+        chunks = []
+        while True:
+            data = b""
+            while len(data) < CHUNK:
+                part = os.read(fd, CHUNK - len(data))
+                if not part:
+                    break
+                data += part
+            if not data:
+                break
+            if len(data) == CHUNK and fst.st_size > CHUNK and data.count(0) == CHUNK:
+                chunks.append(ZERO_CHUNK)
+            else:
+                h = hashlib.sha256(data).hexdigest()
+                n = store.put(data, h)
+                if n:
+                    stats["new_bytes"] += n
+                    stats["new_objects"] += 1
+                chunks.append(h)
+            stats["read_bytes"] += len(data)
+            if len(data) < CHUNK:
+                break
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if after.st_size != st.st_size or after.st_mtime_ns != st.st_mtime_ns:
+        return None
+    return chunks
+
+
+# --- Create --------------------------------------------------------------------
+
+CREATE_USAGE = """
+usage: termios snapshot create [NAME] [PATH...] [options]
+
+NAME is letters, digits, ".", "_" and "-" (default: the UTC time). A first
+argument that is not a valid name, or contains "/", is a PATH. Without
+PATHs the configured roots are used, or $HOME.
+
+  --git              snapshot a git repository through git (see below)
+  --reason TEXT      recorded with the snapshot
+  --exclude PATTERN  exclude a name (no "/") or a root-relative path; repeatable
+  --no-default-excludes   keep node_modules, target, .cache and the like
+  --gitignore        also skip what .gitignore files ignore (and .git)
+  --cross-devices    enter other filesystems below a root
+  --pin              protect from prune
+  --wait SECONDS     wait this long for a busy store (default 30)
+  --quiet
+
+Git mode stores the working tree, including untracked files that are not
+ignored, as a commit under refs/termios/snapshots/NAME. The index, HEAD,
+branches and stash are not touched.
+"""
+
+
+def resolve_roots(paths, cfg):
+    roots = [os.path.abspath(os.path.expanduser(p)) for p in (paths or cfg["root"] or [home()])]
+    out = []
+    for r in roots:
+        r = os.path.normpath(r)
+        if r not in out:
+            out.append(r)
+    # A root inside another root would be stored twice.
+    for a in out:
+        for b in out:
+            if a != b and (a + "/").startswith(b.rstrip("/") + "/"):
+                raise Fail("%s is inside %s; give only the outer one" % (show_path(a), show_path(b)), 2)
+    return out
+
+
+def split_name(pos):
+    if pos and valid_name(pos[0]) and "/" not in pos[0] and pos[0] not in (".", ".."):
+        return pos[0], pos[1:]
+    return None, pos
+
+
+def unique_name(store, base):
+    name = base
+    n = 2
+    while os.path.exists(os.path.join(store.snaps, name)):
+        name = "%s-%d" % (base, n)
+        n += 1
+    return name
+
+
+def default_name(prefix=""):
+    return prefix + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def stat_cache(store, roots, partials):
+    """Entries of the newest snapshot that covers each root, keyed by
+    absolute path, plus those of interrupted creates. A file whose size,
+    times and inode match is not read again."""
+    cache = {}
+
+    def inside(p):
+        return any(p == r or p.startswith(r.rstrip("/") + "/") for r in roots)
+
+    loaded = 0
+    for info in reversed(store.all_infos()):
+        if info.get("kind") != "files" or loaded >= 2:
+            continue
+        if not any(inside(r) or any(q.startswith(r.rstrip("/") + "/") for q in roots) for r in info["roots"]):
+            continue
+        loaded += 1
+        try:
+            for e in store.manifest(info["name"]):
+                if e["t"] == "f" and "o" in e:
+                    root = info["roots"][e["r"]]
+                    key = root + "/" + e["p"] if e["p"] else root
+                    if inside(key):
+                        cache.setdefault(key, e)
+        except (OSError, ValueError):
+            continue
+    for path in partials:
+        try:
+            with open(path, encoding="utf-8") as f:
+                header = json.loads(f.readline())
+                proots = header.get("roots", [])
+                for line in f:
+                    e = json.loads(line)
+                    if e.get("t") == "f" and "o" in e and e["r"] < len(proots):
+                        root = proots[e["r"]]
+                        key = root + "/" + e["p"] if e["p"] else root
+                        cache.setdefault(key, e)
+        except (OSError, ValueError):
+            continue
+    return cache
+
+
+def cleanup_tmp(store, keep_partials=True):
+    """Removes leftovers of interrupted operations (the caller holds the
+    lock, so their owners are gone). Partial manifests are moved aside and
+    returned so a new create can reuse their hashes."""
+    partials = []
+    for n in store.stale_tmp():
+        p = os.path.join(store.tmp, n)
+        if keep_partials and n.startswith("create-") and os.path.exists(os.path.join(p, "partial")):
+            dst = os.path.join(store.tmp, "partial-%s" % n[len("create-"):])
+            try:
+                os.rename(os.path.join(p, "partial"), dst)
+            except OSError:
+                pass
+        if n.startswith("partial-") and keep_partials:
+            partials.append(p)
+            continue
+        rmtree(p)
+    for n in os.listdir(store.objects) if os.path.isdir(store.objects) else []:
+        if n.startswith("tmp-"):
+            try:
+                os.unlink(os.path.join(store.objects, n))
+            except OSError:
+                pass
+    if keep_partials:
+        partials = [os.path.join(store.tmp, n) for n in store.stale_tmp() if n.startswith("partial-")]
+    return partials
+
+
+def rmtree(path):
+    import shutil
+
+    def onerror(func, p, exc):
+        try:
+            os.chmod(os.path.dirname(p), 0o700)
+            func(p)
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(path, onerror=onerror) if sys.version_info < (3, 12) else \
+            shutil.rmtree(path, onexc=onerror)
+    else:
+        os.unlink(path)
+
+
+def create_files(store, cfg, name, roots, reason="", excludes=None, gitignore=False,
+                 default_excludes=True, cross=False, pin=False, kind_extra=None, quiet=False,
+                 skip_if_same_as=None):
+    """Creates a snapshot of ROOTS. The store must be locked. Returns the
+    info dict, or None when skip_if_same_as names a snapshot with equal content."""
+    t0 = time.time()
+    pats = list(excludes or [])
+    if default_excludes:
+        pats = DEFAULT_EXCLUDES + pats
+    else:
+        pats = [TMP_PREFIX + "*"] + pats
+    excluder = Excluder(pats)
+    partials = cleanup_tmp(store)
+    cache = stat_cache(store, roots, partials)
+    sst = os.stat(store.root)
+    skip_ids = {(sst.st_dev, sst.st_ino)}
+    work = os.path.join(store.tmp, "create-%s.%d" % (name, os.getpid()))
+    os.mkdir(work, 0o700)
+    stats = {"files": 0, "bytes": 0, "new_bytes": 0, "new_objects": 0, "read_bytes": 0, "reused": 0}
+    warnings = []
+    digest = hashlib.sha256()
+    partial_path = os.path.join(work, "partial")
+    header = {"format": MANIFEST_FORMAT, "roots": roots}
+    with open(partial_path, "w", encoding="utf-8") as out:
+        out.write(json.dumps(header) + "\n")
+        last_flush = time.monotonic()
+        for ri, root in enumerate(roots):
+            links = {}
+            for rel, path, st in walk(root, excluder, gitignore, skip_ids, not cross, warnings):
+                e = entry_of(rel, ri, st)
+                t = e["t"]
+                if t == "f":
+                    key = (st.st_dev, st.st_ino)
+                    if st.st_nlink > 1 and key in links:
+                        e = {"r": ri, "p": rel, "t": "h", "to": links[key]}
+                    else:
+                        if st.st_nlink > 1:
+                            links[key] = rel
+                        e["s"] = st.st_size
+                        e["ct"] = st.st_ctime_ns
+                        e["i"] = st.st_ino
+                        c = cache.get(path)
+                        if c and c.get("s") == st.st_size and c.get("mt") == st.st_mtime_ns and \
+                                c.get("ct") == st.st_ctime_ns and c.get("i") == st.st_ino:
+                            e["o"] = c["o"]
+                            stats["reused"] += 1
+                        else:
+                            chunks = None
+                            for _ in range(3):
+                                try:
+                                    chunks = hash_file(path, st, store, stats)
+                                except OSError as err:
+                                    warnings.append("%s: %s" % (show_path(path), err.strerror))
+                                    e["x"] = errno.errorcode.get(err.errno, "EIO")
+                                    break
+                                if chunks is not None:
+                                    break
+                                try:
+                                    st = os.lstat(path)
+                                except OSError:
+                                    break
+                                if not stat.S_ISREG(st.st_mode):
+                                    break
+                                e.update(entry_of(rel, ri, st))
+                                e["s"], e["ct"], e["i"] = st.st_size, st.st_ctime_ns, st.st_ino
+                            if chunks is None and "x" not in e:
+                                warnings.append("%s: kept changing while read" % show_path(path))
+                                e["x"] = "ECHANGED"
+                            if chunks is not None:
+                                e["o"] = chunks
+                        stats["bytes"] += st.st_size
+                elif t == "l":
+                    try:
+                        e["l"] = os.readlink(path)
+                    except OSError as err:
+                        e["x"] = errno.errorcode.get(err.errno, "EIO")
+                stats["files"] += 1
+                line = json.dumps(e, separators=(",", ":")) + "\n"
+                out.write(line)
+                # The digest covers what a restore would reproduce, so two
+                # snapshots of an unchanged tree compare equal.
+                d = dict(e)
+                for k in ("at", "ct", "i"):
+                    d.pop(k, None)
+                digest.update(json.dumps(d, sort_keys=True).encode("utf-8", "surrogateescape"))
+                now = time.monotonic()
+                if now - last_flush > 1.0:
+                    out.flush()
+                    last_flush = now
+                if _DELAY:
+                    out.flush()
+                    time.sleep(_DELAY)
+        out.flush()
+        if store.sync:
+            os.fsync(out.fileno())
+    store.sync_object_dirs()
+    content = digest.hexdigest()
+    if skip_if_same_as:
+        try:
+            prev = store.info(skip_if_same_as)
+        except Fail:
+            prev = None
+        if prev and prev.get("content") == content and prev.get("roots") == roots:
+            rmtree(work)
+            for p in partials:
+                rmtree(p)
+            return None
+    os.rename(partial_path, os.path.join(work, "manifest"))
+    with open(os.path.join(work, "manifest"), "rb") as f:
+        msum = hashlib.sha256(f.read()).hexdigest()
+    info = {"format": FORMAT, "name": name, "kind": "files", "created": t0, "created_utc": utc(t0),
+            "roots": roots, "excludes": pats, "gitignore": gitignore, "cross_devices": cross,
+            "reason": reason, "content": content, "manifest_sha256": msum,
+            "duration": round(time.time() - t0, 3), "warnings": warnings[:100],
+            "warning_count": len(warnings)}
+    info.update(stats)
+    if kind_extra:
+        info.update(kind_extra)
+    write_atomic(os.path.join(work, "info.json"), json.dumps(info, indent=1).encode(), store.sync)
+    if pin:
+        open(os.path.join(work, "pinned"), "w").close()
+    final = os.path.join(store.snaps, name)
+    # The rename publishes the snapshot: before it the snapshot does not
+    # exist, after it the snapshot is complete.
+    os.rename(work, final)
+    if store.sync:
+        fsync_dir(store.snaps)
+    for p in partials:
+        rmtree(p)
+    for w in warnings[:20]:
+        warn("warning: %s" % w)
+    if len(warnings) > 20:
+        warn("warning: %d more" % (len(warnings) - 20))
+    return info
+
+
+def cmd_create(store, cfg, argv):
+    o = Opts(argv, flags=("git", "no-default-excludes", "gitignore", "cross-devices", "pin", "quiet"),
+             values=("reason", "wait", "name"), multi=("exclude",), usage=CREATE_USAGE)
+    name, paths = split_name(o.pos)
+    name = o.get("name") or name
+    if name is not None and not valid_name(name):
+        raise Fail("invalid snapshot name: %s" % name, 2)
+    store.lock(float(o.get("wait", 30)))
+    try:
+        if store.restore_journal():
+            raise Fail("an interrupted restore must be finished first: termios snapshot restore --resume")
+        if name and (os.path.exists(os.path.join(store.snaps, name))):
+            raise Fail("a snapshot named %s exists" % name)
+        name = name or unique_name(store, default_name())
+        if o.get("git"):
+            info = git_create(store, name, paths, o.get("reason", ""), o.get("pin", False))
+        else:
+            roots = resolve_roots(paths, cfg)
+            info = create_files(store, cfg, name, roots, reason=o.get("reason", ""),
+                                excludes=cfg["exclude"] + o.get("exclude", []),
+                                gitignore=o.get("gitignore") or truthy(cfg.get("gitignore")),
+                                default_excludes=not o.get("no-default-excludes") and
+                                truthy(cfg.get("default-excludes"), True),
+                                cross=o.get("cross-devices") or truthy(cfg.get("cross-devices")),
+                                pin=o.get("pin", False))
+    finally:
+        store.unlock()
+    if not o.get("quiet"):
+        print_created(info)
+    return 0
+
+
+def print_created(info):
+    if info["kind"] == "git":
+        print("created %s: git commit %s in %s" % (info["name"], info["commit"][:12], show_path(info["repo"])))
+    else:
+        print("created %s: %d entries, %s, %s new in %.1f s" % (
+            info["name"], info["files"], human(info["bytes"]), human(info["new_bytes"]), info["duration"]))
+
+
+# --- Git mode --------------------------------------------------------------------
+
+def git(repo, *args, env=None, input=None, check=True):
+    import subprocess
+    full_env = dict(os.environ)
+    full_env.update({"GIT_AUTHOR_NAME": "termios-snapshot", "GIT_AUTHOR_EMAIL": "termios-snapshot@localhost",
+                     "GIT_COMMITTER_NAME": "termios-snapshot",
+                     "GIT_COMMITTER_EMAIL": "termios-snapshot@localhost", "GIT_TERMINAL_PROMPT": "0",
+                     "LC_ALL": "C"})
+    if env:
+        full_env.update(env)
+    r = subprocess.run(["git", "-C", repo] + list(args), input=input, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env=full_env)
+    if check and r.returncode != 0:
+        raise Fail("git %s: %s" % (args[0], r.stderr.decode(errors="replace").strip()))
+    return r
+
+
+def git_repo(paths):
+    if len(paths) > 1:
+        raise Fail("git mode takes one repository", 2)
+    start = os.path.abspath(paths[0] if paths else ".")
+    r = git(start, "rev-parse", "--show-toplevel", "--absolute-git-dir", check=False)
+    if r.returncode != 0:
+        raise Fail("%s is not in a git work tree" % show_path(start))
+    top, gitdir = os.fsdecode(r.stdout).splitlines()[:2]
+    return top, gitdir
+
+
+def git_tree_of_worktree(top, gitdir, pathspec=()):
+    """Writes the working tree (tracked files plus untracked, non-ignored
+    files) as a tree through a temporary copy of the index. Returns
+    (worktree tree, index tree)."""
+    import shutil
+    idx = os.path.join(gitdir, "index")
+    tmp = os.path.join(gitdir, "termios-snapshot-index.%d" % os.getpid())
+    tmp2 = tmp + ".staged"
+    try:
+        if os.path.exists(idx):
+            # A copy keeps the stat data, so unchanged files are not re-read.
+            shutil.copyfile(idx, tmp)
+            shutil.copyfile(idx, tmp2)
+            r = git(top, "write-tree", env={"GIT_INDEX_FILE": tmp2}, check=False)
+            # An index with unresolved conflicts has no tree.
+            itree = r.stdout.decode().strip() if r.returncode == 0 else None
+        else:
+            itree = None
+        env = {"GIT_INDEX_FILE": tmp}
+        git(top, "add", "-A", "--", *(list(pathspec) or ["."]), env=env)
+        tree = git(top, "write-tree", env=env).stdout.decode().strip()
+    finally:
+        for p in (tmp, tmp2, tmp + ".lock", tmp2 + ".lock"):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+    return tree, itree
+
+
+def git_create(store, name, paths, reason, pin, kind_extra=None):
+    t0 = time.time()
+    top, gitdir = git_repo(paths)
+    tree, itree = git_tree_of_worktree(top, gitdir)
+    head = git(top, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).stdout.decode().strip()
+    parents = ["-p", head] if head else []
+    msg = ("termios-snapshot %s\n\n%s\n" % (name, reason)).encode()
+    icommit = git(top, "commit-tree", itree or tree, *parents, input=b"index\n").stdout.decode().strip()
+    commit = git(top, "commit-tree", tree, *parents, "-p", icommit, input=msg).stdout.decode().strip()
+    ref = GIT_REF_PREFIX + name
+    git(top, "update-ref", ref, commit, "")
+    work = os.path.join(store.tmp, "create-%s.%d" % (name, os.getpid()))
+    os.mkdir(work, 0o700)
+    info = {"format": FORMAT, "name": name, "kind": "git", "created": t0, "created_utc": utc(t0),
+            "roots": [top], "repo": top, "ref": ref, "commit": commit, "tree": tree, "index_tree": itree,
+            "head": head or None, "reason": reason, "duration": round(time.time() - t0, 3),
+            "files": 0, "bytes": 0, "new_bytes": 0, "content": tree}
+    if kind_extra:
+        info.update(kind_extra)
+    write_atomic(os.path.join(work, "info.json"), json.dumps(info, indent=1).encode(), store.sync)
+    if pin:
+        open(os.path.join(work, "pinned"), "w").close()
+    os.rename(work, os.path.join(store.snaps, name))
+    if store.sync:
+        fsync_dir(store.snaps)
+    return info
+
+
+def git_check(info):
+    top = info["repo"]
+    r = git(top, "rev-parse", "-q", "--verify", info["ref"], check=False)
+    if r.returncode != 0 or r.stdout.decode().strip() != info["commit"]:
+        raise Fail("snapshot %s: ref %s is missing or moved" % (info["name"], info["ref"]))
+    return top
+
+
+def git_diff(info, paths, out):
+    top = git_check(info)
+    gitdir = git(top, "rev-parse", "--absolute-git-dir").stdout.decode().strip()
+    cur, _ = git_tree_of_worktree(top, gitdir)
+    spec = git_pathspec(top, paths)
+    r = git(top, "diff-tree", "-r", "-z", "--no-renames", "--name-status", info["tree"], cur, "--", *spec)
+    parts = r.stdout.split(b"\0")
+    changes = []
+    for i in range(0, len(parts) - 1, 2):
+        st, p = parts[i].decode(), os.fsdecode(parts[i + 1])
+        changes.append(({"A": "A", "D": "D", "M": "M", "T": "T"}.get(st[0], "M"), os.path.join(top, p)))
+    return changes
+
+
+def git_pathspec(top, paths):
+    spec = []
+    for p in paths:
+        ap = os.path.abspath(p)
+        if ap != top and not ap.startswith(top + "/"):
+            raise Fail("%s is outside %s" % (show_path(ap), show_path(top)), 2)
+        spec.append(":(literal)" + (os.path.relpath(ap, top) if ap != top else "."))
+    return spec
+
+
+def git_restore(store, info, paths, dry_run, index, quiet):
+    top = git_check(info)
+    gitdir = git(top, "rev-parse", "--absolute-git-dir").stdout.decode().strip()
+    spec = git_pathspec(top, paths)
+    cur, _ = git_tree_of_worktree(top, gitdir)
+    r = git(top, "diff-tree", "-r", "-z", "--no-renames", "--name-status", info["tree"], cur, "--", *spec)
+    parts = r.stdout.split(b"\0")
+    changes = [(parts[i].decode()[0], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+    if dry_run:
+        for st, p in changes:
+            sym = {"A": "-", "D": "+"}.get(st, "~")
+            print("%s %s" % (sym, show_path(os.path.join(top, os.fsdecode(p)))))
+        print("%d changes" % len(changes))
+        return 0
+    # Files present now but not in the snapshot.
+    for st, p in changes:
+        if st == "A":
+            fp = os.path.join(os.fsencode(top), p)
+            try:
+                os.unlink(fp)
+            except FileNotFoundError:
+                pass
+            except IsADirectoryError:
+                rmtree(fp)
+            d = os.path.dirname(fp)
+            while d != os.fsencode(top):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
+                d = os.path.dirname(d)
+    tmp = os.path.join(gitdir, "termios-snapshot-index.%d" % os.getpid())
+    try:
+        env = {"GIT_INDEX_FILE": tmp}
+        git(top, "read-tree", info["tree"], env=env)
+        # Only paths that differ are written; the rest keep their files.
+        files = b"".join(p + b"\0" for st, p in changes if st != "A")
+        if files:
+            git(top, "checkout-index", "-f", "-z", "--stdin", env=env, input=files)
+    finally:
+        for p in (tmp, tmp + ".lock"):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+    if index:
+        if not info.get("index_tree"):
+            raise Fail("snapshot %s has no index (it had unresolved conflicts)" % info["name"])
+        git(top, "read-tree", info["index_tree"])
+    if not quiet:
+        print("restored %s: %d paths changed in %s" % (info["name"], len(changes), show_path(top)))
+    return 0
+
+
+# --- List, show ------------------------------------------------------------------
+
+def cmd_list(store, cfg, argv):
+    o = Opts(argv, flags=("json",), usage="usage: termios snapshot list [--json]")
+    infos = store.all_infos() if store.exists() else []
+    if o.get("json"):
+        for i in infos:
+            i = {k: v for k, v in i.items() if k != "warnings"}
+            print(json.dumps(i))
+        return 0
+    if not infos:
+        print("no snapshots in %s" % show_path(store.root))
+        return 0
+    print("%-28s %-19s %8s %10s %10s  %s" % ("NAME", "CREATED", "ENTRIES", "SIZE", "NEW", "ROOTS"))
+    for i in infos:
+        flags = []
+        if i.get("pinned"):
+            flags.append("pinned")
+        if i["kind"] == "git":
+            flags.append("git")
+        if i.get("safety_for"):
+            flags.append("before restoring " + i["safety_for"])
+        if i.get("reason") and not i.get("safety_for"):
+            flags.append(i["reason"])
+        roots = ", ".join(show_path(r) for r in i["roots"])
+        print("%-28s %-19s %8s %10s %10s  %s%s" % (
+            i["name"], local(i["created"]), i["files"] if i["kind"] == "files" else "-",
+            human(i["bytes"]) if i["kind"] == "files" else "-",
+            human(i["new_bytes"]) if i["kind"] == "files" else "-",
+            roots, ("  [" + "; ".join(flags) + "]") if flags else ""))
+    return 0
+
+
+def cmd_show(store, cfg, argv):
+    o = Opts(argv, flags=("files", "json"), usage="usage: termios snapshot show NAME [--files] [--json]")
+    if len(o.pos) != 1:
+        raise Fail("usage: termios snapshot show NAME [--files] [--json]", 2)
+    info = store.info(o.pos[0])
+    if o.get("json"):
+        print(json.dumps(info, indent=1))
+        if not o.get("files"):
+            return 0
+    elif not o.get("files"):
+        for k in ("name", "kind", "created_utc", "reason", "roots", "files", "bytes", "new_bytes",
+                  "duration", "pinned", "safety_for", "repo", "commit", "head", "excludes", "warning_count"):
+            if k in info and info[k] not in (None, "", []):
+                v = info[k]
+                if k in ("bytes", "new_bytes"):
+                    v = "%s (%d)" % (human(v), v)
+                elif k == "roots":
+                    v = ", ".join(show_path(r) for r in v)
+                elif k == "excludes":
+                    v = " ".join(v)
+                print("%-14s %s" % (k + ":", v))
+        for w in info.get("warnings", [])[:20]:
+            print("warning:       %s" % w)
+    if o.get("files"):
+        if info["kind"] == "git":
+            r = git(info["repo"], "ls-tree", "-r", "-z", "--name-only", info["tree"])
+            for p in r.stdout.split(b"\0"):
+                if p:
+                    print(show_path(os.path.join(info["repo"], os.fsdecode(p))))
+        else:
+            for e in store.manifest(info["name"]):
+                root = info["roots"][e["r"]]
+                p = os.path.join(root, e["p"]) if e["p"] else root
+                print("%s %s%s" % (e["t"], show_path(p), (" -> " + show_path(e["l"])) if "l" in e else ""))
+    return 0
+
+
+# --- Diff ------------------------------------------------------------------------
+
+DIFF_USAGE = """
+usage: termios snapshot diff NAME [PATH...] [--quiet] [--checksum] [-z] [--json]
+
+Lists what changed between the snapshot and the current files:
+  A added since   D deleted since   M content changed   T type changed
+  m only mode, owner or symlink target changed
+--quiet prints nothing and exits 1 when anything changed. --checksum reads
+files whose size and time are unchanged instead of trusting them.
+"""
+
+
+def selection(info, paths):
+    """Maps PATHs to (root index, relative path) pairs. None means all."""
+    if not paths:
+        return None
+    sel = []
+    for p in paths:
+        ap = os.path.normpath(os.path.abspath(p))
+        for ri, root in enumerate(info["roots"]):
+            if ap == root:
+                sel.append((ri, ""))
+                break
+            if ap.startswith(root.rstrip("/") + "/"):
+                sel.append((ri, ap[len(root.rstrip("/")) + 1:]))
+                break
+        else:
+            raise Fail("%s is not inside the snapshot's roots" % show_path(ap), 2)
+    return sel
+
+
+def selected(sel, ri, rel):
+    if sel is None:
+        return True
+    for sri, srel in sel:
+        if sri == ri and (not srel or rel == srel or rel.startswith(srel + "/")):
+            return True
+    return False
+
+
+def ancestors_selected(sel, ri, rel):
+    """True for directories above a selected path (they must exist)."""
+    if sel is None:
+        return False
+    for sri, srel in sel:
+        if sri == ri and srel and (rel == "" or srel.startswith(rel + "/")):
+            return True
+    return False
+
+
+def same_content(e, path, st, checksum, store):
+    if st.st_size != e.get("s"):
+        return False
+    if not checksum and st.st_mtime_ns == e.get("mt"):
+        return True
+    if "o" not in e:
+        return False
+    try:
+        with open(path, "rb") as f:
+            for h in e["o"]:
+                data = f.read(CHUNK)
+                if h == ZERO_CHUNK:
+                    if data.count(0) != len(data):
+                        return False
+                elif hashlib.sha256(data).hexdigest() != h:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def compare(store, info, paths, checksum):
+    """Returns [(code, absolute path)] for the differences."""
+    sel = selection(info, paths)
+    expected = {}
+    files = {}
+    for e in store.manifest(info["name"]):
+        if e["t"] == "f":
+            files[(e["r"], e["p"])] = e
+        if selected(sel, e["r"], e["p"]):
+            expected[(e["r"], e["p"])] = e
+    changes = []
+    excluder = Excluder(info.get("excludes", []))
+    for ri, root in enumerate(info["roots"]):
+        if sel is not None and not any(s[0] == ri for s in sel):
+            continue
+        starts = [root] if sel is None else [os.path.join(root, s[1]) if s[1] else root
+                                              for s in sel if s[0] == ri]
+        seen = set()
+        sst = os.stat(store.root)
+        for start in starts:
+            base_rel = start[len(root):].lstrip("/") if start != root else ""
+            for rel, path, st in walk(start, excluder, info.get("gitignore"), {(sst.st_dev, sst.st_ino)},
+                                      not info.get("cross_devices"), []):
+                full_rel = (base_rel + "/" + rel if rel else base_rel) if base_rel else rel
+                key = (ri, full_rel)
+                seen.add(key)
+                e = expected.get(key)
+                if e is None:
+                    changes.append(("A", path))
+                    continue
+                cur = entry_of(full_rel, ri, st)
+                t = e["t"] if e["t"] != "h" else "f"
+                if cur["t"] != t:
+                    changes.append(("T", path))
+                elif t == "f":
+                    if e["t"] == "h":
+                        target = files.get((ri, e["to"]))
+                        if target is None or not same_content(target, path, st, checksum, store):
+                            changes.append(("M", path))
+                    elif not same_content(e, path, st, checksum, store):
+                        changes.append(("M", path))
+                    elif (cur["m"], cur["u"], cur["g"]) != (e["m"], e["u"], e["g"]):
+                        changes.append(("m", path))
+                elif t == "l":
+                    try:
+                        if os.readlink(path) != e.get("l"):
+                            changes.append(("m", path))
+                    except OSError:
+                        changes.append(("M", path))
+                elif (cur["m"], cur["u"], cur["g"]) != (e["m"], e["u"], e["g"]):
+                    changes.append(("m", path))
+        for key, e in expected.items():
+            if key[0] == ri and key not in seen:
+                changes.append(("D", os.path.join(root, key[1]) if key[1] else root))
+    changes.sort(key=lambda c: os.fsencode(c[1]))
+    return changes
+
+
+def cmd_diff(store, cfg, argv):
+    argv2 = [a for a in argv if a != "-z"]
+    o = Opts(argv2, flags=("quiet", "checksum", "json"), usage=DIFF_USAGE)
+    o.v["z"] = len(argv2) != len(argv)
+    if not o.pos:
+        raise Fail(DIFF_USAGE.strip(), 2)
+    info = store.info(o.pos[0])
+    if info["kind"] == "git":
+        changes = git_diff(info, o.pos[1:], None)
+    else:
+        changes = compare(store, info, o.pos[1:], o.get("checksum"))
+    if o.get("quiet"):
+        return 1 if changes else 0
+    for code, path in changes:
+        if o.get("json"):
+            print(json.dumps({"change": code, "path": path}))
+        elif o.get("z"):
+            sys.stdout.flush()
+            sys.stdout.buffer.write(code.encode() + b" " + os.fsencode(path) + b"\0")
+        else:
+            print("%s %s" % (code, show_path(path)))
+    return 0
+
+
+# --- Restore ---------------------------------------------------------------------
+
+RESTORE_USAGE = """
+usage: termios snapshot restore NAME [PATH...] [options]
+       termios snapshot restore --resume | --abandon
+
+Puts the snapshot back: whole roots, or only the PATHs given. Files that
+did not exist in the snapshot are deleted (excluded names are left alone).
+A safety snapshot of what is about to be replaced is taken first.
+
+  --dry-run      print what would change and change nothing
+  --to DIR       restore under DIR (DIR/<root path>) instead of in place
+  --no-delete    keep files that are not in the snapshot
+  --no-safety    skip the safety snapshot
+  --checksum     compare file contents, not size and time
+  --index        git mode: also reset the index to the snapshot's index
+  --resume       finish an interrupted restore
+  --abandon      forget an interrupted restore (the safety snapshot stays)
+  --quiet
+"""
+
+
+class Restorer:
+    def __init__(self, store, info, sel, dest_map, delete, checksum, dry_run, quiet):
+        self.store, self.info, self.sel = store, info, sel
+        self.dest_map = dest_map
+        self.delete, self.checksum, self.dry, self.quiet = delete, checksum, dry_run, quiet
+        self.root = os.geteuid() == 0
+        self.counts = {"+": 0, "~": 0, "m": 0, "-": 0, "=": 0}
+        self.seq = 0
+
+    def dest(self, ri, rel):
+        base = self.dest_map[ri]
+        return os.path.join(base, rel) if rel else base
+
+    def note(self, sym, path):
+        self.counts[sym] += 1
+        if self.dry and sym != "=":
+            print("%s %s" % (sym, show_path(path)))
+
+    def tmpname(self, path):
+        self.seq += 1
+        return os.path.join(os.path.dirname(path), "%s%d.%d" % (TMP_PREFIX, os.getpid(), self.seq))
+
+    def set_meta(self, path, e, is_link=False):
+        if self.root:
+            try:
+                os.lchown(path, e["u"], e["g"]) if is_link else os.chown(path, e["u"], e["g"])
+            except OSError:
+                pass
+        if not is_link:
+            os.chmod(path, e["m"])
+        try:
+            os.utime(path, ns=(e.get("at", e["mt"]), e["mt"]), follow_symlinks=not is_link)
+        except (OSError, NotImplementedError):
+            pass
+
+    def meta_differs(self, st, e):
+        if stat.S_IMODE(st.st_mode) != e["m"]:
+            return True
+        return self.root and (st.st_uid, st.st_gid) != (e["u"], e["g"])
+
+    def clear(self, path):
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(st.st_mode):
+            rmtree(path)
+        else:
+            os.unlink(path)
+
+    def write_file(self, path, e):
+        tmp = self.tmpname(path)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            for h in e["o"]:
+                if h == ZERO_CHUNK:
+                    os.lseek(fd, CHUNK, os.SEEK_CUR)
+                    continue
+                data = self.store.read(h)
+                if hashlib.sha256(data).hexdigest() != h:
+                    raise Fail("object %s is damaged; nothing was written over %s" % (h, show_path(path)))
+                view = memoryview(data)
+                while view:
+                    n = os.write(fd, view)
+                    view = view[n:]
+            os.ftruncate(fd, e["s"])
+            if self.store.sync:
+                os.fsync(fd)
+        except BaseException:
+            os.close(fd)
+            os.unlink(tmp)
+            raise
+        os.close(fd)
+        self.set_meta(tmp, e)
+        self.replace(tmp, path)
+
+    def replace(self, tmp, path):
+        try:
+            os.rename(tmp, path)
+        except (IsADirectoryError, OSError) as err:
+            if isinstance(err, IsADirectoryError) or err.errno in (errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST):
+                rmtree(path)
+                os.rename(tmp, path)
+            else:
+                raise
+
+    def apply(self, e, links):
+        ri, rel, t = e["r"], e["p"], e["t"]
+        path = self.dest(ri, rel)
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            st = None  # NotADirectoryError: a parent is still a file (dry run)
+        if "x" in e:
+            return  # unreadable at snapshot time: leave the current file alone
+        if t == "d":
+            if st is not None and not stat.S_ISDIR(st.st_mode):
+                self.note("~", path)
+                if not self.dry:
+                    os.unlink(path)
+                    os.mkdir(path, 0o700)
+            elif st is None:
+                if not self.dry:
+                    os.mkdir(path, 0o700)
+                self.note("+", path)
+            elif self.meta_differs(st, e):
+                self.note("m", path)
+            else:
+                self.note("=", path)
+            return "dir"
+        if t == "h":
+            links.append(e)
+            return
+        if t == "f":
+            if st is not None and stat.S_ISREG(st.st_mode) and same_content(e, path, st, self.checksum, self.store):
+                if self.meta_differs(st, e) or st.st_mtime_ns != e["mt"]:
+                    self.note("m", path)
+                    if not self.dry:
+                        self.set_meta(path, e)
+                else:
+                    self.note("=", path)
+                return
+            self.note("+" if st is None else "~", path)
+            if not self.dry:
+                self.write_file(path, e)
+            return
+        if t == "l":
+            if st is not None and stat.S_ISLNK(st.st_mode):
+                try:
+                    if os.readlink(path) == e["l"]:
+                        self.note("=", path)
+                        return
+                except OSError:
+                    pass
+            self.note("+" if st is None else "~", path)
+            if not self.dry:
+                tmp = self.tmpname(path)
+                os.symlink(e["l"], tmp)
+                self.set_meta(tmp, e, is_link=True)
+                self.replace(tmp, path)
+            return
+        if t in ("p", "c", "b"):
+            kind = {"p": stat.S_IFIFO, "c": stat.S_IFCHR, "b": stat.S_IFBLK}[t]
+            if st is not None and stat.S_IFMT(st.st_mode) == kind and \
+                    (t == "p" or [os.major(st.st_rdev), os.minor(st.st_rdev)] == e.get("dev")):
+                self.note("=", path)
+                return
+            self.note("+" if st is None else "~", path)
+            if not self.dry:
+                tmp = self.tmpname(path)
+                try:
+                    if t == "p":
+                        os.mkfifo(tmp, 0o600)
+                    else:
+                        os.mknod(tmp, 0o600 | kind, os.makedev(*e["dev"]))
+                except OSError as err:
+                    warn("%s: cannot create special file: %s" % (show_path(path), err.strerror))
+                    return
+                self.set_meta(tmp, e)
+                self.replace(tmp, path)
+            return
+        # Sockets and unknown types are not recreated.
+
+    def run(self):
+        expected = []
+        keys = set()
+        files = {}
+        for e in self.store.manifest(self.info["name"]):
+            if e["t"] == "f":
+                files[(e["r"], e["p"])] = e
+            if selected(self.sel, e["r"], e["p"]):
+                expected.append(e)
+                keys.add((e["r"], e["p"]))
+            elif ancestors_selected(self.sel, e["r"], e["p"]) and e["t"] == "d":
+                path = self.dest(e["r"], e["p"])
+                if not os.path.isdir(path) and not self.dry:
+                    os.makedirs(path, exist_ok=True)
+        # 1. Delete what the snapshot does not have (and leftovers of an
+        #    interrupted restore), so type changes and renames cannot collide.
+        excluder = Excluder([p for p in self.info.get("excludes", []) if p != TMP_PREFIX + "*"])
+        sst = os.stat(self.store.root)
+        for ri in range(len(self.info["roots"])):
+            if self.sel is not None and not any(s[0] == ri for s in self.sel):
+                continue
+            starts = [""] if self.sel is None else [s[1] for s in self.sel if s[0] == ri]
+            for srel in starts:
+                start = self.dest(ri, srel)
+                doomed = []
+                for rel, path, st in walk(start, excluder, self.info.get("gitignore"),
+                                          {(sst.st_dev, sst.st_ino)}, not self.info.get("cross_devices"), []):
+                    full = (srel + "/" + rel if rel else srel) if srel else rel
+                    name = os.path.basename(path)
+                    if name.startswith(TMP_PREFIX):
+                        if not self.dry:
+                            self.clear(path)
+                        continue
+                    if (ri, full) in keys or not self.delete:
+                        continue
+                    if any(full.startswith(d + "/") for d in doomed):
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        doomed.append(full)
+                    self.note("-", path)
+                    if not self.dry:
+                        self.clear(path)
+        # 2. Directories, files, symlinks and special files in manifest order
+        #    (parents first). Each file appears by an atomic rename.
+        links = []
+        dirs = []
+        for e in expected:
+            if self.apply(e, links) == "dir":
+                dirs.append(e)
+            if _DELAY:
+                time.sleep(_DELAY)
+        # 3. Hard links to files restored above.
+        for e in links:
+            path = self.dest(e["r"], e["p"])
+            src = self.dest(e["r"], e["to"])
+            target = files.get((e["r"], e["to"]))
+            if target is not None and not selected(self.sel, e["r"], e["to"]):
+                # The other name is outside the selection: restore the content.
+                t = dict(target, p=e["p"])
+                self.apply(t, [])
+                continue
+            try:
+                if os.path.samestat(os.lstat(path), os.lstat(src)):
+                    self.note("=", path)
+                    continue
+            except OSError:
+                pass
+            self.note("~", path)
+            if not self.dry:
+                tmp = self.tmpname(path)
+                try:
+                    os.link(src, tmp)
+                    self.replace(tmp, path)
+                except OSError as err:
+                    warn("%s: cannot recreate hard link: %s" % (show_path(path), err.strerror))
+        # 4. Directory modes, owners and times, deepest first.
+        if not self.dry:
+            for e in reversed(dirs):
+                try:
+                    self.set_meta(self.dest(e["r"], e["p"]), e)
+                except OSError as err:
+                    warn("%s: %s" % (show_path(self.dest(e["r"], e["p"])), err.strerror))
+        return self.counts
+
+
+def cmd_restore(store, cfg, argv):
+    o = Opts(argv, flags=("dry-run", "no-delete", "no-safety", "checksum", "index", "resume",
+                          "abandon", "quiet"), values=("to", "wait"), usage=RESTORE_USAGE)
+    store.lock(float(o.get("wait", 30)))
+    try:
+        journal = store.restore_journal()
+        jpath = os.path.join(store.root, "restore.json")
+        if o.get("abandon"):
+            if not journal:
+                raise Fail("no interrupted restore")
+            os.unlink(jpath)
+            print("forgot the interrupted restore of %s; safety snapshot %s is kept" % (
+                journal["snapshot"], journal.get("safety") or "(none)"))
+            return 0
+        if o.get("resume"):
+            if not journal:
+                raise Fail("no interrupted restore")
+            name, paths = journal["snapshot"], journal["paths"]
+            opts = journal["options"]
+            safety = journal.get("safety")
+        else:
+            if journal:
+                raise Fail("restore of %s was interrupted; run termios snapshot restore --resume "
+                           "(or --abandon; safety snapshot: %s)" % (journal["snapshot"], journal.get("safety")))
+            if not o.pos:
+                raise Fail(RESTORE_USAGE.strip(), 2)
+            name, paths = o.pos[0], [os.path.abspath(p) for p in o.pos[1:]]
+            opts = {"to": os.path.abspath(o.get("to")) if o.get("to") else None,
+                    "delete": not o.get("no-delete"), "checksum": bool(o.get("checksum")),
+                    "index": bool(o.get("index"))}
+            safety = None
+        info = store.info(name)
+        dry = bool(o.get("dry-run"))
+        if info["kind"] == "git":
+            if opts["to"]:
+                raise Fail("--to is not available for git snapshots", 2)
+            if not dry and not o.get("no-safety") and not o.get("resume"):
+                safety = unique_name(store, "pre-restore-" + default_name())
+                git_create(store, safety, [info["repo"]], "before restoring " + name, False,
+                           {"safety_for": name})
+            if not dry:
+                write_atomic(jpath, json.dumps({"snapshot": name, "paths": paths, "options": opts,
+                                                "safety": safety, "pid": os.getpid(),
+                                                "started": time.time()}).encode(), store.sync)
+            rc = git_restore(store, info, paths, dry, opts["index"], o.get("quiet"))
+            if not dry:
+                os.unlink(jpath)
+            if safety and not o.get("quiet"):
+                print("safety snapshot: %s" % safety)
+            return rc
+        sel = selection(info, paths)
+        if opts["to"]:
+            dest_map = [os.path.join(opts["to"], r.lstrip("/")) for r in info["roots"]]
+        else:
+            dest_map = list(info["roots"])
+        if not dry and not o.get("no-safety") and not o.get("resume") and not opts["to"]:
+            sroots = [os.path.join(info["roots"][ri], rel) if rel else info["roots"][ri]
+                      for ri, rel in (sel or [(i, "") for i in range(len(info["roots"]))])]
+            sroots = [r for r in sroots if os.path.lexists(r)]
+            if sroots:
+                safety = unique_name(store, "pre-restore-" + default_name())
+                create_files(store, cfg, safety, resolve_roots(sroots, cfg),
+                             reason="before restoring " + name,
+                             excludes=info.get("excludes", []), default_excludes=False,
+                             gitignore=info.get("gitignore", False),
+                             kind_extra={"safety_for": name})
+                if not o.get("quiet"):
+                    print("safety snapshot: %s" % safety)
+        if not dry:
+            write_atomic(jpath, json.dumps({"snapshot": name, "paths": paths, "options": opts,
+                                            "safety": safety, "pid": os.getpid(),
+                                            "started": time.time()}).encode(), store.sync)
+        if opts["to"] and not dry:
+            for d in dest_map:
+                os.makedirs(os.path.dirname(d) or "/", exist_ok=True)
+        counts = Restorer(store, info, sel, dest_map, opts["delete"], opts["checksum"], dry,
+                          o.get("quiet")).run()
+        if not dry:
+            os.unlink(jpath)
+            if store.sync:
+                fsync_dir(store.root)
+        if not o.get("quiet"):
+            print("%s %s: %d created, %d replaced, %d metadata, %d deleted, %d unchanged" % (
+                "would restore" if dry else "restored", name, counts["+"], counts["~"], counts["m"],
+                counts["-"], counts["="]))
+        return 0
+    finally:
+        store.unlock()
+
+
+# --- Delete, prune, gc -------------------------------------------------------
+
+def delete_snapshot(store, name):
+    info = store.info(name)
+    if info["kind"] == "git":
+        r = git(info["repo"], "update-ref", "-d", info["ref"], check=False)
+        if r.returncode != 0 and os.path.isdir(info["repo"]):
+            warn("could not delete %s in %s" % (info["ref"], show_path(info["repo"])))
+    dst = os.path.join(store.tmp, "delete-%s.%d" % (name, os.getpid()))
+    # The rename makes the snapshot disappear at once; the removal of its
+    # files can be interrupted safely.
+    os.rename(os.path.join(store.snaps, name), dst)
+    rmtree(dst)
+
+
+def gc(store):
+    """Removes objects no snapshot references. The store must be locked."""
+    cleanup_tmp(store, keep_partials=False)
+    live = set()
+    for name in store.names():
+        info = store.info(name)
+        if info["kind"] != "files":
+            continue
+        for e in store.manifest(name):
+            for h in e.get("o", ()):
+                if h != ZERO_CHUNK:
+                    live.add(h)
+    removed = freed = 0
+    for sub in os.listdir(store.objects):
+        d = os.path.join(store.objects, sub)
+        if len(sub) != 2 or not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            if sub + n not in live:
+                p = os.path.join(d, n)
+                try:
+                    freed += os.lstat(p).st_size
+                    os.unlink(p)
+                    removed += 1
+                except OSError:
+                    pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    return removed, freed
+
+
+def cmd_delete(store, cfg, argv):
+    o = Opts(argv, flags=("no-gc", "quiet"), values=("wait",),
+             usage="usage: termios snapshot delete NAME... [--no-gc]")
+    if not o.pos:
+        raise Fail("usage: termios snapshot delete NAME...", 2)
+    store.lock(float(o.get("wait", 30)))
+    try:
+        for n in o.pos:
+            store.info(n)
+        for n in o.pos:
+            delete_snapshot(store, n)
+            if not o.get("quiet"):
+                print("deleted %s" % n)
+        if not o.get("no-gc"):
+            removed, freed = gc(store)
+            if not o.get("quiet"):
+                print("freed %s (%d objects)" % (human(freed), removed))
+    finally:
+        store.unlock()
+    return 0
+
+
+PRUNE_USAGE = """
+usage: termios snapshot prune [options]
+
+Keeps the newest --keep-last snapshots, the newest snapshot of each of the
+last --keep-hourly hours, --keep-daily days and --keep-weekly weeks that
+have snapshots, and every pinned snapshot; deletes the rest. Then, while
+the store is larger than --max-size, deletes the oldest unpinned
+snapshot (never the newest). Defaults come from the configuration file.
+
+  --match GLOB      only consider snapshots whose name matches (e.g. 'auto-*')
+  --keep-last N  --keep-hourly N  --keep-daily N  --keep-weekly N
+  --max-size SIZE   e.g. 2G, 500M; 0 for no limit
+  --dry-run
+"""
+
+
+def plan_prune(infos, policy):
+    keep = set()
+    newest_first = sorted(infos, key=lambda i: (i["created"], i["name"]), reverse=True)
+    for i in newest_first[:max(policy.get("keep-last", 0), 0)]:
+        keep.add(i["name"])
+    for key, fmt in (("keep-hourly", "%Y%m%d%H"), ("keep-daily", "%Y%m%d"), ("keep-weekly", "%G%V")):
+        n = policy.get(key, 0)
+        buckets = []
+        for i in newest_first:
+            b = time.strftime(fmt, time.localtime(i["created"]))
+            if b not in buckets:
+                if len(buckets) >= n:
+                    break
+                buckets.append(b)
+                keep.add(i["name"])
+    for i in infos:
+        if i.get("pinned"):
+            keep.add(i["name"])
+    return keep
+
+
+def object_sizes(store, infos):
+    refs = {}
+    sizes = {}
+    per = {}
+    for i in infos:
+        if i["kind"] != "files":
+            per[i["name"]] = set()
+            continue
+        objs = set()
+        for e in store.manifest(i["name"]):
+            for h in e.get("o", ()):
+                if h != ZERO_CHUNK:
+                    objs.add(h)
+        per[i["name"]] = objs
+        for h in objs:
+            refs[h] = refs.get(h, 0) + 1
+            if h not in sizes:
+                try:
+                    sizes[h] = os.lstat(store.obj_path(h)).st_size
+                except OSError:
+                    sizes[h] = 0
+    return refs, sizes, per
+
+
+def prune(store, policy, match=None, dry=False, quiet=False):
+    import fnmatch
+    infos = store.all_infos()
+    cand = [i for i in infos if match is None or fnmatch.fnmatchcase(i["name"], match)]
+    keep = plan_prune(cand, policy)
+    doomed = [i for i in cand if i["name"] not in keep]
+    max_size = policy.get("max-size", 0)
+    if max_size:
+        refs, sizes, per = object_sizes(store, infos)
+        total = sum(sizes.values())
+        for i in doomed:
+            for h in per[i["name"]]:
+                refs[h] -= 1
+                if refs[h] == 0:
+                    total -= sizes[h]
+        survivors = [i for i in cand if i["name"] in keep and not i.get("pinned")]
+        survivors.sort(key=lambda i: (i["created"], i["name"]))
+        newest = max(cand, key=lambda i: (i["created"], i["name"]))["name"] if cand else None
+        for i in survivors:
+            if total <= max_size:
+                break
+            if i["name"] == newest:
+                continue
+            doomed.append(i)
+            for h in per[i["name"]]:
+                refs[h] -= 1
+                if refs[h] == 0:
+                    total -= sizes[h]
+    for i in doomed:
+        if not quiet or dry:
+            print("%s %s" % ("would delete" if dry else "deleting", i["name"]))
+        if not dry:
+            delete_snapshot(store, i["name"])
+    freed = 0
+    if doomed and not dry:
+        _, freed = gc(store)
+    return doomed, freed
+
+
+def policy_from(o, base):
+    pol = dict(base)
+    for k in DEFAULT_POLICY:
+        if o.get(k) is not None:
+            pol[k] = parse_size(o.get(k)) if k == "max-size" else int(o.get(k))
+    return pol
+
+
+def cmd_prune(store, cfg, argv):
+    o = Opts(argv, flags=("dry-run", "quiet"), values=("match", "wait") + tuple(DEFAULT_POLICY),
+             usage=PRUNE_USAGE)
+    store.lock(float(o.get("wait", 30)))
+    try:
+        doomed, freed = prune(store, policy_from(o, cfg["policy"]), o.get("match"), o.get("dry-run"),
+                              o.get("quiet"))
+    finally:
+        store.unlock()
+    if not o.get("quiet"):
+        print("%s %d snapshots%s" % ("would delete" if o.get("dry-run") else "deleted", len(doomed),
+                                     "" if o.get("dry-run") else ", freed %s" % human(freed)))
+    return 0
+
+
+def cmd_gc(store, cfg, argv):
+    Opts(argv, usage="usage: termios snapshot gc")
+    store.lock()
+    try:
+        removed, freed = gc(store)
+    finally:
+        store.unlock()
+    print("removed %d objects, freed %s" % (removed, human(freed)))
+    return 0
+
+
+# --- Auto --------------------------------------------------------------------
+
+AUTO_USAGE = """
+usage: termios snapshot auto [options] [-- COMMAND [ARG...]]
+
+For unattended use: before a risky command, or periodically from the job
+daemon. Snapshots the configured roots as auto-<time> unless nothing
+changed since the last auto snapshot, prunes auto-* snapshots with the
+auto-* settings of the configuration (falling back to the general ones),
+then runs COMMAND, if given, and exits with its status. A failed snapshot
+stops COMMAND from running unless --keep-going is given.
+
+  --reason TEXT        recorded with the snapshot
+  --min-interval SECS  do nothing if the last auto snapshot is younger
+  --git                use git mode for the current repository
+  --no-prune
+  --keep-going         run COMMAND even if the snapshot failed
+  --wait SECONDS       wait this long for a busy store (default 300)
+  --quiet
+"""
+
+
+def cmd_auto(store, cfg, argv):
+    o = Opts(argv, flags=("git", "no-prune", "keep-going", "quiet"),
+             values=("reason", "min-interval", "wait"), usage=AUTO_USAGE)
+    rc = 0
+    try:
+        auto_snapshot(store, cfg, o)
+    except Fail as e:
+        warn(str(e))
+        rc = e.code
+    if o.rest:
+        if rc and not o.get("keep-going"):
+            warn("not running %s: the snapshot failed (--keep-going runs it anyway)" % o.rest[0])
+            return rc
+        sys.stdout.flush()
+        try:
+            os.execvp(o.rest[0], o.rest)
+        except OSError as e:
+            warn("%s: %s" % (o.rest[0], e.strerror))
+            return 127
+    return rc
+
+
+def auto_snapshot(store, cfg, o):
+    quiet = o.get("quiet")
+    min_interval = int(o.get("min-interval") or cfg["auto"].get("min-interval", 0))
+    store.lock(float(o.get("wait", 300)))
+    try:
+        if store.restore_journal():
+            raise Fail("an interrupted restore must be finished first: termios snapshot restore --resume")
+        autos = [i for i in store.all_infos() if i["name"].startswith("auto-")]
+        last = autos[-1] if autos else None
+        if last and min_interval and time.time() - last["created"] < min_interval:
+            if not quiet:
+                print("auto: %s is younger than %d s; nothing to do" % (last["name"], min_interval))
+            return
+        name = unique_name(store, default_name("auto-"))
+        reason = o.get("reason", "") or "auto"
+        if o.get("git"):
+            info = git_create(store, name, [], reason, False)
+            if last and last.get("kind") == "git" and last.get("tree") == info["tree"] and \
+                    last.get("repo") == info["repo"]:
+                delete_snapshot(store, name)
+                info = None
+        else:
+            roots = resolve_roots([], cfg)
+            same_roots = last if last and last.get("roots") == roots else None
+            info = create_files(store, cfg, name, roots, reason=reason, excludes=cfg["exclude"],
+                                gitignore=truthy(cfg.get("gitignore")),
+                                default_excludes=truthy(cfg.get("default-excludes"), True),
+                                cross=truthy(cfg.get("cross-devices")),
+                                skip_if_same_as=same_roots["name"] if same_roots else None)
+        if info is None:
+            if not quiet:
+                print("auto: nothing changed since %s" % last["name"])
+        elif not quiet:
+            print_created(info)
+        if not o.get("no-prune"):
+            pol = dict(cfg["policy"])
+            pol.update(cfg["auto"])
+            pol.pop("min-interval", None)
+            doomed, freed = prune(store, pol, "auto-*", quiet=True)
+            if doomed and not quiet:
+                print("auto: pruned %d snapshots, freed %s" % (len(doomed), human(freed)))
+    finally:
+        store.unlock()
+
+
+# --- Verify, pin, status, browse ---------------------------------------------
+
+def cmd_verify(store, cfg, argv):
+    o = Opts(argv, flags=("quick",), usage="usage: termios snapshot verify [NAME...] [--quick]")
+    names = o.pos or store.names()
+    problems = []
+    checked = {}
+    nobj = 0
+    for n in names:
+        info = store.info(n)
+        if info["kind"] == "git":
+            try:
+                git_check(info)
+                r = git(info["repo"], "rev-list", "--objects", info["commit"], check=False)
+                if r.returncode != 0:
+                    problems.append("%s: git objects missing" % n)
+            except Fail as e:
+                problems.append(str(e))
+            continue
+        with open(os.path.join(store.snaps, n, "manifest"), "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != info["manifest_sha256"]:
+                problems.append("%s: manifest does not match its checksum" % n)
+                continue
+        for e in store.manifest(n):
+            for idx, h in enumerate(e.get("o", ())):
+                if h == ZERO_CHUNK:
+                    continue
+                if h not in checked:
+                    p = store.obj_path(h)
+                    try:
+                        if o.get("quick"):
+                            ok = os.path.exists(p)
+                        else:
+                            hasher = hashlib.sha256()
+                            with open(p, "rb") as f:
+                                while True:
+                                    b = f.read(1 << 20)
+                                    if not b:
+                                        break
+                                    hasher.update(b)
+                            ok = hasher.hexdigest() == h
+                    except OSError:
+                        ok = False
+                    checked[h] = ok
+                    nobj += 1
+                if not checked[h]:
+                    root = info["roots"][e["r"]]
+                    problems.append("%s: %s: object %s %s" % (
+                        n, show_path(os.path.join(root, e["p"])), h[:16],
+                        "missing" if not os.path.exists(store.obj_path(h)) else "damaged"))
+    for p in problems:
+        print(p)
+    print("%d snapshots, %d objects checked, %d problems" % (len(names), nobj, len(problems)))
+    return 1 if problems else 0
+
+
+def cmd_pin(store, cfg, argv, on=True):
+    o = Opts(argv, usage="usage: termios snapshot pin|unpin NAME...")
+    for n in o.pos:
+        store.info(n)
+        p = os.path.join(store.snaps, n, "pinned")
+        if on:
+            open(p, "w").close()
+        elif os.path.exists(p):
+            os.unlink(p)
+    return 0
+
+
+def dir_size(path):
+    total = 0
+    for dp, dn, fn in os.walk(path):
+        for n in fn:
+            try:
+                total += os.lstat(os.path.join(dp, n)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def cmd_status(store, cfg, argv):
+    o = Opts(argv, flags=("json",), usage="usage: termios snapshot status [--json]")
+    st = {"store": store.root, "exists": store.exists()}
+    if store.exists():
+        st["snapshots"] = len(store.names())
+        st["objects_bytes"] = dir_size(store.objects)
+        st["snapshots_bytes"] = dir_size(store.snaps)
+        st["leftovers"] = store.stale_tmp()
+        st["interrupted_restore"] = store.restore_journal()
+        fd = os.open(os.path.join(store.root, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st["busy"] = None
+        except OSError:
+            st["busy"] = os.pread(fd, 64, 0).decode(errors="replace").strip() or "?"
+        finally:
+            os.close(fd)
+    if o.get("json"):
+        print(json.dumps(st))
+        return 0
+    print("store:      %s" % show_path(store.root))
+    if not store.exists():
+        print("(empty)")
+        return 0
+    print("snapshots:  %d" % st["snapshots"])
+    print("data:       %s in objects, %s in manifests" % (human(st["objects_bytes"]), human(st["snapshots_bytes"])))
+    if st["busy"]:
+        print("busy:       held by process %s" % st["busy"])
+    if st["leftovers"]:
+        print("leftovers:  %s (removed by the next create or gc)" % ", ".join(st["leftovers"]))
+    j = st["interrupted_restore"]
+    if j:
+        print("interrupted restore of %s (started %s); finish with: termios snapshot restore --resume" % (
+            j["snapshot"], local(j["started"])))
+        if j.get("safety"):
+            print("            safety snapshot: %s" % j["safety"])
+    return 0
+
+
+def cmd_browse(store, cfg, argv):
+    o = Opts(argv, usage="""
+usage: termios snapshot browse NAME DIR
+
+Builds a read-only view of a files snapshot under DIR (DIR/<root path>):
+regular files are hard links to the store's objects when the file is a
+single object, copies otherwise. The view shares the objects' inodes, so
+its files are read-only and carry the objects' mode and times, not the
+original ones. Remove the view with rm -rf; the snapshot is unaffected.
+""")
+    if len(o.pos) != 2:
+        raise Fail("usage: termios snapshot browse NAME DIR", 2)
+    info = store.info(o.pos[0])
+    if info["kind"] != "files":
+        raise Fail("browse works on files snapshots; for git mode use git show %s" % info["ref"], 2)
+    dest = os.path.abspath(o.pos[1])
+    linked = copied = 0
+    for e in store.manifest(info["name"]):
+        base = os.path.join(dest, info["roots"][e["r"]].lstrip("/"))
+        path = os.path.join(base, e["p"]) if e["p"] else base
+        t = e["t"]
+        if t == "d":
+            os.makedirs(path, exist_ok=True)
+        elif t == "l":
+            os.symlink(e["l"], path)
+        elif t == "f" and "o" in e:
+            if len(e["o"]) == 1 and e["o"][0] != ZERO_CHUNK:
+                try:
+                    os.link(store.obj_path(e["o"][0]), path)
+                    linked += 1
+                    continue
+                except OSError:
+                    pass
+            with open(path, "wb") as f:
+                for h in e["o"]:
+                    if h == ZERO_CHUNK:
+                        f.seek(CHUNK, 1)
+                    else:
+                        f.write(store.read(h))
+                f.truncate(e["s"])
+            os.chmod(path, 0o444)
+            copied += 1
+        elif t == "f":
+            open(path, "wb").close()
+        elif t == "h":
+            src = os.path.join(base, e["to"])
+            try:
+                os.link(src, path)
+            except OSError:
+                pass
+    print("view of %s in %s: %d hard links, %d copies" % (info["name"], show_path(dest), linked, copied))
+    return 0
+
+
+# --- Main ----------------------------------------------------------------------
+
+COMMANDS = {
+    "create": cmd_create, "list": cmd_list, "show": cmd_show, "diff": cmd_diff, "restore": cmd_restore,
+    "delete": cmd_delete, "prune": cmd_prune, "auto": cmd_auto, "verify": cmd_verify,
+    "pin": lambda s, c, a: cmd_pin(s, c, a, True), "unpin": lambda s, c, a: cmd_pin(s, c, a, False),
+    "status": cmd_status, "gc": cmd_gc, "browse": cmd_browse,
+}
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
+        sys.stdout.write(__doc__)
+        return 0 if len(argv) >= 2 else 2
+    if argv[1] == "--version":
+        print(FORMAT)
+        return 0
+    cmd = COMMANDS.get(argv[1])
+    if cmd is None:
+        sys.stderr.write("termios snapshot: unknown command %s\n%s" % (argv[1], __doc__))
+        return 2
+    try:
+        cfg = load_config()
+        store = Store(cfg)
+        return cmd(store, cfg, argv[2:]) or 0
+    except Fail as e:
+        warn(str(e))
+        return e.code
+    except KeyboardInterrupt:
+        warn("interrupted")
+        return 130
+    except BrokenPipeError:
+        return 141
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
