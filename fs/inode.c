@@ -35,6 +35,7 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t ino) {
         mount_retain(mount);
         inode->mount = mount;
         inode->socket_id = 0;
+        inode->executing = 0;
         cond_init(&inode->posix_unlock);
         list_init(&inode->posix_locks);
         list_init(&inode->chain);
@@ -68,6 +69,20 @@ bool inode_in_use(struct mount *mount, ino_t ino) {
     bool in_use = inode_get_data(mount, ino) != NULL;
     unlock(&inodes_lock);
     return in_use;
+}
+
+void inode_executing_add(struct inode_data *inode, int delta) {
+    lock(&inodes_lock);
+    inode->executing += delta;
+    unlock(&inodes_lock);
+}
+
+bool inode_is_executing(struct mount *mount, ino_t ino) {
+    lock(&inodes_lock);
+    struct inode_data *inode = inode_get_data(mount, ino);
+    bool executing = inode != NULL && inode->executing != 0;
+    unlock(&inodes_lock);
+    return executing;
 }
 
 void inode_retain(struct inode_data *inode) {

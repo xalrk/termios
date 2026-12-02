@@ -14,6 +14,7 @@
 #include "kernel/random.h"
 #include "kernel/errno.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "kernel/elf.h"
 #include "kernel/vdso.h"
 #include "kernel/mm.h"
@@ -228,6 +229,8 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     write_wrlock(&current->mem->lock);
 
     current->mm->exefile = fd_retain(fd);
+    if (fd->inode != NULL)
+        inode_executing_add(fd->inode, 1);
 
     addr_t load_addr = 0; // used for AX_PHDR
     bool load_addr_set = false;

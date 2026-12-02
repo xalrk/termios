@@ -55,6 +55,18 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     if (err < 0)
         return ERR_PTR(err);
     struct mount *mount = find_mount_and_trim_path(path);
+    // A running program's file is not truncated on open (ETXTBSY). Checked
+    // before the open, which would truncate it; other opens for writing are
+    // checked below, once the inode is known.
+    bool for_writing = (flags & (O_WRONLY_ | O_RDWR_)) && !(flags & O_PATH_);
+    if (for_writing && (flags & O_TRUNC_) && mount->fs->stat != NULL) {
+        struct statbuf existing;
+        if (mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
+                inode_is_executing(mount, existing.inode)) {
+            mount_release(mount);
+            return ERR_PTR(_ETXTBSY);
+        }
+    }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
@@ -122,6 +134,9 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
         goto error;
     err = _EISDIR;
     if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
+        goto error;
+    err = _ETXTBSY;
+    if (for_writing && S_ISREG(fd->type) && inode_is_executing(mount, stat.inode))
         goto error;
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
@@ -320,7 +335,12 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
         return err;
     struct mount *mount = find_mount_and_trim_path(path);
     err = _EPERM;
-    if (mount->fs->setattr)
+    struct statbuf existing;
+    if (attr.type == attr_size && mount->fs->stat != NULL &&
+            mount->fs->stat(mount, path, &existing) == 0 && S_ISREG(existing.mode) &&
+            inode_is_executing(mount, existing.inode))
+        err = _ETXTBSY; // truncate() of a running program's file
+    else if (mount->fs->setattr)
         err = mount->fs->setattr(mount, path, attr);
     if (err >= 0 && fsnotify_active())
         fsnotify_path_changed(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
