@@ -664,6 +664,54 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+stage rg "native rg (Rg.framework) against the guest's own rg"
+
+if [ ! -f /usr/local/bin/rg ]; then
+    result SKIP rg "Rg.framework is not embedded in this build"
+else
+    T=$WORK/rgtree
+    mkdir -p "$T/src/deep" "$T/.git" "$T/.hidden" "$T/build"
+    printf 'one needle\ntwo\n' >"$T/src/a.txt"
+    printf 'needle again\n' >"$T/src/deep/b.txt"
+    printf 'needle hidden\n' >"$T/.hidden/c.txt"
+    printf 'needle ignored\n' >"$T/build/d.txt"
+    printf 'build/\n' >"$T/.gitignore"
+    printf 'needle\000binary\n' >"$T/src/e.bin"
+    cd "$T" || exit 1
+    check rg-native 0 60 rg --sort path needle
+    show rg-native
+    check rg-native-nomatch 1 60 rg --sort path absent-text
+    [ -x /usr/bin/rg ] || timeout 300 apk add -q ripgrep >"$LOGS/rg-apk.out" 2>&1
+    if [ -x /usr/bin/rg ]; then
+        for args in "--sort path needle" "--sort path --hidden needle" "--sort path -uuu needle" \
+                "--sort path --files" "--sort path -g *.txt needle"; do
+            n=$(printf '%s' "$args" | tr -c 'a-z0-9' '-')
+            run "rg-n$n" 60 rg $args
+            nrc=$rc
+            run "rg-g$n" 600 env NO_OFFLOAD=1 rg $args
+            if [ "$nrc" = "$rc" ] && cmp -s "$LOGS/rg-n$n.out" "$LOGS/rg-g$n.out"; then
+                result PASS "rg-same$n" "rg $args: same output and exit $rc"
+            else
+                result FAIL "rg-same$n" "rg $args: native exit $nrc, guest exit $rc"
+                diff "$LOGS/rg-n$n.out" "$LOGS/rg-g$n.out" | head -n 20 | sed 's/^/    | /'
+            fi
+        done
+    else
+        result SKIP rg-compare "no guest rg (apk add ripgrep failed)"
+    fi
+    ok=0
+    i=0
+    while [ $i -lt 20 ]; do
+        run rg-repeat 60 rg --sort path needle
+        [ $rc = 0 ] && cmp -s "$LOGS/rg-repeat.out" "$LOGS/rg-native.out" && ok=$((ok + 1))
+        i=$((i + 1))
+    done
+    if [ $ok = 20 ]; then result PASS rg-repeat "20 runs in a row, same output"
+    else result FAIL rg-repeat "$ok of 20 runs gave the first run's output"; show rg-repeat; fi
+    cd "$WORK" || exit 1
+fi
+
+# ---------------------------------------------------------------------------
 stage doctor "termios selftest --quick, the app's own device self-test"
 
 if termios help 2>/dev/null | grep -q selftest; then
