@@ -16,6 +16,11 @@ struct task *__wrap_pid_get_task(dword_t pid) {
     pid_slots++;
     return __real_pid_get_task(pid);
 }
+struct task *__real_pid_get_task_zombie(dword_t);
+struct task *__wrap_pid_get_task_zombie(dword_t pid) {
+    pid_slots++;
+    return __real_pid_get_task_zombie(pid);
+}
 static void lookup(const char *path, bool exists) {
     struct statbuf st;
     pid_slots = 0;
@@ -54,7 +59,7 @@ int main(void) {
     lock(&pids_lock);
     target->zombie = true;
     unlock(&pids_lock);
-    lookup("/30000/stat", false); // retain existing live-task lookup semantics
+    lookup("/30000/stat", true); // a zombie keeps its directory until reaped
     lock(&pids_lock);
     task_destroy(target);
     unlock(&pids_lock);
@@ -72,6 +77,6 @@ int main(void) {
         proc_entry_cleanup(&next);
     }
     assert(saw_init && count > 1);
-    puts("proc-pid-lookup-ok: high PID, invalid names, exit and enumeration");
+    puts("proc-pid-lookup-ok: high PID, invalid names, zombie, exit and enumeration");
     return 0;
 }
