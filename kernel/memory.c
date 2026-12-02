@@ -1336,8 +1336,19 @@ have_entry:
                     failed = copy == MAP_FAILED;
                 }
                 if (!failed) {
-                    memcpy(copy, (char *)entry->data->data + entry->offset, PAGE_SIZE);
-                    failed = pt_map_accounted(mem, page, 1, copy, 0, flags, precharged, true) < 0;
+                    // A file page past its file's end (the file was truncated
+                    // since it was mapped) faults on the host: the copy fails,
+                    // which the guest sees as SIGBUS, as on Linux. Nothing is
+                    // held across the jump but this frame's state, so the
+                    // cleanup below releases the copy, the ticket and the lock.
+                    const char *src = (const char *)entry->data->data + entry->offset;
+                    if (entry->data->fd != NULL ? host_copy_guarded(copy, src, PAGE_SIZE) != 0 :
+                            (memcpy(copy, src, PAGE_SIZE), false)) {
+                        failed = true;
+                        charge_refused = true;
+                    }
+                    if (!failed)
+                        failed = pt_map_accounted(mem, page, 1, copy, 0, flags, precharged, true) < 0;
                 }
                 bool orphaned = failed && copy != MAP_FAILED && munmap(copy, PAGE_SIZE) < 0;
                 if (ticket.active) {

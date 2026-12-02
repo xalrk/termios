@@ -30,8 +30,10 @@ extern bool ish_fetch_fault_fixup(void *context) __attribute__((weak));
 bool ish_user_copy_fault_recover(int sig, void *context) {
     if ((sig == SIGBUS || sig == SIGSEGV) && ish_fetch_fault_fixup != NULL && ish_fetch_fault_fixup(context))
         return true;
+    // An armed recovery point means the fault is in its copy, whether or not
+    // the copy was reached from translated code (in_jit).
     sigjmp_buf *env = ish_user_copy_recovery;
-    if ((sig != SIGBUS && sig != SIGSEGV) || env == NULL || in_jit)
+    if ((sig != SIGBUS && sig != SIGSEGV) || env == NULL)
         return false;
     ish_user_copy_recovery = NULL;
     // The handler runs with sig blocked, and the jump does not restore the

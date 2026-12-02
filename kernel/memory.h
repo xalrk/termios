@@ -167,9 +167,14 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages);
 
 // Must call with mem read-locked.
 void *mem_ptr(struct mem *mem, addr_t addr, int type);
+// memcpy that returns nonzero instead of ending the process when the host
+// faults on src or dst (a file page past its file's end; kernel/user.c).
+int host_copy_guarded(void *dst, const void *src, size_t n);
 // True if the last mem_ptr call on this thread returned NULL because the
 // first write to an anonymous page was refused by the anonymous page cap or
-// memory admission. Clears the indication.
+// memory admission, or because the page to copy for a copy-on-write has no
+// host memory under it any more (its file was truncated). Either is a
+// SIGBUS for a guest access. Clears the indication.
 bool mem_take_charge_refusal(void);
 int mem_segv_reason(struct mem *mem, addr_t addr);
 
