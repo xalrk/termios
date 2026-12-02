@@ -117,6 +117,7 @@ struct hostbus_chan {
     // Bus thread only.
     bool provider_open;
     bool deferred;
+    uint64_t policy_token; // the decision that allowed the open (0: none asked)
     struct hb_work *deferred_work;
     struct list parked;
 
@@ -290,6 +291,7 @@ void hostbus_chan_set_data(struct hostbus_chan *chan, void *data) { chan->data =
 void *hostbus_chan_data(struct hostbus_chan *chan) { return chan->data; }
 const struct hostbus_caller *hostbus_chan_caller(struct hostbus_chan *chan) { return &chan->caller; }
 const char *hostbus_chan_method(struct hostbus_chan *chan) { return chan->method_name; }
+uint64_t hostbus_chan_policy_token(struct hostbus_chan *chan) { return chan->policy_token; }
 
 // ---- work queue ----
 
@@ -1313,6 +1315,15 @@ static void provider_unlock(struct hostbus_chan *chan, bool wake) {
         conn_wake(chan->conn, POLL_READ);
 }
 
+int hostbus_break_connection(struct hostbus_chan *chan) {
+    int err = provider_lock(chan);
+    if (err < 0)
+        return err;
+    conn_break(chan->conn, HOSTBUS_CLOSE_PROTOCOL);
+    provider_unlock(chan, true);
+    return 0;
+}
+
 int hostbus_reply(struct hostbus_chan *chan, uint32_t id, const void *buf, size_t len) {
     if (len > TB_MAX_PAYLOAD)
         return -EMSGSIZE;
@@ -1547,6 +1558,8 @@ static int decide(struct hb_work *w, const char *operation, const char *request)
     unlock(&bus.lock);
     if (fn == NULL)
         return HOSTBUS_DENY;
+    if (request == NULL)
+        chan->policy_token = token; // the open or call; the provider sees it after
     struct hostbus_policy_request req = {
         .caller = &w->caller, .service = chan->svc->name, .method = chan->method_name,
         .operation = operation, .request = request, .token = token,

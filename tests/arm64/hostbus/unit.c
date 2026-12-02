@@ -702,6 +702,61 @@ static void test_budget(void) {
     hostbus_set_budget(0);
 }
 
+// A provider can tie its work to the decision that allowed it (the token the
+// policy saw), and can end a connection that broke its own rules.
+static _Atomic uint64_t seen_policy_token, seen_provider_token;
+static int token_policy(void *ctx, const struct hostbus_policy_request *r) {
+    (void) ctx;
+    atomic_store(&seen_policy_token, r->token);
+    return HOSTBUS_ALLOW;
+}
+
+static int tokens_open(void *ctx, struct hostbus_chan *chan, const char *method, const void *params, size_t len) {
+    (void) ctx;
+    (void) params;
+    (void) len;
+    atomic_store(&seen_provider_token, hostbus_chan_policy_token(chan));
+    if (strcmp(method, "break") == 0)
+        return hostbus_break_connection(chan) == 0 ? 0 : -EIO;
+    return hostbus_reply(chan, 0, "{}", 2);
+}
+
+static void tokens_close(void *ctx, struct hostbus_chan *chan, int reason) {
+    (void) ctx;
+    (void) chan;
+    (void) reason;
+}
+
+static const struct hostbus_method tokens_methods[] = {{"echo", HOSTBUS_CALL}, {"break", HOSTBUS_CALL}};
+static const struct hostbus_service_ops tokens_ops = {.open = tokens_open, .close = tokens_close};
+static const struct hostbus_service tokens_service = {
+    .name = "test.tokens", .version = 1, .methods = tokens_methods, .n_methods = 2, .ops = &tokens_ops,
+};
+
+static void test_policy_token_and_break(void) {
+    CHECK(hostbus_register(&tokens_service) == 0, "register test.tokens");
+    hostbus_set_policy(token_policy, NULL);
+    struct fd *fd = h_open(false);
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_open_chan(fd, 1, true, "test.tokens", "echo", "{}", 0) > 0, "echo");
+    CHECK(h_expect(fd, f, 1, TB_REPLY, 3000) == 0, "echo reply");
+    CHECK(atomic_load(&seen_policy_token) != 0 &&
+            atomic_load(&seen_provider_token) == atomic_load(&seen_policy_token), "the provider sees the token");
+    CHECK(h_open_chan(fd, 2, true, "test.tokens", "echo", "{}", 0) > 0, "echo 2");
+    CHECK(h_expect(fd, f, 2, TB_REPLY, 3000) == 0, "echo 2 reply");
+    CHECK(atomic_load(&seen_provider_token) == atomic_load(&seen_policy_token), "each open its own token");
+    // Breaking the connection: everything closes, writes fail, reads end.
+    CHECK(h_open_chan(fd, 3, true, "test.tokens", "break", "{}", 0) > 0, "break");
+    int r = 0;
+    for (int i = 0; i < 20 && r == 0; i++)
+        r = h_recv(fd, f, 3000);
+    CHECK(r != 0, "end of file after the break");
+    CHECK(h_open_chan(fd, 4, true, "test.tokens", "echo", "{}", 0) == _EPROTO, "writes refused after the break");
+    free(f);
+    h_close(fd);
+    test_policy_install();
+}
+
 int main(void) {
     CHECK(hostbus_init() == 0, "init");
     CHECK(test_echo_register() == 0, "register");
@@ -727,6 +782,7 @@ int main(void) {
     test_frame_handed_back();
     test_open_close_balance();
     test_policy_waiting();
+    test_policy_token_and_break();
     test_budget();
     test_open_close_balance();
     CHECK(wait_bytes(0), "every charge given back: %zu", hostbus_bytes_in_use());

@@ -117,6 +117,15 @@ void hostbus_chan_set_data(struct hostbus_chan *chan, void *data);
 void *hostbus_chan_data(struct hostbus_chan *chan);
 const struct hostbus_caller *hostbus_chan_caller(struct hostbus_chan *chan);
 const char *hostbus_chan_method(struct hostbus_chan *chan);
+// The token of the policy decision that allowed the channel's open or call,
+// as the policy saw it in hostbus_policy_request.token; 0 when no policy was
+// asked (the built-in service). Lets a provider tie its work to exactly what
+// a prompt showed.
+uint64_t hostbus_chan_policy_token(struct hostbus_chan *chan);
+// Ends the channel's whole connection as a protocol error, from any thread:
+// every channel on it closes and the guest reads end of file. For a guest
+// that breaks a provider's own rules. 0 or -EPIPE.
+int hostbus_break_connection(struct hostbus_chan *chan);
 
 // Authorisation. Called on the bus thread for every OPEN and REQUEST except
 // on the built-in "bus" service. Without a policy every request is denied.
