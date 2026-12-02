@@ -27,7 +27,8 @@ bool ish_pc_in_gadgets(uintptr_t pc);
 extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
 // Install once before starting guest threads, in every aarch64 app build.
 // Preserve the previous policy for other faults; unmatched native faults
-// terminate instead of replaying. Without ISH_JIT only kernel copies and the
-// fetch probe are recovered (ish_user_copy_fault_recover).
+// terminate. Without ISH_JIT, kernel copies, the fetch probe and faults in
+// gadget code while a block runs are recovered (gadget replay, as in the
+// CLI); with it, only exact native checkpoints, as before.
 int ish_app_native_fault_install(void);
 #endif

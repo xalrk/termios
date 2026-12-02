@@ -64,6 +64,27 @@ bool ish_pc_in_gadgets(uintptr_t pc) {
     return start != 0 && pc >= start && pc < end;
 }
 
+#include "emu/tlb.h"
+// The guest address of a host fault in gadget code: the TLB (x2, the pinned
+// _tlb register there) holds the entry whose host page the access went to.
+// Read-only and allocation-free; false when no entry matches.
+static bool gadget_guest_addr(uintptr_t tlb_ptr, uintptr_t host, uint64_t *guest) {
+    const struct tlb *tlb = (const struct tlb *) tlb_ptr;
+    if (tlb == NULL)
+        return false;
+    for (unsigned i = 0; i < TLB_SIZE; i++) {
+        const struct tlb_entry *entry = &tlb->entries[i];
+        if (entry->page == TLB_PAGE_EMPTY)
+            continue;
+        uint64_t addr = host - entry->data_minus_addr;
+        if (TLB_PAGE(addr) == entry->page) {
+            *guest = addr;
+            return true;
+        }
+    }
+    return false;
+}
+
 enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
         void *context,int allow_gadget_replay) {
 #if defined(__aarch64__)
@@ -86,7 +107,13 @@ enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
     struct fiber_frame *frame=(struct fiber_frame *)cpu_ptr;
     if(!frame) return ISH_FAULT_FATAL;
     if(!native) {
-        frame->cpu.segfault_addr=(x7-x10)&0xffffffffffffULL;
+        // The faulting guest address, which the GPF handler probes and hands
+        // to the guest's signal handler: from the host address through the
+        // TLB; x7-x10 is only right for some gadgets.
+        uint64_t guest;
+        if(!gadget_guest_addr(host_ctx_aarch64_reg(uc,2),(uintptr_t)info->si_addr,&guest))
+            guest=x7-x10;
+        frame->cpu.segfault_addr=guest&0xffffffffffffULL;
         frame->cpu.segfault_was_write=host_ctx_aarch64_fault_was_write(uc,info)!=0;
         frame->cpu.pc=frame->jit_saved_pc ? frame->jit_saved_pc : (uint64_t)jit_saved_pc;
     }
