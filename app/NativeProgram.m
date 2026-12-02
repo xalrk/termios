@@ -63,6 +63,12 @@ struct native_program {
     bool abandoned;       // a run was cancelled by a guest signal; never run again
     bool verbose;         // LKNativeVerbose: report rebinding on stderr
     bool path_args;       // LKNativePathArguments was given
+    // Images the framework's first dlopen brought in besides its own, outside
+    // the system (its dependent dylibs): rebound for threads and chdir too.
+    bool dependents_scanned;
+    unsigned dependent_count;
+    const struct mach_header_64 *dependents[32];
+    intptr_t dependent_slides[32];
     char *path_options[NATIVE_PATH_ARGS_MAX + 1];
     int path_positions[NATIVE_PATH_ARGS_MAX];
     unsigned path_position_count;
@@ -461,6 +467,11 @@ static native_entry_func find_entry(void *handle, const struct mach_header_64 *h
 int pthread_chdir_np(const char *path);
 int pthread_fchdir_np(int fd);
 
+// Set on threads that run the program (the entry thread and threads made by
+// the rebound pthread_create). Only those may change their directory: a
+// dispatch worker would keep it when the pool reuses it for the app.
+static __thread bool native_thread;
+
 struct native_thread_start {
     void *(*routine)(void *);
     void *arg;
@@ -479,6 +490,7 @@ static void *native_thread_trampoline(void *pointer) {
         NSLog(@"native program: a new thread could not enter its working directory");
         return NULL;
     }
+    native_thread = true;
     return start.routine(start.arg);
 }
 
@@ -501,12 +513,20 @@ static int native_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 }
 
 static int native_chdir(const char *path) {
+    if (!native_thread) {
+        errno = EACCES;
+        return -1;
+    }
     return pthread_chdir_np(path);
 }
 
 static int native_fchdir(int fd) {
     if (fd < 0) { // -1 would mean "back to the app's directory"
         errno = EBADF;
+        return -1;
+    }
+    if (!native_thread) {
+        errno = EACCES;
         return -1;
     }
     return pthread_fchdir_np(fd);
@@ -533,6 +553,7 @@ static void *entry_thread(void *arg) {
     int saved;
     bool entered = thread_cwd_enter(run->cwd_fd, &saved) == 0;
     int error = errno;
+    native_thread = entered;
     close(run->cwd_fd);
     run->cwd_fd = -1;
     if (!entered) {
@@ -620,6 +641,7 @@ static void restore_stdio(int saved[3], enum stream_end end) {
 
 static int run_program(struct native_program *program, const char *command,
         int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    uint32_t images_before = _dyld_image_count();
     void *handle = dlopen(program->path, RTLD_NOW | RTLD_LOCAL);
     if (handle == NULL) {
         const char *error = dlerror();
@@ -636,6 +658,22 @@ static int run_program(struct native_program *program, const char *command,
     if (!find_image(program->path, &run->header, &run->slide)) {
         dprintf(stderr_fd, "%s: cannot find the loaded image of %s\n", command, program->path);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // Dependent dylibs loaded with the framework (not system libraries, not
+    // the program's own image), remembered at the first load: they create
+    // threads and change directory on the program's behalf.
+    if (!program->dependents_scanned) {
+        program->dependents_scanned = true;
+        uint32_t images_after = _dyld_image_count();
+        for (uint32_t i = images_before; i < images_after && program->dependent_count < 32; i++) {
+            const char *name = _dyld_get_image_name(i);
+            const struct mach_header_64 *header = (const struct mach_header_64 *) _dyld_get_image_header(i);
+            if (name == NULL || header == NULL || header == run->header ||
+                    strncmp(name, "/usr/lib/", 9) == 0 || strncmp(name, "/System/", 8) == 0)
+                continue;
+            program->dependent_slides[program->dependent_count] = _dyld_get_image_vmaddr_slide(i);
+            program->dependents[program->dependent_count++] = header;
+        }
     }
     run->entry = find_entry(handle, run->header);
     if (run->entry == NULL) {
@@ -712,6 +750,21 @@ static int run_program(struct native_program *program, const char *command,
     if (rebind_result != 0) {
         dprintf(stderr_fd, "%s: cannot rebind the imports of %s\n", command, program->name);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    // The dependent dylibs: their threads start in their creator's
+    // directory, their chdir moves one thread, their exit ends the run.
+    for (unsigned d = 0; d < program->dependent_count; d++) {
+        struct native_rebinding dependent[] = {
+            {"pthread_create", (void *) native_pthread_create, NULL, 0, 0},
+            {"chdir", (void *) native_chdir, NULL, 0, 0},
+            {"fchdir", (void *) native_fchdir, NULL, 0, 0},
+            {"exit", (void *) native_exit, NULL, 0, 0},
+            {"_exit", (void *) native__exit, NULL, 0, 0},
+            {"_Exit", (void *) native__Exit, NULL, 0, 0},
+        };
+        if (native_rebind_image(program->dependents[d], program->dependent_slides[d], dependent,
+                sizeof(dependent) / sizeof(dependent[0])) != 0)
+            NSLog(@"native program %s: cannot rebind a dependent library", program->name);
     }
     // An exit function the image imports but that was not rewritten would end
     // the whole app; refuse to run rather than risk it.

@@ -92,11 +92,17 @@ threads of the app are not affected. When the guest's working directory has no
 host directory (tmpfs, `/proc`), the program is not run.
 
 Threads the program creates with `pthread_create` start in the working
-directory of the thread that created them. `chdir` and `fchdir` called by the
-program move only the calling thread. Threads that system libraries create for
-the program, such as dispatch queue workers, work in the app's working
-directory, so a program that opens relative names from a dispatch queue does
-not find them.
+directory of the thread that created them; so do threads that the libraries
+the framework brings with it create (its dependent dylibs outside `/usr/lib`
+and `/System`, whose imports are rebound the same way). `chdir` and `fchdir`
+called by the program or those libraries move only the calling thread, and
+are refused with `EACCES` on a thread the program did not create (a dispatch
+worker would keep the directory when the app reuses it). Threads that system
+libraries create for the program, such as dispatch queue workers, work in the
+app's working directory, so a program that opens relative names from a
+dispatch queue does not find them. A bare name, or the first component of a
+relative path in text, that exists in the app's working directory refuses the
+run, so such a thread cannot open anything of the app's by it.
 
 ## Arguments
 
@@ -118,9 +124,11 @@ passed as they are, unless the text holds an absolute path (at its start, after
 a short option, or after one of `= : , ; ' " [ ] ( ) | < >`, a space or a
 backslash), a `file:` URL or a `..` component, which refuses the run. A text
 argument with a relative path inside it, such as `movie=clip.mp4`, reaches the
-program as it is and is opened in the working directory; a host link below the
-working directory in a mounted folder is then followed. For ffmpeg, for
-example:
+program as it is and is opened in the working directory. Each piece of such
+text between separators (also `@`, as in a response file `@list`) is walked
+from the working directory without following anything: a piece that would
+cross a host link (`movie=L/x` where `L` is a link in a mounted folder), or a
+glob pattern that matches one, refuses the run. For ffmpeg, for example:
 
 ```xml
 <key>LKNativePathArguments</key>
@@ -131,6 +139,17 @@ example:
     <array><integer>-1</integer></array>
 </dict>
 ```
+
+## Network
+
+The program opens its own sockets with the app's rights: they do not go
+through the guest socket layer and its device-service policy
+([GUEST_POLICY.md](GUEST_POLICY.md)). Until the app allows device services,
+an argument holding a URL whose host is the phone itself (loopback, the
+unspecified address, `localhost`), a link-local address or an address in
+10.7.0.0/24, or whose port is 62078, refuses the run. A host name that
+resolves to the phone, or an address the program builds itself, is not
+caught.
 
 ## Rebound imports
 
@@ -148,8 +167,9 @@ libraries the program loads, keep their bindings.
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
 | `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
 | `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
-| `pthread_create` | The new thread starts in the working directory of the thread that creates it. Fails with `EAGAIN` when that directory cannot be opened. |
-| `chdir`, `fchdir` | Change the working directory of the calling thread only. |
+| `pthread_create` | The new thread starts in the working directory of the thread that creates it. Fails with `EAGAIN` when that directory cannot be opened. Also rebound in the framework's dependent dylibs. |
+| `chdir`, `fchdir` | Change the working directory of the calling thread only; refused with `EACCES` on a thread the program did not create. Also rebound in the framework's dependent dylibs. |
+| `exit`, `_exit`, `_Exit` in dependent dylibs | End the run, as in the program's own image. |
 
 The app logs the number of pointer slots matched for each symbol, and prints
 it on stderr when the framework sets `LKNativeVerbose`. If the image imports
@@ -174,8 +194,10 @@ a function pointer stored in initialised data, is not rewritten.
   files directly with the app's access, including paths outside the guest
   root.
 - Static initialisers run during `dlopen`, before the imports are rebound.
-- Only the program image's own imports are rebound. A library the program
-  loads that calls `exit` itself ends the whole app. Swift's `CommandLine`
+- The program image's imports are rebound, and in the dylibs the framework
+  brings with it only `pthread_create`, `chdir`, `fchdir` and the `exit`
+  family. A system library, or a library the program loads later with
+  `dlopen`, that calls `exit` itself ends the whole app. Swift's `CommandLine`
   and `ProcessInfo`, and Foundation in general, read the process's own
   arguments and name, so they see the app's, not the program's.
 - Threads the program leaves running, and threads parked by `exit`, are leaked
