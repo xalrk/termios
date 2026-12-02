@@ -28,6 +28,7 @@ What this fork adds to ios-linuxkit:
 - [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;
 - [guest setup](docs/GUEST_SETUP.md): `termios setup`, installed with the app, and its profiles for language toolchains, tools and agent programs;
 - [remote execution](docs/REMOTE_EXECUTION.md): `termios remote` runs selected commands on a faster machine over SSH;
+- [snapshots](docs/SNAPSHOTS.md) and a [session journal](docs/SESSION_JOURNAL.md): guest tools, installed by hand, that keep deduplicated snapshots of directory trees (`termios snapshot`) and record what each shell was running when the app was ended (`termios journal`);
 - [MCP server](tools/termios-mcp/README.md): `termios mcp` offers the guest commands as an MCP server for agent programs in the guest;
 - the [host bus](docs/HOST_BUS.md): the kernel side, the `termios bus` client and an SSH key agent shim; the app does not use it yet;
 - the [JIT lane](docs/JIT_LANE.md): a runner page and the `termios jit` front end for `tsc` and esbuild; the app side is not built yet;
