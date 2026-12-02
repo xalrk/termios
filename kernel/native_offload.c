@@ -48,6 +48,8 @@
 #include "util/fchdir.h"
 #include "fs/sock.h"
 #include <fnmatch.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #ifdef ISH_INTERNAL
 #include "fs/fake.h"
 #else
@@ -1014,6 +1016,38 @@ static bool native_text_safe_here(int cwd_fd, const char *text) {
     return !check.unsafe;
 }
 
+// Whether a URL in arg names the phone's device services: the rules of
+// native_offload_url_refused, with the phone's interface addresses (its
+// Wi-Fi address names it too). When they cannot be read, any URL is refused.
+static bool native_url_names_device(const char *arg) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) < 0)
+        return true;
+    size_t count = 0;
+    for (struct ifaddrs *i = list; i != NULL; i = i->ifa_next)
+        count++;
+    struct net_policy_addr *locals = calloc(count ? count : 1, sizeof(*locals));
+    bool refused = true;
+    if (locals != NULL) {
+        size_t n = 0;
+        for (struct ifaddrs *i = list; i != NULL; i = i->ifa_next) {
+            if (i->ifa_addr == NULL)
+                continue;
+            if (i->ifa_addr->sa_family == AF_INET) {
+                locals[n].family = AF_INET;
+                memcpy(locals[n++].bytes, &((struct sockaddr_in *) i->ifa_addr)->sin_addr, 4);
+            } else if (i->ifa_addr->sa_family == AF_INET6) {
+                locals[n].family = AF_INET6;
+                memcpy(locals[n++].bytes, &((struct sockaddr_in6 *) i->ifa_addr)->sin6_addr, 16);
+            }
+        }
+        refused = native_offload_arg_names_device(arg, locals, n);
+        free(locals);
+    }
+    freeifaddrs(list);
+    return refused;
+}
+
 // The argument the program gets for guest argument i, or NULL with *err set
 // (the run is refused, or out of memory).
 static char *native_handler_arg(const struct offload_entry *entry, int cwd_fd, int argc,
@@ -1126,7 +1160,8 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     for (size_t i = 0; i < argc; i++) {
         // The program's own sockets are outside the guest network policy:
         // no URL argument may name the phone's device services (F5).
-        if (host_paths && i > 0 && !sock_device_services_allowed() && native_offload_arg_names_device(args[i])) {
+        if (host_paths && i > 0 && !sock_device_services_allowed() && strstr(args[i], "://") != NULL &&
+                native_url_names_device(args[i])) {
             err = _EPERM;
             goto rollback;
         }

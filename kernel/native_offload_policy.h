@@ -212,10 +212,12 @@ static inline bool native_offload_text_tokens(const char *text,
 #include <arpa/inet.h>
 
 // Checks the URL whose "://" starts at colon (scheme before it).
-static inline bool native_offload_url_refused(const char *colon) {
+// locals: the phone's interface addresses (n of them); a literal host equal
+// to one of them is the phone too.
+static inline bool native_offload_url_refused(const char *colon, const struct net_policy_addr *locals, size_t n_locals) {
     const char *host = colon + 3;
     const char *end = host;
-    while (*end != '\0' && strchr("/?#|,;\"' \t\\<>", *end) == NULL)
+    while (*end != '\0' && strchr("/?#|,;\"'\\<>", *end) == NULL)
         end++;
     // userinfo@ is part of the authority: take what follows the last '@'
     // before the end of the authority.
@@ -246,10 +248,20 @@ static inline bool native_offload_url_refused(const char *colon) {
             *port++ = '\0';
     }
     if (port != NULL && *port != '\0') {
-        unsigned long value = 0;
-        for (const char *d = port; *d >= '0' && *d <= '9'; d++)
-            value = value * 10 + (unsigned long) (*d - '0');
-        if (value <= 65535 && net_policy_device_port((uint16_t) value))
+        // As programs read it (atoi: spaces, a sign, digits, anything after),
+        // and as the socket layer keeps it (the low 16 bits, so 127614 and
+        // -3458 are 62078 too).
+        const char *d = port;
+        while (*d == ' ' || *d == '\t' || *d == '\n' || *d == '\r' || *d == '\v' || *d == '\f')
+            d++;
+        bool negative = *d == '-';
+        if (*d == '+' || *d == '-')
+            d++;
+        uint64_t value = 0;
+        for (; *d >= '0' && *d <= '9'; d++)
+            value = value * 10 + (uint64_t) (*d - '0');
+        uint16_t low = (uint16_t) (negative ? 0 - value : value);
+        if (net_policy_device_port(low))
             return true;
     }
     for (char *c = name; *c; c++)
@@ -272,13 +284,21 @@ static inline bool native_offload_url_refused(const char *colon) {
     else
         return false;
     addr = net_policy_normalize(addr);
-    return net_policy_self(&addr) || net_policy_link_local(&addr) || net_policy_vpn_subnet(&addr) >= 0;
+    if (net_policy_self(&addr) || net_policy_link_local(&addr) || net_policy_vpn_subnet(&addr) >= 0)
+        return true;
+    for (size_t i = 0; i < n_locals; i++) {
+        struct net_policy_addr local = net_policy_normalize(locals[i]);
+        if (net_policy_same(&addr, &local))
+            return true;
+    }
+    return false;
 }
 
 // Whether any URL in an argument names a device-service destination.
-static inline bool native_offload_arg_names_device(const char *arg) {
+static inline bool native_offload_arg_names_device(const char *arg, const struct net_policy_addr *locals,
+        size_t n_locals) {
     for (const char *p = arg; (p = strstr(p, "://")) != NULL; p += 3)
-        if (p > arg && native_offload_url_refused(p))
+        if (p > arg && native_offload_url_refused(p, locals, n_locals))
             return true;
     return false;
 }

@@ -203,24 +203,34 @@ int main(void) {
     }
 
     printf("\n▶️  URLs naming the phone's device services\n");
-    check("tcp loopback",           native_offload_arg_names_device("tcp://127.0.0.1:9000"), true);
-    check("127.1 shorthand",        native_offload_arg_names_device("http://127.1/"), true);
-    check("hex loopback",           native_offload_arg_names_device("http://0x7f000001/x"), true);
-    check("localhost",              native_offload_arg_names_device("http://LocalHost./x"), true);
-    check("user@localhost",         native_offload_arg_names_device("rtsp://u:p@localhost:554/s"), true);
-    check("v6 loopback",            native_offload_arg_names_device("http://[::1]:8080/"), true);
-    check("v4-mapped loopback",     native_offload_arg_names_device("http://[::ffff:127.0.0.1]/"), true);
-    check("link-local v6 scope",    native_offload_arg_names_device("http://[fe80::1%25lo0]/"), true);
-    check("link-local v4",          native_offload_arg_names_device("http://169.254.1.2/"), true);
-    check("VPN subnet",             native_offload_arg_names_device("tcp://10.7.0.1:1234"), true);
-    check("device port any host",   native_offload_arg_names_device("tcp://example.invalid:62078"), true);
-    check("inside a filter",        native_offload_arg_names_device("movie=tcp\\://127.0.0.1\\:62078"), true);
-    check("in an option value",     native_offload_arg_names_device("--url=http://127.0.0.1/x"), true);
-    check("LAN host",               native_offload_arg_names_device("http://192.168.1.5:8000/x"), false);
-    check("public host",            native_offload_arg_names_device("https://example.invalid/a"), false);
-    check("other 10.x",             native_offload_arg_names_device("http://10.8.0.1/"), false);
-    check("no URL",                 native_offload_arg_names_device("scale=iw/2:ih/2"), false);
+    check("tcp loopback",           native_offload_arg_names_device("tcp://127.0.0.1:9000", NULL, 0), true);
+    check("127.1 shorthand",        native_offload_arg_names_device("http://127.1/", NULL, 0), true);
+    check("hex loopback",           native_offload_arg_names_device("http://0x7f000001/x", NULL, 0), true);
+    check("localhost",              native_offload_arg_names_device("http://LocalHost./x", NULL, 0), true);
+    check("user@localhost",         native_offload_arg_names_device("rtsp://u:p@localhost:554/s", NULL, 0), true);
+    check("v6 loopback",            native_offload_arg_names_device("http://[::1]:8080/", NULL, 0), true);
+    check("v4-mapped loopback",     native_offload_arg_names_device("http://[::ffff:127.0.0.1]/", NULL, 0), true);
+    check("link-local v6 scope",    native_offload_arg_names_device("http://[fe80::1%25lo0]/", NULL, 0), true);
+    check("link-local v4",          native_offload_arg_names_device("http://169.254.1.2/", NULL, 0), true);
+    check("VPN subnet",             native_offload_arg_names_device("tcp://10.7.0.1:1234", NULL, 0), true);
+    check("device port any host",   native_offload_arg_names_device("tcp://example.invalid:62078", NULL, 0), true);
+    check("inside a filter",        native_offload_arg_names_device("movie=tcp\\://127.0.0.1\\:62078", NULL, 0), true);
+    check("in an option value",     native_offload_arg_names_device("--url=http://127.0.0.1/x", NULL, 0), true);
+    check("LAN host",               native_offload_arg_names_device("http://192.168.1.5:8000/x", NULL, 0), false);
+    check("public host",            native_offload_arg_names_device("https://example.invalid/a", NULL, 0), false);
+    check("other 10.x",             native_offload_arg_names_device("http://10.8.0.1/", NULL, 0), false);
+    check("no URL",                 native_offload_arg_names_device("scale=iw/2:ih/2", NULL, 0), false);
     check("@ is a separator",       native_offload_text_allowed("@/etc/list"), false);
+    check("port with a plus",       native_offload_arg_names_device("tcp://192.168.1.23:+62078", NULL, 0), true);
+    check("port with spaces",       native_offload_arg_names_device("tcp://192.168.1.23: 62078", NULL, 0), true);
+    check("port with zeros, junk",  native_offload_arg_names_device("tcp://h:0062078x", NULL, 0), true);
+    check("port past 16 bits",      native_offload_arg_names_device("tcp://h:127614", NULL, 0), true);
+    check("negative port",          native_offload_arg_names_device("tcp://h:-3458", NULL, 0), true);
+    {
+        struct net_policy_addr wifi = {.family = AF_INET, .bytes = {192, 168, 1, 23}};
+        check("the phone's own address", native_offload_arg_names_device("http://192.168.1.23:8000/", &wifi, 1), true);
+        check("another LAN host",       native_offload_arg_names_device("http://192.168.1.24:8000/", &wifi, 1), false);
+    }
 
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");
     return failures == 0 ? 0 : 1;

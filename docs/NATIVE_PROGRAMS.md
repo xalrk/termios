@@ -146,10 +146,13 @@ The program opens its own sockets with the app's rights: they do not go
 through the guest socket layer and its device-service policy
 ([GUEST_POLICY.md](GUEST_POLICY.md)). Until the app allows device services,
 an argument holding a URL whose host is the phone itself (loopback, the
-unspecified address, `localhost`), a link-local address or an address in
-10.7.0.0/24, or whose port is 62078, refuses the run. A host name that
-resolves to the phone, or an address the program builds itself, is not
-caught.
+unspecified address, `localhost`, or one of the phone's interface addresses,
+such as its Wi-Fi address), a link-local address or an address in
+10.7.0.0/24, or whose port is 62078, refuses the run. The port is read as
+programs read it: after spaces and a sign, up to the first non-digit, and
+only its low 16 bits count (`+62078`, `127614` and `-3458` are all 62078). A
+host name that resolves to the phone, or an address the program builds
+itself, is not caught.
 
 ## Rebound imports
 
