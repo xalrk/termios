@@ -1285,12 +1285,25 @@ static inline unsigned asbestos_invalidate_gen_load(struct asbestos *asbestos) {
     return atomic_load_explicit(&asbestos->invalidate_gen, memory_order_acquire);
 }
 
+// The two ways jetsam_lock is taken, kept out of line so that the thread
+// sanitizer suppression for the mem->lock / jetsam_lock order
+// (tests/arm64/tsan-jetsam.supp) names exactly them. The orders are taken
+// both ways, safely only because jetsam_lock is never write-locked blocking
+// (see jetsam_lock in asbestos.h).
+static __attribute__((noinline)) void jetsam_read_lock(struct asbestos *asbestos) {
+    read_wrlock(&asbestos->jetsam_lock);
+}
+
+static __attribute__((noinline)) bool jetsam_try_write_lock(struct asbestos *asbestos) {
+    return write_wrtrylock(&asbestos->jetsam_lock);
+}
+
 static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     struct asbestos *asbestos = cpu->mmu->asbestos;
 
     // Hold jetsam_lock for reading while running guest code: no block this
     // thread can reach is freed meanwhile (rules 3-5 in asbestos.h).
-    read_wrlock(&asbestos->jetsam_lock);
+    jetsam_read_lock(asbestos);
 
     // Persistent block cache and frame from the TLB. They may hold blocks
     // retired since they were filled; those are skipped on use. A changed
@@ -1645,7 +1658,7 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         // Do not block here: a concurrent page-fault handler may be queued for
         // mem->lock write, which makes new/read re-entry block on glibc's
         // writer-preferred rwlock and can deadlock with JIT fault retry.
-        if (write_wrtrylock(&asbestos->jetsam_lock)) {
+        if (jetsam_try_write_lock(asbestos)) {
             lock(&asbestos->lock);
             fiber_free_jetsam(asbestos);
             unlock(&asbestos->lock);

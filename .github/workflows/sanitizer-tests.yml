@@ -95,9 +95,9 @@ jobs:
           echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
           build-tools/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
-          # Read locks taken in both orders (mem->lock, jetsam_lock) are reported as
-          # inversions although readers never wait for each other; races are kept.
-          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:detect_deadlocks=0:handle_segv=0:report_signal_unsafe=0"
+          # One lock-order pair is suppressed, with its reason, in
+          # tests/arm64/tsan-jetsam.supp; every other report is listed.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:second_deadlock_stack=1:suppressions=$GITHUB_WORKSPACE/tests/arm64/tsan-jetsam.supp:handle_segv=0:report_signal_unsafe=0"
           status=0
           RUNS=2 TIMEOUT_S=900 MT_ITERATIONS=1000 ITERATIONS=5000 ISH_BIN="$PWD/build-san/ish" \
             ROOTFS="$RUNNER_TEMP/fakefs" bash tests/arm64/codepatch/run-code-patch.sh \
@@ -113,9 +113,9 @@ jobs:
         if: env.BUN != 'no'
         run: |
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
-          # Read locks taken in both orders (mem->lock, jetsam_lock) are reported as
-          # inversions although readers never wait for each other; races are kept.
-          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:detect_deadlocks=0:handle_segv=0:report_signal_unsafe=0"
+          # One lock-order pair is suppressed, with its reason, in
+          # tests/arm64/tsan-jetsam.supp; every other report is listed.
+          export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:second_deadlock_stack=1:suppressions=$GITHUB_WORKSPACE/tests/arm64/tsan-jetsam.supp:handle_segv=0:report_signal_unsafe=0"
           for w in 'bun workers.js 4 200' 'bun cpu.js 100'; do
             status=0
             timeout -k 10 1500 build-san/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
