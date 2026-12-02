@@ -71,4 +71,23 @@ bool guest_parse_viewport(const char *text, int *width, int *height);
 // character; nil when unknown.
 NSDictionary *guest_key_event(NSString *name);
 
+// termios shortcut [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME. False
+// for a usage error: no name, more than one name, more than one input, or a
+// wait that is not a positive number of seconds.
+struct guest_shortcut_args {
+    const char *name;
+    const char *text;   // -i
+    const char *file;   // -f
+    bool clipboard;     // -p
+    double seconds;     // -w, or the default it is given
+};
+bool guest_shortcut_parse(int argc, char **argv, struct guest_shortcut_args *args);
+// The documented shortcuts://x-callback-url/run-shortcut URL for a run, with
+// x-success, x-cancel and x-error pointing at
+// termios://x-callback/shortcut/IDENTIFIER/OUTCOME.
+NSURL *guest_shortcut_url(NSString *name, NSString *input, bool clipboard, NSString *identifier);
+// The first bytes of text's UTF-8, at most limit, never cutting a character;
+// *cut says whether anything was left out.
+NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut);
+
 #endif

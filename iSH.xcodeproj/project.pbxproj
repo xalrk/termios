@@ -294,6 +294,9 @@
 		A1000004B7C3D2E1F0A9B801 /* GuestDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */; };
 		A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000005B7C3D2E1F0A9B801 /* GuestShare.m */; };
 		A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */; };
+		5C0DE70000000000000000B1 /* ShortcutsIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C0DE70000000000000000A1 /* ShortcutsIntents.swift */; };
+		5C0DE70000000000000000B2 /* ShortcutsRun.m in Sources */ = {isa = PBXBuildFile; fileRef = 5C0DE70000000000000000A2 /* ShortcutsRun.m */; };
+		5C0DE70000000000000000B3 /* ShortcutsRunPure.m in Sources */ = {isa = PBXBuildFile; fileRef = 5C0DE70000000000000000A3 /* ShortcutsRunPure.m */; };
 		A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */; };
 		A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */; };
 		A100000EB7C3D2E1F0A9B801 /* GuestInstall.m in Sources */ = {isa = PBXBuildFile; fileRef = A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */; };
@@ -834,6 +837,11 @@
 		A1000003B7C3D2E1F0A9B801 /* GuestDevice.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDevice.m; sourceTree = "<group>"; };
 		A1000005B7C3D2E1F0A9B801 /* GuestShare.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShare.m; sourceTree = "<group>"; };
 		A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestDialog.m; sourceTree = "<group>"; };
+		5C0DE70000000000000000A1 /* ShortcutsIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsIntents.swift; sourceTree = "<group>"; };
+		5C0DE70000000000000000A2 /* ShortcutsRun.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShortcutsRun.m; sourceTree = "<group>"; };
+		5C0DE70000000000000000A3 /* ShortcutsRunPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShortcutsRunPure.m; sourceTree = "<group>"; };
+		5C0DE70000000000000000A4 /* ShortcutsRun.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ShortcutsRun.h; sourceTree = "<group>"; };
+		5C0DE70000000000000000A5 /* Termios-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Termios-Bridging-Header.h"; sourceTree = "<group>"; };
 		A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestShortcuts.m; sourceTree = "<group>"; };
 		A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestPreview.m; sourceTree = "<group>"; };
 		A100000DB7C3D2E1F0A9B801 /* GuestInstall.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GuestInstall.m; sourceTree = "<group>"; };
@@ -1469,6 +1477,11 @@
 				BA5E001100000000000000A1 /* JournalRecord.h */,
 				A100000BB7C3D2E1F0A9B801 /* GuestPreview.m */,
 				A1000009B7C3D2E1F0A9B801 /* GuestShortcuts.m */,
+				5C0DE70000000000000000A1 /* ShortcutsIntents.swift */,
+				5C0DE70000000000000000A2 /* ShortcutsRun.m */,
+				5C0DE70000000000000000A3 /* ShortcutsRunPure.m */,
+				5C0DE70000000000000000A4 /* ShortcutsRun.h */,
+				5C0DE70000000000000000A5 /* Termios-Bridging-Header.h */,
 				A1000007B7C3D2E1F0A9B801 /* GuestDialog.m */,
 				A1000005B7C3D2E1F0A9B801 /* GuestShare.m */,
 				A1000000B7C3D2E1F0A9B801 /* GuestCommandsSupport.h */,
@@ -2551,6 +2564,9 @@
 				BA5E001000000000000000B1 /* JournalRecord.m in Sources */,
 				A100000CB7C3D2E1F0A9B801 /* GuestPreview.m in Sources */,
 				A100000AB7C3D2E1F0A9B801 /* GuestShortcuts.m in Sources */,
+				5C0DE70000000000000000B1 /* ShortcutsIntents.swift in Sources */,
+				5C0DE70000000000000000B2 /* ShortcutsRun.m in Sources */,
+				5C0DE70000000000000000B3 /* ShortcutsRunPure.m in Sources */,
 				A1000008B7C3D2E1F0A9B801 /* GuestDialog.m in Sources */,
 				A1000006B7C3D2E1F0A9B801 /* GuestShare.m in Sources */,
 				A1000002B7C3D2E1F0A9B801 /* GuestSupport.m in Sources */,

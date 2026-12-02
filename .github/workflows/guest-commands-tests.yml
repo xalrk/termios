@@ -32,5 +32,5 @@ jobs:
         run: |
           mkdir -p build
           clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -DGUEST_ARM64=1 -Iapp \
-            -framework Foundation app/GuestPure.m app/GuestPolicyCore.c tests/guest-commands/unit.m -o build/guest-unit
+            -framework Foundation app/GuestPure.m app/GuestPolicyCore.c app/ShortcutsRunPure.m tests/guest-commands/unit.m -o build/guest-unit
           build/guest-unit

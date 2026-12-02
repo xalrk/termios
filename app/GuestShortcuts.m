@@ -57,7 +57,7 @@ BOOL guest_commands_handle_url(NSURL *url) {
 }
 
 static void shortcut_usage(int fd, const char *name) {
-    dprintf(fd, "usage: %s [-i TEXT | -f FILE | -p] [-w SECONDS] NAME\n", name);
+    dprintf(fd, "usage: %s [-i TEXT | -f FILE | -p] [-w SECONDS] [--] NAME\n", name);
 }
 
 int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -65,30 +65,23 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         shortcut_usage(stdout_fd, name);
-        dprintf(stdout_fd, "Runs a shortcut and prints its text result. Exit 0 on success, 1 when\n"
-                "cancelled, 2 on error, 3 when Termios is not in the foreground, 4 on timeout\n"
-                "(default %d s).\n", SHORTCUT_DEFAULT_WAIT);
+        dprintf(stdout_fd, "Runs a shortcut in the Shortcuts app and prints its text result.\n"
+                "  -i TEXT     give the shortcut TEXT as input\n"
+                "  -f FILE     give it the contents of FILE (up to 64 KiB)\n"
+                "  -p          give it the clipboard\n"
+                "  -w SECONDS  wait this long for the result (default %d)\n"
+                "Exit 0 on success, 1 when cancelled, 2 on error, 3 when Termios is not in\n"
+                "the foreground, 4 on timeout.\n", SHORTCUT_DEFAULT_WAIT);
         return 0;
     }
-    __block const char *text = NULL, *file = NULL;
-    __block bool clipboard = false;
-    __block int inputs = 0;
-    __block double seconds = SHORTCUT_DEFAULT_WAIT;
-    char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, "i:f:w:p", ^bool(char option, const char *value) {
-        switch (option) {
-            case 'i': text = value; inputs++; return true;
-            case 'f': file = value; inputs++; return true;
-            case 'p': clipboard = true; inputs++; return true;
-            case 'w': return guest_parse_timeout(value, &seconds);
-        }
-        return false;
-    }, positional);
-    if (count != 1 || inputs > 1) {
+    struct guest_shortcut_args args = {.seconds = SHORTCUT_DEFAULT_WAIT};
+    if (!guest_shortcut_parse(argc, argv, &args)) {
         shortcut_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    const char *shortcut = positional[0];
+    const char *text = args.text, *file = args.file, *shortcut = args.name;
+    bool clipboard = args.clipboard;
+    double seconds = args.seconds;
     @autoreleasepool {
         NSString *input = text != NULL ? guest_string(text) : nil;
         if (file != NULL) {
@@ -111,17 +104,7 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         if (denied)
             return denied;
         NSString *identifier = NSUUID.UUID.UUIDString;
-        NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
-        NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(guest_string(shortcut))];
-        if (clipboard)
-            [query appendString:@"&input=clipboard"];
-        else if (input != nil)
-            [query appendFormat:@"&input=text&text=%@", guest_query_value(input)];
-        [query appendFormat:@"&x-success=%@&x-cancel=%@&x-error=%@",
-                guest_query_value([callback stringByAppendingString:@"success"]),
-                guest_query_value([callback stringByAppendingString:@"cancel"]),
-                guest_query_value([callback stringByAppendingString:@"error"])];
-        NSURL *url = [NSURL URLWithString:[@"shortcuts://x-callback-url/run-shortcut?" stringByAppendingString:query]];
+        NSURL *url = guest_shortcut_url(guest_string(shortcut), input, clipboard, identifier);
 
         TermiosShortcutWait *wait = [TermiosShortcutWait new];
         wait.done = dispatch_semaphore_create(0);
@@ -164,13 +147,11 @@ int guest_shortcut_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             // The result is the shortcut's output, possibly fetched from
             // anywhere: limited in size, and without control characters when
             // it goes to a terminal.
-            NSString *result = wait.result;
-            NSData *bytes = [result dataUsingEncoding:NSUTF8StringEncoding];
-            if (bytes.length > SHORTCUT_RESULT_LIMIT) {
+            // A cut never splits a character, which would lose the whole text.
+            bool cut = false;
+            NSString *result = guest_utf8_prefix(wait.result ?: @"", SHORTCUT_RESULT_LIMIT, &cut);
+            if (cut)
                 dprintf(stderr_fd, "%s: result larger than 1 MiB; printing the first 1 MiB\n", name);
-                result = [[NSString alloc] initWithData:[bytes subdataWithRange:NSMakeRange(0, SHORTCUT_RESULT_LIMIT)]
-                                               encoding:NSUTF8StringEncoding] ?: @"";
-            }
             if (guest_stdout_is_terminal())
                 result = guest_clean_text(result, false, 0);
             if (result.length > 0)

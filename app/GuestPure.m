@@ -454,4 +454,58 @@ enum guest_managed_verdict guest_managed_decision(bool exists, bool regular, uns
     return GUEST_MANAGED_LEAVE;
 }
 
+// --- termios shortcut ---
+
+bool guest_shortcut_parse(int argc, char **argv, struct guest_shortcut_args *args) {
+    __block const char *text = NULL, *file = NULL;
+    __block bool clipboard = false;
+    __block int inputs = 0;
+    __block double seconds = args->seconds;
+    char *positional[argc > 0 ? argc : 1];
+    int count = guest_parse_options(argc, argv, "i:f:w:p", ^bool(char option, const char *value) {
+        switch (option) {
+            case 'i': text = value; inputs++; return true;
+            case 'f': file = value; inputs++; return true;
+            case 'p': clipboard = true; inputs++; return true;
+            case 'w': return guest_parse_timeout(value, &seconds);
+        }
+        return false;
+    }, positional);
+    if (count != 1 || inputs > 1)
+        return false;
+    args->name = positional[0];
+    args->text = text;
+    args->file = file;
+    args->clipboard = clipboard;
+    args->seconds = seconds;
+    return true;
+}
+
+NSURL *guest_shortcut_url(NSString *name, NSString *input, bool clipboard, NSString *identifier) {
+    NSString *callback = [NSString stringWithFormat:@"termios://x-callback/shortcut/%@/", identifier];
+    NSMutableString *query = [NSMutableString stringWithFormat:@"name=%@", guest_query_value(name)];
+    if (clipboard)
+        [query appendString:@"&input=clipboard"];
+    else if (input != nil)
+        [query appendFormat:@"&input=text&text=%@", guest_query_value(input)];
+    [query appendFormat:@"&x-success=%@&x-cancel=%@&x-error=%@",
+            guest_query_value([callback stringByAppendingString:@"success"]),
+            guest_query_value([callback stringByAppendingString:@"cancel"]),
+            guest_query_value([callback stringByAppendingString:@"error"])];
+    return [NSURL URLWithString:[@"shortcuts://x-callback-url/run-shortcut?" stringByAppendingString:query]];
+}
+
+NSString *guest_utf8_prefix(NSString *text, NSUInteger limit, bool *cut) {
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
+    *cut = bytes.length > limit;
+    if (!*cut)
+        return text;
+    const unsigned char *data = bytes.bytes;
+    NSUInteger end = limit;
+    // Back to the first byte of the character the limit falls in.
+    while (end > 0 && (data[end] & 0xc0) == 0x80)
+        end--;
+    return [[NSString alloc] initWithBytes:data length:end encoding:NSUTF8StringEncoding] ?: @"";
+}
+
 #endif
