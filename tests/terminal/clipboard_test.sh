@@ -52,7 +52,8 @@ set)
 		shift 2
 		rm -f "$CLIP/text"
 		if [ $# -gt 0 ]; then cat "$1"; else cat; fi > "$CLIP/image.new" || exit 1
-		head -c 4 "$CLIP/image.new" | grep -q PNG || { rm -f "$CLIP/image.new"; echo "not an image" >&2; exit 2; }
+		magic=$(head -c 4 "$CLIP/image.new" | od -An -tx1 | tr -d ' \n')
+		[ "$magic" = 89504e47 ] || { rm -f "$CLIP/image.new"; echo "not an image" >&2; exit 2; }
 		mv "$CLIP/image.new" "$CLIP/image"
 	else
 		rm -f "$CLIP/image"

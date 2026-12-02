@@ -59,7 +59,7 @@ class CommandTests(unittest.TestCase):
     def test_table_is_read(self):
         names, extra = docs_check.dispatcher_subcommands()
         self.assertIn("info", names)
-        self.assertEqual(extra, {"selftest", "doctor", "help"})
+        self.assertEqual(extra, {"selftest", "doctor", "help", "diff"})
 
     def test_programs_are_found(self):
         programs = docs_check.program_subcommands()
