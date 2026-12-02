@@ -20,6 +20,7 @@
 #import "TerminalCompose.h"
 #import "TerminalSessions.h"
 #import "TerminalBarLayout.h"
+#import "InboundFiles.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -321,6 +322,27 @@ static const NSUInteger kMaximumSessions = 9;
 // line. The shell keeps the session's pid because busybox login execs it.
 // The directory is only used for this; /run/termios is where the session
 // journal mounts its status files.
+//
+// The files are written by the session's first task, which is still root,
+// and read by the login shell, which runs as the user the terminal logs in
+// as. So the directory is root's with mode 1733, like /tmp but not listable:
+// the user can reach and delete its own files and no one else's; each file
+// is made new (never through a name that exists, which could be a link the
+// user planted) and given to that user.
+static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
+    generic_unlinkat(AT_PWD, path.fileSystemRepresentation);
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0600);
+    if (IS_ERR(fd))
+        return (int) PTR_ERR(fd);
+    fd->ops->write(fd, data.bytes, data.length);
+    fd_close(fd);
+    if (uid != 0) {
+        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
+        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+    }
+    return 0;
+}
+
 - (void)writeSessionStartFileForPid:(int)pid {
     NSMutableString *contents = [NSMutableString new];
     for (NSString *variable in self.sessionEnvironment) {
@@ -336,27 +358,28 @@ static const NSUInteger kMaximumSessions = 9;
     self.pendingStartCommand = nil;
     if (contents.length == 0 && command == nil)
         return;
+    int uid = 0, gid = 0;
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+    NSString *home = nil;
+    inbound_default_user(&uid, &gid, &home, NULL);
+#endif
     generic_mkdirat(AT_PWD, "/run", 0755);
-    generic_mkdirat(AT_PWD, "/run/termios-session", 0700);
+    generic_mkdirat(AT_PWD, "/run/termios-session", 01733);
+    struct statbuf info;
+    if (generic_statat(AT_PWD, "/run/termios-session", &info, false) < 0 || (info.mode & S_IFMT) != S_IFDIR)
+        return;
+    generic_setattrat(AT_PWD, "/run/termios-session", make_attr(uid, (uid_t_) 0), false);
+    generic_setattrat(AT_PWD, "/run/termios-session", make_attr(mode, (mode_t_) 01733), false);
     // The command is data for the guest shell: it goes into a file of its
     // own, which the profile runs with sh and removes.
     if (command != nil) {
         NSString *commandPath = [NSString stringWithFormat:@"/run/termios-session/command-%d", pid];
-        struct fd *file = generic_open(commandPath.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
-        if (!IS_ERR(file)) {
-            NSData *text = [[command stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-            file->ops->write(file, text.bytes, text.length);
-            fd_close(file);
+        NSData *text = [[command stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+        if (write_session_file(commandPath, text, uid, gid) == 0)
             [contents appendFormat:@"TERMIOS_START_COMMAND=%@\n", commandPath];
-        }
     }
     NSString *path = [NSString stringWithFormat:@"/run/termios-session/session-%d", pid];
-    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0600);
-    if (IS_ERR(fd))
-        return;
-    NSData *data = [contents dataUsingEncoding:NSUTF8StringEncoding];
-    fd->ops->write(fd, data.bytes, data.length);
-    fd_close(fd);
+    write_session_file(path, [contents dataUsingEncoding:NSUTF8StringEncoding], uid, gid);
 }
 #endif
 
