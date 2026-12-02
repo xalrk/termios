@@ -5,10 +5,10 @@ notification actions, the app coming to the foreground and background tasks.
 None of them can run a guest command directly, and the app is suspended most
 of the time. The job spool turns all of them into one mechanism. Anything that
 wants work done writes a job file into a directory in the guest. A small
-daemon in the guest, `termios-jobd`, picks jobs up whenever the guest is
+daemon in the guest, `termios jobd`, picks jobs up whenever the guest is
 running, runs them under a policy, and writes results that the requester or
-the user reads later. `termios-job` adds, inspects and controls jobs, and
-`termios-service` keeps the daemon (or any other long-running program)
+the user reads later. `termios job` adds, inspects and controls jobs, and
+`termios service` keeps the daemon (or any other long-running program)
 running.
 
 This covers the ground of Termux:Boot, Termux:Tasker, cron and at, for a
@@ -53,7 +53,7 @@ is fragile. Python gives strict JSON parsing, `rename`, `flock`, `select`,
 The program avoids the `subprocess` and `threading` modules and imports little,
 which keeps start-up short under the interpreter.
 
-`termios-service` is POSIX `sh`, because it runs from the login profile every
+`termios service` is POSIX `sh`, because it runs from the login profile every
 time a session opens and has to cost almost nothing there, and because a
 supervisor that waits for one child is simple in `sh`.
 
@@ -95,7 +95,7 @@ The spool is a directory, by default `~/.termios/spool`, with mode 0700:
 | `wake` | A FIFO. Writing a byte wakes the daemon. |
 | `jobd.lock` | Held by the running daemon (single instance). |
 | `spool.lock` | Held briefly around every claim and state change. |
-| `jobd.json` | The running daemon's process ID, start time and watch method. |
+| `jobd.json` | The running daemon's process ID, start time and watch method. The daemon writes the same record to `pointer_file` for the app (see [Finding the spool](#finding-the-spool)). |
 
 Job IDs match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, so an ID is always a single
 path component.
@@ -179,7 +179,7 @@ The daemon tries, in order: `inotifyd` from BusyBox watching `incoming/`
 (used only after a self-test shows that it reports a new file within two
 seconds), then the `wake` FIFO, then plain polling. With `inotifyd` or the FIFO
 the safety poll runs every `poll_interval` seconds (default 30); with polling
-alone every `fallback_poll_interval` seconds (default 5). In the TermiOS guest
+alone every `fallback_poll_interval` seconds (default 5). In the Termios guest
 inotify is a stub that never reports events, so the FIFO is the wake source
 there.
 
@@ -190,10 +190,10 @@ The programs are in `tools/guest/` of this repository. In the guest:
 ```sh
 apk add python3
 install -m 755 termios-jobd termios-job termios-service /usr/local/bin/
-termios-service add jobd -- /usr/local/bin/termios-jobd
-termios-service enable jobd      # start it whenever a session opens
-termios-service start jobd
-termios-job doctor
+termios service add jobd -- /usr/local/bin/termios-jobd
+termios service enable jobd      # start it whenever a session opens
+termios service start jobd
+termios job doctor
 ```
 
 `termios-job` loads `termios-jobd` from its own directory or from
@@ -237,10 +237,10 @@ termios-job doctor
 | `schedule` | see [Schedules and catch-up](#schedules-and-catch-up) | Makes the job recurring: `{"every": SECONDS}` (at least 60) with an optional `anchor` time, or `{"cron": "M H DOM MON DOW", "tz": "local" or "utc"}`, plus `catch_up`, `grace`, `max_catch_up` and `overlap` (`skip` or `queue`). |
 | `class` | `[a-z0-9][a-z0-9_-]{0,31}` | Concurrency class; default `default`. |
 | `origin` | text, 200 bytes, no control characters | Who asked for the job. Logged; never trusted. |
-| `source` | `guest` or `app` | `app` marks a job written by the TermiOS app (see [App-side contract](#app-side-contract)). |
+| `source` | `guest` or `app` | `app` marks a job written by the Termios app (see [App-side contract](#app-side-contract)). |
 | `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. |
 | `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. |
-| `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios-job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
+| `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
 | `limits` | `cpu`, `as`, `data`, `stack`, `fsize`, `nofile`, `nproc`, `core` | Soft resource limits, set with `setrlimit`. |
 | `nice` | 0 to 19 | Scheduling priority. |
 | `log_max` | bytes | Size of each log before rotation; default `log_max` (1 MiB), at most `log_max_limit`. |
@@ -270,31 +270,31 @@ it, so its presence means the job is finished.
 | `interrupts`, `suspended_s` | Totals over the attempts. |
 | `origin`, `source`, `label`, `accepted`, `finished`, `slot` | As submitted; times in UTC. |
 | `logs` | Paths of the standard output and error logs. |
-| `duplicate_of`, `submitted_id`, `previous` | For duplicates, for rejected files whose ID was taken, and for jobs run again with `termios-job retry`. |
+| `duplicate_of`, `submitted_id`, `previous` | For duplicates, for rejected files whose ID was taken, and for jobs run again with `termios job retry`. |
 
 ## Commands
 
-### termios-job
+### termios job
 
 ```sh
-termios-job add [OPTIONS] [--] PROGRAM [ARG...]
-termios-job add [OPTIONS] --script FILE
-termios-job add [OPTIONS] --template NAME
-termios-job add --file JOB.json        # or --file - for standard input
-termios-job list [--state STATES] [--json]
-termios-job status ID [--json]
-termios-job logs ID [--stderr|--all] [-f]
-termios-job cancel ID
-termios-job retry ID
-termios-job wait ID [--timeout D]
-termios-job schedule list [--json]
-termios-job schedule add NAME (--every D | --cron SPEC [--utc]) [OPTIONS] [--] PROGRAM [ARG...]
-termios-job schedule show NAME
-termios-job schedule remove NAME
-termios-job template list | show NAME | remove NAME
-termios-job template add NAME [OPTIONS] [--] PROGRAM [ARG...]
-termios-job clean [--older-than DAYS] [--all] [--dry-run]
-termios-job doctor [--json]
+termios job add [OPTIONS] [--] PROGRAM [ARG...]
+termios job add [OPTIONS] --script FILE
+termios job add [OPTIONS] --template NAME
+termios job add --file JOB.json        # or --file - for standard input
+termios job list [--state STATES] [--json]
+termios job status ID [--json]
+termios job logs ID [--stderr|--all] [-f]
+termios job cancel ID
+termios job retry ID
+termios job wait ID [--timeout D]
+termios job schedule list [--json]
+termios job schedule add NAME (--every D | --cron SPEC [--utc]) [OPTIONS] [--] PROGRAM [ARG...]
+termios job schedule show NAME
+termios job schedule remove NAME
+termios job template list | show NAME | remove NAME
+termios job template add NAME [OPTIONS] [--] PROGRAM [ARG...]
+termios job clean [--older-than DAYS] [--all] [--dry-run]
+termios job doctor [--json]
 ```
 
 `add` prints the new job's ID. Its options map to the job fields: `--id`,
@@ -329,11 +329,11 @@ a second.
 | 7 | No such job. |
 | 8 | Wrong state for the request, such as cancelling a finished job. |
 
-### termios-jobd
+### termios jobd
 
 ```sh
-termios-jobd [--spool DIR] [--config FILE] [--once] [--verbose]
-termios-jobd --check [--config FILE]
+termios jobd [--spool DIR] [--config FILE] [--once] [--verbose]
+termios jobd --check [--config FILE]
 ```
 
 Without `--once` the daemon runs until `SIGTERM` or `SIGINT`. It then stops
@@ -355,7 +355,7 @@ seconds added to both clocks; the tests use it to simulate suspensions.
 
 `~/.termios/jobs.conf` holds `key = value` lines; `#` starts a comment.
 Unknown keys and invalid values stop the daemon with an error, so a typing
-mistake never leaves a policy silently unapplied. `termios-jobd --check`
+mistake never leaves a policy silently unapplied. `termios jobd --check`
 validates the file.
 
 | Key | Default | Meaning |
@@ -384,22 +384,25 @@ validates the file.
 | `notify_per_hour` | 30 | Notifications posted per hour at most. |
 | `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. |
 | `app_gap_log` | `/run/termios/gaps.log` | The app's suspension log, read when present. |
-| `pointer_file` | `/run/termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. |
+| `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | `PATH` for jobs and for finding programs. |
 | `spool`, `templates` | `~/.termios/spool`, `~/.termios/jobs.d` | Locations. |
 
 ## App-side contract
 
-This section specifies what the TermiOS app writes when an iOS trigger (a
+This section specifies what the Termios app writes when an iOS trigger (a
 Shortcuts automation, an App Intent, a notification action, a background task)
 asks for guest work, and what the daemon then guarantees. The app side is
 separate work; it should sit behind the app's own permission settings.
 
 ### Finding the spool
 
-1. Read `/run/termios/jobd.json` through the guest filesystem. When it parses,
-   has `"format": "termios-jobd-status/1"` and its `pid` is a live guest
-   process, use its `spool`, `wake` and `uid`.
+1. Read `/root/.termios/jobd.json` (for sessions that run as another user,
+   `.termios/jobd.json` in that user's home) through the guest filesystem. When
+   it parses, has `"format": "termios-jobd-status/1"` and its `pid` is a live
+   guest process whose command line contains `termios-jobd` (the file outlives
+   a daemon that was killed, and process IDs are reused after the app
+   restarts), use its `spool`, `wake` and `uid`.
 2. Otherwise use `/root/.termios/spool` with uid 0. If that directory does not
    exist, the app may create it and its `incoming` directory with mode 0700 and
    owner uid 0; the job then waits until the daemon first starts.
@@ -460,7 +463,7 @@ The content is a UTF-8 JSON object of at most 64 KiB:
 An App Intent has about 30 seconds: it can write the job, wake the daemon,
 poll for the result for a few seconds, and otherwise return "queued as ID".
 To cancel, the app creates `running/ID.cancel` for a running job, or runs
-`termios-job cancel ID` in the guest.
+`termios job cancel ID` in the guest.
 
 ### What the daemon guarantees
 
@@ -516,17 +519,17 @@ against code running in the app itself.
 
 ## Services
 
-`termios-service` keeps long-running programs going in a guest without an init
+`termios service` keeps long-running programs going in a guest without an init
 system: the job daemon, an SSH server or any other command.
 
 ```sh
-termios-service add NAME [--restart always|on-failure|no] [--cwd DIR] [--env NAME=VALUE]...
+termios service add NAME [--restart always|on-failure|no] [--cwd DIR] [--env NAME=VALUE]...
                 [--backoff-min S] [--backoff-max S] [--stop-timeout S] [--log-max BYTES]
                 [--replace] -- PROGRAM [ARG...]
-termios-service start|stop|restart|status|enable|disable|logs|remove NAME
-termios-service list
-termios-service autostart
-termios-service hook install|remove|status
+termios service start|stop|restart|status|enable|disable|logs|remove NAME
+termios service list
+termios service autostart
+termios service hook install|remove|status
 ```
 
 Each service is a directory `~/.termios/services/NAME/` with the command (one
@@ -543,15 +546,20 @@ restarts.
 
 `enable` marks a service for `autostart` and installs a profile hook (in
 `/etc/profile.d/termios-service.sh` when writable, otherwise in
-`~/.profile`) that runs `termios-service autostart` when a login shell starts.
-TermiOS opens login shells, so enabled services start with the first session
-after the app launches. Concurrent sessions start each service once.
+`~/.profile`) that runs `termios service autostart` when a login shell starts.
+Termios opens login shells, so enabled services start with the first session
+after the app launches. Concurrent sessions start each service once: a
+supervisor holds an exclusive `flock` on the service's `run.lock` for as long as
+it runs, and a second supervisor exits at once. The kernel releases the lock
+when the supervisor exits or is killed, so a crash never leaves a service
+unable to start. Without a `flock` program (BusyBox and util-linux both have
+one) a lock directory around the start is used instead.
 
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at
 `--log-max` bytes (1 MiB) when the program starts or restarts.
 
-## In the TermiOS guest
+## In the Termios guest
 
 The workflow `.github/workflows/job-spool-tests.yml` runs the tests natively
 and inside the guest, under the interpreter, with the command-line build on
@@ -563,8 +571,8 @@ measures the idle cost.
 | Measurement in the guest | Result |
 |---|---|
 | `apk add python3` | 16 s, 51 MiB with dependencies |
-| `termios-job --version`, `add`, `list` | 2 to 3 s each |
-| `termios-jobd --once` with one job | 4 s |
+| `termios job --version`, `add`, `list` | 2 to 3 s each |
+| `termios jobd --once` with one job | 4 s |
 | Host CPU time of the emulator over 120 s with the daemon idle (start-up excluded) | 0.01 to 0.02 s with the default settings (FIFO wake, 30 s safety poll); 0.05 s when polling every 5 s or with one hourly schedule; 0.00 s for an idle guest without the daemon |
 
 The emulated kernel differs from Linux in these points, and the spool handles
@@ -582,13 +590,13 @@ each:
 ### Nightly repository sync
 
 ```sh
-termios-job schedule add nightly-sync --cron '0 3 * * *' --timeout 30m \
+termios job schedule add nightly-sync --cron '0 3 * * *' --timeout 30m \
   --retry 2 --retry-delay 10m --notify failure --class net \
   -- git -C /root/src/app pull --ff-only
 ```
 
-If the phone spends the night with TermiOS suspended, the 03:00 slot is
-missed; the run happens once when TermiOS is next opened, and the result
+If the phone spends the night with Termios suspended, the 03:00 slot is
+missed; the run happens once when Termios is next opened, and the result
 records how long the guest was frozen.
 
 ### Run the tests when the phone is on the charger
@@ -599,13 +607,13 @@ The guest side is a schedule with a condition:
 cat > /root/bin/on-charger.sh <<'SH'
 termios info | grep -Eq '"battery_state": *"(charging|full)"'
 SH
-termios-job schedule add charger-tests --every 6h --catch-up once \
+termios job schedule add charger-tests --every 6h --catch-up once \
   --condition-script /root/bin/on-charger.sh --condition-recheck 15m \
   --notify always --timeout 1h --cwd /root/src/app -- make test
 ```
 
 The phone side is a Shortcuts personal automation: When *Charger* is
-*Connected*, *Open App* TermiOS, with *Run Immediately*. Opening the app
+*Connected*, *Open App* Termios, with *Run Immediately*. Opening the app
 resumes the guest; the daemon sees the suspension, runs the missed slot once,
 and the condition confirms that the phone is charging. The job wraps itself in
 `termios-busy` when that command exists, so the app stays awake while the tests
@@ -614,10 +622,10 @@ run.
 ### A long build with a notification
 
 ```sh
-id=$(termios-job add --label "release build" --notify always --timeout 3h \
+id=$(termios job add --label "release build" --notify always --timeout 3h \
        --cwd /root/src/app -- make -j2 release)
-termios-job logs "$id" -f
-termios-job wait "$id" && echo built
+termios job logs "$id" -f
+termios job wait "$id" && echo built
 ```
 
 The build continues when the terminal is closed. The notification arrives when

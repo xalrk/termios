@@ -1,7 +1,7 @@
 # Reports how the kernel under the job spool behaves for the facilities the
 # daemon relies on: rename and link atomicity, flock, FIFOs, inotify, timers,
 # signals, process groups and resource limits. Prints one JSON object per
-# check and a summary. Run natively and inside the TermiOS guest; differences
+# check and a summary. Run natively and inside the Termios guest; differences
 # point at emulator gaps. Standard library only.
 #
 #   python3 -I probe_platform.py [WORK_DIR]

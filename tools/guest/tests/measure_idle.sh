@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures the host CPU time the emulator uses while the guest is idle, with
-# and without termios-jobd, on an AArch64 Linux host with the command-line
+# and without termios jobd, on an AArch64 Linux host with the command-line
 # build. Prints one JSON object per case.
 #
 #   measure_idle.sh ISH FAKEFS [SECONDS]
@@ -51,9 +51,9 @@ prepare='rm -rf /tmp/idle && mkdir -p /tmp/idle && chmod 700 /tmp/idle'
 export_env='export TERMIOS_SPOOL=/tmp/idle/spool TERMIOS_JOBS_CONF=/tmp/idle/jobs.conf HOME=/root'
 
 measure "guest idle (sleep only)" "sleep 100000"
-measure "termios-jobd, default settings" \
+measure "termios jobd, default settings" \
     "$prepare && printf 'pointer_file =\n' > /tmp/idle/jobs.conf && $export_env && (python3 -I /opt/jobspool/termios-jobd &) ; sleep 100000"
-measure "termios-jobd, one hourly schedule" \
+measure "termios jobd, one hourly schedule" \
     "$prepare && printf 'pointer_file =\n' > /tmp/idle/jobs.conf && $export_env && python3 -I /opt/jobspool/termios-job schedule add hourly --every 1h -- true >/dev/null && (python3 -I /opt/jobspool/termios-jobd &) ; sleep 100000"
-measure "termios-jobd, polling every 5 s (no wake FIFO)" \
+measure "termios jobd, polling every 5 s (no wake FIFO)" \
     "$prepare && printf 'pointer_file =\nwatch = poll\n' > /tmp/idle/jobs.conf && $export_env && (python3 -I /opt/jobspool/termios-jobd &) ; sleep 100000"

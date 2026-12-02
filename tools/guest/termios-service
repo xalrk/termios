@@ -1,16 +1,16 @@
 #!/bin/sh
-# termios-service: start, stop and supervise simple user services in a guest
+# termios service: start, stop and supervise simple user services in a guest
 # without an init system. POSIX sh; runs under BusyBox ash and dash.
 # See docs/JOB_SPOOL.md, section "Services".
 #
-# This file is part of TermiOS and is distributed under the GNU General Public
+# This file is part of Termios and is distributed under the GNU General Public
 # License version 3 with the additional terms in LICENSE.IOS.
 
 set -u
 
 usage() {
     cat <<'EOF'
-usage: termios-service COMMAND [NAME] [OPTIONS]
+usage: termios service COMMAND [NAME] [OPTIONS]
 
   add NAME [--restart always|on-failure|no] [--cwd DIR] [--env NAME=VALUE]...
       [--backoff-min S] [--backoff-max S] [--stop-timeout S] [--log-max BYTES]
@@ -40,7 +40,7 @@ case $0 in
 esac
 
 say() { printf '%s\n' "$*"; }
-err() { printf 'termios-service: %s\n' "$*" >&2; }
+err() { printf 'termios service: %s\n' "$*" >&2; }
 die() { err "$2"; exit "$1"; }
 
 valid_name() {
@@ -174,7 +174,7 @@ supervise() {
         started=$(now)
         last_start=$(stamp)
         write_state
-        say "termios-service: $name starting at $last_start" >>"$dir/log"
+        say "termios service: $name starting at $last_start" >>"$dir/log"
         (cd "$cwd" && exec env "$@") </dev/null >>"$dir/log" 2>&1 9>&- &
         child=$!
         echo "$child" >"$dir/child.pid"
@@ -187,7 +187,7 @@ supervise() {
                 i=$((i + 1))
             done
             if kill -0 "$child" 2>/dev/null; then
-                say "termios-service: $name did not stop in $stop_timeout s; sending SIGKILL" >>"$dir/log"
+                say "termios service: $name did not stop in $stop_timeout s; sending SIGKILL" >>"$dir/log"
                 kill -KILL "$child" 2>/dev/null
             fi
             wait "$child" 2>/dev/null
@@ -197,7 +197,7 @@ supervise() {
         last_exit=$status
         last_exit_time=$(stamp)
         write_state
-        say "termios-service: $name exited with status $status at $last_exit_time" >>"$dir/log"
+        say "termios service: $name exited with status $status at $last_exit_time" >>"$dir/log"
         [ "$stopping" = 1 ] && break
         case $restart in
             no) break ;;
@@ -206,7 +206,7 @@ supervise() {
         if [ $(($(now) - started)) -ge 60 ]; then
             backoff=$backoff_min
         fi
-        say "termios-service: $name restarting in $backoff s" >>"$dir/log"
+        say "termios service: $name restarting in $backoff s" >>"$dir/log"
         child=
         sleep "$backoff" 9>&- &
         sleeper=$!
@@ -218,7 +218,7 @@ supervise() {
         [ "$backoff" -gt "$backoff_max" ] && backoff=$backoff_max
     done
     rm -f "$dir/supervisor.pid"
-    say "termios-service: $name supervisor stopped at $(stamp)" >>"$dir/log"
+    say "termios service: $name supervisor stopped at $(stamp)" >>"$dir/log"
     exit 0
 }
 
@@ -469,7 +469,7 @@ hook_target() {
 
 hook_text() {
     say "# >>> termios-service >>>"
-    say "# Start enabled user services (termios-service enable NAME) when a session opens."
+    say "# Start enabled user services (termios service enable NAME) when a session opens."
     say "if command -v termios-service >/dev/null 2>&1; then termios-service autostart >/dev/null 2>&1; fi"
     say "# <<< termios-service <<<"
 }
@@ -500,7 +500,7 @@ cmd_hook() {
             say "hook not installed (would go to $target)"
             return 3
             ;;
-        *) die 2 "usage: termios-service hook install|remove|status" ;;
+        *) die 2 "usage: termios service hook install|remove|status" ;;
     esac
 }
 

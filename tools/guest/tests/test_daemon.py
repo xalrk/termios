@@ -1,4 +1,4 @@
-# End-to-end tests of termios-jobd and termios-job, run as separate processes.
+# End-to-end tests of termios jobd and termios job, run as separate processes.
 
 import json
 import os
@@ -265,7 +265,7 @@ class Recovery(SpoolTest):
         p = subprocess.run([PY, "-I", self.jobd_path()], env=self.env, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=scaled(60))
         self.assertEqual(p.returncode, 3, p.stderr)
-        self.assertIn(b"another termios-jobd", p.stderr)
+        self.assertIn(b"another termios jobd", p.stderr)
 
     def jobd_path(self):
         from helpers import JOBD

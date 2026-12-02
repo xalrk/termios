@@ -1,5 +1,5 @@
-# Tests of termios-service, run with /bin/sh (dash on Ubuntu, BusyBox ash in
-# the TermiOS guest).
+# Tests of termios service, run with /bin/sh (dash on Ubuntu, BusyBox ash in
+# the Termios guest).
 
 import os
 import subprocess
@@ -21,7 +21,7 @@ class Service(SpoolTest):
         p = subprocess.run([SH, SERVICE] + list(args), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=scaled(120))
         if expect is not None and p.returncode != expect:
-            self.fail("termios-service %s exited %d, expected %d\n%s%s" % (
+            self.fail("termios service %s exited %d, expected %d\n%s%s" % (
                 " ".join(args), p.returncode, expect, p.stdout.decode(), p.stderr.decode()))
         return p.stdout.decode()
 
@@ -201,7 +201,7 @@ class Service(SpoolTest):
         from helpers import JOBD, PY
         self.svc("add", "jobd", "--", PY, "-I", JOBD)
         self.svc("start", "jobd")
-        self.wait_until(lambda: self.status_file() is not None, scaled(30), "termios-jobd did not start")
+        self.wait_until(lambda: self.status_file() is not None, scaled(30), "termios jobd did not start")
         jid = self.add("--", "true")
         self.wait_finished(jid)
         self.svc("stop", "jobd")

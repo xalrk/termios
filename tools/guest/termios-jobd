@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
-# termios-jobd: the job spool daemon for the TermiOS guest, and the library
-# behind termios-job. Python 3 standard library only. See docs/JOB_SPOOL.md.
+# termios jobd: the job spool daemon for the Termios guest, and the library
+# behind termios job. Python 3 standard library only. See docs/JOB_SPOOL.md.
 #
-# This file is part of TermiOS and is distributed under the GNU General Public
+# This file is part of Termios and is distributed under the GNU General Public
 # License version 3 with the additional terms in LICENSE.IOS.
 
 import calendar
@@ -308,7 +308,7 @@ def proc_stat_ids(pid):
 
 def same_process(pid, start_ticks, cmd_hex, orphan=False):
     """Whether pid is still the process recorded earlier. Uses the start time
-    when it is known (non-zero), otherwise the command line. The TermiOS
+    when it is known (non-zero), otherwise the command line. The Termios
     emulator reports a start time of 0 for every process, and a job that
     execs changes its command line, so for an orphaned job (orphan=True) a
     process that still leads its own session and process group and whose
@@ -979,7 +979,7 @@ class Spool:
             os.close(fd)
             return None
         except PermissionError:
-            # flock(2) never fails with EPERM on Linux. The TermiOS emulator's
+            # flock(2) never fails with EPERM on Linux. The Termios emulator's
             # realfs_flock returns the host's -1 instead of -errno, which the
             # guest sees as EPERM, for a lock held elsewhere (EWOULDBLOCK).
             if blocking:
@@ -1500,12 +1500,12 @@ class Daemon:
             fd = self.spool.lock_fd("jobd.lock", blocking=False)
             if fd is None:
                 info = self.spool.status_info() or {}
-                raise JobError("another termios-jobd (pid %s) is running on %s" % (info.get("pid", "?"), self.spool.root), EXIT_RUNNING)
+                raise JobError("another termios jobd (pid %s) is running on %s" % (info.get("pid", "?"), self.spool.root), EXIT_RUNNING)
             if not self.spool.flock_ok:
                 other = self.spool.daemon_pid()
                 if other and other != os.getpid():
                     os.close(fd)
-                    raise JobError("another termios-jobd (pid %d) is running on %s" % (other, self.spool.root), EXIT_RUNNING)
+                    raise JobError("another termios jobd (pid %d) is running on %s" % (other, self.spool.root), EXIT_RUNNING)
             self.lock_fd = fd
         r, w = os.pipe()
         set_nonblocking(r)
@@ -2147,9 +2147,9 @@ class Daemon:
             run.out = LogSink(self.spool.p("logs", jid + ".out"), cap)
             run.err = LogSink(self.spool.p("logs", jid + ".err"), cap)
             if phase == "condition":
-                run.err.write(("termios-jobd: checking condition at %s\n" % iso(now_w)).encode())
+                run.err.write(("termios jobd: checking condition at %s\n" % iso(now_w)).encode())
             elif attempt > 1 or st.get("interrupts") or st.get("previous"):
-                run.err.write(("termios-jobd: attempt %d started at %s\n" % (attempt, iso(now_w))).encode())
+                run.err.write(("termios jobd: attempt %d started at %s\n" % (attempt, iso(now_w))).encode())
             pid, out, err = spawn(path, argv, self.job_env(run, attempt), cwd, stdin,
                                   spec.get("limits") if phase == "main" else None,
                                   spec.get("nice", 0) if phase == "main" else 0)
@@ -2158,7 +2158,7 @@ class Daemon:
             if run.out:
                 run.out.close()
             if run.err:
-                run.err.write(("termios-jobd: could not start: %s\n" % reason).encode())
+                run.err.write(("termios jobd: could not start: %s\n" % reason).encode())
                 run.err.close()
             self.finish_unstarted(run, reason, isinstance(e, PolicyError))
             return
@@ -2796,9 +2796,9 @@ def clean_finished(spool, before, keep_max=None, dry_run=False, places=("done", 
 # --------------------------------------------------------------------------
 # Daemon entry point
 
-DAEMON_USAGE = """usage: termios-jobd [--spool DIR] [--config FILE] [--once] [--verbose]
-       termios-jobd --check [--config FILE]
-       termios-jobd --version
+DAEMON_USAGE = """usage: termios jobd [--spool DIR] [--config FILE] [--once] [--verbose]
+       termios jobd --check [--config FILE]
+       termios jobd --version
 
 Runs jobs from the job spool (default ~/.termios/spool). See docs/JOB_SPOOL.md.
 
@@ -2826,7 +2826,7 @@ def daemon_main(args):
             sys.stdout.write(DAEMON_USAGE)
             return EXIT_OK
         if a == "--version":
-            print("termios-jobd %s (%s)" % (VERSION, JOB_FORMAT))
+            print("termios jobd %s (%s)" % (VERSION, JOB_FORMAT))
             return EXIT_OK
         if a in ("--spool", "--config") and i + 1 < len(args):
             if a == "--spool":
@@ -2848,17 +2848,17 @@ def daemon_main(args):
         elif a == "--no-instance-lock":
             lock = False
         else:
-            sys.stderr.write("termios-jobd: unknown argument %s\n%s" % (shorten(a), DAEMON_USAGE))
+            sys.stderr.write("termios jobd: unknown argument %s\n%s" % (shorten(a), DAEMON_USAGE))
             return EXIT_USAGE
         i += 1
     config_path = config_path or default_config_path()
     try:
         config = Config(config_path)
     except JobError as e:
-        sys.stderr.write("termios-jobd: %s\n" % e.reason)
+        sys.stderr.write("termios jobd: %s\n" % e.reason)
         return EXIT_USAGE
     if check:
-        print("termios-jobd: %s is valid" % config_path if config.exists else "termios-jobd: no %s; defaults apply" % config_path)
+        print("termios jobd: %s is valid" % config_path if config.exists else "termios jobd: no %s; defaults apply" % config_path)
         return EXIT_OK
     spool = Spool(resolve_spool_path(spool_opt, config), config)
     os.umask(os.umask(0o077) | 0o022)
@@ -2866,7 +2866,7 @@ def daemon_main(args):
     try:
         daemon.start()
     except JobError as e:
-        sys.stderr.write("termios-jobd: %s\n" % e.reason)
+        sys.stderr.write("termios jobd: %s\n" % e.reason)
         return e.code
     try:
         daemon.loop()
@@ -2876,9 +2876,9 @@ def daemon_main(args):
 
 
 # --------------------------------------------------------------------------
-# termios-job: the command-line client
+# termios job: the command-line client
 
-JOB_USAGE = """usage: termios-job [--spool DIR] [--config FILE] COMMAND [ARGS]
+JOB_USAGE = """usage: termios job [--spool DIR] [--config FILE] COMMAND [ARGS]
 
 Commands:
   add [OPTIONS] [--] PROGRAM [ARG...]   queue a job; prints its ID
@@ -3088,7 +3088,7 @@ def job_from_options(o, rest, clock, template=False, schedule_name=None):
         sched["overlap"] = o["--overlap"]
     if sched:
         if not schedule_name:
-            raise JobError("--every, --cron and other schedule options belong to termios-job schedule add")
+            raise JobError("--every, --cron and other schedule options belong to termios job schedule add")
         job["schedule"] = sched
     elif schedule_name:
         raise JobError("schedule add needs --every or --cron")
@@ -3112,7 +3112,7 @@ class Cli:
 
     def need_spool(self):
         if not os.path.isdir(self.spool.root):
-            raise JobError("no spool at %s (termios-job add or termios-jobd creates it)" % self.spool.root, EXIT_NOT_FOUND)
+            raise JobError("no spool at %s (termios job add or termios jobd creates it)" % self.spool.root, EXIT_NOT_FOUND)
         self.spool.ensure(create=False)
 
     # ---- add
@@ -3138,7 +3138,7 @@ class Cli:
         if key:
             owner = self.claim_key(key, job["id"])
             if owner != job["id"]:
-                sys.stderr.write("termios-job: key %s already belongs to job %s\n" % (key, owner))
+                sys.stderr.write("termios job: key %s already belongs to job %s\n" % (key, owner))
                 self.out(owner)
                 return self.after_add(owner, o)
         if schedule_name:
@@ -3241,7 +3241,7 @@ class Cli:
     def cmd_status(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if len(rest) != 1:
-            raise JobError("usage: termios-job status ID [--json]")
+            raise JobError("usage: termios job status ID [--json]")
         self.need_spool()
         info = self.status_of(rest[0])
         if "--json" in o:
@@ -3269,7 +3269,7 @@ class Cli:
     def cmd_list(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if rest:
-            raise JobError("usage: termios-job list [--state STATES] [--json]")
+            raise JobError("usage: termios job list [--state STATES] [--json]")
         if not os.path.isdir(self.spool.root):
             if "--json" in o:
                 self.json_out([])
@@ -3316,7 +3316,7 @@ class Cli:
     def cmd_logs(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if len(rest) != 1:
-            raise JobError("usage: termios-job logs ID [--stderr|--all] [-f]")
+            raise JobError("usage: termios job logs ID [--stderr|--all] [-f]")
         jid = rest[0]
         if not ID_RE.match(jid):
             raise JobError("invalid job ID")
@@ -3382,7 +3382,7 @@ class Cli:
     def cmd_cancel(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if len(rest) != 1:
-            raise JobError("usage: termios-job cancel ID")
+            raise JobError("usage: termios job cancel ID")
         jid = rest[0]
         self.need_spool()
         with self.spool.locked():
@@ -3398,7 +3398,7 @@ class Cli:
                 os.close(fd)
                 self.spool.audit("cancel-requested", id=jid, by="termios-job")
             elif place == "scheduled":
-                raise JobError("%s is a recurring job; use termios-job schedule remove %s" % (jid, jid), EXIT_STATE)
+                raise JobError("%s is a recurring job; use termios job schedule remove %s" % (jid, jid), EXIT_STATE)
             else:
                 raise JobError("job %s has already finished" % jid, EXIT_STATE)
         self.spool.wake()
@@ -3408,7 +3408,7 @@ class Cli:
     def cmd_retry(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if len(rest) != 1:
-            raise JobError("usage: termios-job retry ID")
+            raise JobError("usage: termios job retry ID")
         jid = rest[0]
         self.need_spool()
         with self.spool.locked():
@@ -3448,7 +3448,7 @@ class Cli:
                 res = self.spool.result(jid) or {}
                 state = res.get("state", "failed")
                 if not quiet:
-                    sys.stderr.write("termios-job: %s %s%s\n" % (jid, state, ": " + clean_text(res["reason"], 200) if res.get("reason") else ""))
+                    sys.stderr.write("termios job: %s %s%s\n" % (jid, state, ": " + clean_text(res["reason"], 200) if res.get("reason") else ""))
                 return EXIT_OK if state == "succeeded" else EXIT_FAILED
             if place == "scheduled":
                 raise JobError("%s is a recurring job" % jid, EXIT_STATE)
@@ -3462,7 +3462,7 @@ class Cli:
             seen = True
             if deadline is not None and time.monotonic() >= deadline:
                 if not quiet:
-                    sys.stderr.write("termios-job: %s is still %s\n" % (jid, place))
+                    sys.stderr.write("termios job: %s is still %s\n" % (jid, place))
                 return EXIT_TIMEOUT
             sleep = interval if deadline is None else max(0.05, min(interval, deadline - time.monotonic()))
             time.sleep(sleep)
@@ -3470,7 +3470,7 @@ class Cli:
     def cmd_wait(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if len(rest) != 1:
-            raise JobError("usage: termios-job wait ID [--timeout D]")
+            raise JobError("usage: termios job wait ID [--timeout D]")
         self.need_spool()
         t = parse_duration(o["--timeout"], "--timeout") if "--timeout" in o else None
         iv = parse_duration(o["--interval"], "--interval") if "--interval" in o else 1.0
@@ -3488,17 +3488,17 @@ class Cli:
 
     def cmd_schedule(self, args):
         if not args:
-            raise JobError("usage: termios-job schedule list|add|show|remove")
+            raise JobError("usage: termios job schedule list|add|show|remove")
         sub, args = args[0], args[1:]
         if sub == "add":
             if not args or args[0].startswith("-"):
-                raise JobError("usage: termios-job schedule add NAME (--every D | --cron SPEC) [OPTIONS] [--] PROGRAM [ARG...]")
+                raise JobError("usage: termios job schedule add NAME (--every D | --cron SPEC) [OPTIONS] [--] PROGRAM [ARG...]")
             if not NAME_RE.match(args[0]):
                 raise JobError("schedule names are up to 40 letters, digits, - and _")
             return self.cmd_add(args[1:], schedule_name=args[0])
         if sub == "remove":
             if len(args) != 1:
-                raise JobError("usage: termios-job schedule remove NAME")
+                raise JobError("usage: termios job schedule remove NAME")
             self.need_spool()
             with self.spool.locked():
                 found = self.remove_schedule(args[0])
@@ -3513,7 +3513,7 @@ class Cli:
             return EXIT_OK
         if sub == "show":
             if len(args) < 1:
-                raise JobError("usage: termios-job schedule show NAME")
+                raise JobError("usage: termios job schedule show NAME")
             self.need_spool()
             info = self.status_of(args[0])
             if info["state"] not in ("scheduled", "schedule-pending"):
@@ -3559,7 +3559,7 @@ class Cli:
 
     def cmd_template(self, args):
         if not args:
-            raise JobError("usage: termios-job template list|add|show|remove")
+            raise JobError("usage: termios job template list|add|show|remove")
         sub, args = args[0], args[1:]
         d = templates_dir(self.config)
         if sub == "list":
@@ -3574,7 +3574,7 @@ class Cli:
                     self.out("%-24s (invalid: %s)" % (n, e.reason))
             return EXIT_OK
         if not args or not NAME_RE.match(args[0]):
-            raise JobError("usage: termios-job template %s NAME ..." % sub)
+            raise JobError("usage: termios job template %s NAME ..." % sub)
         name, args = args[0], args[1:]
         path = os.path.join(d, name + ".json")
         if sub == "show":
@@ -3601,7 +3601,7 @@ class Cli:
     def cmd_clean(self, args):
         o, rest = parse_opts(args, interspersed=True)
         if rest:
-            raise JobError("usage: termios-job clean [--older-than DAYS] [--all] [--dry-run]")
+            raise JobError("usage: termios job clean [--older-than DAYS] [--all] [--dry-run]")
         self.need_spool()
         if "--all" in o:
             before = float("inf")
@@ -3659,7 +3659,7 @@ class Cli:
             if pid:
                 add("ok", "daemon", "running, pid %d, since %s, watching with %s" % (pid, info.get("started"), info.get("watch")))
             else:
-                add("warn", "daemon", "not running; start it with termios-service start jobd or termios-jobd")
+                add("warn", "daemon", "not running; start it with termios service start jobd or termios jobd")
             counts = {}
             for place in ("incoming", "running", "done", "failed", "scheduled"):
                 try:
@@ -3707,7 +3707,7 @@ def cli_main(args):
         name, eq, value = a.partition("=")
         if not eq:
             if len(args) < 2:
-                sys.stderr.write("termios-job: %s needs a value\n" % a)
+                sys.stderr.write("termios job: %s needs a value\n" % a)
                 return EXIT_USAGE
             value = args[1]
             args = args[2:]
@@ -3721,23 +3721,23 @@ def cli_main(args):
         sys.stdout.write(JOB_USAGE)
         return EXIT_OK if args else EXIT_USAGE
     if args[0] == "--version":
-        print("termios-job %s (%s)" % (VERSION, JOB_FORMAT))
+        print("termios job %s (%s)" % (VERSION, JOB_FORMAT))
         return EXIT_OK
     cmd, rest = args[0], args[1:]
     handlers = ("add", "list", "status", "logs", "cancel", "retry", "wait", "schedule", "template", "clean", "doctor")
     if cmd not in handlers:
-        sys.stderr.write("termios-job: unknown command %s\n%s" % (shorten(cmd), JOB_USAGE))
+        sys.stderr.write("termios job: unknown command %s\n%s" % (shorten(cmd), JOB_USAGE))
         return EXIT_USAGE
     try:
         cli = Cli(spool_opt, config_path)
         return getattr(cli, "cmd_" + cmd)(rest)
     except JobError as e:
-        sys.stderr.write("termios-job: %s\n" % e.reason)
+        sys.stderr.write("termios job: %s\n" % e.reason)
         return e.code
     except BrokenPipeError:
         return EXIT_OK
     except OSError as e:
-        sys.stderr.write("termios-job: %s\n" % e)
+        sys.stderr.write("termios job: %s\n" % e)
         return EXIT_FAILED
 
 

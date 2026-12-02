@@ -1,7 +1,7 @@
 # Shared helpers for the job spool tests. Standard library only.
 #
 # JOBSPOOL_TEST_SCALE multiplies every wait and deadline (default 1); the run
-# inside the TermiOS guest sets it higher because the interpreter is slower.
+# inside the Termios guest sets it higher because the interpreter is slower.
 
 import importlib.machinery
 import importlib.util
@@ -143,7 +143,7 @@ class SpoolTest(unittest.TestCase):
         p = subprocess.run([PY, "-I", JOB] + list(args), env=self.env, input=stdin, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout or scaled(60))
         if expect is not None and p.returncode != expect:
-            self.fail("termios-job %s exited %d, expected %d\nstdout: %s\nstderr: %s" % (
+            self.fail("termios job %s exited %d, expected %d\nstdout: %s\nstderr: %s" % (
                 " ".join(args), p.returncode, expect, p.stdout.decode(errors="replace"),
                 p.stderr.decode(errors="replace")))
         return p
@@ -155,7 +155,7 @@ class SpoolTest(unittest.TestCase):
         p = subprocess.run([PY, "-I", JOBD, "--once"] + list(extra), env=self.env, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout or scaled(120))
         if expect is not None and p.returncode != expect:
-            self.fail("termios-jobd --once exited %d\n%s" % (p.returncode, p.stderr.decode(errors="replace")))
+            self.fail("termios jobd --once exited %d\n%s" % (p.returncode, p.stderr.decode(errors="replace")))
         return p
 
     def start_daemon(self, *extra, wait=True):

@@ -1,5 +1,5 @@
 # Job file parsing, validation, configuration and schedule arithmetic, tested
-# in process against the termios-jobd module.
+# in process against the termios jobd module.
 
 import calendar
 import json
