@@ -184,6 +184,55 @@ int generic_getpath(struct fd *fd, char *buf) {
     return 0;
 }
 
+int current_root_path(char *out) {
+    out[0] = '\0';
+    if (current == NULL || current->fs == NULL)
+        return 0;
+    lock(&current->fs->lock);
+    struct fd *root = current->fs->root != NULL ? fd_retain(current->fs->root) : NULL;
+    unlock(&current->fs->lock);
+    if (root == NULL)
+        return 0;
+    int err = generic_getpath(root, out);
+    fd_close(root);
+    if (err < 0) {
+        out[0] = '\0';
+        return err;
+    }
+    if (strcmp(out, "/") == 0)
+        out[0] = '\0';
+    return 0;
+}
+
+bool path_strip_root(char *path, const char *root) {
+    size_t n = strlen(root);
+    if (path[0] != '/')
+        return false;
+    if (n == 0)
+        return true;
+    if (strncmp(path, root, n) != 0 || (path[n] != '\0' && path[n] != '/'))
+        return false;
+    if (path[n] == '\0')
+        strcpy(path, "/");
+    else
+        memmove(path, path + n, strlen(path + n) + 1);
+    return true;
+}
+
+int generic_getpath_seen(struct fd *fd, char *buf, bool *outside) {
+    if (outside != NULL)
+        *outside = false;
+    int err = generic_getpath(fd, buf);
+    if (err < 0 || buf[0] != '/')
+        return err;
+    char root[MAX_PATH];
+    if (current_root_path(root) < 0 || root[0] == '\0')
+        return 0;
+    if (!path_strip_root(buf, root) && outside != NULL)
+        *outside = true;
+    return 0;
+}
+
 int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
     char path[MAX_PATH];
     int err = path_normalize(dirfd, path_raw, path, N_SYMLINK_FOLLOW);

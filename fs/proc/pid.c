@@ -463,7 +463,9 @@ out_free_task:
     return err;
 }
 
-void proc_maps_dump(struct task *task, struct proc_data *buf) {
+// root: the reader's root (current_root_path), from which file paths are
+// shown; "" shows them from the root of all mounts.
+static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const char *root) {
     struct mem *mem = task->mem;
     if (mem == NULL)
         return;
@@ -502,7 +504,8 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
         } else if (data->name != NULL) {
             strcpy(path, data->name);
         } else if (data->fd != NULL) {
-            generic_getpath(start_pt->data->fd, path);
+            if (generic_getpath(start_pt->data->fd, path) == 0)
+                path_strip_root(path, root);
         }
 #ifdef GUEST_ARM64
         proc_printf(buf, "%012llx-%012llx %c%c%c%c %08lx 00:00 %-10d %s\n",
@@ -523,12 +526,20 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
     read_wrunlock(&mem->lock);
 }
 
+void proc_maps_dump(struct task *task, struct proc_data *buf) {
+    proc_maps_dump_from(task, buf, "");
+}
+
 static int proc_pid_maps_show(struct proc_entry *entry, struct proc_data *buf) {
+    // Before pids_lock: the root's path may take file system locks.
+    char root[MAX_PATH];
+    if (current_root_path(root) < 0)
+        root[0] = '\0';
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
     lock(&task->general_lock);
-    proc_maps_dump(task, buf);
+    proc_maps_dump_from(task, buf, root);
     unlock(&task->general_lock);
     proc_put_task(task);
     return 0;
@@ -622,7 +633,8 @@ static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
     proc_put_task(task); // releases pids_lock
     if (fd == NULL)
         return _ENOENT;
-    int err = generic_getpath(fd, buf);
+    // Paths as the reader sees them, inside its chroot (generic_getpath_seen).
+    int err = generic_getpath_seen(fd, buf, NULL);
     fd_close(fd);
     return err;
 }
@@ -632,13 +644,13 @@ static int proc_pid_exe_readlink(struct proc_entry *entry, char *buf) {
     if (task == NULL)
         return _ESRCH;
     lock(&task->general_lock);
-    int err;
-    if (task->mm == NULL || task->mm->exefile == NULL)
-        err = _ENOENT;
-    else
-        err = generic_getpath(task->mm->exefile, buf);
+    struct fd *exe = task->mm != NULL && task->mm->exefile != NULL ? fd_retain(task->mm->exefile) : NULL;
     unlock(&task->general_lock);
     proc_put_task(task);
+    if (exe == NULL)
+        return _ENOENT;
+    int err = generic_getpath_seen(exe, buf, NULL);
+    fd_close(exe);
     return err;
 }
 
@@ -664,9 +676,11 @@ static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
     if (task == NULL)
         return _ESRCH;
     lock(&task->fs->lock);
-    int err = generic_getpath(task->fs->pwd, buf);
+    struct fd *pwd = fd_retain(task->fs->pwd);
     unlock(&task->fs->lock);
     proc_put_task(task);
+    int err = generic_getpath_seen(pwd, buf, NULL);
+    fd_close(pwd);
     return err;
 }
 

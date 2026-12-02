@@ -51,6 +51,20 @@ struct fd *generic_open(const char *path, int flags, int mode);
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode);
 struct fd *generic_open_in_fs(struct fs_info *fs, const char *path, int flags, int mode);
 int generic_getpath(struct fd *fd, char *buf);
+// Paths as a process inside a chroot sees them. generic_getpath gives the
+// path from the root of all mounts; these give it from the current task's
+// root (current->fs->root). The root's own path, "" for "/"; the caller
+// holds no fs_info lock:
+int current_root_path(char *out);
+// Path made relative to root (from current_root_path), in place. False,
+// with path unchanged, when it lies outside root (or is no path, such as
+// "pipe:[5]").
+bool path_strip_root(char *path, const char *root);
+// generic_getpath, then path_strip_root against the current task's root;
+// *outside (may be NULL) tells whether the path lies outside it, where
+// Linux shows the full path in /proc links and getcwd(2) prefixes
+// "(unreachable)".
+int generic_getpath_seen(struct fd *fd, char *buf, bool *outside);
 int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw);
 int generic_unlinkat(struct fd *at, const char *path);
 int generic_rmdirat(struct fd *at, const char *path);

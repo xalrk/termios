@@ -824,12 +824,20 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
 dword_t sys_getcwd(addr_t buf_addr, dword_t size) {
     STRACE("getcwd(%#x, %#x)", buf_addr, size);
     lock(&current->fs->lock);
-    struct fd *wd = current->fs->pwd;
-    char pwd[MAX_PATH + 1];
-    int err = generic_getpath(wd, pwd);
+    struct fd *wd = fd_retain(current->fs->pwd);
     unlock(&current->fs->lock);
+    // Inside a chroot, from its root; a directory outside it is shown, as
+    // Linux does, as "(unreachable)" before its full path.
+    char pwd[MAX_PATH + 1 + sizeof("(unreachable)")];
+    bool outside;
+    int err = generic_getpath_seen(wd, pwd, &outside);
+    fd_close(wd);
     if (err < 0)
         return err;
+    if (outside) {
+        memmove(pwd + strlen("(unreachable)"), pwd, strlen(pwd) + 1);
+        memcpy(pwd, "(unreachable)", strlen("(unreachable)"));
+    }
 
     if (strlen(pwd) + 1 > size)
         return _ERANGE;
