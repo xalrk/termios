@@ -82,7 +82,22 @@ static __thread struct {
 } url_context;
 // Set by guest_policy_request_for: the program a request is made for when
 // the calling thread is not that program's own.
-static __thread const char *requester;
+static __thread const struct guest_requester *requester;
+// How long a request for a program waits for another program's prompt: no
+// longer than that prompt may stay open by itself.
+#define REQUESTER_QUEUE_LIMIT 60.0
+
+static const char *requester_id(void) {
+    return requester != NULL && requester->id != NULL ? requester->id : "";
+}
+
+bool guest_policy_requester_gone(void) {
+    return requester != NULL && requester->wanted != NULL && !requester->wanted(requester->context);
+}
+
+static bool cancelled_now(void) {
+    return (prompt_cancelled != NULL && prompt_cancelled()) || guest_policy_requester_gone();
+}
 
 static double now(void) {
     struct timespec time;
@@ -355,7 +370,7 @@ bool guest_policy_decode(NSData *data, struct guest_policy *value) {
 
 static NSString *claimed_process(void) {
     if (requester != NULL)
-        return display(requester, 160);
+        return display(requester->process != NULL ? requester->process : "unknown program", 160);
 #ifndef GUEST_POLICY_STANDALONE
     struct task *task = current;
     if (task == NULL)
@@ -408,11 +423,11 @@ static bool acquire_prompt_lock(enum guest_answer *answer) {
     for (double waited = 0;; waited += PROMPT_QUEUE_POLL_US / 1e6) {
         if (pthread_mutex_trylock(&prompt_lock) == 0)
             return true;
-        if (prompt_cancelled != NULL && prompt_cancelled()) {
+        if (cancelled_now()) {
             *answer = GUEST_ANSWER_CANCELLED;
             return false;
         }
-        if (waited >= PROMPT_QUEUE_LIMIT) {
+        if (waited >= (requester != NULL ? REQUESTER_QUEUE_LIMIT : PROMPT_QUEUE_LIMIT)) {
             *answer = GUEST_ANSWER_UNAVAILABLE;
             return false;
         }
@@ -434,7 +449,7 @@ static int answer_status(enum guest_capability capability, const char *key, enum
 // Sleeps up to seconds in short slices; false when the command is cancelled.
 static bool wait_cancellable(double seconds) {
     for (double waited = 0; waited < seconds; waited += PROMPT_QUEUE_POLL_US / 1e6) {
-        if (prompt_cancelled != NULL && prompt_cancelled())
+        if (cancelled_now())
             return false;
         usleep(PROMPT_QUEUE_POLL_US);
     }
@@ -467,9 +482,10 @@ static int request(enum guest_capability capability, const char *target, const c
         for (;;) {
             pthread_mutex_lock(&policy_lock);
             ensure_loaded_locked();
-            decision = guest_policy_decide(&policy, &session, capability, key, now());
+            decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now());
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
+                guest_session_record_for(&session, capability, key, requester_id(), true, false,
+                        GUEST_ANSWER_ONCE, now());
             pthread_mutex_unlock(&policy_lock);
             // Short rate-limit waits are waited out rather than refused.
             bool limited = decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT;
@@ -491,11 +507,16 @@ static int request(enum guest_capability capability, const char *target, const c
                 // Another prompt may have decided this target meanwhile.
                 pthread_mutex_lock(&policy_lock);
                 ensure_loaded_locked();
-                decision = guest_policy_decide(&policy, &session, capability, key, now());
+                decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
-                    guest_session_record(&session, capability, key, true, false, GUEST_ANSWER_ONCE, now());
+                    guest_session_record_for(&session, capability, key, requester_id(), true, false,
+                        GUEST_ANSWER_ONCE, now());
                 pthread_mutex_unlock(&policy_lock);
-                if (decision.verdict == GUEST_VERDICT_PROMPT) {
+                if (decision.verdict == GUEST_VERDICT_PROMPT && guest_policy_requester_gone()) {
+                    // The program stopped waiting (canceled, closed, exited)
+                    // while another prompt was open: no prompt for it.
+                    answer = GUEST_ANSWER_CANCELLED;
+                } else if (decision.verdict == GUEST_VERDICT_PROMPT) {
                     NSString *processText = process;
                     struct guest_prompt prompt = {
                         .capability = capability,
@@ -517,9 +538,10 @@ static int request(enum guest_capability capability, const char *target, const c
                     // request, but is never granted anything.
                     pthread_mutex_lock(&policy_lock);
                     if (!test)
-                        guest_session_record(&session, capability, key, allowed, shown, answer, now());
+                        guest_session_record_for(&session, capability, key, requester_id(), allowed, shown, answer,
+                                now());
                     else
-                        guest_session_record(&session, capability, key, false, shown,
+                        guest_session_record_for(&session, capability, key, requester_id(), false, shown,
                                 allowed ? GUEST_ANSWER_CANCELLED : answer, now());
                     pthread_mutex_unlock(&policy_lock);
                 } else {
@@ -578,8 +600,8 @@ int guest_policy_request(enum guest_capability capability, const char *target, c
 }
 
 int guest_policy_request_for(enum guest_capability capability, const char *target, const char *rows,
-        const char *process) {
-    requester = process != NULL ? process : "unknown program";
+        const struct guest_requester *who) {
+    requester = who;
     url_context.rows = true;
     int status = guest_policy_request(capability, target, rows);
     requester = NULL;
@@ -613,7 +635,8 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    bool allowed = guest_policy_decide(&policy, &session, capability, key, now()).verdict == GUEST_VERDICT_ALLOW;
+    bool allowed = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now()).verdict ==
+            GUEST_VERDICT_ALLOW;
     pthread_mutex_unlock(&policy_lock);
     return allowed;
 }

@@ -36,13 +36,32 @@ int guest_policy_check(int fd, const char *name, enum guest_capability capabilit
 // separator (pass them through guest_clean_line).
 int guest_policy_check_rows(int fd, const char *name, enum guest_capability capability, const char *target,
         const char *rows);
+// A guest program a request is made for from a thread that is not its own
+// (the host bus).
+struct guest_requester {
+    const char *process; // shown in the prompt as the program
+    // Names the program for cooldowns and prompt limits, which are kept per
+    // requester (GuestPolicyCore.h); at most GUEST_REQUESTER_MAX - 1 bytes.
+    const char *id;
+    // Polled while waiting for another prompt and while its own is open;
+    // false once the program no longer waits (it canceled, closed, exited):
+    // the request then ends as cancelled and its prompt is dismissed. NULL
+    // when it cannot tell.
+    bool (*wanted)(void *context);
+    void *context;
+};
+
 // The same as guest_policy_check_rows without printing, for a request made
-// for a guest program from a thread that is not its own (the host bus): the
-// prompt names process, as the kernel knows the program, instead of the
-// calling thread. Blocks like guest_policy_request; call from a worker
-// thread, never from the main thread or the bus thread.
+// for who: the prompt names who->process instead of the calling thread, and
+// waits for another program's prompt no longer than such a prompt stays
+// open by itself (60 seconds), then reports GUEST_EXIT_BUSY. Blocks like
+// guest_policy_request; call from a worker thread, never from the main
+// thread or the bus thread.
 int guest_policy_request_for(enum guest_capability capability, const char *target, const char *rows,
-        const char *process);
+        const struct guest_requester *who);
+// On the thread of a guest_policy_request_for: whether its program stopped
+// waiting. For the prompt UI's cancel check.
+bool guest_policy_requester_gone(void);
 // Why the calling thread's latest request was denied.
 const char *guest_policy_last_denial(void);
 
