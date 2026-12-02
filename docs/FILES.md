@@ -44,7 +44,11 @@ follows the same rules (see [Behaviour of mounted folders](#behaviour-of-mounted
   `Termios` and `"builtin": true`. It cannot be removed, by Remove, by
   swiping, by `termios mounts remove` or by Reset ios mounts; its Read-only
   switch works like that of any mount, at once.
-- It is not mounted in safe mode.
+- It is not mounted in safe mode, and neither is any folder picked in the
+  Files app. The links their mounts leave in the root filesystem are replaced
+  by empty directories at a launch in safe mode, so `/mnt/Termios` and the
+  other mount points are empty then, and `termios mounts refresh` mounts
+  nothing until safe mode is off.
 - A mount is never placed over guest files: when `/mnt/Termios` already holds
   files or folders in the guest, from before this version, the shared folder
   is not mounted, and the mount list shows why. Move them away, for example

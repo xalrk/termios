@@ -389,6 +389,7 @@ static BOOL restore_external_mount(NSString *name) {
     NSDictionary<NSString *, id> *entry = external_folder_mounts[name];
     NSData *bookmark = entry[kExternalFolderMountBookmarkKey];
     if (![bookmark isKindOfClass:NSData.class]) {
+        park_unbound_mount_point(mount_point_for_external_mount(name, entry));
         [external_folder_mounts removeObjectForKey:name];
         [external_folder_mount_errors removeObjectForKey:name];
         return YES;
@@ -655,13 +656,34 @@ static NSDictionary<NSString *, id> *describe_shared_mount(void) {
     return description;
 }
 
-void iosfs_init(void) {
+static bool safe_mode_on(void) {
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-    if (guest_policy_safe_mode()) { // safe mode: Files folders stay unmounted
-        shared_mount_error = @"Safe mode is on.";
+    return guest_policy_safe_mode();
+#else
+    return false;
+#endif
+}
+
+// Safe mode mounts no Files folder and not the shared folder. Their mount
+// points still hold the host links of the last normal launch, which lead to
+// the folders without the bind table, so they are parked; nothing is bound.
+static void park_all_mount_points_for_safe_mode(void) {
+    ensure_external_folder_mounts_loaded();
+    if (!shared_mount_bound)
+        park_unbound_mount_point(SHARED_MOUNT_POINT);
+    shared_mount_error = @"Safe mode is on.";
+    for (NSString *name in external_folder_mounts) {
+        park_unbound_mount_point(mount_point_for_external_mount(name, external_folder_mounts[name]));
+        if (external_folder_mount_urls[name] == nil)
+            external_folder_mount_errors[name] = @"Safe mode is on.";
+    }
+}
+
+void iosfs_init(void) {
+    if (safe_mode_on()) {
+        park_all_mount_points_for_safe_mode();
         return;
     }
-#endif
     ensure_ios_mount_bookmarks_loaded();
 
     mount_from_bookmarks = true;
@@ -824,11 +846,14 @@ BOOL iosfs_set_external_mount_read_only(NSString *name, BOOL readOnly, NSError *
 }
 
 NSArray<NSDictionary<NSString *, id> *> *iosfs_refresh_external_mounts(void) {
+    // A refresh (termios mounts refresh, or the button in Settings) must not
+    // mount in safe mode what the launch left unmounted.
+    if (safe_mode_on()) {
+        park_all_mount_points_for_safe_mode();
+        return iosfs_external_folder_mounts();
+    }
     apply_external_folder_mounts();
-#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
-    if (!guest_policy_safe_mode())
-#endif
-        apply_shared_mount();
+    apply_shared_mount();
     return iosfs_external_folder_mounts();
 }
 

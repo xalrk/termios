@@ -69,5 +69,29 @@ int main(void) {
         }
     }
     printf("%zu mount point cases, %d failures\n", sizeof(cases) / sizeof(cases[0]), failures);
+
+    // Launch and refresh: bound only when ready and safe mode is off; the
+    // link of an earlier launch is parked in every other case.
+    static const struct {
+        bool safe_mode;
+        enum mount_source_state state;
+        enum mount_point_action expected;
+    } launches[] = {
+        {false, MOUNT_SOURCE_READY, MOUNT_POINT_BIND},
+        {false, MOUNT_SOURCE_PENDING, MOUNT_POINT_PARK},
+        {false, MOUNT_SOURCE_FAILED, MOUNT_POINT_PARK},
+        {true, MOUNT_SOURCE_READY, MOUNT_POINT_PARK},
+        {true, MOUNT_SOURCE_PENDING, MOUNT_POINT_PARK},
+        {true, MOUNT_SOURCE_FAILED, MOUNT_POINT_PARK},
+    };
+    int launch_failures = 0;
+    for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); i++) {
+        if (mount_point_launch_action(launches[i].safe_mode, launches[i].state) != launches[i].expected) {
+            printf("FAIL launch case %zu (safe mode %d, state %d)\n", i, launches[i].safe_mode, launches[i].state);
+            launch_failures++;
+        }
+    }
+    printf("%zu launch cases, %d failures\n", sizeof(launches) / sizeof(launches[0]), launch_failures);
+    failures += launch_failures;
     return failures != 0;
 }
