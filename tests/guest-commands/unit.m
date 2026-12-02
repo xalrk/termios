@@ -629,6 +629,94 @@ static void test_secret_store(void) {
             "secret: other failures are status 1");
 }
 
+// The image options of termios pick and termios convert-image, the output
+// names and sizes, and the metadata a re-encoded image keeps.
+static void test_image_options(void) {
+    struct guest_image_options o;
+    NSString *error = nil;
+    const char *a[] = {"pick", "--jpeg", "-n", "3", "--max-edge", "2048", "dir", "--strip-location", NULL};
+    char *args[9];
+    memcpy(args, a, sizeof(a));
+    int argc = guest_image_take_options(8, args, "van:T:", &o, &error);
+    check(argc == 4 && !strcmp(args[1], "-n") && !strcmp(args[2], "3") && !strcmp(args[3], "dir") &&
+            args[4] == NULL && o.format == GUEST_IMAGE_JPEG && o.max_edge == 2048 && o.strip_location,
+            "image options: long options are taken out, the rest keep their order");
+    const char *b[] = {"pick", "-T", "--png", "--max-edge=640", "--", "--jpeg", NULL};
+    memcpy(args, b, sizeof(b));
+    argc = guest_image_take_options(6, args, "van:T:", &o, &error);
+    check(argc == 5 && !strcmp(args[1], "-T") && !strcmp(args[2], "--png") && !strcmp(args[3], "--") &&
+            !strcmp(args[4], "--jpeg") && o.format == GUEST_IMAGE_KEEP && o.max_edge == 640 && !o.strip_location,
+            "image options: a short option's value and everything after -- stay");
+    const char *c[] = {"pick", "--jpeg", "--png", NULL};
+    memcpy(args, c, sizeof(c));
+    check(guest_image_take_options(3, args, "", &o, &error) == -1 && error != nil, "image options: --jpeg with --png");
+    const char *bad[][3] = {{"x", "--max-edge", NULL}, {"x", "--max-edge", "abc"}, {"x", "--max-edge", "8"},
+            {"x", "--max-edge", "99999"}, {"x", "--max-edge=12px", NULL}};
+    bool refused = true;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        memcpy(args, bad[i], sizeof(bad[i]));
+        int n = bad[i][2] != NULL ? 3 : 2;
+        error = nil;
+        refused = refused && guest_image_take_options(n, args, "", &o, &error) == -1 && error != nil;
+    }
+    check(refused, "image options: a missing, non-numeric or out-of-range --max-edge is refused");
+    const char *d[] = {"pick", "dir", NULL};
+    memcpy(args, d, sizeof(d));
+    check(guest_image_take_options(2, args, "", &o, &error) == 2 && !guest_image_options_active(&o),
+            "image options: none given changes nothing");
+    o = (struct guest_image_options) {GUEST_IMAGE_KEEP, 0, true};
+    check(guest_image_options_active(&o), "image options: --strip-location alone is active");
+
+    double w, h;
+    guest_image_scaled_size(4032, 3024, 2048, &w, &h);
+    check(w == 2048 && h == 1536, "image size: the longer edge is capped");
+    guest_image_scaled_size(3024, 4032, 1000, &w, &h);
+    check(w == 750 && h == 1000, "image size: portrait");
+    guest_image_scaled_size(800, 600, 2048, &w, &h);
+    check(w == 800 && h == 600, "image size: never enlarged");
+    guest_image_scaled_size(10000, 1, 100, &w, &h);
+    check(w == 100 && h == 1, "image size: a side never reaches zero");
+    guest_image_scaled_size(640, 480, 0, &w, &h);
+    check(w == 640 && h == 480, "image size: no limit");
+
+    check(guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_JPEG).length > 0 &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_JPEG) isEqualToString:@"IMG_0001.jpg"] &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_PNG) isEqualToString:@"IMG_0001.png"] &&
+            [guest_image_output_name(@"IMG_0001.HEIC", GUEST_IMAGE_KEEP) isEqualToString:@"IMG_0001.HEIC"] &&
+            [guest_image_output_name(@"photo", GUEST_IMAGE_JPEG) isEqualToString:@"photo.jpg"] &&
+            [guest_image_output_name(@"a.b.heic", GUEST_IMAGE_JPEG) isEqualToString:@"a.b.jpg"] &&
+            [guest_image_output_name(@"", GUEST_IMAGE_PNG) isEqualToString:@"image.png"],
+            "image names: the original name with the new extension");
+    check(guest_image_format_for_name(@"x.JPG") == GUEST_IMAGE_JPEG &&
+            guest_image_format_for_name(@"x.jpeg") == GUEST_IMAGE_JPEG &&
+            guest_image_format_for_name(@"x.Png") == GUEST_IMAGE_PNG &&
+            guest_image_format_for_name(@"x.heic") == GUEST_IMAGE_KEEP &&
+            guest_image_format_for_name(@"x") == GUEST_IMAGE_KEEP, "image names: format from the extension");
+
+    NSDictionary *source = @{
+        @"Orientation": @6, @"PixelWidth": @4032, @"ProfileName": @"Display P3",
+        @"{Exif}": @{@"DateTimeOriginal": @"2026:01:02 03:04:05", @"FNumber": @1.8, @"MakerNote": @"x",
+                @"UserComment": @"secret", @"BodySerialNumber": @"123"},
+        @"{TIFF}": @{@"Make": @"Apple", @"Model": @"iPhone", @"Orientation": @6, @"Artist": @"someone"},
+        @"{GPS}": @{@"Latitude": @48.1, @"Longitude": @11.5},
+        @"{MakerApple}": @{@"1": @2}, @"{IPTC}": @{@"Byline": @"someone"},
+    };
+    NSDictionary *safe = guest_image_safe_properties(source, false);
+    check(safe[@"{GPS}"] == nil && safe[@"{MakerApple}"] == nil && safe[@"{IPTC}"] == nil &&
+            safe[@"PixelWidth"] == nil && safe[@"ProfileName"] == nil, "image metadata: no location, maker notes or IPTC");
+    check([safe[@"Orientation"] isEqual:@1] && [safe[@"{TIFF}"][@"Orientation"] isEqual:@1],
+            "image metadata: the orientation says upright");
+    check([safe[@"{Exif}"][@"DateTimeOriginal"] isEqual:@"2026:01:02 03:04:05"] &&
+            [safe[@"{Exif}"][@"FNumber"] isEqual:@1.8] && safe[@"{Exif}"][@"MakerNote"] == nil &&
+            safe[@"{Exif}"][@"UserComment"] == nil && safe[@"{Exif}"][@"BodySerialNumber"] == nil &&
+            [safe[@"{TIFF}"][@"Make"] isEqual:@"Apple"] && safe[@"{TIFF}"][@"Artist"] == nil,
+            "image metadata: capture time and camera settings stay, comments, serials and names go");
+    check([guest_image_safe_properties(source, true)[@"{GPS}"][@"Latitude"] isEqual:@48.1],
+            "image metadata: location kept when not stripped");
+    check([guest_image_safe_properties(@{@"{Exif}": @"not a dictionary"}, true)[@"Orientation"] isEqual:@1] &&
+            guest_image_safe_properties(@{}, false)[@"{Exif}"] == nil, "image metadata: malformed or empty input");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -646,6 +734,7 @@ int main(void) {
         test_managed_decision();
         test_inbox_sweep();
         test_secret_store();
+        test_image_options();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -576,6 +576,137 @@ NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString
     return expired;
 }
 
+// --- Image conversion ---
+
+int guest_image_take_options(int argc, char **argv, const char *spec, struct guest_image_options *options,
+        NSString **error) {
+    *options = (struct guest_image_options) {GUEST_IMAGE_KEEP, 0, false};
+    bool jpeg = false, png = false;
+    int kept = 1;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--") == 0) {
+            while (i < argc)
+                argv[kept++] = argv[i++];
+            break;
+        }
+        const char *value = NULL;
+        if (strcmp(arg, "--jpeg") == 0) {
+            jpeg = true;
+            continue;
+        }
+        if (strcmp(arg, "--png") == 0) {
+            png = true;
+            continue;
+        }
+        if (strcmp(arg, "--strip-location") == 0) {
+            options->strip_location = true;
+            continue;
+        }
+        if (strcmp(arg, "--max-edge") == 0) {
+            if (i + 1 >= argc) {
+                *error = @"--max-edge needs a number of pixels";
+                return -1;
+            }
+            value = argv[++i];
+        } else if (strncmp(arg, "--max-edge=", 11) == 0) {
+            value = arg + 11;
+        }
+        if (value != NULL) {
+            char *end = NULL;
+            long edge = strtol(value, &end, 10);
+            if (end == value || *end != '\0' || edge < GUEST_IMAGE_EDGE_MIN || edge > GUEST_IMAGE_EDGE_MAX) {
+                *error = [NSString stringWithFormat:@"--max-edge takes %d to %d pixels", GUEST_IMAGE_EDGE_MIN,
+                        GUEST_IMAGE_EDGE_MAX];
+                return -1;
+            }
+            options->max_edge = edge;
+            continue;
+        }
+        argv[kept++] = argv[i];
+        // A short option's value stays with it.
+        if (arg[0] == '-' && arg[1] != '\0' && arg[1] != '-' && arg[2] == '\0' && spec != NULL) {
+            const char *letter = strchr(spec, arg[1]);
+            if (letter != NULL && letter[1] == ':' && i + 1 < argc)
+                argv[kept++] = argv[++i];
+        }
+    }
+    if (jpeg && png) {
+        *error = @"--jpeg and --png cannot be combined";
+        return -1;
+    }
+    options->format = jpeg ? GUEST_IMAGE_JPEG : png ? GUEST_IMAGE_PNG : GUEST_IMAGE_KEEP;
+    if (kept < argc)
+        argv[kept] = NULL;
+    return kept;
+}
+
+bool guest_image_options_active(const struct guest_image_options *options) {
+    return options->format != GUEST_IMAGE_KEEP || options->max_edge > 0 || options->strip_location;
+}
+
+void guest_image_scaled_size(double width, double height, long max_edge, double *out_width, double *out_height) {
+    double longer = MAX(width, height);
+    double scale = max_edge > 0 && longer > max_edge ? (double) max_edge / longer : 1;
+    *out_width = MAX(1, round(width * scale));
+    *out_height = MAX(1, round(height * scale));
+}
+
+enum guest_image_format guest_image_format_for_name(NSString *name) {
+    NSString *extension = name.pathExtension.lowercaseString;
+    if ([extension isEqualToString:@"jpg"] || [extension isEqualToString:@"jpeg"])
+        return GUEST_IMAGE_JPEG;
+    if ([extension isEqualToString:@"png"])
+        return GUEST_IMAGE_PNG;
+    return GUEST_IMAGE_KEEP;
+}
+
+NSString *guest_image_output_name(NSString *name, enum guest_image_format format) {
+    if (name.length == 0)
+        name = @"image";
+    if (format == GUEST_IMAGE_KEEP)
+        return name;
+    NSString *stem = name.pathExtension.length > 0 ? name.stringByDeletingPathExtension : name;
+    if (stem.length == 0 || [stem hasSuffix:@"/"])
+        stem = @"image";
+    return [stem stringByAppendingString:format == GUEST_IMAGE_JPEG ? @".jpg" : @".png"];
+}
+
+NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location) {
+    // Camera settings and capture times; nothing that names a person, a
+    // place or a device serial number.
+    static NSArray<NSString *> *exif_keys, *tiff_keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        exif_keys = @[@"DateTimeOriginal", @"DateTimeDigitized", @"OffsetTime", @"OffsetTimeOriginal",
+                @"OffsetTimeDigitized", @"SubsecTimeOriginal", @"SubsecTimeDigitized", @"ExposureTime", @"FNumber",
+                @"ExposureProgram", @"ISOSpeedRatings", @"ExposureBiasValue", @"MeteringMode", @"Flash",
+                @"FocalLength", @"FocalLenIn35mmFilm", @"WhiteBalance", @"LensMake", @"LensModel"];
+        tiff_keys = @[@"Make", @"Model", @"DateTime"];
+    });
+    NSMutableDictionary *safe = [NSMutableDictionary dictionary];
+    NSDictionary *exif = [properties[@"{Exif}"] isKindOfClass:NSDictionary.class] ? properties[@"{Exif}"] : nil;
+    NSMutableDictionary *exif_out = [NSMutableDictionary dictionary];
+    for (NSString *key in exif_keys) {
+        if (exif[key] != nil)
+            exif_out[key] = exif[key];
+    }
+    if (exif_out.count > 0)
+        safe[@"{Exif}"] = exif_out;
+    NSDictionary *tiff = [properties[@"{TIFF}"] isKindOfClass:NSDictionary.class] ? properties[@"{TIFF}"] : nil;
+    NSMutableDictionary *tiff_out = [NSMutableDictionary dictionary];
+    for (NSString *key in tiff_keys) {
+        if (tiff[key] != nil)
+            tiff_out[key] = tiff[key];
+    }
+    tiff_out[@"Orientation"] = @1;
+    safe[@"{TIFF}"] = tiff_out;
+    safe[@"Orientation"] = @1;
+    if (keep_location && [properties[@"{GPS}"] isKindOfClass:NSDictionary.class])
+        safe[@"{GPS}"] = properties[@"{GPS}"];
+    return safe;
+}
+
 // --- termios secret set ---
 
 int32_t guest_secret_store(int32_t (^add)(void), int32_t (^update)(void)) {

@@ -122,4 +122,44 @@ NSDictionary *guest_inbox_record(NSString *name, NSDictionary *identity, NSDate 
 NSArray<NSString *> *guest_inbox_expired(NSArray *records, NSDictionary<NSString *, NSDictionary *> *current,
         NSDate *now, NSTimeInterval keep_seconds, NSArray<NSDictionary *> **keep);
 
+// --- Image conversion: termios pick, termios convert-image, shared photos ---
+
+enum guest_image_format { GUEST_IMAGE_KEEP, GUEST_IMAGE_JPEG, GUEST_IMAGE_PNG };
+struct guest_image_options {
+    enum guest_image_format format;  // --jpeg, --png; KEEP writes the source's own format
+    long max_edge;                   // --max-edge PIXELS; 0 keeps the size
+    bool strip_location;             // --strip-location
+};
+#define GUEST_IMAGE_EDGE_MIN 16
+#define GUEST_IMAGE_EDGE_MAX 16384
+// JPEG (and HEIC, when kept) quality: visually close to the camera's own
+// files at about half their size.
+#define GUEST_IMAGE_QUALITY 0.85
+// Takes the long options --jpeg, --png, --max-edge PIXELS (or
+// --max-edge=PIXELS) and --strip-location out of argv, up to "--", and
+// leaves the other arguments in order; the value of a short option that
+// takes one in spec (as guest_parse_options reads it) is never taken.
+// Returns the new argc, or -1 with *error set: --jpeg with --png, or a
+// missing or bad PIXELS.
+int guest_image_take_options(int argc, char **argv, const char *spec, struct guest_image_options *options,
+        NSString **error);
+// Whether the options change a file at all.
+bool guest_image_options_active(const struct guest_image_options *options);
+// The size that fits width x height in max_edge on its longer side; never
+// larger than the original, each side at least 1, rounded.
+void guest_image_scaled_size(double width, double height, long max_edge, double *out_width, double *out_height);
+// The format a file name's extension names: .jpg and .jpeg JPEG, .png PNG,
+// anything else KEEP. Case does not matter.
+enum guest_image_format guest_image_format_for_name(NSString *name);
+// name with the extension of format (".jpg" or ".png"); KEEP returns name.
+// An empty name becomes "image".
+NSString *guest_image_output_name(NSString *name, enum guest_image_format format);
+// The metadata to write with a re-encoded image, from the source's
+// properties (as CGImageSourceCopyPropertiesAtIndex gives them): only the
+// listed camera and time fields of {Exif} and {TIFF}, the orientation set to
+// 1 (the pixels are already upright), and {GPS} only when keep_location.
+// Maker notes, IPTC, XMP, thumbnails and every other dictionary are left
+// out. The keys are ImageIO's documented property names.
+NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location);
+
 #endif

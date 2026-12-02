@@ -80,11 +80,11 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
     return @{
         @"termios": @2, @"version": @1, @"info": @3, @"open": @2, @"notify": @2, @"keepalive": @2,
         @"share": @2, @"open-in": @2, @"dialog": @2, @"say": @2, @"haptic": @1, @"shortcut": @2,
-        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @1, @"camera": @1, @"contacts": @1,
+        @"preview": @2, @"install-ipa": @2, @"web": @1, @"pick": @2, @"camera": @1, @"contacts": @1,
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @1, @"files": @1, @"mounts": @1, @"export": @1,
-        @"quicklook": @1, @"permissions": @1,
+        @"quicklook": @1, @"permissions": @1, @"convert-image": @1,
     };
 }
 
@@ -114,7 +114,8 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
                 @"scroll", @"press", @"eval", @"text", @"html", @"query", @"snapshot", @"console", @"network",
                 @"viewport", @"cookies", @"storage", @"show", @"hide", @"close", @"sessions", @"--session",
                 @"--headless", @"--persistent", @"--viewport", @"--user-agent", @"-T"],
-        @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--"],
+        @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
+        @"convert-image": @[@"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
         @"camera": @[@"-c", @"-T", @"--"],
         @"contacts": @[@"-m", @"-T", @"--"],
         @"scan": @[@"-T", @"--"],
@@ -188,6 +189,7 @@ static const struct {
     {"scan", guest_scan_main, "scan a document with the camera into a PDF"},
     {"ocr", guest_ocr_main, "recognise text in an image file, on the device"},
     {"barcode", guest_barcode_main, "read barcodes and QR codes in an image file"},
+    {"convert-image", guest_convert_image_main, "convert an image to JPEG or PNG, scale it down or remove its location"},
     {"record", guest_record_main, "record from the microphone to a file"},
     {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
     {"voices", guest_voices_main, "list the speech voices"},

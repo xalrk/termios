@@ -6,7 +6,8 @@ exit statuses and cancellation rules are described.
 ## termios pick
 
 ```sh
-termios pick [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY
+termios pick [-v | -a] [-n COUNT] [-T SECONDS] [--jpeg | --png] [--max-edge PIXELS]
+             [--strip-location] DIRECTORY
 ```
 
 Shows the system photo picker and copies the photos (videos with `-v`, either
@@ -16,8 +17,55 @@ outside Termios and gives the app only what the user picks, so no photo
 library permission is involved. Prints `{"files": [...], "failed": N}` with
 the guest paths and the number of picked items that could not be copied;
 exits 1 when the picker is cancelled or none of the picked items could be
-copied. Picked photos keep their metadata, including the location where they
-were taken.
+copied. Without the options below, picked photos arrive exactly as stored,
+usually HEIC, with all their metadata, including the location where they were
+taken.
+
+| Option | Effect on each picked still image (videos are never changed) |
+|---|---|
+| `--jpeg`, `--png` | Converts it to JPEG (quality 0.85) or PNG, keeping the original name with the new extension. |
+| `--max-edge PIXELS` | Scales it down so the longer edge is at most `PIXELS` (16 to 16384); smaller images keep their size. |
+| `--strip-location` | Removes the GPS metadata. |
+
+A converted or scaled image is written upright (the orientation is applied to
+the pixels) and keeps only its capture time and camera settings: no location
+unless it was asked for, no maker notes, comments, serial numbers or
+embedded thumbnails. `--strip-location` alone copies the file without its GPS
+metadata and changes nothing else; a format ImageIO cannot copy that way is
+written again in its own format. Images with several frames, such as animated
+GIFs, and files ImageIO cannot read arrive unchanged. With any of these
+options the output gains `"unconverted": [{"name": ..., "reason": ...}]` for
+such images. For programs that cannot open HEIC, or that send images
+elsewhere, `--jpeg --max-edge 2048 --strip-location` is a good combination;
+large images are also slow to process under the interpreter.
+
+Without options `termios pick` behaves as before, so scripts that rely on the
+original files are not affected. Photos sent through the share sheet or
+dropped on the terminal follow two settings in Settings > Shared Photos
+instead: **Convert Shared Photos to JPEG** (off by default) and **Remove
+Location from Shared Photos** (on by default, since a shared photo is often
+passed on by a program without the user thinking of its location).
+
+## termios convert-image
+
+```sh
+termios convert-image [--jpeg | --png] [--max-edge PIXELS] [--strip-location] INPUT OUTPUT
+```
+
+Converts an image file already in the guest, natively and at full speed, with
+the same options and rules as `termios pick`. Without `--jpeg` or `--png`,
+an `OUTPUT` ending in `.jpg`, `.jpeg` or `.png` names the format, and other
+names keep the input's format; an option that disagrees with the extension
+is a usage error. `INPUT` and `OUTPUT` may be the same file. Files are read
+up to 64 MiB; an image above 50 megapixels is written scaled down to about
+that size. Exits 1 when the image cannot be read or written, and 2 for a
+usage error. It reads and writes only the program's own files, so the
+permission policy asks nothing for it.
+
+```sh
+termios convert-image IMG_0001.HEIC IMG_0001.jpg
+termios convert-image --max-edge 1600 --strip-location photo.jpg small.jpg
+```
 
 ## termios camera
 

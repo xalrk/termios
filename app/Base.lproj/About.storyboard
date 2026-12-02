@@ -136,6 +136,68 @@
                                     </tableViewCell>
                                 </cells>
                             </tableViewSection>
+                            <tableViewSection headerTitle="Shared Photos" footerTitle="For photos sent to Termios with the share sheet or dropped on the terminal, which land in ~/Inbox. termios pick has its own options." id="shp-Sec-tn1">
+                                <cells>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="none" indentationWidth="10" id="shp-Jpg-cel" userLabel="Convert Shared Photos to JPEG">
+                                        <rect key="frame" x="0.0" y="0.0" width="320" height="43.5"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="shp-Jpg-cel" id="shp-Jpg-cv1">
+                                            <rect key="frame" x="0.0" y="0.0" width="320" height="43.5"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" multipleTouchEnabled="YES" contentMode="left" insetsLayoutMarginsFromSafeArea="NO" text="Convert Shared Photos to JPEG" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="2" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="shp-Jpg-lbl">
+                                                    <rect key="frame" x="16" y="11.5" width="231" height="21"/>
+                                                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                    <nil key="textColor"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                                <switch opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" contentHorizontalAlignment="center" contentVerticalAlignment="center" on="NO" translatesAutoresizingMaskIntoConstraints="NO" id="shp-Jpg-swt">
+                                                    <rect key="frame" x="255" y="6.5" width="51" height="31"/>
+                                                    <connections>
+                                                        <action selector="sharedPhotosJPEGChanged:" destination="yJz-O7-jlW" eventType="valueChanged" id="shp-Jpg-act"/>
+                                                    </connections>
+                                                </switch>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstItem="shp-Jpg-swt" firstAttribute="leading" relation="greaterThanOrEqual" secondItem="shp-Jpg-lbl" secondAttribute="trailing" constant="8" symbolic="YES" id="shp-Jpg-c1"/>
+                                                <constraint firstItem="shp-Jpg-lbl" firstAttribute="leading" secondItem="shp-Jpg-cv1" secondAttribute="leadingMargin" id="shp-Jpg-c2"/>
+                                                <constraint firstItem="shp-Jpg-swt" firstAttribute="centerY" secondItem="shp-Jpg-cv1" secondAttribute="centerY" id="shp-Jpg-c3"/>
+                                                <constraint firstAttribute="trailingMargin" secondItem="shp-Jpg-swt" secondAttribute="trailing" id="shp-Jpg-c4"/>
+                                                <constraint firstItem="shp-Jpg-lbl" firstAttribute="centerY" secondItem="shp-Jpg-cv1" secondAttribute="centerY" id="shp-Jpg-c5"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="none" indentationWidth="10" id="shp-Gps-cel" userLabel="Remove Location from Shared Photos">
+                                        <rect key="frame" x="0.0" y="0.0" width="320" height="43.5"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="shp-Gps-cel" id="shp-Gps-cv1">
+                                            <rect key="frame" x="0.0" y="0.0" width="320" height="43.5"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" multipleTouchEnabled="YES" contentMode="left" insetsLayoutMarginsFromSafeArea="NO" text="Remove Location from Shared Photos" textAlignment="natural" lineBreakMode="tailTruncation" numberOfLines="2" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="shp-Gps-lbl">
+                                                    <rect key="frame" x="16" y="11.5" width="231" height="21"/>
+                                                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                    <nil key="textColor"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                                <switch opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" contentHorizontalAlignment="center" contentVerticalAlignment="center" on="YES" translatesAutoresizingMaskIntoConstraints="NO" id="shp-Gps-swt">
+                                                    <rect key="frame" x="255" y="6.5" width="51" height="31"/>
+                                                    <connections>
+                                                        <action selector="sharedPhotosLocationChanged:" destination="yJz-O7-jlW" eventType="valueChanged" id="shp-Gps-act"/>
+                                                    </connections>
+                                                </switch>
+                                            </subviews>
+                                            <constraints>
+                                                <constraint firstItem="shp-Gps-swt" firstAttribute="leading" relation="greaterThanOrEqual" secondItem="shp-Gps-lbl" secondAttribute="trailing" constant="8" symbolic="YES" id="shp-Gps-c1"/>
+                                                <constraint firstItem="shp-Gps-lbl" firstAttribute="leading" secondItem="shp-Gps-cv1" secondAttribute="leadingMargin" id="shp-Gps-c2"/>
+                                                <constraint firstItem="shp-Gps-swt" firstAttribute="centerY" secondItem="shp-Gps-cv1" secondAttribute="centerY" id="shp-Gps-c3"/>
+                                                <constraint firstAttribute="trailingMargin" secondItem="shp-Gps-swt" secondAttribute="trailing" id="shp-Gps-c4"/>
+                                                <constraint firstItem="shp-Gps-lbl" firstAttribute="centerY" secondItem="shp-Gps-cv1" secondAttribute="centerY" id="shp-Gps-c5"/>
+                                            </constraints>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                </cells>
+                            </tableViewSection>
                             <tableViewSection id="u3N-3a-97w">
                                 <cells>
                                     <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" accessoryType="disclosureIndicator" indentationWidth="10" textLabel="dVs-7k-zeJ" style="IBUITableViewCellStyleDefault" id="HHU-Ju-BtM">
@@ -394,6 +456,8 @@
                         <outlet property="builtOnLinuxKitCell" destination="Blt-LK-cel" id="Blt-LK-out"/>
                         <outlet property="capsLockMappingCell" destination="31N-0g-RhF" id="UjF-21-3df"/>
                         <outlet property="disableDimmingSwitch" destination="cPj-sQ-qsh" id="Kjp-xA-A0Y"/>
+                        <outlet property="sharedPhotosJPEGSwitch" destination="shp-Jpg-swt" id="shp-Jpg-out"/>
+                        <outlet property="sharedPhotosLocationSwitch" destination="shp-Gps-swt" id="shp-Gps-out"/>
                         <outlet property="exportContainerCell" destination="OIE-9g-Btx" id="qxo-l5-0Mq"/>
                         <outlet property="launchCommandField" destination="gDx-hv-hhV" id="RQn-gk-Dx8"/>
                         <outlet property="keyBarCell" destination="kbr-Bar-cel" id="kbr-Bar-out"/>

@@ -90,7 +90,7 @@ The subcommands are described on one page per area:
 | [Notifications, keep-alive and downloads](guest-commands/notifications.md) | `notify`, `keepalive`, `download` |
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
 | [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
-| [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
+| [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
@@ -147,7 +147,11 @@ Drive a web page for testing: open, click, type, wait, query, snapshot. See [the
 
 ## termios pick
 
-Copy photos or videos the user picks into a directory. See [the termios pick section](guest-commands/media.md#termios-pick).
+Copy photos or videos the user picks into a directory, optionally as JPEG or PNG, scaled down or without their location. See [the termios pick section](guest-commands/media.md#termios-pick).
+
+## termios convert-image
+
+Convert an image file to JPEG or PNG, scale it down or remove its location. See [the termios convert-image section](guest-commands/media.md#termios-convert-image).
 
 ## termios camera
 

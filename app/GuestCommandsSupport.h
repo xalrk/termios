@@ -6,6 +6,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <ImageIO/ImageIO.h>
 #include <stdbool.h>
 #include <stddef.h>
 #import "GuestPure.h"
@@ -51,6 +52,22 @@ int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
 int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+// Image conversion (GuestMedia.m), for termios pick, termios convert-image
+// and photos shared to Termios. Returns the new file's bytes and sets
+// *written to the format written (KEEP: the source's own); nil with *error
+// when the image cannot be converted; nil without an error when the options
+// ask for nothing that changes this image. A conversion is upright, at most
+// max_edge on its longer side, and carries only the metadata of
+// guest_image_safe_properties; --strip-location alone copies the file
+// without its GPS metadata and changes nothing else.
+NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_options *options,
+        enum guest_image_format *written, NSString **error);
+NSData *guest_image_process_file(NSURL *file, const struct guest_image_options *options,
+        enum guest_image_format *written, NSString **error);
+// Whether a host file's extension names an image type (still or not).
+bool guest_image_is_still(NSURL *file);
+
 // Offers a temporary copy (from guest_copy_to_temporary) to another app, as
 // termios open-in does; the copy is removed afterwards.
 int guest_open_in_copy(NSURL *copy, double timeout, int stderr_fd, const char *name);

@@ -25,7 +25,8 @@ Every guest command passes the broker before it acts, in one of two ways.
 The command dispatcher looks the command up in `app/GuestCommandPolicy.c`
 before it runs the handler:
 
-- **No capability:** `termios version`, `help` and `permissions`.
+- **No capability:** `termios version`, `help`, `permissions` and
+  `convert-image` (which reads and writes only the program's own files).
 - **Checked by the dispatcher:** commands with one capability whatever their
   arguments. The dispatcher asks for the row's capability with the command
   line as the prompt's detail. It reads no other argument, except the usage

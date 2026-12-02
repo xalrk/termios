@@ -16,6 +16,7 @@
 #import "TerminalView.h"
 #import "TerminalViewController.h"
 #import "GuestPure.h"
+#import "GuestCommandsSupport.h"
 #import "UserPreferences.h"
 #import "GuestConsent.h"
 #import "GuestActivity.h"
@@ -332,8 +333,47 @@ static dispatch_queue_t inbound_queue(void) {
 @implementation TermiosInboundItem
 @end
 
-static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures);
+static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *notes);
 static void record_failed_copy(NSURL *url);
+
+// A shared or dropped photo, converted to JPEG and without its location as
+// the settings say, in a temporary directory of its own (the caller removes
+// it with its directory). nil when the item is not an image, nothing needs
+// changing, or the conversion failed; then *problem says why when it matters
+// (the location was to be removed but could not be).
+static NSURL *shared_photo_copy(NSURL *url, NSString *name, NSString **problem) {
+    UserPreferences *preferences = UserPreferences.shared;
+    struct guest_image_options options = {
+        preferences.convertSharedPhotosToJPEG ? GUEST_IMAGE_JPEG : GUEST_IMAGE_KEEP, 0,
+        preferences.removeLocationFromSharedPhotos,
+    };
+    BOOL directory = NO;
+    if (!guest_image_options_active(&options) || !guest_image_is_still(url) ||
+            ![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&directory] || directory)
+        return nil;
+    @autoreleasepool {
+        enum guest_image_format format;
+        NSString *failure = nil;
+        NSData *data = guest_image_process_file(url, &options, &format, &failure);
+        if (data == nil) {
+            if (failure != nil && options.strip_location)
+                *problem = [NSString stringWithFormat:@"%@: imported unchanged, with any location it holds (%@).",
+                        name, failure];
+            return nil;
+        }
+        NSURL *folder = [NSFileManager.defaultManager.temporaryDirectory URLByAppendingPathComponent:
+                [@"termios-photo-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+        NSURL *copy = [folder URLByAppendingPathComponent:usable_name(guest_image_output_name(name, format))];
+        if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil
+                                                          error:nil] || ![data writeToURL:copy atomically:NO]) {
+            [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
+            if (options.strip_location)
+                *problem = [NSString stringWithFormat:@"%@: imported unchanged, with any location it holds.", name];
+            return nil;
+        }
+        return copy;
+    }
+}
 
 static bool linux_running(void) {
     lock(&pids_lock);
@@ -372,6 +412,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
         NSMutableArray<NSString *> *failures = [NSMutableArray array];
+        NSMutableArray<NSString *> *notes = [NSMutableArray array];
         struct task *saved = current;
         struct task *importer = become_import_task();
         if (importer == NULL) {
@@ -402,9 +443,17 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                         continue;
                     }
                     BOOL accessing = item.securityScoped && [item.url startAccessingSecurityScopedResource];
-                    NSString *error = nil;
-                    NSString *path = inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped,
-                            uid, gid, nil, &error);
+                    NSString *error = nil, *problem = nil;
+                    NSString *name = item.name.length > 0 ? item.name : item.url.lastPathComponent;
+                    NSURL *photo = shared_photo_copy(item.url, name, &problem);
+                    NSString *path = photo != nil ?
+                            inbound_copy_into_guest(photo, inbox, photo.lastPathComponent, false, uid, gid, nil, &error) :
+                            inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped, uid, gid, nil,
+                                    &error);
+                    if (photo != nil)
+                        [NSFileManager.defaultManager removeItemAtURL:photo.URLByDeletingLastPathComponent error:nil];
+                    if (problem != nil)
+                        [notes addObject:problem];
                     if (accessing)
                         [item.url stopAccessingSecurityScopedResource];
                     if (path != nil) {
@@ -421,7 +470,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
             import_done(importer, saved);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            show_notice(landed, failures);
+            show_notice(landed, failures, notes);
         });
     });
 }
@@ -526,7 +575,7 @@ static UIWindow *foreground_window(void) {
 
 @end
 
-static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures) {
+static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures, NSArray<NSString *> *notes) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     NSString *pathToCopy = nil;
     if (landed.count == 1) {
@@ -540,6 +589,8 @@ static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failur
     }
     for (NSString *failure in failures)
         [lines addObject:[NSString stringWithFormat:@"Not imported: %@", guest_clean_line(failure, 300)]];
+    for (NSString *note in notes)
+        [lines addObject:guest_clean_line(note, 300)];
     NSString *text = [lines componentsJoinedByString:@"\n"];
     NSLog(@"inbound files: %@", text);
     if (landed.count > 0)

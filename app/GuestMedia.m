@@ -54,6 +54,120 @@ static NSString *unique_name(const char *directory, NSString *name) {
     return [NSString stringWithFormat:@"%@-%@", NSUUID.UUID.UUIDString, name];
 }
 
+// --- Image conversion (termios pick, termios convert-image, shared photos) ---
+
+static CFStringRef image_type_for(enum guest_image_format format) {
+    return format == GUEST_IMAGE_PNG ? (__bridge CFStringRef) UTTypePNG.identifier :
+            (__bridge CFStringRef) UTTypeJPEG.identifier;
+}
+
+static bool image_type_writable(CFStringRef type) {
+    NSArray *types = CFBridgingRelease(CGImageDestinationCopyTypeIdentifiers());
+    return type != NULL && [types containsObject:(__bridge NSString *) type];
+}
+
+NSData *guest_image_process(CGImageSourceRef source, const struct guest_image_options *options,
+        enum guest_image_format *written, NSString **error) {
+    *written = GUEST_IMAGE_KEEP;
+    CFStringRef type = CGImageSourceGetType(source);
+    size_t frames = CGImageSourceGetCount(source);
+    if (type == NULL || frames == 0) {
+        *error = @"not an image ImageIO can read";
+        return nil;
+    }
+    if (frames > 1) {
+        *error = [NSString stringWithFormat:@"has %zu frames; only single images are converted", frames];
+        return nil;
+    }
+    NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    double width = [properties[(__bridge id) kCGImagePropertyPixelWidth] doubleValue];
+    double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
+    if (!(width > 0 && height > 0)) {
+        *error = @"the image has no size";
+        return nil;
+    }
+    bool resize = options->max_edge > 0 && MAX(width, height) > options->max_edge;
+    bool reencode = options->format != GUEST_IMAGE_KEEP || resize;
+    NSMutableData *data = [NSMutableData data];
+    if (!reencode) {
+        if (!options->strip_location)
+            return nil;  // nothing to do
+        // Without a conversion the pixels and the rest of the metadata stay
+        // as they are; only GPS (in Exif and XMP) goes.
+        CGImageDestinationRef copy = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, type, 1, NULL);
+        bool copied = copy != NULL && CGImageDestinationCopyImageSource(copy, source, (__bridge CFDictionaryRef) @{
+            (__bridge id) kCGImageMetadataShouldExcludeGPS: @YES,
+        }, NULL);
+        if (copy != NULL)
+            CFRelease(copy);
+        if (copied)
+            return data;
+        // Formats ImageIO cannot copy losslessly are written again below.
+        [data setLength:0];
+    }
+    CFStringRef target = options->format != GUEST_IMAGE_KEEP ? image_type_for(options->format) : type;
+    enum guest_image_format format = options->format;
+    if (!image_type_writable(target)) {
+        target = image_type_for(GUEST_IMAGE_JPEG);
+        format = GUEST_IMAGE_JPEG;
+    }
+    double out_width, out_height;
+    guest_image_scaled_size(width, height, options->max_edge, &out_width, &out_height);
+    double edge = MAX(out_width, out_height);
+    if (out_width * out_height > MEDIA_PIXEL_LIMIT)
+        edge = floor(edge * sqrt(MEDIA_PIXEL_LIMIT / (out_width * out_height)));
+    // The thumbnail API applies the orientation (the pixels come out
+    // upright) and decodes straight to the requested size.
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef) @{
+        (__bridge id) kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge id) kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge id) kCGImageSourceShouldCacheImmediately: @YES,
+        (__bridge id) kCGImageSourceThumbnailMaxPixelSize: @(edge),
+    });
+    if (image == NULL) {
+        *error = @"the image could not be decoded";
+        return nil;
+    }
+    NSMutableDictionary *metadata = [guest_image_safe_properties(properties, !options->strip_location) mutableCopy];
+    if (!CFEqual(target, (__bridge CFStringRef) UTTypePNG.identifier))
+        metadata[(__bridge id) kCGImageDestinationLossyCompressionQuality] = @(GUEST_IMAGE_QUALITY);
+    CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, target, 1,
+            NULL);
+    bool ok = destination != NULL;
+    if (ok) {
+        CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef) metadata);
+        ok = CGImageDestinationFinalize(destination);
+        CFRelease(destination);
+    }
+    CGImageRelease(image);
+    if (!ok) {
+        *error = @"the image could not be written";
+        return nil;
+    }
+    *written = format;
+    return data;
+}
+
+NSData *guest_image_process_file(NSURL *file, const struct guest_image_options *options,
+        enum guest_image_format *written, NSString **error) {
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef) file, (__bridge CFDictionaryRef) @{
+        (__bridge id) kCGImageSourceShouldCache: @NO,
+    });
+    if (source == NULL) {
+        *written = GUEST_IMAGE_KEEP;
+        *error = @"not an image ImageIO can read";
+        return nil;
+    }
+    NSData *data = guest_image_process(source, options, written, error);
+    CFRelease(source);
+    return data;
+}
+
+bool guest_image_is_still(NSURL *file) {
+    UTType *type = [UTType typeWithFilenameExtension:file.pathExtension];
+    return type != nil && [type conformsToType:UTTypeImage];
+}
+
 // --- termios pick ---
 
 API_AVAILABLE(ios(14.0))
@@ -119,7 +233,17 @@ API_AVAILABLE(ios(14.0))
 
 @end
 
+#define PICK_USAGE "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] [--jpeg | --png] [--max-edge PIXELS]\n" \
+        "       [--strip-location] DIRECTORY\n"
+
 static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
+    struct guest_image_options image = {0};
+    NSString *image_error = nil;
+    argc = guest_image_take_options(argc, argv, "van:T:", &image, &image_error);
+    if (argc < 0) {
+        dprintf(stderr_fd, "%s: %s\n" PICK_USAGE, name, image_error.UTF8String, name);
+        return GUEST_EXIT_USAGE;
+    }
     __block bool videos = false, any = false;
     __block long limit = 1;
     __block double timeout = GUEST_UI_DEFAULT_TIMEOUT;
@@ -134,7 +258,7 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         return false;
     }, positional);
     if (count != 1 || (videos && any)) {
-        dprintf(stderr_fd, "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY\n", name);
+        dprintf(stderr_fd, PICK_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     const char *directory = positional[0];
@@ -163,7 +287,9 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             return picker;
         }, NULL);
         NSMutableArray *written = [NSMutableArray array];
+        NSMutableArray *unconverted = [NSMutableArray array];
         NSString *error = nil;
+        bool convert = guest_image_options_active(&image);
         if (status == 0) {
             NSArray<NSURL *> *files;
             @synchronized (delegate.files) {
@@ -171,8 +297,28 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             }
             for (NSURL *file in files) {
                 NSString *original = [file.lastPathComponent substringFromIndex:MIN(37u, file.lastPathComponent.length)];
-                NSString *target = join_path(directory, unique_name(directory, original.length > 0 ? original : @"item"));
-                if (!guest_copy_into_guest(file, target.UTF8String, &error))
+                if (original.length == 0)
+                    original = @"item";
+                NSURL *source = file;
+                // Still images are converted when asked; videos never are.
+                if (convert && guest_image_is_still(file)) {
+                    @autoreleasepool {
+                        enum guest_image_format format;
+                        NSString *failure = nil;
+                        NSData *data = guest_image_process_file(file, &image, &format, &failure);
+                        NSURL *converted = [file.URLByDeletingLastPathComponent URLByAppendingPathComponent:
+                                [@"converted-" stringByAppendingString:guest_image_output_name(original, format)]];
+                        if (data != nil && [data writeToURL:converted atomically:NO]) {
+                            source = converted;
+                            original = guest_image_output_name(original, format);
+                        } else if (failure != nil || data != nil) {
+                            [unconverted addObject:@{@"name": original,
+                                    @"reason": failure ?: @"the converted copy could not be saved"}];
+                        }
+                    }
+                }
+                NSString *target = join_path(directory, unique_name(directory, original));
+                if (!guest_copy_into_guest(source, target.UTF8String, &error))
                     break;
                 [written addObject:target];
             }
@@ -183,7 +329,10 @@ static int pick_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
             return 1;
         }
         if (status == 0) {
-            guest_print_json(stdout_fd, @{@"files": written, @"failed": @(delegate.failed)});
+            NSMutableDictionary *result = [@{@"files": written, @"failed": @(delegate.failed)} mutableCopy];
+            if (convert)
+                result[@"unconverted"] = unconverted;
+            guest_print_json(stdout_fd, result);
             if (written.count == 0 && delegate.selected > 0) {
                 dprintf(stderr_fd, "%s: none of the picked items could be copied\n", name);
                 return 1;
@@ -637,14 +786,78 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
     }
 }
 
+// --- termios convert-image ---
+
+#define CONVERT_USAGE "usage: %s [--jpeg | --png] [--max-edge PIXELS] [--strip-location] INPUT OUTPUT\n"
+
+static int convert_image_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name) {
+    struct guest_image_options options = {0};
+    NSString *error = nil;
+    argc = guest_image_take_options(argc, argv, "", &options, &error);
+    char *positional[argc > 0 ? argc : 1];
+    int count = argc < 0 ? -1 : guest_parse_options(argc, argv, "", ^bool(char option, const char *value) {
+        return false;
+    }, positional);
+    if (count != 2) {
+        if (error != nil)
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+        dprintf(stderr_fd, CONVERT_USAGE, name);
+        return GUEST_EXIT_USAGE;
+    }
+    // The output's extension names the format when no option does.
+    enum guest_image_format named = guest_image_format_for_name(guest_string(positional[1]));
+    if (options.format == GUEST_IMAGE_KEEP)
+        options.format = named;
+    else if (named != GUEST_IMAGE_KEEP && named != options.format) {
+        dprintf(stderr_fd, "%s: %s does not end in .%s\n", name, positional[1],
+                options.format == GUEST_IMAGE_JPEG ? "jpg" : "png");
+        return GUEST_EXIT_USAGE;
+    }
+    @autoreleasepool {
+        NSData *input = guest_read_file(positional[0], MEDIA_IMAGE_LIMIT, &error);
+        if (input == nil) {
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            return GUEST_EXIT_USAGE;
+        }
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef) input, (__bridge CFDictionaryRef) @{
+            (__bridge id) kCGImageSourceShouldCache: @NO,
+        });
+        if (source == NULL) {
+            dprintf(stderr_fd, "%s: %s: not an image\n", name, positional[0]);
+            return 1;
+        }
+        enum guest_image_format written;
+        NSData *output = guest_image_process(source, &options, &written, &error);
+        CFRelease(source);
+        if (output == nil && error != nil) {
+            dprintf(stderr_fd, "%s: %s: %s\n", name, positional[0], error.UTF8String);
+            return 1;
+        }
+        // Nothing asked for that changes the image: OUTPUT is a copy.
+        if (output == nil)
+            output = input;
+        if (options.format == GUEST_IMAGE_KEEP && written != GUEST_IMAGE_KEEP)
+            dprintf(stderr_fd, "%s: this format cannot be written; wrote JPEG\n", name);
+        if (!guest_write_file(positional[1], output, &error)) {
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // --- Entry points ---
 
 int guest_pick_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-v | -a] [-n COUNT] [-T SECONDS] DIRECTORY\n"
-                "Copies photos (or videos with -v, either with -a) the user picks into DIRECTORY.\n", name);
+        dprintf(stdout_fd, PICK_USAGE
+                "Copies photos (or videos with -v, either with -a) the user picks into DIRECTORY.\n"
+                "  --jpeg, --png      convert each still image to JPEG or PNG, upright\n"
+                "  --max-edge PIXELS  scale images down so the longer edge is at most PIXELS\n"
+                "  --strip-location   remove the location (GPS) from images\n"
+                "Without these options the files arrive exactly as stored, with all metadata.\n", name);
         return 0;
     }
     return pick_main(argc, argv, stdout_fd, stderr_fd, name);
@@ -690,6 +903,22 @@ int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stder
         return 0;
     }
     return ocr_main(argc, argv, stdout_fd, stderr_fd, name, false);
+}
+
+int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, CONVERT_USAGE
+                "Converts an image file (HEIC, JPEG, PNG and others ImageIO reads) on the device.\n"
+                "  --jpeg, --png      write JPEG or PNG; otherwise OUTPUT's extension decides,\n"
+                "                     and other names keep the input's format\n"
+                "  --max-edge PIXELS  scale down so the longer edge is at most PIXELS\n"
+                "  --strip-location   remove the location (GPS)\n"
+                "A converted image is upright and keeps only capture time and camera settings.\n", name);
+        return 0;
+    }
+    return convert_image_main(argc, argv, stdout_fd, stderr_fd, name);
 }
 
 int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
