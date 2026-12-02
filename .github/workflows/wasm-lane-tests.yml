@@ -10,7 +10,8 @@ on:
       - 'tools/wasm-lane/**'
       - 'app/GuestJit*'
       - 'app/JitLane.bundle/**'
-      - 'app/RootfsPatch.bundle/**'
+      - 'app/RootfsPatch.bundle/files/usr/local/bin/termios-jit'
+      - 'app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/**'
       - '.github/workflows/wasm-lane-tests.yml'
 
 permissions:
