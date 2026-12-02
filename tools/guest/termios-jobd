@@ -1,0 +1,3755 @@
+#!/usr/bin/python3 -I
+# termios jobd: the job spool daemon for the Termios guest, and the library
+# behind termios job. Python 3 standard library only. See docs/JOB_SPOOL.md.
+#
+# This file is part of Termios and is distributed under the GNU General Public
+# License version 3 with the additional terms in LICENSE.IOS.
+
+import calendar
+import datetime
+import errno
+import fcntl
+import fnmatch
+import json
+import os
+import re
+import select
+import signal
+import stat
+import sys
+import time
+
+VERSION = "1.0"
+JOB_FORMAT = "termios-job/1"
+RESULT_FORMAT = "termios-job-result/1"
+STATE_FORMAT = "termios-job-state/1"
+SPOOL_FORMAT = "termios-spool/1"
+STATUS_FORMAT = "termios-jobd-status/1"
+
+MAX_JOB_BYTES = 65536
+MAX_TEXT_BYTES = 65536
+MAX_ARGS = 256
+MAX_ARG_BYTES = 4096
+MAX_PATH = 4096
+MAX_ENV = 64
+MAX_SCAN = 500
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_RUNNING = 3
+EXIT_TIMEOUT = 4
+EXIT_POLICY = 5
+EXIT_NOT_FOUND = 7
+EXIT_STATE = 8
+
+ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,39}\Z")
+CLASS_RE = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,31}\Z")
+ENV_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+KEY_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}\Z")
+ISO_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z\Z")
+# C0 and C1 controls, DEL, and bidirectional formatting characters.
+UNSAFE_TEXT_RE = re.compile("[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")
+GAP_LINE_RE = re.compile(r"\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) ([0-9.]+) s \(asleep ([0-9.]+) s\)(?: (.*))?\Z")
+
+FINAL_STATES = ("succeeded", "failed", "timed_out", "cancelled", "rejected", "interrupted", "duplicate")
+LIMIT_NAMES = {
+    "cpu": "RLIMIT_CPU", "as": "RLIMIT_AS", "fsize": "RLIMIT_FSIZE", "nofile": "RLIMIT_NOFILE",
+    "nproc": "RLIMIT_NPROC", "core": "RLIMIT_CORE", "stack": "RLIMIT_STACK", "data": "RLIMIT_DATA",
+}
+JOB_FIELDS = (
+    "format", "id", "argv", "script", "template", "cwd", "env", "env_pass", "stdin", "input",
+    "timeout", "kill_grace", "retry", "on_interrupt", "not_before", "schedule", "class", "origin",
+    "source", "notify", "keepalive", "idempotency_key", "limits", "nice", "log_max", "label",
+    "created", "condition",
+)
+# Fields a job may give together with "template"; the rest come from the template.
+TEMPLATE_OVERRIDES = (
+    "format", "id", "template", "source", "origin", "input", "not_before", "idempotency_key",
+    "notify", "label", "created",
+)
+RETRY_ON = ("exit", "signal", "timeout")
+NOTIFY_WHEN = ("never", "failure", "success", "always")
+
+
+class JobError(Exception):
+    """An invalid job, request or file. code is the command's exit status."""
+
+    def __init__(self, reason, code=EXIT_USAGE):
+        Exception.__init__(self, reason)
+        self.reason = reason
+        self.code = code
+
+
+class PolicyError(JobError):
+    def __init__(self, reason):
+        JobError.__init__(self, reason, EXIT_POLICY)
+
+
+class SpawnError(Exception):
+    def __init__(self, err, stage):
+        Exception.__init__(self, "%s: %s" % (stage, os.strerror(err) if err else "failed"))
+        self.err = err
+        self.stage = stage
+
+
+# --------------------------------------------------------------------------
+# Clocks and time
+
+class Clock:
+    """Monotonic and wall clocks. TERMIOS_JOBD_TEST_CLOCK names a file holding
+    an offset in seconds added to both, so tests can jump time forward as if
+    the guest had been frozen. It is meant for tests only."""
+
+    def __init__(self):
+        self.offset_file = os.environ.get("TERMIOS_JOBD_TEST_CLOCK") or None
+
+    def offset(self):
+        if self.offset_file is None:
+            return 0.0
+        try:
+            with open(self.offset_file, "r") as f:
+                return float(f.read().strip() or "0")
+        except (OSError, ValueError):
+            return 0.0
+
+    def both(self):
+        o = self.offset()
+        return time.monotonic() + o, time.time() + o
+
+    def mono(self):
+        return self.both()[0]
+
+    def wall(self):
+        return self.both()[1]
+
+
+def iso(t):
+    if t is None:
+        return None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def stamp(t):
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(t))
+
+
+def parse_iso(text):
+    m = ISO_RE.match(text)
+    if not m:
+        raise JobError("time %s is not of the form YYYY-MM-DDTHH:MM:SSZ" % shorten(text))
+    parts = tuple(int(x) for x in m.groups())
+    t = calendar.timegm(parts + (0, 0, 0))
+    if time.gmtime(t)[:6] != parts:
+        raise JobError("time %s does not exist" % text)
+    return float(t)
+
+
+def parse_time_value(value, what):
+    if is_number(value):
+        if not 0 <= value < 2 ** 35:
+            raise JobError("%s is out of range" % what)
+        return float(value)
+    if isinstance(value, str):
+        return parse_iso(value)
+    raise JobError("%s must be a number of seconds since 1970 or a UTC time string" % what)
+
+
+def parse_duration(text, what="duration"):
+    m = re.match(r"\A([0-9]+(?:\.[0-9]+)?)([smhd]?)\Z", text)
+    if not m:
+        raise JobError("%s %s is not a number with an optional s, m, h or d" % (what, shorten(text)))
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def human_seconds(s):
+    if s is None:
+        return "-"
+    s = float(s)
+    if s < 60:
+        return "%.1f s" % s
+    if s < 3600:
+        return "%d min %d s" % (s // 60, s % 60)
+    return "%d h %d min" % (s // 3600, (s % 3600) // 60)
+
+
+# --------------------------------------------------------------------------
+# Small helpers
+
+def is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def shorten(text, limit=60):
+    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    return repr(text if len(text) <= limit else text[:limit] + "...")
+
+
+def clean_text(text, limit=200):
+    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    return text if len(text) <= limit else text[:limit]
+
+
+def write_all(fd, data):
+    while data:
+        n = os.write(fd, data)
+        data = data[n:]
+
+
+def atomic_write(path, data, mode=0o600):
+    """Write a file under a temporary name and rename it into place."""
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    d, base = os.path.split(path)
+    tmp = os.path.join(d, ".%s.%d.%s.tmp" % (base, os.getpid(), os.urandom(3).hex()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        write_all(fd, data)
+    finally:
+        os.close(fd)
+    try:
+        os.rename(tmp, path)
+    except OSError:
+        unlink_quiet(tmp)
+        raise
+
+
+def write_json(path, obj, mode=0o600):
+    atomic_write(path, json.dumps(obj, indent=1, sort_keys=True, ensure_ascii=False) + "\n", mode)
+
+
+def read_file(path, limit, nofollow=True):
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | (os.O_NOFOLLOW if nofollow else 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise JobError("%s is not a regular file" % path)
+        if st.st_size > limit:
+            raise JobError("%s is larger than %d bytes" % (os.path.basename(path), limit))
+        chunks = []
+        size = 0
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                break
+            size += len(b)
+            if size > limit:
+                raise JobError("%s is larger than %d bytes" % (os.path.basename(path), limit))
+            chunks.append(b)
+        return b"".join(chunks), st
+    finally:
+        os.close(fd)
+
+
+def read_json(path, limit=1 << 20):
+    """Read a JSON file the daemon wrote. Returns None when it is missing."""
+    try:
+        data, _ = read_file(path, limit)
+        return json.loads(data.decode("utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, JobError):
+        return None
+
+
+def unlink_quiet(path):
+    try:
+        os.unlink(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def set_nonblocking(fd):
+    fl = fcntl.fcntl(fd, fcntl.F_GETFL)
+    fcntl.fcntl(fd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+
+
+def which(name, path):
+    if "/" in name:
+        return name if os.access(name, os.X_OK) and not os.path.isdir(name) else None
+    for d in path.split(":"):
+        if not d.startswith("/"):
+            continue
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK) and not os.path.isdir(p):
+            return os.path.normpath(p)
+    return None
+
+
+def proc_start_time(pid):
+    """Start time of a process in clock ticks since boot (field 22 of
+    /proc/PID/stat), or None."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            data = f.read()
+        fields = data[data.rindex(b")") + 2:].split()
+        return int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def proc_stat_ids(pid):
+    """(ppid, pgrp, session) from /proc/PID/stat, or None."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            data = f.read()
+        fields = data[data.rindex(b")") + 2:].split()
+        return int(fields[1]), int(fields[2]), int(fields[3])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def same_process(pid, start_ticks, cmd_hex, orphan=False):
+    """Whether pid is still the process recorded earlier. Uses the start time
+    when it is known (non-zero), otherwise the command line. The Termios
+    emulator reports a start time of 0 for every process, and a job that
+    execs changes its command line, so for an orphaned job (orphan=True) a
+    process that still leads its own session and process group and whose
+    parent is init also counts: a reused process ID matches that only if it
+    is a session leader started by init."""
+    if not is_int(pid) or pid <= 1 or not pid_alive(pid):
+        return False
+    now = proc_start_time(pid)
+    if start_ticks and now:
+        return now == start_ticks
+    if cmd_hex and proc_cmdline(pid)[:512].hex() == cmd_hex:
+        return True
+    if orphan:
+        ids = proc_stat_ids(pid)
+        return ids is not None and ids[0] == 1 and ids[1] == pid and ids[2] == pid
+    return False
+
+
+def proc_cmdline(pid):
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def pid_alive(pid):
+    if not is_int(pid) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def home_dir():
+    home = os.environ.get("HOME")
+    if home and home.startswith("/"):
+        return home
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):
+        return "/"
+
+
+def user_name():
+    for k in ("USER", "LOGNAME"):
+        v = os.environ.get(k)
+        if v:
+            return v
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        return str(os.getuid())
+
+
+# --------------------------------------------------------------------------
+# Strict job parsing
+
+def _pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise JobError("duplicate field %s" % shorten(k))
+        d[k] = v
+    return d
+
+
+def _no_constant(c):
+    raise JobError("%s is not allowed" % c)
+
+
+def _check_strings(v, depth=0):
+    if depth > 8:
+        raise JobError("nested too deeply")
+    if isinstance(v, str):
+        if "\x00" in v:
+            raise JobError("NUL character in a string")
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            raise JobError("unpaired surrogate in a string")
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            _check_strings(k, depth + 1)
+            _check_strings(x, depth + 1)
+    elif isinstance(v, list):
+        for x in v:
+            _check_strings(x, depth + 1)
+
+
+def loads_strict(data):
+    if len(data) > MAX_JOB_BYTES:
+        raise JobError("file larger than %d bytes" % MAX_JOB_BYTES)
+    if b"\x00" in data:
+        raise JobError("NUL byte in file")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise JobError("file is not UTF-8")
+    try:
+        obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=_no_constant)
+    except JobError:
+        raise
+    except (ValueError, RecursionError) as e:
+        raise JobError("invalid JSON: %s" % clean_text(e, 120))
+    _check_strings(obj)
+    return obj
+
+
+def _text(v, what, limit):
+    if not isinstance(v, str):
+        raise JobError("%s must be a string" % what)
+    if len(v.encode("utf-8")) > limit:
+        raise JobError("%s is longer than %d bytes" % (what, limit))
+    if UNSAFE_TEXT_RE.search(v):
+        raise JobError("%s contains control or bidirectional formatting characters" % what)
+    return v
+
+
+def _number(v, what, lo, hi, integer=False):
+    if not (is_int(v) if integer else is_number(v)):
+        raise JobError("%s must be %s" % (what, "an integer" if integer else "a number"))
+    if not lo <= v <= hi:
+        raise JobError("%s must be between %s and %s" % (what, lo, hi))
+    return v
+
+
+def _enum(v, what, choices):
+    if v not in choices:
+        raise JobError("%s must be one of %s" % (what, ", ".join(choices)))
+    return v
+
+
+def check_path(v, what):
+    if not isinstance(v, str) or not v:
+        raise JobError("%s must be a non-empty string" % what)
+    if len(v.encode("utf-8")) > MAX_PATH:
+        raise JobError("%s is too long" % what)
+    if not v.startswith("/") or v.startswith("//"):
+        raise JobError("%s must be an absolute path" % what)
+    parts = v.split("/")[1:]
+    if v != "/" and any(p in ("", ".", "..") for p in parts):
+        raise JobError("%s must be a normalised path without . or .. components" % what)
+    return v
+
+
+def _argv(v, what):
+    if not isinstance(v, list) or not 1 <= len(v) <= MAX_ARGS:
+        raise JobError("%s must be a list of 1 to %d strings" % (what, MAX_ARGS))
+    total = 0
+    for a in v:
+        if not isinstance(a, str):
+            raise JobError("%s must contain only strings" % what)
+        n = len(a.encode("utf-8"))
+        if n > MAX_ARG_BYTES:
+            raise JobError("an argument in %s is longer than %d bytes" % (what, MAX_ARG_BYTES))
+        total += n + 1
+    if total > MAX_TEXT_BYTES:
+        raise JobError("%s is longer than %d bytes in total" % (what, MAX_TEXT_BYTES))
+    if not v[0]:
+        raise JobError("%s[0] is empty" % what)
+    if "/" in v[0]:
+        check_path(v[0], what + "[0]")
+    return list(v)
+
+
+def _object(v, what, allowed):
+    if not isinstance(v, dict):
+        raise JobError("%s must be an object" % what)
+    for k in v:
+        if k not in allowed:
+            raise JobError("unknown field %s in %s" % (shorten(k), what))
+    return v
+
+
+def validate_schedule(v):
+    _object(v, "schedule", ("every", "anchor", "cron", "tz", "catch_up", "grace", "max_catch_up", "overlap"))
+    out = {}
+    if ("every" in v) == ("cron" in v):
+        raise JobError("schedule needs exactly one of every and cron")
+    if "every" in v:
+        out["every"] = float(_number(v["every"], "schedule.every", 60, 366 * 86400))
+        if "anchor" in v:
+            out["anchor"] = parse_time_value(v["anchor"], "schedule.anchor")
+        if "tz" in v:
+            raise JobError("schedule.tz applies only to cron")
+    else:
+        if "anchor" in v:
+            raise JobError("schedule.anchor applies only to every")
+        out["cron"] = _text(v["cron"], "schedule.cron", 200)
+        out["tz"] = _enum(v.get("tz", "local"), "schedule.tz", ("local", "utc"))
+        Cron(out["cron"], out["tz"] == "utc")
+    out["catch_up"] = _enum(v.get("catch_up", "once"), "schedule.catch_up", ("once", "skip", "all"))
+    out["grace"] = float(_number(v.get("grace", 60), "schedule.grace", 0, 86400))
+    out["max_catch_up"] = _number(v.get("max_catch_up", 10), "schedule.max_catch_up", 1, 1000, True)
+    out["overlap"] = _enum(v.get("overlap", "skip"), "schedule.overlap", ("skip", "queue"))
+    return out
+
+
+def validate_job(obj, expect_id=None, template=False):
+    """Check a parsed job (or template) and return a normalised copy."""
+    if not isinstance(obj, dict):
+        raise JobError("a job must be a JSON object")
+    for k in obj:
+        if k not in JOB_FIELDS:
+            raise JobError("unknown field %s" % shorten(k))
+    if obj.get("format") != JOB_FORMAT:
+        raise JobError("format must be %s" % JOB_FORMAT)
+    job = {"format": JOB_FORMAT}
+    if template:
+        for k in ("id", "template", "source", "schedule", "idempotency_key", "not_before", "created"):
+            if k in obj:
+                raise JobError("a template cannot contain %s" % k)
+    else:
+        if "id" not in obj:
+            raise JobError("id is required")
+        if not isinstance(obj["id"], str) or not ID_RE.match(obj["id"]):
+            raise JobError("id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+        if expect_id is not None and obj["id"] != expect_id:
+            raise JobError("id does not match the file name")
+        job["id"] = obj["id"]
+    kinds = [k for k in ("argv", "script", "template") if k in obj]
+    if len(kinds) != 1:
+        raise JobError("a job needs exactly one of argv, script and template")
+    if "template" in obj:
+        for k in obj:
+            if k not in TEMPLATE_OVERRIDES:
+                raise JobError("%s cannot be given together with template" % k)
+        if not isinstance(obj["template"], str) or not NAME_RE.match(obj["template"]):
+            raise JobError("template must be a name of up to 40 letters, digits, - and _")
+        job["template"] = obj["template"]
+    if "argv" in obj:
+        job["argv"] = _argv(obj["argv"], "argv")
+    if "script" in obj:
+        job["script"] = check_path(obj["script"], "script")
+    if "cwd" in obj:
+        job["cwd"] = check_path(obj["cwd"], "cwd")
+    if "env" in obj:
+        env = _object(obj["env"], "env", obj["env"].keys() if isinstance(obj["env"], dict) else ())
+        if len(env) > MAX_ENV:
+            raise JobError("env has more than %d variables" % MAX_ENV)
+        for k, val in env.items():
+            if not ENV_RE.match(k):
+                raise JobError("env name %s is not a valid variable name" % shorten(k))
+            if not isinstance(val, str) or len(val.encode("utf-8")) > MAX_ARG_BYTES:
+                raise JobError("env %s must be a string of at most %d bytes" % (k, MAX_ARG_BYTES))
+        job["env"] = dict(env)
+    if "env_pass" in obj:
+        v = obj["env_pass"]
+        if not isinstance(v, list) or len(v) > MAX_ENV or not all(isinstance(x, str) and ENV_RE.match(x) for x in v):
+            raise JobError("env_pass must be a list of variable names")
+        if len(set(v)) != len(v):
+            raise JobError("env_pass lists a name twice")
+        job["env_pass"] = list(v)
+    if "stdin" in obj and obj["stdin"] is not None:
+        v = _object(obj["stdin"], "stdin", ("file", "text"))
+        if len(v) != 1:
+            raise JobError("stdin needs exactly one of file and text")
+        if "file" in v:
+            job["stdin"] = {"file": check_path(v["file"], "stdin.file")}
+        else:
+            if not isinstance(v["text"], str) or len(v["text"].encode("utf-8")) > MAX_TEXT_BYTES:
+                raise JobError("stdin.text must be a string of at most %d bytes" % MAX_TEXT_BYTES)
+            job["stdin"] = {"text": v["text"]}
+    if "input" in obj:
+        v = obj["input"]
+        if not isinstance(v, str) or len(v.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise JobError("input must be a string of at most %d bytes" % MAX_TEXT_BYTES)
+        job["input"] = v
+    if "timeout" in obj:
+        job["timeout"] = float(_number(obj["timeout"], "timeout", 0, 30 * 86400))
+    if "kill_grace" in obj:
+        job["kill_grace"] = float(_number(obj["kill_grace"], "kill_grace", 0, 600))
+    if "retry" in obj:
+        v = _object(obj["retry"], "retry", ("max", "delay", "factor", "max_delay", "on", "exit_codes"))
+        r = {
+            "max": _number(v.get("max", 0), "retry.max", 0, 100, True),
+            "delay": float(_number(v.get("delay", 30), "retry.delay", 0, 86400)),
+            "factor": float(_number(v.get("factor", 2), "retry.factor", 1, 10)),
+            "max_delay": float(_number(v.get("max_delay", 3600), "retry.max_delay", 0, 7 * 86400)),
+        }
+        on = v.get("on", list(RETRY_ON))
+        if not isinstance(on, list) or not on or any(x not in RETRY_ON for x in on):
+            raise JobError("retry.on must be a list of %s" % ", ".join(RETRY_ON))
+        r["on"] = sorted(set(on))
+        codes = v.get("exit_codes", [])
+        if not isinstance(codes, list) or len(codes) > 32 or not all(is_int(c) and 1 <= c <= 255 for c in codes):
+            raise JobError("retry.exit_codes must be a list of exit statuses from 1 to 255")
+        r["exit_codes"] = sorted(set(codes))
+        job["retry"] = r
+    if "on_interrupt" in obj:
+        job["on_interrupt"] = _enum(obj["on_interrupt"], "on_interrupt", ("retry", "fail"))
+    if "not_before" in obj:
+        job["not_before"] = parse_time_value(obj["not_before"], "not_before")
+    if "created" in obj:
+        job["created"] = parse_time_value(obj["created"], "created")
+    if "schedule" in obj:
+        job["schedule"] = validate_schedule(obj["schedule"])
+        if not NAME_RE.match(job["id"]):
+            raise JobError("a scheduled job's id is limited to 40 letters, digits, - and _")
+        if "not_before" in job or "idempotency_key" in obj:
+            raise JobError("a scheduled job cannot have not_before or idempotency_key")
+    if "class" in obj:
+        if not isinstance(obj["class"], str) or not CLASS_RE.match(obj["class"]):
+            raise JobError("class must match [a-z0-9][a-z0-9_-]{0,31}")
+        job["class"] = obj["class"]
+    if "origin" in obj:
+        job["origin"] = _text(obj["origin"], "origin", 200)
+    if "source" in obj:
+        job["source"] = _enum(obj["source"], "source", ("guest", "app"))
+    if "notify" in obj:
+        job["notify"] = _enum(obj["notify"], "notify", NOTIFY_WHEN)
+    if "keepalive" in obj:
+        if not isinstance(obj["keepalive"], bool):
+            raise JobError("keepalive must be true or false")
+        job["keepalive"] = obj["keepalive"]
+    if "idempotency_key" in obj:
+        if not isinstance(obj["idempotency_key"], str) or not KEY_RE.match(obj["idempotency_key"]):
+            raise JobError("idempotency_key must match [A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}")
+        job["idempotency_key"] = obj["idempotency_key"]
+    if "limits" in obj:
+        v = _object(obj["limits"], "limits", tuple(LIMIT_NAMES))
+        job["limits"] = dict((k, _number(x, "limits." + k, 0, 2 ** 62, True)) for k, x in v.items())
+    if "nice" in obj:
+        job["nice"] = _number(obj["nice"], "nice", 0, 19, True)
+    if "log_max" in obj:
+        job["log_max"] = _number(obj["log_max"], "log_max", 1024, 1 << 30, True)
+    if "label" in obj:
+        job["label"] = _text(obj["label"], "label", 100)
+    if "condition" in obj:
+        v = _object(obj["condition"], "condition", ("argv", "recheck", "timeout"))
+        if "argv" not in v:
+            raise JobError("condition.argv is required")
+        job["condition"] = {
+            "argv": _argv(v["argv"], "condition.argv"),
+            "recheck": float(_number(v.get("recheck", 300), "condition.recheck", 10, 86400)),
+            "timeout": float(_number(v.get("timeout", 30), "condition.timeout", 1, 600)),
+        }
+    return job
+
+
+# --------------------------------------------------------------------------
+# Configuration (key = value lines)
+
+CONFIG_DEFAULTS = {
+    "spool": "",
+    "templates": "",
+    "max_running": 2,
+    "max_pending": 100,
+    "accept_rate": 30.0,
+    "accept_burst": 60,
+    "default_timeout": 3600.0,
+    "max_timeout": 7 * 86400.0,
+    "default_kill_grace": 10.0,
+    "poll_interval": 30.0,
+    "fallback_poll_interval": 5.0,
+    "gap_threshold": 3.0,
+    "watch": "auto",
+    "log_max": 1 << 20,
+    "log_max_limit": 16 << 20,
+    "keep_days": 7.0,
+    "keep_max": 500,
+    "app_jobs": "templates",
+    "notify": "auto",
+    "busy": "auto",
+    "busy_wrapper": "termios-busy run --label {label} --no-notify --",
+    "shutdown": "interrupt",
+    "kill_leftovers": True,
+    "idempotency_window": 86400.0,
+    "max_interrupts": 3,
+    "app_gap_log": "/run/termios/gaps.log",
+    "pointer_file": "~/.termios/jobd.json",
+    "audit_max": 256 * 1024,
+    "audit_keep": 10,
+    "path": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "notify_per_hour": 30,
+}
+CONFIG_LISTS = ("allow_command", "allow_dir", "env_deny")
+CONFIG_CHOICES = {
+    "watch": ("auto", "inotify", "fifo", "poll"),
+    "app_jobs": ("templates", "argv", "off"),
+    "notify": ("auto", "off"),
+    "busy": ("auto", "off"),
+    "shutdown": ("interrupt", "wait"),
+}
+DEFAULT_ENV_DENY = (
+    "LD_*", "BASH_ENV", "ENV", "PYTHON*", "PERL5*", "PERLLIB", "NODE_OPTIONS", "NODE_PATH",
+    "RUBYOPT", "RUBYLIB", "GIT_*", "IFS", "PATH", "SHELLOPTS", "PS4",
+)
+
+
+class Config:
+    def __init__(self, path=None, text=None):
+        self.path = path
+        self.values = dict(CONFIG_DEFAULTS)
+        self.lists = dict((k, []) for k in CONFIG_LISTS)
+        self.classes = {}
+        self.exists = False
+        if text is None and path:
+            try:
+                data, _ = read_file(path, 1 << 20, nofollow=False)
+                text = data.decode("utf-8")
+                self.exists = True
+            except FileNotFoundError:
+                text = ""
+            except (OSError, UnicodeDecodeError) as e:
+                raise JobError("cannot read %s: %s" % (path, e))
+        self.parse(text or "")
+
+    def parse(self, text):
+        for n, raw in enumerate(text.splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                raise JobError("%s:%d: expected key = value" % (self.path, n))
+            key, value = (x.strip() for x in line.split("=", 1))
+            where = "%s:%d: %s" % (self.path, n, key)
+            if key in CONFIG_LISTS:
+                if key == "allow_dir":
+                    check_path(value, where)
+                elif key == "allow_command" and not value.startswith("/"):
+                    raise JobError("%s must be an absolute path or pattern" % where)
+                self.lists[key].append(value)
+            elif key.startswith("class.") and key.endswith(".max_running"):
+                name = key[len("class."):-len(".max_running")]
+                if not CLASS_RE.match(name):
+                    raise JobError("%s: invalid class name" % where)
+                self.classes[name] = self._convert(where, value, 0)
+            elif key in CONFIG_DEFAULTS:
+                self.values[key] = self._convert(where, value, CONFIG_DEFAULTS[key])
+                if key in CONFIG_CHOICES and value not in CONFIG_CHOICES[key]:
+                    raise JobError("%s must be one of %s" % (where, ", ".join(CONFIG_CHOICES[key])))
+            else:
+                raise JobError("%s: unknown setting" % where)
+
+    @staticmethod
+    def _convert(where, value, default):
+        try:
+            if isinstance(default, bool):
+                if value not in ("yes", "no", "true", "false", "1", "0"):
+                    raise ValueError
+                return value in ("yes", "true", "1")
+            if isinstance(default, int):
+                v = int(value)
+                if v < 0:
+                    raise ValueError
+                return v
+            if isinstance(default, float):
+                v = float(value)
+                if not v >= 0 or v == float("inf"):
+                    raise ValueError
+                return v
+            return value
+        except ValueError:
+            raise JobError("%s: invalid value %s" % (where, shorten(value)))
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    def env_denied(self, name):
+        patterns = list(self.lists["env_deny"])
+        if self.lists["allow_command"]:
+            patterns += DEFAULT_ENV_DENY
+        if name.startswith("TERMIOS_JOB_"):
+            return True
+        return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def default_config_path():
+    return os.environ.get("TERMIOS_JOBS_CONF") or os.path.join(home_dir(), ".termios", "jobs.conf")
+
+
+def resolve_spool_path(option, config):
+    return option or os.environ.get("TERMIOS_SPOOL") or config["spool"] or os.path.join(home_dir(), ".termios", "spool")
+
+
+def templates_dir(config):
+    return config["templates"] or os.path.join(home_dir(), ".termios", "jobs.d")
+
+
+def pointer_path(config):
+    """The file that tells the app where the spool is, or "" when disabled. A
+    leading ~/ stands for the user's home directory."""
+    path = config["pointer_file"]
+    if path.startswith("~/"):
+        path = os.path.join(home_dir(), path[2:])
+    return path
+
+
+def write_pointer(path, info):
+    """Write the app pointer into a directory the user owns and others cannot
+    write (created with mode 0700 when missing); the file gets mode 0600. The
+    app reads it through the guest filesystem, so it needs no wider mode, and
+    /run/termios is the app's own read-only directory."""
+    d = os.path.dirname(path)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise OSError(errno.EPERM, "%s is not a directory of uid %d closed to other users" % (d, os.geteuid()))
+    write_json(path, info, 0o600)
+
+
+# --------------------------------------------------------------------------
+# Schedules
+
+class Cron:
+    """Five-field cron expression: minute hour day-of-month month day-of-week."""
+
+    RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+    NAMES = ("minute", "hour", "day of month", "month", "day of week")
+
+    def __init__(self, text, utc=False):
+        fields = text.split()
+        if len(fields) != 5:
+            raise JobError("cron needs five fields: minute hour day-of-month month day-of-week")
+        self.utc = utc
+        self.sets = []
+        for f, (lo, hi), name in zip(fields, self.RANGES, self.NAMES):
+            self.sets.append(self._field(f, lo, hi, name))
+        if 7 in self.sets[4]:
+            self.sets[4].add(0)
+            self.sets[4].discard(7)
+        self.dom_any = fields[2] == "*"
+        self.dow_any = fields[4] == "*"
+        self.minutes = sorted(self.sets[0])
+        self.hours = sorted(self.sets[1])
+
+    @staticmethod
+    def _field(text, lo, hi, name):
+        out = set()
+        for part in text.split(","):
+            m = re.match(r"\A(\*|\d+(?:-\d+)?)(?:/(\d+))?\Z", part)
+            if not m:
+                raise JobError("cron %s field %s is not valid" % (name, shorten(part)))
+            rng, step = m.group(1), int(m.group(2) or 1)
+            if rng == "*":
+                a, b = lo, hi
+            elif "-" in rng:
+                a, b = (int(x) for x in rng.split("-"))
+            else:
+                a = b = int(rng)
+                if m.group(2):
+                    b = hi
+            if not (lo <= a <= b <= hi) or step < 1:
+                raise JobError("cron %s field %s is out of range %d-%d" % (name, shorten(part), lo, hi))
+            out.update(range(a, b + 1, step))
+        return out
+
+    def _day_matches(self, d):
+        dom = d.day in self.sets[2]
+        dow = (d.isoweekday() % 7) in self.sets[4]
+        if self.dom_any or self.dow_any:
+            return dom and dow
+        return dom or dow
+
+    def _timestamp(self, d, h, m):
+        if self.utc:
+            return calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
+        return time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
+
+    def next_after(self, t):
+        """First matching time strictly after t, or None within five years."""
+        start = (int(t) // 60 + 1) * 60
+        tm = time.gmtime(start) if self.utc else time.localtime(start)
+        day = datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday) - datetime.timedelta(days=1)
+        for _ in range(5 * 366 + 2):
+            if day.month in self.sets[3] and self._day_matches(day):
+                for h in self.hours:
+                    for m in self.minutes:
+                        ts = self._timestamp(day, h, m)
+                        if ts >= start:
+                            return float(ts)
+            day += datetime.timedelta(days=1)
+        return None
+
+
+def schedule_due(sched, state, now, limit):
+    """Slots in (last, now]: returns (count, latest slots up to limit, next slot after now)."""
+    last = state["last_slot"]
+    if "every" in sched:
+        every = sched["every"]
+        anchor = state.get("anchor", sched.get("anchor", 0.0))
+        k_last = int((last - anchor) // every)
+        k_now = int((now - anchor) // every)
+        count = max(0, k_now - k_last)
+        first = max(k_last + 1, k_now - limit + 1)
+        slots = [anchor + k * every for k in range(first, k_now + 1)]
+        return count, slots, anchor + (k_now + 1) * every
+    cron = Cron(sched["cron"], sched["tz"] == "utc")
+    slots = []
+    count = 0
+    t = last
+    while True:
+        t = cron.next_after(t)
+        if t is None:
+            return count, slots, None
+        if t > now:
+            return count, slots, t
+        count += 1
+        slots.append(t)
+        if len(slots) > limit:
+            slots.pop(0)
+        if count >= 100000:
+            return count, slots, cron.next_after(now)
+
+
+# --------------------------------------------------------------------------
+# The spool
+
+class Spool:
+    DIRS = ("incoming", "running", "done", "failed", "scheduled", "state", "inputs", "keys", "logs")
+
+    def __init__(self, root, config):
+        self.root = os.path.abspath(root)
+        self.config = config
+        self.flock_ok = True
+        self.lock_depth = 0
+        self.lock_held = None
+
+    def p(self, *parts):
+        return os.path.join(self.root, *parts)
+
+    def ensure(self, create=True):
+        """Create the layout, or check it. Raises JobError when the spool is
+        unsafe (owned by someone else or writable by others)."""
+        if create:
+            os.makedirs(self.root, mode=0o700, exist_ok=True)
+        st = os.lstat(self.root)
+        if not stat.S_ISDIR(st.st_mode):
+            raise JobError("spool %s is not a directory" % self.root)
+        if st.st_uid != os.geteuid():
+            raise JobError("spool %s belongs to another user" % self.root)
+        if st.st_mode & 0o022:
+            raise JobError("spool %s is writable by other users; run chmod 700 on it" % self.root)
+        if not create:
+            return
+        for d in self.DIRS:
+            path = self.p(d)
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                if not stat.S_ISDIR(os.lstat(path).st_mode):
+                    raise JobError("%s is not a directory" % path)
+        if not os.path.exists(self.p("VERSION")):
+            atomic_write(self.p("VERSION"), SPOOL_FORMAT + "\n", 0o600)
+        wake = self.p("wake")
+        if not os.path.lexists(wake):
+            try:
+                os.mkfifo(wake, 0o600)
+            except OSError:
+                pass
+
+    def lock_fd(self, name, blocking=True):
+        fd = os.open(self.p(name), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except PermissionError:
+            # flock(2) never fails with EPERM on Linux. The Termios emulator's
+            # realfs_flock returns the host's -1 instead of -errno, which the
+            # guest sees as EPERM, for a lock held elsewhere (EWOULDBLOCK).
+            if blocking:
+                os.close(fd)
+                raise
+            os.close(fd)
+            return None
+        except OSError as e:
+            if e.errno in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOLCK):
+                self.flock_ok = False
+                return fd
+            os.close(fd)
+            raise
+        return fd
+
+    def locked(self):
+        return _Locked(self)
+
+    def audit(self, event, **fields):
+        rec = {"time": iso(time.time()), "event": event}
+        for k, v in fields.items():
+            if v is not None:
+                rec[k] = clean_text(v, 300) if isinstance(v, str) else v
+        line = (json.dumps(rec, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+        path = self.p("logs", "audit.log")
+        try:
+            if os.path.getsize(path) + len(line) > self.config["audit_max"]:
+                keep = max(1, self.config["audit_keep"])
+                for i in range(keep - 1, 0, -1):
+                    if os.path.exists("%s.%d" % (path, i)):
+                        os.replace("%s.%d" % (path, i), "%s.%d" % (path, i + 1))
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    def find(self, jid):
+        """Where a job is: (place, path). place is incoming, running, done,
+        failed or scheduled; (None, None) when unknown."""
+        if not isinstance(jid, str) or not ID_RE.match(jid):
+            return None, None
+        for place in ("running", "incoming", "done", "failed"):
+            path = self.p(place, jid + ".job")
+            if os.path.lexists(path):
+                return place, path
+        path = self.p("scheduled", jid + ".json")
+        if os.path.lexists(path):
+            return "scheduled", path
+        return None, None
+
+    def id_in_use(self, jid):
+        return self.find(jid)[0] is not None
+
+    def state_path(self, jid):
+        return self.p("state", jid + ".state")
+
+    def read_state(self, jid):
+        return read_json(self.state_path(jid))
+
+    def write_state(self, jid, st):
+        write_json(self.state_path(jid), st)
+
+    def result(self, jid):
+        for place in ("done", "failed"):
+            r = read_json(self.p(place, jid + ".result"))
+            if r is not None:
+                return r
+        return None
+
+    def status_info(self):
+        return read_json(self.p("jobd.json"))
+
+    def wake(self):
+        """Wake the daemon: one byte into the FIFO, or SIGUSR1. Never blocks."""
+        woke = False
+        path = self.p("wake")
+        try:
+            if stat.S_ISFIFO(os.lstat(path).st_mode):
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                try:
+                    os.write(fd, b"w")
+                    woke = True
+                except BlockingIOError:
+                    woke = True
+                finally:
+                    os.close(fd)
+        except OSError:
+            pass
+        info = self.status_info()
+        if info and (not woke or info.get("watch") == "poll"):
+            pid = info.get("pid")
+            if is_int(pid) and b"termios-jobd" in proc_cmdline(pid):
+                try:
+                    os.kill(pid, signal.SIGUSR1)
+                    woke = True
+                except OSError:
+                    pass
+        return woke
+
+    def daemon_pid(self):
+        """Process ID of the daemon holding jobd.lock, or None."""
+        info = self.status_info()
+        if not info or not is_int(info.get("pid")):
+            return None
+        pid = info["pid"]
+        if not pid_alive(pid) or b"termios-jobd" not in proc_cmdline(pid):
+            return None
+        fd = self.lock_fd("jobd.lock", blocking=False) if os.path.exists(self.p("jobd.lock")) else None
+        if fd is not None:
+            os.close(fd)
+            if self.flock_ok:
+                return None
+        return pid
+
+    def pending_count(self):
+        try:
+            return sum(1 for n in os.listdir(self.p("incoming")) if n.endswith(".job") and not n.startswith("."))
+        except OSError:
+            return 0
+
+
+class _Locked:
+    """spool.lock, reentrant within one process: flock locks belong to the
+    open file, so taking it again on a second descriptor would deadlock."""
+
+    def __init__(self, spool):
+        self.spool = spool
+
+    def __enter__(self):
+        sp = self.spool
+        if sp.lock_depth == 0:
+            sp.lock_held = sp.lock_fd("spool.lock")
+        sp.lock_depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        sp = self.spool
+        sp.lock_depth -= 1
+        if sp.lock_depth == 0 and sp.lock_held is not None:
+            os.close(sp.lock_held)
+            sp.lock_held = None
+        return False
+
+
+def new_id(clock=None):
+    t = clock.wall() if clock else time.time()
+    return "%s-%s" % (stamp(t), os.urandom(4).hex())
+
+
+def submit(spool, job):
+    """Write a job file into incoming/ atomically. Refuses an ID in use."""
+    jid = job["id"]
+    if spool.id_in_use(jid):
+        raise JobError("job %s already exists" % jid, EXIT_STATE)
+    data = (json.dumps(job, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(data) > MAX_JOB_BYTES:
+        raise JobError("job is larger than %d bytes" % MAX_JOB_BYTES)
+    tmp = spool.p("incoming", ".%s.%s.tmp" % (jid, os.urandom(3).hex()))
+    final = spool.p("incoming", jid + ".job")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        write_all(fd, data)
+    finally:
+        os.close(fd)
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        unlink_quiet(tmp)
+        raise JobError("job %s already exists" % jid, EXIT_STATE)
+    except OSError:
+        if os.path.lexists(final):
+            unlink_quiet(tmp)
+            raise JobError("job %s already exists" % jid, EXIT_STATE)
+        os.rename(tmp, final)
+        return
+    unlink_quiet(tmp)
+
+
+# --------------------------------------------------------------------------
+# Policy
+
+def load_template(config, name):
+    path = os.path.join(templates_dir(config), name + ".json")
+    try:
+        data, st = read_file(path, MAX_JOB_BYTES, nofollow=False)
+    except FileNotFoundError:
+        raise PolicyError("template %s does not exist" % name)
+    except OSError as e:
+        raise PolicyError("cannot read template %s: %s" % (name, e.strerror))
+    if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise PolicyError("template %s is writable by another user" % name)
+    try:
+        return validate_job(loads_strict(data), template=True)
+    except JobError as e:
+        raise PolicyError("template %s is invalid: %s" % (name, e.reason))
+
+
+def resolve_job(job, config):
+    """Apply app-job policy and expand a template. Returns the spec to run."""
+    source = job.get("source", "guest")
+    if source == "app":
+        mode = config["app_jobs"]
+        if mode == "off":
+            raise PolicyError("jobs from the app are turned off (app_jobs = off)")
+        if mode == "templates" and "template" not in job:
+            raise PolicyError("jobs from the app must name a template (app_jobs = templates)")
+    if "template" in job:
+        spec = load_template(config, job["template"])
+        for k in TEMPLATE_OVERRIDES:
+            if k in job:
+                spec[k] = job[k]
+    else:
+        spec = dict(job)
+    check_policy(spec, config, resolve=False)
+    return spec
+
+
+def _inside(path, dirs):
+    real = os.path.realpath(path)
+    for d in dirs:
+        rd = os.path.realpath(d)
+        if real == rd or real.startswith(rd.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def resolve_command(spec, config):
+    """The executable path and argument vector, as run (without wrappers)."""
+    if "script" in spec:
+        return "/bin/sh", ["/bin/sh", spec["script"]]
+    argv = list(spec["argv"])
+    path = which(argv[0], config["path"])
+    if path is None:
+        raise SpawnError(errno.ENOENT, "command %s not found" % clean_text(argv[0], 100))
+    return path, argv
+
+
+def check_policy(spec, config, resolve=True):
+    if spec.get("timeout", 0) > config["max_timeout"]:
+        raise PolicyError("timeout exceeds max_timeout (%g s)" % config["max_timeout"])
+    if spec.get("log_max", 0) > config["log_max_limit"]:
+        raise PolicyError("log_max exceeds log_max_limit (%d)" % config["log_max_limit"])
+    for name in list(spec.get("env", {})) + list(spec.get("env_pass", [])):
+        if config.env_denied(name):
+            raise PolicyError("environment variable %s is not allowed" % name)
+    allow_cmd = config.lists["allow_command"]
+    allow_dir = config.lists["allow_dir"]
+    if allow_cmd:
+        candidates = []
+        if "script" in spec:
+            candidates.append(spec["script"])
+        elif "argv" in spec:
+            if "/" in spec["argv"][0]:
+                candidates.append(spec["argv"][0])
+            elif resolve or which(spec["argv"][0], config["path"]):
+                p = which(spec["argv"][0], config["path"])
+                if p is None:
+                    raise PolicyError("command %s is not on the allowed path" % clean_text(spec["argv"][0], 100))
+                candidates.append(p)
+        if "condition" in spec:
+            c = spec["condition"]["argv"][0]
+            p = c if "/" in c else which(c, config["path"])
+            candidates.append(p or c)
+        for c in candidates:
+            if not any(fnmatch.fnmatchcase(c, pat) for pat in allow_cmd):
+                raise PolicyError("command %s is not in allow_command" % clean_text(c, 200))
+    if allow_dir:
+        for what in ("cwd", "script"):
+            if what in spec and not _inside(spec[what], allow_dir):
+                raise PolicyError("%s %s is outside allow_dir" % (what, clean_text(spec[what], 200)))
+        if "stdin" in spec and "file" in spec["stdin"] and not _inside(spec["stdin"]["file"], allow_dir):
+            raise PolicyError("stdin file is outside allow_dir")
+
+
+# --------------------------------------------------------------------------
+# Running processes
+
+def spawn(path, argv, env, cwd, stdin_path, limits=None, nice=0, capture=True):
+    """fork and execve without a shell, in a new session. Returns (pid,
+    stdout read fd, stderr read fd). Raises SpawnError before returning when
+    the child could not start."""
+    stdin_fd = os.open(stdin_path or os.devnull, os.O_RDONLY | os.O_CLOEXEC)
+    if capture:
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+    else:
+        out_r = err_r = None
+        out_w = err_w = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+    exec_r, exec_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        stage = "setup"
+        try:
+            signal.set_wakeup_fd(-1)
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGUSR1, signal.SIGCHLD,
+                        signal.SIGPIPE, signal.SIGQUIT, signal.SIGXFSZ):
+                signal.signal(sig, signal.SIG_DFL)
+            os.setsid()
+            stage = "stdio"
+            os.dup2(stdin_fd, 0)
+            os.dup2(out_w, 1)
+            os.dup2(err_w, 2)
+            stage = "cwd"
+            os.chdir(cwd)
+            if limits:
+                stage = "limits"
+                import resource
+                for k, v in limits.items():
+                    res = getattr(resource, LIMIT_NAMES[k], None)
+                    if res is not None:
+                        hard = resource.getrlimit(res)[1]
+                        if hard != resource.RLIM_INFINITY and v > hard:
+                            v = hard
+                        resource.setrlimit(res, (v, hard))
+            if nice:
+                stage = "nice"
+                os.nice(nice)
+            stage = "exec"
+            os.execve(path, argv, env)
+        except BaseException as e:
+            try:
+                os.write(exec_w, ("%d:%s" % (getattr(e, "errno", 0) or 0, stage)).encode())
+            except BaseException:
+                pass
+        os._exit(127)
+    os.close(stdin_fd)
+    os.close(exec_w)
+    if capture:
+        os.close(out_w)
+        os.close(err_w)
+    else:
+        os.close(out_w)
+    data = b""
+    while True:
+        try:
+            chunk = os.read(exec_r, 256)
+        except InterruptedError:
+            continue
+        if not chunk:
+            break
+        data += chunk
+    os.close(exec_r)
+    if data:
+        for fd in (out_r, err_r):
+            if fd is not None:
+                os.close(fd)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        err, _, st = data.decode("ascii", "replace").partition(":")
+        raise SpawnError(int(err) if err.isdigit() else 0, st)
+    if capture:
+        set_nonblocking(out_r)
+        set_nonblocking(err_r)
+    return pid, out_r, err_r
+
+
+def kill_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+class LogSink:
+    """Append-only log with a size cap; at the cap the file is renamed to
+    NAME.1 (replacing the older one) and a new one is started."""
+
+    def __init__(self, path, cap):
+        self.path = path
+        self.cap = max(1024, cap)
+        self.total = 0
+        self.rotations = 0
+        self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        self.size = os.fstat(self.fd).st_size
+
+    def write(self, data):
+        self.total += len(data)
+        while data:
+            room = self.cap - self.size
+            if room <= 0:
+                self.rotate()
+                room = self.cap
+            chunk = data[:room]
+            try:
+                write_all(self.fd, chunk)
+            except OSError:
+                return
+            self.size += len(chunk)
+            data = data[room:]
+
+    def rotate(self):
+        os.close(self.fd)
+        try:
+            os.replace(self.path, self.path + ".1")
+        except OSError:
+            pass
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        self.size = 0
+        self.rotations += 1
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+class Run:
+    """One running process: a job's main command or its condition."""
+
+    def __init__(self, jid, state, phase):
+        self.id = jid
+        self.state = state
+        self.spec = state["spec"]
+        self.phase = phase
+        self.pid = None
+        self.pgid = None
+        self.start_ticks = None
+        self.start_mono = 0.0
+        self.start_wall = 0.0
+        self.suspended = 0.0
+        self.gaps = []
+        self.out = None
+        self.err = None
+        self.fds = {}
+        self.status = None
+        self.exit_mono = None
+        self.outcome = None
+        self.kill_stage = 0
+        self.kill_at = None
+        self.owner_fd = None
+        self.cls = self.spec.get("class", "default")
+        self.timeout = 0.0
+        self.grace = 10.0
+        self.wrapped = False
+        self.cmd_hex = None
+
+    def active(self, now_mono):
+        end = self.exit_mono if self.exit_mono is not None else now_mono
+        return max(0.0, end - self.start_mono - self.suspended)
+
+
+# --------------------------------------------------------------------------
+# The daemon
+
+class Daemon:
+    def __init__(self, spool, config, config_path, once=False, instance_lock=True, verbose=False):
+        self.spool = spool
+        self.config = config
+        self.config_path = config_path
+        self.once = once
+        self.instance_lock = instance_lock and not once
+        self.verbose = verbose
+        self.clock = Clock()
+        self.pending = {}
+        self.file_ids = {}
+        self.runs = {}
+        self.pids = {}
+        self.helpers = {}
+        self.leftovers = []
+        self.stopping = False
+        self.stop_signals = 0
+        self.reload = False
+        self.scan_needed = True
+        self.wake_fds = []
+        self.fifo_fds = []
+        self.inotify = None
+        self.watch = "poll"
+        self.signal_r = None
+        self.tokens = float(config["accept_burst"])
+        self.tokens_at = self.clock.mono()
+        self.last_scan = -1e18
+        self.last_recover = -1e18
+        self.last_housekeeping = -1e18
+        self.notify_times = []
+        self.notify_cmd = None
+        self.busy_cmd = None
+        self.lock_fd = None
+        self.started_wall = self.clock.wall()
+        self.gap_total = 0.0
+        self.gap_count = 0
+        self.log_path = spool.p("logs", "jobd.log")
+        self.schedules = {}
+        self.cycle_end = None
+
+    # ---- logging
+
+    def log(self, msg):
+        line = "%s termios-jobd[%d]: %s\n" % (iso(time.time()), os.getpid(), msg)
+        if self.verbose or self.once:
+            sys.stderr.write(line)
+            sys.stderr.flush()
+        try:
+            if os.path.exists(self.log_path) and os.path.getsize(self.log_path) > 256 * 1024:
+                os.replace(self.log_path, self.log_path + ".1")
+            fd = os.open(self.log_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, line.encode("utf-8", "replace"))
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+    # ---- start-up
+
+    def start(self):
+        self.spool.ensure(create=True)
+        if self.instance_lock:
+            fd = self.spool.lock_fd("jobd.lock", blocking=False)
+            if fd is None:
+                info = self.spool.status_info() or {}
+                raise JobError("another termios jobd (pid %s) is running on %s" % (info.get("pid", "?"), self.spool.root), EXIT_RUNNING)
+            if not self.spool.flock_ok:
+                other = self.spool.daemon_pid()
+                if other and other != os.getpid():
+                    os.close(fd)
+                    raise JobError("another termios jobd (pid %d) is running on %s" % (other, self.spool.root), EXIT_RUNNING)
+            self.lock_fd = fd
+        r, w = os.pipe()
+        set_nonblocking(r)
+        set_nonblocking(w)
+        self.signal_r = r
+        self._signal_w = w
+        signal.set_wakeup_fd(w)
+        signal.signal(signal.SIGTERM, self._on_stop)
+        signal.signal(signal.SIGINT, self._on_stop)
+        signal.signal(signal.SIGHUP, self._on_hup)
+        signal.signal(signal.SIGUSR1, self._on_usr1)
+        signal.signal(signal.SIGCHLD, self._on_chld)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        self.detect_hooks()
+        self.setup_watch()
+        if self.instance_lock:
+            self.publish()
+        self.log("started (version %s, spool %s, watch %s, notify %s, busy %s)" % (
+            VERSION, self.spool.root, self.watch, "yes" if self.notify_cmd else "no",
+            "yes" if self.busy_cmd else "no"))
+
+    def _on_stop(self, signum, frame):
+        self.stopping = True
+        self.stop_signals += 1
+
+    def _on_hup(self, signum, frame):
+        self.reload = True
+
+    def _on_usr1(self, signum, frame):
+        self.scan_needed = True
+
+    def _on_chld(self, signum, frame):
+        pass
+
+    def publish(self):
+        info = {
+            "format": STATUS_FORMAT, "pid": os.getpid(), "started": iso(self.started_wall),
+            "version": VERSION, "spool": self.spool.root, "uid": os.getuid(), "watch": self.watch,
+            "wake": self.spool.p("wake"), "job_format": JOB_FORMAT,
+        }
+        try:
+            write_json(self.spool.p("jobd.json"), info)
+        except OSError as e:
+            self.log("cannot write jobd.json: %s" % e)
+        pointer = pointer_path(self.config)
+        if pointer:
+            try:
+                write_pointer(pointer, info)
+            except OSError as e:
+                self.log("cannot write %s: %s (the app will look in the default spool)" % (pointer, e.strerror))
+
+    def unpublish(self):
+        for path in (self.spool.p("jobd.json"), pointer_path(self.config)):
+            if path:
+                info = read_json(path)
+                if info and info.get("pid") == os.getpid():
+                    unlink_quiet(path)
+
+    def probe(self, argv, seconds=5.0):
+        """Run a short helper synchronously; returns its exit status or None."""
+        try:
+            pid, _, _ = spawn(argv[0], argv, self.base_env(), "/", None, capture=False)
+        except (SpawnError, OSError):
+            return None
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                p, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return None
+            if p == pid:
+                return os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+            if time.monotonic() > deadline:
+                kill_group(pid, signal.SIGKILL)
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+                return None
+            time.sleep(0.05)
+
+    def detect_hooks(self):
+        path = self.config["path"]
+        self.notify_cmd = None
+        self.busy_cmd = None
+        if self.config["notify"] == "auto":
+            t = which("termios", path)
+            if t and self.probe([t, "notify", "-h"]) == 0:
+                self.notify_cmd = [t, "notify"]
+            else:
+                t = which("termios-notify", path)
+                if t and self.probe([t, "-h"]) == 0:
+                    self.notify_cmd = [t]
+        if self.config["busy"] == "auto":
+            words = self.config["busy_wrapper"].split()
+            if words:
+                exe = which(words[0], path)
+                if exe and self.probe([exe, "-h"]) == 0:
+                    self.busy_cmd = [exe] + words[1:]
+
+    def setup_watch(self):
+        mode = self.config["watch"]
+        if mode in ("auto", "inotify") and self.try_inotify():
+            self.watch = "inotify"
+        if mode in ("auto", "fifo", "inotify") and self.try_fifo():
+            if self.watch != "inotify":
+                self.watch = "fifo"
+        if not self.inotify and not self.fifo_fds:
+            self.watch = "poll"
+
+    def try_inotify(self):
+        path = self.config["path"]
+        exe = which("inotifyd", path)
+        argv = [exe] if exe else None
+        if argv is None:
+            bb = which("busybox", path)
+            if bb is None:
+                return False
+            argv = [bb, "inotifyd"]
+        argv = argv + ["-", self.spool.p("incoming") + ":nmyd"]
+        try:
+            pid, out, err = spawn(argv[0], argv, self.base_env(), "/", None)
+        except (SpawnError, OSError) as e:
+            self.log("inotifyd not usable: %s" % e)
+            return False
+        os.close(err)
+        probe = self.spool.p("incoming", ".probe-%s" % os.urandom(4).hex())
+        ok = False
+        deadline = time.monotonic() + 2.0
+        try:
+            time.sleep(0.2)
+            with open(probe + ".tmp", "w"):
+                pass
+            os.rename(probe + ".tmp", probe)
+            while time.monotonic() < deadline:
+                r, _, _ = select.select([out], [], [], max(0.0, deadline - time.monotonic()))
+                if r:
+                    try:
+                        if os.read(out, 4096):
+                            ok = True
+                    except BlockingIOError:
+                        continue
+                    break
+        except OSError:
+            ok = False
+        finally:
+            unlink_quiet(probe)
+            unlink_quiet(probe + ".tmp")
+        if not ok:
+            self.log("inotifyd reported no event within 2 s; not using it")
+            kill_group(pid, signal.SIGKILL)
+            os.close(out)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            return False
+        self.inotify = (pid, out)
+        self.helpers[pid] = "inotifyd"
+        return True
+
+    def try_fifo(self):
+        path = self.spool.p("wake")
+        try:
+            if not stat.S_ISFIFO(os.lstat(path).st_mode):
+                return False
+            r = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            w = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as e:
+            self.log("wake FIFO not usable: %s" % e)
+            return False
+        try:
+            os.write(w, b"p")
+            rr, _, _ = select.select([r], [], [], 1.0)
+            ok = bool(rr) and os.read(r, 4096) != b""
+        except OSError:
+            ok = False
+        if not ok:
+            self.log("wake FIFO did not become readable; not using it")
+            os.close(r)
+            os.close(w)
+            return False
+        self.fifo_fds = [r, w]
+        return True
+
+    def poll_interval(self):
+        if self.watch == "poll":
+            return self.config["fallback_poll_interval"]
+        return self.config["poll_interval"]
+
+    # ---- environment
+
+    def base_env(self):
+        env = {
+            "PATH": self.config["path"], "HOME": home_dir(), "USER": user_name(),
+            "LOGNAME": user_name(), "SHELL": "/bin/sh", "TERM": "dumb",
+        }
+        for k in ("LANG", "LC_ALL", "TZ", "TMPDIR"):
+            if os.environ.get(k):
+                env[k] = os.environ[k]
+        return env
+
+    def job_env(self, run, attempt):
+        spec = run.spec
+        env = self.base_env()
+        for k in spec.get("env_pass", []):
+            if k in os.environ:
+                env[k] = os.environ[k]
+        env.update(spec.get("env", {}))
+        env["TERMIOS_JOB_ID"] = run.id
+        env["TERMIOS_JOB_ATTEMPT"] = str(attempt)
+        env["TERMIOS_JOB_SPOOL"] = self.spool.root
+        env["TERMIOS_JOB_ORIGIN"] = clean_text(spec.get("origin", ""), 200)
+        if "input" in spec:
+            env["TERMIOS_JOB_INPUT"] = self.spool.p("inputs", run.id + ".input")
+        if run.state.get("slot"):
+            env["TERMIOS_JOB_SLOT"] = iso(run.state["slot"])
+        return env
+
+    # ---- accepting jobs
+
+    def take_token(self):
+        now = self.clock.mono()
+        rate = self.config["accept_rate"] / 60.0
+        self.tokens = min(float(self.config["accept_burst"]), self.tokens + (now - self.tokens_at) * rate)
+        self.tokens_at = now
+        if self.tokens >= 1.0:
+            self.tokens -= 1.0
+            return True
+        return False
+
+    def scan(self):
+        self.scan_needed = False
+        self.last_scan = self.clock.mono()
+        try:
+            names = sorted(os.listdir(self.spool.p("incoming")))
+        except OSError as e:
+            self.log("cannot list incoming: %s" % e)
+            return
+        seen = set()
+        now = self.clock.wall()
+        handled = 0
+        for name in names:
+            if handled >= MAX_SCAN:
+                self.scan_needed = True
+                break
+            path = self.spool.p("incoming", name)
+            if name.startswith("."):
+                try:
+                    if now - os.lstat(path).st_mtime > 3600 and name.endswith(".tmp"):
+                        unlink_quiet(path)
+                        self.spool.audit("removed", file=name, reason="stale temporary file")
+                except OSError:
+                    pass
+                continue
+            jid = name[:-4] if name.endswith(".job") else None
+            if jid is None or not ID_RE.match(jid):
+                handled += 1
+                with self.spool.locked():
+                    self.reject_file(name, "file names must be ID.job with ID matching [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+                continue
+            seen.add(jid)
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            ident = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if jid in self.pending and self.file_ids.get(jid) == ident:
+                continue
+            handled += 1
+            with self.spool.locked():
+                if not os.path.lexists(path):
+                    continue
+                state = self.spool.read_state(jid)
+                if state is not None and state.get("format") == STATE_FORMAT and "spec" in state:
+                    self.pending[jid] = state
+                    self.file_ids[jid] = ident
+                    continue
+                self.accept(jid, path, ident)
+        for jid in list(self.pending):
+            if jid not in seen:
+                del self.pending[jid]
+                self.file_ids.pop(jid, None)
+
+    def accept(self, jid, path, ident):
+        obj = None
+        try:
+            try:
+                data, st = read_file(path, MAX_JOB_BYTES)
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    raise JobError("job file is a symbolic link")
+                raise JobError("cannot read job file: %s" % e.strerror)
+            if st.st_uid != os.geteuid():
+                raise JobError("job file belongs to uid %d, not to the daemon's user" % st.st_uid)
+            obj = loads_strict(data)
+            job = validate_job(obj, expect_id=jid)
+            for place in ("running", "done", "failed"):
+                if os.path.lexists(self.spool.p(place, jid + ".job")):
+                    raise JobError("job id %s is already in use" % jid)
+            if "schedule" in job and os.path.lexists(self.spool.p("scheduled", jid + ".json")):
+                raise JobError("schedule %s already exists" % jid)
+            spec = resolve_job(job, self.config)
+            slot = read_json(self.spool.p("state", jid + ".slot"))
+            slot = slot.get("slot") if isinstance(slot, dict) and is_number(slot.get("slot")) else None
+            if "schedule" not in spec:
+                if len(self.pending) >= self.config["max_pending"]:
+                    raise PolicyError("too many pending jobs (max_pending = %d)" % self.config["max_pending"])
+                if slot is None and not self.take_token():
+                    raise PolicyError("too many jobs submitted (accept_rate = %g per minute)" % self.config["accept_rate"])
+            dup = self.claim_key(spec, jid)
+            if dup:
+                self.reject(jid, path, "duplicate of job %s (idempotency_key)" % dup, obj, "duplicate", duplicate_of=dup)
+                return
+        except JobError as e:
+            self.reject(jid, path, e.reason, obj)
+            return
+        now = self.clock.wall()
+        origin = spec.get("origin", "unknown")
+        if "schedule" in spec:
+            sched_state = {
+                "format": STATE_FORMAT, "installed": now, "last_slot": now, "runs": 0, "missed": 0,
+                "anchor": spec["schedule"].get("anchor", now),
+            }
+            write_json(self.spool.p("scheduled", jid + ".state"), sched_state)
+            os.rename(path, self.spool.p("scheduled", jid + ".json"))
+            self.spool.audit("scheduled", id=jid, origin=origin, source=spec.get("source", "guest"),
+                             schedule=spec["schedule"])
+            self.log("schedule %s installed" % jid)
+            return
+        state = {
+            "format": STATE_FORMAT, "id": jid, "spec": spec, "accepted": now, "attempt": 0,
+            "interrupts": 0, "condition_waits": 0, "next_try": spec.get("not_before", 0.0),
+            "attempts": [], "slot": slot,
+        }
+        prev = read_json(self.spool.p("state", jid + ".prev"))
+        if isinstance(prev, list):
+            state["previous"] = prev
+        if "stdin" in spec and "text" in spec["stdin"]:
+            atomic_write(self.spool.p("inputs", jid + ".stdin"), spec["stdin"]["text"])
+        if "input" in spec:
+            atomic_write(self.spool.p("inputs", jid + ".input"), spec["input"])
+        self.spool.write_state(jid, state)
+        self.pending[jid] = state
+        self.file_ids[jid] = ident
+        self.spool.audit("accepted", id=jid, origin=origin, source=spec.get("source", "guest"),
+                         command=self.describe(spec), label=spec.get("label"))
+        self.log("accepted %s from %s" % (jid, clean_text(origin, 100)))
+
+    def describe(self, spec):
+        if "script" in spec:
+            return ["/bin/sh", spec["script"]]
+        if "argv" in spec:
+            return spec["argv"][:8]
+        return "template:" + spec.get("template", "?")
+
+    def claim_key(self, spec, jid):
+        key = spec.get("idempotency_key")
+        if not key:
+            return None
+        path = self.spool.p("keys", key)
+        now = self.clock.wall()
+        rec = json.dumps({"id": jid, "time": now}).encode()
+        for _ in range(2):
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                try:
+                    write_all(fd, rec)
+                finally:
+                    os.close(fd)
+                return None
+            except FileExistsError:
+                old = read_json(path) or {}
+                if old.get("id") == jid:
+                    return None
+                if not is_number(old.get("time")) or now - old["time"] > self.config["idempotency_window"]:
+                    unlink_quiet(path)
+                    continue
+                return old.get("id") or "?"
+        return None
+
+    def reject_file(self, name, reason):
+        src = self.spool.p("incoming", name)
+        tid = "rejected-%s" % new_id(self.clock)
+        try:
+            os.rename(src, self.spool.p("failed", tid + ".job"))
+        except OSError:
+            return
+        self.write_final(tid, "failed", {"state": "rejected", "reason": reason, "file": clean_text(name, 100)})
+        self.spool.audit("rejected", id=tid, file=name, reason=reason)
+        self.log("rejected %s: %s" % (clean_text(name, 80), reason))
+
+    def reject(self, jid, path, reason, obj, state="rejected", duplicate_of=None):
+        origin = obj.get("origin") if isinstance(obj, dict) and isinstance(obj.get("origin"), str) else None
+        source = obj.get("source") if isinstance(obj, dict) and isinstance(obj.get("source"), str) else None
+        tid = jid
+        if any(os.path.lexists(self.spool.p(d, jid + ".job")) for d in ("done", "failed", "running")):
+            tid = "%s.rejected-%s" % (jid[:40], os.urandom(4).hex())
+        try:
+            os.rename(path, self.spool.p("failed", tid + ".job"))
+        except OSError:
+            return
+        result = {"state": state, "reason": reason, "origin": origin, "source": source}
+        if duplicate_of:
+            result["duplicate_of"] = duplicate_of
+        if tid != jid:
+            result["submitted_id"] = jid
+        self.write_final(tid, "failed", result)
+        unlink_quiet(self.spool.state_path(jid))
+        self.pending.pop(jid, None)
+        self.spool.audit(state, id=tid, origin=origin, source=source, reason=reason)
+        self.log("%s %s: %s" % (state, tid, reason))
+
+    def write_final(self, jid, place, fields):
+        res = {"format": RESULT_FORMAT, "id": jid, "finished": iso(self.clock.wall())}
+        res.update(dict((k, v) for k, v in fields.items() if v is not None))
+        write_json(self.spool.p(place, jid + ".result"), res)
+        return res
+
+    # ---- schedules
+
+    def run_schedules(self):
+        try:
+            names = [n[:-5] for n in os.listdir(self.spool.p("scheduled")) if n.endswith(".json") and not n.startswith(".")]
+        except OSError:
+            return
+        now = self.clock.wall()
+        for name in names:
+            sp = self.spool.p("scheduled", name + ".json")
+            try:
+                mt = os.lstat(sp).st_mtime_ns
+            except OSError:
+                continue
+            cached = self.schedules.get(name)
+            if cached is None or cached[0] != mt:
+                try:
+                    data, _ = read_file(sp, MAX_JOB_BYTES)
+                    raw = validate_job(loads_strict(data), expect_id=name)
+                    spec = resolve_job(raw, self.config)
+                except (JobError, OSError) as e:
+                    self.log("schedule %s is invalid: %s" % (name, getattr(e, "reason", e)))
+                    continue
+                cached = (mt, spec, raw)
+                self.schedules[name] = cached
+            spec, raw = cached[1], cached[2]
+            st = read_json(self.spool.p("scheduled", name + ".state"))
+            if not st or not is_number(st.get("last_slot")):
+                st = {"format": STATE_FORMAT, "installed": now, "last_slot": now, "runs": 0, "missed": 0,
+                      "anchor": spec["schedule"].get("anchor", now)}
+                write_json(self.spool.p("scheduled", name + ".state"), st)
+            sched = spec["schedule"]
+            if now < st["last_slot"]:
+                continue
+            count, slots, nxt = schedule_due(sched, st, now, sched["max_catch_up"] if sched["catch_up"] == "all" else 1)
+            st["next_slot"] = nxt
+            if count == 0:
+                if st.get("next_slot_written") != nxt:
+                    st["next_slot_written"] = nxt
+                    write_json(self.spool.p("scheduled", name + ".state"), st)
+                continue
+            with self.spool.locked():
+                fresh = read_json(self.spool.p("scheduled", name + ".state"))
+                if fresh and fresh.get("last_slot", 0) >= slots[-1]:
+                    continue
+                if sched["catch_up"] == "skip" and now - slots[-1] > sched["grace"]:
+                    run_slots = []
+                else:
+                    run_slots = slots
+                if sched["overlap"] == "skip" and run_slots:
+                    busy = [j for j in list(self.pending) + list(self.runs) if j.startswith(name + ".")]
+                    if busy or self.other_running(name + "."):
+                        run_slots = []
+                created = 0
+                for slot in run_slots:
+                    if self.create_instance(name, raw, slot):
+                        created += 1
+                missed = count - created
+                st["last_slot"] = slots[-1]
+                st["runs"] = st.get("runs", 0) + created
+                st["missed"] = st.get("missed", 0) + missed
+                st["next_slot"] = nxt
+                st["next_slot_written"] = nxt
+                write_json(self.spool.p("scheduled", name + ".state"), st)
+                self.spool.audit("schedule-due", id=name, slots=count, started=created, missed=missed)
+                self.log("schedule %s: %d slot(s) due, %d run(s) created, %d missed" % (name, count, created, missed))
+                if created:
+                    self.scan_needed = True
+
+    def other_running(self, prefix):
+        try:
+            return any(n.startswith(prefix) and n.endswith(".job") for n in os.listdir(self.spool.p("running")))
+        except OSError:
+            return False
+
+    def create_instance(self, name, spec, slot):
+        jid = "%s.%s" % (name, stamp(slot))
+        if self.spool.id_in_use(jid):
+            return False
+        job = dict(spec)
+        job.pop("schedule", None)
+        job["id"] = jid
+        job["origin"] = clean_text("schedule %s (%s)" % (name, spec.get("origin", "unknown")), 200)
+        job["idempotency_key"] = "schedule:%s:%s" % (name, stamp(slot))
+        job["created"] = self.clock.wall()
+        try:
+            write_json(self.spool.p("state", jid + ".slot"), {"slot": slot})
+        except OSError:
+            pass
+        try:
+            submit(self.spool, job)
+        except JobError:
+            return False
+        except OSError as e:
+            self.log("cannot create %s: %s" % (jid, e))
+            return False
+        return True
+
+    # ---- running jobs
+
+    def running_counts(self):
+        total = 0
+        per = {}
+        try:
+            names = os.listdir(self.spool.p("running"))
+        except OSError:
+            return 0, {}
+        for n in names:
+            if not n.endswith(".job"):
+                continue
+            jid = n[:-4]
+            if jid in self.runs:
+                cls = self.runs[jid].cls
+            else:
+                owner = read_json(self.spool.p("running", jid + ".owner")) or {}
+                cls = owner.get("class", "default")
+            total += 1
+            per[cls] = per.get(cls, 0) + 1
+        return total, per
+
+    def start_due(self):
+        if self.stopping or not self.pending:
+            return
+        now = self.clock.wall()
+        due = sorted((st.get("next_try", 0), st.get("accepted", 0), jid) for jid, st in self.pending.items()
+                     if st.get("next_try", 0) <= now)
+        if not due:
+            return
+        with self.spool.locked():
+            total, per = self.running_counts()
+            for _, _, jid in due:
+                st = self.pending.get(jid)
+                if st is None:
+                    continue
+                cls = st["spec"].get("class", "default")
+                if total >= self.config["max_running"]:
+                    break
+                limit = self.config.classes.get(cls)
+                if limit is not None and per.get(cls, 0) >= limit:
+                    continue
+                src = self.spool.p("incoming", jid + ".job")
+                dst = self.spool.p("running", jid + ".job")
+                try:
+                    os.rename(src, dst)
+                except FileNotFoundError:
+                    self.pending.pop(jid, None)
+                    continue
+                self.pending.pop(jid, None)
+                self.file_ids.pop(jid, None)
+                fresh = self.spool.read_state(jid)
+                if fresh and fresh.get("format") == STATE_FORMAT:
+                    st = fresh
+                total += 1
+                per[cls] = per.get(cls, 0) + 1
+                self.launch(jid, st)
+
+    def write_owner(self, run):
+        info = {
+            "daemon_pid": os.getpid(), "daemon_start": proc_start_time(os.getpid()), "id": run.id,
+            "class": run.cls, "pid": run.pid, "pgid": run.pgid, "start_ticks": run.start_ticks,
+            "cmdline": run.cmd_hex,
+            "started": iso(run.start_wall) if run.start_wall else None, "phase": run.phase,
+        }
+        data = (json.dumps(info) + "\n").encode()
+        if run.owner_fd is None:
+            path = self.spool.p("running", run.id + ".owner")
+            unlink_quiet(path)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                pass
+            run.owner_fd = fd
+        os.ftruncate(run.owner_fd, 0)
+        os.lseek(run.owner_fd, 0, os.SEEK_SET)
+        write_all(run.owner_fd, data)
+
+    def launch(self, jid, st, phase=None):
+        spec = st["spec"]
+        if phase is None:
+            phase = "condition" if "condition" in spec and not st.get("condition_passed") else "main"
+        run = Run(jid, st, phase)
+        now_m, now_w = self.clock.both()
+        run.start_mono, run.start_wall = now_m, now_w
+        self.write_owner(run)
+        if phase == "main":
+            st["attempt"] = st.get("attempt", 0) + 1
+        attempt = st["attempt"] if phase == "main" else st.get("attempt", 0) + 1
+        st["started"] = now_w
+        st["phase"] = phase
+        try:
+            check_policy(spec, self.config, resolve=True)
+            if phase == "condition":
+                cond = spec["condition"]
+                path = which(cond["argv"][0], self.config["path"])
+                if path is None:
+                    raise SpawnError(errno.ENOENT, "condition command %s not found" % clean_text(cond["argv"][0], 100))
+                argv = list(cond["argv"])
+                run.timeout = cond["timeout"]
+                stdin = None
+            else:
+                path, argv = resolve_command(spec, self.config)
+                run.timeout = spec.get("timeout", self.config["default_timeout"])
+                stdin = None
+                if "stdin" in spec:
+                    stdin = spec["stdin"]["file"] if "file" in spec["stdin"] else self.spool.p("inputs", jid + ".stdin")
+                elif "input" in spec:
+                    stdin = self.spool.p("inputs", jid + ".input")
+                if self.busy_cmd and spec.get("keepalive", True):
+                    label = clean_text(spec.get("label") or jid, 60).replace(" ", "_") or jid
+                    prefix = [w.replace("{label}", label) for w in self.busy_cmd]
+                    argv = prefix + [path] + argv[1:]
+                    path = prefix[0]
+                    run.wrapped = True
+            run.grace = spec.get("kill_grace", self.config["default_kill_grace"])
+            cwd = spec.get("cwd") or home_dir()
+            if not os.path.isdir(cwd):
+                raise SpawnError(errno.ENOENT, "working directory %s does not exist" % clean_text(cwd, 200))
+            cap = spec.get("log_max", self.config["log_max"])
+            run.out = LogSink(self.spool.p("logs", jid + ".out"), cap)
+            run.err = LogSink(self.spool.p("logs", jid + ".err"), cap)
+            if phase == "condition":
+                run.err.write(("termios jobd: checking condition at %s\n" % iso(now_w)).encode())
+            elif attempt > 1 or st.get("interrupts") or st.get("previous"):
+                run.err.write(("termios jobd: attempt %d started at %s\n" % (attempt, iso(now_w))).encode())
+            pid, out, err = spawn(path, argv, self.job_env(run, attempt), cwd, stdin,
+                                  spec.get("limits") if phase == "main" else None,
+                                  spec.get("nice", 0) if phase == "main" else 0)
+        except (JobError, SpawnError, OSError) as e:
+            reason = getattr(e, "reason", None) or str(e)
+            if run.out:
+                run.out.close()
+            if run.err:
+                run.err.write(("termios jobd: could not start: %s\n" % reason).encode())
+                run.err.close()
+            self.finish_unstarted(run, reason, isinstance(e, PolicyError))
+            return
+        run.pid = run.pgid = pid
+        run.start_ticks = proc_start_time(pid)
+        run.cmd_hex = proc_cmdline(pid)[:512].hex() or None
+        run.fds = {out: run.out, err: run.err}
+        self.runs[jid] = run
+        self.pids[pid] = run
+        self.write_owner(run)
+        self.spool.write_state(jid, st)
+        if phase == "main":
+            self.spool.audit("started", id=jid, attempt=attempt, pid=pid, origin=spec.get("origin"),
+                             wrapped=run.wrapped or None)
+            self.log("started %s attempt %d (pid %d)" % (jid, attempt, pid))
+
+    def finish_unstarted(self, run, reason, policy):
+        now = self.clock.wall()
+        st = run.state
+        rec = {"n": st.get("attempt", 0), "phase": run.phase, "started": iso(run.start_wall), "ended": iso(now),
+               "outcome": "rejected" if policy else "spawn_failed", "error": reason, "exit_code": 127}
+        st.setdefault("attempts", []).append(rec)
+        self.finalize(run, "rejected" if policy else "failed", reason, rec)
+
+    def on_exit(self, run, status):
+        run.status = status
+        run.exit_mono = self.clock.mono()
+
+    def read_output(self, fd):
+        run = None
+        for r in self.runs.values():
+            if fd in r.fds:
+                run = r
+                break
+        if run is None:
+            return
+        sink = run.fds[fd]
+        try:
+            data = os.read(fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if data:
+            sink.write(data)
+        else:
+            os.close(fd)
+            del run.fds[fd]
+
+    def check_runs(self, now_m):
+        self.account_stall()
+        now_m = self.clock.mono()
+        for run in list(self.runs.values()):
+            if run.status is None:
+                if run.kill_stage == 0:
+                    cancel = os.path.exists(self.spool.p("running", run.id + ".cancel"))
+                    if cancel:
+                        run.outcome = "cancelled"
+                    elif self.stopping and self.config["shutdown"] == "interrupt" or self.stop_signals > 1:
+                        run.outcome = "interrupted"
+                    elif run.timeout and run.active(now_m) >= run.timeout:
+                        run.outcome = "timed_out"
+                    if run.outcome:
+                        self.log("%s %s: sending SIGTERM" % (run.outcome.replace("_", " "), run.id))
+                        kill_group(run.pgid, signal.SIGTERM)
+                        run.kill_stage = 1
+                        run.kill_at = now_m + (min(run.grace, 5.0) if run.outcome == "interrupted" else run.grace)
+                elif run.kill_stage == 1 and now_m >= run.kill_at:
+                    self.log("%s did not stop: sending SIGKILL" % run.id)
+                    kill_group(run.pgid, signal.SIGKILL)
+                    run.kill_stage = 2
+            else:
+                if run.fds and now_m - run.exit_mono < 2.0:
+                    continue
+                for fd in list(run.fds):
+                    try:
+                        while True:
+                            data = os.read(fd, 65536)
+                            if not data:
+                                break
+                            run.fds[fd].write(data)
+                    except OSError:
+                        pass
+                    os.close(fd)
+                run.fds = {}
+                self.complete(run)
+
+    def complete(self, run):
+        self.runs.pop(run.id, None)
+        self.pids.pop(run.pid, None)
+        if self.config["kill_leftovers"] and kill_group(run.pgid, signal.SIGTERM):
+            self.leftovers.append((run.pgid, run.start_ticks, self.clock.mono() + 2.0))
+        for s in (run.out, run.err):
+            if s:
+                s.close()
+        status = run.status
+        code = sig = None
+        if os.WIFEXITED(status):
+            code = os.WEXITSTATUS(status)
+        elif os.WIFSIGNALED(status):
+            sig = os.WTERMSIG(status)
+        st = run.state
+        spec = run.spec
+        now_m, now_w = self.clock.both()
+        if run.phase == "condition":
+            if code == 0 and run.outcome is None:
+                st["condition_passed"] = True
+                self.log("condition of %s met" % run.id)
+                self.release_owner(run)
+                self.launch(run.id, st, "main")
+                return
+            if run.outcome == "cancelled":
+                rec = {"n": st.get("attempt", 0), "phase": "condition", "outcome": "cancelled",
+                       "started": iso(run.start_wall), "ended": iso(now_w)}
+                self.finalize(run, "cancelled", "cancelled while checking its condition", rec)
+                return
+            st["condition_waits"] = st.get("condition_waits", 0) + 1
+            st["next_try"] = now_w + spec["condition"]["recheck"]
+            st["last_condition"] = {"at": iso(now_w), "exit_code": code, "signal": sig, "outcome": run.outcome}
+            self.requeue(run, "condition not met (exit %s); next check at %s" % (code if code is not None else "signal %s" % sig, iso(st["next_try"])))
+            return
+        rec = {
+            "n": st["attempt"], "started": iso(run.start_wall), "ended": iso(now_w),
+            "wall_s": round(now_w - run.start_wall, 3), "active_s": round(run.active(now_m), 3),
+            "suspended_s": round(run.suspended, 3), "gaps": run.gaps, "exit_code": code, "signal": sig,
+            "pid": run.pid, "stdout_bytes": run.out.total if run.out else 0,
+            "stderr_bytes": run.err.total if run.err else 0,
+            "log_rotations": (run.out.rotations if run.out else 0) + (run.err.rotations if run.err else 0),
+        }
+        if run.wrapped:
+            rec["keepalive_wrapper"] = True
+        if run.outcome:
+            outcome = run.outcome
+        elif code == 0:
+            outcome = "succeeded"
+        else:
+            outcome = "failed"
+        rec["outcome"] = outcome
+        st.setdefault("attempts", []).append(rec)
+        st.pop("condition_passed", None)
+        if outcome == "succeeded":
+            self.finalize(run, "succeeded", None, rec)
+            return
+        if outcome == "cancelled":
+            self.finalize(run, "cancelled", "cancelled", rec)
+            return
+        if outcome == "interrupted":
+            st["interrupts"] = st.get("interrupts", 0) + 1
+            st["attempt"] -= 1
+            if spec.get("on_interrupt", "retry") == "retry" and st["interrupts"] <= self.config["max_interrupts"]:
+                st["next_try"] = now_w
+                self.requeue(run, "interrupted by daemon shutdown; will run again")
+            else:
+                self.finalize(run, "interrupted", "interrupted by daemon shutdown", rec)
+            return
+        retry = spec.get("retry", {"max": 0})
+        kind = "timeout" if outcome == "timed_out" else ("signal" if sig is not None else "exit")
+        failures = sum(1 for a in st["attempts"] if a.get("outcome") in ("failed", "timed_out"))
+        allowed = kind in retry.get("on", RETRY_ON)
+        if kind == "exit" and retry.get("exit_codes") and code not in retry["exit_codes"]:
+            allowed = False
+        if allowed and failures <= retry.get("max", 0):
+            delay = min(retry.get("max_delay", 3600), retry.get("delay", 30) * retry.get("factor", 2) ** (failures - 1))
+            st["next_try"] = now_w + delay
+            self.requeue(run, "%s; retry %d of %d in %s" % (
+                "timed out" if kind == "timeout" else "exit %s" % (code if sig is None else "signal %d" % sig),
+                failures, retry.get("max", 0), human_seconds(delay)))
+            return
+        reason = "timed out after %s of running time" % human_seconds(run.timeout) if outcome == "timed_out" else (
+            "exit status %d" % code if sig is None else "killed by signal %d" % sig)
+        self.finalize(run, outcome, reason, rec)
+
+    def release_owner(self, run):
+        unlink_quiet(self.spool.p("running", run.id + ".owner"))
+        if run.owner_fd is not None:
+            os.close(run.owner_fd)
+            run.owner_fd = None
+
+    def requeue(self, run, why):
+        with self.spool.locked():
+            try:
+                os.rename(self.spool.p("running", run.id + ".job"), self.spool.p("incoming", run.id + ".job"))
+            except OSError as e:
+                self.log("cannot requeue %s: %s" % (run.id, e))
+            self.spool.write_state(run.id, run.state)
+            unlink_quiet(self.spool.p("running", run.id + ".cancel"))
+            self.release_owner(run)
+        self.pending[run.id] = run.state
+        try:
+            st = os.lstat(self.spool.p("incoming", run.id + ".job"))
+            self.file_ids[run.id] = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
+        self.spool.audit("requeued", id=run.id, reason=why)
+        self.log("%s: %s" % (run.id, why))
+
+    def finalize(self, run, state, reason, rec):
+        st = run.state
+        spec = run.spec
+        place = "done" if state == "succeeded" else "failed"
+        attempts = st.get("attempts", [])
+        res = {
+            "state": state, "reason": reason, "exit_code": rec.get("exit_code"), "signal": rec.get("signal"),
+            "attempts": attempts, "interrupts": st.get("interrupts", 0), "origin": spec.get("origin"),
+            "source": spec.get("source", "guest"), "label": spec.get("label"), "accepted": iso(st.get("accepted")),
+            "suspended_s": round(sum(a.get("suspended_s", 0) for a in attempts), 3),
+            "logs": {"stdout": self.spool.p("logs", run.id + ".out"), "stderr": self.spool.p("logs", run.id + ".err")},
+        }
+        if st.get("slot"):
+            res["slot"] = iso(st["slot"])
+        if st.get("previous"):
+            res["previous"] = st["previous"]
+        with self.spool.locked():
+            self.write_final(run.id, place, res)
+            try:
+                os.rename(self.spool.p("running", run.id + ".job"), self.spool.p(place, run.id + ".job"))
+            except OSError as e:
+                self.log("cannot move %s to %s: %s" % (run.id, place, e))
+            unlink_quiet(self.spool.p("running", run.id + ".cancel"))
+            unlink_quiet(self.spool.state_path(run.id))
+            unlink_quiet(self.spool.p("state", run.id + ".prev"))
+            unlink_quiet(self.spool.p("state", run.id + ".slot"))
+            self.release_owner(run)
+        self.spool.audit("finished", id=run.id, state=state, reason=reason, exit_code=rec.get("exit_code"),
+                         origin=spec.get("origin"), attempts=len(attempts))
+        self.log("%s %s%s" % (run.id, state, ": " + reason if reason else ""))
+        self.notify(run, state, rec)
+
+    def notify(self, run, state, rec):
+        when = run.spec.get("notify", "never")
+        if when == "never" or not self.notify_cmd:
+            return
+        if when == "success" and state != "succeeded" or when == "failure" and state == "succeeded":
+            return
+        now = time.monotonic()
+        self.notify_times = [t for t in self.notify_times if now - t < 3600]
+        if len(self.notify_times) >= self.config["notify_per_hour"]:
+            self.log("notification for %s dropped: notify_per_hour reached" % run.id)
+            return
+        self.notify_times.append(now)
+        name = clean_text(run.spec.get("label") or run.id, 80)
+        text = {"succeeded": "finished", "failed": "failed", "timed_out": "timed out", "cancelled": "was cancelled",
+                "interrupted": "was interrupted", "rejected": "was refused"}.get(state, state)
+        msg = "%s %s" % (name, text)
+        if rec.get("active_s") is not None:
+            msg += " after %s" % human_seconds(rec["active_s"])
+        if state == "failed" and rec.get("exit_code") is not None:
+            msg += " (exit status %d)" % rec["exit_code"]
+        argv = self.notify_cmd + ["-t", "Job " + text, msg]
+        try:
+            pid, _, _ = spawn(argv[0], argv, self.base_env(), "/", None, capture=False)
+            self.helpers[pid] = "notify"
+        except (SpawnError, OSError) as e:
+            self.log("notification failed: %s" % e)
+
+    # ---- recovery
+
+    def recover(self):
+        self.last_recover = self.clock.mono()
+        try:
+            names = os.listdir(self.spool.p("running"))
+        except OSError:
+            return
+        for n in names:
+            if not n.endswith(".job"):
+                continue
+            jid = n[:-4]
+            if jid in self.runs:
+                continue
+            owner_path = self.spool.p("running", jid + ".owner")
+            job_path = self.spool.p("running", n)
+            try:
+                fd = os.open(owner_path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            except FileNotFoundError:
+                try:
+                    if time.time() - os.lstat(job_path).st_ctime < 30:
+                        continue
+                except OSError:
+                    continue
+                fd = None
+            except OSError:
+                continue
+            owner = None
+            if fd is not None:
+                dead = False
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    dead = True
+                except (BlockingIOError, PermissionError):
+                    # PermissionError: see Spool.lock_fd (emulator flock bug).
+                    dead = False
+                except OSError:
+                    owner = read_json(owner_path) or {}
+                    dpid = owner.get("daemon_pid")
+                    dead = not (pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
+                                (not owner.get("daemon_start") or proc_start_time(dpid) == owner.get("daemon_start")))
+                if not dead:
+                    os.close(fd)
+                    continue
+                owner = owner or read_json(owner_path) or {}
+            self.interrupted(jid, owner or {}, fd)
+
+    def interrupted(self, jid, owner, fd):
+        pgid = owner.get("pgid")
+        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
+            self.log("killing leftover process group %d of %s" % (pgid, jid))
+            kill_group(pgid, signal.SIGKILL)
+        with self.spool.locked():
+            if fd is not None:
+                unlink_quiet(self.spool.p("running", jid + ".owner"))
+                os.close(fd)
+            st = self.spool.read_state(jid)
+            if not st or "spec" not in st:
+                try:
+                    data, _ = read_file(self.spool.p("running", jid + ".job"), MAX_JOB_BYTES)
+                    spec = resolve_job(validate_job(loads_strict(data), expect_id=jid), self.config)
+                except (JobError, OSError) as e:
+                    spec = None
+                    reason = getattr(e, "reason", str(e))
+                if spec is None:
+                    os.rename(self.spool.p("running", jid + ".job"), self.spool.p("failed", jid + ".job"))
+                    self.write_final(jid, "failed", {"state": "rejected", "reason": reason})
+                    self.spool.audit("rejected", id=jid, reason=reason)
+                    return
+                st = {"format": STATE_FORMAT, "id": jid, "spec": spec, "accepted": self.clock.wall(), "attempt": 1,
+                      "interrupts": 0, "attempts": []}
+        now = self.clock.wall()
+        phase = owner.get("phase", st.get("phase", "main"))
+        rec = {"n": st.get("attempt", 1), "phase": phase, "started": owner.get("started") or iso(st.get("started")),
+               "ended": None, "outcome": "interrupted",
+               "reason": "the process that ran it stopped (daemon crash, kill or app termination)"}
+        st.setdefault("attempts", []).append(rec)
+        if phase == "main":
+            st["interrupts"] = st.get("interrupts", 0) + 1
+            st["attempt"] = max(0, st.get("attempt", 1) - 1)
+        run = Run(jid, st, phase)
+        self.spool.audit("interrupted", id=jid, origin=st["spec"].get("origin"), interrupts=st.get("interrupts"))
+        if st["spec"].get("on_interrupt", "retry") == "retry" and st.get("interrupts", 0) <= self.config["max_interrupts"]:
+            st["next_try"] = now
+            self.requeue(run, "interrupted (owner gone); will run again")
+            self.scan_needed = True
+        else:
+            self.finalize(run, "interrupted", "interrupted %d time(s); on_interrupt = %s" % (
+                st.get("interrupts", 0), st["spec"].get("on_interrupt", "retry")), rec)
+
+    # ---- housekeeping
+
+    def housekeeping(self):
+        self.last_housekeeping = self.clock.mono()
+        now = self.clock.wall()
+        removed = clean_finished(self.spool, now - self.config["keep_days"] * 86400, self.config["keep_max"])
+        if removed:
+            self.log("removed %d finished job(s) past keep_days or keep_max" % removed)
+        try:
+            for k in os.listdir(self.spool.p("keys")):
+                rec = read_json(self.spool.p("keys", k)) or {}
+                if not is_number(rec.get("time")) or now - rec["time"] > self.config["idempotency_window"]:
+                    unlink_quiet(self.spool.p("keys", k))
+        except OSError:
+            pass
+
+    def kill_leftovers(self, now_m):
+        keep = []
+        for pgid, ticks, at in self.leftovers:
+            if now_m >= at:
+                kill_group(pgid, signal.SIGKILL)
+            else:
+                keep.append((pgid, ticks, at))
+        self.leftovers = keep
+
+    # ---- suspension gaps
+
+    def record_gap(self, seconds, wall_start, wall_end):
+        self.gap_count += 1
+        self.gap_total += seconds
+        gap = {"at": iso(wall_start), "seconds": round(seconds, 1), "source": "daemon"}
+        app = self.app_gap(wall_start, wall_end)
+        if app:
+            gap["app"] = app
+        for run in self.runs.values():
+            if run.status is None:
+                run.suspended += seconds
+                if len(run.gaps) < 50:
+                    run.gaps.append(gap)
+        self.log("guest was frozen for about %s (%d job(s) running)" % (human_seconds(seconds), len(self.runs)))
+        self.spool.audit("suspension", seconds=round(seconds, 1), running=sorted(self.runs) or None, app=app)
+        self.scan_needed = True
+
+    def app_gap(self, wall_start, wall_end):
+        path = self.config["app_gap_log"]
+        if not path:
+            return None
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        except OSError:
+            return None
+        try:
+            size = os.fstat(fd).st_size
+            os.lseek(fd, max(0, size - 8192), os.SEEK_SET)
+            data = os.read(fd, 8192).decode("utf-8", "replace")
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+        best = None
+        for line in data.splitlines():
+            m = GAP_LINE_RE.match(line.strip())
+            if not m:
+                continue
+            try:
+                start = parse_iso(m.group(1))
+            except JobError:
+                continue
+            if wall_start - 15 <= start <= wall_end + 15:
+                best = {"start": m.group(1), "seconds": float(m.group(2)), "asleep": float(m.group(3)),
+                        "context": clean_text(m.group(4) or "", 200) or None}
+        return best
+
+    # ---- main loop
+
+    def next_timeout(self, now_m, now_w):
+        t = self.poll_interval() - (now_m - self.last_scan)
+        t = min(t, 60.0 - (now_m - self.last_recover))
+        t = min(t, 600.0 - (now_m - self.last_housekeeping))
+        for jid, st in self.pending.items():
+            if st.get("next_try", 0) > now_w:
+                t = min(t, st["next_try"] - now_w)
+        for nxt in self.schedule_wakes():
+            t = min(t, nxt - now_w)
+        for run in self.runs.values():
+            t = min(t, 2.0)
+            if run.status is None and run.kill_stage == 0 and run.timeout:
+                t = min(t, run.timeout - run.active(now_m))
+            if run.kill_at is not None and run.kill_stage == 1:
+                t = min(t, run.kill_at - now_m)
+            if run.status is not None:
+                t = min(t, 0.2)
+        for _, _, at in self.leftovers:
+            t = min(t, at - now_m)
+        return max(0.0, min(t, self.poll_interval()))
+
+    def schedule_wakes(self):
+        out = []
+        for name in self.schedules:
+            st = read_json(self.spool.p("scheduled", name + ".state"))
+            if st and is_number(st.get("next_slot")):
+                out.append(st["next_slot"])
+        return out
+
+    def account_stall(self):
+        """A suspension can also fall while the daemon works between two
+        waits; under the interpreter that is a real share of each cycle. Wall
+        time since the last mark beyond the daemon's own processor time counts
+        as frozen. Called before every decision that depends on running time,
+        so a freeze is subtracted before a timeout is judged."""
+        m, w = self.clock.both()
+        cpu = time.process_time()
+        if self.cycle_end is not None:
+            pm, pw, pcpu = self.cycle_end
+            stalled = (m - pm) - (cpu - pcpu)
+            if stalled > self.config["gap_threshold"]:
+                self.record_gap(stalled, pw, w)
+        self.cycle_end = (m, w, cpu)
+
+    def wait(self, timeout):
+        fds = [self.signal_r] + self.fifo_fds[:1]
+        if self.inotify:
+            fds.append(self.inotify[1])
+        for run in self.runs.values():
+            fds.extend(run.fds)
+        self.account_stall()
+        m0, w0 = self.clock.both()
+        try:
+            readable, _, _ = select.select(fds, [], [], timeout)
+        except InterruptedError:
+            readable = []
+        m1, w1 = self.clock.both()
+        self.cycle_end = (m1, w1, time.process_time())
+        late = (m1 - m0) - timeout
+        if late > self.config["gap_threshold"]:
+            self.record_gap(late, w0 + timeout, w1)
+        skew = (w1 - w0) - (m1 - m0)
+        if abs(skew) > self.config["gap_threshold"]:
+            self.log("wall clock jumped by %+.1f s" % skew)
+            self.spool.audit("clock-jump", seconds=round(skew, 1))
+            self.scan_needed = True
+        for fd in readable:
+            if fd == self.signal_r:
+                try:
+                    while os.read(fd, 512):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+            elif self.fifo_fds and fd == self.fifo_fds[0]:
+                try:
+                    while os.read(fd, 4096):
+                        pass
+                except (BlockingIOError, OSError):
+                    pass
+                self.scan_needed = True
+            elif self.inotify and fd == self.inotify[1]:
+                try:
+                    data = os.read(fd, 4096)
+                except BlockingIOError:
+                    data = b"x"
+                except OSError:
+                    data = b""
+                if not data:
+                    self.log("inotifyd stopped; falling back to %s" % ("the wake FIFO" if self.fifo_fds else "polling"))
+                    os.close(self.inotify[1])
+                    self.inotify = None
+                    self.watch = "fifo" if self.fifo_fds else "poll"
+                self.scan_needed = True
+            else:
+                self.read_output(fd)
+        self.reap()
+
+    def reap(self):
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            run = self.pids.get(pid)
+            if run is not None:
+                self.on_exit(run, status)
+            elif pid in self.helpers:
+                what = self.helpers.pop(pid)
+                if what == "inotifyd" and self.inotify and self.inotify[0] == pid:
+                    pass
+
+    def idle(self):
+        if self.runs:
+            return False
+        now = self.clock.wall()
+        if self.scan_needed:
+            return False
+        due = [st for st in self.pending.values() if st.get("next_try", 0) <= now]
+        if due:
+            total, per = self.running_counts()
+            if total < self.config["max_running"]:
+                for st in due:
+                    cls = st["spec"].get("class", "default")
+                    limit = self.config.classes.get(cls)
+                    if limit is None or per.get(cls, 0) < limit:
+                        return False
+        return True
+
+    def loop(self):
+        self.recover()
+        while True:
+            if self.reload:
+                self.reload = False
+                try:
+                    self.config = Config(self.config_path)
+                    self.spool.config = self.config
+                    self.log("configuration reloaded")
+                except JobError as e:
+                    self.log("configuration not reloaded: %s" % e.reason)
+                self.scan_needed = True
+            self.account_stall()
+            now_m, now_w = self.clock.both()
+            if self.stopping and not self.runs:
+                break
+            if now_m - self.last_recover >= 60:
+                self.recover()
+            if not self.stopping:
+                if self.scan_needed or now_m - self.last_scan >= self.poll_interval():
+                    self.scan()
+                self.run_schedules()
+                self.start_due()
+            self.check_runs(self.clock.mono())
+            if self.leftovers:
+                self.kill_leftovers(self.clock.mono())
+            if now_m - self.last_housekeeping >= 600 and not self.once:
+                self.housekeeping()
+            if self.once and not self.stopping:
+                if self.scan_needed:
+                    continue
+                if self.idle():
+                    break
+            now_m, now_w = self.clock.both()
+            self.wait(self.next_timeout(now_m, now_w))
+
+    def shutdown(self):
+        self.unpublish()
+        if self.inotify:
+            kill_group(self.inotify[0], signal.SIGTERM)
+        for pgid, _, _ in self.leftovers:
+            kill_group(pgid, signal.SIGKILL)
+        self.log("stopped")
+        if self.lock_fd is not None:
+            os.close(self.lock_fd)
+
+
+def clean_finished(spool, before, keep_max=None, dry_run=False, places=("done", "failed")):
+    """Remove finished jobs whose result is older than `before`, and the
+    oldest beyond keep_max. Returns the number removed."""
+    entries = []
+    for place in places:
+        try:
+            names = os.listdir(spool.p(place))
+        except OSError:
+            continue
+        for n in names:
+            if n.endswith(".job"):
+                jid = n[:-4]
+                try:
+                    mt = os.lstat(spool.p(place, jid + ".result")).st_mtime
+                except OSError:
+                    try:
+                        mt = os.lstat(spool.p(place, n)).st_mtime
+                    except OSError:
+                        continue
+                entries.append((mt, place, jid))
+    entries.sort()
+    doomed = [e for e in entries if e[0] < before]
+    if keep_max is not None and len(entries) - len(doomed) > keep_max:
+        rest = [e for e in entries if e[0] >= before]
+        doomed += rest[:len(rest) - keep_max]
+    if dry_run:
+        return [e[2] for e in doomed]
+    for _, place, jid in doomed:
+        for p in (spool.p(place, jid + ".job"), spool.p(place, jid + ".result")):
+            unlink_quiet(p)
+        for suffix in (".out", ".out.1", ".err", ".err.1"):
+            unlink_quiet(spool.p("logs", jid + suffix))
+        for suffix in (".stdin", ".input"):
+            unlink_quiet(spool.p("inputs", jid + suffix))
+    return len(doomed)
+
+
+# --------------------------------------------------------------------------
+# Daemon entry point
+
+DAEMON_USAGE = """usage: termios jobd [--spool DIR] [--config FILE] [--once] [--verbose]
+       termios jobd --check [--config FILE]
+       termios jobd --version
+
+Runs jobs from the job spool (default ~/.termios/spool). See docs/JOB_SPOOL.md.
+
+  --spool DIR          spool directory (also TERMIOS_SPOOL, or spool = in the config)
+  --config FILE        configuration file (default ~/.termios/jobs.conf, or TERMIOS_JOBS_CONF)
+  --once               handle every job that is due, wait for them, and exit
+  --no-instance-lock   allow a second daemon on the same spool (diagnostics)
+  --verbose            also write daemon messages to stderr
+  --check              check the configuration and exit
+
+Exit status: 0 stopped cleanly, 2 usage or configuration error, 3 another
+daemon is running on the spool.
+"""
+
+
+def daemon_main(args):
+    spool_opt = None
+    config_path = None
+    once = verbose = check = False
+    lock = True
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-h", "--help"):
+            sys.stdout.write(DAEMON_USAGE)
+            return EXIT_OK
+        if a == "--version":
+            print("termios jobd %s (%s)" % (VERSION, JOB_FORMAT))
+            return EXIT_OK
+        if a in ("--spool", "--config") and i + 1 < len(args):
+            if a == "--spool":
+                spool_opt = args[i + 1]
+            else:
+                config_path = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--spool="):
+            spool_opt = a.split("=", 1)[1]
+        elif a.startswith("--config="):
+            config_path = a.split("=", 1)[1]
+        elif a == "--once":
+            once = True
+        elif a == "--verbose":
+            verbose = True
+        elif a == "--check":
+            check = True
+        elif a == "--no-instance-lock":
+            lock = False
+        else:
+            sys.stderr.write("termios jobd: unknown argument %s\n%s" % (shorten(a), DAEMON_USAGE))
+            return EXIT_USAGE
+        i += 1
+    config_path = config_path or default_config_path()
+    try:
+        config = Config(config_path)
+    except JobError as e:
+        sys.stderr.write("termios jobd: %s\n" % e.reason)
+        return EXIT_USAGE
+    if check:
+        print("termios jobd: %s is valid" % config_path if config.exists else "termios jobd: no %s; defaults apply" % config_path)
+        return EXIT_OK
+    spool = Spool(resolve_spool_path(spool_opt, config), config)
+    os.umask(os.umask(0o077) | 0o022)
+    daemon = Daemon(spool, config, config_path, once=once, instance_lock=lock, verbose=verbose)
+    try:
+        daemon.start()
+    except JobError as e:
+        sys.stderr.write("termios jobd: %s\n" % e.reason)
+        return e.code
+    try:
+        daemon.loop()
+    finally:
+        daemon.shutdown()
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------
+# termios job: the command-line client
+
+JOB_USAGE = """usage: termios job [--spool DIR] [--config FILE] COMMAND [ARGS]
+
+Commands:
+  add [OPTIONS] [--] PROGRAM [ARG...]   queue a job; prints its ID
+  add [OPTIONS] --script FILE           queue a script run with /bin/sh
+  add [OPTIONS] --template NAME         queue a job from ~/.termios/jobs.d/NAME.json
+  add --file FILE|-                     queue a job file (JSON); - reads stdin
+  list [--state STATES] [--json]        list jobs
+  status ID [--json]                    show a job
+  logs ID [--stderr|--all] [-f]         print a job's output; -f follows it
+  cancel ID                             cancel a waiting or running job
+  retry ID                              run a finished job again, or a waiting one now
+  wait ID [--timeout SECONDS]           wait for a job to finish
+  schedule list [--json]                list recurring jobs
+  schedule add NAME (--every D | --cron SPEC) [OPTIONS] [--] PROGRAM [ARG...]
+  schedule show NAME | schedule remove NAME
+  template list | template show NAME | template remove NAME
+  template add NAME [OPTIONS] [--] PROGRAM [ARG...]
+  clean [--older-than DAYS] [--all] [--dry-run]   remove finished jobs
+  doctor [--json]                       check the spool, the daemon and the hooks
+
+Options of add (and of schedule add and template add where they apply):
+  --id ID  --label TEXT  --origin TEXT  --class NAME  --cwd DIR
+  --env NAME=VALUE  --pass-env NAME  --stdin-file FILE  --stdin-text TEXT  --input TEXT
+  --timeout D  --kill-grace D  --retry N  --retry-delay D  --retry-factor F
+  --retry-max-delay D  --retry-on exit,signal,timeout  --retry-exit-codes N,N
+  --on-interrupt retry|fail  --not-before TIME|+D  --notify never|failure|success|always
+  --no-keepalive  --key KEY  --limit NAME=VALUE  --nice N  --log-max BYTES
+  --condition-script FILE  --condition-recheck D
+  --every D  --cron SPEC  --utc  --catch-up once|skip|all  --grace D
+  --max-catch-up N  --overlap skip|queue  --replace
+  --wait  --wait-timeout D  --print   (print the job instead of queueing it)
+D is a duration such as 90, 90s, 5m, 2h or 1d. TIME is YYYY-MM-DDTHH:MM:SSZ.
+
+Exit status: 0 success; 1 the job (or check) failed; 2 usage error or
+invalid job; 4 timed out waiting; 5 refused by policy; 7 no such job;
+8 the job is in the wrong state for the request.
+"""
+
+ADD_VALUED = (
+    "--id", "--label", "--origin", "--class", "--cwd", "--env", "--pass-env", "--stdin-file",
+    "--stdin-text", "--input", "--timeout", "--kill-grace", "--retry", "--retry-delay", "--retry-factor",
+    "--retry-max-delay", "--retry-on", "--retry-exit-codes", "--on-interrupt", "--not-before", "--notify",
+    "--key", "--limit", "--nice", "--log-max", "--condition-script", "--condition-recheck", "--every",
+    "--cron", "--catch-up", "--grace", "--max-catch-up", "--overlap", "--wait-timeout", "--script",
+    "--template", "--file", "--state", "--timeout", "--older-than", "--interval",
+)
+ADD_FLAGS = (
+    "--no-keepalive", "--utc", "--replace", "--wait", "--print", "--json", "--stderr", "--all", "-f",
+    "--follow", "--dry-run",
+)
+REPEATED = ("--env", "--pass-env", "--limit")
+
+
+def parse_opts(args, valued=ADD_VALUED, flags=ADD_FLAGS, interspersed=False):
+    """Options until the first non-option or -- (with interspersed, options
+    and operands may mix). Returns (opts, operands)."""
+    opts = {}
+    operands = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return opts, operands + args[i + 1:]
+        if not a.startswith("-") or a == "-":
+            if not interspersed:
+                return opts, args[i:]
+            operands.append(a)
+            i += 1
+            continue
+        name, eq, value = a.partition("=")
+        if name in valued:
+            if not eq:
+                if i + 1 >= len(args):
+                    raise JobError("%s needs a value" % name)
+                value = args[i + 1]
+                i += 1
+            if name in REPEATED:
+                opts.setdefault(name, []).append(value)
+            elif name in opts:
+                raise JobError("%s given twice" % name)
+            else:
+                opts[name] = value
+        elif name in flags and not eq:
+            opts[name] = True
+        else:
+            raise JobError("unknown option %s" % shorten(a))
+        i += 1
+    return opts, operands
+
+
+def _num(text, what, integer=False):
+    try:
+        return int(text) if integer else float(text)
+    except ValueError:
+        raise JobError("%s must be %s" % (what, "an integer" if integer else "a number"))
+
+
+def job_from_options(o, rest, clock, template=False, schedule_name=None):
+    if "--file" in o:
+        extra = [k for k in o if k not in ("--file", "--id", "--wait", "--wait-timeout", "--print")]
+        if extra or rest:
+            raise JobError("--file cannot be combined with %s" % (extra[0] if extra else "a command"))
+        if o["--file"] == "-":
+            data = sys.stdin.buffer.read(MAX_JOB_BYTES + 1)
+        else:
+            data, _ = read_file(o["--file"], MAX_JOB_BYTES, nofollow=False)
+        job = loads_strict(data)
+        if not isinstance(job, dict):
+            raise JobError("a job must be a JSON object")
+        if "--id" in o:
+            job["id"] = o["--id"]
+        elif "id" not in job:
+            job["id"] = new_id(clock)
+        return job
+    job = {"format": JOB_FORMAT}
+    if not template:
+        job["id"] = schedule_name or o.get("--id") or new_id(clock)
+        if schedule_name and "--id" in o:
+            raise JobError("schedule add takes the name instead of --id")
+    kinds = [k for k in ("--script", "--template") if k in o] + (["command"] if rest else [])
+    if len(kinds) != 1:
+        raise JobError("give a command after --, or --script, or --template")
+    if rest:
+        job["argv"] = list(rest)
+    if "--script" in o:
+        job["script"] = os.path.abspath(o["--script"])
+    if "--template" in o:
+        job["template"] = o["--template"]
+    simple = {"--label": "label", "--origin": "origin", "--class": "class", "--notify": "notify",
+              "--key": "idempotency_key", "--input": "input", "--on-interrupt": "on_interrupt"}
+    for opt, field in simple.items():
+        if opt in o:
+            job[field] = o[opt]
+    if "--cwd" in o:
+        job["cwd"] = os.path.abspath(o["--cwd"])
+    if "--env" in o:
+        env = {}
+        for item in o["--env"]:
+            k, eq, v = item.partition("=")
+            if not eq:
+                raise JobError("--env needs NAME=VALUE")
+            env[k] = v
+        job["env"] = env
+    if "--pass-env" in o:
+        job["env_pass"] = o["--pass-env"]
+    if "--stdin-file" in o and "--stdin-text" in o:
+        raise JobError("--stdin-file and --stdin-text exclude each other")
+    if "--stdin-file" in o:
+        job["stdin"] = {"file": os.path.abspath(o["--stdin-file"])}
+    if "--stdin-text" in o:
+        job["stdin"] = {"text": o["--stdin-text"]}
+    if "--timeout" in o:
+        job["timeout"] = parse_duration(o["--timeout"], "--timeout")
+    if "--kill-grace" in o:
+        job["kill_grace"] = parse_duration(o["--kill-grace"], "--kill-grace")
+    retry = {}
+    if "--retry" in o:
+        retry["max"] = _num(o["--retry"], "--retry", True)
+    if "--retry-delay" in o:
+        retry["delay"] = parse_duration(o["--retry-delay"], "--retry-delay")
+    if "--retry-factor" in o:
+        retry["factor"] = _num(o["--retry-factor"], "--retry-factor")
+    if "--retry-max-delay" in o:
+        retry["max_delay"] = parse_duration(o["--retry-max-delay"], "--retry-max-delay")
+    if "--retry-on" in o:
+        retry["on"] = [x for x in o["--retry-on"].split(",") if x]
+    if "--retry-exit-codes" in o:
+        retry["exit_codes"] = [_num(x, "--retry-exit-codes", True) for x in o["--retry-exit-codes"].split(",") if x]
+    if retry:
+        job["retry"] = retry
+    if "--not-before" in o:
+        v = o["--not-before"]
+        job["not_before"] = clock.wall() + parse_duration(v[1:], "--not-before") if v.startswith("+") else (
+            parse_iso(v) if "T" in v else _num(v, "--not-before"))
+    if "--no-keepalive" in o:
+        job["keepalive"] = False
+    if "--limit" in o:
+        limits = {}
+        for item in o["--limit"]:
+            k, eq, v = item.partition("=")
+            if not eq:
+                raise JobError("--limit needs NAME=VALUE")
+            limits[k] = _num(v, "--limit " + k, True)
+        job["limits"] = limits
+    if "--nice" in o:
+        job["nice"] = _num(o["--nice"], "--nice", True)
+    if "--log-max" in o:
+        job["log_max"] = _num(o["--log-max"], "--log-max", True)
+    if "--condition-script" in o:
+        cond = {"argv": ["/bin/sh", os.path.abspath(o["--condition-script"])]}
+        if "--condition-recheck" in o:
+            cond["recheck"] = parse_duration(o["--condition-recheck"], "--condition-recheck")
+        job["condition"] = cond
+    sched = {}
+    if "--every" in o:
+        sched["every"] = parse_duration(o["--every"], "--every")
+    if "--cron" in o:
+        sched["cron"] = o["--cron"]
+        sched["tz"] = "utc" if "--utc" in o else "local"
+    if "--catch-up" in o:
+        sched["catch_up"] = o["--catch-up"]
+    if "--grace" in o:
+        sched["grace"] = parse_duration(o["--grace"], "--grace")
+    if "--max-catch-up" in o:
+        sched["max_catch_up"] = _num(o["--max-catch-up"], "--max-catch-up", True)
+    if "--overlap" in o:
+        sched["overlap"] = o["--overlap"]
+    if sched:
+        if not schedule_name:
+            raise JobError("--every, --cron and other schedule options belong to termios job schedule add")
+        job["schedule"] = sched
+    elif schedule_name:
+        raise JobError("schedule add needs --every or --cron")
+    if not template and "origin" not in job:
+        job["origin"] = "termios-job (uid %d)" % os.getuid()
+    return job
+
+
+class Cli:
+    def __init__(self, spool_opt, config_path):
+        self.clock = Clock()
+        self.config_path = config_path or default_config_path()
+        self.config = Config(self.config_path)
+        self.spool = Spool(resolve_spool_path(spool_opt, self.config), self.config)
+
+    def out(self, text=""):
+        sys.stdout.write(text + "\n")
+
+    def json_out(self, obj):
+        sys.stdout.write(json.dumps(obj, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+
+    def need_spool(self):
+        if not os.path.isdir(self.spool.root):
+            raise JobError("no spool at %s (termios job add or termios jobd creates it)" % self.spool.root, EXIT_NOT_FOUND)
+        self.spool.ensure(create=False)
+
+    # ---- add
+
+    def cmd_add(self, args, schedule_name=None):
+        o, rest = parse_opts(args)
+        job = job_from_options(o, rest, self.clock, schedule_name=schedule_name)
+        job = validate_job(job)
+        if "schedule" in job and not schedule_name:
+            schedule_name = job["id"]
+        if "--print" in o:
+            self.json_out(job)
+            return EXIT_OK
+        self.spool.ensure(create=True)
+        try:
+            resolve_job(job, self.config)
+        except PolicyError as e:
+            self.spool.audit("refused", id=job["id"], origin=job.get("origin"), reason=e.reason, by="termios-job")
+            raise
+        if "schedule" not in job and self.spool.pending_count() >= self.config["max_pending"]:
+            raise PolicyError("too many pending jobs (max_pending = %d)" % self.config["max_pending"])
+        key = job.get("idempotency_key")
+        if key:
+            owner = self.claim_key(key, job["id"])
+            if owner != job["id"]:
+                sys.stderr.write("termios job: key %s already belongs to job %s\n" % (key, owner))
+                self.out(owner)
+                return self.after_add(owner, o)
+        if schedule_name:
+            with self.spool.locked():
+                exists = os.path.lexists(self.spool.p("scheduled", schedule_name + ".json"))
+                if exists and "--replace" in o:
+                    self.remove_schedule(schedule_name)
+                elif exists:
+                    raise JobError("schedule %s exists; use --replace" % schedule_name, EXIT_STATE)
+                submit(self.spool, job)
+        else:
+            submit(self.spool, job)
+        self.spool.wake()
+        self.out(job["id"])
+        return self.after_add(job["id"], o)
+
+    def claim_key(self, key, jid):
+        """Record an idempotency key for a job about to be queued. Returns the
+        ID of the job that holds the key (jid when it is new or expired)."""
+        path = self.spool.p("keys", key)
+        now = self.clock.wall()
+        with self.spool.locked():
+            rec = read_json(path) or {}
+            if rec.get("id") and is_number(rec.get("time")) and now - rec["time"] <= self.config["idempotency_window"]:
+                if self.spool.find(rec["id"])[0] is not None:
+                    return rec["id"]
+            write_json(path, {"id": jid, "time": now})
+        return jid
+
+    def after_add(self, jid, o):
+        if "--wait" in o:
+            t = parse_duration(o["--wait-timeout"], "--wait-timeout") if "--wait-timeout" in o else None
+            return self.wait_for(jid, t, 1.0, quiet=False)
+        return EXIT_OK
+
+    # ---- status
+
+    def describe(self, spec):
+        if not isinstance(spec, dict):
+            return "?"
+        if "argv" in spec and isinstance(spec["argv"], list):
+            return " ".join(clean_text(a, 60) for a in spec["argv"][:6]) + (" ..." if len(spec["argv"]) > 6 else "")
+        if "script" in spec:
+            return "sh " + clean_text(spec["script"], 100)
+        if "template" in spec:
+            return "template " + clean_text(spec["template"], 40)
+        return "?"
+
+    def job_spec(self, path):
+        try:
+            data, _ = read_file(path, MAX_JOB_BYTES)
+            return loads_strict(data)
+        except (OSError, JobError):
+            return None
+
+    def status_of(self, jid):
+        place, path = self.spool.find(jid)
+        if place is None:
+            raise JobError("no job %s" % shorten(jid), EXIT_NOT_FOUND)
+        now = self.clock.wall()
+        st = self.spool.read_state(jid) if place in ("incoming", "running") else None
+        spec = (st or {}).get("spec") or self.job_spec(path) or {}
+        info = {"id": jid, "place": place, "label": spec.get("label"), "origin": spec.get("origin"),
+                "source": spec.get("source", "guest"), "class": spec.get("class", "default"),
+                "command": self.describe(spec)}
+        if place in ("done", "failed"):
+            res = read_json(self.spool.p(place, jid + ".result")) or {}
+            info["state"] = res.get("state", "failed" if place == "failed" else "succeeded")
+            info["result"] = res
+        elif place == "running":
+            owner = read_json(self.spool.p("running", jid + ".owner")) or {}
+            info["state"] = "checking-condition" if owner.get("phase") == "condition" else "running"
+            info["pid"] = owner.get("pid")
+            info["started"] = owner.get("started")
+            info["cancel_requested"] = os.path.exists(self.spool.p("running", jid + ".cancel"))
+        elif place == "scheduled":
+            info["state"] = "scheduled"
+            info["schedule"] = spec.get("schedule")
+            sst = read_json(self.spool.p("scheduled", jid + ".state")) or {}
+            info["next"] = iso(sst.get("next_slot")) if is_number(sst.get("next_slot")) else None
+            info["last_slot"] = iso(sst.get("last_slot")) if is_number(sst.get("last_slot")) else None
+            info["runs"] = sst.get("runs", 0)
+            info["missed"] = sst.get("missed", 0)
+        else:
+            if st is None:
+                info["state"] = "schedule-pending" if "schedule" in spec else "submitted"
+            else:
+                nt = st.get("next_try", 0)
+                info["state"] = "waiting" if nt > now else "queued"
+                info["next_try"] = iso(nt) if nt else None
+        if st:
+            info["attempt"] = st.get("attempt", 0)
+            info["accepted"] = iso(st.get("accepted"))
+            info["attempts"] = st.get("attempts", [])
+            if st.get("last_condition"):
+                info["last_condition"] = st["last_condition"]
+        info["logs"] = {"stdout": self.spool.p("logs", jid + ".out"), "stderr": self.spool.p("logs", jid + ".err")}
+        return info
+
+    def cmd_status(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if len(rest) != 1:
+            raise JobError("usage: termios job status ID [--json]")
+        self.need_spool()
+        info = self.status_of(rest[0])
+        if "--json" in o:
+            self.json_out(info)
+            return EXIT_OK
+        res = info.pop("result", None)
+        attempts = info.pop("attempts", None)
+        for k in ("id", "state", "command", "label", "class", "origin", "source", "pid", "started", "accepted",
+                  "attempt", "next_try", "next", "last_slot", "runs", "missed", "cancel_requested"):
+            if info.get(k) not in (None, False):
+                self.out("%-10s %s" % (k + ":", clean_text(info[k], 300)))
+        if res:
+            for k in ("reason", "exit_code", "signal", "suspended_s", "finished", "duplicate_of"):
+                if res.get(k) is not None:
+                    self.out("%-10s %s" % (k + ":", clean_text(res[k], 300)))
+            attempts = res.get("attempts", attempts)
+        for a in attempts or []:
+            self.out("attempt %s: %s, %s running, %s frozen%s" % (
+                a.get("n"), a.get("outcome"), human_seconds(a.get("active_s")), human_seconds(a.get("suspended_s")),
+                ", exit %s" % a["exit_code"] if a.get("exit_code") is not None else ""))
+        self.out("%-10s %s" % ("stdout:", info["logs"]["stdout"]))
+        self.out("%-10s %s" % ("stderr:", info["logs"]["stderr"]))
+        return EXIT_OK
+
+    def cmd_list(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if rest:
+            raise JobError("usage: termios job list [--state STATES] [--json]")
+        if not os.path.isdir(self.spool.root):
+            if "--json" in o:
+                self.json_out([])
+            return EXIT_OK
+        wanted = set(o["--state"].split(",")) if "--state" in o else None
+        rows = []
+        for place, suffix in (("incoming", ".job"), ("running", ".job"), ("done", ".job"), ("failed", ".job"),
+                              ("scheduled", ".json")):
+            try:
+                names = os.listdir(self.spool.p(place))
+            except OSError:
+                continue
+            for n in names:
+                if n.startswith(".") or not n.endswith(suffix):
+                    continue
+                jid = n[:-len(suffix)]
+                try:
+                    info = self.status_of(jid)
+                    mt = os.lstat(self.spool.p(place, n)).st_mtime
+                except (JobError, OSError):
+                    continue
+                if wanted and info["state"] not in wanted and place not in wanted:
+                    continue
+                info.pop("attempts", None)
+                res = info.pop("result", None)
+                if res:
+                    info["reason"] = res.get("reason")
+                    info["finished"] = res.get("finished")
+                info["mtime"] = iso(mt)
+                rows.append((mt, info))
+        rows.sort(key=lambda r: r[0])
+        if "--json" in o:
+            self.json_out([r[1] for r in rows])
+            return EXIT_OK
+        if rows:
+            self.out("%-36s %-18s %-20s %s" % ("ID", "STATE", "UPDATED", "COMMAND"))
+        for _, info in rows:
+            self.out("%-36s %-18s %-20s %s" % (info["id"], info["state"], info["mtime"],
+                                                clean_text(info.get("label") or info["command"], 80)))
+        return EXIT_OK
+
+    # ---- logs
+
+    def cmd_logs(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if len(rest) != 1:
+            raise JobError("usage: termios job logs ID [--stderr|--all] [-f]")
+        jid = rest[0]
+        if not ID_RE.match(jid):
+            raise JobError("invalid job ID")
+        self.need_spool()
+        streams = ["err"] if "--stderr" in o else (["out", "err"] if "--all" in o else ["out"])
+        known = self.spool.find(jid)[0] is not None
+        paths = [self.spool.p("logs", jid + "." + s) for s in streams]
+        if not known and not any(os.path.exists(p) for p in paths):
+            raise JobError("no job %s" % jid, EXIT_NOT_FOUND)
+        follow = "-f" in o or "--follow" in o
+        out = sys.stdout.buffer
+        if not follow:
+            for s, p in zip(streams, paths):
+                if len(streams) > 1:
+                    out.write(("==> %s <==\n" % ("stdout" if s == "out" else "stderr")).encode())
+                for f in (p + ".1", p):
+                    try:
+                        with open(f, "rb") as fh:
+                            while True:
+                                b = fh.read(65536)
+                                if not b:
+                                    break
+                                out.write(b)
+                    except OSError:
+                        pass
+            out.flush()
+            return EXIT_OK
+        pos = dict((p, 0) for p in paths)
+        inode = {}
+        while True:
+            for p in paths:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if inode.get(p) not in (None, st.st_ino) or st.st_size < pos[p]:
+                    pos[p] = 0
+                inode[p] = st.st_ino
+                if st.st_size > pos[p]:
+                    with open(p, "rb") as fh:
+                        fh.seek(pos[p])
+                        b = fh.read()
+                    pos[p] += len(b)
+                    out.write(b)
+                    out.flush()
+            place = self.spool.find(jid)[0]
+            if place in ("done", "failed", None):
+                return EXIT_OK
+            time.sleep(1.0)
+
+    # ---- control
+
+    def finish_cancelled(self, jid, reason):
+        st = self.spool.read_state(jid) or {}
+        res = {"format": RESULT_FORMAT, "id": jid, "state": "cancelled", "reason": reason,
+               "finished": iso(self.clock.wall()), "attempts": st.get("attempts", []),
+               "origin": (st.get("spec") or {}).get("origin")}
+        write_json(self.spool.p("failed", jid + ".result"), res)
+        os.rename(self.spool.p("incoming", jid + ".job"), self.spool.p("failed", jid + ".job"))
+        unlink_quiet(self.spool.state_path(jid))
+        self.spool.audit("cancelled", id=jid, reason=reason, by="termios-job")
+
+    def cmd_cancel(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if len(rest) != 1:
+            raise JobError("usage: termios job cancel ID")
+        jid = rest[0]
+        self.need_spool()
+        with self.spool.locked():
+            place, _ = self.spool.find(jid)
+            if place is None:
+                raise JobError("no job %s" % shorten(jid), EXIT_NOT_FOUND)
+            if place == "incoming":
+                self.finish_cancelled(jid, "cancelled before it started")
+                self.out("cancelled %s" % jid)
+                return EXIT_OK
+            if place == "running":
+                fd = os.open(self.spool.p("running", jid + ".cancel"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                os.close(fd)
+                self.spool.audit("cancel-requested", id=jid, by="termios-job")
+            elif place == "scheduled":
+                raise JobError("%s is a recurring job; use termios job schedule remove %s" % (jid, jid), EXIT_STATE)
+            else:
+                raise JobError("job %s has already finished" % jid, EXIT_STATE)
+        self.spool.wake()
+        self.out("cancellation of %s requested" % jid)
+        return EXIT_OK
+
+    def cmd_retry(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if len(rest) != 1:
+            raise JobError("usage: termios job retry ID")
+        jid = rest[0]
+        self.need_spool()
+        with self.spool.locked():
+            place, path = self.spool.find(jid)
+            if place is None:
+                raise JobError("no job %s" % shorten(jid), EXIT_NOT_FOUND)
+            if place == "incoming":
+                st = self.spool.read_state(jid)
+                if st is None:
+                    raise JobError("job %s has not been accepted yet" % jid, EXIT_STATE)
+                st["next_try"] = 0
+                self.spool.write_state(jid, st)
+                os.utime(path)
+                self.spool.audit("retry-now", id=jid, by="termios-job")
+            elif place in ("done", "failed"):
+                prev = read_json(self.spool.p("state", jid + ".prev"))
+                prev = prev if isinstance(prev, list) else []
+                res = read_json(self.spool.p(place, jid + ".result"))
+                if res:
+                    prev.append(res)
+                write_json(self.spool.p("state", jid + ".prev"), prev[-10:])
+                os.rename(path, self.spool.p("incoming", jid + ".job"))
+                unlink_quiet(self.spool.p(place, jid + ".result"))
+                self.spool.audit("retry", id=jid, by="termios-job")
+            else:
+                raise JobError("job %s is %s" % (jid, place), EXIT_STATE)
+        self.spool.wake()
+        self.out(jid)
+        return EXIT_OK
+
+    def wait_for(self, jid, timeout, interval, quiet=False):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        seen = False
+        while True:
+            place, _ = self.spool.find(jid)
+            if place in ("done", "failed"):
+                res = self.spool.result(jid) or {}
+                state = res.get("state", "failed")
+                if not quiet:
+                    sys.stderr.write("termios job: %s %s%s\n" % (jid, state, ": " + clean_text(res["reason"], 200) if res.get("reason") else ""))
+                return EXIT_OK if state == "succeeded" else EXIT_FAILED
+            if place == "scheduled":
+                raise JobError("%s is a recurring job" % jid, EXIT_STATE)
+            if place is None:
+                if seen:
+                    time.sleep(0.2)
+                    if self.spool.find(jid)[0] is None:
+                        raise JobError("job %s disappeared" % jid, EXIT_NOT_FOUND)
+                    continue
+                raise JobError("no job %s" % shorten(jid), EXIT_NOT_FOUND)
+            seen = True
+            if deadline is not None and time.monotonic() >= deadline:
+                if not quiet:
+                    sys.stderr.write("termios job: %s is still %s\n" % (jid, place))
+                return EXIT_TIMEOUT
+            sleep = interval if deadline is None else max(0.05, min(interval, deadline - time.monotonic()))
+            time.sleep(sleep)
+
+    def cmd_wait(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if len(rest) != 1:
+            raise JobError("usage: termios job wait ID [--timeout D]")
+        self.need_spool()
+        t = parse_duration(o["--timeout"], "--timeout") if "--timeout" in o else None
+        iv = parse_duration(o["--interval"], "--interval") if "--interval" in o else 1.0
+        return self.wait_for(rest[0], t, iv)
+
+    # ---- schedules
+
+    def remove_schedule(self, name):
+        found = False
+        for p in (self.spool.p("scheduled", name + ".json"), self.spool.p("scheduled", name + ".state")):
+            found = unlink_quiet(p) or found
+        if found:
+            self.spool.audit("schedule-removed", id=name, by="termios-job")
+        return found
+
+    def cmd_schedule(self, args):
+        if not args:
+            raise JobError("usage: termios job schedule list|add|show|remove")
+        sub, args = args[0], args[1:]
+        if sub == "add":
+            if not args or args[0].startswith("-"):
+                raise JobError("usage: termios job schedule add NAME (--every D | --cron SPEC) [OPTIONS] [--] PROGRAM [ARG...]")
+            if not NAME_RE.match(args[0]):
+                raise JobError("schedule names are up to 40 letters, digits, - and _")
+            return self.cmd_add(args[1:], schedule_name=args[0])
+        if sub == "remove":
+            if len(args) != 1:
+                raise JobError("usage: termios job schedule remove NAME")
+            self.need_spool()
+            with self.spool.locked():
+                found = self.remove_schedule(args[0])
+                pending = self.spool.p("incoming", args[0] + ".job")
+                spec = self.job_spec(pending) if os.path.exists(pending) else None
+                if isinstance(spec, dict) and "schedule" in spec:
+                    unlink_quiet(pending)
+                    found = True
+            if not found:
+                raise JobError("no schedule %s" % shorten(args[0]), EXIT_NOT_FOUND)
+            self.out("removed %s" % args[0])
+            return EXIT_OK
+        if sub == "show":
+            if len(args) < 1:
+                raise JobError("usage: termios job schedule show NAME")
+            self.need_spool()
+            info = self.status_of(args[0])
+            if info["state"] not in ("scheduled", "schedule-pending"):
+                raise JobError("%s is not a schedule" % args[0], EXIT_NOT_FOUND)
+            info["job"] = self.job_spec(self.spool.find(args[0])[1])
+            self.json_out(info)
+            return EXIT_OK
+        if sub == "list":
+            o, rest = parse_opts(args, interspersed=True)
+            rows = []
+            if os.path.isdir(self.spool.root):
+                names = []
+                for d, suf in (("scheduled", ".json"), ("incoming", ".job")):
+                    try:
+                        names += [(d, n[:-len(suf)]) for n in os.listdir(self.spool.p(d)) if n.endswith(suf) and not n.startswith(".")]
+                    except OSError:
+                        pass
+                for d, n in sorted(names, key=lambda x: x[1]):
+                    try:
+                        info = self.status_of(n)
+                    except JobError:
+                        continue
+                    if info["state"] not in ("scheduled", "schedule-pending"):
+                        continue
+                    spec = self.job_spec(self.spool.find(n)[1]) or {}
+                    info["schedule"] = spec.get("schedule")
+                    rows.append(info)
+            if "--json" in o:
+                self.json_out(rows)
+                return EXIT_OK
+            if rows:
+                self.out("%-20s %-22s %-20s %-5s %-6s %s" % ("NAME", "WHEN", "NEXT", "RUNS", "MISSED", "COMMAND"))
+            for r in rows:
+                s = r.get("schedule") or {}
+                when = ("every %s" % human_seconds(s["every"])) if "every" in s else ("cron %s" % s.get("cron", "?"))
+                self.out("%-20s %-22s %-20s %-5s %-6s %s" % (
+                    r["id"], clean_text(when, 22), r.get("next") or ("(not installed)" if r["state"] == "schedule-pending" else "-"),
+                    r.get("runs", 0), r.get("missed", 0), clean_text(r.get("label") or r["command"], 60)))
+            return EXIT_OK
+        raise JobError("unknown schedule command %s" % shorten(sub))
+
+    # ---- templates
+
+    def cmd_template(self, args):
+        if not args:
+            raise JobError("usage: termios job template list|add|show|remove")
+        sub, args = args[0], args[1:]
+        d = templates_dir(self.config)
+        if sub == "list":
+            try:
+                names = sorted(n[:-5] for n in os.listdir(d) if n.endswith(".json") and not n.startswith("."))
+            except OSError:
+                names = []
+            for n in names:
+                try:
+                    self.out("%-24s %s" % (n, self.describe(load_template(self.config, n))))
+                except JobError as e:
+                    self.out("%-24s (invalid: %s)" % (n, e.reason))
+            return EXIT_OK
+        if not args or not NAME_RE.match(args[0]):
+            raise JobError("usage: termios job template %s NAME ..." % sub)
+        name, args = args[0], args[1:]
+        path = os.path.join(d, name + ".json")
+        if sub == "show":
+            self.json_out(load_template(self.config, name))
+            return EXIT_OK
+        if sub == "remove":
+            if not unlink_quiet(path):
+                raise JobError("no template %s" % name, EXIT_NOT_FOUND)
+            self.out("removed %s" % name)
+            return EXIT_OK
+        if sub == "add":
+            o, rest = parse_opts(args)
+            job = validate_job(job_from_options(o, rest, self.clock, template=True), template=True)
+            if os.path.exists(path) and "--replace" not in o:
+                raise JobError("template %s exists; use --replace" % name, EXIT_STATE)
+            os.makedirs(d, 0o700, exist_ok=True)
+            write_json(path, job)
+            self.out(name)
+            return EXIT_OK
+        raise JobError("unknown template command %s" % shorten(sub))
+
+    # ---- maintenance
+
+    def cmd_clean(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        if rest:
+            raise JobError("usage: termios job clean [--older-than DAYS] [--all] [--dry-run]")
+        self.need_spool()
+        if "--all" in o:
+            before = float("inf")
+        else:
+            days = _num(o["--older-than"], "--older-than") if "--older-than" in o else self.config["keep_days"]
+            before = self.clock.wall() - days * 86400
+        with self.spool.locked():
+            r = clean_finished(self.spool, before, None, dry_run="--dry-run" in o)
+        if isinstance(r, list):
+            for jid in r:
+                self.out(jid)
+            return EXIT_OK
+        if r:
+            self.spool.audit("cleaned", count=r, by="termios-job")
+        self.out("removed %d finished job(s)" % r)
+        return EXIT_OK
+
+    def cmd_doctor(self, args):
+        o, rest = parse_opts(args, interspersed=True)
+        checks = []
+
+        def add(level, name, detail):
+            checks.append({"level": level, "check": name, "detail": detail})
+
+        add("ok" if sys.version_info >= (3, 8) else "fail", "python", sys.version.split()[0])
+        add("ok", "config", "%s (%s)" % (self.config_path, "present" if self.config.exists else "absent; defaults"))
+        root = self.spool.root
+        if not os.path.isdir(root):
+            add("warn", "spool", "%s does not exist yet" % root)
+        else:
+            try:
+                self.spool.ensure(create=False)
+                missing = [d for d in Spool.DIRS if not os.path.isdir(self.spool.p(d))]
+                add("warn" if missing else "ok", "spool", root + (" (missing %s)" % ", ".join(missing) if missing else ""))
+            except JobError as e:
+                add("fail", "spool", e.reason)
+            try:
+                mode = os.lstat(self.spool.p("wake")).st_mode
+                add("ok" if stat.S_ISFIFO(mode) else "warn", "wake", "FIFO" if stat.S_ISFIFO(mode) else "not a FIFO")
+            except OSError:
+                add("warn", "wake", "no wake FIFO; the daemon polls")
+            a = self.spool.lock_fd("spool.lock")
+            b = self.spool.lock_fd("spool.lock", blocking=False) if a is not None and self.spool.flock_ok else None
+            if a is None or not self.spool.flock_ok:
+                add("warn", "flock", "flock is not supported; locks fall back to process checks")
+            elif b is None:
+                add("ok", "flock", "exclusive locks exclude each other")
+            else:
+                add("fail", "flock", "a second exclusive lock was granted")
+                os.close(b)
+            if a is not None:
+                os.close(a)
+            pid = self.spool.daemon_pid()
+            info = self.spool.status_info() or {}
+            if pid:
+                add("ok", "daemon", "running, pid %d, since %s, watching with %s" % (pid, info.get("started"), info.get("watch")))
+            else:
+                add("warn", "daemon", "not running; start it with termios service start jobd or termios jobd")
+            counts = {}
+            for place in ("incoming", "running", "done", "failed", "scheduled"):
+                try:
+                    counts[place] = sum(1 for n in os.listdir(self.spool.p(place)) if not n.startswith(".") and n.endswith((".job", ".json")))
+                except OSError:
+                    counts[place] = 0
+            add("ok", "jobs", ", ".join("%s %d" % kv for kv in counts.items()))
+            busy = [n for n in counts if n == "incoming" and counts[n] >= self.config["max_pending"]]
+            if busy:
+                add("warn", "pending", "max_pending reached")
+        path = self.config["path"]
+        t = which("termios", path)
+        add("ok" if t else "warn", "notifications", "termios notify at %s" % t if t else "no termios command; jobs run without notifications")
+        b = which(self.config["busy_wrapper"].split()[0], path) if self.config["busy_wrapper"].split() else None
+        add("ok" if b else "warn", "keep-alive", "%s present" % b if b else "no termios-busy; jobs run without holding the app")
+        inot = which("inotifyd", path) or which("busybox", path)
+        add("ok", "inotifyd", inot or "absent (the FIFO or polling is used)")
+        pointer = pointer_path(self.config)
+        pinfo = read_json(pointer) if pointer else None
+        if not pointer:
+            add("ok", "app pointer", "disabled (pointer_file is empty)")
+        elif pinfo:
+            add("ok" if pinfo.get("spool") == root else "warn", "app pointer",
+                "%s names %s" % (pointer, pinfo.get("spool")))
+        else:
+            add("warn", "app pointer", "%s absent; the app uses the default spool" % pointer)
+        if self.config.lists["allow_command"]:
+            add("ok", "allow-list", "%d command pattern(s), %d directory(ies)" % (
+                len(self.config.lists["allow_command"]), len(self.config.lists["allow_dir"])))
+        else:
+            add("ok", "allow-list", "none (any command the guest user can run)")
+        if "--json" in o:
+            self.json_out(checks)
+        else:
+            for c in checks:
+                self.out("%-5s %-14s %s" % (c["level"], c["check"], c["detail"]))
+        return EXIT_FAILED if any(c["level"] == "fail" for c in checks) else EXIT_OK
+
+
+def cli_main(args):
+    spool_opt = None
+    config_path = None
+    while args and args[0] in ("--spool", "--config") or args and args[0].startswith(("--spool=", "--config=")):
+        a = args[0]
+        name, eq, value = a.partition("=")
+        if not eq:
+            if len(args) < 2:
+                sys.stderr.write("termios job: %s needs a value\n" % a)
+                return EXIT_USAGE
+            value = args[1]
+            args = args[2:]
+        else:
+            args = args[1:]
+        if name == "--spool":
+            spool_opt = value
+        else:
+            config_path = value
+    if not args or args[0] in ("-h", "--help", "help"):
+        sys.stdout.write(JOB_USAGE)
+        return EXIT_OK if args else EXIT_USAGE
+    if args[0] == "--version":
+        print("termios job %s (%s)" % (VERSION, JOB_FORMAT))
+        return EXIT_OK
+    cmd, rest = args[0], args[1:]
+    handlers = ("add", "list", "status", "logs", "cancel", "retry", "wait", "schedule", "template", "clean", "doctor")
+    if cmd not in handlers:
+        sys.stderr.write("termios job: unknown command %s\n%s" % (shorten(cmd), JOB_USAGE))
+        return EXIT_USAGE
+    try:
+        cli = Cli(spool_opt, config_path)
+        return getattr(cli, "cmd_" + cmd)(rest)
+    except JobError as e:
+        sys.stderr.write("termios job: %s\n" % e.reason)
+        return e.code
+    except BrokenPipeError:
+        return EXIT_OK
+    except OSError as e:
+        sys.stderr.write("termios job: %s\n" % e)
+        return EXIT_FAILED
+
+
+def main(argv):
+    name = os.path.basename(argv[0]) if argv else ""
+    if name.startswith("termios-job") and not name.startswith("termios-jobd"):
+        return cli_main(argv[1:])
+    return daemon_main(argv[1:])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(130)
