@@ -381,15 +381,14 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     STRACE("madvise(0x%llx, 0x%x, %d)", (unsigned long long)addr, len, advice);
     if (PGOFFSET(addr) != 0)
         return _EINVAL;
-    // Linux returns ENOMEM if any page in the range is unmapped. Lazy
-    // reservations count as mappings because they represent PROT_NONE VMAs.
+    // Lazy reservations count as mappings because they represent PROT_NONE
+    // VMAs.
     bool written = false;
     page_t start = PAGE(addr), end = start + PAGE_ROUND_UP(len);
     read_wrlock(&current->mem->lock);
-    if (!mem_range_is_mapped(current->mem, start, end - start)) {
-        read_wrunlock(&current->mem->lock);
-        return _ENOMEM;
-    }
+    // Linux applies the advice to the mapped parts of a range with unmapped
+    // pages, then fails with ENOMEM.
+    int result = mem_range_is_mapped(current->mem, start, end - start) ? 0 : _ENOMEM;
     // Only written anonymous pages (and writable pages without a file) can
     // hold anything that MADV_DONTNEED must drop. Empty page-table subtrees
     // (untouched reservations) are stepped over.
@@ -409,7 +408,7 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     // would observe it turn to zero mid-computation. JSC's scavenger uses
     // MADV_FREE heavily; treat it as a no-op (safe: we just keep the memory).
     if (advice == 8 /* MADV_FREE */)
-        return 0;
+        return result;
 
     if (advice == 4 /* MADV_DONTNEED */ && written) {
         // Anonymous private pages become zero-fill and give back their
@@ -420,9 +419,10 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
         write_wrlock(&current->mem->lock);
         int err = mem_discard_pages(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
         write_wrunlock(&current->mem->lock);
-        return err;
+        if (err < 0)
+            return err;
     }
-    return 0;
+    return result;
 }
 
 dword_t sys_mbind(addr_t UNUSED(addr), dword_t UNUSED(len), int_t UNUSED(mode),

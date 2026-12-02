@@ -112,15 +112,17 @@ static void run_shape(const char *name, size_t len, int flags) {
     write_spots(q, qlen, 20);
     expect(b, 3, "written again");
     // A range starting at an unmapped page: mprotect fails with ENOMEM and
-    // changes nothing.
+    // changes nothing; madvise fails with ENOMEM but still advises the
+    // mapped part, as on Linux.
     CHECK(munmap(p, PG) == 0);
     errno = 0;
     CHECK(mprotect(p, 2 * PG, PROT_READ) == -1 && errno == ENOMEM);
     CHECK(spots_are(q, qlen, 20));
     expect(b, 3, "refused mprotect changes nothing");
-    *spot(q, qlen, 0) = 0;
-    CHECK(madvise(q, PG, MADV_DONTNEED) == 0);
-    expect(b, 2, "first page dropped");
+    errno = 0;
+    CHECK(madvise(p, 2 * PG, MADV_DONTNEED) == -1 && errno == ENOMEM);
+    CHECK(*spot(q, qlen, 0) == 0 && *spot(q, qlen, 1) == 21 && *spot(q, qlen, 2) == 22);
+    expect(b, 2, "madvise with a hole drops the mapped page");
     // Unmap the first half (the start page), then the rest.
     size_t half = (qlen / 2) & ~(PG - 1);
     CHECK(munmap(q, half) == 0);
