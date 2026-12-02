@@ -153,8 +153,8 @@ resolve_listen() {
             [ -n "$a" ] || return 1
             echo "$a" ;;
         vpn)
-            local name a
-            interfaces | while read -r name a; do
+            local a
+            interfaces | while read -r _ a; do
                 is_cgnat "$a" && { echo "$a"; break; }
             done | grep . ;;
         *)
