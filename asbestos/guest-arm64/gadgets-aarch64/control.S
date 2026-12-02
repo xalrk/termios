@@ -64,9 +64,9 @@ GADGET_TEXT
  * Macro: indirect_lookup miss
  * Indirect branch to the guest PC in x10, which the caller has already stored
  * in CPU_pc: look it up in the per-thread block cache the way the run loop
- * does (cpu_step_to_interrupt: same hash, same staleness check) and enter the
- * block on a hit, with the bookkeeping of a chained branch. Everything else
- * goes to \miss, which returns to the run loop: a stale or missing entry, the
+ * does (cpu_step_to_interrupt: same hash, same staleness checks) and enter
+ * the block on a hit, with the bookkeeping of a chained branch. Everything else
+ * goes to \miss, which returns to the run loop: a stale, retired or missing entry, the
  * periodic timer exit, a pending poke, and a target on the page this thread
  * wrote last (the run loop drops that page's blocks first, see
  * tlb->dirty_page). Uses x8, x9, x11, x12, x13.
@@ -99,6 +99,11 @@ GADGET_TEXT
     ldr x12, [x9, #FIBER_BLOCK_addr]
     cmp x12, x10
     b.ne \miss
+    // A block retired since it was cached is a miss: retiring does not wipe
+    // the caches, and the block stays allocated while this thread holds
+    // jetsam_lock (asbestos.h, rules 2 and 3).
+    ldrb w12, [x9, #FIBER_BLOCK_is_jetsam]
+    cbnz w12, \miss
     // Hit: count the transition and check for a poke as inline_chain does.
     ldr w8, [_cpu, #CPU_cycle]
     add w8, w8, #1

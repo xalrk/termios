@@ -46,7 +46,7 @@ int main(void) {
         frame.cpu.pc=va+4096;
         probe_call(gadget,&frame.cpu,tlb->entries); assert(frame.cpu.pc==0);
     }
-    assert(JIT_CODE_VERSION==15);
+    assert(JIT_CODE_VERSION==16);
     printf("tlb-stale-emitter-ok: ABI=%08x codeversion=%d JIT+gadgets read/write/hit/stale/cross-page/wrong-page\n",jit_abi(),JIT_CODE_VERSION);
     free(tlb);
 }

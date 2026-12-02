@@ -70,6 +70,7 @@ jobs:
               test-arm64-rwv2 300
               test-arm64-poke-stress 300
               test-arm64-code-patch 600
+              test-arm64-code-patch-native 1500
               test-arm64-anon-commit 1200
               test-arm64-proc-exit-race 600
               test-arm64-block-hash 300

@@ -1763,8 +1763,10 @@ static void store_ret_cache(struct em *e, int h, uint64_t ret, int base) {
 }
 
 // x9 = the block cached for guest address x10 (tlb->block_cache, as
-// fiber_ret's lookup keeps it); the three branches go to a miss.
-static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *miss2, unsigned *miss3) {
+// fiber_ret's lookup keeps it); the four branches go to a miss. A retired
+// block is a miss (asbestos.h, rule 2): retiring does not wipe the cache.
+static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *miss2, unsigned *miss3,
+                                    unsigned *miss4) {
     // stale cache? tlb->block_cache_gen != mmu->asbestos->invalidate_gen
     int mmu_off = (int) offsetof(struct tlb, mmu) - (int) offsetof(struct tlb, entries);
     put(e, 0xF8400000u | ((uint32_t) (mmu_off & 0x1ff) << 12) | (2u << 5) | 12);  // ldur x12, [x2, #mmu]
@@ -1783,6 +1785,8 @@ static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *mis
     put(e, 0xF9400000u | ((FIBER_BLOCK_addr / 8) << 10) | (9u << 5) | 12);       // ldr x12, [x9, #addr]
     put(e, 0xEB0A019Fu);                                                         // cmp x12, x10
     *miss3 = e->n; put(e, 0x54000001u);                                  // b.ne miss
+    put(e, 0x39400000u | ((uint32_t) offsetof(struct fiber_block, is_jetsam) << 10) | (9u << 5) | 12);  // ldrb w12, [x9, #is_jetsam]
+    *miss4 = e->n; put(e, 0x3500000Cu);                                  // cbnz w12, miss
 }
 
 // PIC, at a block end's `unchained` exit with the slot in x9: a slot
@@ -1813,8 +1817,8 @@ static void emit_indirect(struct em *e, struct fiber_block *b, const struct jit_
         store_ret_cache(e, h30, ret, 12);
     }
     put(e, 0xF9000000u | ((CPU_pc / 8) << 10) | (1u << 5) | 10);                 // str x10, [x1, #pc]
-    unsigned miss1, miss2, miss3;
-    emit_block_cache_lookup(e, &miss1, &miss2, &miss3);
+    unsigned miss1, miss2, miss3, miss6;
+    emit_block_cache_lookup(e, &miss1, &miss2, &miss3, &miss6);
     // hit: same bookkeeping as a chained branch
     unsigned miss4, miss5;
     if (n_pinned) {
@@ -1847,7 +1851,7 @@ static void emit_indirect(struct em *e, struct fiber_block *b, const struct jit_
     }
     put(e, 0x91000000u | (FIBER_BLOCK_code << 10) | (9u << 5) | 28);             // add x28, x9, #code
     emit_native_dispatch_ex(e, true);
-    patch_here(e, miss1); patch_here(e, miss2); patch_here(e, miss3);
+    patch_here(e, miss1); patch_here(e, miss2); patch_here(e, miss3); patch_here(e, miss6);
     patch_here(e, miss4);
     if (miss5 != miss4) patch_here(e, miss5);
     set_last_block(e, b);
@@ -2291,7 +2295,7 @@ void jit_block_free(struct fiber_block *b) {
 }
 
 // Point a slot at block b, whose translation's constants are relative to base.
-// The slot must be free or b's (slot_claim()).
+// The slot must be free, b's, or taken over from a retired block (slot_claim()).
 static void slot_set(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, uint64_t base, uint64_t dbase) {
     b->jit_idx = idx;
     ctx_far(ctx, idx)->alt[0] = ctx_far(ctx, idx)->alt[1] = 0;
@@ -2300,14 +2304,36 @@ static void slot_set(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, u
     __atomic_store_n(&ctx->slot[idx].blk, b, __ATOMIC_RELEASE);
 }
 
-// Take slot idx for b if it is free (or b's already): a slot has one owner,
-// whose native code its translation's direct links were made to reach.
+// A retired block (asbestos.h, rule 1) keeps its slot until the batch that
+// frees it, but its native code may still be running on another thread, and
+// that code reads its block, base and dbase from the slot. A new block may
+// take the slot over only for the same translation at the same place (same
+// base and dbase): the old code then reads a live block with the same code
+// stream layout and the same addresses, and alt[] cleared, which only sends
+// a refused edge to the dispatcher. Called under asbestos->lock, like the
+// batch free, so the owner read here is not freed meanwhile.
+static bool slot_retired_same_place(struct jit_ctx *ctx, unsigned idx, struct fiber_block *owner,
+                                    uint64_t base, uint64_t dbase) {
+    return __atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED) &&
+           ctx->slot[idx].base == base && ctx_far(ctx, idx)->dbase == dbase;
+}
+
+// Take slot idx for b if it is free (or b's already, or held by a retired
+// block at the same place): a slot has one owner, whose native code its
+// translation's direct links were made to reach.
 static bool slot_claim(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, uint64_t base, uint64_t dbase) {
     pthread_mutex_lock(&ctx_lock);
     struct fiber_block *owner = ctx->slot[idx].blk;
-    bool ok = !owner || owner == b;
+    bool taken_over = owner && owner != b && slot_retired_same_place(ctx, idx, owner, base, dbase);
+    bool ok = !owner || owner == b || taken_over;
     if (ok)
         slot_set(ctx, idx, b, base, dbase);
+#ifdef ISH_PROFILE_COUNTERS
+    if (taken_over)
+        PROF_ADD(PROF_JIT_SLOT_HELD_RETIRED, 1);
+    else if (!ok)
+        PROF_ADD(PROF_JIT_SLOT_HELD_LIVE, 1);
+#endif
     pthread_mutex_unlock(&ctx_lock);
     return ok;
 }
@@ -2375,7 +2401,7 @@ void ish_aot_register(const struct aot_module *m) {
 
 // Bump whenever the code emitted for some guest instruction, stub or exit
 // changes: images made before would still pass every other check.
-#define JIT_CODE_VERSION 15
+#define JIT_CODE_VERSION 16
 
 // Everything the emitted code bakes in besides the gadgets it names: the
 // conventions, the struct layouts it loads from and the TLB / block cache
@@ -2386,6 +2412,7 @@ static uint32_t jit_abi(void) {
     const uint64_t v[] = {
         JIT_CODE_VERSION, (uint64_t) prologue_words, entry_off(), (uint64_t) n_pinned, CTX_BLK, CTX_SLOT, CTX_FAR,
         FIBER_BLOCK_code, FIBER_BLOCK_addr, offsetof(struct fiber_block, native_entry),
+        offsetof(struct fiber_block, is_jetsam),
         offsetof(struct fiber_block, jit_ctx),
         CPU_pc, CPU_cycle, CPU_poked_ptr, CPU_tls_ptr, offsetof(struct cpu_state, sp),
         offsetof(struct cpu_state, regs), offsetof(struct cpu_state, nzcv), offsetof(struct cpu_state, fp),
@@ -2643,7 +2670,7 @@ struct aot_place {
 };
 
 static bool aot_slot_usable(struct aot_place *p, const struct aot_module *m, const struct aot_trans *t,
-                            const struct fiber_block *b) {
+                            const struct fiber_block *b, uint64_t dbase) {
     if (p->m != m) {
         p->ctx = ctx_get(p->a, p->mod, p->base, m);
         p->m = m;
@@ -2652,7 +2679,10 @@ static bool aot_slot_usable(struct aot_place *p, const struct aot_module *m, con
     if (!ctx)
         return false;
     struct fiber_block *owner = __atomic_load_n(&ctx->slot[t->idx].blk, __ATOMIC_ACQUIRE);
-    return !owner || owner == b;
+    // A retired owner may be replaced only at the same place, as slot_claim()
+    // (aot_install) will require; otherwise look for another copy.
+    return !owner || owner == b ||
+           slot_retired_same_place(ctx, t->idx, owner, b->addr - t->off, dbase);
 }
 
 // Would recorded translation t (key tk) run block b (key k, at file offset
@@ -2723,7 +2753,7 @@ static const struct aot_trans *aot_find_moved(const struct aot_module *m, const 
         // The same code is often recorded at several places (short
         // epilogues and the like, one per function): take a copy whose slot
         // is free rather than give up on the first.
-        if (same && aot_fits_moved(t, key, nkey, off, b, dbase, fixed) && aot_slot_usable(place, m, t, b))
+        if (same && aot_fits_moved(t, key, nkey, off, b, dbase, fixed) && aot_slot_usable(place, m, t, b, *dbase))
             return t;
     }
     return NULL;

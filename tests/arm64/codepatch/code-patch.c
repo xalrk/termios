@@ -20,12 +20,16 @@
 //               flushed and executed through the executable one.
 //   tagged      a patch stored through a pointer with a top-byte tag, flushed
 //               through the untagged address (skipped if tagged stores fault).
+//   after read  in gadget builds, an unflushed patch written through a TLB
+//               entry that a read made is seen (the native backend only
+//               reports it).
 //   unflushed   a patch with no cache flush at all. The architecture requires
 //               the flush (CTR_EL0.DIC is 0), so either result is allowed; the
 //               interpreter only guarantees that a flushed patch is seen. The
 //               result is printed, not checked.
 //
-// Usage: code-patch [ITERATIONS [EXECUTORS]]. Prints code-patch-ok on success.
+// Usage: code-patch [ITERATIONS [EXECUTORS]] [--native] [--host]. Prints
+// code-patch-ok on success.
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <setjmp.h>
@@ -49,6 +53,13 @@
 #define NOP 0xd503201fu
 
 typedef int (*fn_t)(void);
+
+// --native: the runtime was built with the native backend, whose stores do
+// not track written pages, so cases that rely on that only report.
+static int native_backend;
+// --host: running natively as the oracle, where an unflushed patch may or
+// may not be seen (CTR_EL0.DIC is 0 on the runners).
+static int on_host;
 
 static int failures;
 static void check(int ok, const char *what) {
@@ -370,6 +381,49 @@ static void tagged(void) {
     munmap(p, PAGE);
 }
 
+// --- after a read
+// The interpreter drops a page's translations after a block that wrote to it.
+// Here another thread writes the code, so this thread's first access to the
+// page is the translator's fetch, a read that enters the page in its TLB
+// (writable too, since the page is). The patch then goes through that entry
+// without a flush. Gadget builds must still see the new code; the native
+// backend does not track such writes (reported).
+#define AFTER_READ_PAGES 64
+static uint32_t *after_read_code;
+
+static void *after_read_writer(void *arg) {
+    (void) arg;
+    after_read_code = map_code(AFTER_READ_PAGES * PAGE);
+    for (int i = 0; i < AFTER_READ_PAGES; i++) {
+        uint32_t *p = after_read_code + i * (PAGE / 4);
+        p[0] = MOVZ_W0(41);
+        p[1] = RET;
+    }
+    __builtin___clear_cache((char *) after_read_code, (char *) after_read_code + AFTER_READ_PAGES * PAGE);
+    return NULL;
+}
+
+static void write_after_read(void) {
+    pthread_t t;
+    pthread_create(&t, NULL, after_read_writer, NULL);
+    pthread_join(t, NULL);
+    int stale = 0, first_wrong = 0;
+    for (int i = 0; i < AFTER_READ_PAGES; i++) {
+        uint32_t *p = after_read_code + i * (PAGE / 4);
+        if (call(p) != 41)
+            first_wrong++;
+        ((volatile uint32_t *) p)[0] = MOVZ_W0(42 + i);
+        if (call(p) != 42 + i)
+            stale++;
+    }
+    if (native_backend || on_host)
+        printf("  INFO  a write through a TLB entry made by a read, not flushed: %d of %d stale "
+               "(not required %s)\n", stale, AFTER_READ_PAGES, on_host ? "natively" : "of the native backend");
+    else
+        check(first_wrong == 0 && stale == 0, "a write through a TLB entry made by a read, not flushed, is seen");
+    munmap(after_read_code, AFTER_READ_PAGES * PAGE);
+}
+
 // --- unflushed
 static void unflushed(void) {
     uint32_t *p = map_code(PAGE);
@@ -385,6 +439,12 @@ static void unflushed(void) {
 }
 
 int main(int argc, char **argv) {
+    for (; argc > 1 && strncmp(argv[argc - 1], "--", 2) == 0; argc--) {
+        if (strcmp(argv[argc - 1], "--native") == 0)
+            native_backend = 1;
+        else if (strcmp(argv[argc - 1], "--host") == 0)
+            on_host = 1;
+    }
     int iterations = argc > 1 ? atoi(argv[1]) : 20000;
     if (argc > 2)
         executors = atoi(argv[2]);
@@ -398,6 +458,7 @@ int main(int argc, char **argv) {
     read_into();
     alias();
     tagged();
+    write_after_read();
     unflushed();
     if (failures) {
         printf("code-patch: %d failure(s)\n", failures);

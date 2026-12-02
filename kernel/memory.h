@@ -181,6 +181,9 @@ int host_copy_guarded(void *dst, const void *src, size_t n);
 // host memory under it any more (its file was truncated). Either is a
 // SIGBUS for a guest access. Clears the indication.
 bool mem_take_charge_refusal(void);
+// See kernel/memory.c: the translator's no-wait mode for mem->lock upgrades.
+extern __thread bool mem_upgrade_no_wait;
+extern __thread bool mem_upgrade_refused;
 int mem_segv_reason(struct mem *mem, addr_t addr);
 
 extern size_t real_page_size;

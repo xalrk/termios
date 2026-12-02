@@ -1,0 +1,42 @@
+diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
+index 6be71544..f738abff 100644
+--- a/asbestos/asbestos.c
++++ b/asbestos/asbestos.c
+@@ -1543,7 +1543,6 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+         if (tlb->mem_changes != __atomic_load_n(&tlb->mmu->changes, __ATOMIC_ACQUIRE)) {
+             PROF_ADD(PROF_CACHE_RESET_MEM_CHANGES, 1);
+             tlb_flush(tlb);
+-            memset(cache, 0, sizeof(tlb->block_cache));
+             tlb->block_cache_gen = asbestos_invalidate_gen_load(asbestos);
+             memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
+             frame->last_block = NULL;
+diff --git a/asbestos/guest-arm64/gadgets-aarch64/control.S b/asbestos/guest-arm64/gadgets-aarch64/control.S
+index 8b1a21e3..68a920fe 100644
+--- a/asbestos/guest-arm64/gadgets-aarch64/control.S
++++ b/asbestos/guest-arm64/gadgets-aarch64/control.S
+@@ -102,8 +102,6 @@
+     // A block retired since it was cached is a miss: retiring does not wipe
+     // the caches, and the block stays allocated while this thread holds
+     // jetsam_lock (asbestos.h, rules 2 and 3).
+-    ldrb w12, [x9, #FIBER_BLOCK_is_jetsam]
+-    cbnz w12, \miss
+     // Hit: count the transition and check for a poke as inline_chain does.
+     ldr w8, [_cpu, #CPU_cycle]
+     add w8, w8, #1
+diff --git a/emu/tlb.c b/emu/tlb.c
+index 3e97377d..e393d731 100644
+--- a/emu/tlb.c
++++ b/emu/tlb.c
+@@ -19,8 +19,10 @@ void tlb_refresh(struct tlb *tlb, struct mmu *mmu) {
+         // fiber blocks. They must be dropped whenever mappings change, not just
+         // when the mmu pointer itself changes, because execve/remap paths can keep
+         // the same mmu object while replacing the underlying mappings.
+-        memset(tlb->block_cache, 0, sizeof(tlb->block_cache));
+-        tlb->block_cache_gen = 0;
++        if (mmu_changed) {
++            memset(tlb->block_cache, 0, sizeof(tlb->block_cache));
++            tlb->block_cache_gen = 0;
++        }
+ 
+         if (tlb->frame != NULL) {
+             if (mmu_changed) {

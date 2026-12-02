@@ -34,6 +34,32 @@ enum prof_counter {
     PROF_CACHE_RESET_GEN,
     PROF_CACHE_RESET_MEM_CHANGES,
     PROF_CACHE_RESET_CRASH,
+    // C-dispatcher block-cache misses; those that found the block without
+    // the lock, and those that found it under asbestos->lock (both refills
+    // after a wipe, a retirement or a collision); and the time from the miss
+    // to having a block, compilation excluded only when none was needed.
+    PROF_CACHE_MISS,
+    PROF_CACHE_MISS_UNLOCKED,
+    PROF_CACHE_MISS_FOUND,
+    PROF_CACHE_MISS_LOOKUP_NS,
+    // Threads that ran guest code (first dispatcher frame per TLB).
+    PROF_DISPATCH_THREADS,
+    // Retired blocks waiting to be freed: the largest amount in any one
+    // address space (all bytes, and the gadget code part), batch frees, and
+    // quantum ends past the trigger whose free did not get jetsam_lock.
+    PROF_JETSAM_PEAK_BYTES,
+    PROF_JETSAM_PEAK_CODE_BYTES,
+    PROF_JETSAM_BATCHES,
+    PROF_JETSAM_TRYLOCK_FAILED,
+    // The most bytes still waiting when such a free did not get the lock.
+    PROF_JETSAM_PEAK_BACKLOG_BYTES,
+    // Native backend: context slots taken over from a retired block, and
+    // translations that could not take their slot (held by another block).
+    PROF_JIT_SLOT_HELD_RETIRED,
+    PROF_JIT_SLOT_HELD_LIVE,
+    // Translations redone because a code fetch would have waited for
+    // mem->lock writing while holding asbestos->lock.
+    PROF_COMPILE_UPGRADE_RETRY,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,
@@ -60,6 +86,13 @@ extern _Atomic uint64_t prof_counters[PROF_COUNT];
 
 static inline void prof_add(enum prof_counter counter, uint64_t value) {
     atomic_fetch_add_explicit(&prof_counters[counter], value, memory_order_relaxed);
+}
+
+static inline void prof_max(enum prof_counter counter, uint64_t value) {
+    uint64_t old = atomic_load_explicit(&prof_counters[counter], memory_order_relaxed);
+    while (value > old && !atomic_compare_exchange_weak_explicit(&prof_counters[counter], &old, value,
+                                                                 memory_order_relaxed, memory_order_relaxed))
+        ;
 }
 
 static inline uint64_t prof_now_ns(void) {

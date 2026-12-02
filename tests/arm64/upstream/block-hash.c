@@ -29,15 +29,27 @@ int main(void) {
         b->end_addr = b->addr + 3;
         b->used = 16;
         list_init(&b->jumps_from[0]); list_init(&b->jumps_from[1]);
-        list_init_add(&a->hash[fiber_block_hash(b->addr, a->hash_size)], &b->chain);
+        struct fiber_block **bucket = &a->hash->buckets[fiber_block_hash(b->addr, a->hash->size)];
+        b->hash_next = *bucket;
+        *bucket = b;
         list_init_add(&a->page_hash[FIBER_PAGE_BUCKET(PAGE(b->addr), a->page_hash_bits)].blocks[0], &b->page[0]);
         a->num_blocks++; a->mem_used += b->used;
     }
     assert(a->num_blocks == 4096 && a->mem_used == 65536);
     asbestos_invalidate_all(a);
     assert(a->num_blocks == 0 && a->mem_used == 0);
-    assert(atomic_load(&a->invalidate_gen) == 1);
-    for (size_t i = 0; i < a->hash_size; i++) assert(list_empty(&a->hash[i]));
+    // Retiring wipes no cache (the generation moves when blocks are freed);
+    // every block is retired and waits on the jetsam list.
+    assert(atomic_load(&a->invalidate_gen) == 0);
+    for (size_t i = 0; i < a->hash->size; i++) assert(a->hash->buckets[i] == NULL);
+    size_t retired = 0;
+    struct fiber_block *b;
+    list_for_each_entry(&a->jetsam, b, jetsam) {
+        assert(b->is_jetsam);
+        retired++;
+    }
+    assert(retired == 4096);
+    assert(atomic_load(&a->jetsam_bytes) == 4096 * (sizeof(struct fiber_block) + 16 * sizeof(b->code[0])));
     asbestos_free(a);
     puts("block-hash-ok");
 }

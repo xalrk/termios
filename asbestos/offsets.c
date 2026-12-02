@@ -81,6 +81,7 @@ void cpu() {
     OFFSET(FIBER_BLOCK, fiber_block, addr);
     OFFSET(FIBER_BLOCK, fiber_block, end_addr);
     OFFSET(FIBER_BLOCK, fiber_block, code);
+    OFFSET(FIBER_BLOCK, fiber_block, is_jetsam);
 
     OFFSET(TLB, tlb, entries);
     OFFSET(TLB, tlb, mmu);

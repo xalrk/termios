@@ -1069,6 +1069,14 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
 
 static __thread bool charge_refused;
 
+// Set by the translator while it holds asbestos->lock: there a lazy commit or
+// stack growth must not wait for mem->lock writing, because the threads it
+// waits for may be waiting for asbestos->lock while holding mem->lock for
+// reading. The upgrade is tried once; on failure mem_ptr returns NULL and
+// sets mem_upgrade_refused, and the translator retries outside its lock.
+__thread bool mem_upgrade_no_wait;
+__thread bool mem_upgrade_refused;
+
 bool mem_take_charge_refusal(void) {
     bool refused = charge_refused;
     charge_refused = false;
@@ -1190,12 +1198,13 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit) {
+        if (in_jit || mem_upgrade_no_wait) {
             if (!write_wrtrylock(&mem->lock)) {
                 // Can't get write lock — other threads hold/read-wait on this
                 // writer-preferred rwlock. Re-acquire read without blocking a
                 // queued writer, then return NULL for GPF retry outside JIT.
                 reacquire_read_after_failed_jit_upgrade(&mem->lock);
+                mem_upgrade_refused = mem_upgrade_no_wait;
                 return NULL;
             }
         } else {
@@ -1237,9 +1246,10 @@ check_reservation: ;
         remapped = true;
 #endif
         read_wrunlock(&mem->lock);
-        if (in_jit) {
+        if (in_jit || mem_upgrade_no_wait) {
             if (!write_wrtrylock(&mem->lock)) {
                 reacquire_read_after_failed_jit_upgrade(&mem->lock);
+                mem_upgrade_refused = mem_upgrade_no_wait;
                 return NULL;
             }
         } else {

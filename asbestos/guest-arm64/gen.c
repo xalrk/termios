@@ -1085,7 +1085,7 @@ void gen_end(struct gen_state *state) {
         block->end_addr = state->ip - 1;
     else
         block->end_addr = block->addr;
-    list_init(&block->chain);
+    block->hash_next = NULL;
     block->is_jetsam = false;
     for (int i = 0; i <= 1; i++) {
         list_init(&block->page[i]);
