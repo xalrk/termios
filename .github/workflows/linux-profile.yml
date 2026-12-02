@@ -41,6 +41,10 @@ on:
         description: Programs run-code-patch.sh runs in the teeth job
         required: false
         default: code-patch code-patch-mt
+      teeth_native:
+        description: Build the teeth job's runtimes with the native backend (1) and require native blocks
+        required: false
+        default: '0'
       upstream_repeat:
         description: Only run test-arm64-upstream this many times on base and candidate (0 runs everything)
         required: false
@@ -500,6 +504,7 @@ jobs:
       - name: Build each ref and a guest
         env:
           REFS: ${{ inputs.teeth_refs }}
+          TEETH_NATIVE: ${{ inputs.teeth_native }}
         run: |
           meson setup build-arm64-linux -Dguest_arch=arm64 --buildtype=release
           ninja -C build-arm64-linux tools/fakefsify
@@ -511,8 +516,9 @@ jobs:
             if [ -n "$patch" ]; then
               git -C "$RUNNER_TEMP/wt-$label" apply "$GITHUB_WORKSPACE/tests/profile/patches/$patch.patch"
             fi
+            jit=false; [ "$TEETH_NATIVE" = 1 ] && jit=true
             (cd "$RUNNER_TEMP/wt-$label" && git submodule update --init --recursive >/dev/null &&
-              meson setup build -Dguest_arch=arm64 --buildtype=release >/dev/null && ninja -C build ish >/dev/null)
+              meson setup build -Dguest_arch=arm64 --buildtype=release -Djit=$jit >/dev/null && ninja -C build ish >/dev/null)
             echo "$label=$RUNNER_TEMP/wt-$label/build/ish" >> "$RUNNER_TEMP/bins.txt"
           done
           url="$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)"
@@ -524,6 +530,7 @@ jobs:
       - name: Run the test against each build
         env:
           TESTS: ${{ inputs.teeth_tests || 'code-patch code-patch-mt' }}
+          REQUIRE_NATIVE: ${{ inputs.teeth_native == '1' && '1' || '0' }}
         run: |
           mkdir -p "$OUT"
           while IFS='=' read -r label bin; do
