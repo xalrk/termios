@@ -1240,7 +1240,7 @@ dword_t sys_sigaltstack(addr_t ss_addr, addr_t old_ss_addr) {
     struct sighand *sighand = current->sighand;
     lock(&sighand->lock);
     if (old_ss_addr != 0) {
-        struct stack_t_ old_ss;
+        struct stack_t_ old_ss = {};
         altstack_to_user(current, &old_ss);
         if (user_put(old_ss_addr, old_ss)) {
             unlock(&sighand->lock);
