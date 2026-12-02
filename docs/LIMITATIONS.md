@@ -72,6 +72,8 @@ Node starts with V8 JIT disabled and a 512 MiB old-space limit. The initial laun
 
 The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservations. Host memory remains managed by the application process. Mapping, copy-on-write, translated-block invalidation and host-fault recovery have concurrency-sensitive paths; tests cover known failures but do not prove all memory races absent.
 
+On a 16 KiB host page, guest pages past the end of a mapped file but inside the file's last host page read as zeros, where Linux with 4 KiB pages sends `SIGBUS`; pages wholly past that host page give `SIGBUS` as on Linux. A `CASP`, and an atomic that the host cannot perform (misaligned beyond what the host allows, or across a page), are emulated under one process-wide lock: atomic against each other, but not against other atomics on the same memory.
+
 The code tracks guest read, write and execute permissions. Some comments and paths still reflect iSH's historical compatibility-first model, so callers should not treat guest page permissions as a security control against the host process.
 
 Self-modifying code is supported when the guest flushes the instruction cache for the address it executes, as the architecture requires. Without a flush, only stores made through gadgets and C helpers are seen (the last written page per block boundary); stores made by natively translated code are not tracked. Blocks are tracked by the address they run at: a program that maps the same code twice, writes it through the writable mapping and flushes only that address keeps running the stale translation of the executable mapping.
