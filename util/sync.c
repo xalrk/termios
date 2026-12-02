@@ -163,6 +163,7 @@ static const char *const prof_counter_names[PROF_COUNT] = {
     [PROF_CACHE_RESET_MEM_CHANGES] = "cache_reset_mem_changes",
     [PROF_CACHE_RESET_CRASH] = "cache_reset_crash",
     [PROF_CACHE_MISS] = "cache_miss",
+    [PROF_CACHE_MISS_UNLOCKED] = "cache_miss_unlocked",
     [PROF_CACHE_MISS_FOUND] = "cache_miss_found",
     [PROF_CACHE_MISS_LOOKUP_NS] = "cache_miss_lookup_ns",
     [PROF_DISPATCH_THREADS] = "dispatch_threads",

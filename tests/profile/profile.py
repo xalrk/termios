@@ -814,8 +814,8 @@ def write_census(out, summary, names):
 
 def block_cache_table(summary):
     """Block-cache wipes, misses and asbestos->lock waits per workload (counters build)."""
-    cols = ["wall s", "threads", "gen bumps", "gen wipes", "map wipes", "misses", "found", "compiled",
-            "miss lock+lookup", "asbestos.c lock waits", "jetsam freed"]
+    cols = ["wall s", "threads", "gen bumps", "gen wipes", "map wipes", "misses", "found unlocked", "found locked", "compiled",
+            "miss to block", "asbestos.c lock waits", "jetsam freed"]
     lines = ["### Block cache and translation lock", "", "| Workload | " + " | ".join(cols) + " |",
              "|---|" + "---:|" * len(cols)]
     for wid, s in summary.items():
@@ -829,15 +829,15 @@ def block_cache_table(summary):
         cells = [str(s["runs"].get("counters", {}).get("wall_s")), str(c.get("dispatch_threads", "-")),
                  str(c.get("invalidate_gen_bumps", 0)), str(c.get("cache_reset_gen", 0)),
                  str(c.get("cache_reset_mem_changes", 0)), str(c.get("cache_miss", "-")),
-                 str(c.get("cache_miss_found", "-")), str(c.get("block_compile", 0)),
+                 str(c.get("cache_miss_unlocked", "-")), str(c.get("cache_miss_found", "-")), str(c.get("block_compile", 0)),
                  fmt_ns(c.get("cache_miss_lookup_ns", 0)), f"{wait_n} / {fmt_ns(wait_ns)}",
                  str(c.get("jetsam_freed", 0))]
         lines.append(f"| {wid} | " + " | ".join(cells) + " |")
         for k, (n, ns) in sorted(waits, key=lambda kv: -kv[1][1]):
-            lines.append(f"| &nbsp; {k} | " + " | ".join([""] * 9) + f" | {n} / {fmt_ns(ns)} | |")
+            lines.append(f"| &nbsp; {k} | " + " | ".join([""] * 10) + f" | {n} / {fmt_ns(ns)} | |")
     lines += ["", "Times are summed over threads. gen wipes = whole block and return caches dropped because "
               "invalidate_gen moved; map wipes = the same after a page-table change; found = misses whose block "
-              "was already translated."]
+              "was already translated (without or under asbestos->lock); miss to block includes compile time."]
     return "\n".join(lines) + "\n"
 
 

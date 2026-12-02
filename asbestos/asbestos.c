@@ -974,6 +974,24 @@ static struct fiber_block *fiber_lookup(struct asbestos *asbestos, addr_t addr) 
     return NULL;
 }
 
+// Without lock, by a thread holding jetsam_lock for reading, so nothing it
+// can reach is freed meanwhile (rule 5 in asbestos.h). Concurrent removals
+// and resizes can make it miss a block that exists (the caller then looks
+// again under lock) or pass a retired one, which it skips; the step bound
+// ends a walk that a resize diverted. A block it returns was live when its
+// is_jetsam was read, the same guarantee a block-cache hit gives.
+#define FIBER_LOOKUP_MAX_STEPS 32
+static struct fiber_block *fiber_lookup_unlocked(struct asbestos *asbestos, addr_t addr) {
+    struct fiber_hash *hash = __atomic_load_n(&asbestos->hash, __ATOMIC_ACQUIRE);
+    struct fiber_block *block = __atomic_load_n(&hash->buckets[fiber_block_hash(addr, hash->size)],
+                                                __ATOMIC_ACQUIRE);
+    for (unsigned steps = 0; block != NULL && steps < FIBER_LOOKUP_MAX_STEPS; steps++) {
+        if (block->addr == addr && !fiber_block_retired(block))
+            return block;
+        block = __atomic_load_n(&block->hash_next, __ATOMIC_ACQUIRE);
+    }
+    return NULL;
+}
 
 #ifdef GUEST_ARM64
 #define ARM64_FAKE_IP_MASK UINT64_C(0x0000ffffffffffff)
@@ -1334,6 +1352,11 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 #ifdef ISH_PROFILE_COUNTERS
             uint64_t miss_start = prof_now_ns();
 #endif
+            block = fiber_lookup_unlocked(asbestos, ip);
+            if (block != NULL) {
+                PROF_ADD(PROF_CACHE_MISS_UNLOCKED, 1);
+                goto have_block;
+            }
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
 #ifdef ISH_PROFILE_COUNTERS
@@ -1372,6 +1395,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 TRACE("%d %08x --- missed cache\n", current_pid(), ip);
             }
             unlock(&asbestos->lock);
+        have_block:
 #ifdef ISH_PROFILE_COUNTERS
             prof_add(PROF_CACHE_MISS_LOOKUP_NS, prof_now_ns() - miss_start);
 #endif
