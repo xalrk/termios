@@ -53,8 +53,8 @@ enum prof_counter {
     PROF_JETSAM_TRYLOCK_FAILED,
     // The most bytes still waiting when such a free did not get the lock.
     PROF_JETSAM_PEAK_BACKLOG_BYTES,
-    // Native backend: a translation that could not take its context slot
-    // because a retired or a live block still held it.
+    // Native backend: context slots taken over from a retired block, and
+    // translations that could not take their slot (held by another block).
     PROF_JIT_SLOT_HELD_RETIRED,
     PROF_JIT_SLOT_HELD_LIVE,
     PROF_BLOCK_COMPILE,

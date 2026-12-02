@@ -2295,7 +2295,7 @@ void jit_block_free(struct fiber_block *b) {
 }
 
 // Point a slot at block b, whose translation's constants are relative to base.
-// The slot must be free or b's (slot_claim()).
+// The slot must be free, b's, or taken over from a retired block (slot_claim()).
 static void slot_set(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, uint64_t base, uint64_t dbase) {
     b->jit_idx = idx;
     ctx_far(ctx, idx)->alt[0] = ctx_far(ctx, idx)->alt[1] = 0;
@@ -2304,20 +2304,35 @@ static void slot_set(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, u
     __atomic_store_n(&ctx->slot[idx].blk, b, __ATOMIC_RELEASE);
 }
 
-// Take slot idx for b if it is free (or b's already): a slot has one owner,
-// whose native code its translation's direct links were made to reach.
+// A retired block (asbestos.h, rule 1) keeps its slot until the batch that
+// frees it, but its native code may still be running on another thread, and
+// that code reads its block, base and dbase from the slot. A new block may
+// take the slot over only for the same translation at the same place (same
+// base and dbase): the old code then reads a live block with the same code
+// stream layout and the same addresses, and alt[] cleared, which only sends
+// a refused edge to the dispatcher. Called under asbestos->lock, like the
+// batch free, so the owner read here is not freed meanwhile.
+static bool slot_retired_same_place(struct jit_ctx *ctx, unsigned idx, struct fiber_block *owner,
+                                    uint64_t base, uint64_t dbase) {
+    return __atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED) &&
+           ctx->slot[idx].base == base && ctx_far(ctx, idx)->dbase == dbase;
+}
+
+// Take slot idx for b if it is free (or b's already, or held by a retired
+// block at the same place): a slot has one owner, whose native code its
+// translation's direct links were made to reach.
 static bool slot_claim(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b, uint64_t base, uint64_t dbase) {
     pthread_mutex_lock(&ctx_lock);
     struct fiber_block *owner = ctx->slot[idx].blk;
-    bool ok = !owner || owner == b;
+    bool taken_over = owner && owner != b && slot_retired_same_place(ctx, idx, owner, base, dbase);
+    bool ok = !owner || owner == b || taken_over;
     if (ok)
         slot_set(ctx, idx, b, base, dbase);
 #ifdef ISH_PROFILE_COUNTERS
-    // A retired block keeps its slot until the batch frees it; a new
-    // translation of the same code then runs on gadgets meanwhile.
-    else
-        PROF_ADD(__atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED) ? PROF_JIT_SLOT_HELD_RETIRED
-                                                                       : PROF_JIT_SLOT_HELD_LIVE, 1);
+    if (taken_over)
+        PROF_ADD(PROF_JIT_SLOT_HELD_RETIRED, 1);
+    else if (!ok)
+        PROF_ADD(PROF_JIT_SLOT_HELD_LIVE, 1);
 #endif
     pthread_mutex_unlock(&ctx_lock);
     return ok;
@@ -2664,7 +2679,8 @@ static bool aot_slot_usable(struct aot_place *p, const struct aot_module *m, con
     if (!ctx)
         return false;
     struct fiber_block *owner = __atomic_load_n(&ctx->slot[t->idx].blk, __ATOMIC_ACQUIRE);
-    return !owner || owner == b;
+    // A retired owner may be replaced at the same place (slot_claim()).
+    return !owner || owner == b || __atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED);
 }
 
 // Would recorded translation t (key tk) run block b (key k, at file offset
