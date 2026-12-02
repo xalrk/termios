@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - integration
+      - merge/distro-gui  # TEMPORARY: remove before merging
     paths:
       - 'tests/distro/**'
       - 'tests/gui/**'
