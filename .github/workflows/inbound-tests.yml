@@ -1,17 +1,27 @@
 name: Inbound access tests
 
 # Builds the command-line runtime on an AArch64 Linux runner, creates the
-# pinned Alpine fakefs and checks what the host can reach in the guest: SSH
-# servers, file transfer, port forwarding, shared terminal sessions, mosh,
-# web and file servers. See docs/INBOUND_ACCESS.md.
+# pinned Alpine fakefs, sets up OpenSSH in the guest with termios sshd and
+# logs in from the runner, which stands in for a laptop: commands, file
+# transfer, terminals, port and agent forwarding, tmux, screen, mosh, the
+# runtime stopped and continued as iOS suspends the app, listen addresses
+# and the security defaults. See docs/INBOUND_ACCESS.md.
 
 on:
   workflow_dispatch:
     inputs:
       emulator_ref:
-        description: Build the emulator from this ref instead (tests stay from the triggering commit)
+        description: Build the runtime from this ref instead (tests stay from the triggering commit)
         required: false
         default: ''
+      phases:
+        description: 'Phases of tools/inbound/tests/e2e.py after setup (empty: all)'
+        required: false
+        default: ''
+      tailscale:
+        description: Also start the userspace Tailscale daemon in the guest, logged out
+        type: boolean
+        default: false
   push:
     branches:
       - feature/inbound-access
@@ -24,20 +34,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  inbound:
-    name: Inbound access (ubuntu-24.04-arm)
+  unit:
+    name: Inbound scripts (unit)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
-    env:
-      CC: clang
-      WORK: ${{ github.workspace }}/inbound-work
+    timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check out emulator sources
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dash busybox openssh-client shellcheck
+
+      - name: Syntax and ShellCheck
+        run: |
+          for f in tools/inbound/termios-sshd tools/inbound/termios-session tools/inbound/tests/unit.sh \
+                   tools/inbound/tests/check-expected.sh; do
+            dash -n "$f"
+          done
+          python3 -m py_compile tools/inbound/tests/e2e.py
+          shellcheck -s sh -S warning -e SC3043 tools/inbound/termios-sshd tools/inbound/termios-session
+
+      - name: App overlay copies match tools/inbound
+        run: |
+          for f in termios-sshd termios-session; do
+            cmp "tools/inbound/$f" "app/RootfsPatch.bundle/files/usr/local/bin/$f"
+            grep -q "<string>/usr/local/bin/$f</string>" app/RootfsPatch.bundle/manifest.plist
+          done
+
+      - name: Unit tests
+        run: |
+          sh tools/inbound/tests/unit.sh dash
+          sh tools/inbound/tests/unit.sh 'busybox sh'
+
+  inbound:
+    name: Inbound access (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      CC: clang
+      WORK: ${{ github.workspace }}/inbound-work
+      # An address in 100.64.0.0/10 added to the runner, standing in for the
+      # phone's VPN interface.
+      VPN_ADDRESS: 100.100.7.7
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out runtime sources
         if: ${{ inputs.emulator_ref != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,11 +94,11 @@ jobs:
           ref: ${{ inputs.emulator_ref }}
           path: emulator
 
-      - name: Select emulator sources
+      - name: Select runtime sources
         run: |
           if [ -d emulator ]; then src="$PWD/emulator"; else src="$PWD"; fi
           echo "EMU=$src" >> "$GITHUB_ENV"
-          git -C "$src" log -1 --format='Emulator sources: %H %s'
+          git -C "$src" log -1 --format='Runtime sources: %H %s'
 
       - name: Initialise submodules
         run: git -C "$EMU" submodule update --init --recursive
@@ -59,9 +108,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             clang make meson ninja-build pkg-config file tar curl \
-            libsqlite3-dev libarchive-dev \
-            openssh-client rsync sshfs fuse3 mosh smbclient gcc libc6-dev dash busybox
+            libsqlite3-dev libarchive-dev openssh-client rsync mosh
           clang --version | head -1
+          ssh -V
+          mosh --version | head -1
 
       - name: Build
         run: make -C "$EMU" build-arm64-linux
@@ -74,43 +124,54 @@ jobs:
           sum=$(sed -n 's/^ROOTFS_SHA256 = //p' "$cfg")
           curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "$url"
           echo "$sum  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
-          "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" alpine-arm64-fakefs
+          "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
+
+      - name: Addresses
+        run: |
+          sudo ip addr add "$VPN_ADDRESS/32" dev lo
+          lan=$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+          echo "LAN_ADDRESS=$lan" >> "$GITHUB_ENV"
+          echo "LAN $lan, VPN $VPN_ADDRESS"
 
       - name: End-to-end checks
-        timeout-minutes: 75
+        timeout-minutes: 150
+        env:
+          PHASES: ${{ inputs.phases }}
         run: |
-          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs \
-            bash tools/inbound/tests/e2e.sh
+          # shellcheck disable=SC2086
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS="$RUNNER_TEMP/fakefs" \
+            python3 -I tools/inbound/tests/e2e.py ${PHASES:+setup $PHASES}
 
-      - name: Userspace tailscaled, logged out
-        if: always()
+      - name: Userspace Tailscale, logged out
+        if: ${{ always() && inputs.tailscale }}
         timeout-minutes: 30
         run: |
-          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/tailscale" \
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS="$RUNNER_TEMP/fakefs" OUT="$WORK/tailscale" \
             bash tests/connect/tailscaled-userspace.sh || true
 
       - name: Results
         if: always()
+        env:
+          PHASES: ${{ inputs.phases }}
         run: |
           {
             echo '## Inbound access'
             echo
-            echo "Emulator: \`$(git -C "$EMU" rev-parse HEAD)\`"
+            echo "Runtime: \`$(git -C "$EMU" rev-parse HEAD)\`"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
+          files="$WORK/results.tsv"
+          [ -f "$WORK/tailscale/results.tsv" ] && files="$files $WORK/tailscale/results.tsv"
           status=0
-          sh tools/inbound/tests/check-expected.sh tools/inbound/tests/expected-works \
-            "$WORK/results.tsv" "$WORK/tailscale/results.tsv" > "$WORK/summary.md" || status=$?
+          # shellcheck disable=SC2086
+          sh tools/inbound/tests/check-expected.sh tools/inbound/tests/expected-works $files \
+            > "$WORK/summary.md" || status=$?
           cat "$WORK/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${PHASES:-}" ]; then
+            echo "Only some phases ran; checks of the others are not required."
+            exit 0
+          fi
           exit $status
-
-      - name: Trace failing programs
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 20
-        run: |
-          ISH="$EMU/build-arm64-linux/ish" FAKEFS=alpine-arm64-fakefs OUT="$WORK/traces" \
-            bash tools/inbound/tests/trace-probes.sh
 
       - name: Upload logs
         if: always()
@@ -119,16 +180,9 @@ jobs:
           name: inbound-logs
           path: |
             inbound-work/logs
-            inbound-work/traces
             inbound-work/tailscale
             inbound-work/results.tsv
             inbound-work/summary.md
             inbound-work/ctl/*.log
           if-no-files-found: ignore
           retention-days: 14
-
-      - name: Unit tests for the guest scripts
-        if: always()
-        run: |
-          sh tools/inbound/tests/unit.sh dash
-          sh tools/inbound/tests/unit.sh 'busybox sh'
