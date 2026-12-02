@@ -429,7 +429,11 @@ test-arm64-sha512-fallback:
 test-arm64-tlb-stale: build-arm64-native
 	BUILD_DIR="$(abspath $(NATIVE_BUILD_DIR))" CC="$(CC)" bash tests/arm64/upstream/tlb-stale-run.sh
 
-.PHONY: test-arm64-offload-setup test-arm64-native-fs test-arm64-offload-context test-arm64-offload-io test-arm64-offload-local-copy
+.PHONY: test-arm64-offload-setup test-arm64-native-fs test-arm64-offload-context test-arm64-offload-io test-arm64-offload-local-copy test-arm64-offload-paths
+test-arm64-offload-paths: build-arm64-linux
+	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
+	bash tests/arm64/upstream/run-offload-paths.sh
+
 test-arm64-offload-local-copy: build-arm64-linux
 	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
 	bash tests/arm64/upstream/run-offload-local-copy.sh

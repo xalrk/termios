@@ -110,6 +110,38 @@ int main(void) {
     check("NULL name",              native_offload_path_allowed(NULL, "/usr/bin/ffmpeg"), false);
     check("NULL name not generic",  native_offload_name_is_generic(NULL), false);
 
+    printf("\n▶️  7. guest paths handed to native programs\n");
+    check("option kept",            native_offload_arg_kind("-i") == NATIVE_ARG_KEEP, true);
+    check("URL kept",               native_offload_arg_kind("/x://y") == NATIVE_ARG_KEEP, true);
+    check("empty kept",             native_offload_arg_kind("") == NATIVE_ARG_KEEP, true);
+    check("absolute resolved",      native_offload_arg_kind("/mnt/a") == NATIVE_ARG_ABSOLUTE, true);
+    check("relative checked",       native_offload_arg_kind("a/b") == NATIVE_ARG_RELATIVE, true);
+    check("dot dot component",      native_offload_has_dot_dot("a/../b"), true);
+    check("leading dot dot",        native_offload_has_dot_dot("../b"), true);
+    check("trailing dot dot",       native_offload_has_dot_dot("a/.."), true);
+    check("dots in a name",         native_offload_has_dot_dot("a..b/c..."), false);
+    check("existing name passes",   native_offload_relative_action("in.mp4", 0, 2) == NATIVE_ARG_PASS, true);
+    check("up and back: host path", native_offload_relative_action("../in.mp4", 0, 2) == NATIVE_ARG_HOST_PATH, true);
+    check("new single name passes", native_offload_relative_action("out.mp4", -2, -2) == NATIVE_ARG_PASS, true);
+    check("missing dir refused",    native_offload_relative_action("a/out.mp4", -2, -2) == NATIVE_ARG_REFUSE, true);
+    check("host link refused",      native_offload_relative_action("link", -40, -2) == NATIVE_ARG_REFUSE, true);
+    check("outside refused",        native_offload_relative_action("x", -18, -2) == NATIVE_ARG_REFUSE, true);
+    check("missing .. refused",     native_offload_relative_action("..", -2, -2) == NATIVE_ARG_REFUSE, true);
+    char parent[64];
+    const char *leaf = NULL;
+    check("split /a/b",             native_offload_split_leaf("/a/b", parent, sizeof parent, &leaf) &&
+                                    !strcmp(parent, "/a") && !strcmp(leaf, "b"), true);
+    check("split /b",               native_offload_split_leaf("/b", parent, sizeof parent, &leaf) &&
+                                    !strcmp(parent, "/") && !strcmp(leaf, "b"), true);
+    check("split refuses /a/..",    native_offload_split_leaf("/a/..", parent, sizeof parent, &leaf), false);
+    check("split refuses /a/",      native_offload_split_leaf("/a/", parent, sizeof parent, &leaf), false);
+    check("split refuses relative", native_offload_split_leaf("a", parent, sizeof parent, &leaf), false);
+    check("split refuses too long", native_offload_split_leaf("/aaaaaaaa/b", parent, 4, &leaf), false);
+    char out[16];
+    check("join",                   native_offload_join(out, sizeof out, "/h/d", "f") && !strcmp(out, "/h/d/f"), true);
+    check("join at /",              native_offload_join(out, sizeof out, "/", "f") && !strcmp(out, "/f"), true);
+    check("join too long",          native_offload_join(out, 6, "/h/d", "f"), false);
+
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");
     return failures == 0 ? 0 : 1;
 }

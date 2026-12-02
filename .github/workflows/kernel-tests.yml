@@ -148,6 +148,7 @@ jobs:
           mk test-arm64-offload-setup
           mk test-arm64-offload-context
           mk test-arm64-offload-io
+          mk test-arm64-offload-paths
           mk test-arm64-symlink-types
           mk test-arm64-thread-churn
           mk test-arm64-proc-status
