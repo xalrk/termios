@@ -161,6 +161,7 @@ jobs:
           mk test-arm64-bind-links
           mk test-arm64-pty-hangup
           mk test-arm64-pty-kill
+          mk test-arm64-exec-truncate
           mk test-arm64-opath
           mk test-arm64-pty-resize-exit
           mk test-arm64-uname-release

@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -397,6 +398,21 @@ static void past_eof(void) {
         FAIL("write from a mapped page past the end: %zd (errno %d)", n, errno);
     else
         printf("%-34s ok\n", "write from a page past EOF: EFAULT");
+    // A futex word there: EFAULT, as Linux answers (it used to end the app).
+    struct timespec soon = {0, 10 * 1000 * 1000};
+    errno = 0;
+    long r = syscall(SYS_futex, p + 32768, FUTEX_WAIT, 0, &soon, NULL, 0);
+    if (r != -1 || errno != EFAULT)
+        FAIL("futex wait on a page past EOF: %ld (errno %d)", r, errno);
+    else
+        printf("%-34s ok\n", "futex wait past EOF: EFAULT");
+    int word = 0;
+    errno = 0;
+    r = syscall(SYS_futex, &word, FUTEX_WAKE_OP, 1, (void *) 1, p + 32768, FUTEX_OP(FUTEX_OP_ADD, 1, FUTEX_OP_CMP_EQ, 0));
+    if (r != -1 || errno != EFAULT)
+        FAIL("futex wake-op on a page past EOF: %ld (errno %d)", r, errno);
+    else
+        printf("%-34s ok\n", "futex wake-op past EOF: EFAULT");
     munmap(p, 65536);
     if (ftruncate(fd, 65536) == 0 && (p = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) != MAP_FAILED) {
         p[40000] = 1;

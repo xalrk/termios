@@ -308,6 +308,11 @@ test-arm64-tmpfs-ops: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-tmpfs-ops.sh
 
+.PHONY: test-arm64-exec-truncate
+test-arm64-exec-truncate: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-exec-truncate.sh
+
 .PHONY: test-arm64-pty-kill
 test-arm64-pty-kill: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
