@@ -74,8 +74,8 @@ argument and the working directory go through `native_offload_host_path`: the
 guest walk resolves guest links and `..`, and the host walk then opens the
 result without following any host link and checks that the host's own name
 for it is that path, inside the guest root or a mounted folder. A name that
-does not exist yet gets its directory's host path with the name appended.
-The program always gets the host path found this way, never the guest's
+does not exist yet gets its directory's host path with the name appended
+when it is absolute. The program always gets the host path found this way, never the guest's
 text, except as below.
 
 | Argument | Given to the program |
@@ -83,7 +83,7 @@ text, except as below.
 | a guest path, absolute or relative, that resolves | its host path |
 | `-o/path`, `--key=value`, `-k=value`, `file:path`, `file:///path`, `file://localhost/path` | the same with the path in it resolved as above |
 | an option without a path (`-v`, `--threads`), another URL (`https://…`), empty | unchanged |
-| a relative path that does not resolve, when the guest finds nothing at its first missing component and crosses no link or `..` before it (`fps=30000/1001`, `--threads=4`, a pattern) | unchanged: the host working directory is the guest's, so nothing is there on the host either |
+| a relative path to nothing yet (an output file, a value such as `4`), when the guest finds nothing at its first missing component and crosses no link or `..` before it (`fps=30000/1001`, `--threads=4`, a pattern) | unchanged: the host working directory is the guest's, so nothing is there on the host either |
 | anything else (`file://server/…`, an absolute path that does not resolve, a path through a host link that leads out) | the run fails with the walk's error, or `EACCES` |
 
 Two things remain. Paths inside a program's own syntax (an ffmpeg filter's

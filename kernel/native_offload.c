@@ -339,7 +339,13 @@ static int native_contained_host_path(const char *guest_path, char *out, size_t 
 // create) gets the host path of its directory with the name appended.
 // Returns 0 or a negative errno; nothing outside the guest's tree or its
 // mounted folders ever comes back.
+static int native_host_path(const char *guest_path, char *out, size_t out_size, bool allow_new);
+
 int native_offload_host_path(const char *guest_path, char *out, size_t out_size) {
+    return native_host_path(guest_path, out, out_size, true);
+}
+
+static int native_host_path(const char *guest_path, char *out, size_t out_size, bool allow_new) {
     if (guest_path == NULL || guest_path[0] == '\0' || out == NULL || out_size == 0)
         return _ENOENT;
     char path[MAX_PATH];
@@ -347,7 +353,7 @@ int native_offload_host_path(const char *guest_path, char *out, size_t out_size)
     if (err < 0)
         return err;
     err = native_contained_host_path(path, out, out_size);
-    if (err != _ENOENT)
+    if (err != _ENOENT || !allow_new)
         return err;
     char parent[MAX_PATH], host_parent[MAX_PATH];
     const char *leaf;
@@ -899,7 +905,9 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
             }
             const char *path = p + prefix;
             char host_path[PATH_MAX];
-            int resolved = native_offload_host_path(path, host_path, sizeof(host_path));
+            // A relative name that is not there is passed as it is (below),
+            // so that values such as "4" or a pattern stay text.
+            int resolved = native_host_path(path, host_path, sizeof(host_path), kind == NATIVE_ARG_ABSOLUTE);
             enum native_arg_action action = native_offload_path_action(resolved,
                 resolved != 0 && kind == NATIVE_ARG_RELATIVE && native_path_absent(path));
             if (action == NATIVE_ARG_REFUSE_RUN) {
