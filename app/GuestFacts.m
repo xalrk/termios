@@ -136,7 +136,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         size_t machine_length = sizeof(machine);
         sysctlbyname("hw.machine", machine, &machine_length, NULL, 0);
         facts[@"device"] = @{@"model": @(machine), @"os": NSProcessInfo.processInfo.operatingSystemVersionString,
-                @"simulator": @(TARGET_OS_SIMULATOR != 0),
+                @"simulator": TARGET_OS_SIMULATOR ? @YES : @NO,
                 @"processors": @(NSProcessInfo.processInfo.activeProcessorCount)};
         facts[@"app"] = @{@"bundle_id": NSBundle.mainBundle.bundleIdentifier ?: [NSNull null],
                 @"app_version": bundle[@"CFBundleShortVersionString"] ?: [NSNull null],
@@ -177,7 +177,7 @@ int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         NSURL *container = ContainerURL();
         NSArray *groups = entitlements[@"com.apple.security.application-groups"];
         facts[@"app_group_container"] = @{@"group": [groups isKindOfClass:NSArray.class] && groups.count > 0 ?
-                groups[0] : [NSNull null], @"resolves": @(container != nil),
+                groups[0] : [NSNull null], @"resolves": container != nil ? @YES : @NO,
                 @"path": container.path ?: [NSNull null]};
 
         // The root filesystem's data and fakefs database, which background

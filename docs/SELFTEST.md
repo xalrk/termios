@@ -89,9 +89,9 @@ checks and new fields can appear within `termios-selftest/1`.
 | `signature.*` | A code signature is present; team identifier; the app group is entitled and its container resolves (skipped in the simulator when the group is missing there); the increased-memory-limit and extended-virtual-addressing entitlements; `get-task-allow`; keychain access groups. |
 | `memory.now` | Available memory, footprint and the limit they imply. |
 | `state.*` | Data protection of the root filesystems and their databases (complete protection would make them unreadable while the phone is locked); debugger attached; thermal state and low-power mode; notification and location authorisation (read only, no prompt); the background download session identifier; keep-alive status. |
-| `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`, which would ask); `info` lists `features`; a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
+| `commands.*` | `termios help` keeps the two-space format; an alias; an unknown subcommand; `info`, `network`, `audio`, `voices`, `brightness` (read), `sensor` (without `-p`; it asks for the `sensor` permission once per session, a warning when not allowed, skipped in the simulator, which has no motion sensors); `info` lists `features`; a clipboard round trip through `/dev/clipboard` and `termios clipboard` when the clipboard is empty. |
 | `policy.*` | Usage errors and refusals that must happen before any UI: URLs `termios open` refuses, bad options and missing files, and `NO_OFFLOAD=1` reaching the placeholder. |
-| `compat.*` | The Termux compatibility commands are installed, and their harmless paths work: `termux-info`, `termux-battery-status`, `termux-tts-engines`, `termux-dialog -l`, `termux-sensor -l`, `termux-reload-settings`, `pkg help`, an impossible command (`termux-sms-send` exits 1) and a usage error. |
+| `compat.*` | The Termux compatibility commands are installed, and their harmless paths work: `termux-info`, `termux-battery-status` (skipped in the simulator, which reports no battery), `termux-tts-engines`, `termux-dialog -l`, `termux-sensor -l`, `termux-reload-settings`, `pkg help`, an impossible command (`termux-sms-send` exits 1) and a usage error. |
 | `io.*` | Output is byte-identical through a pipe and a file; a command writes to the terminal and runs with `/dev/null` as stdin; SIGTERM stops a running command at once. |
 | `probe.*` | With `Termios-probe.ipa` only: the probe's default run, `--return`, `--exit` and `--symbols` with their exit statuses and every line as data; stdin through a pipe and from `/dev/null`; SIGTERM ending a sleeping native program with status 143. |
 | `web.*` | `termios serve` serves a test page; a headless `termios web` session opens it, reads, queries, fills, clicks, waits, collects console output, writes a snapshot that must be a PNG, navigates to a second loopback page, reports a missing element and closes; a public page cannot send its own tab to the loopback page; `termios preview` evaluates a script and saves a snapshot. |
@@ -161,18 +161,38 @@ macOS runner. Two hooks let it drive the app without a person:
   `/root/.termios-launch-check` at once, which tells the workflow that the
   shell started, records a few terminal checks in
   `/root/.termios-launch-results.txt` and then starts the usual login shell.
-- **Self-test mode** (`app/SelfTest.m`). It does nothing unless the app is
-  launched with the argument `--termios-self-test` and the app's data
-  container holds `Documents/SelfTest/script.sh`; a launch from the home
-  screen passes no arguments. For that launch the app copies the script to
-  `/var/tmp/termios-selftest` in the guest, with any files from
-  `Documents/SelfTest/files` in its `files` directory, and the terminal
-  session runs it before the login shell. The results are copied back to
-  `Documents/SelfTest`:
+- **Self-test mode** (`app/SelfTest.m`). It exists only in simulator builds,
+  and in device builds made with the preprocessor setting
+  `TERMIOS_DEVICE_SELF_TEST` defined, which no configuration in the project
+  defines (for such a build pass
+  `GCC_PREPROCESSOR_DEFINITIONS='$(inherited) TERMIOS_DEVICE_SELF_TEST=1'`
+  to `xcodebuild`). Every other build ignores the argument; the guest command
+  `termios selftest` is separate and works in every build. The mode does
+  nothing unless the app is launched with the argument `--termios-self-test`
+  and the app's data container holds `Library/SelfTest/script.sh`; a launch
+  from the home screen passes no arguments. `Library/SelfTest` is never
+  mounted in the guest (`Documents` is, at `/mnt/Termios`), so a guest
+  program can neither plant the script there nor read the results. For that
+  launch the app copies the script to `/var/tmp/termios-selftest` in the
+  guest, with any files from `Library/SelfTest/files` in its `files`
+  directory, and the terminal session runs it before the login shell.
+  Nobody answers permission prompts in such a run, so until the script
+  finishes the broker holds the session grants that "Allow for This
+  Session" would give for `clipboard.read`, `sensor` and `download` from
+  `127.0.0.1` (levels, allow-lists and safe mode still apply, and every other
+  capability asks as usual). Each grant is logged, appears in the activity
+  list, and is listed in `started` and in the first line of the script's
+  output. A guest program cannot start this mode: it needs the launch
+  argument, which only development tools such as `simctl` pass. What a
+  guest program running at the same time can still do: use the grants
+  while the script runs (they belong to the app's one session), change the
+  script's copy, output and status in `/var/tmp/termios-selftest`, and ask
+  for screenshots, which the app writes only to `Library/SelfTest`. The
+  results are copied back to `Library/SelfTest`:
 
 | File | Contents |
 |---|---|
-| `started` | The boot status and the host path of the guest directory. |
+| `started` | The boot status, the host path of the guest directory and the session grants. |
 | `output.txt` | The script's combined output. |
 | `status` | The script's exit status. |
 | `done` | Written last: `status N`, or `error ...` when the script could not run. |

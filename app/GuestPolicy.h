@@ -56,6 +56,10 @@ int guest_policy_request_web_page(const char *url);
 // asking. http and https need web.local or web.remote allowed now; about:
 // pages pass; anything else is refused. Asks nothing.
 bool guest_policy_web_navigation_allowed(const char *url);
+// Whether termios download may follow a redirect from the URL it was
+// approved for to another: http or https, and the same host or a host the
+// download capability allows now without a prompt. Asks nothing.
+bool guest_policy_download_redirect_allowed(const char *from, const char *to);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);
@@ -138,8 +142,17 @@ bool guest_policy_apply(const struct guest_policy *policy);
 enum guest_policy_storage guest_policy_storage_state(void);
 // A sentence about where the policy is stored, for settings.
 const char *guest_policy_storage_description(void);
+// Reads the stored policy again if it could not be read before (safe mode
+// until then), and applies it, kernel switches included.
+void guest_policy_reload_if_unreadable(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
+// Self-test mode only (app/SelfTest.m, which a launch argument turns on):
+// adds the session grant that "Allow for This Session" would add, for the
+// unattended run. Like that grant it counts only where the level is session,
+// never in safe mode, and ends when Termios quits. Logged and recorded in the
+// activity list. False for an unknown capability or an invalid target.
+bool guest_policy_self_test_grant(enum guest_capability capability, const char *target);
 // termios permissions test is refused unless the user turned this on in
 // settings; it is off at every launch.
 bool guest_policy_test_requests_enabled(void);

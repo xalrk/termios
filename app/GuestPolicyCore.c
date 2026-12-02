@@ -156,6 +156,15 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Run Command and Run Script File also run while the phone is locked, for example from Siri or an "
         "automation; otherwise they first ask for the phone to be unlocked.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
+    // Refused by the kernel unless this is on (fs/net_policy.h); the app sets
+    // the kernel's switch from it at launch and whenever the policy changes.
+    [GUEST_CAP_DEVICE_SERVICES] = {"net.device-services", "net.device-services",
+        "Allow connections to the phone's device services",
+        "While a development VPN such as StosVPN or LocalDevVPN is on, Linux programs can connect to the phone's "
+        "own developer services (lockdownd and the services it starts). A program that has the phone's pairing "
+        "file could then do what a development tool on a computer can, such as installing apps or attaching a "
+        "debugger.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

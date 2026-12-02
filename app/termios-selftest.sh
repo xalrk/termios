@@ -298,10 +298,40 @@ c_app_group() {
     resolves=$(facts | json_value resolves)
     if [ "$resolves" = true ] && [ "$groups" != "[]" ]; then
         pass "$groups resolves"
-    elif [ "$(facts | json_value simulator)" = true ]; then
+    elif simulator; then
         skip "in the simulator, app-group entitlements are not applied as on a device (groups $groups, container resolves: $resolves)"
     else
         fail "groups $groups, container resolves: $resolves"
+    fi
+}
+simulator() { [ "$(facts | json_value simulator)" = true ]; }
+# termios sensor asks for the sensor permission once per session; a request
+# nobody allowed is a warning, not a fault.
+c_sensor() {
+    termios sensor > "$W/cmd.out" 2> "$W/cmd.err"
+    got=$?
+    case $got in
+    0) ;;
+    3|4|5) warn "not allowed (exit $got): $(head -c 160 "$W/cmd.err")"; return ;;
+    *) fail "exit $got: $(head -c 200 "$W/cmd.err")"; return ;;
+    esac
+    if grep -q '"device_motion_available": *false' "$W/cmd.out" && simulator; then
+        skip "the simulator has no motion sensors (exit 0, device_motion_available false)"
+    else
+        pass "exit 0"
+    fi
+}
+c_battery() {
+    termux-battery-status > "$W/cmd.out" 2> "$W/cmd.err"
+    got=$?
+    if [ "$got" -ne 0 ]; then
+        fail "exit $got: $(head -c 200 "$W/cmd.err")"
+    elif grep -q '"percentage"' "$W/cmd.out"; then
+        pass "exit 0, output has \"percentage\""
+    elif simulator; then
+        skip "the simulator has no battery: $(head -c 120 "$W/cmd.out")"
+    else
+        fail "output lacks \"percentage\": $(head -c 200 "$W/cmd.out")"
     fi
 }
 c_memory_entitlements() {
@@ -627,7 +657,7 @@ automatic() {
     check commands.audio 30 expect_text 0 '"outputs"' termios audio
     check commands.voices 30 expect_text 0 '"voices"' termios voices
     check commands.brightness 15 expect 0 termios brightness
-    check commands.sensor 30 expect 0 termios sensor
+    check commands.sensor 75 c_sensor
     check commands.clipboard 30 c_clipboard
     check commands.features 15 expect_text 0 '"features"' termios info
 
@@ -651,7 +681,7 @@ automatic() {
 
     check compat.installed 15 c_compat_installed
     check compat.info 30 expect_text 0 'Termios' termux-info
-    check compat.battery-status 30 expect_text 0 '"percentage"' termux-battery-status
+    check compat.battery-status 30 c_battery
     check compat.tts-engines 15 expect_text 0 '"name"' termux-tts-engines
     check compat.dialog-list 15 expect_text 0 'confirm - ' termux-dialog -l
     check compat.sensor-list 15 expect_text 0 '"sensors"' termux-sensor -l

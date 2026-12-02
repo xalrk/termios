@@ -21,6 +21,8 @@
 #include "kernel/task.h"
 #include "kernel/errno.h"
 #include "fs/real.h"
+#include "fs/sock.h"
+#import <UIKit/UIKit.h>
 #import "AppGroup.h"
 #include "LocationKeepAlive.h"
 #import "KeepAlive.h"
@@ -29,6 +31,14 @@ void guest_permissions_command_init(void);
 #else
 #define _EPERM (-1)
 #define _EACCES (-13)
+// Tests read the kernel switch here.
+static bool device_services_switch;
+static void sock_set_device_services_allowed(bool allowed) {
+    device_services_switch = allowed;
+}
+bool guest_policy_test_device_services(void) {
+    return device_services_switch;
+}
 #endif
 
 #define POLICY_FORMAT_VERSION 1
@@ -217,6 +227,12 @@ static void describe_storage_locked(void) {
     }
 }
 
+// Kernel switches that follow the policy; called whenever it changes.
+static void apply_switches_locked(void) {
+    sock_set_device_services_allowed(
+            guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_ALWAYS);
+}
+
 // A missing item means defaults. An item that exists but cannot be read or
 // parsed means safe mode, since it may have held stricter settings.
 static void load_locked(void) {
@@ -238,6 +254,7 @@ static void load_locked(void) {
     }
     free(decoded);
     loaded = true;
+    apply_switches_locked();
     describe_storage_locked();
 }
 
@@ -250,6 +267,16 @@ static void post_changed(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:GuestPolicyChangedNotification object:nil];
     });
+}
+
+void guest_policy_reload_if_unreadable(void) {
+    pthread_mutex_lock(&policy_lock);
+    bool reload = !loaded || storage == GUEST_POLICY_UNREADABLE;
+    if (reload)
+        load_locked();
+    pthread_mutex_unlock(&policy_lock);
+    if (reload)
+        post_changed();
 }
 
 // --- JSON ---
@@ -770,6 +797,20 @@ int guest_policy_check_download_url(int fd, const char *name, const char *text, 
     return check_web_url(fd, name, text, GUEST_CAP_DOWNLOAD, true, GUEST_CAP_DOWNLOAD, "downloaded", url);
 }
 
+bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
+    struct guest_url *source = malloc(sizeof(*source)), *target = malloc(sizeof(*target));
+    bool allowed = false;
+    if (source != NULL && target != NULL && from != NULL && to != NULL && guest_url_parse(to, target, NULL) &&
+            guest_scheme_is_web(target->scheme)) {
+        // The host the request was approved for, or one allowed now.
+        allowed = (guest_url_parse(from, source, NULL) && strcmp(source->host, target->host) == 0) ||
+                guest_policy_allowed_now(GUEST_CAP_DOWNLOAD, target->host);
+    }
+    free(source);
+    free(target);
+    return allowed;
+}
+
 bool guest_policy_web_navigation_allowed(const char *text) {
     struct guest_url *url = malloc(sizeof(*url));
     if (url == NULL)
@@ -838,6 +879,7 @@ bool guest_policy_apply(const struct guest_policy *value) {
     pthread_mutex_lock(&policy_lock);
     policy = *value;
     loaded = true;
+    apply_switches_locked();
     OSStatus status = data != nil ? store_write(data) : errSecParam;
     storage_status = status;
     storage = status == errSecSuccess ? GUEST_POLICY_STORED : GUEST_POLICY_UNSAVED;
@@ -866,6 +908,24 @@ void guest_policy_clear_session(void) {
     pthread_mutex_lock(&policy_lock);
     guest_session_reset(&session);
     pthread_mutex_unlock(&policy_lock);
+}
+
+bool guest_policy_self_test_grant(enum guest_capability capability, const char *target) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    char key[GUEST_POLICY_KEY_MAX];
+    if (info == NULL || !guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
+        return false;
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    guest_session_add_grant(&session, capability, key);
+    pthread_mutex_unlock(&policy_lock);
+    NSLog(@"guest policy: self-test mode granted %s%s%s until Termios quits", info->id, key[0] != '\0' ? " " : "",
+            key);
+    @autoreleasepool {
+        record_activity(info, key, NULL, @"granted until Termios quits by self-test mode", @"Termios self-test",
+                true, false);
+    }
+    return true;
 }
 
 bool guest_policy_test_requests_enabled(void) {
@@ -978,6 +1038,12 @@ void guest_policy_init(void) {
         keepalive_set_disabled(true);
     guest_consent_install();
     guest_permissions_command_init();
+    // Before the first unlock the Keychain item cannot be read, so the policy
+    // is in safe mode; it is read again as soon as the phone is unlocked.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
+                                                     queue:nil usingBlock:^(NSNotification *note) {
+        guest_policy_reload_if_unreadable();
+    }];
 #endif
 }
 

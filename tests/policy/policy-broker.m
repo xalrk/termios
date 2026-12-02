@@ -16,6 +16,7 @@
 void guest_policy_test_store(NSData *data, OSStatus status);
 NSData *guest_policy_test_stored(void);
 void guest_policy_test_reload(void);
+bool guest_policy_test_device_services(void);
 
 static unsigned checks;
 #define CHECK(condition) do { checks++; if (!(condition)) { \
@@ -331,6 +332,61 @@ static void test_test_requests(void) {
     guest_policy_set_test_requests_enabled(false);
 }
 
+// The session grants of self-test mode (app/SelfTest.m): allowed without a
+// prompt for the granted target only, and only while the level is session.
+static void test_self_test_grants(void) {
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    guest_activity_clear();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_DENY;
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, ""));
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "user@host"));
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_COUNT, ""));
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_CLIPBOARD_READ, ""));
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "127.0.0.1"));
+    NSArray<GuestActivityEntry *> *entries = guest_activity_entries();
+    CHECK(entries.count == 2 && [entries[0].decision containsString:@"self-test mode"] && entries[0].allowed);
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == 0 && prompts == 0);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "example.org") == GUEST_EXIT_DENIED && prompts == 1);
+    CHECK(ask(GUEST_CAP_SENSOR, "") == GUEST_EXIT_DENIED && prompts == 2);
+
+    // At ask the prompt still comes; off and safe mode deny.
+    struct guest_policy *policy = new_policy();
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DOWNLOAD, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == GUEST_EXIT_DENIED && prompts == 3);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == GUEST_EXIT_DENIED && prompts == 3);
+    guest_policy_defaults(policy);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_DOWNLOAD, "127.0.0.1", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("safe mode") ? 0 : 1;
+    }) == 0 && prompts == 3);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == 0 && prompts == 3);
+    // A download follows a redirect only to the approved host or one allowed
+    // now; never to a host that would ask, and never off http and https.
+    CHECK(guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://127.0.0.1:9000/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "https://example.org/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://localhost:8000/file"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "file:///etc/passwd"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "http://user@127.0.0.1/"));
+    CHECK(!guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", NULL));
+    CHECK(guest_policy_download_redirect_allowed("https://a.example.org/x", "http://a.example.org/y"));
+    CHECK(prompts == 3);
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "example.org"));
+    CHECK(guest_policy_download_redirect_allowed("http://127.0.0.1:8000/r", "https://example.org/file"));
+    // Forgetting the session forgets them like any other grant.
+    guest_policy_clear_session();
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == GUEST_EXIT_DENIED && prompts == 4);
+    guest_policy_clear_session();
+    free(policy);
+}
+
 static void test_safe_mode_and_status(void) {
     struct guest_policy *policy = new_policy();
     guest_policy_copy(policy);
@@ -459,6 +515,53 @@ static void test_activity(void) {
     CHECK([guest_activity_escape(@"a\u202Eb\nc") rangeOfString:@"\u202E"].location == NSNotFound);
 }
 
+// The kernel's device services switch follows net.device-services: set at
+// load and on every change, and off in safe mode.
+static void test_device_services(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    NSDictionary *status = guest_policy_status();
+    CHECK([status[@"capabilities"][@"net.device-services"][@"level"] isEqual:@"off"]);
+    CHECK(on_thread(^int { return guest_policy_request(GUEST_CAP_DEVICE_SERVICES, "", NULL); }) == GUEST_EXIT_DENIED);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_device_services());
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    policy->safe_mode = false;
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_device_services());
+
+    // A stored setting applies when the policy is read at launch.
+    NSData *stored = guest_policy_encode(policy);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    guest_policy_test_store(stored, errSecSuccess);
+    guest_policy_test_reload();
+    CHECK(guest_policy_test_device_services());
+    // An item that cannot be read means safe mode: off, until it can be read
+    // (the protected-data notification after the first unlock).
+    guest_policy_test_store(stored, errSecInteractionNotAllowed);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_device_services() && guest_policy_safe_mode());
+    guest_policy_reload_if_unreadable();
+    CHECK(!guest_policy_test_device_services());
+    guest_policy_test_store(stored, errSecSuccess);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_test_device_services() && !guest_policy_safe_mode());
+    // A readable policy is not read again.
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_test_device_services());
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_device_services());
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -525,9 +628,11 @@ int main(void) {
         test_race();
         test_urls();
         test_test_requests();
+        test_self_test_grants();
         test_safe_mode_and_status();
         test_commands();
         test_activity();
+        test_device_services();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);

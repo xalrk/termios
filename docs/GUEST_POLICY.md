@@ -318,8 +318,10 @@ group (its `application-identifier` entitlement). Nothing about the policy is
 stored in `NSUserDefaults` or in any file.
 
 - No item: the table defaults.
-- An item that exists but cannot be read or parsed: safe mode, retried every
-  30 seconds, since the item may have held stricter settings.
+- An item that exists but cannot be read or parsed: safe mode, since the
+  item may have held stricter settings. It is read again at the next request
+  after 30 seconds, and as soon as protected data becomes available (the
+  first unlock after a restart), which also sets the device services switch.
 - A change that cannot be saved applies until Termios quits, and settings say
   so.
 - Re-signing Termios under another team changes its access group, so the
@@ -448,7 +450,7 @@ when code in `app/` mounts anything else:
 | The root filesystem (`roots/NAME/data`) | `/` | Files the app installs and later reads: command placeholders and scripts in `/usr/local/bin`, `/etc/resolv.conf`; these readers must refuse links, FIFOs and devices. The metadata database sits outside the mounted directory. |
 | `/proc`, `/dev/pts` | | Nothing; virtual filesystems. |
 | Folders picked in Files | where the user chose | Nothing. |
-| The shared folder (`Documents`) | `/mnt/Termios` | Nothing. Themes moved to Application Support for this reason. Open in copies that iOS puts in `Documents/Inbox` are read once, without following links, and removed. The simulator self-test (`--termios-self-test`, a launch argument only development tools pass) reads `Documents/SelfTest/script.sh`, which runs in the guest anyway. |
+| The shared folder (`Documents`) | `/mnt/Termios` | Nothing. Themes moved to Application Support for this reason. Open in copies that iOS puts in `Documents/Inbox` are read once, without following links, and removed. Nothing for the self-test: its script and results are in `Library/SelfTest`, outside the guest ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)). |
 | `Library/Application Support/Termios/run` | `/run/termios` | Today the keep-alive journal and notification answers; it is being changed to an export the app writes and never reads (see docs/BACKGROUND.md). |
 
 **Preferences.** `/proc/ish/defaults` and `/proc/ish/.defaults` stay readable,
@@ -495,8 +497,15 @@ socket connected while the VPN was off is checked again on each `write`,
 cannot be read, the destination is refused. Other loopback and local network
 traffic is not affected. The switch is a C
 function, `sock_set_device_services_allowed(bool)` in `fs/sock.h`, off by
-default; a setting for it does not exist yet. Each refusal is logged as
-`NETPOLICY`. Native programs open their own sockets and are not covered.
+default. The app sets it from the capability `net.device-services`, shown in
+settings as "Allow connections to the phone's device services": `off` by
+default, otherwise `always`, never a prompt; turning it on needs
+authentication like any other raise, and safe mode turns it off. The app
+applies it at launch and whenever the policy changes, so it holds from the
+next `connect`, `sendto` or `sendmsg`. The risk the setting names: while a
+development VPN is on, a guest program could talk to the phone's developer
+services, and with the phone's pairing file do what a development tool can.
+Each refusal is logged as `NETPOLICY`. Native programs open their own sockets and are not covered.
 
 Sources for the addresses and the port: the defaults of SideStore's StosVPN
 (`StosVPN/ContentView.swift`: device 10.7.0.0, target 10.7.0.1, mask
@@ -511,7 +520,13 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   requests that grant nothing.
 - Opening a hard-denied scheme by link.
 - A grant from anything but a tap on the native prompt or settings, or
-  device owner authentication where required.
+  device owner authentication where required. The one exception is the
+  simulator self-test launch (`--termios-self-test`, a launch argument only
+  development tools pass, compiled only into simulator builds and device
+  builds that define `TERMIOS_DEVICE_SELF_TEST`), which holds session grants
+  for `clipboard.read`, `sensor` and `download` from `127.0.0.1` until its
+  script finishes, each logged in the activity list
+  ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)).
 - A prompt or grant while Termios is not active in the foreground.
 - An install without native confirmation and authentication.
 - A `termios://` link starting an action or granting anything.
@@ -541,7 +556,9 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   switch is tied to the guest path of the mount.
 - A page in `termios web` can navigate by itself (links, redirects, scripts);
   the navigation goes through only to hosts already allowed. `termios
-  download` follows redirects without asking.
+  download` keeps a redirected file only when the final host is the
+  approved one or allowed without a prompt, but a background transfer that
+  ran while Termios was suspended has already fetched it from that host.
 - Another app can register the `termios` scheme and receive Shortcut results.
 - The location arrow is the only system signal for keep-alive.
 

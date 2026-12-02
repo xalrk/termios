@@ -78,7 +78,12 @@ as failed). The command waits for the transfer and copies the result to
 `FILE` (by default the last part of the URL, in the current directory; that
 default never replaces an existing file, so name the output with `-o`
 instead), then prints its id, path, size, HTTP status and `final_url`, the
-URL that answered after any redirects, which iOS follows without asking.
+URL that answered after any redirects. A redirect counts only to the host the
+download was approved for or to a host `download` allows now without a
+prompt; to any other host the download fails, and the URL it was sent to can
+be downloaded by itself, which asks. While Termios runs the redirect is not
+followed; a transfer that finished while Termios was suspended has already
+followed it, and its file is discarded.
 With `-T SECONDS`, or when Ctrl-C is pressed, it stops waiting and prints the
 id; the transfer continues. A transfer that finishes with no command waiting
 stays in the app's storage (excluded from backups) for up to seven days and

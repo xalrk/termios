@@ -84,6 +84,11 @@ static void load_jobs(void) {
 
 static TermiosDownloads *downloads;
 
+static NSString *redirect_refusal(NSURL *url) {
+    return [NSString stringWithFormat:@"redirected to %@, which needs permission first; download that URL itself",
+            url.host ?: @"another host"];
+}
+
 static void finish_job(NSString *identifier, NSString *state, NSString *error) {
     NSMutableDictionary *job = identifier != nil ? download_jobs[identifier] : nil;
     if (job == nil || ![job[@"state"] isEqual:@"running"])
@@ -141,6 +146,8 @@ static void finish_job(NSString *identifier, NSString *state, NSString *error) {
     // Background sessions follow redirects without asking; the final URL is
     // recorded so the host that actually answered can be checked.
     NSString *final_url = task.response.URL.absoluteString;
+    bool redirect_allowed = final_url == nil || guest_policy_download_redirect_allowed(
+            task.originalRequest.URL.absoluteString.UTF8String, final_url.UTF8String);
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableDictionary *job = download_jobs[identifier];
         if (job == nil || ![job[@"state"] isEqual:@"running"]) {
@@ -154,11 +161,34 @@ static void finish_job(NSString *identifier, NSString *state, NSString *error) {
             job[@"final_url"] = final_url;
         if (!moved)
             finish_job(identifier, @"failed", error.localizedDescription);
+        else if (!redirect_allowed)
+            finish_job(identifier, @"failed", redirect_refusal(task.response.URL));
         else if (status >= 400)
             finish_job(identifier, @"failed", [NSString stringWithFormat:@"HTTP status %ld", (long) status]);
         else
             finish_job(identifier, @"done", nil);
     });
+}
+
+// A redirect is followed only to the approved host or one the policy allows
+// now; anything that would ask, or is refused, fails the download. Called for
+// transfers while Termios runs; didFinishDownloadingToURL checks the final URL
+// of the others.
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+        completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    NSString *from = task.originalRequest.URL.absoluteString, *to = request.URL.absoluteString;
+    if (guest_policy_download_redirect_allowed(from.UTF8String, to.UTF8String)) {
+        completionHandler(request);
+        return;
+    }
+    // Failed first, so the redirect response that completes the task next
+    // finds the job finished and is discarded.
+    NSString *identifier = task.taskDescription, *message = redirect_refusal(request.URL);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        finish_job(identifier, @"failed", message);
+    });
+    completionHandler(nil);
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {

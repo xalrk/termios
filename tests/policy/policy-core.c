@@ -59,6 +59,7 @@ static void test_table(void) {
         {"web.local", "web", GUEST_LEVEL_ALWAYS}, {"web.remote", "web", GUEST_LEVEL_SESSION},
         {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
+        {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -138,6 +139,24 @@ static void test_defaults(void) {
     expect(GUEST_CAP_SHORTCUTS_LOCKED, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
     policy.safe_mode = true;
     CHECK(decide(GUEST_CAP_SHORTCUTS_LOCKED, "", 0).verdict == GUEST_VERDICT_DENY);
+    reset();
+    // The phone's device services: off by default, off or always only,
+    // raising it needs authentication, and safe mode turns it off.
+    expect(GUEST_CAP_DEVICE_SERVICES, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_SESSION));
+    {
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ALWAYS));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        CHECK(!guest_policy_change_needs_auth(&policy, &before));
+    }
+    expect(GUEST_CAP_DEVICE_SERVICES, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_ALWAYS);
+    policy.safe_mode = true;
+    CHECK(decide(GUEST_CAP_DEVICE_SERVICES, "", 0).verdict == GUEST_VERDICT_DENY);
+    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
     reset();
     expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_DENY, GUEST_REASON_NOT_LISTED);
     expect(GUEST_CAP_SHORTCUT, "Backup", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
