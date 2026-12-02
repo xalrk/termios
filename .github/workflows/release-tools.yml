@@ -1,15 +1,10 @@
 name: Release tools
 
 on:
+  workflow_dispatch:
   push:
     branches:
-      - dev
       - integration
-      - 'feature/**'
-    paths:
-      - 'tools/release/**'
-      - '.github/workflows/release-tools.yml'
-  pull_request:
     paths:
       - 'tools/release/**'
       - '.github/workflows/release-tools.yml'
@@ -17,10 +12,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-tools-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Test release tools
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - name: Check out
