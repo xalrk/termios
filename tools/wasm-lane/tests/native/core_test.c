@@ -183,6 +183,49 @@ static void unit(void) {
     CHECK(jit_policy_supply(JIT_POLICY_ESBUILD, "/p/src/a.css", 10) && !jit_policy_supply(JIT_POLICY_ESBUILD, "/p/huge.bin", 9u << 20));
     CHECK(!jit_policy_supply(JIT_POLICY_ESBUILD, "/p/node_modules/x/index.js", 10));
 
+    // The job's pack is served once, only under its own name, and never
+    // after the slot is cleared (the job ended).
+    struct jit_pack_slot slot = {{0}, false};
+    CHECK(!jit_pack_slot_take(&slot, "0123abcd.pack"));
+    CHECK(jit_pack_slot_arm(&slot, "0123abcd.pack"));
+    CHECK(!jit_pack_slot_take(&slot, "0123abce.pack") && !jit_pack_slot_take(&slot, NULL));
+    CHECK(jit_pack_slot_take(&slot, "0123abcd.pack") && !jit_pack_slot_take(&slot, "0123abcd.pack"));
+    CHECK(jit_pack_slot_arm(&slot, "0123abcd.pack"));
+    jit_pack_slot_clear(&slot);
+    CHECK(!jit_pack_slot_take(&slot, "0123abcd.pack"));
+    char long_name[200];
+    memset(long_name, 'a', sizeof(long_name) - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    CHECK(!jit_pack_slot_arm(&slot, long_name) && !jit_pack_slot_take(&slot, long_name));
+
+    // What the page sends back is counted by the app: distinct output bytes
+    // up to JIT_MAX_OUTPUT, and at most JIT_MAX_NEEDS requests for contents.
+    struct jit_budget budget = {0, 0};
+    CHECK(jit_budget_output(&budget, JIT_MAX_OUTPUT - 1) && jit_budget_output(&budget, 1));
+    CHECK(!jit_budget_output(&budget, 1) && !jit_budget_output(&budget, 0));
+    budget = (struct jit_budget) {0, 0};
+    CHECK(!jit_budget_output(&budget, UINT64_MAX) && !jit_budget_output(&budget, 1));
+    budget = (struct jit_budget) {0, 0};
+    for (int i = 0; i < JIT_MAX_NEEDS; i++)
+        CHECK(jit_budget_need(&budget));
+    CHECK(!jit_budget_need(&budget));
+
+    // Credentials: the same users and groups in any order give the same key;
+    // another user, group or group list does not.
+    char key_a[256], key_b[256];
+    const uint32_t groups_a[] = {10, 3, 3}, groups_b[] = {3, 10}, groups_c[] = {3};
+    jit_caller_key(1000, 1000, groups_a, 3, key_a, sizeof(key_a));
+    jit_caller_key(1000, 1000, groups_b, 2, key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) == 0);
+    jit_caller_key(1000, 1000, groups_c, 1, key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) != 0);
+    jit_caller_key(0, 1000, groups_b, 2, key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) != 0);
+    jit_caller_key(1000, 0, groups_b, 2, key_b, sizeof(key_b));
+    CHECK(strcmp(key_a, key_b) != 0);
+    jit_caller_key(1000, 1000, NULL, 0, key_b, sizeof(key_b));
+    CHECK(strcmp(key_b, "1000:1000:") == 0);
+
     char hex[65];
     sha256(NULL, (const uint8_t *) "abc", 3, hex);
     CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);

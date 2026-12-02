@@ -43,6 +43,42 @@ enum jit_resource jit_scheme_resolve(const char *path, char *file, size_t file_s
 // The Content-Security-Policy every response carries (runner.html has it too).
 extern const char jit_csp[];
 
+// The current job's pack: armed with its name when the app has one to send,
+// and served once, to the first request for exactly that name.
+struct jit_pack_slot {
+    char name[80];
+    bool armed;
+};
+// Arms the slot for name ("ID.pack" as jit_scheme_resolve returns it); false
+// when the name does not fit.
+bool jit_pack_slot_arm(struct jit_pack_slot *slot, const char *name);
+// True once for the armed name, which disarms the slot; false otherwise.
+bool jit_pack_slot_take(struct jit_pack_slot *slot, const char *name);
+void jit_pack_slot_clear(struct jit_pack_slot *slot);
+
+// --- Per-job limits on what the page sends back ---
+
+// The app counts these itself, whatever the page reports: output contents
+// (distinct files, summed) and requests for contents.
+#define JIT_MAX_OUTPUT (64ull << 20)
+#define JIT_MAX_NEEDS 64
+
+struct jit_budget {
+    uint64_t output;
+    unsigned needs;
+};
+// Adds bytes of output; false once the job's outputs pass JIT_MAX_OUTPUT.
+bool jit_budget_output(struct jit_budget *budget, uint64_t bytes);
+// Counts a request for contents; false past JIT_MAX_NEEDS.
+bool jit_budget_need(struct jit_budget *budget);
+
+// --- The caller ---
+
+// A key for the guest credentials a job runs with (effective user, group
+// and supplementary groups, in any order): hashes and contents kept from one
+// job are offered to the next only when its key is the same.
+void jit_caller_key(uint32_t uid, uint32_t gid, const uint32_t *groups, size_t count, char *out, size_t size);
+
 // --- Message ids ---
 
 // A job id as the native side makes them and accepts them back: 1 to 64

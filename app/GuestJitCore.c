@@ -96,6 +96,62 @@ enum jit_resource jit_scheme_resolve(const char *path, char *file, size_t file_s
     return JIT_RESOURCE_NONE;
 }
 
+bool jit_pack_slot_arm(struct jit_pack_slot *slot, const char *name) {
+    jit_pack_slot_clear(slot);
+    if (name == NULL || strlen(name) >= sizeof(slot->name))
+        return false;
+    snprintf(slot->name, sizeof(slot->name), "%s", name);
+    slot->armed = true;
+    return true;
+}
+
+bool jit_pack_slot_take(struct jit_pack_slot *slot, const char *name) {
+    if (!slot->armed || name == NULL || strcmp(slot->name, name) != 0)
+        return false;
+    jit_pack_slot_clear(slot);
+    return true;
+}
+
+void jit_pack_slot_clear(struct jit_pack_slot *slot) {
+    memset(slot, 0, sizeof(*slot));
+}
+
+bool jit_budget_output(struct jit_budget *budget, uint64_t bytes) {
+    if (bytes > JIT_MAX_OUTPUT || budget->output > JIT_MAX_OUTPUT - bytes) {
+        budget->output = JIT_MAX_OUTPUT + 1;
+        return false;
+    }
+    budget->output += bytes;
+    return true;
+}
+
+bool jit_budget_need(struct jit_budget *budget) {
+    if (budget->needs >= JIT_MAX_NEEDS)
+        return false;
+    budget->needs++;
+    return true;
+}
+
+static int compare_ids(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *) a, y = *(const uint32_t *) b;
+    return x < y ? -1 : x > y;
+}
+
+void jit_caller_key(uint32_t uid, uint32_t gid, const uint32_t *groups, size_t count, char *out, size_t size) {
+    uint32_t sorted[64];
+    if (count > 64)
+        count = 64;
+    if (count > 0)
+        memcpy(sorted, groups, count * sizeof(*sorted));
+    qsort(sorted, count, sizeof(*sorted), compare_ids);
+    size_t used = (size_t) snprintf(out, size, "%u:%u:", uid, gid);
+    for (size_t i = 0; i < count && used < size; i++) {
+        if (i > 0 && sorted[i] == sorted[i - 1])
+            continue;
+        used += (size_t) snprintf(out + used, size - used, "%u,", sorted[i]);
+    }
+}
+
 bool jit_valid_id(const char *id) {
     if (id == NULL)
         return false;
