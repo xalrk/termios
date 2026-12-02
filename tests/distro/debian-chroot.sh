@@ -104,7 +104,7 @@ base() {
     dc probe-rseq-off debian "GLIBC_TUNABLES=glibc.pthread.rseq=0" 60 'GLIBC_TUNABLES=glibc.pthread.rseq=0 /opt/probe/sysprobe rseq; GLIBC_TUNABLES=glibc.pthread.rseq=0 /opt/probe/sysprobe threads'
     dc apt-version debian "apt-get --version" 60 'apt-get --version | head -1' '^apt '
     dc dpkg-audit debian "dpkg -l and --audit" 120 'dpkg-query -W | wc -l; dpkg --audit && echo audit-clean' 'audit-clean'
-    dc apt-update debian "apt-get update" 1500 'apt-get update 2>&1 | tail -n 6' 'Reading package lists'
+    dc apt-update debian "apt-get update" 1500 'apt-get update >/tmp/apt-update.out 2>&1; tail -n 6 /tmp/apt-update.out; ! grep -q "^E:" /tmp/apt-update.out' 'Reading package lists'
     dc apt-install debian "apt-get install hello jq (dpkg, triggers)" 1500 \
         'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends hello jq 2>&1 | tail -n 8; hello; echo "{\"a\": 42}" | jq .a' '^42$'
     dc dpkg-unsafe-io debian "apt-get install with dpkg force-unsafe-io" 1500 \
