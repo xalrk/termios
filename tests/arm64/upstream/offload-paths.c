@@ -41,22 +41,39 @@ noreturn void __wrap_do_exit(int status) {
 
 // Each case: the argument, and what the program must get: a path below the
 // folder (F), below the root's data directory (R), the argument itself (=),
-// or no run at all (refused).
+// or no run at all (refused). A prefix before a path (an option, file:)
+// is written before F or R as "pre|F/...".
 static const struct {
     const char *name, *arg, *want;
 } cases[] = {
     {"abs-inside", "/mnt/f/file", "F/file"},
     {"abs-new", "/mnt/f/new.out", "F/new.out"},
     {"abs-dotdot", "/mnt/f/../../a/item", "R/a/item"},
+    {"abs-guest-link", "/a/sl", "R/a/item"},
     {"abs-link", "/mnt/f/L", "refused"},
     {"abs-through-link", "/mnt/f/D/secret", "refused"},
     {"abs-escape", "/../../outside-of-everything/x", "refused"},
-    {"rel-file", "file", "="},
+    {"rel-file", "file", "F/file"},
     {"rel-new", "new.out", "="},
     {"rel-link", "L", "refused"},
     {"rel-up", "../../a/item", "R/a/item"},
-    {"rel-missing-dir", "nosuch/out", "refused"},
-    {"option", "-o/../../../x", "="},
+    {"rel-missing-dir", "nosuch/out", "="},
+    {"rel-filter", "fps=30000/1001", "="},
+    // A host link whose target the guest has a place for: the guest's own
+    // file, never the host's.
+    {"rel-host-link-guest-dir", "X/secret", "R/mnt/outside/secret"},
+    {"rel-through-link-missing", "D/nothing", "refused"},
+    {"opt-short", "-o/mnt/f/file", "-o|F/file"},
+    {"opt-long", "--out=/mnt/f/new.out", "--out=|F/new.out"},
+    {"opt-long-rel", "--in=file", "--in=|F/file"},
+    {"opt-escape", "--out=/../../outside-of-everything/x", "refused"},
+    {"opt-short-link", "-i/mnt/f/L", "refused"},
+    {"opt-value", "--threads=4", "="},
+    {"opt-flag", "-v", "="},
+    {"url-file", "file:///mnt/f/file", "file://|F/file"},
+    {"url-file-link", "file:/mnt/f/L", "refused"},
+    {"url-file-host", "file://server/x", "refused"},
+    {"url-http", "https://example.invalid/x", "="},
 };
 
 int main(int argc, char **argv) {
@@ -78,12 +95,14 @@ int main(int argc, char **argv) {
     size_t n = (size_t) snprintf(packed, sizeof(packed), "/bin/probe%c%s", '\0', cases[which].arg);
     packed[n] = '\0';
     char want[PATH_MAX];
-    const char *spec = cases[which].want;
-    if (spec[0] == 'F')
-        snprintf(want, sizeof(want), "%s%s", folder, spec + 1);
-    else if (spec[0] == 'R')
-        snprintf(want, sizeof(want), "%s%s", data, spec + 1);
-    else if (spec[0] == '=')
+    const char *spec = cases[which].want, *bar = strchr(spec, '|');
+    size_t pre = bar != NULL ? (size_t) (bar - spec) : 0;
+    const char *rest = bar != NULL ? bar + 1 : spec;
+    if (rest[0] == 'F')
+        snprintf(want, sizeof(want), "%.*s%s%s", (int) pre, spec, folder, rest + 1);
+    else if (rest[0] == 'R')
+        snprintf(want, sizeof(want), "%.*s%s%s", (int) pre, spec, data, rest + 1);
+    else if (rest[0] == '=')
         snprintf(want, sizeof(want), "%s", cases[which].arg);
     else
         want[0] = '\0';

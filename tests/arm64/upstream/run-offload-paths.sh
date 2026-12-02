@@ -9,23 +9,33 @@ PROJECT=$(cd "$HERE/../../.." && pwd)
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 if [[ -z ${EVIDENCE_DIR:-} ]]; then trap 'rm -rf "$TMP"' EXIT; fi
-mkdir -p "$TMP/root"/{a,mnt,bin} "$TMP/folder" "$TMP/outside"
+mkdir -p "$TMP/root"/{a,mnt/outside,bin} "$TMP/folder" "$TMP/outside"
 printf alpha > "$TMP/root/a/item"
+printf guest-own > "$TMP/root/mnt/outside/secret"
+ln -s item "$TMP/root/a/sl"
 printf file > "$TMP/folder/file"
 printf secret > "$TMP/outside/secret"
 ln -s "$TMP/outside/secret" "$TMP/folder/L"
 ln -s "$TMP/outside" "$TMP/folder/D"
+# Relative: from the folder it leads to the host's $TMP/outside, in the guest
+# to /mnt/outside, which the guest has.
+ln -s ../outside "$TMP/folder/X"
 tar -C "$TMP/root" -czf "$TMP/root.tar.gz" .
 "$BUILD_DIR/tools/fakefsify" "$TMP/root.tar.gz" "$TMP/fake"
 DEFS=(-D_GNU_SOURCE -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1 -DISH_NATIVE_OFFLOAD_TEST_HANDLERS=1)
 if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
+# The offload source and headers of the tree the build came from, so that a
+# build of another commit is tested with its own code.
+SRC=$(cd "$BUILD_DIR/.." && pwd)
 "${CC:-clang}" -O2 -Wall -Wextra -Werror -Wno-unused-function "${DEFS[@]}" \
-    -I"$PROJECT" -I"$BUILD_DIR" -pthread "$HERE/offload-paths.c" "$PROJECT/kernel/native_offload.c" \
+    -I"$SRC" -I"$BUILD_DIR" -pthread "$HERE/offload-paths.c" "$SRC/kernel/native_offload.c" \
     -Wl,--wrap=do_exit -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
     "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/offload-paths"
 status=0
-for c in abs-inside abs-new abs-dotdot abs-link abs-through-link abs-escape \
-    rel-file rel-new rel-link rel-up rel-missing-dir option; do
+for c in abs-inside abs-new abs-dotdot abs-guest-link abs-link abs-through-link abs-escape \
+    rel-file rel-new rel-link rel-up rel-missing-dir rel-filter rel-host-link-guest-dir rel-through-link-missing \
+    opt-short opt-long opt-long-rel opt-escape opt-short-link opt-value opt-flag \
+    url-file url-file-link url-file-host url-http; do
     if ! timeout -k 3 30 "$TMP/offload-paths" "$c" "$TMP/fake/data" "$TMP/folder" > "$TMP/$c.log" 2>&1 ||
             ! grep -q "^offload-paths-ok $c\$" "$TMP/$c.log"; then
         status=1

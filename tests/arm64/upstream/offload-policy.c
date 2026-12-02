@@ -111,22 +111,34 @@ int main(void) {
     check("NULL name not generic",  native_offload_name_is_generic(NULL), false);
 
     printf("\n▶️  7. guest paths handed to native programs\n");
-    check("option kept",            native_offload_arg_kind("-i") == NATIVE_ARG_KEEP, true);
-    check("URL kept",               native_offload_arg_kind("/x://y") == NATIVE_ARG_KEEP, true);
-    check("empty kept",             native_offload_arg_kind("") == NATIVE_ARG_KEEP, true);
-    check("absolute resolved",      native_offload_arg_kind("/mnt/a") == NATIVE_ARG_ABSOLUTE, true);
-    check("relative checked",       native_offload_arg_kind("a/b") == NATIVE_ARG_RELATIVE, true);
+    size_t at = 0;
+#define KIND(arg, kind, pre) (native_offload_split_arg(arg, &at) == (kind) && at == (pre))
+    check("option kept",            KIND("-i", NATIVE_ARG_KEEP, 0), true);
+    check("long option kept",       KIND("--threads", NATIVE_ARG_KEEP, 0), true);
+    check("URL kept",               KIND("https://x/y", NATIVE_ARG_KEEP, 0), true);
+    check("empty kept",             KIND("", NATIVE_ARG_KEEP, 0), true);
+    check("absolute",               KIND("/mnt/a", NATIVE_ARG_ABSOLUTE, 0), true);
+    check("relative",               KIND("a/b", NATIVE_ARG_RELATIVE, 0), true);
+    check("not a scheme: a path",   KIND("/x://y", NATIVE_ARG_ABSOLUTE, 0), true);
+    check("-o/abs",                 KIND("-o/private/x", NATIVE_ARG_ABSOLUTE, 2), true);
+    check("--out=/abs",             KIND("--out=/x", NATIVE_ARG_ABSOLUTE, 6), true);
+    check("-k=rel",                 KIND("-k=a/b", NATIVE_ARG_RELATIVE, 3), true);
+    check("--k=4: a value",         KIND("--threads=4", NATIVE_ARG_RELATIVE, 10), true);
+    check("--url=https://",         KIND("--url=https://x", NATIVE_ARG_KEEP, 6), true);
+    check("--in=file:///abs",       KIND("--in=file:///x", NATIVE_ARG_ABSOLUTE, 12), true);
+    check("file:///abs",            KIND("file:///x", NATIVE_ARG_ABSOLUTE, 7), true);
+    check("FILE:/abs",              KIND("FILE:/x", NATIVE_ARG_ABSOLUTE, 5), true);
+    check("file://localhost/abs",   KIND("file://localhost/x", NATIVE_ARG_ABSOLUTE, 16), true);
+    check("file:rel",               KIND("file:a", NATIVE_ARG_RELATIVE, 5), true);
+    check("file://host refused",    KIND("file://server/x", NATIVE_ARG_REFUSE, 0), true);
+    check("file: alone refused",    KIND("file:", NATIVE_ARG_REFUSE, 5), true);
     check("dot dot component",      native_offload_has_dot_dot("a/../b"), true);
     check("leading dot dot",        native_offload_has_dot_dot("../b"), true);
     check("trailing dot dot",       native_offload_has_dot_dot("a/.."), true);
     check("dots in a name",         native_offload_has_dot_dot("a..b/c..."), false);
-    check("existing name passes",   native_offload_relative_action("in.mp4", 0, 2) == NATIVE_ARG_PASS, true);
-    check("up and back: host path", native_offload_relative_action("../in.mp4", 0, 2) == NATIVE_ARG_HOST_PATH, true);
-    check("new single name passes", native_offload_relative_action("out.mp4", -2, -2) == NATIVE_ARG_PASS, true);
-    check("missing dir refused",    native_offload_relative_action("a/out.mp4", -2, -2) == NATIVE_ARG_REFUSE, true);
-    check("host link refused",      native_offload_relative_action("link", -40, -2) == NATIVE_ARG_REFUSE, true);
-    check("outside refused",        native_offload_relative_action("x", -18, -2) == NATIVE_ARG_REFUSE, true);
-    check("missing .. refused",     native_offload_relative_action("..", -2, -2) == NATIVE_ARG_REFUSE, true);
+    check("resolved: host path",    native_offload_path_action(0, false) == NATIVE_ARG_HOST_PATH, true);
+    check("nothing there: as is",   native_offload_path_action(-2, true) == NATIVE_ARG_PASS, true);
+    check("otherwise refused",      native_offload_path_action(-40, false) == NATIVE_ARG_REFUSE_RUN, true);
     char parent[64];
     const char *leaf = NULL;
     check("split /a/b",             native_offload_split_leaf("/a/b", parent, sizeof parent, &leaf) &&
