@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - integration
+      - merge/snapshots  # TEMPORARY: remove before merging
     paths:
       - 'tools/snapshot/**'
       - 'tools/session-journal/**'
