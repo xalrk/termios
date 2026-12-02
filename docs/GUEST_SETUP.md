@@ -36,16 +36,16 @@ does not touch and which comes first on `PATH` after `termios setup base`:
 
 ```sh
 cd /tmp
-wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/dev.tar.gz
+wget -O termios.tar.gz https://github.com/xalrk/termios/archive/refs/heads/master.tar.gz
 tar -xzf termios.tar.gz
-sh termios-dev/tools/setup/install.sh
+sh termios-master/tools/setup/install.sh
 termios setup list
 ```
 
 `install.sh` copies the script to `~/.local/bin` and the profiles to
 `~/.local/share/termios/setup`; `sh install.sh /usr/local/other` installs
 elsewhere. The script also runs in place, as
-`sh termios-dev/tools/setup/termios-setup`, without installing. Remove
+`sh termios-master/tools/setup/termios-setup`, without installing. Remove
 `~/.local/bin/termios-setup` to return to the app's copy.
 
 ## Commands
