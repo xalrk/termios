@@ -1601,13 +1601,19 @@ static struct list scm_in_flight = {&scm_in_flight, &scm_in_flight};
 
 // Each message in flight costs the app one descriptor (the pipe's write
 // end). Linux bounds descriptors in flight per user (RLIMIT_NOFILE, then
-// ETOOMANYREFS); here messages are bounded per sending socket and in all.
+// ETOOMANYREFS); here messages are bounded per sending process, and in all
+// as a backstop for the app's own descriptor table.
 #define SCM_IN_FLIGHT_MAX 512
-#define SCM_IN_FLIGHT_SOCKET_MAX 128
+#define SCM_IN_FLIGHT_PROCESS_MAX 128
 
 // Caller holds scm_lock. Publication counts each descriptor's reference as
-// one held in flight (fd->scm_refs), for the collector.
+// one held in flight (fd->scm_refs), for the collector. The entry stays the
+// sender's (sending) until its host send has returned: nobody else frees it
+// before (sock_close and the collector leave it; a receiver cannot have it).
+static uint64_t scm_next_id;
 static void scm_publish_locked(struct scm *scm) {
+    scm->id = ++scm_next_id;
+    scm->sending = true;
     list_add_tail(&scm_in_flight, &scm->link);
     for (unsigned i = 0; i < scm->num_fds; i++)
         atomic_fetch_add(&scm->fds[i]->scm_refs, 1);
@@ -1828,15 +1834,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
                 err = _ENOMEM;
                 goto out_free_iov;
             }
-            scm->sender = sock;
-            // Known for a socket pair or a connected stream, for the
-            // collector of sockets passed in circles (sock_scm_collect).
+            scm->sender = current->tgid;
             scm->receiver = NULL;
-            if (msg.msg_name == NULL) {
-                lock(&peer_lock);
-                scm->receiver = sock->socket.unix_peer;
-                unlock(&peer_lock);
-            }
             scm->keep = -1;
             scm->num_fds = 0;
             unsigned fd_i = 0;
@@ -1882,20 +1881,30 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
             real_cmsg->cmsg_len = CMSG_LEN(sizeof(int));
             memcpy(CMSG_DATA(real_cmsg), &scm_in_flight_fd, sizeof(int));
             // Published before the host send: the receiver may look at once.
+            // The receiving socket (known for a socket pair or a connected
+            // stream, for the collector of sockets passed in circles) is
+            // taken in the same critical section: sock_close clears it under
+            // both locks, so it never points at a closed socket.
+            lock(&peer_lock);
             lock(&scm_lock);
+            if (msg.msg_name == NULL)
+                scm->receiver = sock->socket.unix_peer;
             unsigned total = 0, mine = 0;
             struct scm *other;
             list_for_each_entry(&scm_in_flight, other, link) {
                 total++;
-                mine += other->sender == sock;
+                mine += other->sender == scm->sender;
             }
-            if (total >= SCM_IN_FLIGHT_MAX || mine >= SCM_IN_FLIGHT_SOCKET_MAX) {
+            if (total >= SCM_IN_FLIGHT_MAX || mine >= SCM_IN_FLIGHT_PROCESS_MAX) {
                 unlock(&scm_lock);
+                unlock(&peer_lock);
+                scm->receiver = NULL;
                 err = _ETOOMANYREFS;
                 goto out_free_scm;
             }
             scm_publish_locked(scm);
             unlock(&scm_lock);
+            unlock(&peer_lock);
             scm_published = true;
         }
     }
@@ -1914,7 +1923,20 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         goto out_free_scm;
     }
     // Sent: the descriptors belong to the message now (the receiver or
-    // scm_sweep frees them), and the pipe's read end is in flight.
+    // scm_sweep frees them), and the pipe's read end is in flight. A
+    // receiver may already have taken the entry: it is found by its id.
+    if (scm_published) {
+        uint64_t id = scm->id;
+        struct scm *entry;
+        lock(&scm_lock);
+        list_for_each_entry(&scm_in_flight, entry, link) {
+            if (entry->id == id) {
+                entry->sending = false;
+                break;
+            }
+        }
+        unlock(&scm_lock);
+    }
     if (scm_in_flight_fd >= 0)
         close(scm_in_flight_fd);
     scm = NULL;
@@ -2397,32 +2419,39 @@ static int sock_close(struct fd *fd) {
     inode_release_if_exist(fd->socket.unix_name_inode);
     if (fd->socket.unix_name_abstract != NULL)
         unix_abstract_release(fd->socket.unix_name_abstract);
+    // The peer link goes, and messages known to be on this socket are taken
+    // off the list, under both locks (the order sendmsg uses), so no message
+    // published afterwards can name this socket as its receiver. They are
+    // gone with the host socket; the sweep finds the rest by their pipes,
+    // which on Darwin relies on poll reporting a pipe without a reader
+    // (POLLHUP). One whose host send has not returned is left to its
+    // sender, with the receiver forgotten.
+    struct list gone;
+    list_init(&gone);
+    struct scm *scm, *tmp;
     lock(&peer_lock);
     struct fd *peer = fd->socket.unix_peer;
     if (peer != NULL)
         peer->socket.unix_peer = NULL;
     if (fd->socket.unix_connect_token != 0)
         list_remove(&fd->socket.unix_pending);
-    unlock(&peer_lock);
-    int err = realfs_close(fd);
-    // Messages left unread on it are gone with the host socket: release the
-    // descriptors they carried. Those known to be on it are released at
-    // once; the sweep finds the rest by their pipes, which on Darwin relies
-    // on poll reporting a pipe without a reader (POLLHUP).
     if (fd->socket.domain == AF_LOCAL_) {
-        struct list gone;
-        list_init(&gone);
-        struct scm *scm, *tmp;
         lock(&scm_lock);
         list_for_each_entry_safe(&scm_in_flight, scm, tmp, link) {
-            if (scm->sender == fd)
-                scm->sender = NULL;
-            if (scm->receiver == fd) {
-                scm_unpublish_locked(scm);
-                list_add_tail(&gone, &scm->link);
+            if (scm->receiver != fd)
+                continue;
+            if (scm->sending) {
+                scm->receiver = NULL;
+                continue;
             }
+            scm_unpublish_locked(scm);
+            list_add_tail(&gone, &scm->link);
         }
         unlock(&scm_lock);
+    }
+    unlock(&peer_lock);
+    int err = realfs_close(fd);
+    if (fd->socket.domain == AF_LOCAL_) {
         list_for_each_entry_safe(&gone, scm, tmp, link) {
             list_remove(&scm->link);
             scm_free(scm);
@@ -2469,7 +2498,7 @@ void sock_scm_collect(void) {
             }
         } while (changed);
         list_for_each_entry_safe(&scm_in_flight, scm, tmp, link) {
-            if (scm->receiver != NULL && scm->receiver->scm_gc_candidate) {
+            if (scm->receiver != NULL && scm->receiver->scm_gc_candidate && !scm->sending) {
                 scm_unpublish_locked(scm);
                 list_add_tail(&gone, &scm->link);
             }

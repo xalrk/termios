@@ -116,9 +116,14 @@ struct cmsghdr64_ {
 // Guest descriptors passed with one message (fs/sock.c, scm_sweep).
 struct scm {
     struct list link;   // on the list of descriptors in flight
-    // The sending socket, and the receiving one when it is known (a socket
-    // pair or a connected stream); no references, cleared when they close.
-    struct fd *sender, *receiver;
+    // The sending process, and the receiving socket when it is known (a
+    // socket pair or a connected stream): no reference; taken and published
+    // under peer_lock and scm_lock together, and cleared, with both held,
+    // when that socket closes (fs/sock.c).
+    pid_t_ sender;
+    struct fd *receiver;
+    uint64_t id;        // unique, to find it again after the host send
+    bool sending;       // the host send has not returned yet (scm_lock)
     dev_t dev;          // identity of the host descriptor that names them
     ino_t ino;
     int keep;           // the other end of that pipe, or -1
