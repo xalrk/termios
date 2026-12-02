@@ -56,6 +56,7 @@ help:
 	@echo "  make test-arm64-proc-zombie        Run /proc for a zombie: listed, stat and status with state Z"
 	@echo "  make test-arm64-short-read         Run short reads: no byte past the count read reaches the guest"
 	@echo "  make test-arm64-tmpfs-limits       Run tmpfs size limit and memory accounting"
+	@echo "  make test-arm64-net-policy         Run the guest network policy: device services refused"
 	@echo "  make test-arm64-bind-links         Run host links in a bind-mounted folder: nothing leads out of it"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
 	@echo "  make test-arm64-opath                Run O_PATH descriptors: ignored flags, EBADF for I/O"
@@ -306,6 +307,11 @@ test-arm64-short-read: build-arm64-linux
 test-arm64-tmpfs-ops: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-tmpfs-ops.sh
+
+.PHONY: test-arm64-net-policy
+test-arm64-net-policy: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-net-policy.sh
 
 .PHONY: test-arm64-tmpfs-limits
 test-arm64-tmpfs-limits: build-arm64-linux
