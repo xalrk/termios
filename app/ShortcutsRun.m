@@ -218,9 +218,17 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
         struct statbuf info;
         if (ok && generic_statat(AT_PWD, directory.fileSystemRepresentation, &info, true) == 0 &&
                 (info.mode & S_IFMT) == S_IFDIR) {
+            // A directory that cannot be entered is an error, never a
+            // silent change to /, where the command would act on the wrong
+            // files.
             struct fd *dir = generic_open(directory.fileSystemRepresentation, O_RDONLY_, 0);
-            if (!IS_ERR(dir))
+            if (!IS_ERR(dir)) {
                 fs_chdir(task->fs, dir);
+            } else if (request.workingDirectory.length > 0) {
+                message = [NSString stringWithFormat:@"The working directory %@ cannot be opened in Linux (error %ld).",
+                        directory, (long) PTR_ERR(dir)];
+                ok = false;
+            }
         } else if (ok && request.workingDirectory.length > 0) {
             message = [NSString stringWithFormat:@"The working directory %@ does not exist in Linux.", directory];
             ok = false;
