@@ -470,10 +470,12 @@ static bool read_repeats(struct fd *fd) {
     return S_ISREG(fd->type) || S_ISBLK(fd->type) || (S_ISCHR(fd->type) && mem_fd_lacks_poll(fd));
 }
 
-// A datagram must go in one piece: no chunks for message sockets.
-static bool write_in_one(struct fd *fd) {
-    return S_ISSOCK(fd->type) && (fd->socket.type & 0xf) != SOCK_STREAM_;
-}
+// A message socket's write is one message: no chunks, at most this many
+// bytes (both hosts refuse datagrams far smaller with EMSGSIZE).
+#define RW_MESSAGE_MAX_ (256u << 10)
+// One append is one host write, as on Linux, up to this many bytes; past
+// it an append goes in chunks that another appender may come between.
+#define RW_APPEND_CHUNK_ (16u << 20)
 
 static ssize_t rw_call(struct fd *fd, char *buf, size_t size, bool write, bool positional, off_t_ off) {
     if (!positional)
@@ -494,8 +496,12 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
         total += iov[i].len;
     if (total > MAX_RW_COUNT_)
         total = MAX_RW_COUNT_;
-    bool one = write && write_in_one(fd);
-    size_t chunk = total < RW_CHUNK_ || one ? total : RW_CHUNK_;
+    // fd->type is 0 for sockets (they are not opened by path).
+    bool one = write && sock_is_message_socket(fd);
+    if (one && total > RW_MESSAGE_MAX_)
+        return _EMSGSIZE;
+    size_t limit = write && !positional && (fd->flags & O_APPEND_) && S_ISREG(fd->type) ? RW_APPEND_CHUNK_ : RW_CHUNK_;
+    size_t chunk = total < limit || one ? total : limit;
     char *buf = malloc(chunk ? chunk : 1);
     if (buf == NULL)
         return _ENOMEM;
@@ -506,6 +512,11 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
     do {
         size_t want = total - done < chunk ? total - done : chunk;
         size_t ok = iov_accessible(c, want, !write);
+        // A message is sent whole or not at all (Linux: EFAULT, nothing sent).
+        if (one && ok < want) {
+            res = _EFAULT;
+            break;
+        }
         if (ok == 0 && want > 0) {
             // A descriptor error comes before the fault, as on Linux.
             res = done > 0 ? 0 : rw_call(fd, buf, 0, write, positional, off);
@@ -522,6 +533,8 @@ static ssize_t fd_rw_vector(struct fd *fd, struct iovec_ *iov, unsigned count, b
             res = r;
             break;
         }
+        if ((size_t) r > ok)
+            r = (ssize_t) ok;
         if (!write && r > 0 && iov_copy(&c, buf, (size_t) r, true) < 0) {
             res = _EFAULT;
             break;
