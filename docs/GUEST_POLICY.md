@@ -147,13 +147,16 @@ subcommand's review settles them:
 | `network` | `network` | always | off | `termios network` |
 | `ssh.sign` | `ssh` | off | ask | the host bus `ssh-agent` service: listing keys, naming the server, and each signature ([host bus](HOST_BUS.md#ssh-key-agent)) |
 | `ssh.key` | `ssh` | off | ask | `termios ssh-key create`, `policy`, `delete`, `forget-host` |
+| `jit` | `jit` | off | ask, session, always | `termios jit-exec`, which `termios jit` uses: JavaScript and WebAssembly the program supplies run in a hidden web view with no network ([JIT lane](JIT_LANE.md#security)) |
 
 For these, `always` on a capability whose default is not `always` needs
 authentication, and the prompt offers "Allow for this session". `ssh.sign`
 and `ssh.key` are off until the user turns them on, which needs
 authentication like every raise, and have no `session` or `always`: every
 signature and every key change shows the prompt, and `ssh.key` also needs
-device owner authentication. Safe mode turns both off. An approved `ssh.sign`
+device owner authentication. Safe mode turns both off. `jit` is off until the user turns it on, which
+needs authentication like every raise, and safe mode turns it off; a denied
+job runs the guest's own tool instead. An approved `ssh.sign`
 prompt allows exactly what its "Allows" row says, once: "this program may log
 in as USER to the server holding this key" (named only when Termios has that
 host key pinned), or one signature over a document in a namespace the key's
@@ -569,6 +572,9 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   opened the same way; `rename` and `link` across a mounted folder's edge
   fail with `EXDEV` (tested in `tests/arm64/fs/bind-links.c`). The read-only
   switch is tied to the guest path of the mount.
+- `termios jit-exec` runs code the program supplies in WebKit's WebContent
+  process, with JIT. A WebKit bug that escapes the page's policy or the
+  WebContent sandbox is outside these checks.
 - A page in `termios web` can navigate by itself (links, redirects, scripts);
   the navigation goes through only to hosts already allowed. `termios
   download` keeps a redirected file only when the final host is the

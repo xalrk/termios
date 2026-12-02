@@ -47,7 +47,7 @@ limits, later phases and the first session on a device.
 | `esbuild` adapter (esbuild-wasm 0.28.2) | Built | Output, messages and output file bytes equal to esbuild-wasm under Node |
 | Guest front end `termios jit` | Built | Tests through an in-process transport and the HTTP test bridge; runs in the guest for the timing |
 | `termios jit setup` | Built | CI: with BusyBox tools only on `ubuntu-latest`, and in the Termios guest (BusyBox `wget` over HTTPS, before Python is installed) on `ubuntu-24.04-arm` |
-| `termios jit-exec` | Built | CI: the app compiles (`IPA build`); its portable parts are unit-tested on Linux and macOS, and its manifest equals the front end's on every fixture |
+| `termios jit-exec` | Built | CI: the app compiles (`IPA build`); its portable parts are unit-tested on Linux and macOS, and its manifest equals the front end's on every fixture; the `jit` capability is tested with the permission core |
 | Behaviour inside `WKWebView` on a device | Unknown | Nothing yet; see [First device session](#first-device-session) |
 
 ## Measurements
@@ -468,6 +468,14 @@ A guest command (see [Guest commands](GUEST_COMMANDS.md)) in
 one response file through the guest filesystem. Programs call it through
 `termios jit`; it is not meant to be typed.
 
+The job runs code the program supplies, so every job asks the permission
+broker for the capability `jit` ("Run tools in the JIT lane"), which is off
+until the user turns it on in Settings, Permissions, and off in safe mode
+([Guest permission policy](GUEST_POLICY.md#capabilities)). The prompt, at
+`ask` or `session`, shows the tool, its arguments, the directory, where the
+files come from and the tool's directory. While it is off, `termios jit-exec`
+exits 5 and `termios jit` runs the guest's own tool.
+
 **Request.** A TLP1 container, at most 600 MiB, whose header is:
 
 | Key | Value |
@@ -482,8 +490,9 @@ one response file through the guest filesystem. Programs call it through
 | `files`, `roots` | The manifest as in `begin`, with the contents as blobs (any subset of the manifest's hashes). |
 | `collect` | Instead of a manifest: `{policy, roots, tool_dir, tool_files}`. The command lists and hashes `roots` with the tool's policy and the files under `tool_dir` matching `tool_files`, and answers the page's requests for contents from the guest filesystem, checking each against its hash. |
 
-Every blob is checked against its SHA-256 and every path must be absolute and
-normalized before anything runs (`GuestJitPure.m`, `jit_check_request`).
+Every path must be absolute and normalized before the permission check
+(`GuestJitPure.m`, `jit_check_request`), and every blob must match its
+SHA-256 before anything runs.
 
 **Response.** A TLP1 container whose header is the page's `result` message
 without `t` and `id`, plus `protocol: 1`, `kind: "response"`, `engine` and
@@ -500,26 +509,32 @@ timing added by the command (`rounds`, `native_collect_ms`,
 | `error` | `error: {code, message}` with a page error code, or `lane-unavailable`, `lane-crashed` (the WebContent process ended, usually at its memory limit), `too-large`, `file-changed`, `output-missing`. | Falls back. |
 
 **Exit status.** 0 when a response file was written (whatever its status); 2
-for a usage error or an unreadable or invalid request; 4 when the whole
-exchange passed `-T` (default: the job's time limit plus 60 seconds); 6 while
-another job runs (one at a time; `termios jit` then falls back); 69 when the
-runner page cannot start; 128 plus the signal number when cancelled by
-Ctrl-C or another signal, after posting `cancel` to the page.
+for a usage error or an unreadable or invalid request; 3 to 7 when the
+permission check did not allow the job (5: denied or turned off; the others as
+in [Guest permission policy](GUEST_POLICY.md#the-broker)); 4 also when the
+whole exchange passed `-T` (default: the job's time limit plus 60 seconds); 6
+also while another job runs (one at a time; `termios jit` then falls back); 69
+when the runner page cannot start; 128 plus the signal number when cancelled
+by Ctrl-C or another signal, after posting `cancel` to the page.
 
 **How it hosts the page.**
 
 - A `WKWebView` with `WKWebsiteDataStore.nonPersistentDataStore`, one script
   message handler (`termiosLane`), no user scripts, JavaScript windows off,
   media off, and a navigation delegate that allows exactly one navigation, to
-  `termios-lane://lane/runner.html`, and cancels every other;
-  `createWebViewWithConfiguration` returns `nil`.
+  `termios-lane://lane/runner.html`, cancels every other and every response
+  but that page's (so nothing becomes a download);
+  `createWebViewWithConfiguration` returns `nil`, and requests for the
+  camera, the microphone and the motion sensors are denied without a prompt.
 - A `WKURLSchemeHandler` for `termios-lane:` that serves only `runner.html`,
   `lane/NAME.js` and `adapters/NAME.js` from `JitLane.bundle`, read-only, and
   the current job's pack (`jobs/ID.pack`, served once), each with its MIME
   type, the page's Content-Security-Policy as a header, `nosniff` and
   `no-store` (`jit_scheme_resolve` in `GuestJitCore.c`).
 - A compiled `WKContentRuleList` that blocks every load except
-  `termios-lane:` and `blob:` URLs, as a second layer under the CSP.
+  `termios-lane:` and `blob:` URLs, as a second layer under the CSP. Without
+  it the page does not start (exit 69), and the next job tries to compile it
+  again.
 - Messages from the page are accepted only from the main frame of that view
   with the `termios-lane` origin, and only after `jit_check_page_message`
   (`GuestJitPure.m`) has checked them: known types only, the running job's
@@ -527,7 +542,9 @@ Ctrl-C or another signal, after posting `cancel` to the page.
   `exit_code` 0 to 255, strings and lists within limits (stdout 16 MiB, 2,000
   misses, 40 MiB per message), output contents matching their size and
   SHA-256. Unknown fields are dropped. After 100 invalid messages the job
-  fails.
+  fails. The command also keeps its own counts, whatever the page reports:
+  output contents of one job beyond 64 MiB end it with `output-too-large`,
+  and more than 64 requests for contents with `bad-request`.
 - The view is 1 x 1 point in a window of its own, one level below the
   terminal window, with interaction and accessibility off: in the window
   hierarchy and on screen as far as WebKit can tell, never visible and never
@@ -536,25 +553,46 @@ Ctrl-C or another signal, after posting `cancel` to the page.
   same placement keeps `termios web`'s headless sessions rendering. Whether
   the workers keep running at full speed this way, and while the app is in
   the background, is to be measured on a device.
-- One page serves all jobs while it is warm: the worker keeps the compiler
-  compiled, and the content cache (384 MiB at most) keeps files between jobs.
-  Two minutes after the last job the view is torn down, which releases all of
-  it. If the WebContent process ends, the job fails with `lane-crashed` and
-  the next call starts a new page.
+- One page serves the jobs of one set of guest credentials (effective user
+  and group, supplementary groups) while it is warm: the worker keeps the
+  compiler compiled, and the content cache (384 MiB at most) keeps files
+  between jobs. A job with other credentials gets a new page, and the
+  remembered hashes are dropped. Two minutes after the last job the view is
+  torn down, which releases all of it; after a time-out, a cancellation or any
+  failure it is torn down at once, with any worker still running. If the
+  WebContent process ends, the job fails with `lane-crashed` and the next call
+  starts a new page.
 - Hashes of guest files are kept for the app session, by path, size,
-  modification time and inode, so a warm run hashes only changed files.
-- Permission check point: capability `compute.jit`, target the tool name. No
-  user data leaves the app; the default is to allow it without a prompt.
+  modification time and inode, so a warm run hashes only changed files. A
+  remembered hash is used only while the calling program may still read the
+  file.
 
 ## Security
 
+The tool's own files arrive with the job, so any guest program that may use
+`termios jit-exec` runs JavaScript and WebAssembly of its choice in the lane:
+`termios jit setup` pins what it installs, but the command does not check what
+a request carries. The lane is therefore treated like guest code that WebKit
+compiles: it gets nothing the guest does not already have.
+
+- **Permission.** Every job asks for `jit`, off by default and in safe mode
+  (see [termios jit-exec](#termios-jit-exec)).
+- **Where the code runs.** The tool's code runs only in dedicated Web Workers
+  of the runner page, inside WebKit's WebContent process for the lane's
+  non-persistent data store, not in the Termios process. Workers have no DOM,
+  no `window.open`, no navigation, no geolocation, camera, microphone,
+  clipboard or `RTCPeerConnection`. The page's own code comes from the app
+  bundle and never runs code from a job outside a worker.
 - **No network.** The page's policy is `default-src 'none'; script-src 'self'
   blob: 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'` plus `none`
   for styles, images, fonts, media, objects, frames, forms and base URIs. Tool
   code runs in workers created from `blob:` URLs, which inherit that policy;
   `blob:` scripts are the tool's own files from the job. In the app a content
   rule list that blocks every load except `termios-lane:` and `blob:` adds a
-  second layer. A test
+  second layer, and the page does not start without it. The lane makes no
+  connection at all, so the guest network policy's refusals (the phone's
+  device services, see [Guest permission policy](GUEST_POLICY.md#the-phones-device-services))
+  have nothing to apply to. A test
   tries `fetch`, `WebSocket`, an image, a script element and `sendBeacon` from
   the page, and `fetch`, synchronous `XMLHttpRequest`, `importScripts`,
   `WebSocket`, `eval` and `Function` from a worker, against a server on
@@ -562,26 +600,39 @@ Ctrl-C or another signal, after posting `cancel` to the page.
   and without the server's CSP header. `connect-src 'self'` reaches only the
   page's own origin: the app's scheme handler, which serves the read-only
   bundle and the job's pack.
-- **File access** is limited to the supplied set: the tool sees an in-memory
-  filesystem built from the manifest, and nothing else exists for it.
+- **Storage.** The data store is non-persistent and new for every page:
+  cookies, IndexedDB and caches a tool creates are gone when the page is torn
+  down, and no other web view of the app shares them.
+- **Files.** WebKit gets no file URL. The scheme handler serves the runner's
+  files from the app bundle and, once, the current job's pack from memory;
+  nothing of a job is written to the app's storage, so there is no directory
+  for the page or the guest to reach. Guest files are listed and read, and
+  the response file written, through the guest filesystem with the calling
+  program's own credentials, as any file the program names; a remembered hash
+  is used only while the caller may still read the file. The tool sees an
+  in-memory filesystem built from the manifest, and nothing else exists for
+  it.
+- **Other jobs.** One job runs at a time. A page serves the jobs of one set of
+  guest credentials only; jobs with other credentials get a new page, cache
+  and workers. A job's pack is served once, under a random 128-bit name. A
+  time-out, a cancellation or a failure tears the page down.
 - **Outputs** go through the front end's path checks before anything is
   written in the guest.
 - **Contents** are verified against their SHA-256 in the page; the front end
   verifies outputs the same way.
 - **Resources.** Runs are bounded by `timeout_ms`, after which the worker is
-  terminated; sizes are bounded by the limits above. Memory is bounded only by
-  the WebContent process limit; when the process is killed the job fails and
-  the next one starts a new page.
-- **The app host** uses a non-persistent data store, registers no message
-  handler beyond `termiosLane`, allows no navigation after the runner page,
-  serves nothing from the scheme handler except the bundle and the current
-  job's pack, and checks every message from the page before using it.
+  terminated and the page torn down; sizes are bounded by the limits above,
+  and the command counts output contents and requests for contents itself.
+  Memory is bounded only by the WebContent process limit; when the process is
+  killed the job fails and the next one starts a new page.
+- **The app host** registers no message handler beyond `termiosLane`, allows
+  no navigation after the runner page, and checks every message from the page
+  before using it.
 - **Tools on the phone** are installed by `termios jit setup` from the npm
   registry over HTTPS, refused unless their sha512 matches the lock file; the
   app downloads nothing.
-- **Trust.** The lane runs third-party tool code (TypeScript, esbuild) pinned
-  by digest. Projects are untrusted input to those tools, which are built to
-  handle them; their output is untrusted text for the guest.
+- **Trust.** Projects are untrusted input to the tools, and the tools'
+  output is untrusted text for the guest.
 
 ## Limits
 
@@ -652,6 +703,11 @@ git clone --depth 1 https://github.com/xalrk/termios.git ~/termios
 python3 ~/termios/tools/wasm-lane/tests/gen_midsize.py ~/midsize
 cd ~/midsize && npm install --ignore-scripts --no-audit --no-fund @types/node@24.19.2 typescript@6.0.3
 ```
+
+Then turn on "Run tools in the JIT lane" in Settings, Permissions, at Always
+for the timing. Before that, `TERMIOS_JIT_FALLBACK=0 termios jit tsc
+--noEmit -p .` prints `termios jit-exec: denied by policy (jit: turned off)`
+and exits 69; at Ask every job shows the prompt.
 
 **1. The page runs in WKWebView.** The runner page loads from the scheme
 handler, its policy and `blob:` workers work, and the results equal the
