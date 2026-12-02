@@ -135,6 +135,7 @@ jobs:
           mk test-arm64-lseek-width
           mk test-arm64-poke-stress
           mk test-arm64-anon-commit
+          mk test-arm64-private-file-charge
           mk test-arm64-range-cost
           mk test-arm64-load64-fault-pc
           mk test-arm64-poll-regular

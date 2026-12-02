@@ -56,6 +56,7 @@ help:
 	@echo "  make test-arm64-proc-zombie        Run /proc for a zombie: listed, stat and status with state Z"
 	@echo "  make test-arm64-short-read         Run short reads: no byte past the count read reaches the guest"
 	@echo "  make test-arm64-tmpfs-limits       Run tmpfs size limit and memory accounting"
+	@echo "  make test-arm64-private-file-charge Run charging of written private file pages"
 	@echo "  make test-arm64-net-policy         Run the guest network policy: device services refused"
 	@echo "  make test-arm64-bind-links         Run host links in a bind-mounted folder: nothing leads out of it"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
@@ -381,6 +382,12 @@ test-arm64-anon-commit: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/memory/run-anon-commit.sh
+
+.PHONY: test-arm64-private-file-charge
+test-arm64-private-file-charge: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	./tests/arm64/memory/run-private-file-charge.sh
 
 .PHONY: test-arm64-range-cost
 test-arm64-range-cost: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
