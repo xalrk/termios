@@ -331,6 +331,49 @@ static void test_test_requests(void) {
     guest_policy_set_test_requests_enabled(false);
 }
 
+// The session grants of self-test mode (app/SelfTest.m): allowed without a
+// prompt for the granted target only, and only while the level is session.
+static void test_self_test_grants(void) {
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    guest_activity_clear();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_DENY;
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, ""));
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "user@host"));
+    CHECK(!guest_policy_self_test_grant(GUEST_CAP_COUNT, ""));
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_CLIPBOARD_READ, ""));
+    CHECK(guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "127.0.0.1"));
+    NSArray<GuestActivityEntry *> *entries = guest_activity_entries();
+    CHECK(entries.count == 2 && [entries[0].decision containsString:@"self-test mode"] && entries[0].allowed);
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == 0 && prompts == 0);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "example.org") == GUEST_EXIT_DENIED && prompts == 1);
+    CHECK(ask(GUEST_CAP_SENSOR, "") == GUEST_EXIT_DENIED && prompts == 2);
+
+    // At ask the prompt still comes; off and safe mode deny.
+    struct guest_policy *policy = new_policy();
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DOWNLOAD, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == GUEST_EXIT_DENIED && prompts == 3);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == GUEST_EXIT_DENIED && prompts == 3);
+    guest_policy_defaults(policy);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        int status = guest_policy_request(GUEST_CAP_DOWNLOAD, "127.0.0.1", NULL);
+        return status == GUEST_EXIT_DENIED && denial_contains("safe mode") ? 0 : 1;
+    }) == 0 && prompts == 3);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == 0 && prompts == 3);
+    // Forgetting the session forgets them like any other grant.
+    guest_policy_clear_session();
+    CHECK(ask(GUEST_CAP_DOWNLOAD, "127.0.0.1") == GUEST_EXIT_DENIED && prompts == 4);
+    guest_policy_clear_session();
+    free(policy);
+}
+
 static void test_safe_mode_and_status(void) {
     struct guest_policy *policy = new_policy();
     guest_policy_copy(policy);
@@ -525,6 +568,7 @@ int main(void) {
         test_race();
         test_urls();
         test_test_requests();
+        test_self_test_grants();
         test_safe_mode_and_status();
         test_commands();
         test_activity();

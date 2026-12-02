@@ -167,12 +167,19 @@ macOS runner. Two hooks let it drive the app without a person:
   screen passes no arguments. For that launch the app copies the script to
   `/var/tmp/termios-selftest` in the guest, with any files from
   `Documents/SelfTest/files` in its `files` directory, and the terminal
-  session runs it before the login shell. The results are copied back to
-  `Documents/SelfTest`:
+  session runs it before the login shell. Nobody answers permission prompts
+  in such a run, so for that launch the broker holds the session grants that
+  "Allow for This Session" would give for `clipboard.read`, `sensor` and
+  `download` from `127.0.0.1` (levels, allow-lists and safe mode still
+  apply, and every other capability asks as usual). Each grant is logged,
+  appears in the activity list, and is listed in `started` and in the first
+  line of the script's output. A guest program cannot start this mode: it
+  needs the launch argument, which only development tools such as `simctl`
+  pass. The results are copied back to `Documents/SelfTest`:
 
 | File | Contents |
 |---|---|
-| `started` | The boot status and the host path of the guest directory. |
+| `started` | The boot status, the host path of the guest directory and the session grants. |
 | `output.txt` | The script's combined output. |
 | `status` | The script's exit status. |
 | `done` | Written last: `status N`, or `error ...` when the script could not run. |

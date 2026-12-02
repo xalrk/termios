@@ -868,6 +868,24 @@ void guest_policy_clear_session(void) {
     pthread_mutex_unlock(&policy_lock);
 }
 
+bool guest_policy_self_test_grant(enum guest_capability capability, const char *target) {
+    const struct guest_capability_info *info = guest_capability_get(capability);
+    char key[GUEST_POLICY_KEY_MAX];
+    if (info == NULL || !guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
+        return false;
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    guest_session_add_grant(&session, capability, key);
+    pthread_mutex_unlock(&policy_lock);
+    NSLog(@"guest policy: self-test mode granted %s%s%s until Termios quits", info->id, key[0] != '\0' ? " " : "",
+            key);
+    @autoreleasepool {
+        record_activity(info, key, NULL, @"granted until Termios quits by self-test mode", @"Termios self-test",
+                true, false);
+    }
+    return true;
+}
+
 bool guest_policy_test_requests_enabled(void) {
     return test_requests;
 }

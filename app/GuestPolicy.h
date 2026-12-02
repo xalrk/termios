@@ -140,6 +140,12 @@ enum guest_policy_storage guest_policy_storage_state(void);
 const char *guest_policy_storage_description(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
+// Self-test mode only (app/SelfTest.m, which a launch argument turns on):
+// adds the session grant that "Allow for This Session" would add, for the
+// unattended run. Like that grant it counts only where the level is session,
+// never in safe mode, and ends when Termios quits. Logged and recorded in the
+// activity list. False for an unknown capability or an invalid target.
+bool guest_policy_self_test_grant(enum guest_capability capability, const char *target);
 // termios permissions test is refused unless the user turned this on in
 // settings; it is off at every launch.
 bool guest_policy_test_requests_enabled(void);

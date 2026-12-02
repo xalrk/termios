@@ -22,6 +22,13 @@
 //    screens/    NAME.png for each file NAME the script creates in the
 //                guest directory "shots": the app's windows at that moment
 //
+//  Nobody answers permission prompts in such a run, so the capabilities the
+//  script needs at their default session level get the session grant that
+//  "Allow for This Session" would give (SELF_TEST_GRANTS_TEXT below). Each
+//  grant is logged, recorded in the activity list and listed in "started"
+//  and in the script's output. Settings, safe mode and every other
+//  capability are unchanged, and the grants end when the app quits.
+//
 //  While the script runs, its files are in the guest directory
 //  /var/tmp/termios-selftest, which the host can read at the path given in
 //  "started". With --termios-self-test-exit-after SECONDS, the app exits that
@@ -32,6 +39,14 @@
 #import "SelfTest.h"
 #import "Roots.h"
 #import "UserPreferences.h"
+#if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
+#import "GuestPolicy.h"
+#define SELF_TEST_POLICY 1
+// The session grants of a self-test launch, as "capability target" text.
+#define SELF_TEST_GRANTS_TEXT "clipboard.read, sensor, download 127.0.0.1"
+#else
+#define SELF_TEST_GRANTS_TEXT "none"
+#endif
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
@@ -53,6 +68,7 @@ static const char wrapper[] =
     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
     "cd /root 2>/dev/null || cd /\n"
     "if [ ! -e $d/status ]; then\n"
+    "    echo \"self-test: permissions granted until Termios quits: " SELF_TEST_GRANTS_TEXT "\"\n"
     "    echo \"self-test: running $d/script.sh on $(tty)\"\n"
     "    { sh $d/script.sh; echo $? > $d/status.new; } 2>&1 | tee $d/output.txt\n"
     "    mv $d/status.new $d/status\n"
@@ -158,6 +174,21 @@ static int installGuestFiles(NSData *script) {
         err = installExtraFiles();
     current = saved;
     return err;
+}
+
+// The session grants listed in SELF_TEST_GRANTS_TEXT. Returns false if one
+// was refused.
+static BOOL grantSelfTestPermissions(void) {
+#ifdef SELF_TEST_POLICY
+    BOOL granted = guest_policy_self_test_grant(GUEST_CAP_CLIPBOARD_READ, "");
+    granted = guest_policy_self_test_grant(GUEST_CAP_SENSOR, "") && granted;
+    granted = guest_policy_self_test_grant(GUEST_CAP_DOWNLOAD, "127.0.0.1") && granted;
+    NSLog(@"SELFTEST: permissions granted until Termios quits: %s%s", SELF_TEST_GRANTS_TEXT,
+            granted ? "" : " (one was refused)");
+    return granted;
+#else
+    return YES;
+#endif
 }
 
 // Replaces the launch command for this launch only. The argument domain is
@@ -267,6 +298,12 @@ void SelfTestStartIfRequested(int bootError) {
         finish([NSString stringWithFormat:@"error installing the script in the guest: %d", err]);
         return;
     }
+    if (!grantSelfTestPermissions()) {
+        finish(@"error a permission for the unattended run could not be granted");
+        return;
+    }
+    writeResult(@"started", [NSString stringWithFormat:@"boot %d\nguest-dir %@\ngrants %s\n", bootError,
+            guestDirectory.path, SELF_TEST_GRANTS_TEXT]);
     if (!overrideLaunchCommand(@[@"/bin/sh", @GUEST_DIR "/run.sh"])) {
         finish(@"error the launch command could not be replaced");
         return;

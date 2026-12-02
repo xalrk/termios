@@ -511,7 +511,11 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   requests that grant nothing.
 - Opening a hard-denied scheme by link.
 - A grant from anything but a tap on the native prompt or settings, or
-  device owner authentication where required.
+  device owner authentication where required. The one exception is the
+  simulator self-test launch (`--termios-self-test`, a launch argument only
+  development tools pass), which holds session grants for `clipboard.read`,
+  `sensor` and `download` from `127.0.0.1` until Termios quits, each logged
+  in the activity list ([SELFTEST.md](SELFTEST.md#in-the-ios-simulator)).
 - A prompt or grant while Termios is not active in the foreground.
 - An install without native confirmation and authentication.
 - A `termios://` link starting an action or granting anything.
