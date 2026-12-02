@@ -144,7 +144,13 @@ static double time_call(const char *what, size_t len) {
             return 0;
         }
         double t0 = now_us(), t1 = t0;
-        if (!strcmp(what, "mprotect")) {
+        if (!strcmp(what, "mmap")) {
+            munmap(p, len);
+            t0 = now_us();
+            p = mmap(NULL, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            t1 = now_us();
+            CHECK(p != MAP_FAILED);
+        } else if (!strcmp(what, "mprotect")) {
             CHECK(mprotect(p, len, PROT_READ | PROT_WRITE) == 0);
             t1 = now_us();
         } else {
@@ -166,8 +172,8 @@ static double time_call(const char *what, size_t len) {
 }
 
 static void timing(void) {
-    static const char *calls[] = {"mprotect", "madvise", "munmap"};
-    for (int i = 0; i < 3; i++) {
+    static const char *calls[] = {"mprotect", "madvise", "munmap", "mmap"};
+    for (int i = 0; i < 4; i++) {
         double small = time_call(calls[i], 1 * MIB), large = time_call(calls[i], 128 * MIB);
         printf("time %-8s 1 MiB %8.0f us, 128 MiB %8.0f us\n", calls[i], small, large);
         // mprotect of a mostly untouched range must not cost per page: 128
