@@ -142,6 +142,14 @@ write_state() {
 supervise() {
     name=$1
     dir=$base/$name
+    # One supervisor per service: it holds an exclusive lock on run.lock for
+    # its whole life, and a second one exits at once. The kernel releases the
+    # lock when the supervisor exits or is killed, so a crash never leaves the
+    # service unable to start. Children get the descriptor closed (9>&-).
+    if have_flock; then
+        exec 9>>"$dir/run.lock"
+        flock -n 9 || exit 0
+    fi
     load_conf
     echo $$ >"$dir/supervisor.pid.tmp" && mv -f "$dir/supervisor.pid.tmp" "$dir/supervisor.pid"
     stopping=0
@@ -167,7 +175,7 @@ supervise() {
         last_start=$(stamp)
         write_state
         say "termios-service: $name starting at $last_start" >>"$dir/log"
-        (cd "$cwd" && exec env "$@") </dev/null >>"$dir/log" 2>&1 &
+        (cd "$cwd" && exec env "$@") </dev/null >>"$dir/log" 2>&1 9>&- &
         child=$!
         echo "$child" >"$dir/child.pid"
         wait "$child"
@@ -200,7 +208,7 @@ supervise() {
         fi
         say "termios-service: $name restarting in $backoff s" >>"$dir/log"
         child=
-        sleep "$backoff" &
+        sleep "$backoff" 9>&- &
         sleeper=$!
         wait "$sleeper"
         kill "$sleeper" 2>/dev/null
@@ -216,6 +224,9 @@ supervise() {
 
 # --- commands -------------------------------------------------------------
 
+have_flock() { command -v flock >/dev/null 2>&1; }
+
+# Without flock(1) only: a lock directory around starting the supervisor.
 take_lock() {
     i=0
     while ! mkdir "$dir/lock" 2>/dev/null; do
@@ -242,13 +253,17 @@ cmd_start() {
         say "$name is running (pid $pid)"
         return 0
     fi
-    take_lock
-    if supervisor_pid "$name"; then
-        drop_lock
-        say "$name is running (pid $pid)"
-        return 0
+    # With flock(1) the supervisor itself refuses to run twice, so starters
+    # that race here start at most one; stale PID files are left for the
+    # supervisor to overwrite, never removed by a starter.
+    if ! have_flock; then
+        take_lock
+        if supervisor_pid "$name"; then
+            drop_lock
+            say "$name is running (pid $pid)"
+            return 0
+        fi
     fi
-    rm -f "$dir/supervisor.pid" "$dir/child.pid"
     load_conf
     rotate_log
     if command -v setsid >/dev/null 2>&1; then
@@ -256,13 +271,13 @@ cmd_start() {
     else
         "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
     fi
-    i=0
-    while [ "$i" -lt 50 ]; do
+    # A shell under the guest's interpreter can take seconds to start.
+    deadline=$(($(now) + 30))
+    while [ "$(now)" -le "$deadline" ]; do
         supervisor_pid "$name" && break
         sleep 0.1 2>/dev/null || sleep 1
-        i=$((i + 1))
     done
-    drop_lock
+    have_flock || drop_lock
     if supervisor_pid "$name"; then
         say "$name started (pid $pid)"
         return 0

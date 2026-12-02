@@ -152,6 +152,51 @@ class Service(SpoolTest):
             self.assertEqual(sum(1 for pid, ppid in procs.items() if ppid not in procs), 1, out)
         self.assertEqual(self.svc("status", "single").count("running"), 1)
 
+    def supervise(self, name):
+        return subprocess.Popen([SH, SERVICE, "__supervise", name], env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def test_second_supervisor_exits(self):
+        # Two starters that both found the service stopped each launch a
+        # supervisor; only the first may run the program.
+        self.svc("add", "single", "--", "sleep", "300")
+        first = self.supervise("single")
+        self.wait_until(lambda: self.pid_of("single") == first.pid, scaled(30), "first supervisor did not start")
+        second = self.supervise("single")
+        try:
+            self.assertEqual(second.wait(scaled(30)), 0)
+        except subprocess.TimeoutExpired:
+            second.kill()
+            second.wait()
+            self.fail("a second supervisor kept running")
+        finally:
+            self.svc("stop", "single")
+            first.wait(scaled(30))
+        self.assertEqual(read_text(os.path.join(self.sdir("single"), "log")).count("single starting"), 1)
+
+    def test_start_after_a_killed_supervisor(self):
+        # A supervisor killed with SIGKILL (the app terminated) and a lock left
+        # by a starter whose process ID now belongs to a live process must not
+        # hold up the next start.
+        self.svc("add", "crashy", "--", "sleep", "300")
+        self.svc("start", "crashy")
+        spid = self.pid_of("crashy")
+        self.wait_until(lambda: self.pid_of("crashy", "child"), scaled(10), "no child")
+        child = self.pid_of("crashy", "child")
+        os.kill(spid, 9)
+        os.kill(child, 9)
+        self.wait_until(lambda: not os.path.exists("/proc/%d" % spid) or
+                        open("/proc/%d/stat" % spid).read().rsplit(")", 1)[1].split()[0] == "Z",
+                        scaled(10), "supervisor survived SIGKILL")
+        os.mkdir(os.path.join(self.sdir("crashy"), "lock"))
+        with open(os.path.join(self.sdir("crashy"), "lock", "pid"), "w") as f:
+            f.write("%d\n" % os.getpid())
+        began = time.monotonic()
+        self.assertIn("started", self.svc("start", "crashy"))
+        self.assertLess(time.monotonic() - began, scaled(20), "start waited for a stale lock")
+        self.assertNotEqual(self.pid_of("crashy"), spid)
+        self.svc("stop", "crashy")
+
     def test_manages_the_job_daemon(self):
         from helpers import JOBD, PY
         self.svc("add", "jobd", "--", PY, "-I", JOBD)
