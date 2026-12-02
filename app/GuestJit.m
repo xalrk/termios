@@ -18,6 +18,14 @@
 // manifest, or ask the command to list and hash the project itself
 // ("collect"), which is much faster than doing it in interpreted Python and
 // lets this side answer the page's reads of files that were not sent.
+//
+// The page's code runs what the program supplies (the tools' files arrive in
+// the request), so every job asks the broker for jit first. Files reach the
+// page only as bytes from memory, through the scheme handler: WebKit gets no
+// file URL and nothing is written to the app's storage. Guest files are read
+// and the response written through the guest filesystem with the calling
+// program's credentials. A page serves jobs of one set of credentials only,
+// and is torn down after a time-out, a cancellation or a failure.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -74,8 +82,8 @@ static atomic_bool jit_busy;
 @property BOOL ready;
 @property NSString *engine;
 @property NSString *job;            // the running job's id, nil between jobs
-@property NSData *pack;             // served once as jobs/NAME
-@property NSString *packName;
+@property NSData *pack;             // served once as jobs/NAME (the slot)
+@property NSString *owner;          // credentials key of the jobs the page served
 @property NSUInteger generation;
 @property NSUInteger rejected;      // invalid page messages since the job began
 // Messages for the guest thread, guarded by @synchronized (queue).
@@ -84,9 +92,12 @@ static atomic_bool jit_busy;
 @end
 
 static WKContentRuleList *jit_rules;
-static bool jit_rules_tried;
 
-@implementation TermiosJitLane
+static void jit_forget_hashes(void);
+
+@implementation TermiosJitLane {
+    struct jit_pack_slot _slot;
+}
 
 + (instancetype)shared {
     static TermiosJitLane *lane;
@@ -139,9 +150,10 @@ static bool jit_rules_tried;
 
 // Every load is blocked except the runner's own scheme (and the blob: URLs
 // the page makes from a job's tool files). The page's CSP already forbids
-// network loads; this holds even if a policy were bypassed.
+// network loads; this holds even if a policy were bypassed. Without the
+// compiled list the page does not start (tried again at the next job).
 - (void)prepareRules:(void (^)(void))then {
-    if (jit_rules_tried) {
+    if (jit_rules != nil) {
         then();
         return;
     }
@@ -154,7 +166,6 @@ static bool jit_rules_tried;
             if (list == nil)
                 NSLog(@"termios jit-exec: content rules not compiled: %@", error);
             jit_rules = list;
-            jit_rules_tried = true;
             then();
         });
     }];
@@ -172,13 +183,16 @@ static bool jit_rules_tried;
     [self prepareRules:^{
         if (self.webView != nil)
             return;
+        if (jit_rules == nil) {
+            [self enqueue:@{@"t": @"lane-failed", @"message": @"the lane's content rules could not be compiled"}];
+            return;
+        }
         WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
         configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
         [configuration setURLSchemeHandler:self forURLScheme:JIT_SCHEME];
         WKUserContentController *content = [WKUserContentController new];
         [content addScriptMessageHandler:self name:@"termiosLane"];
-        if (jit_rules != nil)
-            [content addContentRuleList:jit_rules];
+        [content addContentRuleList:jit_rules];
         configuration.userContentController = content;
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = NO;
         configuration.allowsInlineMediaPlayback = NO;
@@ -224,8 +238,30 @@ static bool jit_rules_tried;
     self.webView = nil;
     self.loaded = NO;
     self.ready = NO;
+    [self clearPack];
+}
+
+// The page, its workers and its content cache hold what earlier jobs sent.
+// A job with other guest credentials starts a new page and hashes its files
+// again, so nothing one guest user's job read reaches another's.
+- (void)useFor:(NSString *)owner {
+    if (self.owner != nil && ![self.owner isEqualToString:owner]) {
+        [self teardown];
+        jit_forget_hashes();
+    }
+    self.owner = owner;
+}
+
+- (void)armPack:(NSData *)pack name:(NSString *)name {
+    if (jit_pack_slot_arm(&_slot, name.UTF8String))
+        self.pack = pack;
+    else
+        [self clearPack];
+}
+
+- (void)clearPack {
+    jit_pack_slot_clear(&_slot);
     self.pack = nil;
-    self.packName = nil;
 }
 
 // Tears the page down after a quiet period, releasing its memory (the
@@ -294,11 +330,10 @@ static bool jit_rules_tried;
         if (kind == JIT_RESOURCE_FILE) {
             NSURL *bundle = [NSBundle.mainBundle URLForResource:@"JitLane" withExtension:@"bundle"];
             body = bundle != nil ? [NSData dataWithContentsOfURL:[bundle URLByAppendingPathComponent:[NSString stringWithUTF8String:file]]] : nil;
-        } else if (kind == JIT_RESOURCE_PACK && self.packName != nil && [self.packName isEqualToString:[NSString stringWithUTF8String:file]]) {
+        } else if (kind == JIT_RESOURCE_PACK && jit_pack_slot_take(&_slot, file)) {
             // Served once: the page fetches each job's pack a single time.
             body = self.pack;
             self.pack = nil;
-            self.packName = nil;
         }
     }
     NSMutableDictionary *headers = [@{
@@ -331,9 +366,30 @@ static bool jit_rules_tried;
     decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
+// Only the runner page itself is displayed; nothing becomes a download.
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+        decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    bool runner = response.isForMainFrame && [response.response.URL.absoluteString isEqualToString:JIT_RUNNER];
+    decisionHandler(runner ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+
+// window.open opens nothing.
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
         forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
     return nil;
+}
+
+// No camera, microphone or motion sensors for the page, and no prompt.
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
+    decisionHandler(WKPermissionDecisionDeny);
+}
+
+- (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
+    decisionHandler(WKPermissionDecisionDeny);
 }
 
 - (void)loadFailed:(NSError *)error {
@@ -485,8 +541,18 @@ static void guest_jit_sha256(void *context, const uint8_t *data, size_t length, 
 // and inode are unchanged: a warm run hashes only what changed.
 static NSMutableDictionary<NSString *, NSArray *> *jit_hash_cache;
 
+static void jit_forget_hashes(void) {
+    @synchronized (NSMutableDictionary.class) {
+        jit_hash_cache = nil;
+    }
+}
+
 static bool guest_jit_cached_hash(void *context, const char *path, const struct jit_stat *stat, char hex[65]) {
     (void) context;
+    // A remembered hash stands in for reading the file, so the caller must
+    // still be allowed to read it.
+    if (generic_accessat(AT_PWD, path, AC_R) < 0)
+        return false;
     NSArray *item;
     @synchronized (NSMutableDictionary.class) {
         item = jit_hash_cache[@(path)];
@@ -594,12 +660,25 @@ static NSDictionary *error_response(NSString *status, NSString *code, NSString *
             @"error": @{@"code": code, @"message": message ?: @""}};
 }
 
-// Starts the page if needed and waits until it is ready.
-static NSString *lane_ready(TermiosJitLane *lane) {
+// The calling guest program's credentials as a key (jit_caller_key).
+static NSString *caller_key(void) {
+    uint32_t groups[MAX_GROUPS];
+    unsigned count = current->ngroups < MAX_GROUPS ? current->ngroups : MAX_GROUPS;
+    for (unsigned i = 0; i < count; i++)
+        groups[i] = current->groups[i];
+    char key[512];
+    jit_caller_key(current->euid, current->egid, groups, count, key, sizeof(key));
+    return @(key);
+}
+
+// Starts the page if needed, a new one when the credentials differ from the
+// previous job's, and waits until it is ready.
+static NSString *lane_ready(TermiosJitLane *lane, NSString *owner) {
     guest_on_main(5, ^{
         [lane clearQueue];
         lane.job = nil;
         lane.rejected = 0;
+        [lane useFor:owner];
         [lane start];
     });
     double deadline = NSDate.date.timeIntervalSince1970 + JIT_LOAD_SECONDS;
@@ -641,6 +720,7 @@ static NSDictionary *run_once(TermiosJitLane *lane, struct jit_job *job, NSArray
     NSDictionary *result = nil;
     NSDictionary *failure = nil;
     bool cancel_sent = false;
+    struct jit_budget budget = {0, 0};
     while (result == nil && failure == nil) {
         NSDictionary *message = next_message(lane, deadline);
         if (message == nil) {
@@ -657,6 +737,11 @@ static NSDictionary *run_once(TermiosJitLane *lane, struct jit_job *job, NSArray
         }
         NSString *type = message[@"t"];
         if ([type isEqualToString:@"need"]) {
+            if (!jit_budget_need(&budget)) {
+                post_message(lane, @{@"t": @"cancel", @"id": ident});
+                failure = error_response(@"error", @"bad-request", @"the runner page asked for contents too often");
+                break;
+            }
             NSMutableDictionary<NSString *, NSData *> *send = [NSMutableDictionary dictionary];
             NSMutableArray *missing = [NSMutableArray array];
             for (NSString *h in message[@"h"]) {
@@ -678,15 +763,23 @@ static NSDictionary *run_once(TermiosJitLane *lane, struct jit_job *job, NSArray
             if (send.count > 0) {
                 NSData *pack = jit_pack_encode(@{@"kind": @"data"}, send);
                 guest_on_main(5, ^{
-                    lane.pack = pack;
-                    lane.packName = [ident stringByAppendingString:@".pack"];
+                    [lane armPack:pack name:[ident stringByAppendingString:@".pack"]];
                 });
                 post_message(lane, @{@"t": @"pack", @"id": ident, @"url": [NSString stringWithFormat:@"jobs/%@.pack", ident]});
             }
             post_message(lane, @{@"t": @"run", @"id": ident});
         } else if ([type isEqualToString:@"out"]) {
-            for (NSDictionary *file in message[@"files"])
-                outputs[file[@"h"]] = file[@"data"];
+            for (NSDictionary *file in message[@"files"]) {
+                NSData *data = file[@"data"];
+                if (outputs[file[@"h"]] != nil)
+                    continue;
+                if (!jit_budget_output(&budget, data.length)) {
+                    post_message(lane, @{@"t": @"cancel", @"id": ident});
+                    failure = error_response(@"error", @"output-too-large", @"the outputs exceed the lane's limit");
+                    break;
+                }
+                outputs[file[@"h"]] = data;
+            }
         } else if ([type isEqualToString:@"result"]) {
             result = message;
         } else if ([type isEqualToString:@"error"]) {
@@ -700,8 +793,7 @@ static NSDictionary *run_once(TermiosJitLane *lane, struct jit_job *job, NSArray
     guest_on_main(5, ^{
         if ([lane.job isEqualToString:ident])
             lane.job = nil;
-        lane.pack = nil;
-        lane.packName = nil;
+        [lane clearPack];
     });
     if (failure != nil)
         return failure;
@@ -754,7 +846,7 @@ static NSString *manifest_error(const struct jit_manifest *manifest) {
     return @"out of memory";
 }
 
-static NSDictionary *run_job(struct jit_job *job, double deadline, NSMutableDictionary *outputs) {
+static NSDictionary *run_job(struct jit_job *job, NSString *owner, double deadline, NSMutableDictionary *outputs) {
     TermiosJitLane *lane = TermiosJitLane.shared;
     double started = NSDate.date.timeIntervalSince1970;
     NSDictionary *collect = job->header[@"collect"];
@@ -777,7 +869,7 @@ static NSDictionary *run_job(struct jit_job *job, double deadline, NSMutableDict
             return error_response(@"error", @"too-large", manifest_error(&job->manifest));
         collect_ms = (NSDate.date.timeIntervalSince1970 - started) * 1000;
     }
-    NSString *problem = lane_ready(lane);
+    NSString *problem = lane_ready(lane, owner);
     if (problem != nil)
         return error_response(guest_cancelled() ? @"cancelled" : @"error", @"lane-unavailable", problem);
     NSDictionary *response = nil;
@@ -805,21 +897,6 @@ static NSDictionary *run_job(struct jit_job *job, double deadline, NSMutableDict
         }
     }
     return response;
-}
-
-static bool write_response(const char *path, NSData *data, NSString **error) {
-    char temporary[4096];
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int) sizeof(temporary)) {
-        *error = @"response path too long";
-        return false;
-    }
-    if (!guest_write_file(temporary, data, error))
-        return false;
-    if (generic_renameat(AT_PWD, temporary, AT_PWD, path) < 0) {
-        generic_unlinkat(AT_PWD, temporary);
-        return guest_write_file(path, data, error);
-    }
-    return true;
 }
 
 // The consent prompt's detail: one labelled row per field the job names.
@@ -902,12 +979,19 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
         double deadline = NSDate.date.timeIntervalSince1970 + seconds;
         struct jit_job job = {.header = header, .blobs = blobs};
         NSMutableDictionary<NSString *, NSData *> *outputs = [NSMutableDictionary dictionary];
-        NSDictionary *response = run_job(&job, deadline, outputs);
+        NSDictionary *response = run_job(&job, caller_key(), deadline, outputs);
         if (job.collect)
             jit_manifest_free(&job.manifest);
+        // A page that finished a job keeps its warm workers and cache for a
+        // while; after a time-out, a cancellation or any failure it goes at
+        // once, with whatever the tool's code left running.
         TermiosJitLane *lane = TermiosJitLane.shared;
+        bool keep = [response[@"status"] isEqual:@"ok"] || [response[@"status"] isEqual:@"need"];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [lane scheduleIdleTeardown];
+            if (keep)
+                [lane scheduleIdleTeardown];
+            else
+                [lane teardown];
         });
         int status = 0;
         if (guest_cancelled()) {
@@ -926,7 +1010,9 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
                     send[output[@"h"]] = outputs[output[@"h"]];
             }
             NSData *data = jit_pack_encode(response, send);
-            if (data == nil || !write_response(positional[1], data, &error)) {
+            // Written through the guest filesystem with the program's own
+            // permissions, as any file the program names.
+            if (data == nil || !guest_replace_file(positional[1], data, &error)) {
                 dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String ?: "cannot encode the response");
                 status = 1;
             }
