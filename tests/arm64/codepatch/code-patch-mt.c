@@ -9,13 +9,17 @@
 // the patching thread publishes after its patch and flush have returned, then
 // calls the code; a result older than that sequence number is a failure.
 //
-//   paths    EXECUTORS threads call five sites on one page while the main
-//            thread rewrites all of them: through a function pointer (blr),
-//            an indirect jump (br), a chained direct branch from another
-//            page, a return into a patched return site (return cache) and
-//            the instruction after a system call (entered from the C
-//            dispatcher's block cache). The patching thread must see each of
-//            its patches at once.
+//   paths    EXECUTORS threads call eight sites while the main thread
+//            rewrites all of them: through a function pointer (blr), an
+//            indirect jump (br), a chained direct branch from another page, a
+//            return into a patched return site whose caller is on another,
+//            unpatched page (return cache, callee retired), a call whose
+//            caller is patched and whose return site is on another page
+//            (return cache, caller retired), the instruction after a system
+//            call (entered from the C dispatcher's block cache), a block that
+//            starts on one page and is patched on the next, and a block built
+//            by following a branch, patched at the branch's target. The
+//            patching thread must see each of its patches at once.
 //   fork     during `paths`, the process forks; the child must run the
 //            parent's latest code, see its own patch at once and leave the
 //            parent's copy unchanged.
@@ -32,7 +36,9 @@
 //            functions twice while the block table grows; every call must
 //            reach its own function.
 //
-// Usage: code-patch-mt [ITERATIONS [EXECUTORS]]. Prints code-patch-mt-ok.
+// Usage: code-patch-mt [ITERATIONS [EXECUTORS]] [--native]. Prints
+// code-patch-mt-ok. --native says the runtime was built with the native
+// backend (no case depends on it yet).
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdatomic.h>
@@ -46,6 +52,10 @@
 
 #define PAGE 4096
 #define MOVZ_W0(imm) (0x52800000u | ((uint32_t) (imm) << 5))
+#define MOVZ_W1(imm) (0x52800001u | ((uint32_t) (imm) << 5))
+#define MOV_W0_W1 0x2a0103e0u       // mov w0, w1
+#define NOP 0xd503201fu
+#define UDF 0x00000000u
 #define RET 0xd65f03c0u
 #define BR_X0 0xd61f0000u
 #define STP_FP_LR 0xa9bf7bfdu       // stp x29, x30, [sp, #-16]!
@@ -110,12 +120,15 @@ static void report_stale(const char *fmt, int a, int b, int c) {
 }
 
 // --- paths and fork
-enum { P_BLR, P_BR, P_CHAIN, P_RETSITE, P_SVC, NPATHS };
-static const char *const path_name[NPATHS] = {"blr", "br", "chained b", "return site", "after svc"};
+enum { P_BLR, P_BR, P_CHAIN, P_RETSITE, P_RETCALLER, P_SVC, P_SPAN, P_FOLLOW, NPATHS };
+static const char *const path_name[NPATHS] = {"blr", "br", "chained b", "return site", "patched caller",
+                                              "after svc", "block across pages", "followed branch"};
 static uint32_t *patch_at[NPATHS];
 static void *entry[NPATHS];
 static void *br_target;
 static _Atomic int seq;
+
+static int native_backend;   // --native: built with the native backend
 
 static int call_path(int p) {
     if (p == P_BR)
@@ -123,23 +136,37 @@ static int call_path(int p) {
     return call(entry[p]);
 }
 
+// Four pages q, p, r, s. Patched: p (most sites), p's caller code, and s.
 static void setup_paths(void) {
-    uint32_t *p = map_code(NULL, 2 * PAGE), *q = p + PAGE / 4;
-    p[0] = MOVZ_W0(1);  p[1] = RET;                 // blr target
+    uint32_t *q = map_code(NULL, 4 * PAGE), *p = q + PAGE / 4, *r = p + PAGE / 4, *s = r + PAGE / 4;
+    for (uint32_t *w = q; w < q + PAGE; w++)
+        *w = UDF;
+    q[0] = RET;                                     // callee of both call paths
+    q[16] = BR_X0;                                  // br trampoline
+    q[32] = branch(OP_B, &q[32], &p[32]);           // chained branch into p
+    // Caller on q, its last word a BL, so the return site is p[0].
+    q[1022] = STP_FP_LR; q[1023] = branch(OP_BL, &q[1023], &q[0]);
+    p[0] = MOVZ_W0(1); p[1] = LDP_FP_LR; p[2] = RET;
+    p[8] = MOVZ_W0(1); p[9] = RET;                  // blr target
     p[16] = MOVZ_W0(1); p[17] = RET;                // br target
     p[32] = MOVZ_W0(1); p[33] = RET;                // chained-branch target
-    p[48] = STP_FP_LR; p[49] = branch(OP_BL, &p[49], &q[0]);
-    p[50] = MOVZ_W0(1); p[51] = LDP_FP_LR; p[52] = RET;   // patched return site
-    p[64] = MOV_X8_GETPID; p[65] = SVC0; p[66] = MOVZ_W0(1); p[67] = RET;
-    q[0] = RET;                                     // callee of the return-site function
-    q[16] = BR_X0;                                  // br trampoline
-    q[32] = branch(OP_B, &q[32], &p[32]);           // chained branch into the patched page
-    flush(p, 2 * PAGE);
-    patch_at[P_BLR] = &p[0];     entry[P_BLR] = &p[0];
-    patch_at[P_BR] = &p[16];     entry[P_BR] = &q[16]; br_target = &p[16];
-    patch_at[P_CHAIN] = &p[32];  entry[P_CHAIN] = &q[32];
-    patch_at[P_RETSITE] = &p[50]; entry[P_RETSITE] = &p[48];
-    patch_at[P_SVC] = &p[66];    entry[P_SVC] = &p[64];
+    p[48] = MOV_X8_GETPID; p[49] = SVC0; p[50] = MOVZ_W0(1); p[51] = RET;
+    // A forward branch on the same page, which the translator follows.
+    p[64] = branch(OP_B, &p[64], &p[66]); p[65] = UDF; p[66] = MOVZ_W0(1); p[67] = RET;
+    // Caller on p (patched), its last word a BL, so the return site is r[0].
+    p[1020] = STP_FP_LR; p[1021] = MOVZ_W1(1); p[1022] = NOP; p[1023] = branch(OP_BL, &p[1023], &q[0]);
+    r[0] = MOV_W0_W1; r[1] = LDP_FP_LR; r[2] = RET;
+    // A block that starts on r and ends on s, patched on s.
+    r[1023] = NOP; s[0] = MOVZ_W0(1); s[1] = RET;
+    flush(q, 4 * PAGE);
+    patch_at[P_BLR] = &p[8];       entry[P_BLR] = &p[8];
+    patch_at[P_BR] = &p[16];       entry[P_BR] = &q[16]; br_target = &p[16];
+    patch_at[P_CHAIN] = &p[32];    entry[P_CHAIN] = &q[32];
+    patch_at[P_RETSITE] = &p[0];   entry[P_RETSITE] = &q[1022];
+    patch_at[P_RETCALLER] = &p[1021]; entry[P_RETCALLER] = &p[1020];
+    patch_at[P_SVC] = &p[50];      entry[P_SVC] = &p[48];
+    patch_at[P_SPAN] = &s[0];      entry[P_SPAN] = &r[1023];
+    patch_at[P_FOLLOW] = &p[66];   entry[P_FOLLOW] = &p[64];
 }
 
 static void *path_executor(void *arg) {
@@ -168,7 +195,7 @@ static void paths_and_fork(int iterations, int forks) {
     for (int k = 1; k <= iterations && !atomic_load(&stale) && own < 0; k++) {
         int v = k + 1;
         for (int p = 0; p < NPATHS; p++)
-            put(patch_at[p], MOVZ_W0(v));
+            put(patch_at[p], p == P_RETCALLER ? MOVZ_W1(v) : MOVZ_W0(v));
         for (int p = 0; p < NPATHS; p++) {
             int r = call_path(p);
             if (r != v && own < 0) {
@@ -424,6 +451,10 @@ static void lookup(int processes) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[argc - 1], "--native") == 0) {
+        native_backend = 1;
+        argc--;
+    }
     int iterations = argc > 1 ? atoi(argv[1]) : 3000;
     if (argc > 2)
         executors = atoi(argv[2]);
