@@ -107,18 +107,23 @@ int main(int argc, char **argv) {
             reader();
         }
         char tail[512];
-        // The first prompt, then one burst.
+        // The first prompt, then three bursts, as the journal's Overhead
+        // test sends (best of three).
         count_prompts(master, 1, 30, tail, sizeof(tail));
         char burst[2 * LINES];
         for (int i = 0; i < LINES; i++)
             memcpy(burst + 2 * i, ":\r", 2);
-        if (write(master, burst, sizeof(burst)) != (ssize_t) sizeof(burst))
-            perror("write");
-        double t0 = now();
-        int got = count_prompts(master, LINES, 60, tail, sizeof(tail));
-        if (got < LINES) {
-            failures++;
-            printf("round %d: %d of %d prompts after %.1f s; last output: %s\n", round, got, LINES, now() - t0, tail);
+        for (int b = 0; b < 3; b++) {
+            if (write(master, burst, sizeof(burst)) != (ssize_t) sizeof(burst))
+                perror("write");
+            double t0 = now();
+            int got = count_prompts(master, LINES, 60, tail, sizeof(tail));
+            if (got < LINES) {
+                failures++;
+                printf("round %d burst %d: %d of %d prompts after %.1f s; last output: %s\n", round, b, got, LINES,
+                       now() - t0, tail);
+                break;
+            }
         }
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
