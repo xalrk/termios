@@ -950,13 +950,14 @@ static int file_make_host_locked(struct tmp_inode *inode) {
     if (inode->touch_charge) {
         // Only the pages present are charged (already), and marked below.
         grow = 0;
-        if (need > 0) {
-            err = touched_grow_locked(inode, (need + 7) / 8);
+        // The bitmap reaches only as far as the last page present.
+        for (uint64_t index = 0; index < need && inode->charged > 0; index++) {
+            if (page_lookup(inode, index) == NULL)
+                continue;
+            err = touched_grow_locked(inode, index / 8 + 1);
             if (err < 0)
                 return err;
-            for (uint64_t index = 0; index < need; index++)
-                if (page_lookup(inode, index) != NULL)
-                    inode->touched[index / 8] |= (uint8_t) (1u << (index % 8));
+            inode->touched[index / 8] |= (uint8_t) (1u << (index % 8));
         }
     }
     err = pages_charge(inode->fs, grow);
