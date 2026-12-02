@@ -34,7 +34,12 @@ struct fd *fd_retain(struct fd *fd) {
 
 int fd_close(struct fd *fd) {
     int err = 0;
-    if (--fd->refcount == 0) {
+    unsigned left = --fd->refcount;
+    // The last reference outside descriptor-passing messages is gone: the
+    // socket may now be held only in a circle of messages.
+    if (left != 0 && left == atomic_load(&fd->scm_refs) && fd->ops == &socket_fdops)
+        sock_scm_collect();
+    if (left == 0) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
             fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
         poll_cleanup_fd(fd);

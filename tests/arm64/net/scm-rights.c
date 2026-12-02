@@ -444,12 +444,62 @@ static void case_full(void) {
     close(p[0]); close(p[1]); close(sv[0]); close(sv[1]);
 }
 
+// Sockets passed over themselves and closed unreceived, many times: each
+// circle must be collected (on the emulator, a bounded number of messages
+// may be in flight, so an uncollected circle would refuse later sends).
+static void case_cycles(void) {
+    for (int i = 0; i < 1000; i++) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+            FAIL("socketpair %d: %s", i, strerror(errno));
+            return;
+        }
+        if (send_fds(sv[0], "c", sv, 2, false, 0) != 1) {
+            FAIL("send %d: %s", i, strerror(errno));
+            close(sv[0]);
+            close(sv[1]);
+            return;
+        }
+        close(sv[0]);
+        close(sv[1]);
+    }
+}
+
+// The emulator bounds the messages with descriptors one socket has in
+// flight (128): the next send is refused with ETOOMANYREFS until the
+// receiver takes some.
+static void case_in_flight_limit(void) {
+    if (getenv("SCM_RIGHTS_GUEST") == NULL) {
+        printf("  (emulator only)\n");
+        return;
+    }
+    int sv[2], p[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    CHECK(pipe(p) == 0);
+    int sent = 0;
+    while (sent < 200 && send_fds(sv[0], "m", &p[1], 1, false, 0) == 1)
+        sent++;
+    printf("  %d sent before %s\n", sent, strerror(errno));
+    CHECK(sent == 128 && errno == ETOOMANYREFS);
+    char buf[8];
+    int got[8], n = 0, mflags;
+    CHECK(recv_fds(sv[1], buf, 1, got, 4, &n, &mflags, 0) == 1 && n == 1);
+    if (n == 1)
+        close(got[0]);
+    CHECK(send_fds(sv[0], "m", &p[1], 1, false, 0) == 1);
+    close(sv[0]);
+    close(sv[1]);
+    close(p[0]);
+    close(p[1]);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     {"stream", case_stream}, {"dgram", case_dgram}, {"seqpacket", case_seqpacket},
     {"accepted", case_accepted}, {"dgram-named", case_dgram_named}, {"child", case_child},
     {"peek", case_peek}, {"ctrunc", case_ctrunc}, {"sender-closed", case_sender_closed},
     {"in-flight-socket", case_in_flight_socket}, {"self", case_self}, {"memfd", case_memfd},
-    {"limit", case_limit}, {"full", case_full},
+    {"limit", case_limit}, {"full", case_full}, {"cycles", case_cycles},
+    {"in-flight-limit", case_in_flight_limit},
 };
 
 int main(int argc, char **argv) {

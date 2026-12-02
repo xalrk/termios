@@ -20,6 +20,10 @@ bool sock_device_services_allowed(void);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);
+// Releases messages in flight that only sockets in flight could receive
+// (fs/sock.c); fd_close calls it.
+void sock_scm_collect(void);
+extern const struct fd_ops socket_fdops;
 
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol);
 int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len);
@@ -112,6 +116,9 @@ struct cmsghdr64_ {
 // Guest descriptors passed with one message (fs/sock.c, scm_sweep).
 struct scm {
     struct list link;   // on the list of descriptors in flight
+    // The sending socket, and the receiving one when it is known (a socket
+    // pair or a connected stream); no references, cleared when they close.
+    struct fd *sender, *receiver;
     dev_t dev;          // identity of the host descriptor that names them
     ino_t ino;
     int keep;           // the other end of that pipe, or -1
