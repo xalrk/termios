@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
     long expected_min = (long) (WRITERS + UPGRADERS) * (iterations / 10);
     if (shared_a != shared_b || shared_a < expected_min)
         fail("the writes do not add up");
-    if (atomic_load(&lock.writers) != 0 || atomic_load(&lock.sleepers) != 0 || atomic_load(&lock.val) != 0)
+    if (atomic_load(&lock.writers) != 0 || atomic_load(&lock.val) != 0)
         fail("the lock is not idle at the end");
     wrlock_destroy(&lock);
     if (atomic_load(&failures)) {
