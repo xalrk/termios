@@ -116,7 +116,7 @@ jobs:
       - name: Select the base for the before run
         if: matrix.side == 'before'
         run: |
-          base=$(git merge-base HEAD origin/dev)
+          base=$(git merge-base HEAD origin/master)
           echo "base $base"
           git checkout --quiet "$base"
 
