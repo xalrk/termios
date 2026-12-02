@@ -19,9 +19,10 @@ struct task {
     struct mm *mm; // locked by general_lock
     struct mem *mem; // pointer to mm.mem, for convenience
     pthread_t thread;
-    // Set by task_start once the host thread is being created; a task that
-    // never started (an app session set up and not run) has no thread of
-    // its own: thread may be a copy of its parent's. Atomic access.
+    // Set by the task's own host thread when it starts, after it has stored
+    // its id in thread; a task that never started (an app session set up and
+    // not run) has no thread of its own: thread may be a copy of its
+    // parent's. Atomic access.
     bool started;
     uint64_t threadid;
 

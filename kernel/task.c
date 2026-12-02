@@ -252,6 +252,12 @@ void task_run_current() {
 
 static void *task_thread(void *vtask) {
     current = vtask;
+    // Only now is task->thread surely this thread's own id: until
+    // pthread_create has stored it (it may return after this thread runs),
+    // it may be the id copied from the parent (init's, the app's thread),
+    // which a halt must never signal. The same value either way.
+    current->thread = pthread_self();
+    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     // A new thread inherits the signal mask of the thread that created it.
     // An app that starts guest processes from a GCD worker hands every guest
     // thread a mask with SIGUSR1 blocked (Darwin workqueue threads block all
@@ -322,12 +328,9 @@ void task_discard_unstarted(struct task *task) {
 
 int task_start(struct task *task) {
     native_offload_freeze_registry();
-    __atomic_store_n(&task->started, true, __ATOMIC_RELEASE);
     int err = pthread_create(&task->thread, &task_thread_attr, task_thread, task);
-    if (err != 0) {
-        __atomic_store_n(&task->started, false, __ATOMIC_RELEASE);
+    if (err != 0)
         return err == EAGAIN ? _EAGAIN : _ENOMEM;
-    }
     return 0;
 }
 
