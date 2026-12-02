@@ -174,6 +174,7 @@ static const char *const prof_counter_names[PROF_COUNT] = {
     [PROF_JETSAM_PEAK_BACKLOG_BYTES] = "jetsam_peak_backlog_bytes",
     [PROF_JIT_SLOT_HELD_RETIRED] = "jit_slot_taken_from_retired",
     [PROF_JIT_SLOT_HELD_LIVE] = "jit_slot_held",
+    [PROF_COMPILE_UPGRADE_RETRY] = "compile_upgrade_retry",
     [PROF_BLOCK_COMPILE] = "block_compile",
     [PROF_BLOCK_COMPILE_NS] = "block_compile_ns",
     [PROF_JETSAM_FREED] = "jetsam_freed",

@@ -166,6 +166,9 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type);
 // first write to an anonymous page was refused by the anonymous page cap or
 // memory admission. Clears the indication.
 bool mem_take_charge_refusal(void);
+// See kernel/memory.c: the translator's no-wait mode for mem->lock upgrades.
+extern __thread bool mem_upgrade_no_wait;
+extern __thread bool mem_upgrade_refused;
 int mem_segv_reason(struct mem *mem, addr_t addr);
 
 extern size_t real_page_size;

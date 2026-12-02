@@ -57,6 +57,9 @@ enum prof_counter {
     // translations that could not take their slot (held by another block).
     PROF_JIT_SLOT_HELD_RETIRED,
     PROF_JIT_SLOT_HELD_LIVE,
+    // Translations redone because a code fetch would have waited for
+    // mem->lock writing while holding asbestos->lock.
+    PROF_COMPILE_UPGRADE_RETRY,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,

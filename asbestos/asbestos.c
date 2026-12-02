@@ -1337,6 +1337,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 
     int interrupt = INT_NONE;
     int crash_retry_count = 0;
+    unsigned upgrade_retries = 0;
     while (interrupt == INT_NONE) {
         // No generation check here: the generation moves only while no
         // thread is in this function (fiber_free_jetsam holds jetsam_lock for
@@ -1389,6 +1390,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 // writer sees compiling == 0, this thread the old bytes) and
                 // the stale block would stay inserted.
                 atomic_thread_fence(memory_order_seq_cst);
+                // The fetch of code from a page that needs a lazy commit or
+                // stack growth must not wait for mem->lock writing here:
+                // other threads may wait for asbestos->lock while holding
+                // mem->lock for reading (kernel/memory.c, mem_upgrade_no_wait).
+                mem_upgrade_refused = false;
+                mem_upgrade_no_wait = true;
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
                 block = fiber_block_compile(ip, tlb);
@@ -1397,6 +1404,26 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 #else
                 block = fiber_block_compile(ip, tlb);
 #endif
+                mem_upgrade_no_wait = false;
+                if (block != NULL && mem_upgrade_refused) {
+                    // A fetch was refused instead of waiting: drop this
+                    // translation (it ends in a fault that did not happen),
+                    // leave the lock, make the page available with an
+                    // ordinary blocking upgrade, and translate again.
+                    PROF_ADD(PROF_COMPILE_UPGRADE_RETRY, 1);
+                    addr_t refused = tlb->segfault_addr;
+                    fiber_block_free(NULL, block);
+                    atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
+                    unlock(&asbestos->lock);
+                    mem_ptr(container_of(tlb->mmu, struct mem, mmu), refused, MEM_READ);
+                    // Bounded, in case the page cannot be made available:
+                    // end the quantum and try again in the next one.
+                    if (++upgrade_retries >= 16) {
+                        interrupt = INT_TIMER;
+                        break;
+                    }
+                    continue;
+                }
                 if (block == NULL) {
                     atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
                     unlock(&asbestos->lock);
