@@ -74,6 +74,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("export", GUEST_CAP_FILES_EXPORT),
     DISPATCH("quicklook", GUEST_CAP_QUICKLOOK),
     ACTIONS("ssh-key", ssh_key_actions),
+    // Asks for jit with the tool, arguments and directory read from the job.
+    HANDLER("jit-exec", NULL),
     {NULL, GUEST_CHECK_NONE, GUEST_CAP_COUNT, false, NULL},
 };
 

@@ -177,6 +177,12 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "Programs create SSH keys in the Secure Enclave, change how often a key asks, or delete a key, "
         "which cannot be undone.",
         GUEST_LEVEL_OFF, OFF_ASK, .auth_every_use = true, .flash = true},
+    // termios jit-exec runs code the program supplies in a hidden web view
+    // with no network and no storage (docs/JIT_LANE.md); off until turned on.
+    [GUEST_CAP_JIT] = {"jit", "jit", "Run tools in the JIT lane",
+        "Programs run JavaScript and WebAssembly they supply, such as the TypeScript compiler, at full speed "
+        "in a hidden web view with no network access, given only the files of the job.",
+        GUEST_LEVEL_OFF, ALL_LEVELS, .offer_session = true, .auth_always = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

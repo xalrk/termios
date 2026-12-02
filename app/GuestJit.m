@@ -34,6 +34,7 @@
 #import "GuestCommandsSupport.h"
 #import "GuestJit.h"
 #import "GuestJitPure.h"
+#import "GuestPolicy.h"
 #include "GuestJitCore.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
@@ -821,6 +822,22 @@ static bool write_response(const char *path, NSData *data, NSString **error) {
     return true;
 }
 
+// The consent prompt's detail: one labelled row per field the job names.
+static NSString *prompt_rows(NSDictionary *header) {
+    NSArray *args = header[@"args"];
+    NSDictionary *collect = header[@"collect"];
+    NSString *files = collect != nil ?
+            [NSString stringWithFormat:@"read by Termios under %@", [collect[@"roots"] componentsJoinedByString:@", "]] :
+            [NSString stringWithFormat:@"%lu listed by the program", (unsigned long) [header[@"files"] count]];
+    return [@[
+        [@"Tool: " stringByAppendingString:guest_clean_line(header[@"tool"], 40)],
+        [@"Arguments: " stringByAppendingString:guest_clean_line([args componentsJoinedByString:@" "], 300)],
+        [@"Directory: " stringByAppendingString:guest_clean_line(header[@"cwd"], 300)],
+        [@"Files: " stringByAppendingString:guest_clean_line(files, 300)],
+        [@"Tool files: " stringByAppendingString:guest_clean_line(header[@"options"][@"tool_dir"], 300)],
+    ] componentsJoinedByString:@GUEST_POLICY_ROW];
+}
+
 static void usage(int fd, const char *name) {
     dprintf(fd, "usage: %s [-T SECONDS] REQUEST RESPONSE\n", name);
 }
@@ -854,7 +871,7 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_USAGE;
         }
         NSDictionary<NSString *, NSData *> *blobs = nil;
-        NSDictionary *header = jit_pack_decode(request, YES, &blobs, &error);
+        NSDictionary *header = jit_pack_decode(request, NO, &blobs, &error);
         if (header != nil)
             error = jit_check_request(header);
         if (header == nil || error != nil) {
@@ -862,10 +879,17 @@ int guest_jit_exec_main(int argc, char **argv, int stdin_fd, int stdout_fd, int 
             return GUEST_EXIT_USAGE;
         }
         request = nil;
-        // Permission check point: capability "compute.jit", target the tool
-        // name (header[@"tool"]). No user data leaves the app: the job runs
-        // in a web view with no network access and reads only the files it is
-        // given. Default: allowed without a prompt.
+        // The program's own code runs in the lane: the jit capability, off
+        // until the user turns it on. The prompt shows what the job names.
+        int denied = guest_policy_check_rows(stderr_fd, name, GUEST_CAP_JIT, "", prompt_rows(header).UTF8String);
+        if (denied)
+            return denied;
+        for (NSString *h in blobs) {
+            if (![jit_sha256_hex(blobs[h]) isEqualToString:h]) {
+                dprintf(stderr_fd, "%s: invalid request: blob %s does not match its hash\n", name, h.UTF8String);
+                return GUEST_EXIT_USAGE;
+            }
+        }
         bool expected = false;
         if (!atomic_compare_exchange_strong(&jit_busy, &expected, true)) {
             dprintf(stderr_fd, "%s: another job is running\n", name);
