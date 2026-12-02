@@ -13,7 +13,7 @@ cleanup() {
     if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
-"${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/memfd-prctl.c" -o "$TMP/memfd-prctl" || exit 1
+"${CC:-clang}" -O2 -static -pthread -Wall -Wextra -Werror "$HERE/memfd-prctl.c" -o "$TMP/memfd-prctl" || exit 1
 status=0
 MEMFD_PRCTL_NATIVE=1 timeout -k 3 150 "$TMP/memfd-prctl" > "$TMP/native.log" 2>&1 || true
 cat "$TMP/native.log"

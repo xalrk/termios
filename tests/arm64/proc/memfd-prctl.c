@@ -7,6 +7,7 @@
 //   memfd-prctl          (MEMFD_PRCTL_NATIVE=1 skips emulator-only checks)
 #define _GNU_SOURCE
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -230,6 +231,9 @@ static void exitkill(void) {
             errno = 0;
             // Options that need event stops are refused, not ignored.
             if (ptrace(PTRACE_SETOPTIONS, tracee, NULL, (void *) PTRACE_O_TRACEFORK) != -1 || errno != EINVAL) _exit(3);
+            // Syscall stops are not provided either (strace probes this).
+            errno = 0;
+            if (ptrace(PTRACE_SETOPTIONS, tracee, NULL, (void *) PTRACE_O_TRACESYSGOOD) != -1 || errno != EINVAL) _exit(6);
         }
         if (ptrace(PTRACE_SETOPTIONS, tracee, NULL, (void *) PTRACE_O_EXITKILL) != 0) _exit(4);
         if (write(pids[1], &tracee, sizeof(tracee)) != sizeof(tracee)) _exit(5);
@@ -243,6 +247,36 @@ static void exitkill(void) {
     printf("  tracee status %#x\n", status);
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     CHECK(prctl(PR_SET_CHILD_SUBREAPER, 0) == 0);
+}
+
+// A child forked by a thread other than the main one sees the process as
+// its parent (getppid is the parent's process id, not the thread's): Go's
+// os/exec checks this right after PR_SET_PDEATHSIG and kills itself if not.
+static int ppid_pipe[2];
+static void *fork_from_thread(void *arg) {
+    (void) arg;
+    pid_t child = fork();
+    if (child == 0) {
+        pid_t ppid = getppid();
+        if (write(ppid_pipe[1], &ppid, sizeof(ppid)) != sizeof(ppid)) _exit(1);
+        _exit(0);
+    }
+    int status;
+    waitpid(child, &status, 0);
+    return NULL;
+}
+
+static void ppid_from_thread(void) {
+    CHECK(pipe(ppid_pipe) == 0);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, fork_from_thread, NULL) == 0);
+    pthread_join(thread, NULL);
+    pid_t ppid = 0;
+    CHECK(read(ppid_pipe[0], &ppid, sizeof(ppid)) == sizeof(ppid));
+    printf("  child of a thread: getppid %d, process %d\n", (int) ppid, (int) getpid());
+    CHECK(ppid == getpid());
+    close(ppid_pipe[0]);
+    close(ppid_pipe[1]);
 }
 
 int main(void) {
@@ -262,6 +296,8 @@ int main(void) {
     memfd_sparse();
     printf("prctl names and flags:\n");
     names_and_flags();
+    printf("getppid from a thread's child:\n");
+    ppid_from_thread();
     printf("pdeathsig and subreaper:\n");
     pdeathsig_and_subreaper();
     printf("PTRACE_O_EXITKILL:\n");
