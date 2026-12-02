@@ -1,7 +1,10 @@
 // In the guest: a connection to a device-service port of the phone itself
 // (lockdownd's 62078 on loopback) is refused at once, even with something
 // listening there, while ordinary loopback works. Datagrams to that port
-// fail with EPERM. The classifier itself is tested in net-policy-unit.c.
+// fail with EPERM, and so do link-local forms of the phone's own addresses.
+// With "vpn", run-net-policy.sh gives the host an address in 10.7.0.0/24
+// while this waits: a UDP socket connected before must not send after.
+// The classifier itself is tested in net-policy-unit.c.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -78,8 +81,43 @@ static int connect_to(int family, const char *text, unsigned port) {
     return err;
 }
 
-int main(void) {
+static int connect6_scoped(const char *text, unsigned port, unsigned scope) {
+    int s = socket(AF_INET6, SOCK_STREAM, 0);
+    struct sockaddr_in6 in6 = {.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_scope_id = scope};
+    inet_pton(AF_INET6, text, &in6.sin6_addr);
+    int r = connect(s, (struct sockaddr *) &in6, sizeof(in6));
+    int err = r < 0 ? errno : 0;
+    close(s);
+    return err;
+}
+
+// Connected before the loopback VPN came up, sending after.
+static int vpn(void) {
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(9)};
+    inet_pton(AF_INET, "10.7.0.1", &to.sin_addr);
+    report("connect UDP 10.7.0.1:9, no VPN", connect(u, (struct sockaddr *) &to, sizeof(to)) < 0 ? errno : 0, 0);
+    printf("connected\n");
+    char line[16];
+    if (fgets(line, sizeof(line), stdin) == NULL)
+        return 2;
+    ssize_t n = send(u, "x", 1, 0);
+    report("send on it with the VPN up", n < 0 ? errno : 0, EPERM);
+    n = write(u, "x", 1);
+    report("write on it with the VPN up", n < 0 ? errno : 0, EPERM);
+    n = sendto(u, "x", 1, 0, NULL, 0);
+    report("sendto without an address", n < 0 ? errno : 0, EPERM);
+    report("connect TCP 10.7.0.1:80 with the VPN up", connect_to(AF_INET, "10.7.0.1", 80), ECONNREFUSED);
+    report("connect TCP ::ffff:10.7.0.1:80", connect_to(AF_INET6, "::ffff:10.7.0.1", 80), ECONNREFUSED);
+    close(u);
+    puts(failures ? "net-policy-failed" : "net-policy-ok");
+    return failures != 0;
+}
+
+int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc > 1 && strcmp(argv[1], "vpn") == 0)
+        return vpn();
     unsigned port = 0;
     int l4 = listener(AF_INET, 62078, &port);
     if (l4 < 0)
@@ -92,6 +130,9 @@ int main(void) {
     printf("%-4s refused in %.3f s\n", took < 2 ? "ok" : "FAIL", took);
     if (took >= 2)
         failures++;
+    report("connect [fe80::1%1]:62078", connect6_scoped("fe80::1", 62078, 1), ECONNREFUSED);
+    report("connect [fe80:1::1%1]:62078", connect6_scoped("fe80:1::1", 62078, 1), ECONNREFUSED);
+    report("connect [fe80::1234%2]:62078", connect6_scoped("fe80::1234", 62078, 2), ECONNREFUSED);
     unsigned other = 0;
     int lo = listener(AF_INET, 0, &other);
     report("connect 127.0.0.1 to another port", lo < 0 ? errno : connect_to(AF_INET, "127.0.0.1", other), 0);
