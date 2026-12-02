@@ -1,26 +1,27 @@
 #!/bin/sh
-# termios-session: named terminal sessions that the TermiOS terminal and SSH
+# termios session: named terminal sessions that the Termios terminal and SSH
 # clients can share. A session keeps running when every client detaches.
 # Built on tmux. See docs/INBOUND_ACCESS.md.
 
 set -u
-PROG=termios-session
+PROG='termios session'
 DEFAULT_NAME=main
 TMUX_BIN=${TERMIOS_SESSION_TMUX:-tmux}
 
 usage() {
     cat <<EOF
-Usage: $PROG [NAME]                 attach to NAME (default $DEFAULT_NAME), creating it
+Usage: $PROG [NAME]         attach to NAME (default $DEFAULT_NAME), creating it
        $PROG new [-d] NAME [-- COMMAND...]
-                                    create NAME running COMMAND (default: a shell);
-                                    -d leaves it detached
-       $PROG attach NAME            attach to an existing session
-       $PROG watch NAME             attach read-only: see output, type nothing
-       $PROG list                   list sessions and their attached clients
-       $PROG detach [NAME]          detach every client of NAME (default: this one)
-       $PROG send NAME TEXT...      type TEXT into NAME, then Enter
-       $PROG log NAME FILE          append everything NAME prints to FILE
-       $PROG kill NAME              end NAME and its programs
+                            create NAME running COMMAND (default: a shell);
+                            -d leaves it detached
+       $PROG attach NAME    attach to an existing session
+       $PROG watch NAME     attach read-only: see output, type nothing
+       $PROG list           list sessions and their attached clients
+       $PROG detach [NAME]  detach every client of NAME (default: this one)
+       $PROG send NAME TEXT...
+                            type TEXT into NAME, then Enter
+       $PROG log NAME FILE  append everything NAME prints to FILE
+       $PROG kill NAME      end NAME and its programs
        $PROG help
 
 Detach from inside a session with Ctrl-B then D. Names use letters, digits,
