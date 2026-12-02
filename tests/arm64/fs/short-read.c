@@ -2,7 +2,8 @@
 // with a pattern, reads a few bytes from a pipe, a file, a socket or a pty
 // through read, readv, preadv, recvfrom or recvmsg, and checks that every
 // byte past the returned count (and past msg_namelen and msg_controllen) kept
-// the pattern. Then requests far larger than the data: pread and readlink
+// the pattern. Then structures the kernel fills: getrusage must fill all of
+// struct rusage. And requests far larger than the data: pread and readlink
 // with huge counts, getsockopt with a huge length.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -175,6 +177,21 @@ static void ptys(void) {
 }
 
 static void structures(void) {
+    struct rusage ru;
+    memset(&ru, PAT, sizeof(ru));
+    if (getrusage(RUSAGE_SELF, &ru) != 0)
+        FAIL("getrusage");
+    long *fields = &ru.ru_maxrss;
+    for (int i = 0; i < 14; i++) {
+        unsigned char *b = (unsigned char *) &fields[i];
+        int untouched = 1;
+        for (size_t j = 0; j < sizeof(long); j++)
+            untouched &= b[j] == PAT;
+        if (untouched)
+            FAIL("getrusage left counter %d unwritten", i);
+    }
+    printf("%-34s ok\n", "getrusage fills struct rusage");
+
     char path[] = "/tmp/short-read-link-XXXXXX";
     int fd = mkstemp(path);
     if (fd >= 0) {
