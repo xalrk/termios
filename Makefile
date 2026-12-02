@@ -334,6 +334,11 @@ test-arm64-net-policy: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-net-policy.sh
 
+.PHONY: test-arm64-scm-rights
+test-arm64-scm-rights: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-scm-rights.sh
+
 .PHONY: test-arm64-tmpfs-limits
 test-arm64-tmpfs-limits: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \

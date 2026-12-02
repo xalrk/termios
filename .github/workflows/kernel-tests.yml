@@ -158,6 +158,7 @@ jobs:
           mk test-arm64-tmpfs-ops
           mk test-arm64-tmpfs-limits
           mk test-arm64-net-policy
+          mk test-arm64-scm-rights
           mk test-arm64-short-read
           mk test-arm64-bind-links
           mk test-arm64-pty-hangup
