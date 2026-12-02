@@ -113,10 +113,21 @@ void notify(cond_t *cond);
 // Wake up one waiter.
 void notify_once(cond_t *cond);
 
-// this is a read-write lock that prefers writers, i.e. if there are any
-// writers waiting a read lock will block.
-// on darwin pthread_rwlock_t is already like this, on linux you can configure
-// it to prefer writers. not worrying about anything else right now.
+// A read-write lock whose writers never queue (see __write_wrlock).
+//
+// Fairness:
+// - A writer tries the lock; if it is held, it announces itself in
+//   `writers` and retries until it gets the lock. It never blocks in
+//   pthread_rwlock_wrlock, so readers are never frozen out by a queued writer.
+// - Readers take the lock directly. Only read_wrlock_behind_writer (the read
+//   lock a thread takes again between guest quanta) holds back while a writer
+//   is announced, for at most about a millisecond, so that the lock is left
+//   free for the writer without a reader ever waiting for long.
+// - Waiting is done on a condition variable with the lock's own mutex
+//   (wake_lock), woken by the event the waiter needs: a retrying writer when
+//   a reader releases, a held-back reader when no writer is announced any
+//   more. Every wait is also bounded by a timeout, so a lost wake costs time,
+//   never progress. The same code runs on Linux and Darwin.
 typedef struct {
     pthread_rwlock_t l;
     // 0: unlocked
@@ -125,6 +136,10 @@ typedef struct {
     atomic_int val;
     // writers retrying in __write_wrlock; see read_wrlock_behind_writer
     atomic_int writers;
+    // Threads waiting on `wake` (writers retrying, readers holding back).
+    atomic_int sleepers;
+    pthread_mutex_t wake_lock; // a leaf: nothing else is taken while it is held
+    pthread_cond_t wake;
     const char *file;
     int line;
     int pid;
@@ -138,15 +153,45 @@ static inline void wrlock_init(wrlock_t *lock) {
     pthread_rwlockattr_setkind_np(pattr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
 #endif
     if (pthread_rwlock_init(&lock->l, pattr)) __builtin_trap();
+    if (pthread_mutex_init(&lock->wake_lock, NULL) || pthread_cond_init(&lock->wake, NULL)) __builtin_trap();
     lock->val = lock->line = lock->pid = 0;
     lock->writers = 0;
+    lock->sleepers = 0;
     lock->file = NULL;
 }
 
 extern int current_pid(void);
 static inline void wrlock_destroy(wrlock_t *lock) {
     if (pthread_rwlock_destroy(&lock->l) != 0) __builtin_trap();
+    pthread_cond_destroy(&lock->wake);
+    pthread_mutex_destroy(&lock->wake_lock);
 }
+
+// An absolute CLOCK_REALTIME time ns from now, for pthread_cond_timedwait.
+static inline struct timespec wrlock_deadline(long ns) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += ns;
+    while (t.tv_nsec >= 1000000000) {
+        t.tv_nsec -= 1000000000;
+        t.tv_sec++;
+    }
+    return t;
+}
+
+// Wake every thread waiting on the lock's state, if any. The caller changed
+// that state first; the fence pairs with the one a waiter makes after
+// counting itself in `sleepers` and before checking the state, so either the
+// waiter sees the change or this sees the waiter.
+static inline void wrlock_wake(wrlock_t *lock) {
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&lock->sleepers, memory_order_relaxed) == 0)
+        return;
+    pthread_mutex_lock(&lock->wake_lock);
+    pthread_cond_broadcast(&lock->wake);
+    pthread_mutex_unlock(&lock->wake_lock);
+}
+
 static inline void read_wrlock(wrlock_t *lock) {
 #ifdef ISH_PROFILE_COUNTERS
     if (pthread_rwlock_tryrdlock(&lock->l) != 0) {
@@ -174,33 +219,42 @@ static inline bool read_wrtrylock(wrlock_t *lock) {
 // most about a millisecond, so a writer that cannot win (one waiting for this
 // very thread to reach a GC safepoint, say) never holds this thread up for
 // long; a writer-preferring lock that blocked here deadlocked Bun and other
-// JIT-heavy runtimes.
+// JIT-heavy runtimes. The wait ends as soon as no writer is announced (the
+// last one to get the lock wakes the waiters), not at the next poll.
 static inline void read_wrlock_behind_writer(wrlock_t *lock) {
-    const struct timespec pause = {0, 20000};
+    if (atomic_load_explicit(&lock->writers, memory_order_relaxed)) {
 #ifdef ISH_PROFILE_COUNTERS
-    uint64_t start = 0;
-    if (atomic_load_explicit(&lock->writers, memory_order_relaxed))
-        start = prof_now_ns();
+        uint64_t start = prof_now_ns();
 #endif
-    for (int i = 0; i < 50 && atomic_load_explicit(&lock->writers, memory_order_relaxed); i++)
-        nanosleep(&pause, NULL);
+        struct timespec deadline = wrlock_deadline(1000000);
+        pthread_mutex_lock(&lock->wake_lock);
+        atomic_fetch_add(&lock->sleepers, 1);
+        atomic_thread_fence(memory_order_seq_cst);
+        while (atomic_load_explicit(&lock->writers, memory_order_relaxed) &&
+                pthread_cond_timedwait(&lock->wake, &lock->wake_lock, &deadline) != ETIMEDOUT)
+            ;
+        atomic_fetch_sub(&lock->sleepers, 1);
+        pthread_mutex_unlock(&lock->wake_lock);
 #ifdef ISH_PROFILE_COUNTERS
-    if (start != 0) {
         prof_add(PROF_RDLOCK_DEFERS, 1);
         prof_add(PROF_RDLOCK_DEFER_NS, prof_now_ns() - start);
-    }
 #endif
+    }
     read_wrlock(lock);
 }
 static inline void read_wrunlock(wrlock_t *lock) {
     assert(lock->val > 0);
     lock->val--;
     if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
+    // A writer retrying for the lock may be able to take it now.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&lock->writers, memory_order_relaxed) != 0)
+        wrlock_wake(lock);
 }
 static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     // Acquire the write lock without letting a *waiting* writer freeze out
-    // readers (which macOS's writer-preferring pthread_rwlock does). We spin
-    // on trywrlock instead of a blocking wrlock: while we're merely retrying
+    // readers (which macOS's writer-preferring pthread_rwlock does). We retry
+    // trywrlock instead of a blocking wrlock: while we're merely retrying
     // (not queued as a waiter), concurrent readers can still take the lock.
     //
     // This is load-bearing for the JIT: task_run_current holds mem->lock as a
@@ -209,10 +263,12 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     // requesting the write lock (mmap/munmap/CoW, e.g. JSC's GC sweep) freezes
     // EVERY other JIT thread at its next read_wrlock — and if the writer is
     // itself waiting on those threads to reach a GC safepoint, the whole VM
-    // deadlocks (observed intermittently in claude-cli startup). Spinning
+    // deadlocks (observed intermittently in claude-cli startup). Retrying
     // keeps readers live so they can progress and release, letting the writer
-    // eventually win a trylock. Back off from 1us to a steady 100us sleep;
-    // never fall back to blocking pthread_rwlock_wrlock().
+    // eventually win a trylock. Between tries the writer waits on `wake`,
+    // which every read unlock signals while a writer is announced, with a
+    // timeout from 2us growing to 100us; it never falls back to blocking
+    // pthread_rwlock_wrlock().
     //
     // Not queueing has a cost of its own: readers that never stop running
     // never leave the lock free at the same moment, so the writer could wait
@@ -221,20 +277,27 @@ static inline void __write_wrlock(wrlock_t *lock, const char *file, int line) {
     // back for a moment (read_wrlock_behind_writer).
     if (pthread_rwlock_trywrlock(&lock->l) != 0) {
         atomic_fetch_add(&lock->writers, 1);
-        long pause_ns = 1000;
+        long pause_ns = 2000;
 #ifdef ISH_PROFILE_COUNTERS
         uint64_t spins = 0, start = prof_now_ns();
 #endif
-        do {
+        pthread_mutex_lock(&lock->wake_lock);
+        atomic_fetch_add(&lock->sleepers, 1);
+        atomic_thread_fence(memory_order_seq_cst);
+        while (pthread_rwlock_trywrlock(&lock->l) != 0) {
 #ifdef ISH_PROFILE_COUNTERS
             spins++;
 #endif
-            const struct timespec pause = { .tv_sec = 0, .tv_nsec = pause_ns };
-            nanosleep(&pause, NULL);
+            struct timespec deadline = wrlock_deadline(pause_ns);
+            pthread_cond_timedwait(&lock->wake, &lock->wake_lock, &deadline);
             if (pause_ns < 100000)
                 pause_ns *= 2;
-        } while (pthread_rwlock_trywrlock(&lock->l) != 0);
-        atomic_fetch_sub(&lock->writers, 1);
+        }
+        atomic_fetch_sub(&lock->sleepers, 1);
+        pthread_mutex_unlock(&lock->wake_lock);
+        // Readers held back for writers go on once none is announced.
+        if (atomic_fetch_sub(&lock->writers, 1) == 1)
+            wrlock_wake(lock);
 #ifdef ISH_PROFILE_COUNTERS
         uint64_t waited = prof_now_ns() - start;
         prof_add(PROF_WRLOCK_WAITS, 1);
@@ -263,6 +326,10 @@ static inline void write_wrunlock(wrlock_t *lock) {
     lock->val = lock->line = lock->pid = 0;
     lock->file = NULL;
     if (pthread_rwlock_unlock(&lock->l) != 0) __builtin_trap();
+    // Another writer retrying for the lock may take it now.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&lock->writers, memory_order_relaxed) != 0)
+        wrlock_wake(lock);
 }
 
 extern __thread sigjmp_buf unwind_buf;
