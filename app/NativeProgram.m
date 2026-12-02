@@ -207,6 +207,13 @@ static void native__Exit(int status) {
     native_exit_common(status, __builtin_return_address(0), false);
 }
 
+// abort ends the run with the status a shell reports for SIGABRT, instead
+// of the app. Buffered output is discarded, as with _exit.
+static void native_abort(void) __attribute__((__noreturn__));
+static void native_abort(void) {
+    native_exit_common(128 + SIGABRT, __builtin_return_address(0), false);
+}
+
 // err(3) and friends: print as the system versions do, with the program's
 // name, then end the run instead of calling the real exit.
 static void native_err_print(const void *caller, const char *format, va_list args, bool with_code, int code) {
@@ -266,14 +273,18 @@ static void native_errx(int status, const char *format, ...) {
     native_exit_common(status, __builtin_return_address(0), true);
 }
 
-// SIGPIPE stays ignored (the app relies on EPIPE) and SIGUSR1 is used by the
-// emulator, so the program may not take either; other signals pass through.
-static bool reserved_signal(int signo) {
-    return signo == SIGPIPE || signo == SIGUSR1;
+// SIGPIPE stays ignored (the app relies on EPIPE): setting it to SIG_IGN, as
+// the Rust runtime does at start, changes nothing and is allowed; any other
+// disposition is refused. SIGUSR1 is used by the emulator, and SIGSEGV and
+// SIGBUS belong to the app's fault handler. Other signals pass through.
+static bool reserved_signal(int signo, void (*handler)(int)) {
+    if (signo == SIGPIPE)
+        return handler != SIG_IGN;
+    return signo == SIGUSR1 || signo == SIGSEGV || signo == SIGBUS;
 }
 
 static void (*native_signal(int signo, void (*handler)(int)))(int) {
-    if (reserved_signal(signo)) {
+    if (reserved_signal(signo, handler)) {
         errno = EINVAL;
         return SIG_ERR;
     }
@@ -281,7 +292,8 @@ static void (*native_signal(int signo, void (*handler)(int)))(int) {
 }
 
 static int native_sigaction(int signo, const struct sigaction *action, struct sigaction *previous) {
-    if (action != NULL && reserved_signal(signo)) {
+    if (action != NULL && reserved_signal(signo,
+            (action->sa_flags & SA_SIGINFO) ? SIG_DFL : action->sa_handler)) {
         errno = EINVAL;
         return -1;
     }
@@ -715,6 +727,7 @@ static int run_program(struct native_program *program, const char *command,
         {"verrc", (void *) native_verrc, NULL, 0},
         {"errx", (void *) native_errx, NULL, 0},
         {"verrx", (void *) native_verrx, NULL, 0},
+        {"abort", (void *) native_abort, NULL, 0},
         {"_NSGetMachExecuteHeader", (void *) native_NSGetMachExecuteHeader, NULL, 0},
         {"_NSGetExecutablePath", (void *) native_NSGetExecutablePath, NULL, 0},
         {"_NSGetArgc", (void *) native_NSGetArgc, NULL, 0},

@@ -164,7 +164,8 @@ libraries the program loads, keep their bindings.
 |---|---|
 | `exit`, `_exit`, `_Exit` | Record the status and finish the run. `exit` flushes `stdout` and `stderr`; `_exit` and `_Exit` discard their buffered output. The entry thread ends with `pthread_exit`; another calling thread is parked. |
 | `err`, `verr`, `errc`, `verrc`, `errx`, `verrx` | Print the message as the system functions do, with the program's name, then end the run like `exit`. |
-| `signal`, `sigaction` | Installing a handler for `SIGPIPE` or `SIGUSR1` fails with `EINVAL`, because the app ignores `SIGPIPE` and the emulator uses `SIGUSR1`. Other signals pass through to the system. |
+| `signal`, `sigaction` | Setting `SIGPIPE` to `SIG_IGN` passes through, since the app already ignores it; any other disposition for `SIGPIPE`, and installing a handler for `SIGUSR1`, `SIGSEGV` or `SIGBUS`, fails with `EINVAL`, because the emulator uses `SIGUSR1` and the app's fault handler takes `SIGSEGV` and `SIGBUS`. Other signals pass through to the system. |
+| `abort` | Ends the run with status 134, discarding buffered output as `_exit` does, instead of ending the app. |
 | `fclose` | Closing `stdin`, `stdout` or `stderr` only flushes the stream, since the streams and their descriptors belong to the app. Other streams close normally. |
 | `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
