@@ -156,10 +156,21 @@ jobs:
           for f in "${reports[@]}"; do echo "== $f"; head -60 "$f"; done
           asan=("$OUT"/asan.*)
           if [ "$EXPECT" = report ]; then
-            # A protection was removed on purpose: the row passes only if
-            # AddressSanitizer reported a use-after-free.
-            if [ "${#asan[@]}" -gt 0 ] && grep -qh 'heap-use-after-free' "${asan[@]}"; then
-              echo "failed as intended: ${#asan[@]} AddressSanitizer report(s)" | tee -a "$GITHUB_STEP_SUMMARY"
+            # A protection was removed on purpose: the row passes only if every
+            # AddressSanitizer report is the expected one, a use after free of
+            # a block freed by fiber_free_jetsam, read by the dispatcher.
+            expected=0
+            for f in "${asan[@]}"; do
+              if grep -q 'heap-use-after-free' "$f" && grep -q 'in fiber_free_jetsam' "$f" &&
+                  grep -q 'in cpu_step_to_interrupt' "$f"; then
+                expected=$((expected + 1))
+              else
+                echo "::error::unexpected AddressSanitizer report $f"
+                exit 1
+              fi
+            done
+            if [ "$expected" -gt 0 ]; then
+              echo "failed as intended: $expected AddressSanitizer report(s) of the freed-block read" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "::error::expected a use-after-free report with $PATCH and got none"
