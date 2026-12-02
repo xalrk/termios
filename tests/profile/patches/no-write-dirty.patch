@@ -1,0 +1,14 @@
+diff --git a/asbestos/guest-arm64/gadgets-aarch64/gadgets.h b/asbestos/guest-arm64/gadgets-aarch64/gadgets.h
+index 425d1f33..6edb8e42 100644
+--- a/asbestos/guest-arm64/gadgets-aarch64/gadgets.h
++++ b/asbestos/guest-arm64/gadgets-aarch64/gadgets.h
+@@ -113,9 +113,6 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low
+ 
+     // Extract page-aligned address (48-bit address space, clear low 12 bits)
+     and x8, x7, #0xfffffffffffff000
+-    .ifc \type,write
+-        str x8, [_tlb, #(-TLB_entries+TLB_dirty_page)]
+-    .endif
+ 
+     // Stale TLBs match no 48-bit guest page, forcing the miss path.
+     ldr x10, [_tlb, #(-TLB_entries+TLB_stale)]
