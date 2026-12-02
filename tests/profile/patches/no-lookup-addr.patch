@@ -1,0 +1,13 @@
+diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
+index 6be71544..153bea78 100644
+--- a/asbestos/asbestos.c
++++ b/asbestos/asbestos.c
+@@ -986,7 +986,7 @@ static struct fiber_block *fiber_lookup_unlocked(struct asbestos *asbestos, addr
+     struct fiber_block *block = __atomic_load_n(&hash->buckets[fiber_block_hash(addr, hash->size)],
+                                                 __ATOMIC_ACQUIRE);
+     for (unsigned steps = 0; block != NULL && steps < FIBER_LOOKUP_MAX_STEPS; steps++) {
+-        if (block->addr == addr && !fiber_block_retired(block))
++        if (!fiber_block_retired(block))
+             return block;
+         block = __atomic_load_n(&block->hash_next, __ATOMIC_ACQUIRE);
+     }

@@ -1,0 +1,13 @@
+diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
+index 6be71544..386b1d88 100644
+--- a/asbestos/asbestos.c
++++ b/asbestos/asbestos.c
+@@ -1346,7 +1346,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
+         ARM64_BLOCK_STAT_INC(arm64_block_stats_entries);
+         // A cached block retired since it was cached is a miss (rule 2 in
+         // asbestos.h); it is still allocated, so reading it is safe.
+-        if (block == NULL || block->addr != ip || fiber_block_retired(block)) {
++        if (block == NULL || block->addr != ip) {
+             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_misses);
+             PROF_ADD(PROF_CACHE_MISS, 1);
+ #ifdef ISH_PROFILE_COUNTERS
