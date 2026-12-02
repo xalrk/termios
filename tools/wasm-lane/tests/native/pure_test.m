@@ -109,6 +109,37 @@ int main(void) {
         r[@"status"] = @"timeout";
         r[@"exit_code"] = NSNull.null;
         CHECK(check(r, @"j1") != nil);
+
+        // Between jobs nothing addressed to a job is accepted, and a message
+        // keeps only the fields the protocol defines.
+        CHECK(check(result, nil) == nil);
+        CHECK(check(@{@"t": @"need", @"id": @"j1", @"h": @[]}, nil) == nil);
+        NSDictionary *ready = check(@{@"t": @"ready", @"protocol": @1, @"engine": @"e", @"tools": @[@"tsc"],
+                @"run": @"x"}, nil);
+        CHECK(ready != nil && ready[@"run"] == nil && ready[@"tools"] == nil);
+        CHECK(check(@{@"t": @"ready", @"protocol": @1, @"engine": @5}, nil) == nil);
+        // Output entries: no file over 64 MiB, no path outside the rules, in
+        // both the out message and the result's list.
+        CHECK(check(@{@"t": @"out", @"id": @"j1", @"files":
+                @[@{@"p": @"/root/p/a.js", @"h": jit_sha256_hex(a), @"n": @((64 << 20) + 1), @"b64": b64}]}, @"j1") == nil);
+        CHECK(check(@{@"t": @"out", @"id": @"j1", @"files":
+                @[@{@"p": @"dist/a.js", @"h": jit_sha256_hex(a), @"n": @5, @"b64": b64}]}, @"j1") == nil);
+        r = [result mutableCopy];
+        r[@"outputs"] = @[@{@"p": @"/root/p/./a.js", @"h": jit_sha256_hex(a), @"n": @5}];
+        CHECK(check(r, @"j1") == nil);
+        r = [result mutableCopy];
+        r[@"outputs"] = @[@{@"p": @"/root/p/a.js", @"h": @"not-a-hash", @"n": @5}];
+        CHECK(check(r, @"j1") == nil);
+        r = [result mutableCopy];
+        r[@"outside"] = @[@"/root/p/x", @7];
+        CHECK(check(r, @"j1") == nil);
+        // A request whose blob does not match its hash is still decoded when
+        // verification is left for later (the command checks every blob after
+        // the permission check, before anything runs).
+        NSData *wrong = jit_pack_encode(@{@"kind": @"request"}, @{hash_of(@"other"): a});
+        CHECK(jit_pack_decode(wrong, YES, &back, &error) == nil);
+        CHECK(jit_pack_decode(wrong, NO, &back, &error) != nil &&
+                ![jit_sha256_hex(back[hash_of(@"other")]) isEqualToString:hash_of(@"other")]);
     }
     printf("%s\n", failures ? "pure checks FAILED" : "pure checks passed");
     return failures ? 1 : 0;
