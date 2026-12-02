@@ -1,515 +1,1548 @@
-#include <sys/stat.h>
+// tmpfs: a file system kept in memory, created by mount -t tmpfs.
+//
+// Layout. A directory inode keeps its entries (struct tmp_dirent) on a list;
+// an entry names an inode, and an inode lists the entries that name it, so
+// hard links, rename and getpath need no path strings. Directory listings
+// begin with "." and "..", then the entries in creation order.
+//
+// Lifetime. Inodes and entries are reference counted, and every count is
+// changed with the file system's lock (tmp_fs.lock) held. An inode is held
+// by each entry naming it, by each entry inside it (a directory), by each
+// descriptor open on it and, for the root, by the mount. An entry is held
+// while it is in the namespace and by each directory descriptor whose read
+// position is on it, so an entry that is unlinked or renamed away stays on
+// its directory's list, marked removed, until no position refers to it. An
+// unlinked file stays usable until its last descriptor (or mapping, which
+// holds a descriptor) goes.
+//
+// Locking. tmp_fs.lock serializes every namespace change and lookup, so
+// rename across directories and the checks before it are atomic. Each inode's
+// lock covers its data and its stat fields; take it after the file system
+// lock, never before. Reads and writes take only the inode lock.
+//
+// File data is a heap buffer. A file is moved to a host shared-memory file
+// the first time it is mapped, so that MAP_SHARED mappings and read/write
+// see the same bytes; such a file keeps its host descriptor until it is
+// freed. FIFOs are host FIFOs, created on first open in a private host
+// directory, so that blocking opens, end of file and poll behave as Linux.
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "kernel/calls.h"
 #include "kernel/task.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
+#include "fs/dev.h"
 #include "fs/path.h"
-#include "util/refcount.h"
+#include "fs/real.h"
+#include "platform/platform.h"
+#include "util/timer.h"
 #include "debug.h"
 
-// ========================
-// ======== INODES ========
-// ========================
+#define TMPFS_MAGIC 0x01021994
+#define TMPFS_BLOCK 4096
+// Linux tmpfs reports a directory's size as 20 bytes per entry.
+#define BOGO_DIRENT_SIZE 20
+#define UTIME_NOW_ ((1l << 30) - 1l)
+#define UTIME_OMIT_ ((1l << 30) - 2l)
 
-struct tmp_inode {
-    struct refcount refcount;
+struct tmp_fs {
     lock_t lock;
-
-    struct statbuf stat;
-    union {
-        void *file_data;
-        //char *symlink_data;
-    };
+    struct tmp_inode *root;
+    dev_t_ dev;
+    // Limits as Linux's defaults: half of RAM, and half as many inodes as
+    // RAM has pages.
+    uint64_t size_limit;
+    uint64_t inode_limit;
+    _Atomic uint64_t blocks_used; // TMPFS_BLOCK units of regular file data
+    uint64_t inodes;
+    char *fifo_dir; // host directory for FIFOs, made on first use
 };
 
-static struct tmp_inode *tmp_inode_new(mode_t_ mode) {
-    struct tmp_inode *node = malloc(sizeof(struct tmp_inode));
-    if (node == NULL)
-        return NULL;
-    refcount_init(node);
-    lock_init(&node->lock);
+struct tmp_inode {
+    unsigned refcount; // fs->lock
+    lock_t lock;
+    struct tmp_fs *fs;
+    struct statbuf stat; // lock; nlink also changes with fs->lock held
+    struct list links; // entries naming this inode (fs->lock)
 
-    node->stat = (struct statbuf) {};
-    static _Atomic ino_t next_inode = 1;
-    node->stat.inode = next_inode++;
-
-    node->stat.mode = mode;
-    node->stat.uid = current->euid;
-    node->stat.gid = current->egid;
-    if (S_ISREG(mode)) {
-        node->file_data = malloc(0);
-        if (node->file_data == NULL) {
-            free(node);
-            return NULL;
-        }
-    }
-    return node;
-}
-
-DEFINE_REFCOUNT_STATIC(tmp_inode)
-
-static void tmp_inode_cleanup(struct tmp_inode *inode) {
-    if (S_ISREG(inode->stat.mode)) {
-        free(inode->file_data);
-    }
-    free(inode);
-}
-
-// ===================================
-// ======== DIRECTORY ENTRIES ========
-// ===================================
-
-struct tmp_dirent {
-    char name[MAX_NAME + 1];
-    struct tmp_inode *inode;
-    unsigned long index;
-
-    struct tmp_dirent *parent;
+    // directories (fs->lock)
     struct list children;
     unsigned long next_index;
 
-    struct refcount refcount;
-    lock_t lock;
-    struct list dir;
+    // regular files (lock)
+    char *data;
+    size_t capacity;
+    int host_fd; // -1 until the file is first mapped
+
+    // symbolic links
+    char *target;
+
+    // FIFOs: the host FIFO exists once fifo_made is set (fs->lock)
+    bool fifo_made;
+
+    // flock (lock)
+    unsigned flock_shared;
+    bool flock_exclusive;
+    cond_t flock_cond;
+
+    // path of the last name, kept when the last name goes while the inode
+    // is still open, for getpath (fs->lock)
+    char *deleted_path;
 };
 
-DEFINE_REFCOUNT_STATIC(tmp_dirent)
+struct tmp_dirent {
+    char name[MAX_NAME + 1];
+    struct tmp_inode *dir;   // the directory holding this entry
+    struct tmp_inode *inode; // what it names
+    unsigned long index;     // position in the directory's listing
+    bool removed;
+    unsigned refcount; // fs->lock
+    struct list dir_link;   // in dir->children
+    struct list inode_link; // in inode->links
+};
 
-static void tmp_dirent_cleanup(struct tmp_dirent *dirent) {
-    list_remove(&dirent->dir); // TODO locking thinking emoji
-    tmp_inode_release(dirent->inode);
-    free(dirent);
-}
-
-static void tmp_dirent_init(struct tmp_dirent *dirent) {
-    refcount_init(dirent);
-    list_init(&dirent->children);
-    dirent->next_index = 0;
-    lock_init(&dirent->lock);
-}
-
-// Frees the child inode on failure, so you don't need to! But be careful you don't free it yourself.
-// In other words: Takes ownership of `child`
-static int tmpfs_dir_link(struct tmp_dirent *dir, const char *name, struct tmp_inode *child, struct tmp_dirent **dirent_out) {
-    if (!S_ISDIR(dir->inode->stat.mode)) {
-        tmp_inode_release(child);
-        return _ENOTDIR;
-    }
-    struct tmp_dirent *new_dirent = malloc(sizeof(struct tmp_dirent));
-    if (new_dirent == NULL) {
-        tmp_inode_release(child);
-        return _ENOMEM;
-    }
-
-    tmp_dirent_init(new_dirent);
-    strcpy(new_dirent->name, name);
-    new_dirent->inode = tmp_inode_retain(child);
-    new_dirent->index = dir->next_index++;
-    new_dirent->parent = tmp_dirent_retain(dir);
-    list_add_tail(&dir->children, &new_dirent->dir);
-
-    if (dirent_out)
-        *dirent_out = tmp_dirent_retain(new_dirent);
-    return 0;
-}
-
-static void tmpfs_fd_seekdir(struct fd *fd, struct tmp_dirent *dirent) {
-    if (dirent != NULL)
-        tmp_dirent_retain(dirent);
-    if (fd->tmpfs.dir_pos != NULL)
-        tmp_dirent_release(fd->tmpfs.dir_pos);
-    fd->tmpfs.dir_pos = dirent;
-}
-
-static struct tmp_dirent *tmpfs_dir_lookup(struct tmp_dirent *dir, const char *name) {
-    if (!S_ISDIR(dir->inode->stat.mode))
-        return ERR_PTR(_ENOTDIR);
-    struct tmp_dirent *dirent = NULL;
-    struct tmp_dirent *d;
-    list_for_each_entry(&dir->children, d, dir) {
-        if (d->inode == NULL)
-            continue;
-        if (strcmp(d->name, name) == 0) {
-            dirent = d;
-            break;
-        }
-    }
-    if (dirent == NULL)
-        return ERR_PTR(_ENOENT);
-    return tmp_dirent_retain(dirent);
-}
-
-// TODO: should this function even exist? can't tmpfs_dir_link check for existence?
-static int tmpfs_dir_lookup_existence(struct tmp_dirent *dir, const char *name) {
-    struct tmp_dirent *dirent = tmpfs_dir_lookup(dir, name);
-    if (dirent == ERR_PTR(_ENOENT))
-        return 0;
-    if (IS_ERR(dirent))
-        return PTR_ERR(dirent);
-    tmp_dirent_release(dirent);
-    return _EEXIST;
-}
-
-static struct tmp_dirent *__tmpfs_lookup(struct mount *mount, const char *path, bool parent, const char **filename_out) {
-    struct tmp_dirent *root = mount->data;
-    struct tmp_dirent *dirent = tmp_dirent_retain(root); // strong reference
-
-    char component[MAX_NAME + 1] = {};
-    int err = 0;
-    while (path_next_component(&path, component, &err)) {
-        if (parent && *path == '\0')
-            break;
-
-        lock(&dirent->lock);
-        struct tmp_dirent *child = tmpfs_dir_lookup(dirent, component);
-        unlock(&dirent->lock);
-
-        tmp_dirent_release(dirent);
-        if (IS_ERR(child))
-            return child;
-        dirent = child;
-    }
-
-    if (parent && filename_out)
-        *filename_out = path - strlen(component);
-
-    if (err < 0)
-        return ERR_PTR(err);
-    return dirent;
-}
-static struct tmp_dirent *tmpfs_lookup(struct mount *mount, const char *path) {
-    return __tmpfs_lookup(mount, path, false, NULL);
-}
-static struct tmp_dirent *tmpfs_lookup_parent(struct mount *mount, const char *path, const char **filename_out) {
-    if (strcmp(path, "/") == 0)
-        return NULL;
-    return __tmpfs_lookup(mount, path, true, filename_out);
-}
-
-static int tmpfs_file_resize(struct tmp_inode *file, size_t size) {
-    assert(S_ISREG(file->stat.mode));
-    size_t old_size = file->stat.size;
-    void *new_data = realloc(file->file_data, size);
-    if (new_data == NULL)
-        return _ENOMEM;
-    file->file_data = new_data;
-    file->stat.size = size;
-    memset((char *) file->file_data + old_size, 0, file->stat.size - old_size);
-    return 0;
-}
-
-// ========================
-// ======== FS OPS ========
-// ========================
+#define FLOCK_NONE 0
+#define FLOCK_SHARED 1
+#define FLOCK_EXCLUSIVE 2
 
 extern const struct fd_ops tmpfs_fdops;
 
-static int tmpfs_mount(struct mount *mount) {
-    struct tmp_inode *root_inode = tmp_inode_new(S_IFDIR | 0777);
-    if (root_inode == NULL)
-        return _ENOMEM;
-
-    struct tmp_dirent *root = malloc(sizeof(struct tmp_dirent));
-    if (root == NULL) {
-        free(root_inode);
-        return _ENOMEM;
-    }
-
-    tmp_dirent_init(root);
-    strcpy(root->name, "");
-    root->inode = root_inode;
-    root->parent = NULL;
-
-    mount->data = root;
-    return 0;
+static struct tmp_fs *tmp_fs_of(struct mount *mount) {
+    return mount->data;
 }
 
-// Frees the whole tree. Only called once nothing refers to the mount, so no
-// descriptor holds a directory entry or a position in a directory: every
-// reference left is the tree's own (parent to child and child to parent).
-static int tmpfs_umount(struct mount *mount) {
-    struct tmp_dirent *dirent = mount->data;
-    while (dirent != NULL) {
-        if (!list_empty(&dirent->children)) {
-            dirent = list_first_entry(&dirent->children, struct tmp_dirent, dir);
-            continue;
-        }
-        struct tmp_dirent *parent = dirent->parent;
-        if (parent != NULL)
-            list_remove(&dirent->dir);
-        if (dirent->inode != NULL)
-            tmp_inode_cleanup(dirent->inode);
-        free(dirent);
-        dirent = parent;
-    }
-    mount->data = NULL;
-    return 0;
+static void stat_set_now(dword_t *sec, dword_t *nsec) {
+    struct timespec now = timespec_now(CLOCK_REALTIME);
+    *sec = (dword_t) now.tv_sec;
+    *nsec = (dword_t) now.tv_nsec;
 }
 
-static struct fd *tmpfs_open(struct mount *mount, const char *path, int flags, int mode) {
-    struct tmp_dirent *dirent;
-    if (flags & O_CREAT_) {
-        // FIXME: will create a file when given a path that ends with a slash
-        const char *filename;
-        struct tmp_dirent *parent = tmpfs_lookup_parent(mount, path, &filename);
-        if (IS_ERR(parent))
-            return ERR_PTR(PTR_ERR(parent));
-        lock(&parent->lock);
-        int err = 0;
-
-        dirent = tmpfs_dir_lookup(parent, filename);
-        if (flags & O_EXCL_ && !IS_ERR(dirent)) {
-            err = _EEXIST;
-            goto out_creat;
-        }
-
-        if (dirent == ERR_PTR(_ENOENT)) {
-            struct tmp_inode *inode = tmp_inode_new(S_IFREG | mode);
-            if (inode == NULL) {
-                err = _ENOMEM;
-                goto out_creat;
-            }
-            err = tmpfs_dir_link(parent, filename, inode, &dirent);
-            tmp_inode_release(inode);
-            if (err < 0) {
-                goto out_creat;
-            }
-        }
-
-out_creat:
-        if (err < 0) {
-            tmp_dirent_release(dirent);
-            dirent = ERR_PTR(err);
-        }
-        unlock(&parent->lock);
-        tmp_dirent_release(parent);
-    } else {
-        dirent = tmpfs_lookup(mount, path);
-    }
-    if (IS_ERR(dirent))
-        return ERR_PTR(PTR_ERR(dirent));
-
-    struct fd *fd = fd_create(&tmpfs_fdops);
-    if (fd == NULL) {
-        tmp_dirent_release(dirent);
-        return ERR_PTR(_ENOMEM);
-    }
-    fd->tmpfs.dirent = dirent;
-
-    fd->tmpfs.dir_pos = NULL;
-    lock(&dirent->lock);
-    if (!list_empty(&dirent->children)) {
-        tmpfs_fd_seekdir(fd, list_first_entry(&dirent->children, struct tmp_dirent, dir));
-    }
-    unlock(&dirent->lock);
-    return fd;
+#define TOUCH_A 1
+#define TOUCH_M 2
+#define TOUCH_C 4
+// Caller holds inode->lock.
+static void inode_touch_locked(struct tmp_inode *inode, int which) {
+    if (which & TOUCH_A) stat_set_now(&inode->stat.atime, &inode->stat.atime_nsec);
+    if (which & TOUCH_M) stat_set_now(&inode->stat.mtime, &inode->stat.mtime_nsec);
+    if (which & TOUCH_C) stat_set_now(&inode->stat.ctime, &inode->stat.ctime_nsec);
 }
 
-static int tmpfs_stat(struct mount *mount, const char *path, struct statbuf *stat) {
-    struct tmp_dirent *dirent = tmpfs_lookup(mount, path);
-    if (IS_ERR(dirent))
-        return PTR_ERR(dirent);
-    struct tmp_inode *inode = dirent->inode;
+static void inode_touch(struct tmp_inode *inode, int which) {
     lock(&inode->lock);
-    *stat = dirent->inode->stat;
+    inode_touch_locked(inode, which);
     unlock(&inode->lock);
-    tmp_dirent_release(dirent);
-    return 0;
 }
 
-static int tmpfs_close(struct fd *fd) {
-    // shouldn't need locking as this is the last reference to the fd
-    tmp_dirent_release(fd->tmpfs.dirent);
-    fd->tmpfs.dirent = NULL;
-    return 0;
+static void inode_add_nlink(struct tmp_inode *inode, int delta) {
+    lock(&inode->lock);
+    inode->stat.nlink += delta;
+    inode_touch_locked(inode, TOUCH_C);
+    unlock(&inode->lock);
 }
 
-static int tmpfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
-    const char *filename;
-    struct tmp_dirent *parent = tmpfs_lookup_parent(mount, path, &filename);
-    if (IS_ERR(parent))
-        return PTR_ERR(parent);
-    lock(&parent->lock);
+static uint64_t size_blocks(uint64_t size) {
+    return (size + TMPFS_BLOCK - 1) / TMPFS_BLOCK;
+}
 
-    int err = tmpfs_dir_lookup_existence(parent, filename);
-    if (err < 0)
-        goto out;
+// ======== INODES ========
 
-    struct tmp_inode *inode = tmp_inode_new(S_IFDIR | mode);
-    err = _ENOMEM;
+// Caller holds fs->lock.
+static struct tmp_inode *inode_new(struct tmp_fs *fs, mode_t_ mode) {
+    if (fs->inodes >= fs->inode_limit)
+        return ERR_PTR(_ENOSPC);
+    struct tmp_inode *inode = calloc(1, sizeof(struct tmp_inode));
     if (inode == NULL)
-        goto out;
-
-    err = tmpfs_dir_link(parent, filename, inode, NULL);
-out:
-    unlock(&parent->lock);
-    tmp_dirent_release(parent);
-    return err;
+        return ERR_PTR(_ENOMEM);
+    inode->refcount = 0;
+    lock_init(&inode->lock);
+    cond_init(&inode->flock_cond);
+    inode->fs = fs;
+    list_init(&inode->links);
+    list_init(&inode->children);
+    inode->host_fd = -1;
+    static _Atomic ino_t next_inode = 1;
+    inode->stat.inode = next_inode++;
+    inode->stat.dev = fs->dev;
+    inode->stat.mode = mode;
+    inode->stat.nlink = S_ISDIR(mode) ? 2 : 1;
+    inode->stat.uid = current ? current->euid : 0;
+    inode->stat.gid = current ? current->egid : 0;
+    inode->stat.blksize = TMPFS_BLOCK;
+    if (S_ISDIR(mode))
+        inode->stat.size = 2 * BOGO_DIRENT_SIZE;
+    inode_touch_locked(inode, TOUCH_A | TOUCH_M | TOUCH_C);
+    fs->inodes++;
+    return inode;
 }
 
-// ========================
-// ======== FD OPS ========
-// ========================
-
-static struct tmp_inode *tmpfs_fd_inode(struct fd *fd) {
-    return fd->tmpfs.dirent->inode;
+static void inode_free(struct tmp_inode *inode) {
+    struct tmp_fs *fs = inode->fs;
+    if (S_ISREG(inode->stat.mode)) {
+        atomic_fetch_sub(&fs->blocks_used, size_blocks(inode->stat.size));
+        free(inode->data);
+        if (inode->host_fd >= 0)
+            close(inode->host_fd);
+    }
+    if (S_ISLNK(inode->stat.mode))
+        free(inode->target);
+    if (S_ISFIFO(inode->stat.mode) && inode->fifo_made && fs->fifo_dir != NULL) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/%llu", fs->fifo_dir, (unsigned long long) inode->stat.inode);
+        unlink(path);
+    }
+    free(inode->deleted_path);
+    cond_destroy(&inode->flock_cond);
+    fs->inodes--;
+    free(inode);
 }
 
-static int tmpfs_getpath(struct fd *fd, char *buf) {
-    struct tmp_dirent *dirent = fd->tmpfs.dirent;
-    struct tmp_dirent *root_dirent = fd->mount->data;
-    char *p = buf + MAX_PATH - 1;
+// Caller holds fs->lock.
+static struct tmp_inode *tmp_inode_get(struct tmp_inode *inode) {
+    inode->refcount++;
+    return inode;
+}
+
+// Caller holds fs->lock.
+static void tmp_inode_put(struct tmp_inode *inode) {
+    assert(inode->refcount > 0);
+    if (--inode->refcount == 0)
+        inode_free(inode);
+}
+
+// ======== DIRECTORY ENTRIES ========
+
+static void dirent_put(struct tmp_dirent *dirent) {
+    assert(dirent->refcount > 0);
+    if (--dirent->refcount > 0)
+        return;
+    assert(dirent->removed);
+    list_remove(&dirent->dir_link);
+    list_remove(&dirent->inode_link);
+    struct tmp_inode *inode = dirent->inode, *dir = dirent->dir;
+    free(dirent);
+    tmp_inode_put(inode);
+    tmp_inode_put(dir);
+}
+
+static struct tmp_dirent *dir_find(struct tmp_inode *dir, const char *name) {
+    struct tmp_dirent *d;
+    list_for_each_entry(&dir->children, d, dir_link) {
+        if (!d->removed && strcmp(d->name, name) == 0)
+            return d;
+    }
+    return NULL;
+}
+
+static bool dir_is_empty(struct tmp_inode *dir) {
+    struct tmp_dirent *d;
+    list_for_each_entry(&dir->children, d, dir_link) {
+        if (!d->removed)
+            return false;
+    }
+    return true;
+}
+
+// The live entry naming inode, or NULL (the root, or an unlinked inode).
+static struct tmp_dirent *inode_name(struct tmp_inode *inode) {
+    struct tmp_dirent *d;
+    list_for_each_entry(&inode->links, d, inode_link) {
+        if (!d->removed)
+            return d;
+    }
+    return NULL;
+}
+
+static void dir_size_add(struct tmp_inode *dir, int entries) {
+    lock(&dir->lock);
+    dir->stat.size += (qword_t) (entries * BOGO_DIRENT_SIZE);
+    inode_touch_locked(dir, TOUCH_M | TOUCH_C);
+    unlock(&dir->lock);
+}
+
+static struct tmp_dirent *dirent_new(const char *name) {
+    if (strlen(name) > MAX_NAME - 1)
+        return ERR_PTR(_ENAMETOOLONG);
+    struct tmp_dirent *d = calloc(1, sizeof(struct tmp_dirent));
+    if (d == NULL)
+        return ERR_PTR(_ENOMEM);
+    strcpy(d->name, name);
+    return d;
+}
+
+// Puts a new entry for inode into dir. Caller holds fs->lock and has checked
+// the name is free.
+static void dir_insert(struct tmp_inode *dir, struct tmp_dirent *d, struct tmp_inode *inode) {
+    d->dir = tmp_inode_get(dir);
+    d->inode = tmp_inode_get(inode);
+    d->index = dir->next_index++;
+    d->refcount = 1; // the namespace's
+    list_add_tail(&dir->children, &d->dir_link);
+    list_add_tail(&inode->links, &d->inode_link);
+    dir_size_add(dir, 1);
+}
+
+static int dir_link(struct tmp_inode *dir, const char *name, struct tmp_inode *inode) {
+    struct tmp_dirent *d = dirent_new(name);
+    if (IS_ERR(d))
+        return PTR_ERR(d);
+    dir_insert(dir, d, inode);
+    return 0;
+}
+
+static int build_path(struct tmp_fs *fs, struct tmp_inode *inode, char *buf, size_t size);
+
+// Takes an entry out of the namespace. Caller holds fs->lock.
+static void dir_unlink(struct tmp_dirent *d) {
+    struct tmp_inode *inode = d->inode;
+    bool is_dir = S_ISDIR(inode->stat.mode);
+    // The last name of an inode still in use (open, or the directory of a
+    // kept entry): remember where it was, for getpath and /proc/PID/fd.
+    if ((is_dir || inode->stat.nlink <= 1) && inode->refcount > 1 && inode->deleted_path == NULL) {
+        char path[MAX_PATH];
+        if (build_path(inode->fs, inode, path, sizeof(path)) == 0) {
+            size_t n = strlen(path);
+            if (n + sizeof(" (deleted)") <= sizeof(path)) {
+                strcpy(path + n, " (deleted)");
+                inode->deleted_path = strdup(path);
+            }
+        }
+    }
+    d->removed = true;
+    dir_size_add(d->dir, -1);
+    if (is_dir) {
+        inode_add_nlink(d->dir, -1);
+        lock(&inode->lock);
+        inode->stat.nlink = 0;
+        inode_touch_locked(inode, TOUCH_C);
+        unlock(&inode->lock);
+    } else {
+        inode_add_nlink(inode, -1);
+    }
+    dirent_put(d);
+}
+
+// ======== LOOKUP ========
+
+static bool inode_may(struct tmp_inode *inode, int check) {
+    lock(&inode->lock);
+    struct statbuf stat = inode->stat;
+    unlock(&inode->lock);
+    return access_check(&stat, check) == 0;
+}
+
+// Walks a normalized path ("" is the root). Caller holds fs->lock.
+static struct tmp_inode *walk(struct tmp_fs *fs, const char *path) {
+    struct tmp_inode *inode = fs->root;
+    char component[MAX_NAME + 1];
+    int err = 0;
+    while (path_next_component(&path, component, &err)) {
+        if (!S_ISDIR(inode->stat.mode))
+            return ERR_PTR(_ENOTDIR);
+        struct tmp_dirent *d = dir_find(inode, component);
+        if (d == NULL)
+            return ERR_PTR(_ENOENT);
+        inode = d->inode;
+    }
+    if (err < 0)
+        return ERR_PTR(err);
+    return inode;
+}
+
+// The directory holding the last component of path and that component.
+// Caller holds fs->lock. The root itself has no parent: EBUSY.
+static struct tmp_inode *walk_parent(struct tmp_fs *fs, const char *path, char *name) {
+    const char *slash = strrchr(path, '/');
+    if (slash == NULL || slash[1] == '\0')
+        return ERR_PTR(_EBUSY);
+    size_t len = strlen(slash + 1);
+    if (len > MAX_NAME - 1)
+        return ERR_PTR(_ENAMETOOLONG);
+    memcpy(name, slash + 1, len + 1);
+    char parent[MAX_PATH];
+    size_t plen = slash - path;
+    memcpy(parent, path, plen);
+    parent[plen] = '\0';
+    struct tmp_inode *dir = walk(fs, parent);
+    if (IS_ERR(dir))
+        return dir;
+    if (!S_ISDIR(dir->stat.mode))
+        return ERR_PTR(_ENOTDIR);
+    return dir;
+}
+
+// Path of inode inside the file system ("" for the root). Caller holds
+// fs->lock.
+static int build_path(struct tmp_fs *fs, struct tmp_inode *inode, char *buf, size_t size) {
+    char *p = buf + size - 1;
     *p = '\0';
-    while (dirent != root_dirent && dirent != NULL) {
-        size_t name_len = strlen(dirent->name);
-        p -= name_len + 1;
-        if (p < buf)
+    while (inode != fs->root) {
+        struct tmp_dirent *d = inode_name(inode);
+        if (d == NULL)
+            return _ENOENT;
+        size_t n = strlen(d->name);
+        if ((size_t) (p - buf) < n + 1)
             return _ENAMETOOLONG;
-        p[0] = '/';
-        memcpy(&p[1], dirent->name, name_len);
-        dirent = dirent->parent;
+        p -= n;
+        memcpy(p, d->name, n);
+        *--p = '/';
+        inode = d->dir;
     }
     memmove(buf, p, strlen(p) + 1);
     return 0;
 }
 
-static int tmpfs_fstat(struct fd *fd, struct statbuf *stat) {
-    struct tmp_inode *inode = tmpfs_fd_inode(fd);
-    lock(&inode->lock);
-    *stat = inode->stat;
-    unlock(&inode->lock);
+// Linux's sticky directory rule: in a directory with S_ISVTX only the owner
+// of the entry or of the directory (or root) may remove or rename it.
+static int sticky_check(struct tmp_inode *dir, struct tmp_inode *inode) {
+    if (!(dir->stat.mode & S_ISVTX) || superuser())
+        return 0;
+    if (current->euid == inode->stat.uid || current->euid == dir->stat.uid)
+        return 0;
+    return _EPERM;
+}
+
+// ======== REGULAR FILE DATA ========
+
+// Changes the size of a regular file. Caller holds inode->lock.
+static int file_resize_locked(struct tmp_inode *inode, uint64_t size) {
+    uint64_t old_size = inode->stat.size;
+    if (size == old_size)
+        return 0;
+    if (size > (uint64_t) LLONG_MAX / 2)
+        return _EFBIG;
+    struct tmp_fs *fs = inode->fs;
+    uint64_t old_blocks = size_blocks(old_size), new_blocks = size_blocks(size);
+    if (new_blocks > old_blocks) {
+        uint64_t grow = new_blocks - old_blocks;
+        uint64_t used = atomic_fetch_add(&fs->blocks_used, grow);
+        if (used + grow > fs->size_limit / TMPFS_BLOCK) {
+            atomic_fetch_sub(&fs->blocks_used, grow);
+            return _ENOSPC;
+        }
+    }
+    if (inode->host_fd >= 0) {
+        if (ftruncate(inode->host_fd, (off_t) size) < 0) {
+            int err = errno_map();
+            if (new_blocks > old_blocks)
+                atomic_fetch_sub(&fs->blocks_used, new_blocks - old_blocks);
+            return err;
+        }
+    } else if (size > inode->capacity) {
+        size_t capacity = inode->capacity + inode->capacity / 2;
+        if (capacity < size)
+            capacity = size;
+        if (capacity < 256)
+            capacity = 256;
+        char *data = realloc(inode->data, capacity);
+        if (data == NULL) {
+            if (new_blocks > old_blocks)
+                atomic_fetch_sub(&fs->blocks_used, new_blocks - old_blocks);
+            return _ENOMEM;
+        }
+        inode->data = data;
+        inode->capacity = capacity;
+    } else if (size == 0) {
+        free(inode->data);
+        inode->data = NULL;
+        inode->capacity = 0;
+    } else if (size < inode->capacity / 4 && inode->capacity > 65536) {
+        // Give back most of a buffer that shrank a lot; keep it on failure.
+        char *data = realloc(inode->data, size);
+        if (data != NULL) {
+            inode->data = data;
+            inode->capacity = size;
+        }
+    }
+    // Bytes past the old end read as zeros.
+    if (inode->host_fd < 0 && size > old_size)
+        memset(inode->data + old_size, 0, size - old_size);
+    if (new_blocks < old_blocks)
+        atomic_fetch_sub(&fs->blocks_used, old_blocks - new_blocks);
+    inode->stat.size = size;
+    inode->stat.blocks = new_blocks * (TMPFS_BLOCK / 512);
     return 0;
 }
 
-static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
-    ssize_t res;
-    struct tmp_inode *inode = tmpfs_fd_inode(fd);
-    lock(&inode->lock);
-    res = _EISDIR;
-    if (S_ISDIR(inode->stat.mode))
-        goto out;
-    assert(S_ISREG(inode->stat.mode));
-
-    if (bufsize > inode->stat.size - fd->offset) {
-        bufsize = inode->stat.size - fd->offset;
-        if (fd->offset >= inode->stat.size)
-            bufsize = 0;
+static ssize_t file_read_locked(struct tmp_inode *inode, void *buf, size_t bufsize, uint64_t off) {
+    if (off >= inode->stat.size)
+        return 0;
+    if (bufsize > inode->stat.size - off)
+        bufsize = inode->stat.size - off;
+    if (inode->host_fd < 0) {
+        memcpy(buf, inode->data + off, bufsize);
+        return bufsize;
     }
-    memcpy(buf, inode->file_data + fd->offset, bufsize);
-    fd->offset += bufsize;
-    res = bufsize;
+    size_t done = 0;
+    while (done < bufsize) {
+        ssize_t n = pread(inode->host_fd, (char *) buf + done, bufsize - done, (off_t) (off + done));
+        if (n < 0)
+            return done > 0 ? (ssize_t) done : errno_map();
+        if (n == 0)
+            break;
+        done += n;
+    }
+    return done;
+}
 
+static ssize_t file_write_locked(struct tmp_inode *inode, const void *buf, size_t bufsize, uint64_t off) {
+    if (bufsize == 0)
+        return 0;
+    if (off + bufsize < off || off + bufsize > (uint64_t) LLONG_MAX / 2)
+        return _EFBIG;
+    if (off + bufsize > inode->stat.size) {
+        int err = file_resize_locked(inode, off + bufsize);
+        if (err < 0)
+            return err;
+    }
+    if (inode->host_fd < 0) {
+        memcpy(inode->data + off, buf, bufsize);
+        return bufsize;
+    }
+    size_t done = 0;
+    while (done < bufsize) {
+        ssize_t n = pwrite(inode->host_fd, (const char *) buf + done, bufsize - done, (off_t) (off + done));
+        if (n < 0)
+            return done > 0 ? (ssize_t) done : errno_map();
+        done += n;
+    }
+    return done;
+}
+
+// Moves a file's data to a host shared-memory file, for mmap.
+static int file_make_host_locked(struct tmp_inode *inode) {
+    if (inode->host_fd >= 0)
+        return 0;
+    int host_fd = platform_create_shared_memory_fd(0);
+    if (host_fd < 0)
+        return errno_map();
+    size_t size = inode->stat.size, done = 0;
+    while (done < size) {
+        ssize_t n = pwrite(host_fd, inode->data + done, size - done, (off_t) done);
+        if (n < 0) {
+            int err = errno_map();
+            close(host_fd);
+            return err;
+        }
+        done += n;
+    }
+    if (ftruncate(host_fd, (off_t) size) < 0) {
+        int err = errno_map();
+        close(host_fd);
+        return err;
+    }
+    free(inode->data);
+    inode->data = NULL;
+    inode->capacity = 0;
+    inode->host_fd = host_fd;
+    return 0;
+}
+
+// ======== FIFOS ========
+
+// Caller holds fs->lock.
+static int fifo_host_path(struct tmp_inode *inode, char *path, size_t size) {
+    struct tmp_fs *fs = inode->fs;
+    if (fs->fifo_dir == NULL) {
+        const char *base = getenv("TMPDIR");
+        if (base == NULL || base[0] == '\0')
+            base = "/tmp";
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%s/termios-tmpfs-XXXXXX", base);
+        if (mkdtemp(dir) == NULL)
+            return errno_map();
+        fs->fifo_dir = strdup(dir);
+        if (fs->fifo_dir == NULL) {
+            rmdir(dir);
+            return _ENOMEM;
+        }
+    }
+    snprintf(path, size, "%s/%llu", fs->fifo_dir, (unsigned long long) inode->stat.inode);
+    if (!inode->fifo_made) {
+        if (mkfifo(path, 0600) < 0 && errno != EEXIST)
+            return errno_map();
+        inode->fifo_made = true;
+    }
+    return 0;
+}
+
+// ======== FS OPS ========
+
+// A size or count with an optional k, m, g or t suffix, or a percentage of
+// RAM ("50%"). Returns false if the text is not one.
+static bool parse_amount(const char *text, size_t len, uint64_t ram, bool percent_ok, uint64_t *out) {
+    char buf[32];
+    if (len == 0 || len >= sizeof(buf))
+        return false;
+    memcpy(buf, text, len);
+    buf[len] = '\0';
+    char *end;
+    unsigned long long value = strtoull(buf, &end, 0);
+    if (end == buf)
+        return false;
+    uint64_t scale = 1;
+    switch (*end) {
+    case '\0': break;
+    case 'k': case 'K': scale = 1ull << 10; end++; break;
+    case 'm': case 'M': scale = 1ull << 20; end++; break;
+    case 'g': case 'G': scale = 1ull << 30; end++; break;
+    case 't': case 'T': scale = 1ull << 40; end++; break;
+    case '%':
+        if (!percent_ok || value > 100)
+            return false;
+        *out = ram / 100 * value;
+        return end[1] == '\0';
+    default: return false;
+    }
+    if (*end != '\0' || (value != 0 && scale > UINT64_MAX / value))
+        return false;
+    *out = value * scale;
+    return true;
+}
+
+// The options Linux's tmpfs takes: size, nr_inodes, mode, uid and gid.
+// Others (such as those mount(8) leaves in the string) are ignored.
+static int parse_options(struct tmp_fs *fs, const char *info, uint64_t ram, struct tmp_inode *root) {
+    while (info != NULL && *info != '\0') {
+        size_t len = strcspn(info, ",");
+        const char *eq = memchr(info, '=', len);
+        if (eq != NULL) {
+            size_t key_len = eq - info, value_len = len - key_len - 1;
+            const char *value = eq + 1;
+            uint64_t amount;
+#define KEY(k) (key_len == strlen(k) && strncmp(info, k, key_len) == 0)
+            if (KEY("size")) {
+                if (!parse_amount(value, value_len, ram, true, &amount))
+                    return _EINVAL;
+                fs->size_limit = amount == 0 ? UINT64_MAX / 2 : amount;
+            } else if (KEY("nr_inodes")) {
+                if (!parse_amount(value, value_len, ram / TMPFS_BLOCK, true, &amount))
+                    return _EINVAL;
+                fs->inode_limit = amount == 0 ? UINT64_MAX : amount;
+            } else if (KEY("mode") || KEY("uid") || KEY("gid")) {
+                char buf[16];
+                if (value_len == 0 || value_len >= sizeof(buf))
+                    return _EINVAL;
+                memcpy(buf, value, value_len);
+                buf[value_len] = '\0';
+                char *end;
+                unsigned long number = strtoul(buf, &end, KEY("mode") ? 8 : 10);
+                if (*end != '\0')
+                    return _EINVAL;
+                if (KEY("mode"))
+                    root->stat.mode = S_IFDIR | (number & 07777);
+                else if (KEY("uid"))
+                    root->stat.uid = (uid_t_) number;
+                else
+                    root->stat.gid = (uid_t_) number;
+            }
+#undef KEY
+        }
+        info += len;
+        if (*info == ',')
+            info++;
+    }
+    return 0;
+}
+
+static int tmpfs_mount(struct mount *mount) {
+    struct tmp_fs *fs = calloc(1, sizeof(struct tmp_fs));
+    if (fs == NULL)
+        return _ENOMEM;
+    lock_init(&fs->lock);
+    fs->dev = dev_make(0, 0x100 + (mount->id & 0xfff));
+    struct platform_sysinfo info = platform_get_sysinfo();
+    uint64_t ram = info.totalram * (info.mem_unit ? info.mem_unit : 1);
+    if (ram == 0)
+        ram = 1ull << 32;
+    fs->size_limit = ram / 2;
+    fs->inode_limit = ram / TMPFS_BLOCK / 2;
+    struct tmp_inode *root = inode_new(fs, S_IFDIR | 01777);
+    if (IS_ERR(root)) {
+        free(fs);
+        return PTR_ERR(root);
+    }
+    fs->root = tmp_inode_get(root);
+    int err = parse_options(fs, mount->info, ram, root);
+    if (err < 0) {
+        tmp_inode_put(root);
+        free(fs);
+        return err;
+    }
+    mount->data = fs;
+    return 0;
+}
+
+// Frees the whole tree. Only called once nothing refers to the mount, so no
+// descriptor holds an inode or a directory position: every reference left is
+// the tree's own.
+static int tmpfs_umount(struct mount *mount) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    if (fs == NULL)
+        return 0;
+    lock(&fs->lock);
+    struct tmp_inode *dir = fs->root;
+    while (dir != NULL) {
+        if (!list_empty(&dir->children)) {
+            struct tmp_dirent *d = list_first_entry(&dir->children, struct tmp_dirent, dir_link);
+            struct tmp_inode *child = d->inode;
+            if (S_ISDIR(child->stat.mode) && !list_empty(&child->children)) {
+                dir = child;
+                continue;
+            }
+            d->removed = true;
+            d->refcount = 1;
+            dirent_put(d);
+            continue;
+        }
+        struct tmp_dirent *up = list_empty(&dir->links) ? NULL :
+            list_first_entry(&dir->links, struct tmp_dirent, inode_link);
+        dir = up != NULL ? up->dir : NULL;
+    }
+    tmp_inode_put(fs->root);
+    unlock(&fs->lock);
+    if (fs->fifo_dir != NULL) {
+        rmdir(fs->fifo_dir);
+        free(fs->fifo_dir);
+    }
+    free(fs);
+    mount->data = NULL;
+    return 0;
+}
+
+static int host_open_flags(int flags) {
+    int real = 0;
+    if (flags & O_WRONLY_) real |= O_WRONLY;
+    else if (flags & O_RDWR_) real |= O_RDWR;
+    else real |= O_RDONLY;
+    if (flags & O_NONBLOCK_) real |= O_NONBLOCK;
+    return real | O_CLOEXEC;
+}
+
+static struct fd *tmpfs_open(struct mount *mount, const char *path, int flags, int mode) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    struct fd *fd = fd_create(&tmpfs_fdops);
+    if (fd == NULL)
+        return ERR_PTR(_ENOMEM);
+    lock(&fs->lock);
+    struct tmp_inode *inode;
+    int err = 0;
+    if (flags & O_CREAT_) {
+        char name[MAX_NAME + 1];
+        struct tmp_inode *dir = walk_parent(fs, path, name);
+        if (dir == ERR_PTR(_EBUSY)) {
+            inode = fs->root; // the mount's root exists
+        } else if (IS_ERR(dir)) {
+            err = PTR_ERR(dir);
+            goto fail;
+        } else {
+            struct tmp_dirent *d = dir_find(dir, name);
+            inode = d ? d->inode : NULL;
+        }
+        if (inode != NULL && (flags & O_EXCL_)) {
+            err = _EEXIST;
+            goto fail;
+        }
+        if (inode == NULL) {
+            inode = inode_new(fs, S_IFREG | (mode & 07777));
+            if (IS_ERR(inode)) {
+                err = PTR_ERR(inode);
+                goto fail;
+            }
+            tmp_inode_get(inode);
+            err = dir_link(dir, name, inode);
+            tmp_inode_put(inode);
+            if (err < 0)
+                goto fail;
+        }
+    } else {
+        inode = walk(fs, path);
+        if (IS_ERR(inode)) {
+            err = PTR_ERR(inode);
+            goto fail;
+        }
+    }
+    tmp_inode_get(inode);
+    mode_t_ type = inode->stat.mode & S_IFMT;
+    if (type == S_IFREG && (flags & O_TRUNC_) && (flags & (O_WRONLY_ | O_RDWR_)) && !(flags & O_PATH_)) {
+        // Permission is checked by the caller after open; do it here first
+        // so that a refused open truncates nothing.
+        if (!inode_may(inode, AC_W)) {
+            err = _EACCES;
+            goto fail_inode;
+        }
+        lock(&inode->lock);
+        err = file_resize_locked(inode, 0);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        unlock(&inode->lock);
+        if (err < 0)
+            goto fail_inode;
+    }
+    char fifo_path[PATH_MAX];
+    bool open_fifo = type == S_IFIFO && !(flags & O_PATH_) && !(flags & O_DIRECTORY_);
+    if (open_fifo) {
+        err = fifo_host_path(inode, fifo_path, sizeof(fifo_path));
+        if (err < 0)
+            goto fail_inode;
+    }
+    fd->tmpfs.inode = inode;
+    fd->tmpfs.dir_pos = NULL;
+    fd->tmpfs.flock = FLOCK_NONE;
+    unlock(&fs->lock);
+
+    if (open_fifo) {
+        // Without the lock: opening a FIFO waits for the other end.
+        int host = open(fifo_path, host_open_flags(flags));
+        if (host < 0) {
+            err = errno_map();
+            lock(&fs->lock);
+            tmp_inode_put(inode);
+            unlock(&fs->lock);
+            free(fd);
+            return ERR_PTR(err);
+        }
+        fd->ops = &realfs_fdops;
+        fd->real_fd = host;
+        fd->dir = NULL;
+    }
+    return fd;
+
+fail_inode:
+    tmp_inode_put(inode);
+fail:
+    unlock(&fs->lock);
+    free(fd);
+    return ERR_PTR(err);
+}
+
+static void stat_copy(struct tmp_inode *inode, struct statbuf *stat) {
+    lock(&inode->lock);
+    *stat = inode->stat;
+    unlock(&inode->lock);
+    if (!S_ISREG(stat->mode))
+        stat->blocks = 0;
+}
+
+static int tmpfs_stat(struct mount *mount, const char *path, struct statbuf *stat) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    if (!IS_ERR(inode))
+        stat_copy(inode, stat);
+    unlock(&fs->lock);
+    return IS_ERR(inode) ? PTR_ERR(inode) : 0;
+}
+
+static int tmpfs_fstat(struct fd *fd, struct statbuf *stat) {
+    stat_copy(fd->tmpfs.inode, stat);
+    return 0;
+}
+
+static void flock_release(struct fd *fd);
+
+static int tmpfs_close(struct fd *fd) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (inode == NULL)
+        return 0;
+    flock_release(fd);
+    struct tmp_fs *fs = inode->fs;
+    lock(&fs->lock);
+    if (fd->tmpfs.dir_pos != NULL)
+        dirent_put(fd->tmpfs.dir_pos);
+    fd->tmpfs.dir_pos = NULL;
+    tmp_inode_put(inode);
+    fd->tmpfs.inode = NULL;
+    unlock(&fs->lock);
+    return 0;
+}
+
+// Makes a new inode at path. Caller has nothing locked.
+static int make_node(struct mount *mount, const char *path, mode_t_ mode, const char *target, dev_t_ rdev) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    char name[MAX_NAME + 1];
+    struct tmp_inode *dir = walk_parent(fs, path, name);
+    int err;
+    if (dir == ERR_PTR(_EBUSY)) {
+        err = _EEXIST;
+        goto out;
+    }
+    if (IS_ERR(dir)) {
+        err = PTR_ERR(dir);
+        goto out;
+    }
+    if (dir_find(dir, name) != NULL) {
+        err = _EEXIST;
+        goto out;
+    }
+    struct tmp_inode *inode = inode_new(fs, mode);
+    if (IS_ERR(inode)) {
+        err = PTR_ERR(inode);
+        goto out;
+    }
+    tmp_inode_get(inode);
+    inode->stat.rdev = rdev;
+    if (target != NULL) {
+        inode->target = strdup(target);
+        inode->stat.size = strlen(target);
+        if (inode->target == NULL) {
+            tmp_inode_put(inode);
+            err = _ENOMEM;
+            goto out;
+        }
+    }
+    // A directory set-group-ID passes its group, and for a new directory the
+    // bit itself, to what is made in it.
+    if (dir->stat.mode & S_ISGID) {
+        inode->stat.gid = dir->stat.gid;
+        if (S_ISDIR(mode))
+            inode->stat.mode |= S_ISGID;
+    }
+    err = dir_link(dir, name, inode);
+    if (err == 0 && S_ISDIR(mode))
+        inode_add_nlink(dir, 1);
+    tmp_inode_put(inode);
 out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
+    return make_node(mount, path, S_IFDIR | (mode & 07777), NULL, 0);
+}
+
+static int tmpfs_symlink(struct mount *mount, const char *target, const char *link) {
+    if (strlen(target) >= MAX_PATH)
+        return _ENAMETOOLONG;
+    return make_node(mount, link, S_IFLNK | 0777, target, 0);
+}
+
+static int tmpfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ dev) {
+    mode_t_ type = mode & S_IFMT;
+    if (type == 0)
+        type = S_IFREG;
+    switch (type) {
+    case S_IFREG: case S_IFIFO: case S_IFSOCK:
+        dev = 0;
+        break;
+    case S_IFCHR: case S_IFBLK:
+        break;
+    default:
+        return _EINVAL;
+    }
+    return make_node(mount, path, type | (mode & 07777), NULL, dev);
+}
+
+static ssize_t tmpfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    ssize_t res;
+    if (IS_ERR(inode)) {
+        res = PTR_ERR(inode);
+    } else if (!S_ISLNK(inode->stat.mode)) {
+        res = _EINVAL;
+    } else {
+        size_t n = strlen(inode->target);
+        if (n > bufsize)
+            n = bufsize;
+        memcpy(buf, inode->target, n);
+        res = n;
+    }
+    unlock(&fs->lock);
+    return res;
+}
+
+static int tmpfs_link(struct mount *mount, const char *src, const char *dst) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err;
+    struct tmp_inode *inode = walk(fs, src);
+    if (IS_ERR(inode)) {
+        err = PTR_ERR(inode);
+        goto out;
+    }
+    if (S_ISDIR(inode->stat.mode)) {
+        err = _EPERM;
+        goto out;
+    }
+    char name[MAX_NAME + 1];
+    struct tmp_inode *dir = walk_parent(fs, dst, name);
+    if (dir == ERR_PTR(_EBUSY)) {
+        err = _EEXIST;
+        goto out;
+    }
+    if (IS_ERR(dir)) {
+        err = PTR_ERR(dir);
+        goto out;
+    }
+    if (dir_find(dir, name) != NULL) {
+        err = _EEXIST;
+        goto out;
+    }
+    err = dir_link(dir, name, inode);
+    if (err == 0)
+        inode_add_nlink(inode, 1);
+out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_unlink(struct mount *mount, const char *path) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err;
+    char name[MAX_NAME + 1];
+    struct tmp_inode *dir = walk_parent(fs, path, name);
+    if (dir == ERR_PTR(_EBUSY)) {
+        err = _EISDIR;
+        goto out;
+    }
+    if (IS_ERR(dir)) {
+        err = PTR_ERR(dir);
+        goto out;
+    }
+    struct tmp_dirent *d = dir_find(dir, name);
+    if (d == NULL) {
+        err = _ENOENT;
+        goto out;
+    }
+    if (S_ISDIR(d->inode->stat.mode)) {
+        err = _EISDIR;
+        goto out;
+    }
+    if ((err = sticky_check(dir, d->inode)) < 0)
+        goto out;
+    dir_unlink(d);
+    err = 0;
+out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_rmdir(struct mount *mount, const char *path) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err;
+    char name[MAX_NAME + 1];
+    struct tmp_inode *dir = walk_parent(fs, path, name);
+    if (IS_ERR(dir)) {
+        err = PTR_ERR(dir);
+        goto out;
+    }
+    struct tmp_dirent *d = dir_find(dir, name);
+    if (d == NULL) {
+        err = _ENOENT;
+        goto out;
+    }
+    if (!S_ISDIR(d->inode->stat.mode)) {
+        err = _ENOTDIR;
+        goto out;
+    }
+    if (!dir_is_empty(d->inode)) {
+        err = _ENOTEMPTY;
+        goto out;
+    }
+    if ((err = sticky_check(dir, d->inode)) < 0)
+        goto out;
+    dir_unlink(d);
+    err = 0;
+out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_rename(struct mount *mount, const char *src, const char *dst) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    int err;
+    char src_name[MAX_NAME + 1], dst_name[MAX_NAME + 1];
+    struct tmp_inode *src_dir = walk_parent(fs, src, src_name);
+    if (IS_ERR(src_dir)) {
+        err = PTR_ERR(src_dir);
+        goto out;
+    }
+    struct tmp_dirent *from = dir_find(src_dir, src_name);
+    if (from == NULL) {
+        err = _ENOENT;
+        goto out;
+    }
+    struct tmp_inode *dst_dir = walk_parent(fs, dst, dst_name);
+    if (IS_ERR(dst_dir)) {
+        err = PTR_ERR(dst_dir);
+        goto out;
+    }
+    struct tmp_inode *inode = from->inode;
+    bool is_dir = S_ISDIR(inode->stat.mode);
+    struct tmp_dirent *to = dir_find(dst_dir, dst_name);
+    // Two names of one file: nothing to do.
+    if (to != NULL && to->inode == inode) {
+        err = 0;
+        goto out;
+    }
+    if (is_dir) {
+        // Not into itself or below it.
+        for (struct tmp_inode *p = dst_dir; p != fs->root; ) {
+            if (p == inode) {
+                err = _EINVAL;
+                goto out;
+            }
+            struct tmp_dirent *up = inode_name(p);
+            if (up == NULL)
+                break;
+            p = up->dir;
+        }
+    }
+    if (to != NULL) {
+        bool to_dir = S_ISDIR(to->inode->stat.mode);
+        if (is_dir && !to_dir) {
+            err = _ENOTDIR;
+            goto out;
+        }
+        if (!is_dir && to_dir) {
+            err = _EISDIR;
+            goto out;
+        }
+        if (to_dir && !dir_is_empty(to->inode)) {
+            err = _ENOTEMPTY;
+            goto out;
+        }
+        if ((err = sticky_check(dst_dir, to->inode)) < 0)
+            goto out;
+    }
+    if ((err = sticky_check(src_dir, inode)) < 0)
+        goto out;
+    // A directory that moves gets a new "..": it needs write permission on
+    // itself, as on Linux.
+    if (is_dir && src_dir != dst_dir && !inode_may(inode, AC_W)) {
+        err = _EACCES;
+        goto out;
+    }
+
+    // Allocate first: nothing can fail once the old target is gone.
+    struct tmp_dirent *entry = dirent_new(dst_name);
+    if (IS_ERR(entry)) {
+        err = PTR_ERR(entry);
+        goto out;
+    }
+    tmp_inode_get(inode);
+    if (to != NULL)
+        dir_unlink(to);
+    dir_insert(dst_dir, entry, inode);
+    // The old entry goes without changing link counts: the inode keeps the
+    // one the new entry took over.
+    from->removed = true;
+    dir_size_add(src_dir, -1);
+    dirent_put(from);
+    if (is_dir && src_dir != dst_dir) {
+        inode_add_nlink(src_dir, -1);
+        inode_add_nlink(dst_dir, 1);
+    }
+    inode_touch(inode, TOUCH_C);
+    tmp_inode_put(inode);
+    err = 0;
+out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int setattr_inode(struct tmp_inode *inode, struct attr attr, struct fd *fd) {
+    lock(&inode->lock);
+    int err = 0;
+    switch (attr.type) {
+    case attr_uid:
+    case attr_gid: {
+        uid_t_ *field = attr.type == attr_uid ? &inode->stat.uid : &inode->stat.gid;
+        uid_t_ value = attr.type == attr_uid ? attr.uid : attr.gid;
+        if (*field == value) {
+            inode_touch_locked(inode, TOUCH_C);
+            break;
+        }
+        // The owner may give the file to one of its groups; only root may
+        // do anything else.
+        if (!superuser() && !(attr.type == attr_gid && current->euid == inode->stat.uid &&
+                    (current->egid == value || current->gid == value))) {
+            err = _EPERM;
+            break;
+        }
+        *field = value;
+        if (!S_ISDIR(inode->stat.mode)) {
+            inode->stat.mode &= ~S_ISUID;
+            if (inode->stat.mode & S_IXGRP)
+                inode->stat.mode &= ~S_ISGID;
+        }
+        inode_touch_locked(inode, TOUCH_C);
+        break;
+    }
+    case attr_mode:
+        if (!superuser() && current->euid != inode->stat.uid) {
+            err = _EPERM;
+            break;
+        }
+        inode->stat.mode = (inode->stat.mode & S_IFMT) | (attr.mode & 07777);
+        inode_touch_locked(inode, TOUCH_C);
+        break;
+    case attr_size:
+        if (S_ISDIR(inode->stat.mode)) {
+            err = _EISDIR;
+            break;
+        }
+        if (!S_ISREG(inode->stat.mode) || attr.size < 0) {
+            err = _EINVAL;
+            break;
+        }
+        if (fd != NULL) {
+            if (!(fd->flags & (O_WRONLY_ | O_RDWR_))) {
+                err = _EINVAL;
+                break;
+            }
+        } else if (access_check(&inode->stat, AC_W) < 0) {
+            err = _EACCES;
+            break;
+        }
+        err = file_resize_locked(inode, (uint64_t) attr.size);
+        if (err == 0)
+            inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+        break;
+    }
+    unlock(&inode->lock);
+    return err;
+}
+
+static int tmpfs_setattr(struct mount *mount, const char *path, struct attr attr) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    int err = IS_ERR(inode) ? PTR_ERR(inode) : setattr_inode(inode, attr, NULL);
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_fsetattr(struct fd *fd, struct attr attr) {
+    return setattr_inode(fd->tmpfs.inode, attr, fd);
+}
+
+static void set_time(dword_t *sec, dword_t *nsec, struct timespec t) {
+    if (t.tv_nsec == UTIME_OMIT_)
+        return;
+    if (t.tv_nsec == UTIME_NOW_) {
+        stat_set_now(sec, nsec);
+        return;
+    }
+    *sec = (dword_t) t.tv_sec;
+    *nsec = (dword_t) t.tv_nsec;
+}
+
+static int tmpfs_utime(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    struct tmp_inode *inode = walk(fs, path);
+    int err = 0;
+    if (IS_ERR(inode)) {
+        err = PTR_ERR(inode);
+        goto out;
+    }
+    lock(&inode->lock);
+    // Setting times to now needs write access; any other time, ownership.
+    bool only_now = (atime.tv_nsec == UTIME_NOW_ || atime.tv_nsec == UTIME_OMIT_) &&
+        (mtime.tv_nsec == UTIME_NOW_ || mtime.tv_nsec == UTIME_OMIT_);
+    if (!superuser() && current->euid != inode->stat.uid &&
+            (!only_now || access_check(&inode->stat, AC_W) < 0)) {
+        err = only_now ? _EACCES : _EPERM;
+    } else if (atime.tv_nsec != UTIME_OMIT_ || mtime.tv_nsec != UTIME_OMIT_) {
+        set_time(&inode->stat.atime, &inode->stat.atime_nsec, atime);
+        set_time(&inode->stat.mtime, &inode->stat.mtime_nsec, mtime);
+        inode_touch_locked(inode, TOUCH_C);
+    }
+    unlock(&inode->lock);
+out:
+    unlock(&fs->lock);
+    return err;
+}
+
+static int tmpfs_statfs(struct mount *mount, struct statfsbuf *stat) {
+    struct tmp_fs *fs = tmp_fs_of(mount);
+    lock(&fs->lock);
+    uint64_t inodes = fs->inodes;
+    unlock(&fs->lock);
+    uint64_t blocks = fs->size_limit / TMPFS_BLOCK;
+    uint64_t used = atomic_load(&fs->blocks_used);
+    stat->type = TMPFS_MAGIC;
+    stat->bsize = TMPFS_BLOCK;
+    stat->frsize = TMPFS_BLOCK;
+    stat->blocks = blocks;
+    stat->bfree = stat->bavail = used < blocks ? blocks - used : 0;
+    stat->files = fs->inode_limit;
+    stat->ffree = inodes < fs->inode_limit ? fs->inode_limit - inodes : 0;
+    stat->namelen = MAX_NAME - 1;
+    stat->fsid = fs->dev;
+    return 0;
+}
+
+static int tmpfs_getpath(struct fd *fd, char *buf) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    struct tmp_fs *fs = inode->fs;
+    lock(&fs->lock);
+    int err = build_path(fs, inode, buf, MAX_PATH);
+    if (err == _ENOENT && inode->deleted_path != NULL) {
+        strcpy(buf, inode->deleted_path);
+        err = 0;
+    }
+    unlock(&fs->lock);
+    return err;
+}
+
+// ======== FLOCK ========
+
+static void flock_release(struct fd *fd) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (fd->tmpfs.flock == FLOCK_NONE)
+        return;
+    lock(&inode->lock);
+    if (fd->tmpfs.flock == FLOCK_SHARED)
+        inode->flock_shared--;
+    else
+        inode->flock_exclusive = false;
+    fd->tmpfs.flock = FLOCK_NONE;
+    notify(&inode->flock_cond);
+    unlock(&inode->lock);
+}
+
+// flock(2): locks belong to the open file description.
+static int tmpfs_flock(struct fd *fd, int operation) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    int want = operation & ~LOCK_NB_;
+    if (want == LOCK_UN_) {
+        flock_release(fd);
+        return 0;
+    }
+    if (want != LOCK_SH_ && want != LOCK_EX_)
+        return _EINVAL;
+    int mode = want == LOCK_SH_ ? FLOCK_SHARED : FLOCK_EXCLUSIVE;
+    lock(&inode->lock);
+    if (fd->tmpfs.flock == mode) {
+        unlock(&inode->lock);
+        return 0;
+    }
+    // Converting drops the old lock first, as Linux does.
+    if (fd->tmpfs.flock == FLOCK_SHARED)
+        inode->flock_shared--;
+    else if (fd->tmpfs.flock == FLOCK_EXCLUSIVE)
+        inode->flock_exclusive = false;
+    fd->tmpfs.flock = FLOCK_NONE;
+    notify(&inode->flock_cond);
+    int err = 0;
+    for (;;) {
+        bool busy = inode->flock_exclusive || (mode == FLOCK_EXCLUSIVE && inode->flock_shared > 0);
+        if (!busy)
+            break;
+        if (operation & LOCK_NB_) {
+            err = _EAGAIN; // EWOULDBLOCK
+            break;
+        }
+        err = wait_for(&inode->flock_cond, &inode->lock, NULL);
+        if (err < 0)
+            break;
+    }
+    if (err == 0) {
+        if (mode == FLOCK_SHARED)
+            inode->flock_shared++;
+        else
+            inode->flock_exclusive = true;
+        fd->tmpfs.flock = mode;
+    }
+    unlock(&inode->lock);
+    return err;
+}
+
+// ======== FD OPS ========
+
+static ssize_t tmpfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (S_ISDIR(inode->stat.mode))
+        return _EISDIR;
+    if (off < 0)
+        return _EINVAL;
+    lock(&inode->lock);
+    ssize_t res = file_read_locked(inode, buf, bufsize, (uint64_t) off);
+    unlock(&inode->lock);
+    return res;
+}
+
+static ssize_t tmpfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (S_ISDIR(inode->stat.mode))
+        return _EISDIR;
+    if (off < 0)
+        return _EINVAL;
+    lock(&inode->lock);
+    ssize_t res = file_write_locked(inode, buf, bufsize, (uint64_t) off);
+    if (res > 0)
+        inode_touch_locked(inode, TOUCH_M | TOUCH_C);
+    unlock(&inode->lock);
+    return res;
+}
+
+static ssize_t tmpfs_read(struct fd *fd, void *buf, size_t bufsize) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (S_ISDIR(inode->stat.mode))
+        return _EISDIR;
+    lock(&inode->lock);
+    ssize_t res = file_read_locked(inode, buf, bufsize, fd->offset);
+    if (res > 0)
+        fd->offset += res;
     unlock(&inode->lock);
     return res;
 }
 
 static ssize_t tmpfs_write(struct fd *fd, const void *buf, size_t bufsize) {
-    ssize_t res;
-    struct tmp_inode *inode = tmpfs_fd_inode(fd);
-    lock(&inode->lock);
-    res = _EISDIR;
+    struct tmp_inode *inode = fd->tmpfs.inode;
     if (S_ISDIR(inode->stat.mode))
-        goto out;
-    assert(S_ISREG(inode->stat.mode));
-
-    if (inode->stat.size < fd->offset + bufsize) {
-        res = tmpfs_file_resize(inode, fd->offset + bufsize);
-        if (res < 0)
-            goto out;
+        return _EISDIR;
+    lock(&inode->lock);
+    if (fd->flags & O_APPEND_)
+        fd->offset = inode->stat.size;
+    ssize_t res = file_write_locked(inode, buf, bufsize, fd->offset);
+    if (res > 0) {
+        fd->offset += res;
+        inode_touch_locked(inode, TOUCH_M | TOUCH_C);
     }
-    memcpy(inode->file_data + fd->offset, buf, bufsize);
-    fd->offset += bufsize;
-    res = bufsize;
-
-out:
     unlock(&inode->lock);
     return res;
 }
 
 static off_t_ tmpfs_lseek(struct fd *fd, off_t_ off, int whence) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
     qword_t size = 0;
     if (whence == LSEEK_END) {
-        struct tmp_inode *inode = tmpfs_fd_inode(fd);
         lock(&inode->lock);
         size = inode->stat.size;
         unlock(&inode->lock);
     }
-
+    if (whence == LSEEK_SET && off < 0)
+        return _EINVAL;
     int err = generic_seek(fd, off, whence, size);
     if (err < 0)
         return err;
-
     return fd->offset;
 }
 
+// Positions: 0 is ".", 1 is "..", and an entry with index i is at i + 2.
 static int tmpfs_readdir(struct fd *fd, struct dir_entry *entry) {
-    struct tmp_dirent *parent = fd->tmpfs.dirent;
-    int res = _ENOTDIR;
-    if (!S_ISDIR(parent->inode->stat.mode))
-        goto out;
-
+    struct tmp_inode *dir = fd->tmpfs.inode;
+    if (!S_ISDIR(dir->stat.mode))
+        return _ENOTDIR;
+    struct tmp_fs *fs = dir->fs;
     lock(&fd->lock);
-    lock(&parent->lock);
-    struct tmp_dirent *dirent = fd->tmpfs.dir_pos;
-    if (dirent == NULL) {
-        res = 0;
+    lock(&fs->lock);
+    int res = 0;
+    unsigned long pos = fd->offset;
+    if (pos < 2) {
+        struct tmp_inode *target = dir;
+        if (pos == 1 && dir != fs->root) {
+            struct tmp_dirent *up = inode_name(dir);
+            if (up != NULL)
+                target = up->dir;
+        }
+        entry->inode = target->stat.inode;
+        entry->type = DT_DIR;
+        strcpy(entry->name, pos == 0 ? "." : "..");
+        fd->offset = pos + 1;
+        res = 1;
         goto out;
     }
-    struct tmp_dirent *next_dirent = list_next_entry(dirent, dir);
-    if (&next_dirent->dir == &parent->children) // end of list
-        next_dirent = NULL;
-    tmpfs_fd_seekdir(fd, next_dirent);
-
-    entry->inode = dirent->inode->stat.inode;
-    entry->type = dirent_type_from_mode(dirent->inode->stat.mode);
-    strcpy(entry->name, dirent->name);
+    // Continue after the entry returned last when the position is still
+    // just after it; otherwise (a seek, a rewind) find the position.
+    struct tmp_dirent *d, *cursor = fd->tmpfs.dir_pos;
+    struct list *start;
+    if (cursor != NULL && cursor->index + 3 == pos)
+        start = cursor->dir_link.next;
+    else
+        start = dir->children.next;
+    struct tmp_dirent *found = NULL;
+    for (struct list *it = start; it != &dir->children; it = it->next) {
+        d = list_entry(it, struct tmp_dirent, dir_link);
+        if (d->removed || d->index + 2 < pos)
+            continue;
+        found = d;
+        break;
+    }
+    if (found == NULL)
+        goto out;
+    found->refcount++;
+    if (cursor != NULL)
+        dirent_put(cursor);
+    fd->tmpfs.dir_pos = found;
+    entry->inode = found->inode->stat.inode;
+    entry->type = dirent_type_from_mode(found->inode->stat.mode);
+    strcpy(entry->name, found->name);
+    fd->offset = found->index + 3;
     res = 1;
-
 out:
-    unlock(&parent->lock);
+    unlock(&fs->lock);
     unlock(&fd->lock);
     return res;
 }
 
-static unsigned long tmpfs_telldir(struct fd *fd) {
-    if (fd->tmpfs.dir_pos == NULL)
-        return (unsigned long) -1;
-    return fd->tmpfs.dir_pos->index;
+static int tmpfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off_t offset, int prot, int flags) {
+    struct tmp_inode *inode = fd->tmpfs.inode;
+    if (!S_ISREG(inode->stat.mode))
+        return _ENODEV;
+    lock(&inode->lock);
+    int err = file_make_host_locked(inode);
+    int host_fd = inode->host_fd;
+    unlock(&inode->lock);
+    if (err < 0)
+        return err;
+    // The host descriptor stays open as long as the inode, and the mapping
+    // holds this descriptor (do_mmap retains it), so the inode too.
+    struct fd host = {.real_fd = host_fd};
+    return realfs_mmap(&host, mem, start, pages, offset, prot, flags);
 }
 
-static void tmpfs_seekdir(struct fd *fd, unsigned long ptr) {
-    struct tmp_dirent *dir = fd->tmpfs.dirent;
-    lock(&dir->lock);
-    assert(S_ISDIR(dir->inode->stat.mode));
-    struct tmp_dirent *child;
-    list_for_each_entry(&dir->children, child, dir) {
-        if (child->index >= ptr)
-            break;
-    }
-    if (&child->dir == &dir->children)
-        child = NULL;
-    tmpfs_fd_seekdir(fd, child);
-    unlock(&dir->lock);
+static int tmpfs_fsync(struct fd *UNUSED(fd)) {
+    return 0;
 }
 
 const struct fs_ops tmpfs = {
-    .name = "tmpfs", .magic = 0x01021994,
+    .name = "tmpfs", .magic = TMPFS_MAGIC,
     .mount = tmpfs_mount,
     .umount = tmpfs_umount,
+    .statfs = tmpfs_statfs,
     .open = tmpfs_open,
+    .readlink = tmpfs_readlink,
+    .link = tmpfs_link,
+    .unlink = tmpfs_unlink,
+    .rmdir = tmpfs_rmdir,
+    .rename = tmpfs_rename,
+    .symlink = tmpfs_symlink,
+    .mknod = tmpfs_mknod,
+    .mkdir = tmpfs_mkdir,
     .close = tmpfs_close,
     .stat = tmpfs_stat,
     .fstat = tmpfs_fstat,
+    .setattr = tmpfs_setattr,
+    .fsetattr = tmpfs_fsetattr,
+    .utime = tmpfs_utime,
     .getpath = tmpfs_getpath,
-    .mkdir = tmpfs_mkdir,
+    .flock = tmpfs_flock,
 };
 
 const struct fd_ops tmpfs_fdops = {
     .read = tmpfs_read,
     .write = tmpfs_write,
+    .pread = tmpfs_pread,
+    .pwrite = tmpfs_pwrite,
     .lseek = tmpfs_lseek,
     .readdir = tmpfs_readdir,
-    .telldir = tmpfs_telldir,
-    .seekdir = tmpfs_seekdir,
+    .mmap = tmpfs_mmap,
+    .fsync = tmpfs_fsync,
 };

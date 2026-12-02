@@ -111,8 +111,9 @@ struct fd {
             int num;
         } devpts;
         struct {
-            struct tmp_dirent *dirent;
-            struct tmp_dirent *dir_pos;
+            struct tmp_inode *inode;
+            struct tmp_dirent *dir_pos; // last entry read (fs/tmp.c)
+            int flock;
         } tmpfs;
         void *fs_data;
     };
