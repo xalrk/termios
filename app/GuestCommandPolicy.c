@@ -23,6 +23,9 @@ static const char *const web_actions[] = {
 
 static const char *const clipboard_actions[] = {"get", "set", "types", NULL};
 static const char *const download_actions[] = {"--list", "--collect", "--forget", NULL};
+// create, policy, delete and forget-host ask for ssh.key; list and public
+// print public keys.
+static const char *const ssh_key_actions[] = {"create", "list", "public", "policy", "delete", "forget-host", NULL};
 
 static const struct guest_command_rule rules[] = {
     NONE("termios"),
@@ -70,6 +73,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("mounts", GUEST_CAP_FILES_MOUNT),
     DISPATCH("export", GUEST_CAP_FILES_EXPORT),
     DISPATCH("quicklook", GUEST_CAP_QUICKLOOK),
+    ACTIONS("ssh-key", ssh_key_actions),
     {NULL, GUEST_CHECK_NONE, GUEST_CAP_COUNT, false, NULL},
 };
 

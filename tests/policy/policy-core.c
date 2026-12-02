@@ -60,6 +60,7 @@ static void test_table(void) {
         {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
+        {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -158,6 +159,102 @@ static void test_defaults(void) {
     CHECK(decide(GUEST_CAP_DEVICE_SERVICES, "", 0).verdict == GUEST_VERDICT_DENY);
     CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
     reset();
+    // Requests made for one program (the host bus) cool down and rate-limit
+    // per program: one program's denials and prompts never hold back
+    // another's, and the commands' own bucket is untouched; a shared backstop
+    // still bounds all of them together.
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK));
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:1", 0).verdict ==
+            GUEST_VERDICT_PROMPT);
+    guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", "bus:1", false, true, GUEST_ANSWER_DENY, 0);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:1", 1).reason ==
+            GUEST_REASON_COOLDOWN);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:2", 1).verdict ==
+            GUEST_VERDICT_PROMPT);
+    CHECK(decide(GUEST_CAP_SSH_SIGN, "", 1).verdict == GUEST_VERDICT_PROMPT);
+    guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", "bus:3", false, true, GUEST_ANSWER_TIMEOUT, 1);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:3", 2).reason ==
+            GUEST_REASON_COOLDOWN);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:3",
+            2 + GUEST_PROMPT_COOLDOWN_SECONDS).verdict == GUEST_VERDICT_PROMPT);
+    // Three prompts use up bus:1's own bucket.
+    for (int i = 0; i < 3; i++)
+        guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", "bus:1", true, true, GUEST_ANSWER_ONCE, 40);
+    struct guest_decision limited = guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:1", 40);
+    CHECK(limited.reason == GUEST_REASON_PROMPT_LIMIT && limited.retry_after > 0);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:2", 40).verdict ==
+            GUEST_VERDICT_PROMPT);
+    CHECK(decide(GUEST_CAP_SSH_SIGN, "", 40).verdict == GUEST_VERDICT_PROMPT);
+    // The backstop: many programs at once still stop at its burst.
+    for (int i = 0; i < 20; i++) {
+        char id[32];
+        snprintf(id, sizeof(id), "bus:%d", 100 + i);
+        guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", id, true, true, GUEST_ANSWER_ONCE, 50);
+    }
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "bus:999", 50).reason ==
+            GUEST_REASON_PROMPT_LIMIT);
+    CHECK(decide(GUEST_CAP_SSH_SIGN, "", 50).verdict == GUEST_VERDICT_PROMPT);
+    // The backstop's last token is kept for a program that has not prompted
+    // recently: many programs that just prompted stop one short of it.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK));
+    for (int i = 0; i < 9; i++) {
+        char id[32];
+        snprintf(id, sizeof(id), "exe:/tmp/flood%d", i);
+        guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", id, true, true, GUEST_ANSWER_ONCE, 100);
+    }
+    // One token left: refused to a program that prompted in the last minute,
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "exe:/tmp/flood0", 100).reason ==
+            GUEST_REASON_PROMPT_LIMIT);
+    // given to one that has not.
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "exe:/usr/bin/ssh", 100).verdict ==
+            GUEST_VERDICT_PROMPT);
+    // The flood case: one program's many connections share its id, so after
+    // its own three prompts it waits, and another program still prompts.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK));
+    for (int i = 0; i < 30; i++) {
+        struct guest_decision d = guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "",
+                "exe:/tmp/flood", 200);
+        if (d.verdict == GUEST_VERDICT_PROMPT)
+            guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", "exe:/tmp/flood", true, true,
+                    GUEST_ANSWER_ONCE, 200);
+    }
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", "exe:/tmp/flood", 200).reason ==
+            GUEST_REASON_PROMPT_LIMIT);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "",
+            "exe:/usr/local/libexec/termios-bus/termios-ssh-agent", 200).verdict == GUEST_VERDICT_PROMPT);
+    // An id too long for the table is refused, not truncated into another's.
+    char long_id[GUEST_REQUESTER_MAX + 1];
+    memset(long_id, 'x', GUEST_REQUESTER_MAX);
+    long_id[GUEST_REQUESTER_MAX] = 0;
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_SSH_SIGN, "", long_id, 60).reason ==
+            GUEST_REASON_INVALID);
+    reset();
+    // The SSH agent: signing and key changes are off by default, can only be
+    // raised to ask (never session or always), raising them needs
+    // authentication, key changes need it at every use, and safe mode turns
+    // both off again.
+    for (int i = 0; i < 2; i++) {
+        enum guest_capability cap = i == 0 ? GUEST_CAP_SSH_SIGN : GUEST_CAP_SSH_KEY;
+        const struct guest_capability_info *info = guest_capability_get(cap);
+        CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && !info->offer_session);
+        expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_SESSION));
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_ALWAYS));
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, cap, GUEST_LEVEL_ASK));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        CHECK(!guest_policy_change_needs_auth(&policy, &before));
+        struct guest_decision asked = decide(cap, "", 0);
+        CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK && !asked.offer_session);
+        CHECK(asked.needs_auth == (cap == GUEST_CAP_SSH_KEY));
+        policy.safe_mode = true;
+        expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        reset();
+    }
     expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_DENY, GUEST_REASON_NOT_LISTED);
     expect(GUEST_CAP_SHORTCUT, "Backup", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
     CHECK(!decide(GUEST_CAP_SHORTCUT, "Backup", 0).offer_session);

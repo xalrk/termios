@@ -71,6 +71,9 @@ enum guest_capability {
     // A switch for the kernel's socket policy: guest connections to the
     // phone's own device services (fs/net_policy.h). Never asked at a request.
     GUEST_CAP_DEVICE_SERVICES,
+    // Host bus SSH agent (docs/HOST_BUS.md): never session or always.
+    GUEST_CAP_SSH_SIGN,
+    GUEST_CAP_SSH_KEY,
     GUEST_CAP_COUNT,
 };
 
@@ -191,10 +194,35 @@ struct guest_session_grant {
     char key[GUEST_POLICY_KEY_MAX];
 };
 
+// Requests made for one guest program by an app service (the host bus) name
+// it with a requester id. Its cooldowns and its prompt rate are its own, so
+// one program's denials and prompts never hold back another's prompts; a
+// shared, more generous bucket for all such programs remains as a backstop,
+// whose last token is kept for a program that has not prompted recently.
+// The host bus names a program by its executable path, so the forks and
+// connections of one program share one id.
+// Requests with requester "" (the guest commands) use the session's own
+// bucket and cooldowns, as before.
+#define GUEST_REQUESTER_MAX 272 // "exe:" and an executable path of up to 255 bytes
+#define GUEST_SESSION_REQUESTERS 32
+#define GUEST_REQUESTER_PROMPT_RATE (1.0 / 10.0)
+#define GUEST_REQUESTER_PROMPT_BURST 3.0
+#define GUEST_BACKSTOP_PROMPT_RATE (1.0 / 2.0)
+#define GUEST_BACKSTOP_PROMPT_BURST 10.0
+// A requester that prompted within this many seconds cannot take the
+// backstop's last token: it is kept for one that has not.
+#define GUEST_REQUESTER_RECENT_SECONDS 60.0
+
 struct guest_cooldown {
     uint8_t capability;
     char key[GUEST_POLICY_KEY_MAX];
+    char requester[GUEST_REQUESTER_MAX];
     double until;
+};
+
+struct guest_requester_bucket {
+    char id[GUEST_REQUESTER_MAX];
+    struct guest_bucket prompts;
 };
 
 struct guest_session {
@@ -205,6 +233,9 @@ struct guest_session {
     struct guest_cooldown cooldowns[GUEST_SESSION_COOLDOWNS];
     struct guest_bucket buckets[GUEST_CAP_COUNT];
     struct guest_bucket prompts;
+    unsigned requester_next;
+    struct guest_requester_bucket requesters[GUEST_SESSION_REQUESTERS];
+    struct guest_bucket backstop;
     unsigned dialogs_open;
     double dialog_cancels[GUEST_DIALOG_CANCELS];
     unsigned dialog_cancel_next;
@@ -257,6 +288,11 @@ struct guest_decision {
 // monotonic clock.
 struct guest_decision guest_policy_decide(const struct guest_policy *policy, const struct guest_session *session,
         enum guest_capability capability, const char *key, double now);
+// The same for a request made for the program requester names (see
+// GUEST_REQUESTER_MAX); "" or NULL is guest_policy_decide. An id longer than
+// GUEST_REQUESTER_MAX - 1 is invalid.
+struct guest_decision guest_policy_decide_for(const struct guest_policy *policy, const struct guest_session *session,
+        enum guest_capability capability, const char *key, const char *requester, double now);
 
 enum guest_answer {
     GUEST_ANSWER_DENY,
@@ -276,6 +312,8 @@ const char *guest_answer_text(enum guest_answer answer);
 // that needed no prompt (answer is ignored then).
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
         bool allowed, bool prompted, enum guest_answer answer, double now);
+void guest_session_record_for(struct guest_session *session, enum guest_capability capability, const char *key,
+        const char *requester, bool allowed, bool prompted, enum guest_answer answer, double now);
 
 // Dialogs: one at a time, and a pause after repeated cancels.
 void guest_session_dialog_begin(struct guest_session *session);

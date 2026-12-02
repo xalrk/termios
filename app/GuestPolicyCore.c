@@ -165,6 +165,18 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "file could then do what a development tool on a computer can, such as installing apps or attaching a "
         "debugger.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
+    // The host bus SSH agent (docs/HOST_BUS.md). Off until the user turns
+    // them on, with authentication; never session or always, since Face ID is
+    // passive and the tap on Allow is the consent for each signature.
+    [GUEST_CAP_SSH_SIGN] = {"ssh.sign", "ssh", "Sign in with SSH keys",
+        "Programs ask to sign in to servers, or sign commits, with an SSH key kept in the Secure Enclave. "
+        "Each signature asks here, then needs Face ID, Touch ID or the passcode, unless the key's own "
+        "approval window is open. A program allowed to sign can log in to every server that trusts the key.",
+        GUEST_LEVEL_OFF, OFF_ASK, .flash = true},
+    [GUEST_CAP_SSH_KEY] = {"ssh.key", "ssh", "Manage SSH keys",
+        "Programs create SSH keys in the Secure Enclave, change how often a key asks, or delete a key, "
+        "which cannot be undone.",
+        GUEST_LEVEL_OFF, OFF_ASK, .auth_every_use = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};
@@ -498,13 +510,46 @@ static void bucket_take(struct guest_bucket *bucket, double rate, double burst, 
 }
 
 static bool cooling_down(const struct guest_session *session, enum guest_capability capability,
-        const char *key, double now) {
+        const char *key, const char *requester, double now) {
     for (unsigned i = 0; i < GUEST_SESSION_COOLDOWNS; i++) {
         const struct guest_cooldown *cooldown = &session->cooldowns[i];
-        if (cooldown->until > now && cooldown->capability == capability && strcmp(cooldown->key, key) == 0)
+        if (cooldown->until > now && cooldown->capability == capability && strcmp(cooldown->key, key) == 0 &&
+                strcmp(cooldown->requester, requester) == 0)
             return true;
     }
     return false;
+}
+
+static const struct guest_requester_bucket *requester_find(const struct guest_session *session, const char *id) {
+    for (unsigned i = 0; i < GUEST_SESSION_REQUESTERS; i++) {
+        if (session->requesters[i].id[0] != '\0' && strcmp(session->requesters[i].id, id) == 0)
+            return &session->requesters[i];
+    }
+    return NULL;
+}
+
+// The prompt tokens left for a request, and the rate that refills the
+// tighter bucket.
+static double prompt_tokens_for(const struct guest_session *session, const char *requester, double now,
+        double *rate) {
+    if (requester[0] == '\0') {
+        *rate = PROMPT_RATE;
+        return bucket_tokens(&session->prompts, PROMPT_RATE, PROMPT_BURST, now);
+    }
+    const struct guest_requester_bucket *own = requester_find(session, requester);
+    double mine = own != NULL ? bucket_tokens(&own->prompts, GUEST_REQUESTER_PROMPT_RATE,
+            GUEST_REQUESTER_PROMPT_BURST, now) : GUEST_REQUESTER_PROMPT_BURST;
+    double shared = bucket_tokens(&session->backstop, GUEST_BACKSTOP_PROMPT_RATE, GUEST_BACKSTOP_PROMPT_BURST, now);
+    // The last shared token is kept for a requester that has not prompted
+    // within GUEST_REQUESTER_RECENT_SECONDS.
+    if (own != NULL && own->prompts.started && now - own->prompts.updated < GUEST_REQUESTER_RECENT_SECONDS)
+        shared -= 1;
+    if ((1 - mine) / GUEST_REQUESTER_PROMPT_RATE >= (1 - shared) / GUEST_BACKSTOP_PROMPT_RATE) {
+        *rate = GUEST_REQUESTER_PROMPT_RATE;
+        return mine;
+    }
+    *rate = GUEST_BACKSTOP_PROMPT_RATE;
+    return shared;
 }
 
 static struct guest_decision verdict(enum guest_verdict result, enum guest_reason reason) {
@@ -513,8 +558,15 @@ static struct guest_decision verdict(enum guest_verdict result, enum guest_reaso
 
 struct guest_decision guest_policy_decide(const struct guest_policy *policy, const struct guest_session *session,
         enum guest_capability capability, const char *key, double now) {
+    return guest_policy_decide_for(policy, session, capability, key, "", now);
+}
+
+struct guest_decision guest_policy_decide_for(const struct guest_policy *policy, const struct guest_session *session,
+        enum guest_capability capability, const char *key, const char *requester, double now) {
     const struct guest_capability_info *info = guest_capability_get(capability);
-    if (info == NULL || key == NULL || strlen(key) >= GUEST_POLICY_KEY_MAX)
+    if (requester == NULL)
+        requester = "";
+    if (info == NULL || key == NULL || strlen(key) >= GUEST_POLICY_KEY_MAX || strlen(requester) >= GUEST_REQUESTER_MAX)
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_INVALID);
     if ((info->key_kind == GUEST_KEY_NONE) != (key[0] == '\0'))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_INVALID);
@@ -567,12 +619,13 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
         decision.needs_auth = false;
         return decision;
     }
-    if (cooling_down(session, capability, key, now))
+    if (cooling_down(session, capability, key, requester, now))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
-    double prompt_tokens = bucket_tokens(&session->prompts, PROMPT_RATE, PROMPT_BURST, now);
+    double prompt_rate;
+    double prompt_tokens = prompt_tokens_for(session, requester, now, &prompt_rate);
     if (prompt_tokens < 1) {
         struct guest_decision limited = verdict(GUEST_VERDICT_DENY, GUEST_REASON_PROMPT_LIMIT);
-        limited.retry_after = (1 - prompt_tokens) / PROMPT_RATE;
+        limited.retry_after = (1 - prompt_tokens) / prompt_rate;
         return limited;
     }
     decision.verdict = GUEST_VERDICT_PROMPT;
@@ -585,11 +638,29 @@ struct guest_decision guest_policy_decide(const struct guest_policy *policy, con
 
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
         bool allowed, bool prompted, enum guest_answer answer, double now) {
+    guest_session_record_for(session, capability, key, "", allowed, prompted, answer, now);
+}
+
+void guest_session_record_for(struct guest_session *session, enum guest_capability capability, const char *key,
+        const char *requester, bool allowed, bool prompted, enum guest_answer answer, double now) {
     const struct guest_capability_info *info = guest_capability_get(capability);
-    if (info == NULL || key == NULL)
+    if (requester == NULL)
+        requester = "";
+    if (info == NULL || key == NULL || strlen(requester) >= GUEST_REQUESTER_MAX)
         return;
-    if (prompted)
+    if (prompted && requester[0] == '\0') {
         bucket_take(&session->prompts, PROMPT_RATE, PROMPT_BURST, now);
+    } else if (prompted) {
+        struct guest_requester_bucket *own = (struct guest_requester_bucket *) requester_find(session, requester);
+        if (own == NULL) {
+            own = &session->requesters[session->requester_next];
+            session->requester_next = (session->requester_next + 1) % GUEST_SESSION_REQUESTERS;
+            memset(own, 0, sizeof(*own));
+            strcpy(own->id, requester);
+        }
+        bucket_take(&own->prompts, GUEST_REQUESTER_PROMPT_RATE, GUEST_REQUESTER_PROMPT_BURST, now);
+        bucket_take(&session->backstop, GUEST_BACKSTOP_PROMPT_RATE, GUEST_BACKSTOP_PROMPT_BURST, now);
+    }
     if (allowed) {
         if (info->rate > 0)
             bucket_take(&session->buckets[capability], info->rate, info->burst, now);
@@ -603,6 +674,7 @@ void guest_session_record(struct guest_session *session, enum guest_capability c
         session->cooldown_next = (session->cooldown_next + 1) % GUEST_SESSION_COOLDOWNS;
         cooldown->capability = (uint8_t) capability;
         strcpy(cooldown->key, key);
+        strcpy(cooldown->requester, requester);
         cooldown->until = now + GUEST_PROMPT_COOLDOWN_SECONDS;
     }
 }

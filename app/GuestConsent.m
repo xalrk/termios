@@ -515,7 +515,7 @@ static NSString *detail_text(const struct guest_prompt *prompt) {
 // Also cancelled by a fatal signal to a process whose request came from a
 // device open (open(2) has no cancellation token).
 static bool request_cancelled(void) {
-    if (guest_cancelled())
+    if (guest_cancelled() || guest_policy_requester_gone())
         return true;
     struct task *task = current;
     if (task == NULL)

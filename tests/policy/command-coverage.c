@@ -300,6 +300,8 @@ int main(int argc, char **argv) {
         // and the Vision setting stop it.
         {"convert-image", {"--png", "in.heic", "out.png"}, GUEST_CAP_VISION},
         {"diff", {"-"}, GUEST_CAP_PREVIEW_LOOPBACK},
+        {"ssh-key", {"create", "github"}, GUEST_CAP_COUNT},                          // handler-checked
+        {"ssh-key", {"list"}, GUEST_CAP_COUNT},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char *args[8] = {(char *) cases[i].command};

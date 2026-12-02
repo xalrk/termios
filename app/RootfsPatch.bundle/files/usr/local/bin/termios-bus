@@ -1,0 +1,26 @@
+#!/bin/sh
+# Termios-managed: the host bus client (docs/HOST_BUS.md). Runs the compiled
+# client from /usr/local/libexec/termios-bus when it was built from the
+# sources this Termios installed (a hash of them is kept beside it), building
+# it first when a C compiler is installed; without one, list and call use the
+# shell client.
+src=/usr/local/src/termios-bus
+lib=/usr/local/libexec/termios-bus
+bin=$lib/termios-bus
+want=$(cat "$src/termios-bus.c" "$src/termios-ssh-agent.c" "$src/termios_bus.h" 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$lib/sources.sha256" 2>/dev/null)" != "$want" ] && command -v cc >/dev/null 2>&1; then
+    termios-bus-build >&2 || true
+fi
+current=no
+[ -x "$bin" ] && [ "$(cat "$lib/sources.sha256" 2>/dev/null)" = "$want" ] && current=yes
+[ $current = yes ] && exec "$bin" "$@"
+case "${1:-}" in
+    list|call)
+        [ "${2:-}" = -b ] || exec /bin/sh /usr/local/share/termios-bus/termios-bus.sh "$@" ;;
+esac
+if [ -x "$bin" ]; then
+    echo "termios bus: the built client is older than the sources Termios installed; rebuild it with: termios bus-build" >&2
+else
+    echo "termios bus: this needs the compiled client: apk add build-base && termios bus-build" >&2
+fi
+exit 69

@@ -29,7 +29,7 @@ EV=$(realpath "$EV")
 ALPINE_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz
 ALPINE_SHA256=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
 DEFS=(-D_GNU_SOURCE -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1)
-CFLAGS=(-O1 -g -Wall -Wextra -Werror -pthread -I"$PROJECT")
+CFLAGS=(-O1 -g -Wall -Wextra -Werror -pthread -I"$PROJECT" -I"$PROJECT/app")
 
 native() {
     local out=$WORK/native stubs=$WORK/native/stubinc
@@ -42,17 +42,40 @@ native() {
     for t in unit fuzz; do
         "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/$t.c" -o "$out/$t"
     done
-    "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/agent-proto.c" \
-        "$HERE/agent-unit.c" -o "$out/agent-unit"
+    "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$PROJECT/app/HostBusAgentProto.c" \
+        "$HERE/agent-service.c" "$PROJECT/app/HostBusCore.c" "$HERE/agent-unit.c" -o "$out/agent-unit"
     timeout -k 5 120 "$out/unit" | tee "$EV/native-unit.log"
     grep -q '^hostbus-unit-ok' "$EV/native-unit.log"
     timeout -k 5 60 "$out/agent-unit" | tee "$EV/native-agent-unit.log"
     grep -q '^hostbus-agent-unit-ok' "$EV/native-agent-unit.log"
+    # App-side pure code; fingerprints are also checked against ssh-keygen.
+    # GuestPolicyCore.c's table uses designated initializers, built as
+    # tests/policy/run.sh builds it.
+    "$CC" "${CFLAGS[@]}" -Wno-missing-field-initializers "${san[@]}" "$HERE/app-core-unit.c" \
+        "$PROJECT/app/HostBusCore.c" "$PROJECT/app/HostBusAgentProto.c" "$PROJECT/app/GuestPolicyCore.c" \
+        -o "$out/app-core-unit"
+    local pairs=()
+    if command -v ssh-keygen >/dev/null; then
+        for t in ed25519 ecdsa rsa; do
+            rm -f "$out/key-$t" "$out/key-$t.pub"
+            ssh-keygen -q -t "$t" -N '' -f "$out/key-$t"
+            pairs+=("$(cut -d' ' -f2 "$out/key-$t.pub")" "$(ssh-keygen -lf "$out/key-$t.pub" | cut -d' ' -f2)")
+        done
+    fi
+    timeout -k 5 120 "$out/app-core-unit" "${pairs[@]}" | tee "$EV/native-app-core.log"
+    grep -q '^hostbus-app-core-ok' "$EV/native-app-core.log"
     local iters=${FUZZ_ITERATIONS:-50000}
     for seed in 1 2 3 4; do
         timeout -k 5 600 "$out/fuzz" "$iters" "$seed" | tee -a "$EV/native-fuzz.log"
     done
     [[ $(grep -c '^hostbus-fuzz-ok' "$EV/native-fuzz.log") -eq 4 ]]
+    # The overlay ships copies of the guest tool sources; they must match.
+    local t
+    for t in termios-bus.c termios-ssh-agent.c termios_bus.h; do
+        cmp "$PROJECT/tools/guest/termios-bus/$t" "$PROJECT/app/RootfsPatch.bundle/files/usr/local/src/termios-bus/$t"
+    done
+    cmp "$PROJECT/tools/guest/termios-bus/termios-bus.sh" \
+        "$PROJECT/app/RootfsPatch.bundle/files/usr/local/share/termios-bus/termios-bus.sh"
     # Client tools against the bus through a pseudo-terminal bridge.
     if [[ -z ${SANITIZE:-} || $SANITIZE != thread ]]; then
         "$CC" "${CFLAGS[@]}" "${san[@]}" "${DEFS[@]}" -I"$stubs" "${core[@]}" "$HERE/pty-bridge.c" \
@@ -119,29 +142,47 @@ prepare() {
         echo "$ALPINE_SHA256  $tarball.part" | sha256sum -c -
         mv "$tarball.part" "$tarball"
     fi
-    # Build the static guest programs in an Alpine (musl) chroot.
+    # The overlay files the app installs (app/RootfsPatch.bundle), at their
+    # guest paths, with their modes.
+    local overlay=$WORK/overlay
+    rm -rf "$overlay"
+    mkdir -p "$overlay"
+    python3 - "$PROJECT/app/RootfsPatch.bundle" "$overlay" <<'PY'
+import os, plistlib, shutil, sys
+bundle, out = sys.argv[1], sys.argv[2]
+manifest = plistlib.load(open(os.path.join(bundle, "manifest.plist"), "rb"))
+for entry in manifest["files"]:
+    if "termios-bus" not in entry["dst"] and "termios-ssh-agent" not in entry["dst"] and \
+            "termios_bus.h" not in entry["dst"]:
+        continue
+    dst = os.path.join(out, entry["dst"].lstrip("/"))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(os.path.join(bundle, entry["src"]), dst)
+    os.chmod(dst, entry.get("mode", 0o644))
+PY
+    # Build the tools the way a user does on first use: the overlay's
+    # termios-bus-build with Alpine's compiler, in an Alpine (musl) chroot.
     local build=$WORK/build-root
     sudo rm -rf "$build"
     mkdir -p "$build"
     sudo tar -xzf "$tarball" -C "$build"
-    sudo mkdir -p "$build/src/termios-bus" "$build/out"
-    sudo cp "$PROJECT"/tools/guest/termios-bus/*.c "$PROJECT"/tools/guest/termios-bus/termios_bus.h \
-        "$HERE/guest-tests.c" "$build/src/termios-bus/"
+    sudo cp -a "$overlay/." "$build/"
+    sudo mkdir -p "$build/src/tests" "$build/out"
+    sudo cp "$HERE/guest-tests.c" "$build/src/tests/"
     chroot_run "$build" 'apk add --no-cache build-base >/dev/null
-        cd /src/termios-bus
-        for p in termios-bus termios-ssh-agent; do cc -static -O2 -Wall -Wextra -Werror -o /out/$p $p.c; done
-        cc -static -O2 -Wall -Wextra -o /out/hostbus-guest-tests guest-tests.c
-        file /out/termios-bus 2>/dev/null || true'
-    # The guest root: Alpine with the OpenSSH client and the tools.
+        termios-bus-build
+        cc -static -O2 -Wall -Wextra -I/usr/local/include -o /out/hostbus-guest-tests /src/tests/guest-tests.c'
+    # The guest root: Alpine with the OpenSSH client, the overlay files and
+    # the built tools, without a compiler (the shell fallback is tested too).
     local root=$WORK/guest-root
     sudo rm -rf "$root"
     mkdir -p "$root"
     sudo tar -xzf "$tarball" -C "$root"
     chroot_run "$root" 'apk add --no-cache openssh-client-default openssh-keygen >/dev/null
         command -v ssh ssh-add ssh-keygen'
-    sudo install -m 0755 "$build/out/termios-bus" "$build/out/termios-ssh-agent" \
-        "$PROJECT/tools/guest/termios-bus/termios-bus.sh" "$root/usr/local/bin/"
-    sudo mkdir -p "$root/usr/local/libexec/hostbus"
+    sudo cp -a "$overlay/." "$root/"
+    sudo mkdir -p "$root/usr/local/libexec/termios-bus" "$root/usr/local/libexec/hostbus"
+    sudo cp -a "$build/usr/local/libexec/termios-bus/." "$root/usr/local/libexec/termios-bus/"
     sudo install -m 0755 "$build/out/hostbus-guest-tests" "$HERE/guest.sh" "$root/usr/local/libexec/hostbus/"
     sudo rm -f "$root/etc/resolv.conf"
     sudo tar -C "$root" -czf "$WORK/guest-root.tar.gz" .
@@ -171,9 +212,11 @@ else:
 PY
     local defs=("${DEFS[@]}" -DHOSTBUS_TEST_AGENT=1)
     "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/test-providers.c" -o "$out/test-providers.o"
-    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/agent-proto.c" -o "$out/agent-proto.o"
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$PROJECT/app/HostBusAgentProto.c" -o "$out/agent-proto.o"
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/agent-service.c" -o "$out/agent-service.o"
+    "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$PROJECT/app/HostBusCore.c" -o "$out/hostbus-core.o"
     "$CC" "${CFLAGS[@]}" "${defs[@]}" -c "$HERE/agent-openssl.c" -o "$out/agent-openssl.o"
-    "$CC" -pthread -o "$out/ish-hostbus-test" "$out/main.o" "$out/test-providers.o" "$out/agent-proto.o" \
+    "$CC" -pthread -o "$out/ish-hostbus-test" "$out/main.o" "$out/test-providers.o" "$out/agent-proto.o" "$out/agent-service.o" "$out/hostbus-core.o" \
         "$out/agent-openssl.o" -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
         "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lcrypto -lsqlite3 -lrt -lm -ldl
     echo "$out/ish-hostbus-test"
@@ -226,7 +269,10 @@ guest() {
     grep -q "policy allow test.echo ping call - pid=$child " "$HOSTBUS_TEST_POLICY_LOG" ||
         { echo "policy did not see the forked child pid $child"; return 1; }
 
-    timeout -k 5 600 "$ish" -f "$root" /bin/sh /usr/local/libexec/hostbus/guest.sh cli \
+    # Calls and streams of test.echo go through deferred decisions completed
+    # inside the policy callback, at once or after a random delay.
+    HOSTBUS_TEST_DEFER=test.echo/ping,test.echo/stream,test.echo/sleep HOSTBUS_TEST_DEFER_MS=random \
+        timeout -k 5 600 "$ish" -f "$root" /bin/sh /usr/local/libexec/hostbus/guest.sh cli \
         >"$EV/guest-cli.log" 2>&1 || true
     cat "$EV/guest-cli.log"
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-cli.log" || { echo "guest CLI checks failed"; return 1; }
@@ -236,21 +282,31 @@ guest() {
     if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
         keys=$(start_sshd)
         trap stop_sshd EXIT
-        login=(2222 "$(id -un)")
+        login=(2222 "$(id -un)" "$(cut -d' ' -f1,2 "$WORK/sshd/ssh_host_ed25519_key.pub")")
     fi
     local before
     before=$(grep -c ' ssh-agent sign ' "$HOSTBUS_TEST_POLICY_LOG" || true)
-    HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
+    HOSTBUS_TEST_AGENT_LOG=$EV/agent.log HOSTBUS_TEST_AGENT_PUBKEYS="$keys" timeout -k 5 600 "$ish" -f "$root" \
         /bin/sh /usr/local/libexec/hostbus/guest.sh agent "${login[@]}" >"$EV/guest-agent.log" 2>&1 || true
     cat "$EV/guest-agent.log"
     grep -q '^HOSTBUS_SH_PASS' "$EV/guest-agent.log" || { echo "agent acceptance failed"; return 1; }
     local signs
-    signs=$(grep -c 'policy allow ssh-agent sign call - pid=[0-9]* uid=[0-9]* exe=/usr/local/bin/termios-ssh-agent' \
+    signs=$(grep -c 'policy allow ssh-agent sign call - pid=[0-9]* uid=[0-9]* exe=/usr/local/libexec/termios-bus/termios-ssh-agent' \
         "$HOSTBUS_TEST_POLICY_LOG" || true)
     local want=2
     [[ ${HOSTBUS_SSHD:-0} == 1 ]] && want=3
     if [[ ${HOSTBUS_SSHD:-0} == 1 ]]; then
         grep -q '^PASS ssh login' "$EV/guest-agent.log" || { echo "ssh login did not run"; return 1; }
+        # ssh sent session-bind with the sshd host key; the shim named the host
+        # from known_hosts and the provider verified the host's signature.
+        local fp
+        fp=$(ssh-keygen -lf "$WORK/sshd/ssh_host_ed25519_key.pub" | cut -d' ' -f2)
+        cat "$EV/agent.log" 2>/dev/null || true
+        grep -qF "session-bind hint=[127.0.0.1]:2222 fp=$fp verified=yes" "$EV/agent.log" ||
+            { echo "no verified session-bind for $fp"; return 1; }
+        # The login's signature carried that session's identifier, which the
+        # app's provider requires on a bound connection.
+        grep -qx 'sign in-session=yes' "$EV/agent.log" || { echo "no signature in the bound session"; return 1; }
     fi
     (( signs - before >= want )) || { echo "policy saw $((signs - before)) signatures, expected $want"; return 1; }
     echo "policy-checked-signatures $((signs - before))"

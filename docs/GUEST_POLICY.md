@@ -145,9 +145,24 @@ subcommand's review settles them:
 | `audio` | `audio` | always | off | `termios audio` |
 | `sensor` | `sensor` | session | ask, always, off | `termios sensor` |
 | `network` | `network` | always | off | `termios network` |
+| `ssh.sign` | `ssh` | off | ask | the host bus `ssh-agent` service: listing keys, naming the server, and each signature ([host bus](HOST_BUS.md#ssh-key-agent)) |
+| `ssh.key` | `ssh` | off | ask | `termios ssh-key create`, `policy`, `delete`, `forget-host` |
 
 For these, `always` on a capability whose default is not `always` needs
-authentication, and the prompt offers "Allow for this session".
+authentication, and the prompt offers "Allow for this session". `ssh.sign`
+and `ssh.key` are off until the user turns them on, which needs
+authentication like every raise, and have no `session` or `always`: every
+signature and every key change shows the prompt, and `ssh.key` also needs
+device owner authentication. Safe mode turns both off. An approved `ssh.sign`
+prompt allows exactly what its "Allows" row says, once: "this program may log
+in as USER to the server holding this key" (named only when Termios has that
+host key pinned), or one signature over a document in a namespace the key's
+policy names. Nothing else is ever signed, and no approval carries over to the
+next signature. Approving a login to a server whose key was not approved
+before also trusts that key under the name the program gave, as the prompt
+says. Requests the host bus makes for a guest program keep their cooldowns
+and prompt limits per program, by executable
+([host bus](HOST_BUS.md#services-in-the-app)).
 
 Commands whose system picker, sheet or the user's own choice is the consent,
 and newer actions:

@@ -125,6 +125,9 @@ int main(int argc, char **argv) {
     CHECK(hostbus_init() == 0, "init");
     CHECK(test_echo_register() == 0, "register");
     test_policy_install();
+    // Deferred decisions with random timing, including inside the callback.
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/ping,test.echo/stream,test.echo/tick", 1);
+    setenv("HOSTBUS_TEST_DEFER_MS", "random", 1);
     parser_only(200000);
 
     static uint8_t stream[1 << 16];
@@ -198,6 +201,10 @@ int main(int argc, char **argv) {
     }
     CHECK(atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed),
             "opened %d closed %d", atomic_load(&test_stats.opened), atomic_load(&test_stats.closed));
+    // Every byte charged to the bus budget is given back.
+    for (int i = 0; i < 1000 && hostbus_bytes_in_use() != 0; i++)
+        h_sleep_ms(5);
+    CHECK(hostbus_bytes_in_use() == 0, "budget still charged: %zu", hostbus_bytes_in_use());
     printf("hostbus-fuzz-ok iterations=%u frames=%lu protocol_errors=%lu bytes_read=%lu opened=%d\n",
             iterations, frames, protocol_errors, bytes_read, atomic_load(&test_stats.opened));
     return 0;

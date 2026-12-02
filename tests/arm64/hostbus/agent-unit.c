@@ -2,7 +2,7 @@
 // backend (no crypto). Prints "hostbus-agent-unit-ok" on success.
 #include "tests/arm64/hostbus/harness.h"
 #include "tests/arm64/hostbus/test-providers.h"
-#include "tests/arm64/hostbus/agent-proto.h"
+#include "tests/arm64/hostbus/agent-service.h"
 
 static struct agent_key fake_keys[2];
 static int signs;
@@ -21,7 +21,7 @@ static int f_sign(void *ctx, size_t i, const uint8_t *data, size_t len, uint32_t
     *out_len = o;
     return 0;
 }
-static const struct agent_backend fake = {f_count, f_key, f_sign, NULL};
+static const struct agent_backend fake = {.count = f_count, .key = f_key, .sign = f_sign};
 
 static uint32_t be32(const uint8_t *p) {
     return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];

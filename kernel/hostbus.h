@@ -23,11 +23,15 @@
 
 struct hostbus_chan;
 
-// Who wrote the frame: thread-group id, effective ids, executable path.
+// Who wrote the frame: thread-group id, effective ids, executable path, and
+// the connection (one open of /dev/termios-bus) it came through. conn_id is
+// unique for the life of the process, so a provider can tie the calls of one
+// client connection together.
 struct hostbus_caller {
     int32_t pid;
     uint32_t uid, gid;
     char exe[256];
+    uint64_t conn_id;
 };
 
 enum hostbus_method_kind {
@@ -113,6 +117,15 @@ void hostbus_chan_set_data(struct hostbus_chan *chan, void *data);
 void *hostbus_chan_data(struct hostbus_chan *chan);
 const struct hostbus_caller *hostbus_chan_caller(struct hostbus_chan *chan);
 const char *hostbus_chan_method(struct hostbus_chan *chan);
+// The token of the policy decision that allowed the channel's open or call,
+// as the policy saw it in hostbus_policy_request.token; 0 when no policy was
+// asked (the built-in service). Lets a provider tie its work to exactly what
+// a prompt showed.
+uint64_t hostbus_chan_policy_token(struct hostbus_chan *chan);
+// Ends the channel's whole connection as a protocol error, from any thread:
+// every channel on it closes and the guest reads end of file. For a guest
+// that breaks a provider's own rules. 0 or -EPIPE.
+int hostbus_break_connection(struct hostbus_chan *chan);
 
 // Authorisation. Called on the bus thread for every OPEN and REQUEST except
 // on the built-in "bus" service. Without a policy every request is denied.
@@ -129,12 +142,21 @@ struct hostbus_policy_request {
     const char *operation; // "open", "call" or "request"
     const char *request;   // method named by a REQUEST frame, else NULL
     uint64_t token;
+    // The params of the OPEN or REQUEST, for a prompt that names what is
+    // asked (JSON text, or raw bytes when binary). Valid during the call only;
+    // a policy that defers copies what it needs.
+    const void *params;
+    size_t params_len;
+    bool binary;
 };
 
 typedef int (*hostbus_policy_fn)(void *ctx, const struct hostbus_policy_request *req);
 void hostbus_set_policy(hostbus_policy_fn fn, void *ctx);
 // Completes a deferred decision from any thread. -ENOENT for an unknown token.
 int hostbus_policy_complete(uint64_t token, int decision);
+// Whether a deferred decision is still wanted: false once its channel ended
+// (the guest canceled, closed or exited) or it was completed. Any thread.
+bool hostbus_policy_waiting(uint64_t token);
 
 struct hostbus_audit_record {
     const struct hostbus_caller *caller;
@@ -152,6 +174,12 @@ void hostbus_set_audit(hostbus_audit_fn fn, void *ctx);
 // App lifecycle: providers and "bus lifecycle" listeners are notified.
 void hostbus_suspend(void);
 void hostbus_resume(void);
+
+// The bus-wide byte budget (assembly buffers, work items, queued frames and
+// a fixed charge per connection): bytes charged now, and a limit for tests
+// (0 restores the default of 8 MiB).
+size_t hostbus_bytes_in_use(void);
+void hostbus_set_budget(size_t bytes);
 
 // Registers the device (dynamic char major, DEV_HOSTBUS_MINOR) and the
 // built-in "bus" service. Idempotent. The bus thread starts on first open.

@@ -3,6 +3,8 @@
 // connection teardown. Drives kernel/hostbus.c through its device operations.
 // Prints "hostbus-unit-ok" on success.
 #include <pthread.h>
+#include <unistd.h>
+#include "kernel/task.h"
 #include "tests/arm64/hostbus/harness.h"
 #include "tests/arm64/hostbus/test-providers.h"
 
@@ -422,6 +424,177 @@ static void test_concurrency(void) {
     }
 }
 
+
+// --- Review findings H1 to H5 ---
+
+struct sleeper {
+    struct fd *fd;
+    bool write;
+    ssize_t result;
+};
+
+static void *sleeper_main(void *arg) {
+    struct sleeper *s = arg;
+    uint8_t buf[64];
+    if (s->write)
+        s->result = h_open_chan(s->fd, 65, true, "test.echo", "ping", "{}", 0);
+    else
+        s->result = s->fd->ops->read(s->fd, buf, sizeof(buf));
+    return NULL;
+}
+
+// H1: closing the descriptor wakes every thread blocked in read or write on
+// it; they leave with EBADF before the descriptor is freed (ASan in CI).
+static void test_close_wakes_sleepers(void) {
+    for (int round = 0; round < 20; round++) {
+        struct fd *fd = h_open(false);
+        for (uint32_t i = 1; i <= 64; i++)
+            CHECK(h_open_chan(fd, i, true, "test.echo", "hang", "{}", 0) > 0, "hang %u", i);
+        struct sleeper s[5];
+        pthread_t t[5];
+        for (int i = 0; i < 5; i++) {
+            s[i] = (struct sleeper) {fd, i >= 3, 0};
+            pthread_create(&t[i], NULL, sleeper_main, &s[i]);
+        }
+        // Let them block, then close. As in the kernel, the descriptor's
+        // memory outlives calls in progress; the bus must not touch it after
+        // close returns, and must not leave anyone asleep.
+        h_sleep_ms(30 + (unsigned) (round % 4) * 10);
+        fd->ops->close(fd);
+        for (int i = 0; i < 5; i++) {
+            pthread_join(t[i], NULL);
+            CHECK(s[i].result == _EBADF, "round %d sleeper %d (%s) got %zd", round, i,
+                    s[i].write ? "write" : "read", s[i].result);
+        }
+        free(fd);
+    }
+}
+
+// H2: decisions completed inside the policy callback, at once from another
+// thread, or after a random delay are never lost.
+static void test_defer_timing(void) {
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/ping,test.echo/stream", 1);
+    const char *modes[] = {"sync", "0", "random"};
+    int sync0 = atomic_load(&test_stats.sync_decisions);
+    struct h_frame *f = malloc(sizeof(*f));
+    for (size_t m = 0; m < 3; m++) {
+        setenv("HOSTBUS_TEST_DEFER_MS", modes[m], 1);
+        struct fd *fd = h_open(false);
+        for (uint32_t i = 1; i <= 150; i++) {
+            char params[32];
+            snprintf(params, sizeof(params), "{\"i\":%u}", i);
+            CHECK(h_open_chan(fd, i, true, "test.echo", "ping", params, 0) > 0, "ping");
+            CHECK(h_expect(fd, f, i, TB_REPLY, 3000) == 0, "mode %s call %u answered", modes[m], i);
+        }
+        CHECK(h_open_chan(fd, 999, false, "test.echo", "stream", "{}", 0) > 0, "stream");
+        CHECK(h_frame(fd, TB_DATA, 0, 999, 0, "xyz", 3) > 0, "pipelined data");
+        for (;;) {
+            CHECK(h_recv(fd, f, 3000) == 0, "mode %s stream echo", modes[m]);
+            if (f->hdr.type == TB_DATA && f->hdr.chan == 999)
+                break;
+        }
+        h_close(fd);
+    }
+    CHECK(atomic_load(&test_stats.sync_decisions) > sync0 + 150, "synchronous decisions ran");
+    unsetenv("HOSTBUS_TEST_DEFER");
+    unsetenv("HOSTBUS_TEST_DEFER_MS");
+    free(f);
+}
+
+// H3: empty DATA is a protocol error, and queued work is bounded even while
+// a decision keeps a channel's items parked.
+static void test_work_bound(void) {
+    struct fd *fd = h_open(true);
+    CHECK(h_open_chan(fd, 1, false, "test.echo", "stream", "{}", 0) > 0, "open");
+    CHECK(h_frame(fd, TB_DATA, 0, 1, 0, NULL, 0) == _EPROTO, "empty DATA refused");
+    h_close(fd);
+
+    setenv("HOSTBUS_TEST_DEFER", "test.echo/stream", 1);
+    setenv("HOSTBUS_TEST_DEFER_MS", "400", 1);
+    fd = h_open(true);
+    CHECK(h_open_chan(fd, 1, false, "test.echo", "stream", "{}", 0) > 0, "deferred open");
+    int accepted = 0;
+    ssize_t r;
+    while ((r = h_frame(fd, TB_DATA, 0, 1, 0, "z", 1)) == TB_HDR_SIZE + 1)
+        accepted++;
+    CHECK(r == _EAGAIN && accepted == 255, "work cap: %d accepted, then %zd", accepted, r);
+    CHECK(!(fd->ops->poll(fd) & POLL_WRITE), "not writable at the cap");
+    CHECK(h_frame(fd, TB_CREDIT, 0, 1, 10, NULL, 0) == TB_HDR_SIZE, "CREDIT still accepted");
+    uint64_t deadline = h_now_ms() + 3000;
+    while ((r = h_frame(fd, TB_DATA, 0, 1, 0, "z", 1)) == _EAGAIN && h_now_ms() < deadline)
+        h_sleep_ms(5);
+    CHECK(r == TB_HDR_SIZE + 1, "writes resume after the decision, got %zd", r);
+    h_close(fd);
+    unsetenv("HOSTBUS_TEST_DEFER");
+    unsetenv("HOSTBUS_TEST_DEFER_MS");
+}
+
+// H4: the process that writes a frame's first byte must write the rest; the
+// policy names it.
+static void test_frame_identity(void) {
+    struct task *a = calloc(1, sizeof(*a)), *b = calloc(1, sizeof(*b));
+    a->tgid = a->pid = 4100;
+    b->tgid = b->pid = 4200;
+    uint8_t frame[64];
+    size_t n = 0;
+    struct tb_hdr h = {TB_VERSION, TB_OPEN, TB_F_CALL, 1, 0, 0};
+    const char payload[] = "test.echo\0ping\0{}";
+    h.len = sizeof(payload) - 1;
+    tb_hdr_encode(frame, &h);
+    memcpy(frame + TB_HDR_SIZE, payload, h.len);
+    n = TB_HDR_SIZE + h.len;
+
+    struct fd *fd = h_open(true);
+    current = a;
+    CHECK(h_write(fd, frame, 10) == 10, "first part by A");
+    current = b;
+    CHECK(h_write(fd, frame + 10, n - 10) == _EPROTO, "B cannot finish A's frame");
+    current = NULL;
+    h_close(fd);
+
+    char path[] = "/tmp/hostbus-policy-XXXXXX";
+    int tmp = mkstemp(path);
+    CHECK(tmp >= 0, "temp file");
+    close(tmp);
+    setenv("HOSTBUS_TEST_POLICY_LOG", path, 1);
+    fd = h_open(true);
+    current = a;
+    CHECK(h_write(fd, frame, 10) == 10, "first part");
+    CHECK(h_write(fd, frame + 10, n - 10) == (ssize_t) (n - 10), "rest by the same process");
+    current = NULL;
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_expect(fd, f, 1, TB_REPLY, 3000) == 0, "answered");
+    unsetenv("HOSTBUS_TEST_POLICY_LOG");
+    FILE *log = fopen(path, "r");
+    char line[512];
+    bool named = false;
+    while (log && fgets(line, sizeof(line), log))
+        named |= strstr(line, "test.echo ping call") && strstr(line, "pid=4100 ");
+    if (log)
+        fclose(log);
+    unlink(path);
+    CHECK(named, "the policy saw pid 4100");
+    free(f);
+    h_close(fd);
+    free(a);
+    free(b);
+}
+
+// H5: a frame blocked at admission in the write that began it is handed
+// back, not kept until some later write.
+static void test_frame_handed_back(void) {
+    struct fd *fd = h_open(true);
+    for (uint32_t i = 1; i <= 64; i++)
+        CHECK(h_open_chan(fd, i, true, "no.such", "x", "{}", 0) > 0, "error %u", i);
+    ssize_t r = h_open_chan(fd, 100, true, "no.such", "x", "{}", 0);
+    CHECK(r == _EAGAIN, "65th unread error: EAGAIN, got %zd", r);
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_recv(fd, f, 1000) == 0 && f->hdr.type == TB_ERROR, "read one error");
+    CHECK(h_open_chan(fd, 100, true, "no.such", "x", "{}", 0) > 0, "accepted after reading");
+    free(f);
+    h_close(fd);
+}
+
 static void test_open_close_balance(void) {
     for (int i = 0; i < 400; i++) {
         if (atomic_load(&test_stats.opened) == atomic_load(&test_stats.closed))
@@ -429,6 +602,159 @@ static void test_open_close_balance(void) {
         h_sleep_ms(5);
     }
     CHECK(0, "opened %d != closed %d", atomic_load(&test_stats.opened), atomic_load(&test_stats.closed));
+}
+
+
+// A deferred decision stays wanted until its channel ends: the app drops a
+// queued prompt for a program that canceled, closed or exited.
+static _Atomic uint64_t held_token;
+static int holding_policy(void *ctx, const struct hostbus_policy_request *r) {
+    (void) ctx;
+    atomic_store(&held_token, r->token);
+    return HOSTBUS_DEFER;
+}
+
+static bool wait_waiting(uint64_t token, bool want) {
+    for (int i = 0; i < 400; i++) {
+        if (hostbus_policy_waiting(token) == want)
+            return true;
+        h_sleep_ms(5);
+    }
+    return false;
+}
+
+static void test_policy_waiting(void) {
+    hostbus_set_policy(holding_policy, NULL);
+    struct fd *fd = h_open(false);
+    struct h_frame *f = malloc(sizeof(*f));
+    atomic_store(&held_token, 0);
+    CHECK(h_open_chan(fd, 1, true, "test.echo", "ping", "{}", 0) > 0, "deferred call");
+    for (int i = 0; i < 400 && atomic_load(&held_token) == 0; i++)
+        h_sleep_ms(5);
+    uint64_t token = atomic_load(&held_token);
+    CHECK(token != 0 && hostbus_policy_waiting(token), "parked and wanted");
+    CHECK(h_frame(fd, TB_CANCEL, 0, 1, 0, NULL, 0) == TB_HDR_SIZE, "cancel");
+    CHECK(h_expect(fd, f, 1, TB_ERROR, 3000) == 0, "canceled");
+    CHECK(wait_waiting(token, false), "no longer wanted after cancel");
+    CHECK(hostbus_policy_complete(token, HOSTBUS_ALLOW) == -ENOENT, "late decision dropped");
+    // The connection's end (the process exited) does the same.
+    atomic_store(&held_token, 0);
+    CHECK(h_open_chan(fd, 2, true, "test.echo", "ping", "{}", 0) > 0, "deferred call 2");
+    for (int i = 0; i < 400 && atomic_load(&held_token) == 0; i++)
+        h_sleep_ms(5);
+    token = atomic_load(&held_token);
+    CHECK(token != 0 && hostbus_policy_waiting(token), "parked 2");
+    free(f);
+    h_close(fd);
+    CHECK(wait_waiting(token, false), "no longer wanted after close");
+    test_policy_install();
+}
+
+// M2: one byte budget for every connection together. Opening and frames that
+// need a new assembly buffer stop at the budget; everything charged is given
+// back when the connections close.
+static bool wait_bytes(size_t want) {
+    for (int i = 0; i < 400; i++) {
+        if (hostbus_bytes_in_use() == want)
+            return true;
+        h_sleep_ms(5);
+    }
+    return false;
+}
+
+static void test_budget(void) {
+    CHECK(wait_bytes(0), "nothing charged before: %zu", hostbus_bytes_in_use());
+    const size_t conn_charge = 16u << 10, big = TB_MAX_PAYLOAD;
+    hostbus_set_budget(3 * conn_charge + 2 * big + 100);
+    struct fd *a = h_open(true), *b = h_open(true), *c = h_open(true);
+    CHECK(hostbus_bytes_in_use() == 3 * conn_charge, "connections charged: %zu", hostbus_bytes_in_use());
+    // Headers of frames whose payload has not arrived: each pins its buffer.
+    uint8_t hdr[TB_HDR_SIZE];
+    struct tb_hdr h = {TB_VERSION, TB_OPEN, TB_F_CALL, 1, 0, (uint32_t) big};
+    tb_hdr_encode(hdr, &h);
+    CHECK(h_write(a, hdr, sizeof(hdr)) == TB_HDR_SIZE, "a header");
+    CHECK(h_write(b, hdr, sizeof(hdr)) == TB_HDR_SIZE, "b header");
+    CHECK(hostbus_bytes_in_use() == 3 * conn_charge + 2 * big, "buffers charged");
+    // The third frame does not fit: handed back, not consumed.
+    CHECK(h_write(c, hdr, sizeof(hdr)) == _EAGAIN, "over the budget: EAGAIN");
+    // A new connection does not fit either.
+    struct fd *d = calloc(1, sizeof(*d));
+    d->refcount = 1;
+    d->ops = &hostbus_dev.fd;
+    d->flags = O_RDWR_;
+    lock_init(&d->lock);
+    lock_init(&d->poll_lock);
+    list_init(&d->poll_fds);
+    CHECK(hostbus_dev.open(DYN_DEV_MAJOR, DEV_HOSTBUS_MINOR, d) == _ENFILE, "open refused");
+    free(d);
+    // Frames without payload still pass, so a guest can always cancel.
+    struct tb_hdr cancel = {TB_VERSION, TB_CANCEL, 0, 7, 0, 0};
+    tb_hdr_encode(hdr, &cancel);
+    CHECK(h_write(c, hdr, sizeof(hdr)) == TB_HDR_SIZE, "cancel fits");
+    // Closing a gives its bytes back; c's frame then fits.
+    h_close(a);
+    CHECK(wait_bytes(2 * conn_charge + big), "a given back: %zu", hostbus_bytes_in_use());
+    tb_hdr_encode(hdr, &h);
+    CHECK(h_write(c, hdr, sizeof(hdr)) == TB_HDR_SIZE, "fits after a closed");
+    h_close(b);
+    h_close(c);
+    CHECK(wait_bytes(0), "all given back: %zu", hostbus_bytes_in_use());
+    hostbus_set_budget(0);
+}
+
+// A provider can tie its work to the decision that allowed it (the token the
+// policy saw), and can end a connection that broke its own rules.
+static _Atomic uint64_t seen_policy_token, seen_provider_token;
+static int token_policy(void *ctx, const struct hostbus_policy_request *r) {
+    (void) ctx;
+    atomic_store(&seen_policy_token, r->token);
+    return HOSTBUS_ALLOW;
+}
+
+static int tokens_open(void *ctx, struct hostbus_chan *chan, const char *method, const void *params, size_t len) {
+    (void) ctx;
+    (void) params;
+    (void) len;
+    atomic_store(&seen_provider_token, hostbus_chan_policy_token(chan));
+    if (strcmp(method, "break") == 0)
+        return hostbus_break_connection(chan) == 0 ? 0 : -EIO;
+    return hostbus_reply(chan, 0, "{}", 2);
+}
+
+static void tokens_close(void *ctx, struct hostbus_chan *chan, int reason) {
+    (void) ctx;
+    (void) chan;
+    (void) reason;
+}
+
+static const struct hostbus_method tokens_methods[] = {{"echo", HOSTBUS_CALL}, {"break", HOSTBUS_CALL}};
+static const struct hostbus_service_ops tokens_ops = {.open = tokens_open, .close = tokens_close};
+static const struct hostbus_service tokens_service = {
+    .name = "test.tokens", .version = 1, .methods = tokens_methods, .n_methods = 2, .ops = &tokens_ops,
+};
+
+static void test_policy_token_and_break(void) {
+    CHECK(hostbus_register(&tokens_service) == 0, "register test.tokens");
+    hostbus_set_policy(token_policy, NULL);
+    struct fd *fd = h_open(false);
+    struct h_frame *f = malloc(sizeof(*f));
+    CHECK(h_open_chan(fd, 1, true, "test.tokens", "echo", "{}", 0) > 0, "echo");
+    CHECK(h_expect(fd, f, 1, TB_REPLY, 3000) == 0, "echo reply");
+    CHECK(atomic_load(&seen_policy_token) != 0 &&
+            atomic_load(&seen_provider_token) == atomic_load(&seen_policy_token), "the provider sees the token");
+    CHECK(h_open_chan(fd, 2, true, "test.tokens", "echo", "{}", 0) > 0, "echo 2");
+    CHECK(h_expect(fd, f, 2, TB_REPLY, 3000) == 0, "echo 2 reply");
+    CHECK(atomic_load(&seen_provider_token) == atomic_load(&seen_policy_token), "each open its own token");
+    // Breaking the connection: everything closes, writes fail, reads end.
+    CHECK(h_open_chan(fd, 3, true, "test.tokens", "break", "{}", 0) > 0, "break");
+    int r = 0;
+    for (int i = 0; i < 20 && r == 0; i++)
+        r = h_recv(fd, f, 3000);
+    CHECK(r != 0, "end of file after the break");
+    CHECK(h_open_chan(fd, 4, true, "test.tokens", "echo", "{}", 0) == _EPROTO, "writes refused after the break");
+    free(f);
+    h_close(fd);
+    test_policy_install();
 }
 
 int main(void) {
@@ -449,7 +775,17 @@ int main(void) {
     test_lifecycle();
     test_policy_paths();
     test_concurrency();
+    test_close_wakes_sleepers();
+    test_defer_timing();
+    test_work_bound();
+    test_frame_identity();
+    test_frame_handed_back();
     test_open_close_balance();
+    test_policy_waiting();
+    test_policy_token_and_break();
+    test_budget();
+    test_open_close_balance();
+    CHECK(wait_bytes(0), "every charge given back: %zu", hostbus_bytes_in_use());
     printf("hostbus-unit-ok opened=%d closed=%d policy_calls=%d\n", atomic_load(&test_stats.opened),
             atomic_load(&test_stats.closed), atomic_load(&test_stats.policy_calls));
     return 0;
