@@ -15,7 +15,7 @@ cleanup() {
     if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
-"${CC:-clang}" -O2 -static -no-pie -Wall -Wextra -Wno-missing-field-initializers -Werror \
+"${CC:-clang}" -O2 -static -Wall -Wextra -Wno-missing-field-initializers -Werror \
     "$HERE/fault-resume.c" -o "$TMP/fault-resume" || exit 1
 status=0
 mkdir -p "$TMP/native"
