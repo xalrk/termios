@@ -3,8 +3,8 @@
 #
 #   guest-steps.sh STEP NAMESERVER
 #
-# Runs inside the TermiOS guest. /mnt/src is the repository (read-only) and
-# /mnt/out the report directory. Prints "__STEP_STATUS N" last.
+# Runs inside the Termios guest. /mnt/src holds the tools (read-only), copied
+# to /root/src, and /mnt/out is the report directory. Prints "__STEP_STATUS N" last.
 set -u
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root LANG=C.UTF-8
 export PYTHONDONTWRITEBYTECODE=1
@@ -15,6 +15,13 @@ out=/mnt/out
 # Test trees live on the guest's own fakefs, not on the bind mounts.
 export TMPDIR=/root/test-tmp
 mkdir -p "$TMPDIR"
+# The guest refused to execute programs on the read-only bind mount (status
+# 126, Permission denied); say whether it still does, and run the tools from
+# a copy on the fakefs either way.
+/mnt/src/tools/session-journal/termios-journal status >/dev/null 2>&1
+echo "executing a program on the bind mount: status $?"
+rm -rf /root/src && cp -R /mnt/src /root/src || exit 1
+src=/root/src
 
 # shellcheck disable=SC2329 # called as "step_$step"
 step_packages() {
