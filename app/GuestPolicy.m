@@ -21,6 +21,7 @@
 #include "kernel/task.h"
 #include "kernel/errno.h"
 #include "fs/real.h"
+#include "fs/sock.h"
 #import "AppGroup.h"
 #include "LocationKeepAlive.h"
 #import "KeepAlive.h"
@@ -29,6 +30,14 @@ void guest_permissions_command_init(void);
 #else
 #define _EPERM (-1)
 #define _EACCES (-13)
+// Tests read the kernel switch here.
+static bool device_services_switch;
+static void sock_set_device_services_allowed(bool allowed) {
+    device_services_switch = allowed;
+}
+bool guest_policy_test_device_services(void) {
+    return device_services_switch;
+}
 #endif
 
 #define POLICY_FORMAT_VERSION 1
@@ -217,6 +226,12 @@ static void describe_storage_locked(void) {
     }
 }
 
+// Kernel switches that follow the policy; called whenever it changes.
+static void apply_switches_locked(void) {
+    sock_set_device_services_allowed(
+            guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_ALWAYS);
+}
+
 // A missing item means defaults. An item that exists but cannot be read or
 // parsed means safe mode, since it may have held stricter settings.
 static void load_locked(void) {
@@ -238,6 +253,7 @@ static void load_locked(void) {
     }
     free(decoded);
     loaded = true;
+    apply_switches_locked();
     describe_storage_locked();
 }
 
@@ -838,6 +854,7 @@ bool guest_policy_apply(const struct guest_policy *value) {
     pthread_mutex_lock(&policy_lock);
     policy = *value;
     loaded = true;
+    apply_switches_locked();
     OSStatus status = data != nil ? store_write(data) : errSecParam;
     storage_status = status;
     storage = status == errSecSuccess ? GUEST_POLICY_STORED : GUEST_POLICY_UNSAVED;

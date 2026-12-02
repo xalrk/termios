@@ -495,8 +495,15 @@ socket connected while the VPN was off is checked again on each `write`,
 cannot be read, the destination is refused. Other loopback and local network
 traffic is not affected. The switch is a C
 function, `sock_set_device_services_allowed(bool)` in `fs/sock.h`, off by
-default; a setting for it does not exist yet. Each refusal is logged as
-`NETPOLICY`. Native programs open their own sockets and are not covered.
+default. The app sets it from the capability `net.device-services`, shown in
+settings as "Allow connections to the phone's device services": `off` by
+default, otherwise `always`, never a prompt; turning it on needs
+authentication like any other raise, and safe mode turns it off. The app
+applies it at launch and whenever the policy changes, so it holds from the
+next `connect`, `sendto` or `sendmsg`. The risk the setting names: while a
+development VPN is on, a guest program could talk to the phone's developer
+services, and with the phone's pairing file do what a development tool can.
+Each refusal is logged as `NETPOLICY`. Native programs open their own sockets and are not covered.
 
 Sources for the addresses and the port: the defaults of SideStore's StosVPN
 (`StosVPN/ContentView.swift`: device 10.7.0.0, target 10.7.0.1, mask

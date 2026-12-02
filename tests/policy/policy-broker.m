@@ -16,6 +16,7 @@
 void guest_policy_test_store(NSData *data, OSStatus status);
 NSData *guest_policy_test_stored(void);
 void guest_policy_test_reload(void);
+bool guest_policy_test_device_services(void);
 
 static unsigned checks;
 #define CHECK(condition) do { checks++; if (!(condition)) { \
@@ -502,6 +503,43 @@ static void test_activity(void) {
     CHECK([guest_activity_escape(@"a\u202Eb\nc") rangeOfString:@"\u202E"].location == NSNotFound);
 }
 
+// The kernel's device services switch follows net.device-services: set at
+// load and on every change, and off in safe mode.
+static void test_device_services(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    NSDictionary *status = guest_policy_status();
+    CHECK([status[@"capabilities"][@"net.device-services"][@"level"] isEqual:@"off"]);
+    CHECK(on_thread(^int { return guest_policy_request(GUEST_CAP_DEVICE_SERVICES, "", NULL); }) == GUEST_EXIT_DENIED);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_device_services());
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    policy->safe_mode = false;
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_device_services());
+
+    // A stored setting applies when the policy is read at launch.
+    NSData *stored = guest_policy_encode(policy);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_device_services());
+    guest_policy_test_store(stored, errSecSuccess);
+    guest_policy_test_reload();
+    CHECK(guest_policy_test_device_services());
+    // An item that cannot be read means safe mode: off.
+    guest_policy_test_store(stored, errSecInteractionNotAllowed);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_device_services());
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_device_services());
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -572,6 +610,7 @@ int main(void) {
         test_safe_mode_and_status();
         test_commands();
         test_activity();
+        test_device_services();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);
