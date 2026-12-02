@@ -487,9 +487,13 @@ answers on Linux, and `sendto` or `sendmsg` with an address fails with
 | Destination | Refused |
 |---|---|
 | any address in 10.7.0.0/24 | while one of the phone's interfaces has an address in it (the VPN is on) |
-| port 62078 | on loopback (127.0.0.0/8, `::1`), the unspecified address, or any address of the phone's interfaces |
+| port 62078 | on loopback (127.0.0.0/8, `::1`), the unspecified address, any link-local address (fe80::/10, 169.254.0.0/16), or any address of the phone's interfaces |
 
-Other loopback and local network traffic is not affected. The switch is a C
+IPv4-mapped IPv6 forms (`::ffff:10.7.0.1`) count as their IPv4 address. A
+socket connected while the VPN was off is checked again on each `write`,
+`send` or `sendmsg` without an address. If the phone's interface addresses
+cannot be read, the destination is refused. Other loopback and local network
+traffic is not affected. The switch is a C
 function, `sock_set_device_services_allowed(bool)` in `fs/sock.h`, off by
 default; a setting for it does not exist yet. Each refusal is logged as
 `NETPOLICY`. Native programs open their own sockets and are not covered.
