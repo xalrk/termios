@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync, mkdirSync, writeFileSync, appendFileSync, chmodSync, realpathSync} from 'node:fs';
 import {isAbsolute, join} from 'node:path';
 export const ABI = '3babd760';
-export const CODE_VERSION = 15;
+export const CODE_VERSION = 16;
 export type Mode = 'gadget' | 'native-runtime-emitter' | 'linked-no-emitter' | 'host-native';
 type FileHash = {path: string; requestedPath: string; sha256: string};
 type Variant = {mode: Mode; binary: string; buildOptions?: string; args: string[]};

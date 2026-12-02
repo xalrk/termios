@@ -44,25 +44,62 @@ static inline size_t fiber_block_hash(addr_t addr, size_t size) {
     return addr % size;
 }
 
+// Lifetime of translated blocks (asbestos.c relies on these rules):
+//  1. Retiring: an invalidation (asbestos_invalidate_*), under lock, unlinks
+//     the block from the hash and the page lists, resets every chained slot
+//     into or out of it, sets is_jetsam, puts it on the jetsam list and only
+//     then lowers the page filter counts with release ordering. It does not
+//     wipe any per-thread cache.
+//  2. Validating: every cached pointer is checked before its code runs. The
+//     block cache (C dispatcher, indirect_lookup in control.S, the native
+//     backend's emit_block_cache_lookup) compares block->addr and requires
+//     !is_jetsam; a return-cache hit reads the caller's return slot, which
+//     retiring reset; last_block is chained only if neither end is retired.
+//  3. Freeing: only fiber_free_jetsam frees blocks, with jetsam_lock held for
+//     writing (no thread is inside cpu_step_to_interrupt, so none is running
+//     a block or walking the hash) and asbestos->lock held. It bumps
+//     invalidate_gen first, so every thread wipes its block cache, return
+//     cache and last_block on its next entry, before using any of them.
+//  4. A thread may keep block pointers in its caches across a syscall or a
+//     quantum (they are re-validated by rules 2 and 3), but it may follow
+//     one only while it holds jetsam_lock for reading.
+//  5. Lookup: the hash is read without lock by threads holding jetsam_lock
+//     for reading (fiber_lookup_unlocked). Writers change it under lock with
+//     release stores; a removed block keeps its hash_next, and replaced
+//     tables wait on hash_retired for rule 3. A reader that finds nothing
+//     takes the lock and looks again.
+struct fiber_hash {
+    size_t size;
+    struct fiber_hash *retired_next; // on asbestos->hash_retired
+    struct fiber_block *buckets[];
+};
+
+// Retired blocks are freed in batches once this many bytes are waiting:
+// each batch costs every thread one wipe of its caches.
+#define FIBER_JETSAM_BATCH_BYTES (2u << 20)
+
 struct asbestos {
     // there is one asbestos per address space
     struct mmu *mmu;
     size_t mem_used;
     size_t num_blocks;
 
-    struct list *hash;
-    size_t hash_size;
+    // Block lookup by guest address. Replaced (never changed in size) under
+    // lock; read without it (rule 5 above).
+    struct fiber_hash *hash;
+    // Replaced tables, freed by fiber_free_jetsam.
+    struct fiber_hash *hash_retired;
 
-    // list of fiber_blocks that should be freed soon (at the next RCU grace
-    // period, if we had such a thing)
+    // Retired blocks waiting for fiber_free_jetsam (rule 3 above).
     struct list jetsam;
 
     // A way to look up blocks in a page
     struct {
         struct list blocks[2];
     } *page_hash;
-    // Incremented on every block invalidation; used to invalidate persistent
-    // per-thread block caches (which may hold pointers to jetsam'd blocks).
+    // Incremented when retired blocks are freed (fiber_free_jetsam); a thread
+    // whose tlb->block_cache_gen differs wipes its block cache, return cache
+    // and last_block before using them. Retiring a block does not change it.
     // Atomic because readers check it without asbestos->lock in the hot JIT path.
     _Atomic unsigned invalidate_gen;
 
@@ -101,6 +138,8 @@ struct asbestos {
     // block being compiled, plus one (0: unknown). Compiles run under lock,
     // so there is at most one; the block covers this page and the next.
     _Atomic uint64_t compiling_page;
+    // Bytes of blocks on the jetsam list; read without lock at quantum ends.
+    _Atomic size_t jetsam_bytes;
 };
 
 // this is roughly the average number of instructions in a basic block according to anonymous sources
@@ -125,14 +164,18 @@ struct fiber_block {
     // blocks that jump to this block
     struct list jumps_from[2];
 
-    // hashtable bucket links
-    struct list chain;
+    // Next block in the same hash bucket. Written under lock; read without
+    // it by fiber_lookup_unlocked. Kept when the block is unlinked, so a
+    // reader standing on it still reaches the rest of the bucket.
+    struct fiber_block *hash_next;
     // list of blocks in a page
     struct list page[2];
     // links for jumps_from
     struct list jumps_from_links[2];
     // links for free list
     struct list jetsam;
+    // Set once, under lock, when the block is retired; read without lock
+    // (fiber_block_retired, and with ldrb by the gadgets and native code).
     bool is_jetsam;
 
 #ifdef ISH_PROFILE_COUNTERS

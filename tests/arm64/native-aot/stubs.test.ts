@@ -27,7 +27,7 @@ test('real shared paths execute at O0/O2 with native/gadget, timer and refused-e
    const cc=Bun.spawnSync([process.env.CC||'clang','-std=gnu11',opt,'-DGUEST_ARM64=1','-DISH_JIT=1','-I'+root,'-I'+resolve(root,process.env.BUILD_DIR||'build-arm64-native-release'),'-ffunction-sections','-fdata-sections','-Wno-unused-function','-Wl,--gc-sections','-pthread',join(import.meta.dir,'stubs.c'),join(import.meta.dir,'call.S'),'-o',exe],{stdout:'pipe',stderr:'pipe'});
    expect(cc.stderr.toString()).not.toContain('error:');expect(cc.exitCode).toBe(0);
    const run=Bun.spawnSync(['timeout','15',exe],{stdout:'pipe',stderr:'pipe'});
-   expect(run.exitCode).toBe(0);expect(run.stdout.toString()).toContain('codeversion=15');
+   expect(run.exitCode).toBe(0);expect(run.stdout.toString()).toContain('codeversion=16');
    console.log(run.stdout.toString().trim());
   }
  } finally {rmSync(dir,{recursive:true,force:true});}
