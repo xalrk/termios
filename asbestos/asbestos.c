@@ -1343,6 +1343,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     int interrupt = INT_NONE;
     int crash_retry_count = 0;
     unsigned upgrade_retries = 0;
+    page_t unavailable_page = 0; // PAGE() + 1 of a page that could not be made available
     while (interrupt == INT_NONE) {
         // No generation check here: the generation moves only while no
         // thread is in this function (fiber_free_jetsam holds jetsam_lock for
@@ -1410,7 +1411,10 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 block = fiber_block_compile(ip, tlb);
 #endif
                 mem_upgrade_no_wait = false;
-                if (block != NULL && mem_upgrade_refused) {
+                // A page that the blocking attempt below could not make
+                // available keeps its fault step, so the guest gets its signal.
+                if (block != NULL && mem_upgrade_refused &&
+                        (page_t) PAGE(tlb->segfault_addr) + 1 != unavailable_page) {
                     // A fetch was refused instead of waiting: drop this
                     // translation (it ends in a fault that did not happen),
                     // leave the lock, make the page available with an
@@ -1420,7 +1424,8 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                     fiber_block_free(NULL, block);
                     atomic_fetch_sub_explicit(&asbestos->compiling, 1, memory_order_seq_cst);
                     unlock(&asbestos->lock);
-                    mem_ptr(container_of(tlb->mmu, struct mem, mmu), refused, MEM_READ);
+                    if (mem_ptr(container_of(tlb->mmu, struct mem, mmu), refused, MEM_READ) == NULL)
+                        unavailable_page = (page_t) PAGE(refused) + 1;
                     // Bounded, in case the page cannot be made available:
                     // end the quantum and try again in the next one.
                     if (++upgrade_retries >= 16) {
