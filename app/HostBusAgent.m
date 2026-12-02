@@ -518,7 +518,8 @@ static NSString *reason_for(const struct sign_plan *plan) {
 
 // --- The prompt's description (bus thread) ---
 
-static NSString *describe_sign(const struct hostbus_policy_request *req, bool *refused) {
+static NSString *describe_sign(const struct hostbus_policy_request *req, bool *refused, dispatch_block_t *admitted,
+        dispatch_block_t *declined) {
     struct sign_plan plan;
     if (!plan_sign(req->params, req->params_len, req->caller->conn_id, &plan)) {
         *refused = true;
@@ -529,10 +530,24 @@ static NSString *describe_sign(const struct hostbus_policy_request *req, bool *r
         return nil;
     }
     // What this prompt shows is what the signature will be checked against.
-    [state_lock lock];
-    agent_sessions_show(sessions, req->token, req->caller->conn_id, plan.has_bind ? &plan.bind : NULL, plan.verdict,
-            plan.server, plan.known.UTF8String, monotonic_seconds());
-    [state_lock unlock];
+    // Recorded only once the request is admitted to wait for its decision,
+    // so a refused burst cannot push the record of another prompt out
+    // (review NR1), and dropped again when the decision is not to allow.
+    uint64_t token = req->token, conn = req->caller->conn_id, serial = plan.has_bind ? plan.bind.serial : 0;
+    int verdict = plan.verdict, server = plan.server;
+    NSString *known = plan.known;
+    *admitted = ^{
+        struct agent_bind shown_bind = {.serial = serial};
+        [state_lock lock];
+        agent_sessions_show(sessions, token, conn, serial != 0 ? &shown_bind : NULL, verdict, server,
+                known.UTF8String, monotonic_seconds());
+        [state_lock unlock];
+    };
+    *declined = ^{
+        [state_lock lock];
+        agent_sessions_drop(sessions, token);
+        [state_lock unlock];
+    };
     return describe_plan(&plan);
 }
 
@@ -788,10 +803,11 @@ int host_bus_agent_register(void) {
         [NSFileManager.defaultManager removeItemAtURL:[base URLByAppendingPathComponent:@"HostBus" isDirectory:YES]
                 error:nil];
     });
-    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *refused) {
+    host_bus_set_describer("ssh-agent", ^NSString *(const struct hostbus_policy_request *req, bool *refused,
+            dispatch_block_t *admitted, dispatch_block_t *declined) {
         if (strcmp(req->method, "sign") != 0)
             return nil;
-        return describe_sign(req, refused);
+        return describe_sign(req, refused, admitted, declined);
     });
     return hostbus_register(&agent_service);
 }

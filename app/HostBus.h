@@ -27,8 +27,12 @@ NSString *host_bus_caller_text(const struct hostbus_caller *caller);
 // or nil; sets *refused when the provider would refuse the request anyway
 // (malformed, an unknown key, data it never signs, a server key that does
 // not match its pinned name), so no prompt is shown. Not called while the
-// capability is off.
-typedef NSString *(^host_bus_describer)(const struct hostbus_policy_request *request, bool *refused);
+// capability is off. The describer may set *admitted, run only if the
+// request is admitted to wait for its decision (so a refused burst leaves
+// nothing behind), and *declined, run when an admitted request's decision
+// is not to allow or it is dropped.
+typedef NSString *(^host_bus_describer)(const struct hostbus_policy_request *request, bool *refused,
+        dispatch_block_t *admitted, dispatch_block_t *declined);
 void host_bus_set_describer(const char *service, host_bus_describer describer);
 
 // Records a host-bus event in the activity log.
