@@ -136,7 +136,7 @@ enum {
         case DefaultSection:
             return self->_preferUserTheme ? [NSString stringWithFormat:@"The default theme \"%@\" is currently being overridden by a user theme.", self->_theme.name] : nil;
         case ImportSection:
-            return @"User themes are stored in the Termios documents directory, under the \"themes\" folder. You can access them inside the shell by running\n\n# mount -t real \"$(cat /proc/ish/documents)/themes\" [folder]\n\nand manipulating them from there.";
+            return @"User themes are kept in Termios's private storage, which Linux programs and other apps cannot change. Import Theme adds one from a theme file picked in the Files app, for example one saved in the shared folder, On My iPhone > Termios, which Linux sees as /mnt/Termios.";
         default:
             return nil;
     }
