@@ -468,8 +468,8 @@ def phase_defaults():
                   "/etc/termios-sshd/sshd_config; /usr/sbin/sshd -T -f /etc/termios-sshd/sshd_config 2>&1 | "
                   "grep -E '^(passwordauthentication|kbdinteractiveauthentication|authenticationmethods|permitrootlogin|listenaddress) '")
     record('security.key-only-config', all(s in out for s in ('passwordauthentication no', 'kbdinteractiveauthentication no',
-                                                                'authenticationmethods publickey', 'permitrootlogin without-password',
-                                                                'listenaddress 127.0.0.1:8022')), out)
+                                                                'authenticationmethods publickey', 'listenaddress 127.0.0.1:8022'))
+           and re.search(r'permitrootlogin (without|prohibit)-password', out) is not None, out)
     rc, out = G.x('termios sshd start', 300)
     with open(os.path.join(LOGS, 'start.log'), 'w') as f:
         f.write(out)
@@ -565,9 +565,9 @@ def phase_pty():
         t.send('sleep 3101\r')
         ok, out = G.until("ps -o args | awk '$0 == \"sleep 3101\" {f = 1} END {exit !f}'")
         t.send(b'\x03')
+        gone, out2 = G.until("ps -o args | awk '$0 == \"sleep 3101\" {f = 1} END {exit f}'")
         t.send('echo rc-$?\r')
         got = t.expect(r'rc-130', STEP, m)
-        gone, out2 = G.until("ps -o args | awk '$0 == \"sleep 3101\" {f = 1} END {exit f}'")
         record('pty.ctrl-c', ok and got is not None and gone, t.text(m))
         # A dropped connection ends the session: nothing left running, no
         # terminal left allocated.
