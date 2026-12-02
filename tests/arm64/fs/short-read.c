@@ -222,6 +222,35 @@ static void structures(void) {
     close(s);
 }
 
+// Fills the emulator's own stack with 0x41: system calls that copy a long
+// path and a long link target into stack buffers, so that a structure left
+// uninitialised on that stack shows the bytes instead of whatever zeros
+// happened to be there. (Natively it fills the kernel stack the same way,
+// and a correct kernel shows nothing either.)
+static char dirty_link[] = "/tmp/short-read-dirty-XXXXXX";
+static int dirty_made;
+static void dirty_host_stack(void) {
+    static char target[4000];
+    char *link_path = dirty_link;
+    int made = dirty_made;
+    if (!made) {
+        memset(target, 'A', sizeof(target) - 1);
+        int fd = mkstemp(link_path);
+        if (fd >= 0) {
+            close(fd);
+            unlink(link_path);
+            dirty_made = made = symlink(target, link_path) == 0;
+        }
+    }
+    char buf[4096];
+    struct stat st;
+    for (int i = 0; i < 4; i++) {
+        if (made && readlink(link_path, buf, sizeof(buf)) < 0)
+            FAIL("readlink");
+        stat(target, &st);
+    }
+}
+
 // A stopped child reported by wait4(WUNTRACED): Linux fills struct rusage
 // with the child's usage. Every field must be written, and every value must
 // be a plausible count or time (host stack bytes are pointers and junk).
@@ -236,6 +265,8 @@ static void stopped_child(void) {
     struct rusage ru;
     memset(&ru, PAT, sizeof(ru));
     int st = 0;
+    usleep(100000); // let the stop land, so wait4 does not block
+    dirty_host_stack();
     pid_t got = wait4(pid, &st, WUNTRACED, &ru);
     if (got != pid || !WIFSTOPPED(st)) {
         FAIL("wait4 WUNTRACED: %d, status %#x (errno %d)", (int) got, st, errno);
@@ -263,6 +294,7 @@ static void stopped_child(void) {
 static void altstack(void) {
     stack_t old;
     memset(&old, PAT, sizeof(old));
+    dirty_host_stack();
     if (sigaltstack(NULL, &old) != 0) { FAIL("sigaltstack"); return; }
     unsigned char *b = (unsigned char *) &old;
     size_t pad = offsetof(stack_t, ss_flags) + sizeof(old.ss_flags);
@@ -341,6 +373,47 @@ static void huge(void) {
     close(zero);
 }
 
+// A shared file mapping longer than its file: a system call copying into a
+// page wholly past the end fails with EFAULT (it ended the app on the host's
+// SIGBUS), also after the file shrinks under a mapping.
+static void past_eof(void) {
+    char path[] = "/tmp/short-read-eof-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) { FAIL("mkstemp"); return; }
+    unlink(path);
+    if (write(fd, "x", 1) != 1) { FAIL("write"); close(fd); return; }
+    char *p = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (p == MAP_FAILED) { FAIL("mmap"); close(fd); return; }
+    int zero = open("/dev/zero", O_RDONLY);
+    errno = 0;
+    ssize_t n = read(zero, p + 32768, 1);
+    if (n != -1 || errno != EFAULT)
+        FAIL("read into a mapped page past the end: %zd (errno %d)", n, errno);
+    else
+        printf("%-34s ok\n", "read into a page past EOF: EFAULT");
+    errno = 0;
+    n = write(fd, p + 32768, 1);
+    if (n != -1 || errno != EFAULT)
+        FAIL("write from a mapped page past the end: %zd (errno %d)", n, errno);
+    else
+        printf("%-34s ok\n", "write from a page past EOF: EFAULT");
+    munmap(p, 65536);
+    if (ftruncate(fd, 65536) == 0 && (p = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) != MAP_FAILED) {
+        p[40000] = 1;
+        if (ftruncate(fd, 0) != 0)
+            FAIL("ftruncate");
+        errno = 0;
+        n = read(zero, p + 40000, 1);
+        if (n != -1 || errno != EFAULT)
+            FAIL("read into a mapping of a shrunk file: %zd (errno %d)", n, errno);
+        else
+            printf("%-34s ok\n", "read into a shrunk mapping: EFAULT");
+        munmap(p, 65536);
+    }
+    close(zero);
+    close(fd);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     buf = malloc(BIG);
@@ -353,6 +426,9 @@ int main(void) {
     altstack();
     syslog_read();
     huge();
+    past_eof();
+    if (dirty_made)
+        unlink(dirty_link);
     if (failures) {
         printf("short-read-failed %d\n", failures);
         return 1;
