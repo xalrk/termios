@@ -9,7 +9,7 @@ through websockify, so X programs can be shown in the app's web preview
 
 | Command | Effect |
 |---|---|
-| `termios-gui install` | `apk add tigervnc novnc websockify xterm xclip xauth xdpyinfo font-misc-misc font-cursor-misc`. |
+| `termios gui install` | `apk add tigervnc novnc websockify xterm xclip xauth xdpyinfo font-misc-misc font-cursor-misc`. |
 | `termios gui start [--size WxH] [--depth 16\|24] [--dpi N] [--backend xvnc\|xvfb] [--display :N] [--web-port P] [--no-web] [--no-password]` | Start TigerVNC's `Xvnc` (default) or `Xvfb` with `x11vnc`, plus websockify on port 6080. A random eight-character VNC password is set by default, because other apps on the phone can reach loopback ports. |
 | `termios gui run [--] CMD` | Start an X program on the display, detached. |
 | `termios gui url` / `open` | Print the viewer address (`vnc.html?autoconnect=1&resize=scale&password=...`) or show it with `termios preview`. |
