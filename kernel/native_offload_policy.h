@@ -48,11 +48,17 @@ static inline bool native_offload_env_disabled(const char *name, const char *env
 // native_offload.c); these are the pure rules around that walk.
 
 enum native_arg_kind {
-    NATIVE_ARG_KEEP,     // nothing to resolve: passed as it is
+    NATIVE_ARG_KEEP,     // nothing to resolve: passed as it is (an option, a URL)
+    NATIVE_ARG_WORD,     // one name, no "/": a file in the working directory if there is one, else text
     NATIVE_ARG_ABSOLUTE, // a guest path from the root
     NATIVE_ARG_RELATIVE, // a guest path from the working directory
     NATIVE_ARG_REFUSE,   // names a place no guest path can (file://host/...)
 };
+
+// A value with no "/" that is not "." or "..": text, or at most one name.
+static inline bool native_offload_is_word(const char *s) {
+    return strchr(s, '/') == NULL && strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
+}
 
 static inline bool native_offload_starts(const char *s, const char *prefix) {
     for (; *prefix; s++, prefix++)
@@ -78,13 +84,17 @@ static inline enum native_arg_kind native_offload_split_arg(const char *arg, siz
             *prefix = (size_t) (eq + 1 - arg) + inner;
             return kind;
         }
+        // -X<value>: a value that could be a path ("/" in it, or "." or
+        // "..") is treated as the value of --k=v; -v, -vvv and -o4 stay.
         if (arg[1] != '-') {
             size_t i = 1;
-            while ((arg[i] >= 'a' && arg[i] <= 'z') || (arg[i] >= 'A' && arg[i] <= 'Z') || (arg[i] >= '0' && arg[i] <= '9'))
+            while ((arg[i] >= 'a' && arg[i] <= 'z') || (arg[i] >= 'A' && arg[i] <= 'Z'))
                 i++;
-            if (i > 1 && arg[i] == '/') {
-                *prefix = i;
-                return NATIVE_ARG_ABSOLUTE;
+            if (i > 1 && arg[i] != '\0' && !native_offload_is_word(arg + i)) {
+                size_t inner;
+                enum native_arg_kind kind = native_offload_split_arg(arg + i, &inner);
+                *prefix = i + inner;
+                return kind;
             }
         }
         return NATIVE_ARG_KEEP;
@@ -115,6 +125,8 @@ static inline enum native_arg_kind native_offload_split_arg(const char *arg, siz
         if (scheme)
             return NATIVE_ARG_KEEP;
     }
+    if (native_offload_is_word(arg))
+        return NATIVE_ARG_WORD;
     return arg[0] == '/' ? NATIVE_ARG_ABSOLUTE : NATIVE_ARG_RELATIVE;
 }
 
@@ -126,20 +138,18 @@ static inline bool native_offload_has_dot_dot(const char *path) {
     return false;
 }
 
-// What a program gets for a path, once resolved (error is 0 or the
-// resolver's negative errno): its host path when it resolves. A path that
-// does not resolve is passed as it is only when the guest walk found nothing
-// at its first missing component and crossed no link on the way (absent:
-// nothing there on the host either, as the working directory is the
-// guest's), so text that only looks like a path (an ffmpeg filter such as
-// "fps=30000/1001", an option value) still reaches the program. Anything
-// else refuses the run.
+// What a program gets, once a path is resolved (error is 0 or the
+// resolver's negative errno): its host path when it resolves. Only a word
+// (no "/") that names nothing may stay text: an option value such as "4"
+// or a pattern. Anything else with a "/" that does not resolve inside the
+// guest's tree refuses the run: programs such as ffmpeg take paths apart
+// inside strings ("movie=../x", "concat:/x", "subtitles=/x").
 enum native_arg_action { NATIVE_ARG_PASS, NATIVE_ARG_HOST_PATH, NATIVE_ARG_REFUSE_RUN };
 
-static inline enum native_arg_action native_offload_path_action(int error, bool absent) {
+static inline enum native_arg_action native_offload_path_action(enum native_arg_kind kind, int error) {
     if (error == 0)
         return NATIVE_ARG_HOST_PATH;
-    return absent ? NATIVE_ARG_PASS : NATIVE_ARG_REFUSE_RUN;
+    return kind == NATIVE_ARG_WORD ? NATIVE_ARG_PASS : NATIVE_ARG_REFUSE_RUN;
 }
 
 // Splits an absolute guest path into its directory and last name. False for

@@ -365,37 +365,6 @@ static int native_host_path(const char *guest_path, char *out, size_t out_size, 
     return native_offload_join(out, out_size, host_parent, leaf) ? 0 : _ENAMETOOLONG;
 }
 
-// A relative path that does not resolve may still reach the program as it
-// is when nothing is there: the guest walk, link by link, finds its first
-// missing component before any link or "..". The host working directory is
-// the guest's, so the host has nothing there either.
-static bool native_path_absent(const char *path) {
-    char prefix[MAX_PATH];
-    size_t length = strlen(path);
-    if (length == 0 || length >= sizeof(prefix) || path[0] == '/')
-        return false;
-    for (size_t end = 0; end <= length; end++) {
-        if (path[end] != '/' && path[end] != '\0')
-            continue;
-        size_t start = end;
-        while (start > 0 && path[start - 1] != '/')
-            start--;
-        if (end - start == 2 && path[start] == '.' && path[start + 1] == '.')
-            return false;
-        memcpy(prefix, path, end);
-        prefix[end] = '\0';
-        if (end == 0)
-            continue;
-        struct statbuf stat;
-        int err = generic_statat(AT_PWD, prefix, &stat, false);
-        if (err == _ENOENT)
-            return true;
-        if (err < 0 || S_ISLNK(stat.mode))
-            return false;
-    }
-    return false;
-}
-
 static void native_free_string_array(char **arr) {
     if (!arr) return;
     for (char **p = arr; *p; p++) free(*p);
@@ -886,9 +855,6 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     struct offload_pipe output[2] = {
         {.ends = {-1, -1}, .exact = exact}, {.ends = {-1, -1}, .exact = exact},
     };
-    char *host_cwd = NULL;
-    int saved_cwd = -1;
-    bool cwd_changed = false;
     int err = _ENOMEM;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
@@ -905,11 +871,17 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
             }
             const char *path = p + prefix;
             char host_path[PATH_MAX];
-            // A relative name that is not there is passed as it is (below),
-            // so that values such as "4" or a pattern stay text.
-            int resolved = native_host_path(path, host_path, sizeof(host_path), kind == NATIVE_ARG_ABSOLUTE);
-            enum native_arg_action action = native_offload_path_action(resolved,
-                resolved != 0 && kind == NATIVE_ARG_RELATIVE && native_path_absent(path));
+            // A word that names nothing stays text (a value such as "4");
+            // a path may name a file the program is to create.
+            int resolved = native_host_path(path, host_path, sizeof(host_path), kind != NATIVE_ARG_WORD);
+            enum native_arg_action action = native_offload_path_action(kind, resolved);
+            // A word that names something the walk could not take (a host
+            // link leading out) is no text: refuse.
+            if (action == NATIVE_ARG_PASS) {
+                struct statbuf stat;
+                if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT)
+                    action = NATIVE_ARG_REFUSE_RUN;
+            }
             if (action == NATIVE_ARG_REFUSE_RUN) {
                 err = resolved < 0 ? resolved : _EACCES;
                 goto rollback;
@@ -930,14 +902,9 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         if (!handler_argv[i]) goto rollback;
         p += strlen(p) + 1;
     }
-    // Resolve legacy CWD before starting workers/committing exec. Explicit
-    // per-handler filesystem context will replace chdir for cooperative callers.
-    if (!guest_args && current->fs && current->fs->pwd) {
-        host_cwd = get_host_cwd(&err);
-        if (!host_cwd) goto rollback;
-        saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (saved_cwd < 0) { err = errno_map(); goto rollback; }
-    }
+    // The working directory is the process's, shared by every thread: it is
+    // not moved for the program. Every path in its arguments is an absolute
+    // host path by now; a word that names nothing is text.
     retain_exec_stdio(stdio);
     if (stdio[1] && !stdio[1]->ops->write) { err = _EBADF; goto rollback; }
     if (stdio[2] && !stdio[2]->ops->write) { err = _EBADF; goto rollback; }
@@ -945,10 +912,6 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     if (err < 0) goto rollback;
     err = prepare_offload_pipe(&output[1], stdio[2], true);
     if (err < 0) goto rollback;
-    if (host_cwd) {
-        if (chdir(host_cwd) < 0) { err = errno_map(); goto rollback; }
-        cwd_changed = true;
-    }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
     int stdin_fd = host_backed_stdin(stdio[0]);
@@ -958,10 +921,6 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
-    if (cwd_changed && fchdir(saved_cwd) < 0)
-        die("native_offload: cannot restore legacy cwd: %s", strerror(errno));
-    if (saved_cwd >= 0) close(saved_cwd);
-    free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
     if (!guest_args)
@@ -974,8 +933,6 @@ rollback:
     // reader with EOF. Unstarted pipe ends and retained references stay ours.
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
-    if (saved_cwd >= 0) close(saved_cwd);
-    free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
     return err;

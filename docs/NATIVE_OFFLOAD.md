@@ -70,30 +70,34 @@ completion; other pending signals retain their ordinary queue semantics.
 ## Guest paths given to native programs
 
 A handler registered without `NATIVE_HANDLER_GUEST_ARGS` gets host paths. Each
-argument and the working directory go through `native_offload_host_path`: the
-guest walk resolves guest links and `..`, and the host walk then opens the
-result without following any host link and checks that the host's own name
-for it is that path, inside the guest root or a mounted folder. A name that
-does not exist yet gets its directory's host path with the name appended
-when it is absolute. The program always gets the host path found this way, never the guest's
-text, except as below.
+argument goes through `native_offload_host_path`: the guest walk resolves
+guest links and `..`, and the host walk then opens the result without
+following any host link and checks that the host's own name for it is that
+path, inside the guest root or a mounted folder. A path to a file that does
+not exist yet gets its directory's host path with the name appended. The
+program always gets the absolute host path found this way. The process's
+working directory is not moved for the program (it is shared by every
+thread), so a program sees relative names only as text.
 
 | Argument | Given to the program |
 |---|---|
-| a guest path, absolute or relative, that resolves | its host path |
-| `-o/path`, `--key=value`, `-k=value`, `file:path`, `file:///path`, `file://localhost/path` | the same with the path in it resolved as above |
-| an option without a path (`-v`, `--threads`), another URL (`https://…`), empty | unchanged |
-| a relative path to nothing yet (an output file, a value such as `4`), when the guest finds nothing at its first missing component and crosses no link or `..` before it (`fps=30000/1001`, `--threads=4`, a pattern) | unchanged: the host working directory is the guest's, so nothing is there on the host either |
-| anything else (`file://server/…`, an absolute path that does not resolve, a path through a host link that leads out) | the run fails with the walk's error, or `EACCES` |
+| a guest path (anything with a `/`, and `.` or `..`) that resolves | its host path |
+| `-X<value>` with a path in the value (`-o../x`, `-o/x`), `--key=value`, `-k=value`, `file:path`, `file:///path`, `file://localhost/path` | the same with the path in it resolved as above |
+| an option without a path (`-v`, `-o4`, `--threads`), another URL (`https://…`), empty | unchanged |
+| one name, without a `/`, that names a file in the guest's working directory | its host path |
+| one name, without a `/`, that names nothing there (`4`, a pattern) | unchanged, as text |
+| anything else: a path that does not resolve inside the guest's tree, `file://server/…`, a name that is a host link leading out | the run fails with the walk's error, or `EACCES` |
 
-Two things remain. Paths inside a program's own syntax (an ffmpeg filter's
-`movie=/x`) are text to this check; such a value is passed unchanged only when
-nothing is at it in the guest's tree, and a program that takes paths that way
-needs `NATIVE_HANDLER_GUEST_ARGS` and the filesystem context. And the program
-opens the host path some time after the check: another app that renames a
-link into place inside a mounted folder in between is followed. Handing
-programs descriptors instead of paths would close that. The rules are tested in
-`tests/arm64/upstream/offload-policy.c` and the walk in
+A string with a `/` is resolved as a whole, since programs such as ffmpeg
+take paths apart inside strings (`movie=../x`, `concat:/x`, `subtitles=/x`):
+unless it names a place in the guest's tree, the run is refused, also for
+text that is no path (`fps=30000/1001`). A new file must be named with a
+directory (`./out.mp4`): a bare name that names nothing is text, and a
+program that opens it as a file opens it in the process's working directory.
+The program opens the host path some time after the check: another app that
+renames a link into place inside a mounted folder in between is followed.
+Handing programs descriptors instead of paths would close that. The rules are
+tested in `tests/arm64/upstream/offload-policy.c` and the walk in
 `tests/arm64/upstream/offload-paths.c`.
 
 ## Restricted stream restrictions
