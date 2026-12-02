@@ -52,15 +52,20 @@ enum hb_step hb_policy_step(const struct hb_rule *rule, int level);
 // --- Fair order for requests waiting for the broker ---
 //
 // A program is its executable path, so the forks and connections of one
-// program share its share; a process is its pid and executable path. Each
-// process has at most one request waiting; one program holds at most half of
-// the places; the last place is kept for a program with nothing waiting. The
-// next request decided is that of the program that was served least
-// recently (never served first), then of its least recently served process,
-// then the oldest: a program that has not asked recently waits behind at
-// most the prompt that is open.
+// program share its share; a process is its pid and executable path. A
+// program is known once it was first seen HB_PROGRAM_SETTLE_SECONDS ago or
+// had a request allowed; a name not seen before is new, so a program that
+// copies itself under new names gains nothing by it: new programs together
+// hold at most half of the places, never the last one, and are decided
+// after every known program (oldest first). Each process has at most one
+// request waiting and one program at most half the places; the last place
+// is kept for a known program with nothing waiting. Among known programs the
+// next decided is that of the program served least recently, then of its
+// least recently served process, then the oldest: a known program that has
+// not asked recently waits behind at most the prompt that is open.
 
 #define HB_WAITING_MAX 16
+#define HB_PROGRAM_SETTLE_SECONDS 300.0
 
 struct hb_waiting {
     const char *program;
@@ -68,7 +73,10 @@ struct hb_waiting {
     double enqueued;
     double program_served; // when the program last had a request decided; < 0: never
     double process_served;
+    bool known;
 };
+
+bool hb_program_known(double first_seen, bool allowed_before, double now);
 
 enum hb_admit {
     HB_ADMIT,
@@ -76,7 +84,8 @@ enum hb_admit {
     HB_ADMIT_FULL,         // no place this program may take
 };
 
-enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process);
+enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process,
+        bool known);
 // The index of the request to decide next (n > 0).
 size_t hb_pick_next(const struct hb_waiting *list, size_t n);
 

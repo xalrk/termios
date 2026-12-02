@@ -712,9 +712,36 @@ static void test_sessions(void) {
     agent_sessions_check(&s, 107, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 1, &shown);
     CHECK(!agent_pin_allowed(&shown, b), "a cut name is never pinned");
 
-    // Binds expire and the table is bounded; too large a bind is refused.
+    // A burst of requests from another program while the user's prompt is
+    // open (review NR1): records are written only for admitted requests (at
+    // most HB_WAITING_MAX wait at once) and dropped when a decision is not to
+    // allow, so the user's record survives any number of them.
     agent_sessions_init(&s);
     agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0);
+    b = agent_sessions_find(&s, conn, 0);
+    agent_sessions_show(&s, 500, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 0);
+    for (uint64_t round = 0; round < 50; round++) {
+        // A full queue of other admitted requests, then all of them denied.
+        for (uint64_t i = 0; i < HB_WAITING_MAX - 1; i++)
+            agent_sessions_show(&s, 1000 + round * 100 + i, 9, NULL, AGENT_SIGN_DOCUMENT, 0, "", 1);
+        for (uint64_t i = 0; i < HB_WAITING_MAX - 1; i++)
+            agent_sessions_drop(&s, 1000 + round * 100 + i);
+    }
+    // Even with every other place admitted and approved but not yet signed.
+    for (uint64_t i = 0; i < AGENT_SHOWN_MAX - 1; i++)
+        agent_sessions_show(&s, 9000 + i, 9, NULL, AGENT_SIGN_DOCUMENT, 0, "", 2);
+    CHECK(agent_sessions_check(&s, 500, conn, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 3, &shown) ==
+            AGENT_CHECK_OK, "the user's record survives the burst");
+    CHECK(AGENT_SHOWN_MAX >= 2 * HB_WAITING_MAX, "room for every admitted request and as many approved");
+    agent_sessions_drop(&s, 9000);
+    CHECK(agent_sessions_check(&s, 9000, 9, AGENT_SIGN_DOCUMENT, 0, "", 3, &shown) == AGENT_CHECK_UNSHOWN,
+            "a dropped record is gone");
+
+    // Binds live for days (ssh may authenticate again after hours), the
+    // table is bounded; too large a bind is refused.
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0);
+    CHECK(agent_sessions_find(&s, conn, 4 * 3600) != NULL, "still there after four hours");
     CHECK(agent_sessions_find(&s, conn, AGENT_BIND_SECONDS + 1) == NULL, "expired");
     for (uint64_t c = 1; c <= AGENT_BINDS_MAX + 10; c++)
         CHECK(agent_sessions_bind(&s, 1000 + c, &real, "SHA256:github", "", false, (double) c) == AGENT_BIND_ADDED,
@@ -726,52 +753,72 @@ static void test_sessions(void) {
     CHECK(agent_sessions_bind(&s, 77, &huge, "SHA256:x", "", false, 0) == AGENT_BIND_INVALID, "too large");
 }
 
-// --- Fair order for waiting requests (review NH1) ---
+// --- Fair order for waiting requests (review NH1, NR2) ---
 
 static void test_fairness(void) {
     struct hb_waiting list[HB_WAITING_MAX + 4];
-    char process[HB_WAITING_MAX + 4][32];
+    char process[64][32], program[64][32];
     size_t n = 0;
-    // One program floods from many processes and connections.
+    const char *shim = "/usr/local/libexec/termios-bus/termios-ssh-agent";
+    // Known: first seen long ago, or allowed before; new names are not.
+    CHECK(hb_program_known(0, false, HB_PROGRAM_SETTLE_SECONDS) && !hb_program_known(10, false, 20) &&
+            hb_program_known(10, true, 11) && !hb_program_known(-1, false, 1e9), "known programs");
+
+    // One known program floods from many processes and connections.
     for (int i = 0; i < 40; i++) {
-        snprintf(process[n], sizeof(process[n]), "%d:/tmp/flood", 100 + i);
-        enum hb_admit a = hb_admit(list, n, "/tmp/flood", process[n]);
-        if (a != HB_ADMIT)
+        snprintf(process[i], sizeof(process[i]), "%d:/tmp/flood", 100 + i);
+        if (hb_admit(list, n, "/tmp/flood", process[i], true) != HB_ADMIT)
             continue;
-        list[n] = (struct hb_waiting) {"/tmp/flood", process[n], (double) i, 50, -1};
-        n++;
+        list[n++] = (struct hb_waiting) {"/tmp/flood", process[i], (double) i, 50, -1, true};
     }
     CHECK(n == HB_WAITING_MAX / 2, "one program holds at most half the places: %zu", n);
-    // A second request from a process already waiting is refused.
-    CHECK(hb_admit(list, n, "/tmp/flood", process[0]) == HB_ADMIT_PROCESS_BUSY, "one per process");
-    // Another program is admitted, and is decided next, ahead of the flood.
-    CHECK(hb_admit(list, n, "/usr/local/libexec/termios-bus/termios-ssh-agent", "7:ssh") == HB_ADMIT,
-            "the user's request is admitted");
-    list[n++] = (struct hb_waiting) {"/usr/local/libexec/termios-bus/termios-ssh-agent", "7:ssh", 100, -1, -1};
-    CHECK(hb_pick_next(list, n) == n - 1, "the user's request goes next");
-    // Even when it was served before, it goes ahead of a program served
-    // more recently.
-    list[n - 1].program_served = 10;
+    CHECK(hb_admit(list, n, "/tmp/flood", process[0], true) == HB_ADMIT_PROCESS_BUSY, "one per process");
+    CHECK(hb_admit(list, n, shim, "7:shim", true) == HB_ADMIT, "the user's request is admitted");
+    list[n++] = (struct hb_waiting) {shim, "7:shim", 100, 10, -1, true};
     CHECK(hb_pick_next(list, n) == n - 1, "served less recently goes first");
-    // Many programs fill the places; the last one is kept for a program with
-    // nothing waiting.
+
+    // Copies under new names (review NR2): each is a new program. Together
+    // they hold at most half the places, never the last one, and go after
+    // every known program, so the user's request through the shim, known
+    // and served recently, still gets the next prompt.
     n = 0;
-    char program[HB_WAITING_MAX + 4][32];
-    for (int i = 0; i < HB_WAITING_MAX - 1; i++) {
-        snprintf(program[i], sizeof(program[i]), "/tmp/p%d", i);
-        snprintf(process[i], sizeof(process[i]), "%d", i);
-        CHECK(hb_admit(list, n, program[i], process[i]) == HB_ADMIT, "program %d", i);
-        list[n++] = (struct hb_waiting) {program[i], process[i], (double) i, (double) i, (double) i};
+    size_t copies = 0;
+    for (int i = 0; i < 60; i++) {
+        snprintf(program[i], sizeof(program[i]), "/tmp/a%d", i);
+        snprintf(process[i], sizeof(process[i]), "%d:/tmp/a%d", 200 + i, i);
+        if (hb_admit(list, n, program[i], process[i], false) != HB_ADMIT)
+            continue;
+        list[n++] = (struct hb_waiting) {program[i], process[i], (double) i, -1, -1, false};
+        copies++;
     }
-    CHECK(hb_admit(list, n, "/tmp/p0", "other-process") == HB_ADMIT_FULL, "last place not for a waiting program");
-    CHECK(hb_admit(list, n, "/usr/bin/ssh", "9:ssh") == HB_ADMIT, "last place for a program with nothing waiting");
-    list[n++] = (struct hb_waiting) {"/usr/bin/ssh", "9:ssh", 99, -1, -1};
-    CHECK(hb_admit(list, n, "/usr/bin/other", "77:other") == HB_ADMIT_FULL, "full");
-    CHECK(hb_pick_next(list, n) == n - 1, "never served goes first");
-    // Among requests of one program, the least recently served process,
-    // then the oldest.
+    CHECK(copies == HB_WAITING_MAX / 2, "new names hold at most half the places: %zu", copies);
+    CHECK(hb_admit(list, n, shim, "8:shim", true) == HB_ADMIT, "the shim's request is admitted");
+    list[n++] = (struct hb_waiting) {shim, "8:shim", 1000, 999, 999, true};
+    CHECK(hb_pick_next(list, n) == n - 1, "the shim, served just before, still goes before every new name");
+    // Known programs fill the rest; the last place stays for a known
+    // program with nothing waiting, never for a new name.
+    for (int i = 0; n + 1 < HB_WAITING_MAX; i++) {
+        snprintf(program[40 + i], sizeof(program[40 + i]), "/usr/bin/k%d", i);
+        snprintf(process[40 + i], sizeof(process[40 + i]), "%d:k", 300 + i);
+        CHECK(hb_admit(list, n, program[40 + i], process[40 + i], true) == HB_ADMIT, "known %d", i);
+        list[n++] = (struct hb_waiting) {program[40 + i], process[40 + i], 2000.0 + i, 5, 5, true};
+    }
+    CHECK(hb_admit(list, n, "/tmp/zz", "9:zz", false) == HB_ADMIT_FULL, "the last place is not for a new name");
+    CHECK(hb_admit(list, n, shim, "10:shim", true) == HB_ADMIT_FULL, "nor for a known program with one waiting");
+    CHECK(hb_admit(list, n, "/usr/bin/ssh", "11:ssh", true) == HB_ADMIT, "but for a known program without");
+    list[n++] = (struct hb_waiting) {"/usr/bin/ssh", "11:ssh", 3000, -1, -1, true};
+    CHECK(hb_admit(list, n, "/usr/bin/other", "12:other", true) == HB_ADMIT_FULL, "full");
+    // Order: known before new; among known, never served first.
+    CHECK(hb_pick_next(list, n) == n - 1, "never-served known program first");
+    // Among new names, the oldest first.
+    struct hb_waiting fresh[3] = {
+        {"/tmp/b", "1", 5, -1, -1, false}, {"/tmp/c", "2", 2, -1, -1, false}, {"/tmp/d", "3", 9, -1, -1, false},
+    };
+    CHECK(hb_pick_next(fresh, 3) == 1, "new names: oldest first");
+    // Among requests of one known program, the least recently served
+    // process, then the oldest.
     struct hb_waiting same[3] = {
-        {"/p", "1", 5, 1, 4}, {"/p", "2", 6, 1, -1}, {"/p", "3", 1, 1, 4},
+        {"/p", "1", 5, 1, 4, true}, {"/p", "2", 6, 1, -1, true}, {"/p", "3", 1, 1, 4, true},
     };
     CHECK(hb_pick_next(same, 3) == 1, "process never served first");
     same[1].process_served = 9;

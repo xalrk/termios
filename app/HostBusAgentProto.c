@@ -302,9 +302,13 @@ void agent_sessions_show(struct agent_sessions *s, uint64_t token, uint64_t conn
         if (e->token == token || e->token == 0 || now - e->created > AGENT_SHOWN_SECONDS)
             slot = e;
     }
+    // Full: the oldest record goes (admission keeps this from happening).
     if (slot == NULL) {
-        slot = &s->shown[s->shown_next];
-        s->shown_next = (s->shown_next + 1) % AGENT_SHOWN_MAX;
+        slot = &s->shown[0];
+        for (size_t i = 1; i < AGENT_SHOWN_MAX; i++) {
+            if (s->shown[i].created < slot->created)
+                slot = &s->shown[i];
+        }
     }
     memset(slot, 0, sizeof(*slot));
     slot->token = token;
@@ -314,6 +318,13 @@ void agent_sessions_show(struct agent_sessions *s, uint64_t token, uint64_t conn
     slot->server = server;
     snprintf(slot->known, sizeof(slot->known), "%s", known != NULL ? known : "");
     slot->created = now;
+}
+
+void agent_sessions_drop(struct agent_sessions *s, uint64_t token) {
+    for (size_t i = 0; token != 0 && i < AGENT_SHOWN_MAX; i++) {
+        if (s->shown[i].token == token)
+            s->shown[i].token = 0;
+    }
 }
 
 enum agent_sign_check agent_sessions_check(struct agent_sessions *s, uint64_t token, uint64_t conn, int verdict,

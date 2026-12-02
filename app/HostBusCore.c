@@ -53,14 +53,25 @@ enum hb_step hb_policy_step(const struct hb_rule *rule, int level) {
     return HB_STEP_DENY;
 }
 
-enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process) {
-    size_t mine = 0;
+bool hb_program_known(double first_seen, bool allowed_before, double now) {
+    return allowed_before || (first_seen >= 0 && now - first_seen >= HB_PROGRAM_SETTLE_SECONDS);
+}
+
+enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process,
+        bool known) {
+    size_t mine = 0, fresh = 0;
     for (size_t i = 0; i < n; i++) {
         if (strcmp(list[i].process, process) == 0)
             return HB_ADMIT_PROCESS_BUSY;
         mine += strcmp(list[i].program, program) == 0;
+        fresh += !list[i].known;
     }
-    if (n >= HB_WAITING_MAX || mine >= HB_WAITING_MAX / 2 || (n + 1 >= HB_WAITING_MAX && mine > 0))
+    if (n >= HB_WAITING_MAX || mine >= HB_WAITING_MAX / 2)
+        return HB_ADMIT_FULL;
+    // The last place is for a known program with nothing waiting.
+    if (n + 1 >= HB_WAITING_MAX && (!known || mine > 0))
+        return HB_ADMIT_FULL;
+    if (!known && fresh >= HB_WAITING_MAX / 2)
         return HB_ADMIT_FULL;
     return HB_ADMIT;
 }
@@ -69,13 +80,25 @@ static double served(double when) {
     return when < 0 ? -1e300 : when;
 }
 
+// Whether a goes before b.
+static bool before(const struct hb_waiting *a, const struct hb_waiting *b) {
+    if (a->known != b->known)
+        return a->known;
+    if (!a->known)
+        return a->enqueued < b->enqueued;
+    double pa = served(a->program_served), pb = served(b->program_served);
+    if (pa != pb)
+        return pa < pb;
+    double qa = served(a->process_served), qb = served(b->process_served);
+    if (qa != qb)
+        return qa < qb;
+    return a->enqueued < b->enqueued;
+}
+
 size_t hb_pick_next(const struct hb_waiting *list, size_t n) {
     size_t best = 0;
     for (size_t i = 1; i < n; i++) {
-        const struct hb_waiting *a = &list[i], *b = &list[best];
-        double pa = served(a->program_served), pb = served(b->program_served);
-        double qa = served(a->process_served), qb = served(b->process_served);
-        if (pa < pb || (pa == pb && (qa < qb || (qa == qb && a->enqueued < b->enqueued))))
+        if (before(&list[i], &list[best]))
             best = i;
     }
     return best;

@@ -136,8 +136,14 @@ enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, con
 #define AGENT_SESSION_ID_MAX 64
 #define AGENT_HOST_KEY_MAX 2048
 #define AGENT_BINDS_MAX 64
-#define AGENT_SHOWN_MAX 64
-#define AGENT_BIND_SECONDS 3600.0
+// Records of what prompts showed are written only for requests admitted to
+// wait for a decision (at most HB_WAITING_MAX at once, HostBusCore.h) and
+// dropped when a decision is not to allow; twice that many leaves room for
+// approved requests whose signature has not run yet.
+#define AGENT_SHOWN_MAX 32
+// A bind lives as long as its slot: ssh keeps one agent connection for the
+// life of its session, which may authenticate again after hours.
+#define AGENT_BIND_SECONDS (7.0 * 24 * 3600)
 #define AGENT_SHOWN_SECONDS 600.0
 #define AGENT_NAME_MAX 80
 
@@ -169,7 +175,6 @@ struct agent_sessions {
     struct agent_bind binds[AGENT_BINDS_MAX];
     struct agent_shown shown[AGENT_SHOWN_MAX];
     uint64_t next_serial;
-    unsigned shown_next;
 };
 
 enum agent_bind_result {
@@ -186,9 +191,14 @@ enum agent_bind_result agent_sessions_bind(struct agent_sessions *s, uint64_t co
 const struct agent_bind *agent_sessions_find(struct agent_sessions *s, uint64_t conn, double now);
 // Drops a connection's bind (it ended).
 void agent_sessions_forget(struct agent_sessions *s, uint64_t conn);
-// Records what the prompt for decision token showed.
+// Records what the prompt for decision token showed. Call only for a request
+// admitted to wait for its decision: a full table drops its oldest record.
 void agent_sessions_show(struct agent_sessions *s, uint64_t token, uint64_t conn, const struct agent_bind *bind,
         int verdict, int server, const char *known, double now);
+
+// Drops the record for token: its decision was not to allow, or its request
+// was dropped before a decision.
+void agent_sessions_drop(struct agent_sessions *s, uint64_t token);
 
 enum agent_sign_check {
     AGENT_CHECK_OK,
