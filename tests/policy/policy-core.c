@@ -159,6 +159,30 @@ static void test_defaults(void) {
     CHECK(decide(GUEST_CAP_DEVICE_SERVICES, "", 0).verdict == GUEST_VERDICT_DENY);
     CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
     reset();
+    // The SSH agent: signing and key changes are off by default, can only be
+    // raised to ask (never session or always), raising them needs
+    // authentication, key changes need it at every use, and safe mode turns
+    // both off again.
+    for (int i = 0; i < 2; i++) {
+        enum guest_capability cap = i == 0 ? GUEST_CAP_SSH_SIGN : GUEST_CAP_SSH_KEY;
+        const struct guest_capability_info *info = guest_capability_get(cap);
+        CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && !info->offer_session);
+        expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_SESSION));
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_ALWAYS));
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, cap, GUEST_LEVEL_ASK));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        CHECK(!guest_policy_change_needs_auth(&policy, &before));
+        struct guest_decision asked = decide(cap, "", 0);
+        CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK && !asked.offer_session);
+        CHECK(asked.needs_auth == (cap == GUEST_CAP_SSH_KEY));
+        policy.safe_mode = true;
+        expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        reset();
+    }
     expect(GUEST_CAP_OPEN_SCHEME, "mailto", 0, GUEST_VERDICT_DENY, GUEST_REASON_NOT_LISTED);
     expect(GUEST_CAP_SHORTCUT, "Backup", 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK);
     CHECK(!decide(GUEST_CAP_SHORTCUT, "Backup", 0).offer_session);
