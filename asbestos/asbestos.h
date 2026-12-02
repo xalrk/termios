@@ -17,6 +17,8 @@
 // shared with code pages. Hashing rather than masking keeps regularly spaced
 // heap and code regions from sharing slots.
 #define FIBER_PAGE_FILTER_BITS 15
+#define FIBER_PAGE_INSERT_BITS 10
+#define FIBER_PAGE_INSERT_GROUP(page) (FIBER_PAGE_FILTER(page) >> (FIBER_PAGE_FILTER_BITS - FIBER_PAGE_INSERT_BITS))
 // Page numbers as the page tables see them: 36 bits, without the address
 // bits 48-63 that a tagged pointer may carry (kernel/memory.h).
 #define FIBER_PAGE(page) ((uint64_t) (page) & ((1ull << 36) - 1))
@@ -72,11 +74,11 @@ static inline size_t fiber_block_hash(addr_t addr, size_t size) {
 //     tables wait on hash_retired for rule 3. A reader that finds nothing
 //     takes the lock and looks again.
 //  6. A thread that found no block of page P under the lock remembers P and
-//     the insert counts of P's two filter slots (page_filter_inserts, raised
-//     by every insert and never lowered). While both are unchanged no block
-//     of P has been inserted since, so asbestos_invalidate_page skips the
-//     lock for P even when other pages keep both of P's filter counts
-//     non-zero. The compiling check still comes first.
+//     the insert count of P's group (page_inserts, raised by every insert
+//     into the group and never lowered). While it is unchanged no block of P
+//     has been inserted since, so asbestos_invalidate_page skips the lock for
+//     P even when other pages keep both of P's filter counts non-zero. The
+//     compiling check still comes first.
 struct fiber_hash {
     size_t size;
     struct fiber_hash *retired_next; // on asbestos->hash_retired
@@ -138,8 +140,11 @@ struct asbestos {
     // tables of 1 << FIBER_PAGE_FILTER_BITS counts (FIBER_PAGE_FILTER and
     // FIBER_PAGE_FILTER2 index the whole array).
     _Atomic uint32_t *page_filter;
-    // Same layout: inserts counted per slot, never lowered (rule 6 below).
-    _Atomic uint32_t *page_filter_inserts;
+    // Inserts counted per group of FIBER_PAGE_INSERT_GROUP() (1024 groups of
+    // first-table filter slots), never lowered (rule 6 above). Kept small and
+    // inside the struct: a full-size table costs every short process page
+    // faults when its first blocks are inserted.
+    _Atomic uint32_t page_inserts[1u << FIBER_PAGE_INSERT_BITS];
     // Distinguishes address spaces for the per-thread memo of rule 6 (an
     // asbestos may be freed and another allocated at the same address).
     uint64_t serial;

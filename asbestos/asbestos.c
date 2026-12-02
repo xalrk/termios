@@ -703,12 +703,6 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     asbestos->page_hash_bits = FIBER_PAGE_HASH_MIN_BITS;
     asbestos->page_hash = calloc(1u << asbestos->page_hash_bits, sizeof(*asbestos->page_hash));
     asbestos->page_filter = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter));
-    asbestos->page_filter_inserts = calloc(2u << FIBER_PAGE_FILTER_BITS, sizeof(*asbestos->page_filter_inserts));
-    if (asbestos->page_filter_inserts == NULL) {
-        // Without the insert counts the filter alone is used.
-        free(asbestos->page_filter);
-        asbestos->page_filter = NULL;
-    }
     static _Atomic uint64_t next_serial;
     asbestos->serial = atomic_fetch_add_explicit(&next_serial, 1, memory_order_relaxed) + 1;
     list_init(&asbestos->jetsam);
@@ -734,7 +728,6 @@ void asbestos_free(struct asbestos *asbestos) {
 #endif
     free(asbestos->page_hash);
     free(asbestos->page_filter);
-    free(asbestos->page_filter_inserts);
     free(asbestos->hash);
     free(asbestos);
 }
@@ -769,23 +762,21 @@ static void fiber_resize_page_hash(struct asbestos *asbestos, unsigned bits) {
 }
 
 // Count a block's page in both filter tables (delta +1 on insert, -1 on removal).
-// An insert also raises the page's slots in page_filter_inserts (rule 6).
+// An insert also raises the page's group in page_inserts (rule 6).
 static inline void page_filter_add(struct asbestos *asbestos, page_t page, int delta, memory_order order) {
     if (asbestos->page_filter == NULL)
         return;
     atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER(page)], (uint32_t) delta, order);
     atomic_fetch_add_explicit(&asbestos->page_filter[FIBER_PAGE_FILTER2(page)], (uint32_t) delta, order);
-    if (delta > 0) {
-        atomic_fetch_add_explicit(&asbestos->page_filter_inserts[FIBER_PAGE_FILTER(page)], 1, order);
-        atomic_fetch_add_explicit(&asbestos->page_filter_inserts[FIBER_PAGE_FILTER2(page)], 1, order);
-    }
+    if (delta > 0)
+        atomic_fetch_add_explicit(&asbestos->page_inserts[FIBER_PAGE_INSERT_GROUP(page)], 1, order);
 }
 
 // Rule 6 in asbestos.h: the last page this thread found without blocks.
 static __thread struct {
     uint64_t serial; // asbestos->serial; 0: none
     uint64_t page;   // FIBER_PAGE()
-    uint32_t inserts[2];
+    uint32_t inserts;
 } empty_page_memo;
 
 // Retire a disconnected block (rule 1 in asbestos.h). Under lock. Nothing is
@@ -921,10 +912,8 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
         // insert counts are raised next to the filter counts, before
         // compiling is lowered, so the handshake above covers them too.
         if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page) &&
-                atomic_load_explicit(&asbestos->page_filter_inserts[s1], memory_order_seq_cst) ==
-                    empty_page_memo.inserts[0] &&
-                atomic_load_explicit(&asbestos->page_filter_inserts[s2], memory_order_seq_cst) ==
-                    empty_page_memo.inserts[1]) {
+                atomic_load_explicit(&asbestos->page_inserts[FIBER_PAGE_INSERT_GROUP(page)],
+                                     memory_order_seq_cst) == empty_page_memo.inserts) {
             PROF_ADD(PROF_DIRTY_PAGE_MEMO, 1);
             return;
         }
@@ -939,10 +928,8 @@ slow_path:
         // Read under the lock, where every insert happens (rule 6).
         empty_page_memo.serial = asbestos->serial;
         empty_page_memo.page = FIBER_PAGE(page);
-        empty_page_memo.inserts[0] = atomic_load_explicit(
-            &asbestos->page_filter_inserts[FIBER_PAGE_FILTER(page)], memory_order_relaxed);
-        empty_page_memo.inserts[1] = atomic_load_explicit(
-            &asbestos->page_filter_inserts[FIBER_PAGE_FILTER2(page)], memory_order_relaxed);
+        empty_page_memo.inserts = atomic_load_explicit(
+            &asbestos->page_inserts[FIBER_PAGE_INSERT_GROUP(page)], memory_order_relaxed);
     }
     fiber_finish_invalidate(asbestos, dropped);
     unlock(&asbestos->lock);
