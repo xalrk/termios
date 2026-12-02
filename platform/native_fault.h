@@ -1,6 +1,7 @@
 #ifndef ISH_NATIVE_FAULT_H
 #define ISH_NATIVE_FAULT_H
 #include <setjmp.h>
+#include <stddef.h>
 #include <signal.h>
 // Called only from an installed SA_SIGINFO adapter, on the faulting thread.
 // No handler installation, allocation, locks or signal-mask changes here.
@@ -24,13 +25,20 @@ bool ish_user_copy_fault_recover(int sig, void *context);
 // Whether a host PC lies in the gadget code section (gadgets.h GADGET_TEXT).
 #include <stdint.h>
 bool ish_pc_in_gadgets(uintptr_t pc);
-// The calling thread's armed recovery point, or NULL. Kept in a pthread key
-// rather than a __thread variable: on Darwin a thread's first access to a
-// thread-local can allocate, which the handler must not do on a thread that
-// never touched it (a crash inside malloc on a system thread); reading a key
-// that was never set is a load.
-sigjmp_buf *ish_copy_recovery_get(void);
-void ish_copy_recovery_set(sigjmp_buf *env);
+// The calling thread's armed recovery point, or NULL (a thread-local; the
+// handler reads it only on threads that have armed one: platform/
+// native_fault.c).
+extern __thread sigjmp_buf *volatile ish_copy_recovery;
+extern __thread bool ish_copy_recovery_marked;
+void ish_copy_recovery_mark(void);
+static inline sigjmp_buf *ish_copy_recovery_get(void) {
+    return ish_copy_recovery;
+}
+static inline void ish_copy_recovery_set(sigjmp_buf *env) {
+    if (__builtin_expect(!ish_copy_recovery_marked, 0) && env != NULL)
+        ish_copy_recovery_mark();
+    ish_copy_recovery = env;
+}
 // Install once before starting guest threads, in every aarch64 app build.
 // Preserve the previous policy for other faults; unmatched native faults
 // terminate. Without ISH_JIT, kernel copies, the fetch probe and faults in

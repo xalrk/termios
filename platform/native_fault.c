@@ -22,6 +22,14 @@ _Static_assert(offsetof(struct cpu_state,segfault_was_write)==CPU_segfault_was_w
 _Static_assert(offsetof(struct fiber_frame,jit_exit_sp)==LOCAL_jit_exit_sp,"fault ABI: sp");
 _Static_assert(offsetof(struct fiber_frame,jit_saved_pc)==LOCAL_jit_saved_pc,"fault ABI: retry");
 // See native_fault.h: the recovery point of a kernel copy (kernel/user.c).
+// The recovery point is a __thread variable (a plain load and store when
+// copies arm it). A pthread key, set once per thread when the thread first
+// arms one, tells the handler that the thread has touched it: reading a key
+// never allocates, while a thread's first access to a thread-local can on
+// Darwin, which the handler must not do on a thread that never armed one
+// (a crash inside malloc on a system thread).
+__thread sigjmp_buf *volatile ish_copy_recovery;
+__thread bool ish_copy_recovery_marked;
 static pthread_key_t copy_recovery_key;
 static bool copy_recovery_ready;
 
@@ -29,13 +37,18 @@ __attribute__((constructor)) static void copy_recovery_init(void) {
     copy_recovery_ready = pthread_key_create(&copy_recovery_key, NULL) == 0;
 }
 
-sigjmp_buf *ish_copy_recovery_get(void) {
-    return copy_recovery_ready ? pthread_getspecific(copy_recovery_key) : NULL;
+void ish_copy_recovery_mark(void) {
+    if (copy_recovery_ready)
+        pthread_setspecific(copy_recovery_key, (void *) 1);
+    ish_copy_recovery_marked = true;
 }
 
-void ish_copy_recovery_set(sigjmp_buf *env) {
-    if (copy_recovery_ready)
-        pthread_setspecific(copy_recovery_key, env);
+// For the handler: the thread's recovery point, without touching a
+// thread-local on a thread that never armed one.
+static sigjmp_buf *copy_recovery_in_handler(void) {
+    if (!copy_recovery_ready || pthread_getspecific(copy_recovery_key) == NULL)
+        return NULL;
+    return ish_copy_recovery;
 }
 
 // Weak: a test that links the fault core without the translator has none.
@@ -48,10 +61,10 @@ bool ish_user_copy_fault_recover(int sig, void *context) {
     // the copy was reached from translated code (in_jit).
     if (sig != SIGBUS && sig != SIGSEGV)
         return false;
-    sigjmp_buf *env = ish_copy_recovery_get();
+    sigjmp_buf *env = copy_recovery_in_handler();
     if (env == NULL)
         return false;
-    ish_copy_recovery_set(NULL);
+    ish_copy_recovery = NULL;
     // The handler runs with sig blocked, and the jump does not restore the
     // mask: unblock it, or the next such fault would end the process.
     sigset_t set;
