@@ -202,6 +202,26 @@ int main(void) {
 #undef DECL
     }
 
+    printf("\n▶️  URLs naming the phone's device services\n");
+    check("tcp loopback",           native_offload_arg_names_device("tcp://127.0.0.1:9000"), true);
+    check("127.1 shorthand",        native_offload_arg_names_device("http://127.1/"), true);
+    check("hex loopback",           native_offload_arg_names_device("http://0x7f000001/x"), true);
+    check("localhost",              native_offload_arg_names_device("http://LocalHost./x"), true);
+    check("user@localhost",         native_offload_arg_names_device("rtsp://u:p@localhost:554/s"), true);
+    check("v6 loopback",            native_offload_arg_names_device("http://[::1]:8080/"), true);
+    check("v4-mapped loopback",     native_offload_arg_names_device("http://[::ffff:127.0.0.1]/"), true);
+    check("link-local v6 scope",    native_offload_arg_names_device("http://[fe80::1%25lo0]/"), true);
+    check("link-local v4",          native_offload_arg_names_device("http://169.254.1.2/"), true);
+    check("VPN subnet",             native_offload_arg_names_device("tcp://10.7.0.1:1234"), true);
+    check("device port any host",   native_offload_arg_names_device("tcp://example.invalid:62078"), true);
+    check("inside a filter",        native_offload_arg_names_device("movie=tcp\\://127.0.0.1\\:62078"), true);
+    check("in an option value",     native_offload_arg_names_device("--url=http://127.0.0.1/x"), true);
+    check("LAN host",               native_offload_arg_names_device("http://192.168.1.5:8000/x"), false);
+    check("public host",            native_offload_arg_names_device("https://example.invalid/a"), false);
+    check("other 10.x",             native_offload_arg_names_device("http://10.8.0.1/"), false);
+    check("no URL",                 native_offload_arg_names_device("scale=iw/2:ih/2"), false);
+    check("@ is a separator",       native_offload_text_allowed("@/etc/list"), false);
+
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");
     return failures == 0 ? 0 : 1;
 }

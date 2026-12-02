@@ -15,6 +15,8 @@ printf alpha > "$TMP/root/a/item"
 printf guest-own > "$TMP/root/mnt/outside/secret"
 ln -s item "$TMP/root/a/sl"
 printf file > "$TMP/folder/file"
+mkdir -p "$TMP/folder/sub"
+printf x > "$TMP/folder/sub/x"
 printf secret > "$TMP/outside/secret"
 ln -s "$TMP/outside/secret" "$TMP/folder/L"
 ln -s "$TMP/outside" "$TMP/folder/D"
@@ -42,7 +44,9 @@ for c in abs-inside abs-new abs-dotdot abs-guest-link abs-link abs-through-link 
     opt-short opt-short-rel-up opt-short-dotdot opt-long opt-long-word opt-escape opt-short-link opt-value opt-flag \
     url-file url-file-link url-file-host url-http strict-ratio \
     decl-ratio decl-scale decl-input-word decl-long decl-last-new decl-input-up decl-movie-up decl-text-abs \
-    decl-text-concat decl-glued-up decl-text-link decl-last-link decl-url lock-other-thread lock-no-descriptor; do
+    decl-text-concat decl-glued-up decl-text-link decl-last-link decl-url decl-movie-link decl-concat-link \
+    decl-subfile-link decl-response-link decl-glob-link decl-text-sub decl-text-app-cwd decl-url-device \
+    url-loopback url-vpn lock-other-thread lock-no-descriptor; do
     if ! (cd "$TMP/app" && timeout -k 3 30 "$TMP/offload-paths" "$c" "$TMP/fake/data" "$TMP/folder") > "$TMP/$c.log" 2>&1 ||
             ! grep -q "^offload-paths-ok $c\$" "$TMP/$c.log"; then
         status=1

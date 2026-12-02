@@ -127,9 +127,10 @@ static const struct {
     {"word-new", {"new.out"}, {"="}, false, true, 0},
     {"word-value", {"4"}, {"="}},
     {"word-link", {"L"}, {"refused"}},
-    // A bare name that exists only in the app's own working directory: the
-    // program, given it as it is, must not find it there.
-    {"word-app-cwd", {"app-only"}, {"="}, false, true, 0},
+    // A bare name that exists only in the app's own working directory: a
+    // thread of the program not working in the run's directory would open
+    // it there, so the run is refused.
+    {"word-app-cwd", {"app-only"}, {"refused"}},
     {"rel-new", {"./new.out"}, {"F/new.out"}},
     {"rel-up", {"../../a/item"}, {"R/a/item"}},
     {"rel-missing-dir", {"nosuch/out"}, {"refused"}},
@@ -175,6 +176,20 @@ static const struct {
     {"decl-text-link", {"-c", "L", "o"}, {"refused"}, true},
     {"decl-last-link", {"-y", "L"}, {"refused"}, true},
     {"decl-url", {"-i", "https://example.invalid/a/b", "o"}, {"=", "=", "="}, true},
+    // Relative pieces of text are walked from the run's directory: one that
+    // crosses a host link (D, L) refuses the run, wherever it sits.
+    {"decl-movie-link", {"-vf", "movie=D/secret", "o"}, {"refused"}, true},
+    {"decl-concat-link", {"concat:D/a|D/b", "o"}, {"refused"}, true},
+    {"decl-subfile-link", {"subfile,,start,0,end,0,,:D/x", "o"}, {"refused"}, true},
+    {"decl-response-link", {"@D/list", "o"}, {"refused"}, true},
+    {"decl-glob-link", {"-x", "L*", "o"}, {"refused"}, true},
+    {"decl-text-sub", {"-vf", "movie=sub/x", "o"}, {"=", "=", "="}, true},
+    {"decl-text-app-cwd", {"-vf", "movie=app-only/x", "o"}, {"refused"}, true},
+    // URLs naming the phone's device services (loopback, 10.7.0.0/24, port
+    // 62078), declared or not.
+    {"decl-url-device", {"-i", "tcp://127.0.0.1:62078", "o"}, {"refused"}, true},
+    {"url-loopback", {"http://127.1:8080/x"}, {"refused"}},
+    {"url-vpn", {"--in=rtsp://10.7.0.1/s"}, {"refused"}},
 };
 
 static int expand(char *out, size_t size, const char *spec, const char *arg, const char *data, const char *folder) {
