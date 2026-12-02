@@ -17,6 +17,8 @@
 #include "kernel/native_offload.h"
 #include "fs/real.h"
 #include "fs/fd.h"
+#include "util/fchdir.h"
+#include <fcntl.h>
 #define ISH_INTERNAL
 #include "fs/fake.h"
 #undef ISH_INTERNAL
@@ -90,6 +92,18 @@ int main(int argc, char **argv) {
     assert(argc == 4);
     char data[PATH_MAX], folder[PATH_MAX], start_cwd[PATH_MAX];
     assert(getcwd(start_cwd, sizeof(start_cwd)) != NULL);
+    // A temporary change of directory (FIFOs and socket nodes on realfs)
+    // puts the process's working directory back.
+    int other = open(argv[3], O_RDONLY | O_DIRECTORY);
+    assert(other >= 0);
+    lock_fchdir(other);
+    unlock_fchdir();
+    close(other);
+    char after[PATH_MAX];
+    if (getcwd(after, sizeof(after)) == NULL || strcmp(after, start_cwd) != 0) {
+        printf("FAIL: lock_fchdir left the working directory at %s\n", after);
+        return 1;
+    }
     assert(realpath(argv[2], data) && realpath(argv[3], folder));
     unsigned which = 0;
     while (which < sizeof(cases) / sizeof(cases[0]) && strcmp(cases[which].name, argv[1]) != 0)
