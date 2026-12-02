@@ -74,6 +74,8 @@ The guest has a 48-bit virtual address model with 4 KiB pages and lazy reservati
 
 The code tracks guest read, write and execute permissions. Some comments and paths still reflect iSH's historical compatibility-first model, so callers should not treat guest page permissions as a security control against the host process.
 
+Self-modifying code is supported when the guest flushes the instruction cache for the address it executes, as the architecture requires. Without a flush, only stores made through gadgets and C helpers are seen (the last written page per block boundary); stores made by natively translated code are not tracked. Blocks are tracked by the address they run at: a program that maps the same code twice, writes it through the writable mapping and flushes only that address keeps running the stale translation of the executable mapping.
+
 In ordinary builds, `kernel/calls.c` may demand-map readable zeros after an unmapped read fault if a mapped neighbour exists within 16 pages (64 KiB). This is separate from the compile-time-disabled broad synthetic recovery mode. A single-page unmap can therefore fail to deliver the SIGSEGV that native Linux would deliver. Targeted V8 recovery paths also remain. The September load-PC test uses an isolated two-page unmap to obtain a real fault; it does not validate second-page-only faults or general `PROT_NONE` enforcement. See the [dated investigation](reports/benchmarks/ARM_LINUX_LOAD_PC_2026-09-05.md).
 
 ## Host differences
