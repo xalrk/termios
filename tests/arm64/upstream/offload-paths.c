@@ -209,7 +209,9 @@ static int lock_case(const char *name, const char *folder, const char *start_cwd
             return 1;
         }
     } else if (strcmp(name, "lock-no-descriptor") == 0) {
-        int spare[64], count = 0;
+        // Every free number below the limit, gaps included.
+        int *spare = malloc(sizeof(int) * 65536), count = 0;
+        assert(spare != NULL);
         // Leave no descriptor free for the save.
         struct rlimit limit;
         assert(getrlimit(RLIMIT_NOFILE, &limit) == 0);
@@ -220,7 +222,7 @@ static int lock_case(const char *name, const char *folder, const char *start_cwd
         struct rlimit low = {(rlim_t) highest + 1 + 8, limit.rlim_max};
         assert(setrlimit(RLIMIT_NOFILE, &low) == 0);
         int fd;
-        while (count < 64 && (fd = dup(other)) >= 0)
+        while (count < 65536 && (fd = dup(other)) >= 0)
             spare[count++] = fd;
         assert(errno == EMFILE);
         lock_fchdir(other);
@@ -229,6 +231,7 @@ static int lock_case(const char *name, const char *folder, const char *start_cwd
         unlock_fchdir();
         while (count > 0)
             close(spare[--count]);
+        free(spare);
         assert(setrlimit(RLIMIT_NOFILE, &limit) == 0);
         char after[PATH_MAX];
         process_cwd(process, sizeof(process));
