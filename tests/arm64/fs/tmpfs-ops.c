@@ -460,7 +460,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     umask(022);
-    snprintf(base, sizeof(base), "%s/tmpfs-ops", argv[1]);
+    snprintf(base, sizeof(base), "%s/tmpfs-ops-mnt", argv[1]);
     mkdir(base, 0755);
     if (mount("none", base, "tmpfs", 0, "mode=0755") < 0) {
         printf("mount: %s\n", strerror(errno));

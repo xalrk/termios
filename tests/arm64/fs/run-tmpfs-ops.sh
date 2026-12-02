@@ -11,8 +11,8 @@ TIMEOUT_S=${TIMEOUT_S:-120}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 cleanup() {
-    if [ -d "$TMP/native-base/tmpfs-ops" ] && sudo -n true 2> /dev/null; then
-        sudo -n umount -l "$TMP/native-base/tmpfs-ops" 2> /dev/null || true
+    if [ -d "$TMP/native-base/tmpfs-ops-mnt" ] && sudo -n true 2> /dev/null; then
+        sudo -n umount -l "$TMP/native-base/tmpfs-ops-mnt" 2> /dev/null || true
     fi
     if [ -z "${EVIDENCE_DIR:-}" ]; then sudo -n rm -rf "$TMP" 2> /dev/null || rm -rf "$TMP"; fi
 }
