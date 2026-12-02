@@ -593,13 +593,15 @@ static int pt_map_accounted(struct mem *mem, page_t start, pages_t pages,
         pt_unmap_always(mem, page, end - page);
         page = end - 1;
     }
+    // One reference per page, taken at once: the backing is not reachable
+    // until these entries exist, and an atomic add per page dominated the
+    // cost of mapping a large range (a 128 MiB thread stack).
+    atomic_store(&data->refcount, (unsigned) pages);
     for (page_t page = start; page < start + pages; page++) {
-        data->refcount++;
         struct pt_entry *pt = mem_pt_new(mem, page);
         pt->data = data;
         pt->offset = ((page - start) << PAGE_BITS) + offset;
         pt->flags = flags;
-
     }
 #if ANON_MMAP_LIMIT_PAGES > 0
     if (!precharged && anon_page_is_charged(flags))
