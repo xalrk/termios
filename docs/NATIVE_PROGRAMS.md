@@ -22,6 +22,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
 | `LKNativeVerbose` | Boolean | Optional. When true, each run first prints, on the command's stderr, how many pointer slots were rewritten and how many imports exist for each rebound symbol. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
+| `LKNativePathArguments` | dictionary | Optional. Which arguments are paths: `Options`, an array of option names whose value is a path (the next argument, or for a name starting with `--` also the text after `=`), and `Positions`, an array of argument indexes from 1, where a negative index counts from the end (`-1` is the last argument). See [Arguments](#arguments). |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
 characters, and must not start with `.`. A name already claimed by another
@@ -55,8 +56,9 @@ command, is ignored and logged.
 ## Running a program
 
 The handler is registered with the program as its context, so `argv[0]` may
-be anything. It receives the legacy handler arguments: argv with guest absolute paths translated to host
-paths, the host equivalent of the guest working directory, and pipe-backed
+be anything. It receives the legacy handler arguments: argv with guest paths translated to host
+paths (see [Arguments](#arguments)), the host directory of the guest working
+directory as the working directory of the program's threads, and pipe-backed
 stdout and stderr. The guest environment is not passed. The program's
 environment is the app's environment plus `LKNativeEnvironment`.
 
@@ -80,6 +82,56 @@ For each run the handler:
 Output reaches the guest byte for byte: carriage returns are not translated, and
 interrupted or short writes are retried.
 
+## Working directory
+
+The program's entry thread works in the host directory of the guest's working
+directory: a name the program opens as it is, such as an output file
+`out.mp4`, resolves there. This is the thread's own working directory
+(`pthread_fchdir_np`); the app's working directory never moves, so other
+threads of the app are not affected. When the guest's working directory has no
+host directory (tmpfs, `/proc`), the program is not run.
+
+Threads the program creates with `pthread_create` start in the working
+directory of the thread that created them. `chdir` and `fchdir` called by the
+program move only the calling thread. Threads that system libraries create for
+the program, such as dispatch queue workers, work in the app's working
+directory, so a program that opens relative names from a dispatch queue does
+not find them.
+
+## Arguments
+
+Every argument that could name a file is resolved through the guest's file
+system, and the program gets the host path of what it names: an absolute or
+relative path, the value of `--name=VALUE` or of a short option with a value
+glued to it (`-o/x`), and a `file:` URL. A path must resolve inside the
+guest's tree or a mounted folder without crossing a host link, or the run is
+refused. A single name without `/` that names nothing in the working directory
+is passed as it is: an option value such as `4`, or a file the program is to
+create, which then appears in the working directory. Such a name is refused
+when it is a host link in the working directory. Other URLs are passed as they
+are.
+
+Without `LKNativePathArguments`, any other argument with a `/` in it refuses
+the run, so values such as `-r 30000/1001` or `-vf scale=iw/2:ih/2` cannot be
+given. With it, only the declared arguments are paths and the others are text,
+passed as they are, unless the text holds an absolute path (at its start, after
+a short option, or after one of `= : , ; ' " [ ] ( ) | < >`, a space or a
+backslash), a `file:` URL or a `..` component, which refuses the run. A text
+argument with a relative path inside it, such as `movie=clip.mp4`, reaches the
+program as it is and is opened in the working directory; a host link below the
+working directory in a mounted folder is then followed. For ffmpeg, for
+example:
+
+```xml
+<key>LKNativePathArguments</key>
+<dict>
+    <key>Options</key>
+    <array><string>-i</string></array>
+    <key>Positions</key>
+    <array><integer>-1</integer></array>
+</dict>
+```
+
 ## Rebound imports
 
 The loader rewrites the program image's non-lazy (`__got`) and lazy symbol
@@ -96,6 +148,8 @@ libraries the program loads, keep their bindings.
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
 | `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
 | `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
+| `pthread_create` | The new thread starts in the working directory of the thread that creates it. Fails with `EAGAIN` when that directory cannot be opened. |
+| `chdir`, `fchdir` | Change the working directory of the calling thread only. |
 
 The app logs the number of pointer slots matched for each symbol, and prints
 it on stderr when the framework sets `LKNativeVerbose`. If the image imports

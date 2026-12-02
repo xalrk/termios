@@ -152,6 +152,72 @@ static inline enum native_arg_action native_offload_path_action(enum native_arg_
     return kind == NATIVE_ARG_WORD ? NATIVE_ARG_PASS : NATIVE_ARG_REFUSE_RUN;
 }
 
+// --- Programs that declare their path arguments (struct native_path_args) ---
+
+// Whether argv[i] is a declared path: at a declared position (from 1, or
+// negative from the end), the argument after a declared option, or the text
+// after "=" of a declared "--name". *prefix is the length of "--name=".
+static inline bool native_offload_arg_declared(const char *const *options, const int *positions,
+        unsigned position_count, int argc, const char *const *argv, int i, size_t *prefix) {
+    *prefix = 0;
+    for (unsigned k = 0; k < position_count; k++) {
+        int at = positions[k] > 0 ? positions[k] : argc + positions[k];
+        if (positions[k] != 0 && at == i)
+            return true;
+    }
+    for (const char *const *o = options; o != NULL && *o != NULL; o++) {
+        if (i > 1 && strcmp(argv[i - 1], *o) == 0)
+            return true;
+        size_t n = strlen(*o);
+        if (n > 2 && (*o)[0] == '-' && (*o)[1] == '-' && strncmp(argv[i], *o, n) == 0 && argv[i][n] == '=') {
+            *prefix = n + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Characters around which programs such as ffmpeg take a string apart.
+static inline bool native_offload_text_separator(char c) {
+    return c != '\0' && strchr("=:,;'\"[]()|<> \t\\", c) != NULL;
+}
+
+// No "/" at the start of the text or after a separator, and no ".."
+// between separators or slashes.
+static inline bool native_offload_text_parts_allowed(const char *text) {
+    size_t start = 0;
+    for (size_t k = 0;; k++) {
+        char c = text[k];
+        if (c == '/' && (k == 0 || native_offload_text_separator(text[k - 1])))
+            return false;
+        if (c == '\0' || c == '/' || native_offload_text_separator(c)) {
+            if (k - start == 2 && text[start] == '.' && text[start + 1] == '.')
+                return false;
+            start = k + 1;
+        }
+        if (c == '\0')
+            return true;
+    }
+}
+
+// Whether an argument that is not a declared path may reach the program as
+// text: not an absolute path (also glued to a short option, or after a
+// separator, as in "movie=/x" or "concat:/x"), not a file: URL, and no ".."
+// component anywhere. Other URLs, "30000/1001" and "scale=iw/2:ih/2" are text.
+static inline bool native_offload_text_allowed(const char *arg) {
+    size_t prefix;
+    enum native_arg_kind kind = native_offload_split_arg(arg, &prefix);
+    if (kind == NATIVE_ARG_ABSOLUTE || kind == NATIVE_ARG_REFUSE)
+        return false;
+    if (native_offload_starts(arg, "file:"))
+        return false;
+    if (kind == NATIVE_ARG_KEEP && arg[0] != '-')
+        return true; // scheme://...
+    // The whole text, and the value glued to an option ("-o../x").
+    return native_offload_text_parts_allowed(arg) &&
+        (prefix == 0 || native_offload_text_parts_allowed(arg + prefix));
+}
+
 // Splits an absolute guest path into its directory and last name. False for
 // a path whose last name is empty, "." or "..", or a directory too long.
 static inline bool native_offload_split_leaf(const char *path, char *parent, size_t size, const char **leaf) {

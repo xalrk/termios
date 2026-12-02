@@ -37,7 +37,9 @@ struct task;
 //
 // Notes for handler authors:
 //   - argv paths starting with '/' are auto-translated to host filesystem
-//   - CWD is set to the host equivalent of the guest's CWD
+//   - the calling thread's working directory (only that thread's: see
+//     util/fchdir.h) is the host equivalent of the guest's CWD for the run;
+//     the process's working directory never moves
 //   - Use dprintf(stdout_fd, ...) and dprintf(stderr_fd, ...) for output
 //   - stdin_fd may be -1 if guest stdin is not backed by a real host fd
 //   - Return 0 for success, non-zero for failure (becomes guest exit code)
@@ -90,6 +92,30 @@ int native_offload_add_context_handler(const char *guest_name,
 // registered. Returns 0 on success, -1 if the name is not a context handler.
 typedef bool (*native_context_accept_func)(void *context, const char *first_argument);
 int native_offload_set_context_accept(const char *guest_name, native_context_accept_func accept);
+
+// Optional, for a legacy handler without NATIVE_HANDLER_GUEST_ARGS: which
+// arguments are paths. Without it, every argument that could be a path is
+// treated as one, and the run is refused when it does not resolve inside the
+// guest's tree, so values such as "-r 30000/1001" or "scale=iw/2:ih/2" refuse
+// the run. With it, only the arguments it names are resolved that way; every
+// other argument is text, passed as it is unless it holds an absolute path or
+// a ".." component (see native_offload_text_allowed in
+// native_offload_policy.h), which refuses the run.
+//   options: NULL-terminated option names whose value is a path: the next
+//            argument ("-i FILE"), or for a name starting with "--" also the
+//            text after "=" ("--output=FILE").
+//   positions: argument indexes that are paths, from 1; a negative index
+//            counts from the end (-1 is the last argument).
+#define NATIVE_PATH_ARGS_MAX 16
+struct native_path_args {
+    const char *const *options;
+    const int *positions;
+    unsigned position_count;
+};
+// Copies the declaration. Returns 0, or -1 when the name is not a legacy
+// handler, the declaration is too large (NATIVE_PATH_ARGS_MAX options or
+// positions) or registration has closed.
+int native_offload_set_path_args(const char *guest_name, const struct native_path_args *spec);
 
 // Explicit guest filesystem context for cooperative handlers. Owned by
 // the calling guest thread; never use it from an unregistered host worker or

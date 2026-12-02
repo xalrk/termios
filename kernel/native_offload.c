@@ -45,6 +45,7 @@
 #include "fs/real.h"
 #include "fs/fd.h"
 #include "fs/fake-db.h"
+#include "util/fchdir.h"
 #ifdef ISH_INTERNAL
 #include "fs/fake.h"
 #else
@@ -74,6 +75,9 @@ int native_offload_add_context_handler(const char *name,
 }
 int native_offload_set_context_accept(const char *name, native_context_accept_func accept) {
     (void)name; (void)accept; return -1;
+}
+int native_offload_set_path_args(const char *name, const struct native_path_args *spec) {
+    (void)name; (void)spec; return -1;
 }
 int native_offload_add(const char *spec) { (void)spec; return -1; }
 const char *native_offload_lookup_exec(const char *guest_path, const char *envp, bool *generic_out) {
@@ -105,6 +109,11 @@ struct offload_entry {
     native_context_accept_func context_accept;   // optional pre-commit decline
     void *context;
     unsigned flags;              // NATIVE_HANDLER_* for context handlers
+    // native_offload_set_path_args: only these arguments are paths.
+    bool path_args;
+    char *path_options[NATIVE_PATH_ARGS_MAX + 1];
+    int path_positions[NATIVE_PATH_ARGS_MAX];
+    unsigned path_position_count;
 };
 
 static struct offload_entry offload_entries[NATIVE_OFFLOAD_MAX];
@@ -253,6 +262,37 @@ int native_offload_set_context_accept(const char *guest_name, native_context_acc
         return -1;
     e->context_accept = accept;
     return 0;
+}
+
+int native_offload_set_path_args(const char *guest_name, const struct native_path_args *spec) {
+    if (atomic_load_explicit(&registry_frozen, memory_order_acquire) || !guest_name || !spec ||
+            spec->position_count > NATIVE_PATH_ARGS_MAX || (spec->position_count && !spec->positions))
+        return -1;
+    struct offload_entry *e = offload_find(guest_name);
+    if (!e || !(e->handler || e->context_handler) || e->path_args)
+        return -1;
+    unsigned n = 0;
+    for (const char *const *o = spec->options; o && *o; o++) {
+        if (n == NATIVE_PATH_ARGS_MAX || (*o)[0] != '-')
+            goto fail;
+        if (!(e->path_options[n++] = strdup(*o)))
+            goto fail;
+    }
+    e->path_options[n] = NULL;
+    for (unsigned k = 0; k < spec->position_count; k++) {
+        if (spec->positions[k] == 0)
+            goto fail;
+        e->path_positions[k] = spec->positions[k];
+    }
+    e->path_position_count = spec->position_count;
+    e->path_args = true;
+    return 0;
+fail:
+    for (unsigned k = 0; k < n; k++) {
+        free(e->path_options[k]);
+        e->path_options[k] = NULL;
+    }
+    return -1;
 }
 
 static bool env_has(const char *envp, const char *entry) {
@@ -834,6 +874,94 @@ static int host_backed_stdin(struct fd *fd) {
     return type == S_IFREG || type == S_IFIFO || type == S_IFSOCK ? fd->real_fd : -1;
 }
 
+// The guest working directory's host directory, opened by the contained
+// walk (no host link followed). Returns a descriptor or a negative errno;
+// tmpfs, /proc and the like have none.
+static int native_host_cwd_fd(void) {
+    char path[MAX_PATH];
+    int err = path_normalize(AT_PWD, ".", path, N_SYMLINK_FOLLOW);
+    if (err < 0)
+        return err;
+    struct mount *mount = find_mount_and_trim_path(path);
+    int fd = mount->fs == &realfs || mount->fs == &fakefs ?
+        realfs_host_openat(mount, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0) : _EXDEV;
+    mount_release(mount);
+    return fd;
+}
+
+// A word passed as text is opened, if the program opens it, in the guest
+// working directory's host directory (the run's working directory). It must
+// not be a host link there, which the program would follow.
+static bool native_word_is_host_link(int cwd_fd, const char *word) {
+    struct stat info;
+    return fstatat(cwd_fd, word, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(info.st_mode);
+}
+
+// The argument the program gets for guest argument i, or NULL with *err set
+// (the run is refused, or out of memory).
+static char *native_handler_arg(const struct offload_entry *entry, int cwd_fd, int argc,
+        const char *const *args, int i, int *err) {
+    const char *arg = args[i];
+    size_t prefix = 0;
+    enum native_arg_kind kind;
+    *err = _ENOMEM;
+    if (entry->path_args) {
+        if (!native_offload_arg_declared((const char *const *) entry->path_options, entry->path_positions,
+                entry->path_position_count, argc, args, i, &prefix)) {
+            // Text by declaration: passed as it is, unless it names a place
+            // outright ("/x", "movie=/x", "-o../x") or a host link here.
+            if (!native_offload_text_allowed(arg) ||
+                    (native_offload_is_word(arg) && native_word_is_host_link(cwd_fd, arg))) {
+                *err = _EACCES;
+                return NULL;
+            }
+            return strdup(arg);
+        }
+        size_t inner;
+        kind = native_offload_split_arg(arg + prefix, &inner);
+        prefix += inner;
+    } else {
+        kind = native_offload_split_arg(arg, &prefix);
+    }
+    if (kind == NATIVE_ARG_KEEP)
+        return strdup(arg);
+    // Every guest path, also in an option or a file: URL, goes through the
+    // contained walk and the program gets the host path it found; one that
+    // cannot be resolved inside the guest's tree refuses the run (see
+    // native_offload_policy.h).
+    if (kind == NATIVE_ARG_REFUSE) {
+        *err = _EACCES;
+        return NULL;
+    }
+    const char *path = arg + prefix;
+    char host_path[PATH_MAX];
+    // A word that names nothing stays text (a value such as "4"); a path may
+    // name a file the program is to create.
+    int resolved = native_host_path(path, host_path, sizeof(host_path), kind != NATIVE_ARG_WORD);
+    enum native_arg_action action = native_offload_path_action(kind, resolved);
+    // A word that names something the walk could not take (a host link
+    // leading out) is no text: refuse. Nor is one that is a host link in the
+    // working directory although the guest sees nothing there.
+    if (action == NATIVE_ARG_PASS) {
+        struct statbuf stat;
+        if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT || native_word_is_host_link(cwd_fd, path))
+            action = NATIVE_ARG_REFUSE_RUN;
+    }
+    if (action == NATIVE_ARG_REFUSE_RUN) {
+        *err = resolved < 0 ? resolved : _EACCES;
+        return NULL;
+    }
+    if (action == NATIVE_ARG_PASS)
+        return strdup(arg);
+    size_t host_length = strlen(host_path);
+    char *out = malloc(prefix + host_length + 1);
+    if (out != NULL) {
+        memcpy(out, arg, prefix);
+        memcpy(out + prefix, host_path, host_length + 1);
+    }
+    return out;
+}
+
 static int exec_handler(const struct offload_entry *entry, const char *guest_file,
                         size_t argc, const char *argv, const char *envp) {
     (void)envp;
@@ -849,62 +977,38 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     if (!entry || !(handler || entry->context_handler) || !guest_file || !argv || argc == 0 || argc > INT_MAX ||
             argc > SIZE_MAX / sizeof(char *) - 1) return _EINVAL;
     const char *root_source = get_root_source();
+    bool host_paths = !guest_args && root_source;
     char **handler_argv = calloc(argc + 1, sizeof(char *));
-    if (!handler_argv) return _ENOMEM;
+    const char **args = calloc(argc + 1, sizeof(char *));
     struct fd *stdio[3] = {0};
     struct offload_pipe output[2] = {
         {.ends = {-1, -1}, .exact = exact}, {.ends = {-1, -1}, .exact = exact},
     };
+    int cwd_fd = -1, saved_cwd = -1;
     int err = _ENOMEM;
+    if (!handler_argv || !args) goto rollback;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
-        size_t prefix = 0;
-        enum native_arg_kind kind = native_offload_split_arg(p, &prefix);
-        if (!guest_args && root_source && i > 0 && kind != NATIVE_ARG_KEEP) {
-            // Every guest path, also in an option or a file: URL, goes
-            // through the contained walk and the program gets the host path
-            // it found; one that cannot be resolved inside the guest's tree
-            // refuses the run (see native_offload_policy.h).
-            if (kind == NATIVE_ARG_REFUSE) {
-                err = _EACCES;
-                goto rollback;
-            }
-            const char *path = p + prefix;
-            char host_path[PATH_MAX];
-            // A word that names nothing stays text (a value such as "4");
-            // a path may name a file the program is to create.
-            int resolved = native_host_path(path, host_path, sizeof(host_path), kind != NATIVE_ARG_WORD);
-            enum native_arg_action action = native_offload_path_action(kind, resolved);
-            // A word that names something the walk could not take (a host
-            // link leading out) is no text: refuse.
-            if (action == NATIVE_ARG_PASS) {
-                struct statbuf stat;
-                if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT)
-                    action = NATIVE_ARG_REFUSE_RUN;
-            }
-            if (action == NATIVE_ARG_REFUSE_RUN) {
-                err = resolved < 0 ? resolved : _EACCES;
-                goto rollback;
-            }
-            if (action == NATIVE_ARG_HOST_PATH) {
-                size_t host_length = strlen(host_path);
-                handler_argv[i] = malloc(prefix + host_length + 1);
-                if (handler_argv[i] != NULL) {
-                    memcpy(handler_argv[i], p, prefix);
-                    memcpy(handler_argv[i] + prefix, host_path, host_length + 1);
-                }
-            } else {
-                handler_argv[i] = strdup(p);
-            }
-        } else {
-            handler_argv[i] = strdup(p);
-        }
-        if (!handler_argv[i]) goto rollback;
+        args[i] = p;
         p += strlen(p) + 1;
     }
-    // The working directory is the process's, shared by every thread: it is
-    // not moved for the program. Every path in its arguments is an absolute
-    // host path by now; a word that names nothing is text.
+    // The program runs with the guest working directory's host directory as
+    // the working directory of its thread, never the process's: a name it
+    // opens as it is resolves where the guest's would. No host directory
+    // (tmpfs, /proc): no run, as a name would resolve elsewhere.
+    if (host_paths) {
+        cwd_fd = native_host_cwd_fd();
+        if (cwd_fd < 0) { err = cwd_fd; cwd_fd = -1; goto rollback; }
+    }
+    for (size_t i = 0; i < argc; i++) {
+        if (host_paths && i > 0) {
+            handler_argv[i] = native_handler_arg(entry, cwd_fd, (int) argc, args, (int) i, &err);
+        } else {
+            handler_argv[i] = strdup(args[i]);
+            err = _ENOMEM;
+        }
+        if (!handler_argv[i]) goto rollback;
+    }
     retain_exec_stdio(stdio);
     if (stdio[1] && !stdio[1]->ops->write) { err = _EBADF; goto rollback; }
     if (stdio[2] && !stdio[2]->ops->write) { err = _EBADF; goto rollback; }
@@ -912,6 +1016,11 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     if (err < 0) goto rollback;
     err = prepare_offload_pipe(&output[1], stdio[2], true);
     if (err < 0) goto rollback;
+    if (cwd_fd >= 0) {
+        if (thread_cwd_enter(cwd_fd, &saved_cwd) < 0) { err = errno_map(); goto rollback; }
+        close(cwd_fd);
+        cwd_fd = -1;
+    }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
     int stdin_fd = host_backed_stdin(stdio[0]);
@@ -919,10 +1028,13 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         entry->context_handler(entry->context, guest_file, (int)argc, handler_argv,
             stdin_fd, output[0].ends[1], output[1].ends[1]) :
         handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
+    if (host_paths)
+        thread_cwd_leave(saved_cwd);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
+    free(args);
     if (!guest_args)
         register_new_files(argc, argv);
     do_exit((ret & 0xff) << 8);
@@ -934,7 +1046,9 @@ rollback:
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
+    if (cwd_fd >= 0) close(cwd_fd);
     native_free_string_array(handler_argv);
+    free(args);
     return err;
 }
 
