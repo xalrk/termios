@@ -3,20 +3,26 @@
 // through read, readv, preadv, recvfrom or recvmsg, and checks that every
 // byte past the returned count (and past msg_namelen and msg_controllen) kept
 // the pattern. Then structures the kernel fills: getrusage must fill all of
-// struct rusage. And requests far larger than the data: pread and readlink
-// with huge counts, getsockopt with a huge length.
+// struct rusage, wait4 must not hand back stack bytes for a stopped child,
+// sigaltstack must zero the padding of stack_t, and syslog must not return
+// more than the log holds. And requests far larger than the data: pread and
+// readlink with huge counts, getsockopt with a huge length.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <pty.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -215,6 +221,83 @@ static void structures(void) {
     close(s);
 }
 
+// A stopped child reported by wait4(WUNTRACED): Linux fills struct rusage
+// with the child's usage. Every field must be written, and every value must
+// be a plausible count or time (host stack bytes are pointers and junk).
+static void stopped_child(void) {
+    pid_t pid = fork();
+    if (pid < 0) { FAIL("fork"); return; }
+    if (pid == 0) {
+        for (;;)
+            pause();
+    }
+    kill(pid, SIGSTOP);
+    struct rusage ru;
+    memset(&ru, PAT, sizeof(ru));
+    int st = 0;
+    pid_t got = wait4(pid, &st, WUNTRACED, &ru);
+    if (got != pid || !WIFSTOPPED(st)) {
+        FAIL("wait4 WUNTRACED: %d, status %#x (errno %d)", (int) got, st, errno);
+    } else {
+        long *f = (long *) &ru;
+        size_t n = sizeof(ru) / sizeof(long);
+        int bad = 0;
+        for (size_t i = 0; i < n; i++) {
+            unsigned char *b = (unsigned char *) &f[i];
+            int untouched = 1;
+            for (size_t j = 0; j < sizeof(long); j++)
+                untouched &= b[j] == PAT;
+            if (untouched || f[i] < 0 || f[i] > (1L << 32)) {
+                FAIL("wait4 rusage word %zu is %#lx", i, (unsigned long) f[i]);
+                bad = 1;
+            }
+        }
+        if (!bad)
+            printf("%-34s ok\n", "wait4 WUNTRACED rusage");
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+}
+
+static void altstack(void) {
+    stack_t old;
+    memset(&old, PAT, sizeof(old));
+    if (sigaltstack(NULL, &old) != 0) { FAIL("sigaltstack"); return; }
+    unsigned char *b = (unsigned char *) &old;
+    size_t pad = offsetof(stack_t, ss_flags) + sizeof(old.ss_flags);
+    for (size_t i = pad; i < offsetof(stack_t, ss_size); i++)
+        if (b[i] != 0) {
+            FAIL("sigaltstack padding byte %zu is %#x", i, b[i]);
+            return;
+        }
+    printf("%-34s ok\n", "sigaltstack zeroes the padding");
+}
+
+// SYSLOG_ACTION_READ with a large count: at most the unread bytes come back.
+// Linux needs CAP_SYSLOG (and blocks on an empty log): skip it there.
+static void syslog_read(void) {
+    long unread = syscall(SYS_syslog, 9, NULL, 0);
+    if (unread < 0) {
+        printf("%-34s skipped (errno %d)\n", "syslog read", errno);
+        return;
+    }
+    if (unread > 0) {
+        fill();
+        long got = syscall(SYS_syslog, 2, (char *) buf, BIG);
+        if (got > unread)
+            FAIL("syslog read returned %ld with %ld unread", got, unread);
+        else
+            check("syslog read 1 MiB", got, got, NULL);
+    }
+    // Now nothing is unread: a second read must not return a full buffer.
+    fill();
+    long again = syscall(SYS_syslog, 2, (char *) buf, BIG);
+    if (again != 0)
+        FAIL("syslog read of an empty log returned %ld", again);
+    else
+        check("syslog read of an empty log", again, 0, NULL);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     buf = malloc(BIG);
@@ -223,6 +306,9 @@ int main(void) {
     files();
     ptys();
     structures();
+    stopped_child();
+    altstack();
+    syslog_read();
     if (failures) {
         printf("short-read-failed %d\n", failures);
         return 1;
