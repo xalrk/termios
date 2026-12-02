@@ -68,13 +68,14 @@ bool ish_pc_in_gadgets(uintptr_t pc) {
 }
 
 #include "emu/tlb.h"
-// The guest address of a host fault in gadget code: the TLB (x2, the pinned
-// _tlb register there) holds the entry whose host page the access went to.
-// Read-only and allocation-free; false when no entry matches.
-static bool gadget_guest_addr(uintptr_t tlb_ptr, uintptr_t host, uint64_t *guest) {
-    const struct tlb *tlb = (const struct tlb *) tlb_ptr;
-    if (tlb == NULL)
+// The guest address of a host fault in gadget code: the TLB holds the entry
+// whose host page the access went to. x2, the pinned _tlb register there,
+// points at the TLB's entries (entry.S). Read-only and allocation-free;
+// false when no entry matches.
+static bool gadget_guest_addr(uintptr_t entries, uintptr_t host, uint64_t *guest) {
+    if (entries == 0)
         return false;
+    const struct tlb *tlb = (const struct tlb *) (entries - offsetof(struct tlb, entries));
     for (unsigned i = 0; i < TLB_SIZE; i++) {
         const struct tlb_entry *entry = &tlb->entries[i];
         if (entry->page == TLB_PAGE_EMPTY)
