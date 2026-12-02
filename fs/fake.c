@@ -357,9 +357,8 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
         if (realfs_host_lstat(mount, path, &host_stat) < 0)
             return 0;
-    } else if (fstatat(mount->root_fd, fix_path(path), &host_stat, AT_SYMLINK_NOFOLLOW) < 0) {
-        if (fstatat(mount->root_fd, fix_path(path), &host_stat, 0) < 0)
-            return 0;
+    } else if (realfs_host_lstat(mount, path, &host_stat) < 0) {
+        return 0;
     }
 
     struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
@@ -862,6 +861,11 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
         return _EBUSY;
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
+    /* A mounted folder is another file system: moving a name across its
+     * edge would carry host links the folder holds into the rest of the
+     * tree. Linux answers EXDEV across mounts, and mv copies instead. */
+    if (bind_mount_slot(src) != bind_mount_slot(dst))
+        return _EXDEV;
     db_begin_write(fs);
     ino_t replaced = path_get_inode(fs, dst);
     path_rename(fs, src, dst);
