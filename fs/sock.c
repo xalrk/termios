@@ -22,6 +22,9 @@ const struct fd_ops socket_fdops;
 // socketpair so existing poll/epoll readiness follows the receive queue. Never
 // block the sending guest waiting for itself to drain that queue.
 #include "fs/netlink.h"
+#include "fs/net_policy.h"
+#include <ifaddrs.h>
+#include <stdatomic.h>
 
 bool ish_netlink_stub_enabled(void) {
     const char *v = getenv("ISH_NETLINK_STUB");
@@ -603,6 +606,62 @@ static void fill_cred(struct ucred_ *cred) {
     cred->gid = current->egid;
 }
 
+// --- Device services (fs/net_policy.h) ---
+
+static atomic_bool device_services_allowed;
+
+void sock_set_device_services_allowed(bool allowed) {
+    atomic_store(&device_services_allowed, allowed);
+}
+
+bool sock_device_services_allowed(void) {
+    return atomic_load(&device_services_allowed);
+}
+
+// Whether the policy refuses a host-format destination. The phone's interface
+// addresses are read only for a destination the quick look cannot clear.
+static bool sock_policy_refuses(const void *sockaddr, size_t len) {
+    if (sockaddr == NULL || atomic_load(&device_services_allowed))
+        return false;
+    const struct sockaddr *sa = sockaddr;
+    struct net_policy_addr dest = {.family = sa->sa_family};
+    uint16_t port;
+    if (sa->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *in = sockaddr;
+        memcpy(dest.bytes, &in->sin_addr, 4);
+        port = ntohs(in->sin_port);
+    } else if (sa->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *in6 = sockaddr;
+        memcpy(dest.bytes, &in6->sin6_addr, 16);
+        port = ntohs(in6->sin6_port);
+    } else {
+        return false;
+    }
+    if (!net_policy_candidate(dest, port))
+        return false;
+    struct net_policy_addr locals[64];
+    size_t n = 0;
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) == 0) {
+        for (struct ifaddrs *i = list; i != NULL && n < 64; i = i->ifa_next) {
+            if (i->ifa_addr == NULL)
+                continue;
+            if (i->ifa_addr->sa_family == AF_INET) {
+                locals[n].family = AF_INET;
+                memcpy(locals[n++].bytes, &((struct sockaddr_in *) i->ifa_addr)->sin_addr, 4);
+            } else if (i->ifa_addr->sa_family == AF_INET6) {
+                locals[n].family = AF_INET6;
+                memcpy(locals[n++].bytes, &((struct sockaddr_in6 *) i->ifa_addr)->sin6_addr, 16);
+            }
+        }
+        freeifaddrs(list);
+    }
+    bool refused = net_policy_refuses(dest, port, locals, n);
+    if (refused)
+        printk("NETPOLICY refused pid=%d comm=%s port=%u (device services)\n", current->pid, current->comm, port);
+    return refused;
+}
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock = sock_getfd(sock_fd);
@@ -612,6 +671,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     int err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
     if (err < 0)
         return err;
+    // As a firewall rule that rejects: the connection is refused at once.
+    if (sock_policy_refuses(&sockaddr, sockaddr_len))
+        return _ECONNREFUSED;
 
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
@@ -956,6 +1018,10 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
     if (sockaddr_addr) {
         err = sockaddr_read(sockaddr_addr, &sockaddr, &sockaddr_len);
         if (err < 0)
+            goto error;
+        // A datagram a local firewall rule drops: EPERM, as on Linux.
+        err = _EPERM;
+        if (sock_policy_refuses(&sockaddr, sockaddr_len))
             goto error;
     }
 
@@ -1463,6 +1529,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         int err = sockaddr_read(msg_fake.msg_name, &msg_name, &msg_fake.msg_namelen);
         if (err < 0)
             return err;
+        if (sock_policy_refuses(&msg_name, msg_fake.msg_namelen))
+            return _EPERM;
         msg.msg_name = &msg_name;
         msg.msg_namelen = msg_fake.msg_namelen;
     } else {
