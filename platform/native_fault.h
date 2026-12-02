@@ -21,8 +21,13 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 // return at once.
 #include <stdbool.h>
 bool ish_user_copy_fault_recover(int sig, void *context);
+// Whether a host PC lies in the gadget code section (gadgets.h GADGET_TEXT).
+#include <stdint.h>
+bool ish_pc_in_gadgets(uintptr_t pc);
 extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
-// Install once before starting guest threads. Preserve the previous policy for
-// non-native faults; unmatched native faults terminate instead of replaying.
+// Install once before starting guest threads, in every aarch64 app build.
+// Preserve the previous policy for other faults; unmatched native faults
+// terminate instead of replaying. Without ISH_JIT only kernel copies and the
+// fetch probe are recovered (ish_user_copy_fault_recover).
 int ish_app_native_fault_install(void);
 #endif

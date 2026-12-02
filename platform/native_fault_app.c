@@ -12,7 +12,13 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 #endif
 }
 
-#if defined(ISH_JIT) && defined(__aarch64__)
+// The handler is installed in every aarch64 app build (AppDelegate -boot).
+// Without the native JIT it recovers only what is inert unless it matches:
+// a kernel copy's armed per-thread recovery point and the exact-PC fix-up of
+// the ish_fetch_u32 probe (ish_user_copy_fault_recover). Every other fault
+// goes to the previous handler or the default action, as before; gadget
+// replay stays off in the app.
+#if defined(__aarch64__)
 static struct sigaction previous_segv, previous_bus;
 static pthread_once_t install_once = PTHREAD_ONCE_INIT;
 static int install_error;
@@ -33,9 +39,13 @@ static void default_fault(int sig, const siginfo_t *info) {
 static void app_fault_handler(int sig, siginfo_t *info, void *context) {
     if (ish_user_copy_fault_recover(sig, context))
         return;
+#ifdef ISH_JIT
     enum ish_fault_result result = ish_app_native_fault_recover(sig, info, context);
     if (result == ISH_FAULT_REDIRECTED)
         return;
+#else
+    enum ish_fault_result result = ISH_FAULT_UNHANDLED;
+#endif
     const struct sigaction *previous = sig == SIGBUS ? &previous_bus : &previous_segv;
     if (result == ISH_FAULT_FATAL || previous->sa_handler == SIG_DFL) {
         default_fault(sig, info);
@@ -84,7 +94,7 @@ static void install_handler(void) {
 #endif
 
 int ish_app_native_fault_install(void) {
-#if defined(ISH_JIT) && defined(__aarch64__)
+#if defined(__aarch64__)
     int error = pthread_once(&install_once, install_handler);
     if (error || install_error) {
         errno = error ? error : install_error;
