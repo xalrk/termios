@@ -1404,6 +1404,12 @@ have_entry:
             }
         }
         // Also invalidate ordinary writes to already-writable backing.
+        // This runs before the caller copies the data (__user_write_mem), so
+        // another thread can translate the page in between and keep a block
+        // of the old bytes after a kernel write into code (read() into an
+        // executable page). That is safe only because the guest must flush the
+        // instruction cache for the written code afterwards (c_ic_ivau), which
+        // drops such a block.
         asbestos_invalidate_page(mem->mmu.asbestos, page);
     }
 
