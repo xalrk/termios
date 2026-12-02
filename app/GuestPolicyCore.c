@@ -540,6 +540,10 @@ static double prompt_tokens_for(const struct guest_session *session, const char 
     double mine = own != NULL ? bucket_tokens(&own->prompts, GUEST_REQUESTER_PROMPT_RATE,
             GUEST_REQUESTER_PROMPT_BURST, now) : GUEST_REQUESTER_PROMPT_BURST;
     double shared = bucket_tokens(&session->backstop, GUEST_BACKSTOP_PROMPT_RATE, GUEST_BACKSTOP_PROMPT_BURST, now);
+    // The last shared token is kept for a requester that has not prompted
+    // within GUEST_REQUESTER_RECENT_SECONDS.
+    if (own != NULL && own->prompts.started && now - own->prompts.updated < GUEST_REQUESTER_RECENT_SECONDS)
+        shared -= 1;
     if ((1 - mine) / GUEST_REQUESTER_PROMPT_RATE >= (1 - shared) / GUEST_BACKSTOP_PROMPT_RATE) {
         *rate = GUEST_REQUESTER_PROMPT_RATE;
         return mine;

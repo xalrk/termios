@@ -197,15 +197,21 @@ struct guest_session_grant {
 // Requests made for one guest program by an app service (the host bus) name
 // it with a requester id. Its cooldowns and its prompt rate are its own, so
 // one program's denials and prompts never hold back another's prompts; a
-// shared, more generous bucket for all such programs remains as a backstop.
+// shared, more generous bucket for all such programs remains as a backstop,
+// whose last token is kept for a program that has not prompted recently.
+// The host bus names a program by its executable path, so the forks and
+// connections of one program share one id.
 // Requests with requester "" (the guest commands) use the session's own
 // bucket and cooldowns, as before.
-#define GUEST_REQUESTER_MAX 48
+#define GUEST_REQUESTER_MAX 272 // "exe:" and an executable path of up to 255 bytes
 #define GUEST_SESSION_REQUESTERS 32
 #define GUEST_REQUESTER_PROMPT_RATE (1.0 / 10.0)
 #define GUEST_REQUESTER_PROMPT_BURST 3.0
 #define GUEST_BACKSTOP_PROMPT_RATE (1.0 / 2.0)
 #define GUEST_BACKSTOP_PROMPT_BURST 10.0
+// A requester that prompted within this many seconds cannot take the
+// backstop's last token: it is kept for one that has not.
+#define GUEST_REQUESTER_RECENT_SECONDS 60.0
 
 struct guest_cooldown {
     uint8_t capability;
