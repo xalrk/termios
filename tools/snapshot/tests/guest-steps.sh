@@ -68,8 +68,13 @@ for c in unittest.defaultTestLoader.loadTestsFromName("test_journal"):
     for t in c:
         print(t.id())')
     failed=0
+    # The per-prompt cost limit (5 ms) is wall-clock time: under the
+    # interpreter on a shared runner it measures the emulator and the
+    # runner more than the journal. Here it is measured and reported
+    # (journal-report.md) against a loose bound; the native job keeps 5 ms.
     for t in $tests; do
-        TJ_REPORT=$out/journal-report.md TJ_TEST_TIMEOUT=600 timeout 700 python3 -m unittest -v "$t" 2>&1 ||
+        TJ_REPORT=$out/journal-report.md TJ_TEST_TIMEOUT=600 TJ_MAX_OVERHEAD_MS=${TJ_MAX_OVERHEAD_MS:-40} \
+            timeout 700 python3 -m unittest -v "$t" 2>&1 ||
             failed=$((failed + 1))
     done
     echo "journal tests failed: $failed"

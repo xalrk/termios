@@ -11,6 +11,16 @@
 
 int_t sys_socketcall(dword_t call_num, addr_t args_addr);
 
+// Whether guest sockets may reach the phone's own device services (see
+// fs/net_policy.h): false by default. For the app, once the user allows it;
+// safe to call from any thread at any time, and it applies to the next
+// connect, sendto or sendmsg.
+void sock_set_device_services_allowed(bool allowed);
+bool sock_device_services_allowed(void);
+// A socket whose sends are messages (datagram, sequenced packet, raw):
+// one write is one message.
+bool sock_is_message_socket(struct fd *fd);
+
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol);
 int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len);
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len);

@@ -7,6 +7,8 @@
 #include "fs/fd.h"
 #include "kernel/memory.h"
 #include "kernel/mm.h"
+#include "kernel/memory_policy.h"
+#include "platform/platform.h"
 
 #if ANON_MMAP_LIMIT_PAGES > 0
 _Atomic long anon_page_count;
@@ -34,6 +36,51 @@ void anon_pages_unreserve(long pages) {
     atomic_fetch_sub(&anon_page_count, pages);
 }
 #endif
+
+_Atomic long shmem_page_count;
+
+long shmem_page_limit(void) {
+    static _Atomic long limit;
+    long pages = atomic_load(&limit);
+    if (pages == 0) {
+        struct platform_sysinfo info = platform_get_sysinfo();
+        uint64_t memory = (uint64_t) info.totalram * (info.mem_unit ? info.mem_unit : 1);
+        if (memory == 0)
+            memory = 1ull << 32;
+#if ANON_MMAP_LIMIT_PAGES > 0
+        if (memory > (uint64_t) ANON_MMAP_LIMIT_PAGES * PAGE_SIZE)
+            memory = (uint64_t) ANON_MMAP_LIMIT_PAGES * PAGE_SIZE;
+#endif
+        pages = (long) (memory / 2 / PAGE_SIZE);
+        atomic_store(&limit, pages);
+    }
+    return pages;
+}
+
+bool shmem_pages_charge(long pages, uint64_t *debt) {
+    *debt = 0;
+    long limit = shmem_page_limit();
+    long count = atomic_load(&shmem_page_count);
+    do {
+        if (pages > limit || count > limit - pages)
+            return false;
+    } while (!atomic_compare_exchange_weak(&shmem_page_count, &count, count + pages));
+    struct ish_memory_ticket ticket = {0};
+    if (!ish_memory_reserve_ticket(pages, (uint64_t) pages * PAGE_SIZE, &ticket)) {
+        atomic_fetch_sub(&shmem_page_count, pages);
+        return false;
+    }
+    *debt = anon_pages_finish_ticket(&ticket, true);
+    return true;
+}
+
+void shmem_pages_uncharge(long pages, uint64_t debt) {
+    ish_memory_policy_release(debt);
+#if ANON_MMAP_LIMIT_PAGES > 0
+    anon_pages_unreserve(pages);
+#endif
+    atomic_fetch_sub(&shmem_page_count, pages);
+}
 
 struct mm *mm_new() {
     struct mm *mm = malloc(sizeof(struct mm));
@@ -381,18 +428,19 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     STRACE("madvise(0x%llx, 0x%x, %d)", (unsigned long long)addr, len, advice);
     if (PGOFFSET(addr) != 0)
         return _EINVAL;
-    // Linux returns ENOMEM if any page in the range is unmapped. Lazy
-    // reservations count as mappings because they represent PROT_NONE VMAs.
+    // Lazy reservations count as mappings because they represent PROT_NONE
+    // VMAs.
     bool written = false;
+    page_t start = PAGE(addr), end = start + PAGE_ROUND_UP(len);
     read_wrlock(&current->mem->lock);
-    for (page_t page = PAGE(addr); page < PAGE(addr) + PAGE_ROUND_UP(len); page++) {
+    // Linux applies the advice to the mapped parts of a range with unmapped
+    // pages, then fails with ENOMEM.
+    int result = mem_range_is_mapped(current->mem, start, end - start) ? 0 : _ENOMEM;
+    // Only written anonymous pages (and writable pages without a file) can
+    // hold anything that MADV_DONTNEED must drop. Empty page-table subtrees
+    // (untouched reservations) are stepped over.
+    for (page_t page = start; page < end && !written; mem_next_page(current->mem, &page)) {
         struct pt_entry *pt = mem_pt(current->mem, page);
-        if (pt == NULL && mem_find_reservation(current->mem, page) == NULL) {
-            read_wrunlock(&current->mem->lock);
-            return _ENOMEM;
-        }
-        // Only written anonymous pages (and writable pages without a file)
-        // can hold anything that MADV_DONTNEED must drop.
         if (pt != NULL && (anon_page_is_charged(pt->flags) ||
                 (!(pt->flags & P_ANONYMOUS) && pt->data->fd == NULL)))
             written = true;
@@ -407,7 +455,7 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     // would observe it turn to zero mid-computation. JSC's scavenger uses
     // MADV_FREE heavily; treat it as a no-op (safe: we just keep the memory).
     if (advice == 8 /* MADV_FREE */)
-        return 0;
+        return result;
 
     if (advice == 4 /* MADV_DONTNEED */ && written) {
         // Anonymous private pages become zero-fill and give back their
@@ -418,9 +466,10 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
         write_wrlock(&current->mem->lock);
         int err = mem_discard_pages(current->mem, PAGE(addr), PAGE_ROUND_UP(len));
         write_wrunlock(&current->mem->lock);
-        return err;
+        if (err < 0)
+            return err;
     }
-    return 0;
+    return result;
 }
 
 dword_t sys_mbind(addr_t UNUSED(addr), dword_t UNUSED(len), int_t UNUSED(mode),

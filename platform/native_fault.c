@@ -1,6 +1,8 @@
 // Shared synchronous fault core. OS register access stays in host_context.
 #include <stddef.h>
 #include <signal.h>
+#include <setjmp.h>
+#include <pthread.h>
 #include "platform/native_fault.h"
 #include "platform/host_context_aarch64.h"
 #include "asbestos/frame.h"
@@ -19,6 +21,28 @@ _Static_assert(offsetof(struct cpu_state,segfault_addr)==CPU_segfault_addr,"faul
 _Static_assert(offsetof(struct cpu_state,segfault_was_write)==CPU_segfault_was_write,"fault ABI: write");
 _Static_assert(offsetof(struct fiber_frame,jit_exit_sp)==LOCAL_jit_exit_sp,"fault ABI: sp");
 _Static_assert(offsetof(struct fiber_frame,jit_saved_pc)==LOCAL_jit_saved_pc,"fault ABI: retry");
+// See native_fault.h: the recovery point of a kernel copy (kernel/user.c).
+__thread sigjmp_buf *volatile ish_user_copy_recovery;
+
+// Weak: a test that links the fault core without the translator has none.
+extern bool ish_fetch_fault_fixup(void *context) __attribute__((weak));
+
+bool ish_user_copy_fault_recover(int sig, void *context) {
+    if ((sig == SIGBUS || sig == SIGSEGV) && ish_fetch_fault_fixup != NULL && ish_fetch_fault_fixup(context))
+        return true;
+    sigjmp_buf *env = ish_user_copy_recovery;
+    if ((sig != SIGBUS && sig != SIGSEGV) || env == NULL || in_jit)
+        return false;
+    ish_user_copy_recovery = NULL;
+    // The handler runs with sig blocked, and the jump does not restore the
+    // mask: unblock it, or the next such fault would end the process.
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, sig);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    siglongjmp(*env, 1);
+}
+
 enum ish_fault_result ish_native_fault_recover(int sig,const siginfo_t *info,
         void *context,int allow_gadget_replay) {
 #if defined(__aarch64__)

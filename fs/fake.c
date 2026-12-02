@@ -227,6 +227,50 @@ static bool bind_mount_translate_path(const char *path, char *out_path, size_t o
     return i >= 0;
 }
 
+bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_size) {
+    char normalized[MAX_PATH];
+    const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
+    char host_root[PATH_MAX];
+    bool fits = true;
+    pthread_rwlock_rdlock(&g_bind_lock);
+    int i = bind_find_locked(cmp_path, false);
+    if (i >= 0) {
+        strcpy(host_root, g_bind_mounts[i].host_path);
+        const char *tail = cmp_path + g_bind_mounts[i].path_len;
+        while (*tail == '/')
+            tail++;
+        int n = snprintf(rest, rest_size, "%s", tail);
+        fits = n >= 0 && (size_t) n < rest_size;
+    }
+    pthread_rwlock_unlock(&g_bind_lock);
+    if (i < 0)
+        return false;
+    if (!fits) {
+        *root_fd = _ENAMETOOLONG;
+        return true;
+    }
+    /* The folder itself is where the app's grant points: following links in
+     * its own path is intended. Nothing below it is followed. */
+    int fd = open(host_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOTDIR && rest[0] == '\0') {
+        /* A single file mount: the walk starts at the file's folder and the
+         * file is the leaf. Its path was made canonical when it was mounted,
+         * so the leaf is no link. */
+        char *slash = strrchr(host_root, '/');
+        if (slash != NULL && slash[1] != '\0' && strlen(slash + 1) < rest_size) {
+            strcpy(rest, slash + 1);
+            if (slash == host_root)
+                slash++;
+            *slash = '\0';
+            fd = open(host_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else {
+            errno = ENOTDIR;
+        }
+    }
+    *root_fd = fd < 0 ? errno_map() : fd;
+    return true;
+}
+
 /* The table slot of the mount a path is under, or -1. */
 static int bind_mount_slot(const char *path) {
     char normalized[MAX_PATH];
@@ -326,11 +370,10 @@ static inode_t bind_mount_ensure_inode(struct fakefs_db *fs, struct mount *mount
     struct stat host_stat;
     char host_abs[PATH_MAX];
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
-        if (lstat(host_abs, &host_stat) < 0)
+        if (realfs_host_lstat(mount, path, &host_stat) < 0)
             return 0;
-    } else if (fstatat(mount->root_fd, fix_path(path), &host_stat, AT_SYMLINK_NOFOLLOW) < 0) {
-        if (fstatat(mount->root_fd, fix_path(path), &host_stat, 0) < 0)
-            return 0;
+    } else if (realfs_host_lstat(mount, path, &host_stat) < 0) {
+        return 0;
     }
 
     struct ish_stat ishstat = {.mode = bind_default_mode(path, &host_stat), .uid = 0, .gid = 0, .rdev = 0};
@@ -531,7 +574,7 @@ static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, 
             struct stat st;
             if (candidate_path != NULL && bind_mount_translate_path(candidate_path, host_abs, sizeof(host_abs)) &&
                     host_abs[0] != '\0' &&
-                    lstat(host_abs, &st) < 0 && errno == ENOENT) {
+                    realfs_host_lstat(g_fakefs_mount, candidate_path, &st) == _ENOENT) {
                 strlcpy(old_path, candidate_path, size);
                 found = candidate;
             }
@@ -581,7 +624,7 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
         } else {
             char host_abs[PATH_MAX];
             if (bind_mount_translate_path(path, host_abs, sizeof(host_abs)))
-                lstat(host_abs, &host);
+                realfs_host_lstat(mount, path, &host);
             struct ish_stat fresh = {.mode = bind_default_mode(path, &host), .uid = 0, .gid = 0, .rdev = 0};
             new_inode = path_create(fs, path, &fresh);
         }
@@ -607,8 +650,8 @@ static void bind_meta_reconcile(struct mount *mount, const char *path, inode_t *
 static bool bind_mount_note_symlink(struct fakefs_db *fs, const char *path) {
     char host_abs[PATH_MAX];
     struct stat host_stat;
-    if (!bind_mount_translate_path(path, host_abs, sizeof(host_abs)) ||
-            lstat(host_abs, &host_stat) < 0 || !S_ISLNK(host_stat.st_mode))
+    if (!bind_mount_translate_path(path, host_abs, sizeof(host_abs)) || g_fakefs_mount == NULL ||
+            realfs_host_lstat(g_fakefs_mount, path, &host_stat) < 0 || !S_ISLNK(host_stat.st_mode))
         return false;
     struct ish_stat ishstat;
     ino_t inode;
@@ -638,8 +681,9 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         return ERR_PTR(_EROFS);
     }
 
-    /* For bind-mounted paths, open directly via host absolute path
-     * instead of relying on symlink traversal (which iOS sandbox may block). */
+    /* For bind-mounted paths, open below the mount's host folder, one
+     * component at a time without following host links (realfs_host_openat):
+     * a host link in the folder never leads the open out of it. */
     char host_abs[PATH_MAX];
     struct fd *fd;
     if (bind_mount_translate_path(path, host_abs, sizeof(host_abs))) {
@@ -665,11 +709,10 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         fd = fd_create(&realfs_fdops);
         if (fd == NULL)
             return ERR_PTR(_ENOMEM);
-        int fd_no = open(host_abs, real_flags, 0666);
+        int fd_no = realfs_host_openat(mount, path, real_flags, 0666);
         if (fd_no < 0) {
-            int err = errno_map();
             free(fd);
-            return ERR_PTR(err);
+            return ERR_PTR(fd_no);
         }
         if (no_wait)
             realfs_clear_nonblock(fd_no);
@@ -833,6 +876,11 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
         return _EBUSY;
     if (is_under_readonly_bind_mount(src) || is_under_readonly_bind_mount(dst))
         return _EROFS;
+    /* A mounted folder is another file system: moving a name across its
+     * edge would carry host links the folder holds into the rest of the
+     * tree. Linux answers EXDEV across mounts, and mv copies instead. */
+    if (bind_mount_slot(src) != bind_mount_slot(dst))
+        return _EXDEV;
     db_begin_write(fs);
     ino_t replaced = path_get_inode(fs, dst);
     path_rename(fs, src, dst);
@@ -853,16 +901,16 @@ static int fakefs_symlink(struct mount *mount, const char *target, const char *l
         return _EROFS;
     db_begin_write(fs);
     // create a file containing the target
-    int fd = openat(mount->root_fd, fix_path(link), O_WRONLY | O_CREAT | O_EXCL, 0666);
+    int fd = realfs_host_openat(mount, link, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (fd < 0) {
         db_rollback(fs);
-        return errno_map();
+        return fd;
     }
     ssize_t res = write(fd, target, strlen(target));
+    int saved_errno = errno;
     close(fd);
     if (res < 0) {
-        int saved_errno = errno;
-        unlinkat(mount->root_fd, fix_path(link), 0);
+        realfs.unlink(mount, link);
         db_rollback(fs);
         errno = saved_errno;
         return errno_map();
@@ -924,8 +972,8 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         bound = true;
         if (host_stat_path[0] == '\0')
             host_err = _ENAMETOOLONG;
-        else if (lstat(host_stat_path, &real_stat) < 0)
-            host_err = errno_map();
+        else
+            host_err = realfs_host_lstat(mount, path, &real_stat);
     }
     db_begin_read(fs);
     struct ish_stat ishstat;
@@ -1115,9 +1163,9 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
 
 static ssize_t file_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
     // broken symlinks can't be included in an iOS app or else Xcode craps out
-    int fd = openat(mount->root_fd, fix_path(path), O_RDONLY);
+    int fd = realfs_host_openat(mount, path, O_RDONLY, 0);
     if (fd < 0)
-        return errno_map();
+        return fd;
     int err = read(fd, buf, bufsize);
     close(fd);
     if (err < 0)

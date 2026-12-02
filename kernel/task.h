@@ -19,6 +19,11 @@ struct task {
     struct mm *mm; // locked by general_lock
     struct mem *mem; // pointer to mm.mem, for convenience
     pthread_t thread;
+    // Set by the task's own host thread when it starts, after it has stored
+    // its id in thread; a task that never started (an app session set up and
+    // not run) has no thread of its own: thread may be a copy of its
+    // parent's. Atomic access.
+    bool started;
     uint64_t threadid;
 
     struct tgroup *group; // immutable
@@ -166,6 +171,9 @@ void task_destroy(struct task *task);
 void vfork_notify(struct task *task);
 pid_t_ task_setsid(struct task *task);
 void task_leave_session(struct task *task);
+// A session leader ended: its session loses the controlling terminal
+// (pids_lock held).
+void session_drop_tty(pid_t_ sid);
 
 struct posix_timer {
     struct timer *timer;

@@ -7,6 +7,10 @@
 
 #define SYSINFO_DEBUG 0
 
+// Programs parse the version number (glibc, Node.js, Go, Python feature
+// checks); the suffix names the project, as a distribution kernel's does.
+#define UNAME_RELEASE "4.20.69-termios"
+
 const char *uname_version = "Block Emulation";
 const char *uname_hostname_override = NULL;
 
@@ -20,7 +24,7 @@ void do_uname(struct uname *uts) {
     memset(uts, 0, sizeof(struct uname));
     strcpy(uts->system, "Linux");
     strcpy(uts->hostname, hostname);
-    strcpy(uts->release, "4.20.69-linuxkit");
+    strcpy(uts->release, UNAME_RELEASE);
     snprintf(uts->version, sizeof(uts->version), "%s %s %s", uname_version, __DATE__, __TIME__);
     strcpy(uts->arch, "aarch64");
     strcpy(uts->domain, "(none)");

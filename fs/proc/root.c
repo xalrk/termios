@@ -14,6 +14,43 @@ static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data 
     return 0;
 }
 
+// /proc/sys/kernel: the same strings as uname(2) and /proc/version.
+static int proc_show_osrelease(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.release);
+    return 0;
+}
+
+static int proc_show_ostype(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.system);
+    return 0;
+}
+
+static int proc_show_kernel_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.version);
+    return 0;
+}
+
+static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uname uts;
+    do_uname(&uts);
+    proc_printf(buf, "%s\n", uts.hostname);
+    return 0;
+}
+
+// in alphabetical order
+static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
+    {"hostname", .show = proc_show_hostname},
+    {"osrelease", .show = proc_show_osrelease},
+    {"ostype", .show = proc_show_ostype},
+    {"version", .show = proc_show_kernel_version},
+});
+
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct cpu_usage usage = get_cpu_usage();
     proc_printf(buf, "cpu  %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64"\n", usage.user_ticks, usage.nice_ticks, usage.system_ticks, usage.idle_ticks);
@@ -71,7 +108,10 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "MemFree:        ", usage.free);
     show_kb(buf, "MemShared:      ", 0);
     // a bunch of fields busybox top expects to see.
-    show_kb(buf, "Shmem:          ", 0);
+    // tmpfs pages; they share the cap (and MemFree) with anonymous pages.
+    long shmem_pages = atomic_load(&shmem_page_count);
+    uint64_t shmem_bytes = (uint64_t) (shmem_pages > 0 ? shmem_pages : 0) * 4096;
+    show_kb(buf, "Shmem:          ", shmem_bytes);
     show_kb(buf, "Buffers:        ", 0);
     show_kb(buf, "Cached:         ", 0);
     show_kb(buf, "SwapTotal:      ", 0);
@@ -80,16 +120,28 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "Writeback:      ", 0);
     // Written anonymous pages of all guest processes (the anonymous page
     // cap's counter), like Linux's system-wide AnonPages.
-    show_kb(buf, "AnonPages:      ", used_bytes);
+    show_kb(buf, "AnonPages:      ", used_bytes > shmem_bytes ? used_bytes - shmem_bytes : 0);
     show_kb(buf, "Mapped:         ", 0);
     show_kb(buf, "Slab:           ", 0);
     return 0;
 }
 
 static int proc_show_uptime(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct uptime_info uptime_info = get_uptime();
-    unsigned long uptime = uptime_info.uptime_ticks;
-    proc_printf(buf, "%lu.00 %lu.00\n", uptime, uptime);
+    // To the hundredth of a second, as on Linux: programs time things with
+    // it (BusyBox ash, which has no clock variable, does).
+    struct timespec ts;
+#if defined(CLOCK_BOOTTIME)
+    clockid_t clock = CLOCK_BOOTTIME;
+#else
+    clockid_t clock = CLOCK_MONOTONIC;
+#endif
+    if (clock_gettime(clock, &ts) < 0) {
+        struct uptime_info uptime_info = get_uptime();
+        ts.tv_sec = uptime_info.uptime_ticks;
+        ts.tv_nsec = 0;
+    }
+    unsigned long seconds = (unsigned long) ts.tv_sec, hundredths = (unsigned long) (ts.tv_nsec / 10000000);
+    proc_printf(buf, "%lu.%02lu %lu.%02lu\n", seconds, hundredths, seconds, hundredths);
     return 0;
 }
 
@@ -246,7 +298,10 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
-extern struct proc_children proc_sys_children; // kernel/fsnotify.c
+static struct proc_children proc_sys_children = PROC_CHILDREN({
+    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children},
+});
 
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
@@ -281,8 +336,9 @@ bool proc_root_lookup(const char *name, struct proc_entry *entry) {
             return false;
         pid = pid * 10 + (*p - '0');
     }
+    // A zombie keeps its directory until it is reaped, as on Linux.
     lock(&pids_lock);
-    bool exists = pid_get_task(pid) != NULL;
+    bool exists = pid_get_task_zombie(pid) != NULL;
     unlock(&pids_lock);
     if (exists)
         *entry = (struct proc_entry) {.meta = &proc_pid, .index = pid + PROC_ROOT_LEN - 1, .pid = pid};
@@ -301,7 +357,7 @@ static bool proc_root_readdir(struct proc_entry *UNUSED(entry), unsigned long *i
         lock(&pids_lock);
         do {
             pid++;
-        } while (pid <= MAX_PID && pid_get_task(pid) == NULL);
+        } while (pid <= MAX_PID && pid_get_task_zombie(pid) == NULL);
         unlock(&pids_lock);
         if (pid > MAX_PID)
             return false;

@@ -67,6 +67,39 @@ Eligible unblocked, nonignored INT/TERM/HUP/QUIT requests are sticky; SIGKILL
 has priority. Forked children clear native token/proxy/pid state. Signals win at
 completion; other pending signals retain their ordinary queue semantics.
 
+## Guest paths given to native programs
+
+A handler registered without `NATIVE_HANDLER_GUEST_ARGS` gets host paths. Each
+argument goes through `native_offload_host_path`: the guest walk resolves
+guest links and `..`, and the host walk then opens the result without
+following any host link and checks that the host's own name for it is that
+path, inside the guest root or a mounted folder. A path to a file that does
+not exist yet gets its directory's host path with the name appended. The
+program always gets the absolute host path found this way. The process's
+working directory is not moved for the program (it is shared by every
+thread), so a program sees relative names only as text.
+
+| Argument | Given to the program |
+|---|---|
+| a guest path (anything with a `/`, and `.` or `..`) that resolves | its host path |
+| `-X<value>` with a path in the value (`-o../x`, `-o/x`), `--key=value`, `-k=value`, `file:path`, `file:///path`, `file://localhost/path` | the same with the path in it resolved as above |
+| an option without a path (`-v`, `-o4`, `--threads`), another URL (`https://…`), empty | unchanged |
+| one name, without a `/`, that names a file in the guest's working directory | its host path |
+| one name, without a `/`, that names nothing there (`4`, a pattern) | unchanged, as text |
+| anything else: a path that does not resolve inside the guest's tree, `file://server/…`, a name that is a host link leading out | the run fails with the walk's error, or `EACCES` |
+
+A string with a `/` is resolved as a whole, since programs such as ffmpeg
+take paths apart inside strings (`movie=../x`, `concat:/x`, `subtitles=/x`):
+unless it names a place in the guest's tree, the run is refused, also for
+text that is no path (`fps=30000/1001`). A new file must be named with a
+directory (`./out.mp4`): a bare name that names nothing is text, and a
+program that opens it as a file opens it in the process's working directory.
+The program opens the host path some time after the check: another app that
+renames a link into place inside a mounted folder in between is followed.
+Handing programs descriptors instead of paths would close that. The rules are
+tested in `tests/arm64/upstream/offload-policy.c` and the walk in
+`tests/arm64/upstream/offload-paths.c`.
+
 ## Restricted stream restrictions
 
 Only connected INET/INET6 TCP stdio using the actual guest socket operations is

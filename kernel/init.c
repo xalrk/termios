@@ -55,6 +55,8 @@ static struct rlimit_ init_rlimits[16] = {
 // TODO error propagation
 static struct task *construct_task(struct task *parent) {
     struct task *task = task_create_(parent);
+    if (task == NULL)
+        return ERR_PTR(parent != NULL && parent->exiting ? _ESRCH : _ENOMEM);
 
     struct tgroup *group = malloc(sizeof(struct tgroup));
     *group = (struct tgroup) {};
@@ -108,10 +110,16 @@ int become_first_process() {
     return 0;
 }
 
+// A new process for an app session, child of init. ESRCH once init is gone
+// or exiting (the guest powered off): task_create_ checks the parent again
+// under pids_lock, so a halt that begins in between is seen there.
 int become_new_init_child() {
-    // locking? who needs locking?!
+    lock(&pids_lock);
     struct task *init = pid_get_task(1);
-    assert(init != NULL);
+    bool alive = init != NULL && !init->exiting;
+    unlock(&pids_lock);
+    if (!alive)
+        return _ESRCH;
 
     struct task *task = construct_task(init);
     if (IS_ERR(task))

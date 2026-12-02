@@ -96,9 +96,7 @@ mode_guest() {
             echo "guest-watch $name: DIFFERS from native Linux"
             diff -u "$TMP/native.log" "$TMP/guest-$name.log" || true
             tail -n 5 "$TMP/guest-$name.log.err"
-            # The guest tmpfs implements only create, mkdir, read and write;
-            # its other operations fail with EPERM, so tmpfs is reported only.
-            [ "$name" = tmpfs ] || status=1
+            status=1
         fi
     done
     # /proc/sys/fs/inotify limits: defaults, a write, and a rejected write.
@@ -163,6 +161,31 @@ host_session() { # name, host dir, then emulator arguments
     return 1
 }
 
+# A watch with IN_DONT_FOLLOW on a host link in a mounted folder that leads
+# to a directory outside it watches the link, not the directory: changes out
+# there must not reach the guest.
+host_link_session() {
+    local base="$TMP/host-link" log="$TMP/host-link.log"
+    mkdir -p "$base/folder" "$base/outside"
+    ln -sfn "$base/outside" "$base/folder/L"
+    printf '%s\n' ready 'timeout after 0 events' > "$TMP/host-link.expect"
+    ISH_BIND_MOUNTS="/mnt/fsn-link=$base/folder:rw" ISH_FSNOTIFY_HOST=1 timeout -k 5 60 \
+        "$ISH_BIN" -f "$ROOTFS" /tmp/fsn/host-watch /mnt/fsn-link/L 1 4 -1 nofollow > "$log" 2> "$log.err" &
+    local pid=$! i
+    for i in $(seq 1 200); do grep -qx ready "$log" && break; sleep 0.1; done
+    printf leak > "$base/outside/leak"
+    mkdir "$base/outside/leakdir"
+    wait "$pid" || true
+    if cmp -s "$TMP/host-link.expect" "$log"; then
+        echo "host-link: nothing from outside the folder"
+        return 0
+    fi
+    echo "host-link: FAILED"
+    diff -u "$TMP/host-link.expect" "$log" || true
+    cat "$log.err"
+    return 1
+}
+
 mode_host() {
     build_guest
     local status=0
@@ -171,6 +194,7 @@ mode_host() {
         host_session bind "$TMP/host-bind" -f "$ROOTFS" /tmp/fsn/host-watch /mnt/fsn-host 9 20 7 || status=1
     mkdir -p "$TMP/host-real"
     host_session realfs "$TMP/host-real" -r / "$TMP/host-watch" "$TMP/host-real" 9 20 7 || status=1
+    host_link_session || status=1
     [ "$status" = 0 ] && echo fsnotify-host-ok
     return "$status"
 }

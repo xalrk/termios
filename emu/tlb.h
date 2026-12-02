@@ -84,6 +84,16 @@ forceinline __no_instrument void *__tlb_read_ptr(struct tlb *tlb, addr_t addr) {
     return tlb_handle_miss(tlb, addr, MEM_READ);
 }
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *out, unsigned size);
+// Reads the 4 bytes at a host pointer into guest memory; false when the
+// host faults there (a file mapping past its file's end, a file truncated
+// while mapped): the fault adapters call ish_fetch_fault_fixup, which makes
+// the load return false instead of ending the process. For the translator's
+// instruction fetch and the kernel's probes, outside guest code.
+bool ish_fetch_u32(const void *ptr, uint32_t *out);
+// From a SIGBUS/SIGSEGV handler: true when the fault was ish_fetch_u32's
+// load, which then returns false.
+bool ish_fetch_fault_fixup(void *context);
+
 forceinline __no_instrument bool tlb_read(struct tlb *tlb, addr_t addr, void *out, unsigned size) {
     if (PGOFFSET(addr) > PAGE_SIZE - size)
         return __tlb_read_cross_page(tlb, addr, out, size);
@@ -92,6 +102,17 @@ forceinline __no_instrument bool tlb_read(struct tlb *tlb, addr_t addr, void *ou
         return false;
     memcpy(out, ptr, size);
     return true;
+}
+
+// An instruction fetch for the translator: a fault on the host reads as
+// an unreadable page, as for an unmapped one.
+forceinline __no_instrument bool tlb_read_insn(struct tlb *tlb, addr_t addr, uint32_t *out) {
+    if (PGOFFSET(addr) > PAGE_SIZE - 4)
+        return tlb_read(tlb, addr, out, 4);
+    void *ptr = __tlb_read_ptr(tlb, addr);
+    if (ptr == NULL)
+        return false;
+    return ish_fetch_u32(ptr, out);
 }
 
 // C-level write watchpoint: detect stores that bypass assembly write_prep

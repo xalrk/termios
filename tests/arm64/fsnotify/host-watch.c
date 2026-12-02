@@ -3,10 +3,11 @@
 // one normalized line per event until it has printed `want` lines or
 // `timeout` seconds pass without an event.
 //
-//   host-watch DIR WANT TIMEOUT [GUEST_FILE_AT_LINE]
+//   host-watch DIR WANT TIMEOUT [GUEST_FILE_AT_LINE [nofollow]]
 //
 // With GUEST_FILE_AT_LINE=N the program creates DIR/guest-file itself after
-// printing N events, to check that its own change is reported once.
+// printing N events, to check that its own change is reported once (-1: never).
+// "nofollow" adds IN_DONT_FOLLOW, to watch a link itself.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -26,8 +27,9 @@ int main(int argc, char **argv) {
     int want = atoi(argv[2]);
     int timeout = atoi(argv[3]);
     int guest_at = argc > 4 ? atoi(argv[4]) : -1;
+    uint32_t flags = argc > 5 && strcmp(argv[5], "nofollow") == 0 ? IN_DONT_FOLLOW : 0;
     int ifd = inotify_init1(IN_NONBLOCK);
-    int wd = inotify_add_watch(ifd, dir, IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB |
+    int wd = inotify_add_watch(ifd, dir, flags | IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB |
             IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF);
     if (ifd < 0 || wd < 0) {
         printf("watch failed: %s\n", strerror(errno));

@@ -474,21 +474,21 @@ static bool trace_gate_allow(struct cpu_state *cpu) {
     return true;
 }
 
-static bool trace_read_u64(struct cpu_state *cpu, addr_t addr, uint64_t *out) {
-    struct mem *mem = container_of(cpu->mmu, struct mem, mmu);
-    void *ptr = mem_ptr(mem, addr, MEM_READ);
-    if (ptr == NULL)
-        return false;
-    memcpy(out, ptr, sizeof(*out));
-    return true;
-}
-
+// Trace reads go through ish_fetch_u32: a page the host cannot back reads
+// as unreadable instead of ending the process.
 static bool trace_read_u32(struct cpu_state *cpu, addr_t addr, uint32_t *out) {
     struct mem *mem = container_of(cpu->mmu, struct mem, mmu);
-    void *ptr = mem_ptr(mem, addr, MEM_READ);
-    if (ptr == NULL)
+    if (addr & 3)
         return false;
-    memcpy(out, ptr, sizeof(*out));
+    void *ptr = mem_ptr(mem, addr, MEM_READ);
+    return ptr != NULL && ish_fetch_u32(ptr, out);
+}
+
+static bool trace_read_u64(struct cpu_state *cpu, addr_t addr, uint64_t *out) {
+    uint32_t lo, hi;
+    if (!trace_read_u32(cpu, addr, &lo) || !trace_read_u32(cpu, addr + 4, &hi))
+        return false;
+    *out = (uint64_t) hi << 32 | lo;
     return true;
 }
 

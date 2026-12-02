@@ -41,6 +41,8 @@
 #include "kernel/native_offload_internal.h"
 #include "kernel/native_offload_policy.h"
 #include "kernel/fs.h"
+#include "fs/path.h"
+#include "fs/real.h"
 #include "fs/fd.h"
 #include "fs/fake-db.h"
 #ifdef ISH_INTERNAL
@@ -315,27 +317,52 @@ static const char *get_root_source(void) {
     return NULL;
 }
 
-// Translate a guest absolute path to the real host path, honoring bind
-// mounts. iSH bind-mounts guest directories (e.g. /var/minis/workspace) to
-// real host locations outside the fakefs data/ tree; native offload
-// handlers that execute on the host must follow those bind mounts, or
-// they'll read/write the wrong files and the guest will see a ghost
-// filesystem divergence. Falls back to fakefs->source + guest_path when
-// no bind-mount rule matches. Returns true on success.
-static bool build_host_path_for_guest(const char *guest_path,
-                                      char *out, size_t out_size) {
-    if (!guest_path || !out || out_size == 0) return false;
-    // 1) bind-mount wins: /var/minis/... → /Users/.../Library/MinisChat/...
-    if (guest_path[0] == '/' &&
-        fakefs_bind_mount_translate_path(guest_path, out, out_size))
-        return true;
-    // 2) fall back to fakefs source directory
-    const char *root = get_root_source();
-    if (!root) return false;
-    const char *rel = guest_path;
-    if (rel[0] == '/') rel++;
-    int n = snprintf(out, out_size, "%s/%s", root, rel);
-    return n > 0 && (size_t)n < out_size;
+// The host path of a guest path on a host-backed mount, proven by the walk
+// to cross no host link and to lie inside the guest root or a mounted
+// folder (realfs_contained_host_path). tmpfs, /proc and the like have none.
+static int native_contained_host_path(const char *guest_path, char *out, size_t out_size) {
+    char path[MAX_PATH];
+    if (strlen(guest_path) >= sizeof(path))
+        return _ENAMETOOLONG;
+    strcpy(path, guest_path);
+    struct mount *mount = find_mount_and_trim_path(path);
+    int err = mount->fs == &realfs || mount->fs == &fakefs ?
+        realfs_contained_host_path(mount, path, out, out_size) : _EXDEV;
+    mount_release(mount);
+    return err;
+}
+
+// The host path a native program is given for a guest path (absolute, or
+// relative to the guest's working directory): resolved by the guest walk,
+// which follows guest links and "..", then by the host walk, which follows
+// nothing and must find the same place. A name that does not exist yet (a file the program is to
+// create) gets the host path of its directory with the name appended.
+// Returns 0 or a negative errno; nothing outside the guest's tree or its
+// mounted folders ever comes back.
+static int native_host_path(const char *guest_path, char *out, size_t out_size, bool allow_new);
+
+int native_offload_host_path(const char *guest_path, char *out, size_t out_size) {
+    return native_host_path(guest_path, out, out_size, true);
+}
+
+static int native_host_path(const char *guest_path, char *out, size_t out_size, bool allow_new) {
+    if (guest_path == NULL || guest_path[0] == '\0' || out == NULL || out_size == 0)
+        return _ENOENT;
+    char path[MAX_PATH];
+    int err = path_normalize(AT_PWD, guest_path, path, N_SYMLINK_FOLLOW);
+    if (err < 0)
+        return err;
+    err = native_contained_host_path(path, out, out_size);
+    if (err != _ENOENT || !allow_new)
+        return err;
+    char parent[MAX_PATH], host_parent[MAX_PATH];
+    const char *leaf;
+    if (!native_offload_split_leaf(path, parent, sizeof(parent), &leaf))
+        return _ENOENT;
+    err = native_contained_host_path(parent, host_parent, sizeof(host_parent));
+    if (err < 0)
+        return err;
+    return native_offload_join(out, out_size, host_parent, leaf) ? 0 : _ENAMETOOLONG;
 }
 
 static void native_free_string_array(char **arr) {
@@ -477,7 +504,7 @@ static void scan_dir_for_new_files(struct fakefs_db *fs, const char *guest_dir) 
     // Follow bind mounts: guest_dir may live under a bind-mounted prefix
     // whose real content is outside the fakefs data/ tree.
     char host_dir[PATH_MAX];
-    if (!build_host_path_for_guest(guest_dir, host_dir, sizeof(host_dir)))
+    if (native_offload_host_path(guest_dir, host_dir, sizeof(host_dir)) < 0)
         return;
 
     DIR *d = opendir(host_dir);
@@ -506,14 +533,6 @@ static const char *get_guest_cwd(void) {
     return guest_cwd;
 }
 
-// A ".." component would register a lexically wrong guest path.
-static bool has_dot_dot(const char *path) {
-    for (const char *p = path; (p = strstr(p, "..")) != NULL; p += 2)
-        if ((p == path || p[-1] == '/') && (p[2] == '\0' || p[2] == '/'))
-            return true;
-    return false;
-}
-
 // Extract directories from argv that might contain new output files,
 // plus always scan CWD (native processes often write to CWD with relative paths).
 static void register_new_files(size_t argc, const char *packed_argv) {
@@ -530,12 +549,12 @@ static void register_new_files(size_t argc, const char *packed_argv) {
     p += strlen(p) + 1; // skip argv[0]
 
     for (size_t i = 1; i < argc; i++) {
-        if ((p[0] == '/' || (p[0] == '.' && p[1] == '/')) && !strstr(p, "://") && !has_dot_dot(p)) {
+        if ((p[0] == '/' || (p[0] == '.' && p[1] == '/')) && !strstr(p, "://") && !native_offload_has_dot_dot(p)) {
             // It's a path — check both as file and scan its parent dir.
             // Use bind-mount-aware translation so we register the file at
             // the real host location the handler actually wrote to.
             char host_path[PATH_MAX];
-            if (build_host_path_for_guest(p, host_path, sizeof(host_path)))
+            if (native_offload_host_path(p, host_path, sizeof(host_path)) == 0)
                 register_file_if_new(fs, p, host_path);
 
             // Also scan parent directory for pattern-generated files
@@ -560,28 +579,12 @@ static char *get_host_cwd(int *error) {
     *error = _ENOENT;
     if (!current->fs || !current->fs->pwd)
         return NULL;
-    char guest_cwd[MAX_PATH];
-    int err = current->fs->pwd->mount->fs->getpath(current->fs->pwd, guest_cwd);
-    if (err < 0) { *error = err; return NULL; }
-
     char *host_cwd = malloc(PATH_MAX);
     if (!host_cwd) { *error = _ENOMEM; return NULL; }
-
-    // Handle empty guest cwd ("/" after stripping leading slash) by falling
-    // back directly to the fakefs source — bind-mount translation is only
-    // meaningful for subpaths of a mounted prefix.
-    if (guest_cwd[0] == '\0' || (guest_cwd[0] == '/' && guest_cwd[1] == '\0')) {
-        const char *root = get_root_source();
-        if (!root) { free(host_cwd); return NULL; }
-        if (snprintf(host_cwd, PATH_MAX, "%s", root) >= PATH_MAX) {
-            *error = _ENAMETOOLONG; free(host_cwd); return NULL;
-        }
-        *error = 0;
-        return host_cwd;
-    }
-
-    if (!build_host_path_for_guest(guest_cwd, host_cwd, PATH_MAX)) {
-        *error = _ENAMETOOLONG;
+    // The working directory through the same contained walk as arguments.
+    int err = native_offload_host_path(".", host_cwd, PATH_MAX);
+    if (err < 0) {
+        *error = err;
         free(host_cwd);
         return NULL;
     }
@@ -852,33 +855,56 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     struct offload_pipe output[2] = {
         {.ends = {-1, -1}, .exact = exact}, {.ends = {-1, -1}, .exact = exact},
     };
-    char *host_cwd = NULL;
-    int saved_cwd = -1;
-    bool cwd_changed = false;
     int err = _ENOMEM;
     const char *p = argv;
     for (size_t i = 0; i < argc; i++) {
-        if (!guest_args && root_source && p[0] == '/' && !strstr(p, "://")) {
-            char host_path[PATH_MAX];
-            if (!build_host_path_for_guest(p, host_path, sizeof(host_path))) {
-                err = _ENAMETOOLONG;
+        size_t prefix = 0;
+        enum native_arg_kind kind = native_offload_split_arg(p, &prefix);
+        if (!guest_args && root_source && i > 0 && kind != NATIVE_ARG_KEEP) {
+            // Every guest path, also in an option or a file: URL, goes
+            // through the contained walk and the program gets the host path
+            // it found; one that cannot be resolved inside the guest's tree
+            // refuses the run (see native_offload_policy.h).
+            if (kind == NATIVE_ARG_REFUSE) {
+                err = _EACCES;
                 goto rollback;
             }
-            handler_argv[i] = strdup(host_path);
+            const char *path = p + prefix;
+            char host_path[PATH_MAX];
+            // A word that names nothing stays text (a value such as "4");
+            // a path may name a file the program is to create.
+            int resolved = native_host_path(path, host_path, sizeof(host_path), kind != NATIVE_ARG_WORD);
+            enum native_arg_action action = native_offload_path_action(kind, resolved);
+            // A word that names something the walk could not take (a host
+            // link leading out) is no text: refuse.
+            if (action == NATIVE_ARG_PASS) {
+                struct statbuf stat;
+                if (generic_statat(AT_PWD, path, &stat, false) != _ENOENT)
+                    action = NATIVE_ARG_REFUSE_RUN;
+            }
+            if (action == NATIVE_ARG_REFUSE_RUN) {
+                err = resolved < 0 ? resolved : _EACCES;
+                goto rollback;
+            }
+            if (action == NATIVE_ARG_HOST_PATH) {
+                size_t host_length = strlen(host_path);
+                handler_argv[i] = malloc(prefix + host_length + 1);
+                if (handler_argv[i] != NULL) {
+                    memcpy(handler_argv[i], p, prefix);
+                    memcpy(handler_argv[i] + prefix, host_path, host_length + 1);
+                }
+            } else {
+                handler_argv[i] = strdup(p);
+            }
         } else {
             handler_argv[i] = strdup(p);
         }
         if (!handler_argv[i]) goto rollback;
         p += strlen(p) + 1;
     }
-    // Resolve legacy CWD before starting workers/committing exec. Explicit
-    // per-handler filesystem context will replace chdir for cooperative callers.
-    if (!guest_args && current->fs && current->fs->pwd) {
-        host_cwd = get_host_cwd(&err);
-        if (!host_cwd) goto rollback;
-        saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (saved_cwd < 0) { err = errno_map(); goto rollback; }
-    }
+    // The working directory is the process's, shared by every thread: it is
+    // not moved for the program. Every path in its arguments is an absolute
+    // host path by now; a word that names nothing is text.
     retain_exec_stdio(stdio);
     if (stdio[1] && !stdio[1]->ops->write) { err = _EBADF; goto rollback; }
     if (stdio[2] && !stdio[2]->ops->write) { err = _EBADF; goto rollback; }
@@ -886,10 +912,6 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
     if (err < 0) goto rollback;
     err = prepare_offload_pipe(&output[1], stdio[2], true);
     if (err < 0) goto rollback;
-    if (host_cwd) {
-        if (chdir(host_cwd) < 0) { err = errno_map(); goto rollback; }
-        cwd_changed = true;
-    }
     // No fallible setup remains. CLOEXEC stdio was excluded from the snapshot.
     apply_exec_semantics(guest_file);
     int stdin_fd = host_backed_stdin(stdio[0]);
@@ -899,10 +921,6 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         handler((int)argc, handler_argv, stdin_fd, output[0].ends[1], output[1].ends[1]);
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
-    if (cwd_changed && fchdir(saved_cwd) < 0)
-        die("native_offload: cannot restore legacy cwd: %s", strerror(errno));
-    if (saved_cwd >= 0) close(saved_cwd);
-    free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
     if (!guest_args)
@@ -915,8 +933,6 @@ rollback:
     // reader with EOF. Unstarted pipe ends and retained references stay ours.
     finish_offload_pipe(&output[0]);
     finish_offload_pipe(&output[1]);
-    if (saved_cwd >= 0) close(saved_cwd);
-    free(host_cwd);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     native_free_string_array(handler_argv);
     return err;

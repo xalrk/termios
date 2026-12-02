@@ -677,15 +677,18 @@ static int tiocsctty(struct tty *tty, int force) {
     if (tty->session) {
         if (force == 1 && superuser()) {
             // steal it
+            // A session whose processes are all gone has no pid left.
             struct pid *pid = pid_get(tty->session);
             struct tgroup *tgroup;
-            list_for_each_entry(&pid->session, tgroup, session) {
-                lock(&tgroup->lock);
-                if (tgroup->tty == tty) {
-                    tgroup->tty = NULL;
-                    tty->refcount--;
+            if (pid != NULL) {
+                list_for_each_entry(&pid->session, tgroup, session) {
+                    lock(&tgroup->lock);
+                    if (tgroup->tty == tty) {
+                        tgroup->tty = NULL;
+                        tty->refcount--;
+                    }
+                    unlock(&tgroup->lock);
                 }
-                unlock(&tgroup->lock);
             }
         } else {
             err = _EPERM;

@@ -49,6 +49,15 @@ help:
 	@echo "  make test-arm64-symlink-types      Run link and special-file types from getdents64, stat and open"
 	@echo "  make test-arm64-proc-status        Run /proc/PID/status, mountinfo and /proc/mounts checks"
 	@echo "  make test-arm64-umount-tmpfs       Run tmpfs unmount: busy, lazy and plain"
+	@echo "  make test-arm64-uname-release      Run uname -r, /proc/version and /proc/sys/kernel agreement"
+	@echo "  make test-arm64-tmpfs-ops          Run tmpfs unlink, rename, links, special files, mmap, compared with Linux"
+	@echo "  make test-arm64-range-cost         Run mprotect/madvise/munmap charges and cost over large untouched ranges"
+	@echo "  make test-arm64-poll-kinds         Run poll readiness and wake-ups of each descriptor kind, compared with Linux"
+	@echo "  make test-arm64-proc-zombie        Run /proc for a zombie: listed, stat and status with state Z"
+	@echo "  make test-arm64-short-read         Run short reads: no byte past the count read reaches the guest"
+	@echo "  make test-arm64-tmpfs-limits       Run tmpfs size limit and memory accounting"
+	@echo "  make test-arm64-net-policy         Run the guest network policy: device services refused"
+	@echo "  make test-arm64-bind-links         Run host links in a bind-mounted folder: nothing leads out of it"
 	@echo "  make test-arm64-pty-hangup         Run pty hang-up: EIO, POLLHUP and SIGHUP on either side"
 	@echo "  make test-arm64-opath                Run O_PATH descriptors: ignored flags, EBADF for I/O"
 	@echo "  make test-arm64-pty-resize-exit      Run pty resizes while session leaders exit (deadlock watchdog)"
@@ -284,6 +293,61 @@ test-arm64-umount-tmpfs: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-umount-tmpfs.sh
 
+.PHONY: test-arm64-bind-links
+test-arm64-bind-links: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-bind-links.sh
+
+.PHONY: test-arm64-short-read
+test-arm64-short-read: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-short-read.sh
+
+.PHONY: test-arm64-tmpfs-ops
+test-arm64-tmpfs-ops: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-tmpfs-ops.sh
+
+.PHONY: test-arm64-exec-truncate
+test-arm64-exec-truncate: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-exec-truncate.sh
+
+.PHONY: test-arm64-pty-burst
+test-arm64-pty-burst: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-pty-burst.sh
+
+.PHONY: test-arm64-pty-kill
+test-arm64-pty-kill: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-pty-kill.sh
+
+.PHONY: test-arm64-net-policy
+test-arm64-net-policy: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/net/run-net-policy.sh
+
+.PHONY: test-arm64-tmpfs-limits
+test-arm64-tmpfs-limits: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-tmpfs-limits.sh
+
+.PHONY: test-arm64-poll-kinds
+test-arm64-poll-kinds: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/fs/run-poll-kinds.sh
+
+.PHONY: test-arm64-uname-release
+test-arm64-uname-release: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-uname-release.sh
+
+.PHONY: test-arm64-proc-zombie
+test-arm64-proc-zombie: build-arm64-linux
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(ROOTFS_DIR)" bash tests/arm64/proc/run-proc-zombie.sh
+
 .PHONY: test-arm64-proc-status
 test-arm64-proc-status: build-arm64-linux
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
@@ -317,6 +381,12 @@ test-arm64-anon-commit: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/memory/run-anon-commit.sh
+
+.PHONY: test-arm64-range-cost
+test-arm64-range-cost: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
+	CC="$(CC)" ISH_BIN="$(abspath $(RELEASE_BUILD_DIR))/ish" \
+	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
+	./tests/arm64/memory/run-range-cost.sh
 
 .PHONY: test-arm64-load64-fault-pc
 test-arm64-load64-fault-pc: build-arm64-linux
@@ -380,7 +450,11 @@ test-arm64-sha512-fallback:
 test-arm64-tlb-stale: build-arm64-native
 	BUILD_DIR="$(abspath $(NATIVE_BUILD_DIR))" CC="$(CC)" bash tests/arm64/upstream/tlb-stale-run.sh
 
-.PHONY: test-arm64-offload-setup test-arm64-native-fs test-arm64-offload-context test-arm64-offload-io test-arm64-offload-local-copy
+.PHONY: test-arm64-offload-setup test-arm64-native-fs test-arm64-offload-context test-arm64-offload-io test-arm64-offload-local-copy test-arm64-offload-paths
+test-arm64-offload-paths: build-arm64-linux
+	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
+	bash tests/arm64/upstream/run-offload-paths.sh
+
 test-arm64-offload-local-copy: build-arm64-linux
 	BUILD_DIR="$(abspath $(RELEASE_BUILD_DIR))" CC="$(CC)" \
 	bash tests/arm64/upstream/run-offload-local-copy.sh

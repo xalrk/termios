@@ -28,7 +28,8 @@ for adapter in handler spawn; do
     "${CC:-clang}" -O2 -Wall -Wextra -Werror -Wno-unused-function "${DEFS[@]}" "${EXTRA[@]}" \
         -I"$PROJECT" -I"$BUILD_DIR" -pthread "$HERE/offload-setup.c" "$PROJECT/kernel/native_offload.c" \
         "${WRAPS[@]}" "${LIBS[@]}" -o "$TMP/$adapter"
-    for mode in alloc pipe thread fcntl open chdir success cloexec lowfd; do
+    # The handler adapter neither opens nor changes the working directory.
+    for mode in alloc pipe thread fcntl success cloexec lowfd; do
         check "$adapter" "handler-$mode" env -u TEST_SPAWN "$TMP/$adapter" "$mode"
     done
     if [[ $adapter == spawn ]]; then

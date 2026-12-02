@@ -112,6 +112,12 @@ Two refusals keep the cap meaningful:
   `EFAULT`. Two threads first-writing the same page with one page left both
   succeed: the one that loses the reservation sees the page already charged.
 
+A `MAP_FIXED | MAP_SHARED | MAP_ANONYMOUS` mapping placed over charged pages
+can fail with `ENOMEM` close to the cap although it gives back as many pages
+as it takes: its pages are reserved before the old mapping is removed (so that
+a failure leaves the old mapping in place), and until then the old pages stay
+charged. The same request succeeds after a `munmap` of the range.
+
 When the counter frees up again, later writes succeed. Opt-in pressure
 admission still covers host backing: it admits the bytes of an accessible
 anonymous mapping when it is mapped, and of a `PROT_NONE` one when it first
@@ -142,6 +148,45 @@ a 16 KiB host a page whose four guest pages go in different calls stays until
 the whole backing is unmapped. Pressure-admission debt of such a backing is
 held until then too. `MADV_DONTNEED` zeroes written pages in place and does not
 release host memory.
+
+## tmpfs pages
+
+A tmpfs (`mount -t tmpfs`) keeps file data and metadata in host memory, so
+its pages count against the same cap as anonymous pages
+(`ANON_MMAP_LIMIT_PAGES`), go through the same admission policy
+(`ish_memory_reserve_ticket`, when it is on), and show in `/proc/meminfo` as
+`Shmem` (and no longer as `AnonPages`); `MemFree` drops for both. All tmpfs
+mounts together stay within one budget, half of the smaller of RAM and the
+cap (2 GiB with the default cap).
+
+| Operation | Effect |
+|---|---|
+| `write`/`pwrite` to a page that holds no data yet | +1 for that page, and +1 for each index node it needs (a node indexes 512 pages; a page far from every other needs about three) |
+| growing a file (`ftruncate`, `truncate`, a write past a hole) | none: a hole reads as zeros and allocates nothing |
+| shrinking a file | -1 per page past the new end, and per index node left with nothing to index |
+| an inode, a name (also a hard link), a symbolic link's target, the remembered name of an unlinked open file | their bytes, charged in whole pages for the mount |
+| the last name and the last descriptor or mapping of a file gone | all of its pages and metadata released |
+| `umount` | everything released |
+| first `mmap` of a file | the file moves to a host shared-memory file in the process's temporary directory (`TMPDIR`), removed at once. From then on every page of the host file is charged, holes included, since stores through a mapping go straight into it and are not seen: making it a mapped file charges its size, and a mapping, `ftruncate` or `write` that makes the host file longer charges the growth first and fails with `ENOSPC` or `ENOMEM` when it does not fit. A map larger than the file (LMDB's map over a small file) therefore works as long as its length fits the mount and the budget |
+
+A write that needs a page past the mount's `size` fails with `ENOSPC`, and
+one that needs a page past the shared budget or the cap fails with `ENOMEM`,
+as Linux's tmpfs answers when its own limit or the memory accounting
+refuses; a write that got some bytes in returns that short count. Creating a
+name past `nr_inodes` fails with `ENOSPC`; each hard link counts, as on Linux.
+
+The host file of a mapped tmpfs file never gets shorter: a host access past
+the end of a host file would raise `SIGBUS` in the emulator itself, also from
+a system call that copies into a mapped buffer. When the file shrinks, its
+bytes past the new end read as zeros through a mapping (Linux sends `SIGBUS`
+for a page wholly past the end), the host gets their storage back, and if
+the file grows again that range reads as zeros. A mapping that reaches past
+the end of the file has host pages (zeros) under it for the same reason.
+
+The default `size` is the shared budget, and `nr_inodes` half as many inodes
+as it has 4 KiB pages. `size=0` and `nr_inodes=0`, unlimited on Linux, mean
+these defaults here; larger values are lowered to them, since no mount could
+use more; a percentage refers to the smaller of RAM and the cap.
 
 ## Linux adapter
 

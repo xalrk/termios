@@ -135,24 +135,37 @@ jobs:
           mk test-arm64-lseek-width
           mk test-arm64-poke-stress
           mk test-arm64-anon-commit
+          mk test-arm64-range-cost
           mk test-arm64-load64-fault-pc
           mk test-arm64-poll-regular
           mk test-arm64-scalar-saturation
           mk test-arm64-proc-exit-race
           mk test-arm64-poll-fixes
+          mk test-arm64-poll-kinds
           mk test-arm64-socket-ownership
           mk test-arm64-sha512-fallback
           mk test-arm64-native-fs
           mk test-arm64-offload-setup
           mk test-arm64-offload-context
           mk test-arm64-offload-io
+          mk test-arm64-offload-paths
           mk test-arm64-symlink-types
           mk test-arm64-thread-churn
           mk test-arm64-proc-status
+          mk test-arm64-proc-zombie
           mk test-arm64-umount-tmpfs
+          mk test-arm64-tmpfs-ops
+          mk test-arm64-tmpfs-limits
+          mk test-arm64-net-policy
+          mk test-arm64-short-read
+          mk test-arm64-bind-links
           mk test-arm64-pty-hangup
+          mk test-arm64-pty-kill
+          mk test-arm64-exec-truncate
+          mk test-arm64-pty-burst
           mk test-arm64-opath
           mk test-arm64-pty-resize-exit
+          mk test-arm64-uname-release
           if [ -x tests/regress/run_kernel_fixes.sh ]; then
             run kernel-fixes-release env BUILD_DIR="$PWD/build-arm64-linux" ROOTFS="$rootfs" \
               RESULTS="$LOG_DIR/kernel-fixes-release.results" tests/regress/run_kernel_fixes.sh

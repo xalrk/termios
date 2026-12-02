@@ -57,7 +57,8 @@ struct task *task_create_(struct task *parent) {
     list_init(&pid->session);
     list_init(&pid->pgroup);
 
-    struct task *task = malloc(sizeof(struct task));
+    // A parent that is exiting (init during a halt) gets no new children.
+    struct task *task = parent != NULL && parent->exiting ? NULL : malloc(sizeof(struct task));
     if (task == NULL) {
         // Release pids_lock before bailing out. Returning while still holding
         // it wedged the whole kernel: every later task_create_, pid_get_task
@@ -75,6 +76,7 @@ struct task *task_create_(struct task *parent) {
         *task = *parent;
     task->pid = pid->id;
     pid->task = task;
+    task->started = false;
     // Offload state belongs to one execution, never a copied/forked child.
     task->native_pid = 0;
     task->is_native_proxy = false;
@@ -250,6 +252,12 @@ void task_run_current() {
 
 static void *task_thread(void *vtask) {
     current = vtask;
+    // Only now is task->thread surely this thread's own id: until
+    // pthread_create has stored it (it may return after this thread runs),
+    // it may be the id copied from the parent (init's, the app's thread),
+    // which a halt must never signal. The same value either way.
+    current->thread = pthread_self();
+    __atomic_store_n(&current->started, true, __ATOMIC_RELEASE);
     // A new thread inherits the signal mask of the thread that created it.
     // An app that starts guest processes from a GCD worker hands every guest
     // thread a mask with SIGUSR1 blocked (Darwin workqueue threads block all

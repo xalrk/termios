@@ -1,5 +1,43 @@
+#include <setjmp.h>
+#include <signal.h>
 #include <string.h>
 #include "kernel/calls.h"
+#include "platform/native_fault.h"
+
+// --- Copies that may fault on the host ---
+//
+// A guest page backed by a host file mapping has no host memory under it
+// once it lies past the file's end: a mapping longer than its file, or a
+// file another program truncated. A guest instruction touching it is
+// recovered by the JIT's fault handler; a copy made here is not, and the
+// host SIGBUS would end the app. Copies to and from such pages run with a
+// recovery point that the fault adapters (main.c, platform/native_fault_app.c)
+// jump back to, and the copy fails as an unmapped page would (EFAULT).
+static int __attribute__((noinline)) guarded_memcpy(void *dst, const void *src, size_t n) {
+    sigjmp_buf env;
+    sigjmp_buf *volatile saved = ish_user_copy_recovery;
+    if (sigsetjmp(env, 0) != 0) {
+        ish_user_copy_recovery = saved;
+        return 1;
+    }
+    ish_user_copy_recovery = &env;
+    memcpy(dst, src, n);
+    ish_user_copy_recovery = saved;
+    return 0;
+}
+
+// Whether the page holding addr is backed by a host file mapping.
+static bool page_is_file_backed(struct mem *mem, addr_t addr) {
+    struct pt_entry *entry = mem_pt(mem, PAGE(addr));
+    return entry != NULL && entry->data != NULL && entry->data->fd != NULL;
+}
+
+static int user_memcpy(struct mem *mem, addr_t guest, void *dst, const void *src, size_t n) {
+    if (page_is_file_backed(mem, guest))
+        return guarded_memcpy(dst, src, n);
+    memcpy(dst, src, n);
+    return 0;
+}
 
 // [T-ish-mem-uaf-user-write] Snapshot task->mem once, under an acquire load,
 // and bail if it's NULL. The do_exit_group safety valve can concurrently
@@ -28,7 +66,8 @@ static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count
         const char *ptr = mem_ptr(mem, p, MEM_READ);
         if (ptr == NULL)
             return 1;
-        memcpy(&cbuf[p - addr], ptr, chunk_end - p);
+        if (user_memcpy(mem, p, &cbuf[p - addr], ptr, chunk_end - p))
+            return 1;
         p = chunk_end;
     }
     return 0;
@@ -44,7 +83,8 @@ static int __user_write_mem(struct mem *mem, addr_t addr, const void *buf, size_
         char *ptr = mem_ptr(mem, p, ptrace ? MEM_WRITE_PTRACE : MEM_WRITE);
         if (ptr == NULL)
             return 1;
-        memcpy(ptr, &cbuf[p - addr], chunk_end - p);
+        if (user_memcpy(mem, p, ptr, &cbuf[p - addr], chunk_end - p))
+            return 1;
         p = chunk_end;
     }
     return 0;
@@ -56,6 +96,27 @@ int user_read_task(struct task *task, addr_t addr, void *buf, size_t count) {
     int res = __user_read_mem(mem, addr, buf, count);
     read_wrunlock(&mem->lock);
     return res;
+}
+
+size_t user_accessible(addr_t addr, size_t count, bool write) {
+    struct mem *mem = __atomic_load_n(&current->mem, __ATOMIC_ACQUIRE);
+    if (mem == NULL)
+        return 0;
+    read_wrlock(&mem->lock);
+    size_t ok = 0;
+    while (ok < count) {
+        addr_t p = addr + ok;
+        if (p < addr)
+            break;
+        size_t chunk = (((addr_t) PAGE(p) + 1) << PAGE_BITS) - p;
+        if (chunk > count - ok)
+            chunk = count - ok;
+        if (mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
+            break;
+        ok += chunk;
+    }
+    read_wrunlock(&mem->lock);
+    return ok;
 }
 
 int user_read(addr_t addr, void *buf, size_t count) {

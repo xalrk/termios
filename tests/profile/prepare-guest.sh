@@ -64,6 +64,11 @@ stage="$out/stage"
 rm -rf "$stage"
 mkdir -p "$stage/bench/repo"
 cp "$here"/workloads/* "$stage/bench/"
+# Thread creation with each C library, static so they run on the Alpine guest.
+"${CC:-clang}" -O2 -static -pthread "$here/thread-create.c" -o "$stage/bench/thread-create-glibc"
+if command -v musl-gcc >/dev/null; then
+    musl-gcc -O2 -static -pthread "$here/thread-create.c" -o "$stage/bench/thread-create-musl"
+fi
 python3 -I "$here/gen-bundle.py" "$stage/bench/bundle.mjs" "$bundle_mib"
 head -c 8000000 "$stage/bench/bundle.mjs" >"$stage/bench/part8m.txt"
 head -c 2000000 "$stage/bench/bundle.mjs" >"$stage/bench/part2m.txt"

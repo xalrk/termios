@@ -5,6 +5,7 @@
 #include <time.h>
 #include "debug.h"
 #include "kernel/calls.h"
+#include "emu/tlb.h"
 #include "kernel/fsnotify.h"
 #include "emu/interrupt.h"
 #include "kernel/memory.h"
@@ -311,6 +312,21 @@ void handle_interrupt(int interrupt) {
                     (unsigned long long)cpu->segfault_addr, (unsigned long long)cpu->pc);
             force_signal(current, SIGBUS_, info);
             goto gpf_handled;
+        }
+        // A mapped page the host cannot back: a file mapping past its file's
+        // end, or a file truncated (by this or another program) while
+        // mapped. A guest access there, or the translator's fetch of code
+        // there, faults on the host every time; Linux answers SIGBUS.
+        if (ptr != NULL) {
+            uint32_t probe;
+            if (!ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe)) {
+                struct siginfo_ info = {
+                    .code = BUS_ADRERR_,
+                    .fault.addr = cpu->segfault_addr,
+                };
+                force_signal(current, SIGBUS_, info);
+                goto gpf_handled;
+            }
         }
         // Read fault on unmapped page near a heap mapping: demand-map as
         // readable zeros. On native Linux, heap regions are contiguous so

@@ -43,24 +43,34 @@ dword_t sys_old_getrlimit32(dword_t resource, addr_t rlim_addr);
 
 rlim_t_ rlimit(int resource);
 
+// struct rusage: the fourteen counters after the times are longs, 8 bytes
+// each on a 64-bit guest (144 bytes in all on AArch64 Linux).
+#ifdef GUEST_ARM64
+typedef sqword_t rusage_long_;
+#else
+typedef dword_t rusage_long_;
+#endif
 struct rusage_ {
     struct timeval_ utime;
     struct timeval_ stime;
-    dword_t maxrss;
-    dword_t ixrss;
-    dword_t idrss;
-    dword_t isrss;
-    dword_t minflt;
-    dword_t majflt;
-    dword_t nswap;
-    dword_t inblock;
-    dword_t oublock;
-    dword_t msgsnd;
-    dword_t msgrcv;
-    dword_t nsignals;
-    dword_t nvcsw;
-    dword_t nivcsw;
+    rusage_long_ maxrss;
+    rusage_long_ ixrss;
+    rusage_long_ idrss;
+    rusage_long_ isrss;
+    rusage_long_ minflt;
+    rusage_long_ majflt;
+    rusage_long_ nswap;
+    rusage_long_ inblock;
+    rusage_long_ oublock;
+    rusage_long_ msgsnd;
+    rusage_long_ msgrcv;
+    rusage_long_ nsignals;
+    rusage_long_ nvcsw;
+    rusage_long_ nivcsw;
 };
+#ifdef GUEST_ARM64
+_Static_assert(sizeof(struct rusage_) == 144, "struct rusage on AArch64");
+#endif
 
 struct rusage_ rusage_get_current(void);
 void rusage_add(struct rusage_ *dst, struct rusage_ *src);

@@ -1,5 +1,6 @@
 #ifndef ISH_NATIVE_FAULT_H
 #define ISH_NATIVE_FAULT_H
+#include <setjmp.h>
 #include <signal.h>
 // Called only from an installed SA_SIGINFO adapter, on the faulting thread.
 // No handler installation, allocation, locks or signal-mask changes here.
@@ -10,6 +11,17 @@ enum ish_fault_result ish_native_fault_recover(int sig, const siginfo_t *info,
 // Caller must fail-stop on FATAL and preserve its previous non-native policy.
 enum ish_fault_result ish_app_native_fault_recover(int sig,
         const siginfo_t *info, void *context);
+// A kernel copy to or from a guest page backed by a host file (a mapping
+// that reaches past the file's end, or a file truncated by another program
+// while mapped) can fault on the host. kernel/user.c arms a recovery point
+// around such copies; every fault adapter calls this first, and it returns
+// only when no copy is armed on this thread (the fault is someone else's).
+// It also recovers the translator's instruction fetch and kernel probes
+// (ish_fetch_u32, emu/tlb.h): then it returns true, and the handler must
+// return at once.
+#include <stdbool.h>
+bool ish_user_copy_fault_recover(int sig, void *context);
+extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
 // Install once before starting guest threads. Preserve the previous policy for
 // non-native faults; unmatched native faults terminate instead of replaying.
 int ish_app_native_fault_install(void);

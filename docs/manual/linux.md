@@ -12,7 +12,7 @@ the basic commands and musl as its C library, and installs software with
 `apk`. The [Alpine wiki](https://wiki.alpinelinux.org/) applies to Termios
 for everything that does not depend on the kernel or on hardware.
 
-`uname -r` reports `4.20.69-linuxkit`: the kernel is Termios's own
+`uname -r` reports `4.20.69-termios`: the kernel is Termios's own
 implementation of the Linux system calls, not a Linux kernel. The host name is
 the device name on iOS 16 and later, and programs cannot change it.
 
