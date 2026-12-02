@@ -168,6 +168,10 @@ jobs:
           mk test-arm64-exec-truncate
           mk test-arm64-cow-truncate
           mk test-arm64-helper-fault
+          mk test-arm64-fault-resume
+          mk test-arm64-truncate-race
+          mk test-arm64-ro-shared-mprotect
+          mk test-arm64-sim-past-eof
           mk test-arm64-etxtbsy
           mk test-arm64-chroot-paths
           mk test-arm64-pty-burst
