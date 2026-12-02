@@ -189,9 +189,89 @@ open, in the browser.
 
 Pinch to change the font size of a window (6 to 36 points) for the current
 launch; ⌘0 returns to the size set in Settings > Appearance. The Appearance
-screen also sets the theme, font, colour scheme (light, dark or the system's),
-cursor style and blinking, and whether the status bar is hidden. Themes can
-be imported.
+screen also sets the theme, font, accent, colour scheme (light, dark or the
+system's), cursor style and blinking, and whether the status bar is hidden.
+Themes can be imported. The preview at the top shows the 16 colours, a
+selection and the cursor.
+
+The default theme, **Termios**, is a pair: **Termios Dark** (`#ebeef0` on
+`#12141a`) and **Termios Light** (`#12141a` on `#f0f0ec`). It follows the
+system appearance unless the colour scheme is set to Light or Dark; picking
+Termios Dark or Termios Light keeps one. The other built-in themes (xterm,
+tango, dracula and the rest) keep their names. An install that never picked
+a theme moves from xterm, the earlier default, to Termios; an install that
+picked another theme keeps it. Earlier versions recorded xterm even when it
+was not picked, so someone who did pick xterm picks it again once.
+
+The 16 colours are built from the brand hues: verdigris as green, sodium as
+yellow, cyanotype as blue and plum as magenta, with an iron-oxide red and a
+teal cyan. Where a hue is too faint on a background, that slot holds a
+lighter (dark theme) or darker (light theme) version of it. Contrast against
+the background (WCAG 2), checked by `tests/terminal/colors_test.c`, which
+prints this table:
+
+| Slot | Termios Dark | Contrast | Termios Light | Contrast |
+|---|---|---|---|---|
+| 0 black | `#12141a` | 1.00 | `#12141a` | 16.11 |
+| 1 red | `#cc6352` | 4.80 | `#a8402f` | 5.34 |
+| 2 green | `#3e8f7f` | 4.77 | `#255d52` | 6.64 |
+| 3 yellow | `#b8860b` | 5.66 | `#85610a` | 4.95 |
+| 4 blue | `#5a86bd` | 4.89 | `#36598a` | 6.22 |
+| 5 magenta | `#ab7099` | 4.83 | `#8f5480` | 4.90 |
+| 6 cyan | `#4fa6c0` | 6.62 | `#2c748e` | 4.60 |
+| 7 white | `#b3b9bf` | 9.30 | `#7d838b` | 3.35 |
+| 8 bright black | `#6c747e` | 3.89 | `#5b6169` | 5.47 |
+| 9 bright red | `#e8907f` | 7.65 | `#c4543f` | 3.92 |
+| 10 bright green | `#5cbfa9` | 8.31 | `#357d6f` | 4.26 |
+| 11 bright yellow | `#e2b44a` | 9.52 | `#a47708` | 3.52 |
+| 12 bright blue | `#86abdb` | 7.77 | `#4a78b0` | 3.99 |
+| 13 bright magenta | `#cc98bf` | 7.72 | `#a0608f` | 4.03 |
+| 14 bright cyan | `#85cde0` | 10.35 | `#3b91b0` | 3.13 |
+| 15 bright white | `#ebeef0` | 15.80 | `#ebeef0` | 1.02 |
+
+The test requires at least 4.5:1 for every colour on Termios Dark except
+black (the background ink) and bright black (3:1), and on Termios Light at
+least 4.5:1 for black and the six normal hues and 3:1 for white, bright black
+and the bright hues; bright white on Termios Light is the paper's own ink.
+It also simulates protanopia, deuteranopia and tritanopia and requires green
+and cyan, blue and magenta, red and green, red and yellow, and blue and cyan
+to stay apart.
+
+**Accent.** Settings > Appearance > Accent picks one of five: **Monochrome**
+(the default: the foreground ink, no hue), **Verdigris** `#3e8f7f`,
+**Sodium** `#b8860b`, **Cyanotype** `#4a78b0` and **Plum** `#a0608f`. The
+accent colours:
+
+- the cursor: a block of the accent with the character under it in the
+  background colour (a theme that gives a cursor colour other than its
+  foreground keeps its own);
+- the selection: a translucent fill of the accent (25% for Monochrome, 35%
+  for a hue) with text in its own colour;
+- buttons and checkmarks in Settings;
+- Control and Option on the key bar while they are latched (filled with the
+  accent, labelled in the ink that reads on it);
+- the fill of the active session tab.
+
+Programs' colours stay the theme's: the accent never changes the 16 colours
+or colours a program sets. Links keep their text colour; the terminal marks
+them only while a pointer hovers over them. When an accent has less than 3:1
+against a background, a darker version is used on light backgrounds and a
+lighter one on dark backgrounds, and the foreground ink if that also falls
+short. On the default backgrounds only Sodium on Termios Light needs this: it
+becomes `#a47708` (3.52:1). Every accent keeps the default foreground at least
+4.5:1 against its selection fill.
+
+Linux programs read the theme and accent from `/proc/ish/defaults/theme` and
+`/proc/ish/defaults/accent` (JSON strings, for example `"monochrome"`), and
+`color_scheme` gives 0 for the system's, 1 for light and 2 for dark. A program
+may write `accent` with one of the five names and `theme` with the name of an
+installed theme; any other value fails with `EIO` and leaves the setting as
+it was:
+
+```sh
+cat /proc/ish/defaults/accent
+printf '"verdigris"' > /proc/ish/defaults/accent
+```
 
 ### Notifications from programs
 
@@ -209,7 +289,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 
 | Item | Contents |
 |---|---|
-| Appearance | Theme, font, size, colour scheme, cursor, status bar. |
+| Appearance | Theme, font, size, accent, colour scheme, cursor, status bar. |
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
 | Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell. |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
