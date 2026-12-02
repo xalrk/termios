@@ -6,7 +6,8 @@ name: Sanitizer tests
 # reports fail the job. ThreadSanitizer does not see the gadgets' own memory
 # accesses or barriers (assembly), so its reports are listed, not enforced.
 # A patch from tests/profile/patches can be applied first, to check that a
-# report appears when a protection is removed.
+# report appears when a protection is removed. A push to a branch named
+# perf/block-cache-san runs the matrix below without the inputs.
 
 on:
   workflow_dispatch:
@@ -23,12 +24,15 @@ on:
         description: Also run the Bun workloads (yes or no)
         required: false
         default: 'yes'
+  push:
+    branches:
+      - perf/block-cache-san
 
 permissions:
   contents: read
 
 concurrency:
-  group: sanitizer-tests-${{ github.ref }}-${{ inputs.sanitizer }}-${{ inputs.patch }}
+  group: sanitizer-tests-${{ github.ref }}-${{ github.event_name }}-${{ inputs.sanitizer }}-${{ inputs.patch }}
   cancel-in-progress: true
 
 env:
@@ -41,8 +45,17 @@ env:
 
 jobs:
   sanitize:
+    name: ${{ matrix.sanitizer }} ${{ matrix.patch }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"sanitizer":"address","patch":""},{"sanitizer":"address","patch":"no-free-generation"},{"sanitizer":"thread","patch":""}]' || format('[{{"sanitizer":"{0}","patch":"{1}"}}]', inputs.sanitizer, inputs.patch)) }}
+    env:
+      SAN: ${{ matrix.sanitizer }}
+      PATCH: ${{ matrix.patch }}
+      BUN: ${{ inputs.bun || 'yes' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,14 +72,10 @@ jobs:
             libsqlite3-dev libarchive-dev python3
 
       - name: Apply patch
-        if: inputs.patch != ''
-        env:
-          PATCH: ${{ inputs.patch }}
+        if: matrix.patch != ''
         run: git apply "tests/profile/patches/$PATCH.patch"
 
       - name: Build
-        env:
-          SAN: ${{ inputs.sanitizer }}
         run: |
           case "$SAN" in address|thread) ;; *) echo "sanitizer must be address or thread" >&2; exit 1 ;; esac
           meson setup build-san -Dguest_arch=arm64 --buildtype=debugoptimized -Db_sanitize="$SAN" -Db_lundef=false \
@@ -78,8 +87,6 @@ jobs:
           ninja -C build-tools tools/fakefsify >/dev/null
 
       - name: Code-patch tests
-        env:
-          SAN: ${{ inputs.sanitizer }}
         run: |
           url="$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)"
           sha="$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)"
@@ -96,11 +103,11 @@ jobs:
           echo "code-patch exit status: $status" | tee "$OUT/result.txt"
 
       - name: Prepare Bun guest
-        if: inputs.bun != 'no'
+        if: env.BUN != 'no'
         run: bash tests/profile/prepare-guest.sh build-tools/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
 
       - name: Bun workloads
-        if: inputs.bun != 'no'
+        if: env.BUN != 'no'
         run: |
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
           export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:handle_segv=0:report_signal_unsafe=0"
@@ -119,9 +126,6 @@ jobs:
 
       - name: Verdict
         if: always()
-        env:
-          SAN: ${{ inputs.sanitizer }}
-          PATCH: ${{ inputs.patch }}
         run: |
           shopt -s nullglob
           reports=("$OUT"/asan.* "$OUT"/tsan.*)
@@ -145,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sanitizer-${{ inputs.sanitizer }}${{ inputs.patch && '-' || '' }}${{ inputs.patch }}
+          name: sanitizer-${{ matrix.sanitizer }}${{ matrix.patch && '-' || '' }}${{ matrix.patch }}
           path: sanitizer-out
           if-no-files-found: warn
           retention-days: 14
