@@ -39,10 +39,11 @@ pixels and metadata, less the GPS position (in EXIF and XMP), the IPTC and
 XMP place names (city, state, country, sub-location and the IPTC Extension
 location structures), camera and lens serial numbers and the camera owner's
 name, then reads the copy back to check. A maker's own notes (Apple's
-MakerNote, for example) stay; they hold no GPS position. When ImageIO cannot
-copy a format that way, the file arrives unchanged instead. On macOS's
-ImageIO, which iOS shares, this is tested for JPEG, and reported for PNG,
-TIFF and HEIC, by `tests/guest-commands/image.m`; formats ImageIO cannot write
+MakerNote, for example) usually stay; they hold no GPS position. When ImageIO cannot
+copy a format that way, the file arrives unchanged instead. Tested with
+macOS's ImageIO, which iOS shares (`tests/guest-commands/image.m`): JPEG and
+HEIC lose all of these without re-encoding; PNG keeps its GPS and TIFF its
+serial numbers, so those arrive unchanged; formats ImageIO cannot write
 (WebP, camera RAW such as ProRAW DNG) always arrive unchanged. Images with
 several frames are copied the same way.
 

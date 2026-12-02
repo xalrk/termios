@@ -6,7 +6,7 @@
 //   clang -fobjc-arc -DGUEST_ARM64=1 -Iapp app/GuestImage.m app/GuestPure.m app/GuestPolicyCore.c \
 //       tests/guest-commands/image.m -framework Foundation -framework ImageIO -framework CoreGraphics \
 //       -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo \
-//       -lz -o image && ./image
+//       -o image && ./image
 
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
@@ -15,7 +15,6 @@
 #import <ImageIO/ImageIO.h>
 #include <stdio.h>
 #include <unistd.h>
-#include <zlib.h>
 #import <CoreMedia/CoreMedia.h>
 #import "GuestImage.h"
 
@@ -170,7 +169,7 @@ static void test_strip_formats(void) {
     test_strip(CFSTR("public.jpeg"), "JPEG", true);
     test_strip(CFSTR("public.png"), "PNG", false);
     test_strip(CFSTR("public.tiff"), "TIFF", false);
-    test_strip(CFSTR("public.heic"), "HEIC", false);
+    test_strip(CFSTR("public.heic"), "HEIC", true);
     // Nothing to remove: nothing is done, and nothing is reported.
     CGImageRef image = make_image(32, 32, false);
     NSData *plain = encode(image, CFSTR("public.jpeg"), @{});
@@ -236,31 +235,6 @@ static void test_convert(void) {
 
 // --- Bytes from a Linux program ---
 
-static uint32_t be32(uint32_t v) {
-    return CFSwapInt32HostToBig(v);
-}
-
-// A PNG header that claims width x height pixels, with no image data.
-static NSData *png_claiming(uint32_t width, uint32_t height) {
-    NSMutableData *png = [NSMutableData dataWithBytes:"\x89PNG\r\n\x1a\n" length:8];
-    unsigned char ihdr[17] = {'I', 'H', 'D', 'R'};
-    uint32_t w = be32(width), h = be32(height);
-    memcpy(ihdr + 4, &w, 4);
-    memcpy(ihdr + 8, &h, 4);
-    ihdr[12] = 8;  // bit depth
-    ihdr[13] = 2;  // RGB
-    uint32_t length = be32(13), crc = be32((uint32_t) crc32(0, ihdr, 17));
-    [png appendBytes:&length length:4];
-    [png appendBytes:ihdr length:17];
-    [png appendBytes:&crc length:4];
-    unsigned char end[8] = {'I', 'E', 'N', 'D'};
-    uint32_t zero = 0, end_crc = be32((uint32_t) crc32(0, end, 4));
-    [png appendBytes:&zero length:4];
-    [png appendBytes:end length:4];
-    [png appendBytes:&end_crc length:4];
-    return png;
-}
-
 static void test_guest_bytes(void) {
     NSString *error = nil;
     check(guest_image_open_data([@"%PDF-1.7 not an image" dataUsingEncoding:NSUTF8StringEncoding], GUEST_IMAGE_FROM_GUEST,
@@ -272,21 +246,26 @@ static void test_guest_bytes(void) {
     check(guest_image_type_allowed(CFSTR("public.jpeg")) && !guest_image_type_allowed(CFSTR("com.adobe.raw-image")) &&
             !guest_image_type_allowed(CFSTR("com.adobe.photoshop-image")) && !guest_image_type_allowed(NULL),
             "guest bytes: only the listed types");
-    // 10000 x 10000 claimed in a tiny file: refused before decoding.
-    NSData *huge = png_claiming(10000, 10000);
-    CGImageSourceRef source = guest_image_open_data(huge, GUEST_IMAGE_FROM_GUEST, &error);
-    if (source == NULL) {
-        note("a PNG with only a header is not opened at all");
-        check(true, "guest bytes: a huge image is not decoded");
-        return;
-    }
+    // 9000 x 8000 (72 MP), one flat grey: a small PNG that would take
+    // hundreds of MB to decode. Refused before decoding.
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef context = CGBitmapContextCreate(NULL, 9000, 8000, 8, 0, gray, (CGBitmapInfo) kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    CGContextSetGrayFillColor(context, 0.5, 1);
+    CGContextFillRect(context, CGRectMake(0, 0, 9000, 8000));
+    CGImageRef flat = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    NSData *huge = encode(flat, CFSTR("public.png"), @{});
+    CGImageRelease(flat);
+    error = nil;
+    CGImageSourceRef source = huge != nil ? guest_image_open_data(huge, GUEST_IMAGE_FROM_GUEST, &error) : NULL;
     struct guest_image_options png = {GUEST_IMAGE_PNG, 0, false};
     enum guest_image_format written;
-    error = nil;
-    NSData *out = guest_image_process(source, &png, &written, &error);
-    CFRelease(source);
-    printf("NOTE a 10000 x 10000 header: %s\n", error.UTF8String ?: "no error");
-    check(out == nil && error != nil, "guest bytes: a huge image is not decoded");
+    NSData *out = source != NULL ? guest_image_process(source, &png, &written, &error) : nil;
+    if (source != NULL)
+        CFRelease(source);
+    check(source != NULL && out == nil && [error containsString:@"more than Termios decodes"],
+            "guest bytes: a 72 MP image is opened but not decoded");
 }
 
 // --- One decode at a time ---

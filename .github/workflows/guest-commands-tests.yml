@@ -43,5 +43,5 @@ jobs:
           clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -DGUEST_ARM64=1 -Iapp \
             app/GuestImage.m app/GuestPure.m app/GuestPolicyCore.c tests/guest-commands/image.m \
             -framework Foundation -framework ImageIO -framework CoreGraphics -framework UniformTypeIdentifiers \
-            -framework AVFoundation -framework CoreMedia -framework CoreVideo -lz -o build/guest-image
+            -framework AVFoundation -framework CoreMedia -framework CoreVideo -o build/guest-image
           build/guest-image
