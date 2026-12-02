@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>Rg</string>
+    <key>CFBundleIdentifier</key>
+    <string>@BUNDLE_ID@.rg</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Rg</string>
+    <key>CFBundlePackageType</key>
+    <string>FMWK</string>
+    <key>CFBundleShortVersionString</key>
+    <string>15.1.0</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array><string>@PLATFORM@</string></array>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>MinimumOSVersion</key>
+    <string>15.0</string>
+    <key>LKNativeCommands</key>
+    <array><string>rg</string></array>
+    <key>LKNativeRepeatable</key>
+    <true/>
+    <key>LKNativePathArguments</key>
+    <dict>
+        <key>Options</key>
+        <array>
+            <string>-f</string>
+            <string>--file</string>
+            <string>--ignore-file</string>
+        </array>
+    </dict>
+</dict>
+</plist>
