@@ -130,70 +130,105 @@ NSArray<NSString *> *guest_image_removed_tags(void) {
             @"aux:LensSerialNumber", @"aux:OwnerName"];
 }
 
-static bool has_removed_metadata(CGImageSourceRef source) {
+// The first removed item the image still carries, or nil.
+static NSString *removed_metadata_left(CGImageSourceRef source) {
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
     if (properties[(__bridge id) kCGImagePropertyGPSDictionary] != nil)
-        return true;
+        return @"{GPS}";
     CGImageMetadataRef metadata = CGImageSourceCopyMetadataAtIndex(source, 0, NULL);
     if (metadata == NULL)
-        return false;
-    __block bool found = false;
+        return nil;
+    __block NSString *found = nil;
     for (NSString *path in guest_image_removed_tags()) {
         CGImageMetadataTagRef tag = CGImageMetadataCopyTagWithPath(metadata, NULL, (__bridge CFStringRef) path);
         if (tag != NULL) {
-            found = true;
+            found = found ?: path;
             CFRelease(tag);
         }
     }
     // GPS in XMP (exif:GPSLatitude and the rest).
     CGImageMetadataEnumerateTagsUsingBlock(metadata, NULL, NULL, ^bool(CFStringRef path, CGImageMetadataTagRef tag) {
-        if ([(__bridge NSString *) path rangeOfString:@":GPS"].location != NSNotFound)
-            found = true;
-        return !found;
+        if (found == nil && [(__bridge NSString *) path rangeOfString:@":GPS"].location != NSNotFound)
+            found = [(__bridge NSString *) path copy];
+        return found == nil;
     });
     CFRelease(metadata);
     return found;
 }
 
-// The file with the same pixels and metadata, less GPS and the removed tags;
-// verified by reading the copy back. nil when ImageIO cannot do that for
-// this format.
-static NSData *lossless_without_location(CGImageSourceRef source, CFStringRef type, NSString **error) {
+static bool has_removed_metadata(CGImageSourceRef source) {
+    return removed_metadata_left(source) != nil;
+}
+
+// One lossless copy: CGImageDestinationCopyImageSource with options, then
+// read back. nil, with *left the item still there, when it did not work.
+static NSData *copy_and_check(CGImageSourceRef source, CFStringRef type, NSDictionary *options, NSString **left) {
     NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef copy = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, type, 1, NULL);
+    bool copied = copy != NULL && CGImageDestinationCopyImageSource(copy, source, (__bridge CFDictionaryRef) options,
+            NULL);
+    if (copy != NULL)
+        CFRelease(copy);
+    *left = nil;
+    if (!copied)
+        return nil;
+    CGImageSourceRef check = CGImageSourceCreateWithData((__bridge CFDataRef) data, NULL);
+    copied = check != NULL && CGImageSourceGetCount(check) == CGImageSourceGetCount(source);
+    *left = copied ? removed_metadata_left(check) : @"an unreadable copy";
+    if (check != NULL)
+        CFRelease(check);
+    return copied && *left == nil ? data : nil;
+}
+
+// The file with the same pixels and metadata, less GPS and the removed tags,
+// checked by reading the copy back. Two ways, as formats differ in what
+// ImageIO supports: merging the removals into the existing metadata (keeps
+// everything else, maker notes included), then replacing the metadata with
+// a copy that lacks them. nil when neither works for this format.
+static NSData *lossless_without_location(CGImageSourceRef source, CFStringRef type, NSString **error) {
     CGImageMetadataRef existing = CGImageSourceCopyMetadataAtIndex(source, 0, NULL);
     CGMutableImageMetadataRef removal = CGImageMetadataCreateMutable();
+    CGMutableImageMetadataRef reduced = existing != NULL ? CGImageMetadataCreateMutableCopy(existing) :
+            CGImageMetadataCreateMutable();
     for (NSString *path in guest_image_removed_tags()) {
         CGImageMetadataTagRef tag = existing != NULL ?
                 CGImageMetadataCopyTagWithPath(existing, NULL, (__bridge CFStringRef) path) : NULL;
         if (tag != NULL) {
             // With merging, a tag set to kCFNull is removed.
             CGImageMetadataSetValueWithPath(removal, NULL, (__bridge CFStringRef) path, kCFNull);
+            CGImageMetadataRemoveTagWithPath(reduced, NULL, (__bridge CFStringRef) path);
             CFRelease(tag);
         }
     }
-    if (existing != NULL)
+    if (existing != NULL) {
+        NSMutableArray<NSString *> *gps = [NSMutableArray array];
+        CGImageMetadataEnumerateTagsUsingBlock(existing, NULL, NULL, ^bool(CFStringRef path, CGImageMetadataTagRef tag) {
+            if ([(__bridge NSString *) path rangeOfString:@":GPS"].location != NSNotFound)
+                [gps addObject:[(__bridge NSString *) path copy]];
+            return true;
+        });
+        for (NSString *path in gps)
+            CGImageMetadataRemoveTagWithPath(reduced, NULL, (__bridge CFStringRef) path);
         CFRelease(existing);
-    CGImageDestinationRef copy = CGImageDestinationCreateWithData((__bridge CFMutableDataRef) data, type, 1, NULL);
-    bool copied = copy != NULL && CGImageDestinationCopyImageSource(copy, source, (__bridge CFDictionaryRef) @{
+    }
+    NSString *left = nil;
+    NSData *data = copy_and_check(source, type, @{
         (__bridge id) kCGImageMetadataShouldExcludeGPS: @YES,
         (__bridge id) kCGImageDestinationMetadata: (__bridge id) removal,
         (__bridge id) kCGImageDestinationMergeMetadata: @YES,
-    }, NULL);
-    if (copy != NULL)
-        CFRelease(copy);
+    }, &left);
+    if (data == nil)
+        data = copy_and_check(source, type, @{
+            (__bridge id) kCGImageMetadataShouldExcludeGPS: @YES,
+            (__bridge id) kCGImageDestinationMetadata: (__bridge id) reduced,
+        }, &left);
     CFRelease(removal);
-    if (copied) {
-        CGImageSourceRef check = CGImageSourceCreateWithData((__bridge CFDataRef) data, NULL);
-        copied = check != NULL && CGImageSourceGetCount(check) == CGImageSourceGetCount(source) &&
-                !has_removed_metadata(check);
-        if (check != NULL)
-            CFRelease(check);
-    }
-    if (!copied) {
-        *error = [NSString stringWithFormat:@"the location cannot be removed from %@ files without re-encoding them",
-                (__bridge NSString *) type];
-        return nil;
-    }
+    CFRelease(reduced);
+    if (data == nil)
+        *error = left == nil ? [NSString stringWithFormat:@"ImageIO cannot copy %@ files without re-encoding them, so "
+                "the location stays", (__bridge NSString *) type] :
+                [NSString stringWithFormat:@"%@ cannot be removed from %@ files without re-encoding them, so the file "
+                "is left as it is", left, (__bridge NSString *) type];
     return data;
 }
 

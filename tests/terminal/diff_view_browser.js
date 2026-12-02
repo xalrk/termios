@@ -86,7 +86,15 @@ async function main() {
         return;
     }
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-view-'));
-    const {devtools, close} = await launch(browser, ['--disable-gpu']);
+    // A busy runner sometimes starts the browser too slowly: one retry.
+    let session;
+    try {
+        session = await launch(browser, ['--disable-gpu']);
+    } catch (error) {
+        console.log(`diff_view_browser: ${error.message}; trying once more`);
+        session = await launch(browser, ['--disable-gpu']);
+    }
+    const {devtools, close} = session;
     let failures = 0;
     try {
         await devtools.send('Page.addScriptToEvaluateOnNewDocument', {source: `
