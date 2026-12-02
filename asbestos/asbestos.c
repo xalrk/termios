@@ -715,9 +715,12 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
 void asbestos_free(struct asbestos *asbestos) {
     struct fiber_hash *hash = asbestos->hash;
     for (size_t i = 0; i < hash->size; i++) {
-        // fiber_block_free unlinks the block, which is the bucket's head.
-        while (hash->buckets[i] != NULL)
-            fiber_block_free(asbestos, hash->buckets[i]);
+        struct fiber_block *block = hash->buckets[i];
+        while (block != NULL) {
+            struct fiber_block *next = block->hash_next;
+            fiber_block_free(asbestos, block);
+            block = next;
+        }
     }
     fiber_free_jetsam(asbestos);
 #ifdef ISH_JIT
