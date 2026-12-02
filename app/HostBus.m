@@ -1,6 +1,7 @@
 // The app side of the host bus. See HostBus.h and docs/HOST_BUS.md.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,12 @@ static NSString *what_text(const struct hostbus_policy_request *req) {
 // time, and never on the bus thread or the shared global queues (a guest
 // cannot tie up the app's worker threads with pending prompts).
 static dispatch_queue_t broker_queue;
+// A deferred request holds its frame's params (up to 64 KiB) in the kernel
+// until it is decided, and the queue may wait minutes for one prompt; past
+// this many waiting requests, across all connections, more are refused at
+// once, so a guest cannot pile up memory or prompts behind one another.
+#define MAX_WAITING 16
+static atomic_int waiting;
 
 // Bus thread. Never blocks: a broker request (which may show the consent
 // prompt and wait for the user) runs on broker_queue and answers through
@@ -108,6 +115,12 @@ static int app_policy(void *ctx, const struct hostbus_policy_request *req) {
                 service_plain != NULL ? service_plain : req->service];
         if (rows.length > 0)
             detail = [detail stringByAppendingFormat:@"%s%@", GUEST_POLICY_ROW, rows];
+        if (atomic_fetch_add(&waiting, 1) >= MAX_WAITING) {
+            atomic_fetch_sub(&waiting, 1);
+            host_bus_record(what_text(req), @"", @"denied: too many requests waiting for a decision", req->caller,
+                    NO);
+            return HOSTBUS_DENY;
+        }
         uint64_t token = req->token;
         bool standing = rule->kind == HB_RULE_STANDING;
         // As the kernel names the program; the broker escapes it for display.
@@ -124,6 +137,7 @@ static int app_policy(void *ctx, const struct hostbus_policy_request *req) {
             if (status == 0 && standing && !guest_policy_allowed_now((enum guest_capability) capability, ""))
                 status = GUEST_EXIT_DENIED;
             hostbus_policy_complete(token, status == 0 ? HOSTBUS_ALLOW : HOSTBUS_DENY);
+            atomic_fetch_sub(&waiting, 1);
         });
         return HOSTBUS_DEFER;
     }

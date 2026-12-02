@@ -396,7 +396,9 @@ approval windows included, so with the defaults nothing reaches the SSH agent.
 Requests that need the broker are deferred: one serial queue calls
 `guest_policy_request_for`, which may show the consent prompt and wait, then
 completes the decision, so neither the bus thread nor the app's shared worker
-threads wait for a prompt. The prompt names the calling program by its
+threads wait for a prompt. At most 16 requests wait for a decision across all
+connections; more are refused at once, since each holds its frame's params in
+the kernel until it is decided. The prompt names the calling program by its
 executable path and pid (from the kernel, as the program's file is named) and
 shows the request in plain words, then what the provider adds (key, server,
 host key), one labelled row each. A request the provider would refuse anyway
