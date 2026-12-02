@@ -542,10 +542,20 @@ static void test_device_services(void) {
     guest_policy_test_store(stored, errSecSuccess);
     guest_policy_test_reload();
     CHECK(guest_policy_test_device_services());
-    // An item that cannot be read means safe mode: off.
+    // An item that cannot be read means safe mode: off, until it can be read
+    // (the protected-data notification after the first unlock).
     guest_policy_test_store(stored, errSecInteractionNotAllowed);
     guest_policy_test_reload();
+    CHECK(!guest_policy_test_device_services() && guest_policy_safe_mode());
+    guest_policy_reload_if_unreadable();
     CHECK(!guest_policy_test_device_services());
+    guest_policy_test_store(stored, errSecSuccess);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_test_device_services() && !guest_policy_safe_mode());
+    // A readable policy is not read again.
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_test_device_services());
     guest_policy_test_store(nil, errSecItemNotFound);
     guest_policy_test_reload();
     CHECK(!guest_policy_test_device_services());

@@ -142,6 +142,9 @@ bool guest_policy_apply(const struct guest_policy *policy);
 enum guest_policy_storage guest_policy_storage_state(void);
 // A sentence about where the policy is stored, for settings.
 const char *guest_policy_storage_description(void);
+// Reads the stored policy again if it could not be read before (safe mode
+// until then), and applies it, kernel switches included.
+void guest_policy_reload_if_unreadable(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
 // Self-test mode only (app/SelfTest.m, which a launch argument turns on):

@@ -22,6 +22,7 @@
 #include "kernel/errno.h"
 #include "fs/real.h"
 #include "fs/sock.h"
+#import <UIKit/UIKit.h>
 #import "AppGroup.h"
 #include "LocationKeepAlive.h"
 #import "KeepAlive.h"
@@ -266,6 +267,16 @@ static void post_changed(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:GuestPolicyChangedNotification object:nil];
     });
+}
+
+void guest_policy_reload_if_unreadable(void) {
+    pthread_mutex_lock(&policy_lock);
+    bool reload = !loaded || storage == GUEST_POLICY_UNREADABLE;
+    if (reload)
+        load_locked();
+    pthread_mutex_unlock(&policy_lock);
+    if (reload)
+        post_changed();
 }
 
 // --- JSON ---
@@ -1027,6 +1038,12 @@ void guest_policy_init(void) {
         keepalive_set_disabled(true);
     guest_consent_install();
     guest_permissions_command_init();
+    // Before the first unlock the Keychain item cannot be read, so the policy
+    // is in safe mode; it is read again as soon as the phone is unlocked.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
+                                                     queue:nil usingBlock:^(NSNotification *note) {
+        guest_policy_reload_if_unreadable();
+    }];
 #endif
 }
 

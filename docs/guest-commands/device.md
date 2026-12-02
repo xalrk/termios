@@ -120,7 +120,8 @@ prints names, never values. Names are letters, digits, `.`, `_` and `-`.
 `set` reads the value from stdin; with `-p`, or when stdin cannot be read
 (a terminal), it asks in a secure text field instead. More than 64 KiB on
 stdin is a usage error (status 2), found before the permission prompt and
-never a reason to ask in the text field. It needs a device passcode and an
+never a reason to ask in the text field: the value is read from stdin first,
+so the prompt appears only once stdin is closed. It needs a device passcode and an
 unlocked phone. An existing value is replaced in place, never deleted first,
 so a `set` that fails leaves it as it was. Exit status 8 means the Keychain
 cannot be written now (no passcode, or the phone is locked); errors name the

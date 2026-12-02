@@ -42,7 +42,7 @@ static int test_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         guest_print_json(stdout_fd, @{
             @"capability": @(guest_capability_get(capability)->id),
             @"target": guest_string(target),
-            @"allowed": @(status == 0),
+            @"allowed": status == 0 ? @YES : @NO,
             @"prompted": @(prompted),
             @"reason": status == 0 ? [NSNull null] : guest_string(guest_policy_last_denial()),
         });

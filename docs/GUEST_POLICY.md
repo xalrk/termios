@@ -318,8 +318,10 @@ group (its `application-identifier` entitlement). Nothing about the policy is
 stored in `NSUserDefaults` or in any file.
 
 - No item: the table defaults.
-- An item that exists but cannot be read or parsed: safe mode, retried every
-  30 seconds, since the item may have held stricter settings.
+- An item that exists but cannot be read or parsed: safe mode, since the
+  item may have held stricter settings. It is read again at the next request
+  after 30 seconds, and as soon as protected data becomes available (the
+  first unlock after a restart), which also sets the device services switch.
 - A change that cannot be saved applies until Termios quits, and settings say
   so.
 - Re-signing Termios under another team changes its access group, so the
