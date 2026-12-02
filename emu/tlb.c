@@ -20,17 +20,31 @@
 // (ish_user_copy_fault_recover, platform/native_fault.c) is armed for the
 // helper's run. The guest then gets SIGBUS from the GPF probe
 // (kernel/calls.c). cleanup undoes what the helper holds at the access.
-#define HELPER_GUARD(fault_addr, cleanup, fault_result) \
+// span is how far from addr the helper may touch: the fault is reported at
+// the first page in it that has no host memory, so that the GPF handler
+// probes that page (and does not retry the access for ever).
+#define HELPER_GUARD(span, cleanup, fault_result) \
     sigjmp_buf helper_env_; \
     sigjmp_buf *volatile helper_saved_ = ish_user_copy_recovery; \
     if (sigsetjmp(helper_env_, 0) != 0) { \
         ish_user_copy_recovery = helper_saved_; \
         cleanup; \
-        tlb->segfault_addr = (fault_addr); \
+        tlb->segfault_addr = helper_fault_addr(tlb, addr, (span)); \
         return fault_result; \
     } \
     ish_user_copy_recovery = &helper_env_
 #define HELPER_UNGUARD() (ish_user_copy_recovery = helper_saved_)
+
+static addr_t helper_fault_addr(struct tlb *tlb, addr_t addr, unsigned span) {
+    for (addr_t page = PAGE(addr) << PAGE_BITS; page < addr + span; page += PAGE_SIZE) {
+        addr_t at = page < addr ? addr : page;
+        char *ptr = __tlb_read_ptr(tlb, at);
+        uint32_t word;
+        if (ptr == NULL || !ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &word))
+            return at;
+    }
+    return addr;
+}
 
 // ish_fetch_u32 (emu/tlb.h): one load whose fault is turned into a false
 // return by ish_fetch_fault_fixup, which moves the faulting PC to the
@@ -223,21 +237,21 @@ static __attribute__((noinline)) bool __tlb_zero_body(struct tlb *tlb, addr_t ad
 }
 
 bool __tlb_read_cross_page(struct tlb *tlb, addr_t addr, char *value, unsigned size) {
-    HELPER_GUARD(addr, (void) 0, false);
+    HELPER_GUARD(size, (void) 0, false);
     bool result = __tlb_read_cross_page_body(tlb, addr, value, size);
     HELPER_UNGUARD();
     return result;
 }
 
 bool __tlb_write_cross_page(struct tlb *tlb, addr_t addr, const char *value, unsigned size) {
-    HELPER_GUARD(addr, (void) 0, false);
+    HELPER_GUARD(size, (void) 0, false);
     bool result = __tlb_write_cross_page_body(tlb, addr, value, size);
     HELPER_UNGUARD();
     return result;
 }
 
 bool __tlb_zero(struct tlb *tlb, addr_t addr, unsigned size) {
-    HELPER_GUARD(addr, (void) 0, false);
+    HELPER_GUARD(size, (void) 0, false);
     bool result = __tlb_zero_body(tlb, addr, size);
     HELPER_UNGUARD();
     return result;
@@ -902,168 +916,168 @@ static __attribute__((noinline)) __no_instrument int c_simd_store_interleaved_bo
 }
 // The helpers gadgets call, each with its recovery point (HELPER_GUARD).
 __no_instrument int c_load64(struct tlb *tlb, addr_t addr, uint64_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_load64_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load32(struct tlb *tlb, addr_t addr, uint32_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(4, (void) 0, -1);
     int result = c_load32_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load16(struct tlb *tlb, addr_t addr, uint16_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(2, (void) 0, -1);
     int result = c_load16_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load8(struct tlb *tlb, addr_t addr, uint8_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(1, (void) 0, -1);
     int result = c_load8_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load32_sx(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(4, (void) 0, -1);
     int result = c_load32_sx_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load16_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(2, (void) 0, -1);
     int result = c_load16_sx64_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load16_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(2, (void) 0, -1);
     int result = c_load16_sx32_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load8_sx64(struct tlb *tlb, addr_t addr, int64_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(1, (void) 0, -1);
     int result = c_load8_sx64_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_load8_sx32(struct tlb *tlb, addr_t addr, int32_t *out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(1, (void) 0, -1);
     int result = c_load8_sx32_body(tlb, addr, out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_store64(struct tlb *tlb, addr_t addr, uint64_t value) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_store64_body(tlb, addr, value);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_store32(struct tlb *tlb, addr_t addr, uint32_t value) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(4, (void) 0, -1);
     int result = c_store32_body(tlb, addr, value);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_store16(struct tlb *tlb, addr_t addr, uint16_t value) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(2, (void) 0, -1);
     int result = c_store16_body(tlb, addr, value);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(1, (void) 0, -1);
     int result = c_store8_body(tlb, addr, value);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_atomic_rmw(struct tlb *tlb, addr_t addr, uint64_t value, uint32_t size, uint32_t op, uint64_t *old_out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_atomic_rmw_body(tlb, addr, value, size, op, old_out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_atomic_cas(struct tlb *tlb, addr_t addr, uint64_t expected, uint64_t desired, uint32_t size, uint64_t *old_out) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_atomic_cas_body(tlb, addr, expected, desired, size, old_out);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_stxr_cas(struct tlb *tlb, addr_t addr, uint64_t expected_val, uint64_t new_val, uint32_t size) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_stxr_cas_body(tlb, addr, expected_val, new_val, size);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_ldp64(struct tlb *tlb, addr_t addr, uint64_t *val1, uint64_t *val2) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(16, (void) 0, -1);
     int result = c_ldp64_body(tlb, addr, val1, val2);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_ldp32(struct tlb *tlb, addr_t addr, uint32_t *val1, uint32_t *val2) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_ldp32_body(tlb, addr, val1, val2);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_stp64(struct tlb *tlb, addr_t addr, uint64_t val1, uint64_t val2) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(16, (void) 0, -1);
     int result = c_stp64_body(tlb, addr, val1, val2);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_stp32(struct tlb *tlb, addr_t addr, uint32_t val1, uint32_t val2) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(8, (void) 0, -1);
     int result = c_stp32_body(tlb, addr, val1, val2);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_stxp_pair(struct tlb *tlb, addr_t addr, uint64_t expected_lo, uint64_t expected_hi, uint64_t new_lo, uint64_t new_hi, uint32_t size) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(16, (void) 0, -1);
     int result = c_stxp_pair_body(tlb, addr, expected_lo, expected_hi, new_lo, new_hi, size);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_casp_pair(struct tlb *tlb, addr_t addr, uint64_t *old_lo, uint64_t *old_hi, uint64_t new_lo, uint64_t new_hi, uint32_t size) {
-    HELPER_GUARD(addr, unlock(&pair_atomic_lock), -1);
+    HELPER_GUARD(16, unlock(&pair_atomic_lock), -1);
     int result = c_casp_pair_body(tlb, addr, old_lo, old_hi, new_lo, new_hi, size);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_simd_load_interleaved(struct cpu_state *cpu, struct tlb *tlb, addr_t addr, uint32_t rt, uint32_t num_regs, uint32_t elem_size, uint32_t Q) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(64, (void) 0, -1);
     int result = c_simd_load_interleaved_body(cpu, tlb, addr, rt, num_regs, elem_size, Q);
     HELPER_UNGUARD();
     return result;
 }
 
 __no_instrument int c_simd_store_interleaved(struct cpu_state *cpu, struct tlb *tlb, addr_t addr, uint32_t rt, uint32_t num_regs, uint32_t elem_size, uint32_t Q) {
-    HELPER_GUARD(addr, (void) 0, -1);
+    HELPER_GUARD(64, (void) 0, -1);
     int result = c_simd_store_interleaved_body(cpu, tlb, addr, rt, num_regs, elem_size, Q);
     HELPER_UNGUARD();
     return result;
