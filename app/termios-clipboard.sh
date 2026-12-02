@@ -148,7 +148,7 @@ termux-clipboard-set)
 	fi
 	;;
 xclip)
-	mode=in rmlastnl= filter= target= files=
+	mode=in rmlastnl='' filter='' target='' files=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-i|-in) mode=in ;;
@@ -276,7 +276,7 @@ xsel)
 	esac
 	;;
 wl-copy)
-	trim= clear= type=
+	trim='' clear='' type=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-n|--trim-newline) trim=1 ;;
@@ -330,7 +330,7 @@ wl-copy)
 	fi
 	;;
 wl-paste)
-	newline_after=1 type= list=
+	newline_after=1 type='' list=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		-n|--no-newline) newline_after= ;;
