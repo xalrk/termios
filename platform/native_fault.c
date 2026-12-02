@@ -93,6 +93,11 @@ bool ish_pc_in_gadgets(uintptr_t pc) {
     return start != 0 && pc >= start && pc < end;
 }
 
+void ish_gadget_section(uintptr_t *start, uintptr_t *end) {
+    *start = (uintptr_t) ish_gadgets_start;
+    *end = (uintptr_t) ish_gadgets_end;
+}
+
 #include "emu/tlb.h"
 // The guest address of a host fault in gadget code: the TLB holds the entry
 // whose host page the access went to. x2, the pinned _tlb register there,

@@ -2,6 +2,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <os/log.h>
+#endif
 enum ish_fault_result ish_app_native_fault_recover(int sig,
         const siginfo_t *info,void *context) {
 #ifdef ISH_JIT
@@ -75,6 +78,25 @@ static void app_fault_handler(int sig, siginfo_t *info, void *context) {
         previous->sa_handler(sig);
 }
 
+// One line in the app's log at boot: where the linker put the gadget
+// section, whether the replay trampoline lies inside it (replay is refused
+// for a PC outside it), and how many helper accesses the fix-up table
+// lists. A linker that moved or split the section shows up here.
+extern void jit_crash_trampoline(void);
+extern size_t ish_access_fixup_count(void) __attribute__((weak));
+static void log_fault_layout(void) {
+#if defined(__APPLE__)
+    uintptr_t start, end;
+    ish_gadget_section(&start, &end);
+    uintptr_t trampoline = (uintptr_t) jit_crash_trampoline;
+    unsigned long fixups = ish_access_fixup_count != NULL ? (unsigned long) ish_access_fixup_count() : 0;
+    os_log(OS_LOG_DEFAULT, "native fault handler installed: gadget section 0x%{public}lx-0x%{public}lx "
+           "(%{public}lu bytes), replay trampoline 0x%{public}lx %{public}s, %{public}lu helper fix-ups",
+           (unsigned long) start, (unsigned long) end, (unsigned long) (end - start),
+           (unsigned long) trampoline, ish_pc_in_gadgets(trampoline) ? "inside it" : "OUTSIDE it", fixups);
+#endif
+}
+
 static void install_handler(void) {
     if (sigaction(SIGSEGV, NULL, &previous_segv) < 0 || sigaction(SIGBUS, NULL, &previous_bus) < 0) {
         install_error = errno;
@@ -93,7 +115,9 @@ static void install_handler(void) {
     if (sigaction(SIGBUS, &action, NULL) < 0) {
         install_error = errno;
         sigaction(SIGSEGV, &previous_segv, NULL);
+        return;
     }
+    log_fault_layout();
 }
 #endif
 
