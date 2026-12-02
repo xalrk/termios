@@ -148,7 +148,11 @@ int create_stdio(const char *file, int major, int minor) {
     // fd->type, from the file system's fstat: fd->stat is filled only for
     // adhoc files, so testing it sent every session to the fallback, whose
     // descriptors have no path (ttyname, /proc/self/fd/0).
-    if (!IS_ERR(fd) && !S_ISCHR(fd->type)) {
+    // The node must also be the device asked for: a root that mounts over
+    // /dev/pts cannot hand a new session another device.
+    struct statbuf stat;
+    if (!IS_ERR(fd) && (!S_ISCHR(fd->type) || fd->mount == NULL || fd->mount->fs->fstat(fd, &stat) < 0 ||
+            stat.rdev != dev_make(major, minor))) {
         // opened a regular file instead of a char device (e.g. realfs
         // can't create device nodes), so close it and use fallback
         fd_close(fd);

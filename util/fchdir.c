@@ -84,7 +84,7 @@ void thread_cwd_leave(int saved) {
     close(saved);
 }
 
-static __thread int fchdir_saved;
+static __thread int fchdir_saved = -1;
 
 int lock_fchdir(int dirfd) {
     return thread_cwd_enter(dirfd, &fchdir_saved);
