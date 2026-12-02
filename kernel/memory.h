@@ -137,6 +137,8 @@ int pt_map_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags);
 int pt_replace_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags);
 struct mem_reservation *mem_find_reservation(struct mem *mem, page_t page);
 bool mem_range_has_reservation(struct mem *mem, page_t start, pages_t pages);
+// Whether every page of the range is mapped or inside a lazy reservation.
+bool mem_range_is_mapped(struct mem *mem, page_t start, pages_t pages);
 void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages);
 int mem_set_reservation_flags(struct mem *mem, page_t start, pages_t pages, unsigned flags);
 

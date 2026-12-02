@@ -384,15 +384,17 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     // Linux returns ENOMEM if any page in the range is unmapped. Lazy
     // reservations count as mappings because they represent PROT_NONE VMAs.
     bool written = false;
+    page_t start = PAGE(addr), end = start + PAGE_ROUND_UP(len);
     read_wrlock(&current->mem->lock);
-    for (page_t page = PAGE(addr); page < PAGE(addr) + PAGE_ROUND_UP(len); page++) {
+    if (!mem_range_is_mapped(current->mem, start, end - start)) {
+        read_wrunlock(&current->mem->lock);
+        return _ENOMEM;
+    }
+    // Only written anonymous pages (and writable pages without a file) can
+    // hold anything that MADV_DONTNEED must drop. Empty page-table subtrees
+    // (untouched reservations) are stepped over.
+    for (page_t page = start; page < end && !written; mem_next_page(current->mem, &page)) {
         struct pt_entry *pt = mem_pt(current->mem, page);
-        if (pt == NULL && mem_find_reservation(current->mem, page) == NULL) {
-            read_wrunlock(&current->mem->lock);
-            return _ENOMEM;
-        }
-        // Only written anonymous pages (and writable pages without a file)
-        // can hold anything that MADV_DONTNEED must drop.
         if (pt != NULL && (anon_page_is_charged(pt->flags) ||
                 (!(pt->flags & P_ANONYMOUS) && pt->data->fd == NULL)))
             written = true;

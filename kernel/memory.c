@@ -547,7 +547,8 @@ page_t pt_find_hole(struct mem *mem, pages_t size) {
 
 
 bool pt_is_hole(struct mem *mem, page_t start, pages_t pages) {
-    for (page_t page = start; page < start + pages; page++) {
+    // mem_next_page steps over page-table subtrees that hold nothing.
+    for (page_t page = start; page < page_range_end(start, pages); mem_next_page(mem, &page)) {
         if (mem_pt(mem, page) != NULL)
             return false;
     }
@@ -771,72 +772,125 @@ static uint64_t backing_claim(struct data *data) {
     }
 }
 
+// Whether every page of the range is mapped or inside a lazy reservation.
+// Linux fails mprotect and madvise with ENOMEM otherwise. A reservation is
+// stepped over whole, so a large untouched one costs one lookup.
+bool mem_range_is_mapped(struct mem *mem, page_t start, pages_t pages) {
+    page_t end = page_range_end(start, pages);
+    for (page_t page = start; page < end; ) {
+        if (mem_pt(mem, page) != NULL) {
+            page++;
+            continue;
+        }
+        struct mem_reservation *r = mem_find_reservation(mem, page);
+        if (r == NULL)
+            return false;
+        page = page_range_end(r->start, r->pages);
+    }
+    return true;
+}
+
+// The host page under a guest page.
+static uintptr_t host_page_of(struct pt_entry *entry) {
+    return ((uintptr_t) entry->data->data + entry->offset) & ~(uintptr_t) (real_page_size - 1);
+}
+
 int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
     int err = 0;
     bool changed = false;
-    for (page_t page = start; page < start + pages; page++) {
-        if (mem_pt(mem, page) == NULL) {
-            if (mem_find_reservation(mem, page) != NULL) continue;
-            return _ENOMEM;
-        }
-    }
-    for (page_t page = start; page < start + pages; page++) {
+    if (!mem_range_is_mapped(mem, start, pages))
+        return _ENOMEM;
+    page_t end = page_range_end(start, pages);
+    // Pages are handled in runs: neighbours on one backing, at consecutive
+    // offsets, with the same flags (apart from P_CHARGED). A run needs the
+    // same admission and host protection on every page, so each step below
+    // does for several pages what used to be done page by page. Steps grow
+    // 1, 2, 4, ... pages: a large run (a 128 MiB thread stack) takes a few
+    // host calls instead of one per page, and a host failure still publishes
+    // every step completed before it.
+    for (page_t page = start; page < end; ) {
         struct pt_entry *entry = mem_pt(mem, page);
-        if (entry == NULL) continue;
+        if (entry == NULL) {
+            mem_next_page(mem, &page);
+            continue;
+        }
+        struct data *backing = entry->data;
         unsigned old_flags = entry->flags;
+        page_t run_end = page + 1;
+        while (run_end < end) {
+            struct pt_entry *next = mem_pt(mem, run_end);
+            if (next == NULL || next->data != backing ||
+                    next->offset != entry->offset + ((size_t) (run_end - page) << PAGE_BITS) ||
+                    (next->flags & ~P_CHARGED) != (old_flags & ~P_CHARGED))
+                break;
+            run_end++;
+        }
         unsigned new_flags = flags | (old_flags & P_META_FLAGS);
         // Protection does not change the logical charge (a page is charged
         // when first written); an anonymous page becoming accessible still
         // admits its host backing.
         bool upgrade = (old_flags & P_ANONYMOUS) && !(old_flags & P_RWX) && (new_flags & P_RWX);
-        struct ish_memory_ticket ticket = {0};
-        uint64_t old_debt = 0;
-        if (upgrade) {
-            struct data *backing = entry->data;
-            // Reserve the entire host-rounded allocation on its first upgrade.
-            // This conservative maximum needs no residency sample or bitmap;
-            // later aliases/upgrades cannot increase debt beyond that maximum.
-            if (!real_page_size || backing->size > POLICY_CLAIM - real_page_size) {
-                err = _ENOMEM;
-                goto out;
-            }
-            uint64_t maximum = (backing->size + real_page_size - 1) / real_page_size * real_page_size;
-            old_debt = backing_claim(backing);
-            assert(old_debt <= maximum);
-            if (!ish_memory_reserve_ticket(0, maximum - old_debt, &ticket)) {
-                atomic_store(&backing->policy_bytes, old_debt);
-                if (g_trace_faults)
-                    printk("LAZYDIAG mprotect refused: page=%#llx flags=%#x->%#x anon_pages=%ld\n",
-                        (unsigned long long)page, old_flags, new_flags, lazydiag_anon_pages());
-                err = _ENOMEM;
-                goto out;
-            }
-        }
-        if ((flags & ~old_flags) & (P_READ | P_WRITE)) {
-            void *data = (char *) entry->data->data + entry->offset;
-            data = (void *) ((uintptr_t) data & ~(real_page_size - 1));
-            int prot = PROT_READ;
-            // A host page can back several guest pages (16 KiB host pages,
-            // one host mapping per 64 KiB lazy window), and the guest flags
-            // and TLB enforce guest protection. Anonymous backing therefore
-            // becomes read-write whenever access is added, so that making one
-            // guest page readable never takes write access from a neighbour.
-            if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS)) prot |= PROT_WRITE;
-            if (mprotect(data, real_page_size, prot) < 0) {
-                err = errno_map();
-                if (ticket.active) {
-                    anon_pages_finish_ticket(&ticket, false);
-                    atomic_store(&entry->data->policy_bytes, old_debt);
+        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0;
+        int prot = PROT_READ;
+        // A host page can back several guest pages (16 KiB host pages,
+        // one host mapping per 64 KiB lazy window), and the guest flags
+        // and TLB enforce guest protection. Anonymous backing therefore
+        // becomes read-write whenever access is added, so that making one
+        // guest page readable never takes write access from a neighbour.
+        if ((flags & P_WRITE) || (old_flags & P_ANONYMOUS)) prot |= PROT_WRITE;
+
+        pages_t step = 1;
+        for (page_t p = page; p < run_end; ) {
+            page_t q = run_end - p > step ? p + step : run_end;
+            struct ish_memory_ticket ticket = {0};
+            uint64_t old_debt = 0;
+            if (upgrade) {
+                // Reserve the entire host-rounded allocation on its first upgrade.
+                // This conservative maximum needs no residency sample or bitmap;
+                // later aliases/upgrades cannot increase debt beyond that maximum.
+                if (!real_page_size || backing->size > POLICY_CLAIM - real_page_size) {
+                    err = _ENOMEM;
+                    goto out;
                 }
-                goto out;
+                uint64_t maximum = (backing->size + real_page_size - 1) / real_page_size * real_page_size;
+                old_debt = backing_claim(backing);
+                assert(old_debt <= maximum);
+                if (!ish_memory_reserve_ticket(0, maximum - old_debt, &ticket)) {
+                    atomic_store(&backing->policy_bytes, old_debt);
+                    if (g_trace_faults)
+                        printk("LAZYDIAG mprotect refused: page=%#llx flags=%#x->%#x anon_pages=%ld\n",
+                            (unsigned long long)p, old_flags, new_flags, lazydiag_anon_pages());
+                    err = _ENOMEM;
+                    goto out;
+                }
             }
+            if (host_change) {
+                uintptr_t lo = host_page_of(mem_pt(mem, p));
+                uintptr_t hi = host_page_of(mem_pt(mem, q - 1)) + real_page_size;
+                if (mprotect((void *) lo, hi - lo, prot) < 0) {
+                    err = errno_map();
+                    if (ticket.active) {
+                        anon_pages_finish_ticket(&ticket, false);
+                        atomic_store(&backing->policy_bytes, old_debt);
+                    }
+                    goto out;
+                }
+            }
+            for (page_t i = p; i < q; i++) {
+                struct pt_entry *e = mem_pt(mem, i);
+                unsigned updated = flags | (e->flags & P_META_FLAGS);
+                changed |= updated != e->flags;
+                e->flags = updated;
+            }
+            if (ticket.active) {
+                uint64_t debt = anon_pages_finish_ticket(&ticket, true);
+                atomic_store(&backing->policy_bytes, old_debt + debt);
+            }
+            p = q;
+            if (step < (pages_t) 1 << 30)
+                step *= 2;
         }
-        entry->flags = new_flags;
-        if (ticket.active) {
-            uint64_t debt = anon_pages_finish_ticket(&ticket, true);
-            atomic_store(&entry->data->policy_bytes, old_debt + debt);
-        }
-        changed |= new_flags != old_flags;
+        page = run_end;
     }
     err = set_reservation_flags(mem, start, pages, flags, &changed);
 out:
