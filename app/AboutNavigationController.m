@@ -21,13 +21,16 @@
         self.overrideUserInterfaceStyle = UserPreferences.shared.userInterfaceStyle;
         self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     }
-    [UserPreferences.shared observe:@[@"colorScheme"] options:NSKeyValueObservingOptionInitial
+    // Settings take the accent as their tint (the ink when it is monochrome).
+    self.view.tintColor = UserPreferences.shared.tintColor;
+    [UserPreferences.shared observe:@[@"colorScheme", @"theme", @"accent"] options:NSKeyValueObservingOptionInitial
                               owner:self usingBlock:^(typeof(self) self) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (@available(iOS 13, *)) {
                 self.overrideUserInterfaceStyle = UserPreferences.shared.userInterfaceStyle;
                 self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
             }
+            self.view.tintColor = UserPreferences.shared.tintColor;
         });
     }];
 }

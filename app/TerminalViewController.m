@@ -173,7 +173,7 @@
             [self setNeedsStatusBarAppearanceUpdate];
         });
     }];
-    [UserPreferences.shared observe:@[@"colorScheme", @"theme", @"hideExtraKeysWithExternalKeyboard"]
+    [UserPreferences.shared observe:@[@"colorScheme", @"theme", @"accent", @"hideExtraKeysWithExternalKeyboard"]
                             options:0 owner:self usingBlock:^(typeof(self) self) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self _updateStyleFromPreferences:YES];
@@ -1059,14 +1059,23 @@ static BOOL previousRunEndedUncleanly(void) {
         self.view.backgroundColor = [[UIColor alloc] ish_initWithHexString:UserPreferences.shared.palette.backgroundColor];
         UIKeyboardAppearance keyAppearance = UserPreferences.shared.keyboardAppearance;
         self.termView.keyboardAppearance = keyAppearance;
+        BOOL darkKeys = keyAppearance != UIKeyboardAppearanceLight;
+        UIColor *accent = [UserPreferences.shared accentColorOnDarkBackground:darkKeys];
+        UIColor *accentInk = [UserPreferences.shared inkOnAccentOnDarkBackground:darkKeys];
         for (BarButton *button in self.barButtons) {
             button.keyAppearance = keyAppearance;
+            if ([button isKindOfClass:BarButton.class]) {
+                button.accentColor = accent;
+                button.accentInkColor = accentInk;
+            }
         }
         UIColor *tintColor = keyAppearance == UIKeyboardAppearanceLight ? UIColor.blackColor : UIColor.whiteColor;
         for (UIControl *control in self.barControls) {
             control.tintColor = tintColor;
         }
         self.sessionStrip.tintColor = tintColor;
+        self.sessionStrip.accentColor = accent;
+        self.sessionStrip.accentFillAlpha = UserPreferences.shared.accentFillAlpha;
         [self reloadSessionStrip];
     }];
     UIView *oldBarView = self.termView.inputAccessoryView;
@@ -1367,6 +1376,9 @@ static BOOL previousRunEndedUncleanly(void) {
             button.accessibilityHint = @"Applies to the next key";
         [button setUpKeyAppearance];
         button.keyAppearance = UserPreferences.shared.keyboardAppearance;
+        BOOL darkKeys = button.keyAppearance != UIKeyboardAppearanceLight;
+        button.accentColor = [UserPreferences.shared accentColorOnDarkBackground:darkKeys];
+        button.accentInkColor = [UserPreferences.shared inkOnAccentOnDarkBackground:darkKeys];
         [button addTarget:self action:@selector(pressExtraKey:) forControlEvents:UIControlEventPrimaryActionTriggered];
         CGFloat titleWidth = ceil([title sizeWithAttributes:@{NSFontAttributeName: font}].width) + 12;
         if (button.toggleable && self.termView.altKey == nil)

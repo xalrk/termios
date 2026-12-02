@@ -175,9 +175,12 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         tab.titleLabel.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:font maximumPointSize:20];
         tab.titleLabel.adjustsFontForContentSizeCategory = YES;
         tab.layer.cornerRadius = 6;
-        // The strip's tint is black or white to match the keyboard, so this
-        // keeps contrast on light and dark themes.
-        tab.backgroundColor = session == active ? [self.tintColor colorWithAlphaComponent:0.22] : UIColor.clearColor;
+        // The active tab is filled with the accent (the foreground ink when
+        // the accent is monochrome); the title keeps the strip's tint, black
+        // or white to match the keyboard, so it reads on light and dark themes.
+        UIColor *fill = self.accentColor ?: self.tintColor;
+        CGFloat alpha = self.accentColor && self.accentFillAlpha > 0 ? self.accentFillAlpha : 0.22;
+        tab.backgroundColor = session == active ? [fill colorWithAlphaComponent:alpha] : UIColor.clearColor;
         tab.accessibilityTraits = UIAccessibilityTraitButton | (session == active ? UIAccessibilityTraitSelected : 0);
         tab.accessibilityHint = @"Touch and hold for more";
         [tab addTarget:self action:@selector(select:) forControlEvents:UIControlEventPrimaryActionTriggered];
