@@ -120,9 +120,10 @@ static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uin
     sigjmp_buf *volatile saved = ish_user_copy_recovery;
     if (sigsetjmp(env, 0) != 0) {
         ish_user_copy_recovery = saved;
+        atomic_fetch_sub_explicit(&ish_user_copy_armed, 1, memory_order_relaxed);
         return false;
     }
-    ish_user_copy_recovery = &env;
+    ISH_COPY_ARM(&env, saved);
     switch (op) {
         case FUTEX_OP_SET: *old = __atomic_exchange_n(ptr, arg, __ATOMIC_SEQ_CST); break;
         case FUTEX_OP_ADD: *old = __atomic_fetch_add(ptr, arg, __ATOMIC_SEQ_CST); break;
@@ -130,7 +131,7 @@ static bool __attribute__((noinline)) futex_atomic_op(uint32_t *ptr, int op, uin
         case FUTEX_OP_ANDN: *old = __atomic_fetch_and(ptr, ~arg, __ATOMIC_SEQ_CST); break;
         case FUTEX_OP_XOR: *old = __atomic_fetch_xor(ptr, arg, __ATOMIC_SEQ_CST); break;
     }
-    ish_user_copy_recovery = saved;
+    ISH_COPY_DISARM(saved);
     return true;
 }
 

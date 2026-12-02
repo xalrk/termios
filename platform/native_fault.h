@@ -25,6 +25,20 @@ bool ish_user_copy_fault_recover(int sig, void *context);
 #include <stdint.h>
 bool ish_pc_in_gadgets(uintptr_t pc);
 extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
+// Recovery points armed now, on all threads. The handler reads the
+// thread-local only while it is not zero: on Darwin a thread's first access
+// to a thread-local can allocate, which a crash inside malloc on a thread
+// that never touched it (not a guest thread) must not do.
+#include <stdatomic.h>
+extern atomic_int ish_user_copy_armed;
+#define ISH_COPY_ARM(env, saved) do { \
+        atomic_fetch_add_explicit(&ish_user_copy_armed, 1, memory_order_relaxed); \
+        ish_user_copy_recovery = (env); \
+    } while (0)
+#define ISH_COPY_DISARM(saved) do { \
+        ish_user_copy_recovery = (saved); \
+        atomic_fetch_sub_explicit(&ish_user_copy_armed, 1, memory_order_relaxed); \
+    } while (0)
 // Install once before starting guest threads, in every aarch64 app build.
 // Preserve the previous policy for other faults; unmatched native faults
 // terminate. Without ISH_JIT, kernel copies, the fetch probe and faults in

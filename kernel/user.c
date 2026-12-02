@@ -21,11 +21,12 @@ static int __attribute__((noinline)) guarded_memcpy(void *dst, const void *src, 
     sigjmp_buf *volatile saved = ish_user_copy_recovery;
     if (sigsetjmp(env, 0) != 0) {
         ish_user_copy_recovery = saved;
+        atomic_fetch_sub_explicit(&ish_user_copy_armed, 1, memory_order_relaxed);
         return 1;
     }
-    ish_user_copy_recovery = &env;
+    ISH_COPY_ARM(&env, saved);
     memcpy(dst, src, n);
-    ish_user_copy_recovery = saved;
+    ISH_COPY_DISARM(saved);
     return 0;
 }
 

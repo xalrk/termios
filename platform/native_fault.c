@@ -23,6 +23,7 @@ _Static_assert(offsetof(struct fiber_frame,jit_exit_sp)==LOCAL_jit_exit_sp,"faul
 _Static_assert(offsetof(struct fiber_frame,jit_saved_pc)==LOCAL_jit_saved_pc,"fault ABI: retry");
 // See native_fault.h: the recovery point of a kernel copy (kernel/user.c).
 __thread sigjmp_buf *volatile ish_user_copy_recovery;
+atomic_int ish_user_copy_armed;
 
 // Weak: a test that links the fault core without the translator has none.
 extern bool ish_fetch_fault_fixup(void *context) __attribute__((weak));
@@ -32,8 +33,10 @@ bool ish_user_copy_fault_recover(int sig, void *context) {
         return true;
     // An armed recovery point means the fault is in its copy, whether or not
     // the copy was reached from translated code (in_jit).
+    if ((sig != SIGBUS && sig != SIGSEGV) || atomic_load_explicit(&ish_user_copy_armed, memory_order_relaxed) == 0)
+        return false;
     sigjmp_buf *env = ish_user_copy_recovery;
-    if ((sig != SIGBUS && sig != SIGSEGV) || env == NULL)
+    if (env == NULL)
         return false;
     ish_user_copy_recovery = NULL;
     // The handler runs with sig blocked, and the jump does not restore the
