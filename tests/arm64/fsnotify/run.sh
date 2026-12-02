@@ -96,9 +96,7 @@ mode_guest() {
             echo "guest-watch $name: DIFFERS from native Linux"
             diff -u "$TMP/native.log" "$TMP/guest-$name.log" || true
             tail -n 5 "$TMP/guest-$name.log.err"
-            # The guest tmpfs implements only create, mkdir, read and write;
-            # its other operations fail with EPERM, so tmpfs is reported only.
-            [ "$name" = tmpfs ] || status=1
+            status=1
         fi
     done
     # /proc/sys/fs/inotify limits: defaults, a write, and a rejected write.
