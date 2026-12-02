@@ -30,9 +30,12 @@ mkdir -p "$work/download" "$work/src"
 archive="$work/download/ripgrep-$RG_TAG.tar.gz"
 curl -sSfL --proto '=https' -o "$archive" "$RG_URL"
 echo "$RG_SHA256  $archive" | shasum -a 256 -c -
-commit=$(gzip -dc "$archive" | git get-tar-commit-id)
+# git get-tar-commit-id reads only the header, so it reads a file, not a pipe.
+gzip -dc "$archive" >"$work/download/ripgrep.tar"
+commit=$(git get-tar-commit-id <"$work/download/ripgrep.tar")
 [ "$commit" = "$RG_COMMIT" ] || { echo "archive commit $commit, expected $RG_COMMIT" >&2; exit 1; }
-tar -xzf "$archive" -C "$work/src"
+echo "archive made from commit $commit"
+tar -xf "$work/download/ripgrep.tar" -C "$work/src"
 src="$work/src/ripgrep-$RG_TAG"
 
 command -v rustup >/dev/null || { echo "rustup is not installed on this runner" >&2; exit 1; }
