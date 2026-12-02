@@ -145,7 +145,10 @@ void set_console_device(int major, int minor) {
 
 int create_stdio(const char *file, int major, int minor) {
     struct fd *fd = generic_open(file, O_RDWR_, 0);
-    if (!IS_ERR(fd) && !S_ISCHR(fd->stat.mode)) {
+    // fd->type, from the file system's fstat: fd->stat is filled only for
+    // adhoc files, so testing it sent every session to the fallback, whose
+    // descriptors have no path (ttyname, /proc/self/fd/0).
+    if (!IS_ERR(fd) && !S_ISCHR(fd->type)) {
         // opened a regular file instead of a char device (e.g. realfs
         // can't create device nodes), so close it and use fallback
         fd_close(fd);
