@@ -24,14 +24,15 @@ tar -C "$TMP" -cf - net-policy net-sends | timeout -k 3 20 "$ISH_BIN" -f "$ROOTF
 status=0
 timeout -k 3 120 "$ISH_BIN" -f "$ROOTFS" /tmp/net-policy > "$TMP/guest.log" 2>&1 || status=$?
 cat "$TMP/guest.log"
+failed=0
 if [ "$status" != 0 ] || ! grep -qx net-policy-ok "$TMP/guest.log"; then
     echo "net-policy: FAILED in the guest (exit $status)"
-    exit 1
+    failed=1
 fi
 
 # Sends: the emulator's peak resident memory must stay far below the 4 GiB
 # the old code allocated for one message.
-python3 -I - "$ISH_BIN" "$ROOTFS" > "$TMP/sends.log" 2>&1 <<'PY' || { cat "$TMP/sends.log"; echo "net-sends: FAILED"; exit 1; }
+python3 -I - "$ISH_BIN" "$ROOTFS" > "$TMP/sends.log" 2>&1 <<'PY' || { cat "$TMP/sends.log"; echo "net-sends: FAILED"; failed=1; }
 import resource, subprocess, sys
 r = subprocess.run(["timeout", "-k", "3", "300", sys.argv[1], "-f", sys.argv[2], "/tmp/net-sends"],
                    capture_output=True, text=True)
@@ -55,7 +56,8 @@ if sudo -n true 2> /dev/null && command -v ip > /dev/null; then
     echo go >&"$to_guest"
     out=$(cat <&"${GUEST[0]}")
     echo "$out"
-    grep -qx net-policy-ok <<< "$out" || { echo "net-policy: connected socket after the VPN came up FAILED"; exit 1; }
+    grep -qx net-policy-ok <<< "$out" || { echo "net-policy: connected socket after the VPN came up FAILED"; failed=1; }
 else
     echo "note: no password-less sudo; the loopback VPN case was skipped"
 fi
+exit "$failed"

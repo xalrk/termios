@@ -223,10 +223,11 @@ static void clamps(void) {
     CHECK(umount(base) == 0, "umount");
 }
 
-// Two mounts share one budget: filling the first leaves the second nothing.
+// Two mounts share one budget (2 GiB with the default cap): with 1200 MiB
+// in the first, the second takes well under its own default size.
 static void global_budget(void) {
-    CHECK(mount("none", base, "tmpfs", 0, NULL) == 0, "mount a");
-    CHECK(mount_at("b", NULL) == 0, "mount b inside it"); // charges come from both
+    CHECK(mount("none", base, "tmpfs", 0, "size=1200m") == 0, "mount a, size=1200m");
+    CHECK(mount_at("b", NULL) == 0, "mount b inside it (default size)");
     static char block[1 << 20];
     memset(block, 'g', sizeof(block));
     int fd = open(P("a"), O_WRONLY | O_CREAT, 0644);
@@ -235,11 +236,14 @@ static void global_budget(void) {
     while ((n = write(fd, block, sizeof(block))) > 0)
         total += n;
     int err = errno;
-    CHECK(err == ENOSPC || err == ENOMEM, "the first mount fills at %lld MiB (errno %d)", total >> 20, err);
+    CHECK(err == ENOSPC && total > (1100LL << 20), "a fills at %lld MiB (errno %d)", total >> 20, err);
     int fb = open(P("b/x"), O_WRONLY | O_CREAT, 0644);
-    n = fb < 0 ? -1 : write(fb, block, sizeof(block));
+    long long in_b = 0;
+    while (fb >= 0 && in_b < (1500LL << 20) && (n = write(fb, block, sizeof(block))) > 0)
+        in_b += n;
     err = errno;
-    CHECK(n < 0 && (err == ENOMEM || err == ENOSPC), "the second mount has no room left: %zd (errno %d)", n, err);
+    CHECK(in_b < (1000LL << 20) && err == ENOMEM, "b stops at %lld MiB with the budget spent (errno %d)",
+          in_b >> 20, err);
     if (fb >= 0)
         close(fb);
     close(fd);

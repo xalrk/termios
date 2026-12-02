@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -81,12 +82,22 @@ static int connect_to(int family, const char *text, unsigned port) {
     return err;
 }
 
+// Non-blocking, at most 2 s: without the policy such a connect may wait
+// for a host that never answers.
 static int connect6_scoped(const char *text, unsigned port, unsigned scope) {
-    int s = socket(AF_INET6, SOCK_STREAM, 0);
+    int s = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
     struct sockaddr_in6 in6 = {.sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_scope_id = scope};
     inet_pton(AF_INET6, text, &in6.sin6_addr);
     int r = connect(s, (struct sockaddr *) &in6, sizeof(in6));
     int err = r < 0 ? errno : 0;
+    if (err == EINPROGRESS) {
+        struct pollfd p = {s, POLLOUT, 0};
+        socklen_t len = sizeof(err);
+        if (poll(&p, 1, 2000) == 1)
+            getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len);
+        else
+            err = ETIMEDOUT;
+    }
     close(s);
     return err;
 }
