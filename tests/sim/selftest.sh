@@ -284,6 +284,41 @@ if command -v python3 >/dev/null 2>&1; then
     result INFO tcgetattr "TCGETS on the session terminal: $attrs"
 fi
 
+# A kernel copy and a futex word in a shared mapping past the end of its
+# 1-byte file: the host faults there; the app must recover (EFAULT) instead
+# of ending (platform/native_fault_app.c).
+if command -v python3 >/dev/null 2>&1; then
+    past=$(python3 - "$WORK/past-eof" <<'PY' 2>&1
+import ctypes, errno, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o644)
+os.write(f, b"x")
+p = libc.mmap(None, 65536, 3, 1, f, 0)  # PROT_READ|PROT_WRITE, MAP_SHARED
+z = os.open("/dev/zero", os.O_RDONLY)
+try:
+    os.readv(z, [(ctypes.c_char * 1).from_address(p + 32768)])
+    read = "no error"
+except OSError as e:
+    read = errno.errorcode.get(e.errno, str(e.errno))
+class timespec(ctypes.Structure):
+    _fields_ = [("s", ctypes.c_long), ("ns", ctypes.c_long)]
+ctypes.set_errno(0)
+r = libc.syscall(98, ctypes.c_void_p(p + 32768), 0, 0, ctypes.byref(timespec(0, 1000000)))  # futex WAIT
+futex = errno.errorcode.get(ctypes.get_errno(), "no error") if r < 0 else "no error"
+print("read %s futex %s" % (read, futex))
+PY
+)
+    if [ "$past" = "read EFAULT futex EFAULT" ]; then
+        result PASS past-eof-fault "$past, and the app is still running"
+    else
+        result FAIL past-eof-fault "$past (want read EFAULT futex EFAULT)"
+    fi
+else
+    result SKIP past-eof-fault "needs python3 from the network stage"
+fi
+
 # ---------------------------------------------------------------------------
 stage cmd "guest commands"
 
