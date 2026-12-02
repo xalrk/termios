@@ -53,6 +53,34 @@ enum hb_step hb_policy_step(const struct hb_rule *rule, int level) {
     return HB_STEP_DENY;
 }
 
+enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process) {
+    size_t mine = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(list[i].process, process) == 0)
+            return HB_ADMIT_PROCESS_BUSY;
+        mine += strcmp(list[i].program, program) == 0;
+    }
+    if (n >= HB_WAITING_MAX || mine >= HB_WAITING_MAX / 2 || (n + 1 >= HB_WAITING_MAX && mine > 0))
+        return HB_ADMIT_FULL;
+    return HB_ADMIT;
+}
+
+static double served(double when) {
+    return when < 0 ? -1e300 : when;
+}
+
+size_t hb_pick_next(const struct hb_waiting *list, size_t n) {
+    size_t best = 0;
+    for (size_t i = 1; i < n; i++) {
+        const struct hb_waiting *a = &list[i], *b = &list[best];
+        double pa = served(a->program_served), pb = served(b->program_served);
+        double qa = served(a->process_served), qb = served(b->process_served);
+        if (pa < pb || (pa == pb && (qa < qb || (qa == qb && a->enqueued < b->enqueued))))
+            best = i;
+    }
+    return best;
+}
+
 const char *hb_service_plain(const char *service) {
     for (size_t i = 0; service != NULL && i < sizeof(services) / sizeof(services[0]); i++) {
         if (strcmp(services[i].service, service) == 0)
@@ -425,27 +453,82 @@ bool hb_key_name_valid(const char *name) {
     return true;
 }
 
-// "sshsig:on" or "sshsig:off". Nothing else: approval windows ("window:N")
-// no longer exist and are refused as a setting.
-int hb_key_policy_parse(const char *text, bool *sshsig) {
-    if (text == NULL)
+static bool namespace_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '@' || c == '-';
+}
+
+// Validates a comma-separated list into out ("" when text is "").
+static int namespaces_parse(const char *text, char *out, size_t cap) {
+    char list[HB_NAMESPACE_LIST_SIZE] = "";
+    size_t count = 0, used = 0;
+    const char *p = text;
+    while (*p != '\0') {
+        size_t n = strcspn(p, ",");
+        if (n == 0 || n > HB_NAMESPACE_MAX || ++count > HB_NAMESPACES_MAX)
+            return -1;
+        for (size_t i = 0; i < n; i++) {
+            if (!namespace_char(p[i]))
+                return -1;
+        }
+        if (hb_namespace_allowed(list, (const uint8_t *) p, n))
+            return -1; // repeated
+        if (used > 0)
+            list[used++] = ',';
+        memcpy(list + used, p, n);
+        used += n;
+        list[used] = '\0';
+        p += n;
+        if (*p == ',' && *++p == '\0')
+            return -1; // trailing comma
+    }
+    if (used + 1 > cap)
         return -1;
-    if (strcmp(text, "sshsig:on") == 0 || strcmp(text, "sshsig:off") == 0) {
-        *sshsig = text[8] == 'n';
+    memcpy(out, list, used + 1);
+    return 0;
+}
+
+int hb_key_policy_parse(const char *text, struct hb_key_policy *out) {
+    if (text == NULL || strncmp(text, "sshsig:", 7) != 0)
+        return -1;
+    const char *rest = text + 7;
+    if (strcmp(rest, "off") == 0) {
+        out->namespaces[0] = '\0';
         return 0;
     }
-    return -1;
+    if (rest[0] == '\0' || strcmp(rest, "on") == 0)
+        return -1;
+    return namespaces_parse(rest, out->namespaces, sizeof(out->namespaces));
 }
 
-void hb_key_policy_format(bool sshsig, char *out, size_t cap) {
-    snprintf(out, cap, "%s", sshsig ? "sshsig:on" : "sshsig:off");
+void hb_key_policy_format(const struct hb_key_policy *policy, char *out, size_t cap) {
+    snprintf(out, cap, "sshsig:%s", policy->namespaces[0] != '\0' ? policy->namespaces : "off");
 }
 
-void hb_key_policy_stored(const char *policy_text, int sshsig_flag, struct hb_key_policy *out) {
+void hb_key_policy_stored(const char *policy_text, int sshsig_flag, const char *namespaces_text,
+        struct hb_key_policy *out) {
     // Older settings kept "ask" or "window:N" under "policy"; a window is
     // read as none, and nothing else in that text grants anything.
     (void) policy_text;
-    out->sshsig = sshsig_flag == 1;
+    out->namespaces[0] = '\0';
+    if (namespaces_text != NULL && namespaces_parse(namespaces_text, out->namespaces, sizeof(out->namespaces)) == 0)
+        return;
+    out->namespaces[0] = '\0';
+    if (sshsig_flag == 1)
+        snprintf(out->namespaces, sizeof(out->namespaces), "git");
+}
+
+bool hb_namespace_allowed(const char *list, const uint8_t *name, size_t len) {
+    if (list == NULL || name == NULL || len == 0)
+        return false;
+    for (const char *p = list; *p != '\0';) {
+        size_t n = strcspn(p, ",");
+        if (n == len && memcmp(p, name, len) == 0)
+            return true;
+        p += n;
+        if (*p == ',')
+            p++;
+    }
+    return false;
 }
 
 // --- Host key pins ---
@@ -457,18 +540,18 @@ void hb_key_policy_stored(const char *policy_text, int sshsig_flag, struct hb_ke
 //   https://support.atlassian.com/bitbucket-cloud/docs/configure-ssh-and-two-step-verification/
 // GitHub's DSA key is left out: OpenSSH no longer accepts DSA host keys.
 static const struct hb_pin builtin_pins[] = {
-    {"github.com", "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"},   // Ed25519
-    {"github.com", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM"},   // ECDSA
-    {"github.com", "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s"},   // RSA
-    {"gitlab.com", "SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8"},   // Ed25519
-    {"gitlab.com", "SHA256:HbW3g8zUjNSksFbqTiUWPWg2Bq1x8xdGUrliXFzSnUw"},   // ECDSA
-    {"gitlab.com", "SHA256:ROQFvPThGrW4RuWLoL9tq9I9zJ42fK4XywyRtbOz/EQ"},   // RSA
-    {"bitbucket.org", "SHA256:ybgmFkzwOSotHTHLJgHO0QN8L0xErw6vd0VhFA9m3SM"}, // Ed25519
-    {"bitbucket.org", "SHA256:FC73VB6C4OQLSCrjEayhMp9UMxS97caD/Yyi2bhW/J0"}, // ECDSA
-    {"bitbucket.org", "SHA256:46OSHA1Rmj8E8ERTC6xkNcmGOw9oFxYr0WF6zWW8l1E"}, // RSA
-    {"ssh.bitbucket.org", "SHA256:ybgmFkzwOSotHTHLJgHO0QN8L0xErw6vd0VhFA9m3SM"},
-    {"ssh.bitbucket.org", "SHA256:FC73VB6C4OQLSCrjEayhMp9UMxS97caD/Yyi2bhW/J0"},
-    {"ssh.bitbucket.org", "SHA256:46OSHA1Rmj8E8ERTC6xkNcmGOw9oFxYr0WF6zWW8l1E"},
+    {"github.com", "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU", NULL},   // Ed25519
+    {"github.com", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM", NULL},   // ECDSA
+    {"github.com", "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s", NULL},   // RSA
+    {"gitlab.com", "SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8", NULL},   // Ed25519
+    {"gitlab.com", "SHA256:HbW3g8zUjNSksFbqTiUWPWg2Bq1x8xdGUrliXFzSnUw", NULL},   // ECDSA
+    {"gitlab.com", "SHA256:ROQFvPThGrW4RuWLoL9tq9I9zJ42fK4XywyRtbOz/EQ", NULL},   // RSA
+    {"bitbucket.org", "SHA256:ybgmFkzwOSotHTHLJgHO0QN8L0xErw6vd0VhFA9m3SM", NULL}, // Ed25519
+    {"bitbucket.org", "SHA256:FC73VB6C4OQLSCrjEayhMp9UMxS97caD/Yyi2bhW/J0", NULL}, // ECDSA
+    {"bitbucket.org", "SHA256:46OSHA1Rmj8E8ERTC6xkNcmGOw9oFxYr0WF6zWW8l1E", NULL}, // RSA
+    {"ssh.bitbucket.org", "SHA256:ybgmFkzwOSotHTHLJgHO0QN8L0xErw6vd0VhFA9m3SM", NULL},
+    {"ssh.bitbucket.org", "SHA256:FC73VB6C4OQLSCrjEayhMp9UMxS97caD/Yyi2bhW/J0", NULL},
+    {"ssh.bitbucket.org", "SHA256:46OSHA1Rmj8E8ERTC6xkNcmGOw9oFxYr0WF6zWW8l1E", NULL},
 };
 
 const struct hb_pin *hb_builtin_pins(size_t *count) {
@@ -531,10 +614,10 @@ static const struct hb_pin *find_pin(const struct hb_pin *pins, size_t n, const 
 }
 
 enum hb_server_state hb_server_state(const struct hb_pin *user, size_t n_user, const char *claimed,
-        const char *fingerprint, const char **known_name) {
+        const char *fingerprint, const struct hb_pin **found) {
     size_t n_builtin;
     const struct hb_pin *builtin = hb_builtin_pins(&n_builtin);
-    *known_name = NULL;
+    *found = NULL;
     bool named = claimed != NULL && claimed[0] != '\0';
     // The key is pinned: prefer the name the program gave, if it is one of
     // the key's names; otherwise the key's own (first) name.
@@ -546,7 +629,7 @@ enum hb_server_state hb_server_state(const struct hb_pin *user, size_t n_user, c
     if (pin == NULL)
         pin = find_pin(user, n_user, NULL, fingerprint);
     if (pin != NULL) {
-        *known_name = pin->name;
+        *found = pin;
         return HB_SERVER_KNOWN;
     }
     // The name is pinned to other keys: what an impersonation looks like.

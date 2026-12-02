@@ -1,8 +1,10 @@
 // SSH agent protocol subset that OpenSSH needs (request identities, sign
 // request with flags, session-bind, failure): parsing and building only.
 // Crypto-free and platform-free; see HostBusAgentProto.h.
+#include <stdio.h>
 #include <string.h>
 #include "HostBusAgentProto.h"
+#include "HostBusCore.h"
 
 static uint32_t get32(const uint8_t *p) {
     return (uint32_t) p[0] << 24 | (uint32_t) p[1] << 16 | (uint32_t) p[2] << 8 | p[3];
@@ -188,7 +190,7 @@ enum agent_data_kind agent_classify_sign_data(const uint8_t *data, size_t len, s
 }
 
 enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, const uint8_t *signing_key,
-        size_t signing_key_len, const struct agent_bound_session *bound, bool sshsig, const char **why) {
+        size_t signing_key_len, const struct agent_bound_session *bound, const char *namespaces, const char **why) {
     switch (data->kind) {
         case AGENT_DATA_LOGIN:
         case AGENT_DATA_LOGIN_HOSTBOUND:
@@ -213,8 +215,12 @@ enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, con
             }
             return AGENT_SIGN_LOGIN;
         case AGENT_DATA_SSHSIG:
-            if (!sshsig) {
+            if (namespaces == NULL || namespaces[0] == '\0') {
                 *why = "document signing (SSHSIG) is off for this key";
+                return AGENT_SIGN_REFUSE;
+            }
+            if (!hb_namespace_allowed(namespaces, data->namespace_, data->namespace_len)) {
+                *why = "document signing in a namespace this key does not allow";
                 return AGENT_SIGN_REFUSE;
             }
             return AGENT_SIGN_DOCUMENT;
@@ -223,6 +229,120 @@ enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, con
     }
     *why = "neither an SSH login nor an SSHSIG document";
     return AGENT_SIGN_REFUSE;
+}
+
+// --- Session-binds and what a prompt showed ---
+
+void agent_sessions_init(struct agent_sessions *s) {
+    memset(s, 0, sizeof(*s));
+    s->next_serial = 1;
+}
+
+static struct agent_bind *bind_slot(struct agent_sessions *s, uint64_t conn, double now) {
+    for (size_t i = 0; i < AGENT_BINDS_MAX; i++) {
+        struct agent_bind *b = &s->binds[i];
+        if (b->conn != 0 && now - b->created > AGENT_BIND_SECONDS)
+            b->conn = 0;
+        if (b->conn == conn && conn != 0)
+            return b;
+    }
+    return NULL;
+}
+
+enum agent_bind_result agent_sessions_bind(struct agent_sessions *s, uint64_t conn,
+        const struct agent_session_bind *sb, const char *fingerprint, const char *claimed, bool claimed_cut,
+        double now) {
+    if (conn == 0 || sb->session_id_len > AGENT_SESSION_ID_MAX || sb->host_key_len > AGENT_HOST_KEY_MAX ||
+            strlen(fingerprint) >= AGENT_NAME_MAX || strlen(claimed) >= AGENT_NAME_MAX)
+        return AGENT_BIND_INVALID;
+    if (bind_slot(s, conn, now) != NULL)
+        return AGENT_BIND_SECOND;
+    // A free slot, or the oldest bind.
+    struct agent_bind *slot = NULL;
+    for (size_t i = 0; i < AGENT_BINDS_MAX; i++) {
+        struct agent_bind *b = &s->binds[i];
+        if (b->conn == 0) {
+            slot = b;
+            break;
+        }
+        if (slot == NULL || b->created < slot->created)
+            slot = b;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->conn = conn;
+    slot->serial = s->next_serial++;
+    slot->created = now;
+    memcpy(slot->session_id, sb->session_id, sb->session_id_len);
+    slot->session_id_len = sb->session_id_len;
+    memcpy(slot->host_key, sb->host_key, sb->host_key_len);
+    slot->host_key_len = sb->host_key_len;
+    strcpy(slot->fingerprint, fingerprint);
+    strcpy(slot->claimed, claimed);
+    slot->claimed_cut = claimed_cut;
+    slot->forwarding = sb->forwarding;
+    return AGENT_BIND_ADDED;
+}
+
+const struct agent_bind *agent_sessions_find(struct agent_sessions *s, uint64_t conn, double now) {
+    return bind_slot(s, conn, now);
+}
+
+void agent_sessions_forget(struct agent_sessions *s, uint64_t conn) {
+    for (size_t i = 0; i < AGENT_BINDS_MAX; i++) {
+        if (s->binds[i].conn == conn)
+            s->binds[i].conn = 0;
+    }
+}
+
+void agent_sessions_show(struct agent_sessions *s, uint64_t token, uint64_t conn, const struct agent_bind *bind,
+        int verdict, int server, const char *known, double now) {
+    struct agent_shown *slot = NULL;
+    for (size_t i = 0; i < AGENT_SHOWN_MAX && slot == NULL; i++) {
+        struct agent_shown *e = &s->shown[i];
+        if (e->token == token || e->token == 0 || now - e->created > AGENT_SHOWN_SECONDS)
+            slot = e;
+    }
+    if (slot == NULL) {
+        slot = &s->shown[s->shown_next];
+        s->shown_next = (s->shown_next + 1) % AGENT_SHOWN_MAX;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->token = token;
+    slot->conn = conn;
+    slot->bind_serial = bind != NULL ? bind->serial : 0;
+    slot->verdict = verdict;
+    slot->server = server;
+    snprintf(slot->known, sizeof(slot->known), "%s", known != NULL ? known : "");
+    slot->created = now;
+}
+
+enum agent_sign_check agent_sessions_check(struct agent_sessions *s, uint64_t token, uint64_t conn, int verdict,
+        int server, const char *known, double now, struct agent_shown *shown) {
+    memset(shown, 0, sizeof(*shown));
+    struct agent_shown *e = NULL;
+    for (size_t i = 0; token != 0 && i < AGENT_SHOWN_MAX; i++) {
+        if (s->shown[i].token == token)
+            e = &s->shown[i];
+    }
+    if (e == NULL || e->conn != conn || now - e->created > AGENT_SHOWN_SECONDS) {
+        if (e != NULL)
+            e->token = 0;
+        return AGENT_CHECK_UNSHOWN;
+    }
+    *shown = *e;
+    e->token = 0; // used once
+    const struct agent_bind *bind = bind_slot(s, conn, now);
+    uint64_t serial = bind != NULL ? bind->serial : 0;
+    if (shown->bind_serial != serial)
+        return AGENT_CHECK_BIND_CHANGED;
+    if (shown->verdict != verdict || shown->server != server || strcmp(shown->known, known != NULL ? known : "") != 0)
+        return AGENT_CHECK_TRUST_CHANGED;
+    return AGENT_CHECK_OK;
+}
+
+bool agent_pin_allowed(const struct agent_shown *shown, const struct agent_bind *bind) {
+    return shown->verdict == AGENT_SIGN_LOGIN && shown->server == HB_SERVER_UNKNOWN && bind != NULL &&
+        shown->bind_serial == bind->serial && bind->claimed[0] != '\0' && !bind->claimed_cut;
 }
 
 int agent_parse_session_bind_call(const uint8_t *params, size_t len, const char **hint, size_t *hint_len,

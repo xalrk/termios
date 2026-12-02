@@ -119,10 +119,90 @@ enum agent_sign_verdict {
 // Whether a signature may be asked for at all: a login only on a connection
 // whose session-bind has the same session identifier (and, host-bound, the
 // same host key), for the signing key itself and the ecdsa-sha2-nistp256
-// algorithm; an SSHSIG document only when the key allows it (sshsig). Sets
+// algorithm; an SSHSIG document only in a namespace the key's comma-separated
+// list allows (namespaces, "" for none; see hb_key_policy). Sets
 // *why for a refusal.
 enum agent_sign_verdict agent_check_sign(const struct agent_sign_data *data, const uint8_t *signing_key,
-        size_t signing_key_len, const struct agent_bound_session *bound, bool sshsig, const char **why);
+        size_t signing_key_len, const struct agent_bound_session *bound, const char *namespaces, const char **why);
+
+// --- Session-binds and what a prompt showed ---
+//
+// One session-bind per agent connection: a second is a protocol error that
+// ends the connection. A signature is made only against the very bind its
+// prompt showed (by serial), with the same server state and name; a pin is
+// made only when that prompt showed the server key as not approved before.
+// Times are seconds on any monotonic clock.
+
+#define AGENT_SESSION_ID_MAX 64
+#define AGENT_HOST_KEY_MAX 2048
+#define AGENT_BINDS_MAX 64
+#define AGENT_SHOWN_MAX 64
+#define AGENT_BIND_SECONDS 3600.0
+#define AGENT_SHOWN_SECONDS 600.0
+#define AGENT_NAME_MAX 80
+
+struct agent_bind {
+    uint64_t conn;   // 0: free
+    uint64_t serial; // never reused
+    double created;
+    uint8_t session_id[AGENT_SESSION_ID_MAX];
+    size_t session_id_len;
+    uint8_t host_key[AGENT_HOST_KEY_MAX];
+    size_t host_key_len;
+    char fingerprint[AGENT_NAME_MAX];
+    char claimed[AGENT_NAME_MAX]; // cleaned; "" for none
+    bool claimed_cut;             // cut for display: never pinned
+    bool forwarding;
+};
+
+struct agent_shown {
+    uint64_t token;       // the policy decision; 0: free
+    uint64_t conn;
+    uint64_t bind_serial; // 0: the prompt showed no bind
+    int verdict;          // enum agent_sign_verdict
+    int server;           // enum hb_server_state (logins)
+    char known[AGENT_NAME_MAX];
+    double created;
+};
+
+struct agent_sessions {
+    struct agent_bind binds[AGENT_BINDS_MAX];
+    struct agent_shown shown[AGENT_SHOWN_MAX];
+    uint64_t next_serial;
+    unsigned shown_next;
+};
+
+enum agent_bind_result {
+    AGENT_BIND_ADDED,
+    AGENT_BIND_SECOND,  // the connection already has one: end the connection
+    AGENT_BIND_INVALID, // too large
+};
+
+void agent_sessions_init(struct agent_sessions *s);
+enum agent_bind_result agent_sessions_bind(struct agent_sessions *s, uint64_t conn,
+        const struct agent_session_bind *sb, const char *fingerprint, const char *claimed, bool claimed_cut,
+        double now);
+// The connection's bind, or NULL (none, or older than AGENT_BIND_SECONDS).
+const struct agent_bind *agent_sessions_find(struct agent_sessions *s, uint64_t conn, double now);
+// Drops a connection's bind (it ended).
+void agent_sessions_forget(struct agent_sessions *s, uint64_t conn);
+// Records what the prompt for decision token showed.
+void agent_sessions_show(struct agent_sessions *s, uint64_t token, uint64_t conn, const struct agent_bind *bind,
+        int verdict, int server, const char *known, double now);
+
+enum agent_sign_check {
+    AGENT_CHECK_OK,
+    AGENT_CHECK_UNSHOWN,       // no prompt showed this request
+    AGENT_CHECK_BIND_CHANGED,  // the connection's bind is not the one shown
+    AGENT_CHECK_TRUST_CHANGED, // the server state or name is not the one shown
+};
+// At signing: takes (and forgets) what the prompt for token showed, into
+// shown, and compares it with the connection's bind and the server state now.
+enum agent_sign_check agent_sessions_check(struct agent_sessions *s, uint64_t token, uint64_t conn, int verdict,
+        int server, const char *known, double now, struct agent_shown *shown);
+// Whether an approved, signed login may pin the bind's claimed name to its
+// host key: only when its prompt showed the key as not approved before.
+bool agent_pin_allowed(const struct agent_shown *shown, const struct agent_bind *bind);
 
 // Params of a "session-bind" bus call from termios-ssh-agent: u32 length and
 // a host name hint (from the guest's known_hosts; a guest claim, never

@@ -49,6 +49,37 @@ enum hb_step {
 // are no approval windows.
 enum hb_step hb_policy_step(const struct hb_rule *rule, int level);
 
+// --- Fair order for requests waiting for the broker ---
+//
+// A program is its executable path, so the forks and connections of one
+// program share its share; a process is its pid and executable path. Each
+// process has at most one request waiting; one program holds at most half of
+// the places; the last place is kept for a program with nothing waiting. The
+// next request decided is that of the program that was served least
+// recently (never served first), then of its least recently served process,
+// then the oldest: a program that has not asked recently waits behind at
+// most the prompt that is open.
+
+#define HB_WAITING_MAX 16
+
+struct hb_waiting {
+    const char *program;
+    const char *process;
+    double enqueued;
+    double program_served; // when the program last had a request decided; < 0: never
+    double process_served;
+};
+
+enum hb_admit {
+    HB_ADMIT,
+    HB_ADMIT_PROCESS_BUSY, // this process already has a request waiting
+    HB_ADMIT_FULL,         // no place this program may take
+};
+
+enum hb_admit hb_admit(const struct hb_waiting *list, size_t n, const char *program, const char *process);
+// The index of the request to decide next (n > 0).
+size_t hb_pick_next(const struct hb_waiting *list, size_t n);
+
 // --- Hashes and text encodings ---
 
 void hb_sha256(const void *data, size_t len, uint8_t out[32]);
@@ -101,17 +132,28 @@ bool hb_key_name_valid(const char *name);
 
 // What a key may sign besides logins. Every signature asks (a consent tap,
 // then the key's own Face ID, Touch ID or passcode prompt); there are no
-// approval windows. sshsig: signatures over documents (git commits and tags,
-// ssh-keygen -Y sign), off by default.
+// approval windows. namespaces: the SSHSIG namespaces the key may sign
+// documents in (git commits and tags are "git"), comma-separated; "" (the
+// default) signs no documents.
+#define HB_NAMESPACE_MAX 32
+#define HB_NAMESPACES_MAX 4
+#define HB_NAMESPACE_LIST_SIZE (HB_NAMESPACES_MAX * (HB_NAMESPACE_MAX + 1))
 struct hb_key_policy {
-    bool sshsig;
+    char namespaces[HB_NAMESPACE_LIST_SIZE];
 };
-// "sshsig:on" or "sshsig:off"; -1 for anything else ("window:N" included).
-int hb_key_policy_parse(const char *text, bool *sshsig);
-void hb_key_policy_format(bool sshsig, char *out, size_t cap);
+// "sshsig:off", or "sshsig:" and a list of 1 to 4 namespaces of
+// [a-z0-9._@-] (1 to 32 characters each, no repeats), such as "sshsig:git"
+// or "sshsig:git,file". -1 for anything else: "sshsig:on" (name the
+// namespaces), "window:N" (approval windows no longer exist).
+int hb_key_policy_parse(const char *text, struct hb_key_policy *out);
+void hb_key_policy_format(const struct hb_key_policy *policy, char *out, size_t cap);
 // The policy a stored setting means: the old "policy" text ("ask" or
-// "window:N") grants nothing; sshsig_flag is 1 only when turned on.
-void hb_key_policy_stored(const char *policy_text, int sshsig_flag, struct hb_key_policy *out);
+// "window:N") grants nothing; the old flag sshsig_flag == 1 ("sshsig:on")
+// means "git"; namespaces_text, when valid, is the list.
+void hb_key_policy_stored(const char *policy_text, int sshsig_flag, const char *namespaces_text,
+        struct hb_key_policy *out);
+// Whether the list allows a namespace given as bytes.
+bool hb_namespace_allowed(const char *list, const uint8_t *name, size_t len);
 
 // --- Host key pins ---
 
@@ -120,6 +162,7 @@ void hb_key_policy_stored(const char *policy_text, int sshsig_flag, struct hb_ke
 struct hb_pin {
     const char *name;
     const char *fingerprint;
+    const char *approved; // NULL: shipped with Termios; else when the user approved it (YYYY-MM-DD)
 };
 // The pins Termios ships: the keys github.com, gitlab.com and bitbucket.org
 // publish.
@@ -142,7 +185,9 @@ enum hb_server_state {
 };
 // The server a signature's session-bind names. user holds the pins the user
 // approved; claimed is the cleaned name the program gave ("" for none).
+// *pin is the matching pin for HB_SERVER_KNOWN (its name, and where the trust
+// comes from), else NULL.
 enum hb_server_state hb_server_state(const struct hb_pin *user, size_t n_user, const char *claimed,
-        const char *fingerprint, const char **known_name);
+        const char *fingerprint, const struct hb_pin **pin);
 
 #endif

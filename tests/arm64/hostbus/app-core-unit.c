@@ -396,23 +396,41 @@ static void test_keys(void) {
     CHECK(!hb_key_name_valid("abcdefghijklmnopqrstuvwxyz0123456"), "33 characters");
     // Approval windows are gone: no setting names one, and an old stored
     // "window:N" grants nothing.
-    bool on = true;
-    CHECK(hb_key_policy_parse("sshsig:off", &on) == 0 && !on, "sshsig off");
-    CHECK(hb_key_policy_parse("sshsig:on", &on) == 0 && on, "sshsig on");
-    CHECK(hb_key_policy_parse("window:5", &on) < 0 && hb_key_policy_parse("ask", &on) < 0, "no windows");
-    CHECK(hb_key_policy_parse("sshsig:yes", &on) < 0 && hb_key_policy_parse(NULL, &on) < 0, "other");
-    char text[16];
-    hb_key_policy_format(true, text, sizeof(text));
-    CHECK(strcmp(text, "sshsig:on") == 0, "%s", text);
-    hb_key_policy_format(false, text, sizeof(text));
+    struct hb_key_policy policy;
+    CHECK(hb_key_policy_parse("sshsig:off", &policy) == 0 && policy.namespaces[0] == 0, "sshsig off");
+    CHECK(hb_key_policy_parse("sshsig:git", &policy) == 0 && strcmp(policy.namespaces, "git") == 0, "git");
+    CHECK(hb_key_policy_parse("sshsig:git,file", &policy) == 0 && strcmp(policy.namespaces, "git,file") == 0,
+            "git,file");
+    CHECK(hb_key_policy_parse("sshsig:on", &policy) < 0, "on names no namespace");
+    CHECK(hb_key_policy_parse("window:5", &policy) < 0 && hb_key_policy_parse("ask", &policy) < 0, "no windows");
+    CHECK(hb_key_policy_parse("sshsig:", &policy) < 0 && hb_key_policy_parse("sshsig:git,", &policy) < 0 &&
+            hb_key_policy_parse("sshsig:,git", &policy) < 0 && hb_key_policy_parse("sshsig:git,git", &policy) < 0,
+            "empty, trailing, leading, repeated");
+    CHECK(hb_key_policy_parse("sshsig:Git", &policy) < 0 && hb_key_policy_parse("sshsig:g t", &policy) < 0 &&
+            hb_key_policy_parse("sshsig:a,b,c,d,e", &policy) < 0, "case, space, five");
+    CHECK(hb_key_policy_parse("sshsig:abcdefghijklmnopqrstuvwxyz0123456", &policy) < 0, "33 characters");
+    CHECK(hb_key_policy_parse(NULL, &policy) < 0, "null");
+    char text[HB_NAMESPACE_LIST_SIZE + 8];
+    hb_key_policy_parse("sshsig:git,file", &policy);
+    hb_key_policy_format(&policy, text, sizeof(text));
+    CHECK(strcmp(text, "sshsig:git,file") == 0, "%s", text);
+    hb_key_policy_parse("sshsig:off", &policy);
+    hb_key_policy_format(&policy, text, sizeof(text));
     CHECK(strcmp(text, "sshsig:off") == 0, "%s", text);
-    struct hb_key_policy stored = {true};
-    hb_key_policy_stored("window:5", 0, &stored);
-    CHECK(!stored.sshsig, "stored window: nothing");
-    hb_key_policy_stored("window:5", -1, &stored);
-    CHECK(!stored.sshsig, "no flag: off");
-    hb_key_policy_stored(NULL, 1, &stored);
-    CHECK(stored.sshsig, "flag on");
+    // Stored settings: a window grants nothing; the old "sshsig:on" flag is git.
+    hb_key_policy_stored("window:5", 0, NULL, &policy);
+    CHECK(policy.namespaces[0] == 0, "stored window: nothing");
+    hb_key_policy_stored("window:5", -1, NULL, &policy);
+    CHECK(policy.namespaces[0] == 0, "no flag: off");
+    hb_key_policy_stored(NULL, 1, NULL, &policy);
+    CHECK(strcmp(policy.namespaces, "git") == 0, "old sshsig:on reads as git");
+    hb_key_policy_stored(NULL, 1, "file", &policy);
+    CHECK(strcmp(policy.namespaces, "file") == 0, "the list wins");
+    hb_key_policy_stored(NULL, 0, "bad list,", &policy);
+    CHECK(policy.namespaces[0] == 0, "a bad stored list: off");
+    CHECK(hb_namespace_allowed("git,file", (const uint8_t *) "file", 4) &&
+            !hb_namespace_allowed("git,file", (const uint8_t *) "fil", 3) &&
+            !hb_namespace_allowed("", (const uint8_t *) "git", 3), "namespace lookup");
 }
 
 // --- Host key pins ---
@@ -442,26 +460,27 @@ static void test_pins(void) {
 
     const char *gh_ed25519 = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
     const char *other = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
-    struct hb_pin user[] = {{"build.example.net", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQZ"}};
-    const char *name;
+    struct hb_pin user[] = {{"build.example.net", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQZ", "2026-12-01"}};
+    const struct hb_pin *pin;
     // Match: a shipped pin, whatever the program calls the server.
-    CHECK(hb_server_state(user, 1, "github.com", gh_ed25519, &name) == HB_SERVER_KNOWN &&
-            strcmp(name, "github.com") == 0, "github.com known");
-    CHECK(hb_server_state(user, 1, "", gh_ed25519, &name) == HB_SERVER_KNOWN && strcmp(name, "github.com") == 0,
+    CHECK(hb_server_state(user, 1, "github.com", gh_ed25519, &pin) == HB_SERVER_KNOWN &&
+            strcmp(pin->name, "github.com") == 0 && pin->approved == NULL, "github.com known, built in");
+    CHECK(hb_server_state(user, 1, "", gh_ed25519, &pin) == HB_SERVER_KNOWN && strcmp(pin->name, "github.com") == 0,
             "known without a name");
-    CHECK(hb_server_state(user, 1, "githuh.com", gh_ed25519, &name) == HB_SERVER_KNOWN &&
-            strcmp(name, "github.com") == 0, "the key's own name, not the claim");
+    CHECK(hb_server_state(user, 1, "githuh.com", gh_ed25519, &pin) == HB_SERVER_KNOWN &&
+            strcmp(pin->name, "github.com") == 0, "the key's own name, not the claim");
     // A user pin.
-    CHECK(hb_server_state(user, 1, "build.example.net", user[0].fingerprint, &name) == HB_SERVER_KNOWN &&
-            strcmp(name, "build.example.net") == 0, "user pin");
+    CHECK(hb_server_state(user, 1, "build.example.net", user[0].fingerprint, &pin) == HB_SERVER_KNOWN &&
+            strcmp(pin->name, "build.example.net") == 0 && strcmp(pin->approved, "2026-12-01") == 0,
+            "user pin, with the day it was approved");
     // Unknown: a key nobody approved, under a name nobody pinned.
-    CHECK(hb_server_state(user, 1, "new.example.org", other, &name) == HB_SERVER_UNKNOWN && name == NULL,
+    CHECK(hb_server_state(user, 1, "new.example.org", other, &pin) == HB_SERVER_UNKNOWN && pin == NULL,
             "unknown");
-    CHECK(hb_server_state(user, 1, "", other, &name) == HB_SERVER_UNKNOWN, "unknown, no name");
-    CHECK(hb_server_state(NULL, 0, "githuh.com", other, &name) == HB_SERVER_UNKNOWN, "look-alike: unknown");
+    CHECK(hb_server_state(user, 1, "", other, &pin) == HB_SERVER_UNKNOWN, "unknown, no name");
+    CHECK(hb_server_state(NULL, 0, "githuh.com", other, &pin) == HB_SERVER_UNKNOWN, "look-alike: unknown");
     // Mismatch: a pinned name with another key is refused.
-    CHECK(hb_server_state(user, 1, "github.com", other, &name) == HB_SERVER_MISMATCH, "github.com, other key");
-    CHECK(hb_server_state(user, 1, "build.example.net", other, &name) == HB_SERVER_MISMATCH, "user pin, other key");
+    CHECK(hb_server_state(user, 1, "github.com", other, &pin) == HB_SERVER_MISMATCH, "github.com, other key");
+    CHECK(hb_server_state(user, 1, "build.example.net", other, &pin) == HB_SERVER_MISMATCH, "user pin, other key");
 }
 
 static void test_host_names(void) {
@@ -530,24 +549,24 @@ static void test_classifier(void) {
     size_t n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", alg, key, sizeof(key), NULL, 0);
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN, "login");
     CHECK(d.user_len == 3 && memcmp(d.user, "git", 3) == 0, "user name");
-    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_LOGIN, "bound login allowed");
-    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, true, &why) == AGENT_SIGN_REFUSE, "unbound login refused");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, "", &why) == AGENT_SIGN_LOGIN, "bound login allowed");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "git", &why) == AGENT_SIGN_REFUSE, "unbound login refused");
     struct agent_bound_session other = {other_sid, sizeof(other_sid), host, sizeof(host)};
-    CHECK(agent_check_sign(&d, key, sizeof(key), &other, true, &why) == AGENT_SIGN_REFUSE, "other session");
-    CHECK(agent_check_sign(&d, other_key, sizeof(other_key), &bound, true, &why) == AGENT_SIGN_REFUSE,
+    CHECK(agent_check_sign(&d, key, sizeof(key), &other, "git", &why) == AGENT_SIGN_REFUSE, "other session");
+    CHECK(agent_check_sign(&d, other_key, sizeof(other_key), &bound, "git", &why) == AGENT_SIGN_REFUSE,
             "a login naming another key");
     n = make_login(data, sid, sizeof(sid), "git", "ssh-connection", "publickey", "ssh-rsa", key, sizeof(key), NULL, 0);
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN &&
-            agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_REFUSE, "another algorithm");
+            agent_check_sign(&d, key, sizeof(key), &bound, "", &why) == AGENT_SIGN_REFUSE, "another algorithm");
     // A host-bound login: its embedded host key must be the bound one.
     n = make_login(data, sid, sizeof(sid), "root", "ssh-connection", "publickey-hostbound-v00@openssh.com", alg, key,
             sizeof(key), host, sizeof(host));
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN_HOSTBOUND, "hostbound");
-    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_LOGIN, "hostbound allowed");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, "", &why) == AGENT_SIGN_LOGIN, "hostbound allowed");
     n = make_login(data, sid, sizeof(sid), "root", "ssh-connection", "publickey-hostbound-v00@openssh.com", alg, key,
             sizeof(key), other_host, sizeof(other_host));
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_LOGIN_HOSTBOUND &&
-            agent_check_sign(&d, key, sizeof(key), &bound, false, &why) == AGENT_SIGN_REFUSE, "hostbound, other host");
+            agent_check_sign(&d, key, sizeof(key), &bound, "", &why) == AGENT_SIGN_REFUSE, "hostbound, other host");
     // Not logins: another service, method, no signature flag, trailing bytes.
     n = make_login(data, sid, sizeof(sid), "git", "ssh-userauth", "publickey", alg, key, sizeof(key), NULL, 0);
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_OTHER, "other service");
@@ -565,9 +584,14 @@ static void test_classifier(void) {
     n = make_sshsig(data, "git", "sha512", 64);
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_SSHSIG, "sshsig");
     CHECK(d.namespace_len == 3 && memcmp(d.namespace_, "git", 3) == 0, "namespace");
-    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, false, &why) == AGENT_SIGN_REFUSE, "sshsig off");
-    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, true, &why) == AGENT_SIGN_DOCUMENT, "sshsig on");
-    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, true, &why) == AGENT_SIGN_DOCUMENT, "sshsig, bound too");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "", &why) == AGENT_SIGN_REFUSE, "sshsig off");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "git", &why) == AGENT_SIGN_DOCUMENT, "sshsig git");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, "git", &why) == AGENT_SIGN_DOCUMENT, "sshsig, bound too");
+    // Only the namespaces the key allows.
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "file", &why) == AGENT_SIGN_REFUSE, "git not in file");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "file,git", &why) == AGENT_SIGN_DOCUMENT, "git in a list");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "gi", &why) == AGENT_SIGN_REFUSE, "no prefix match");
+    CHECK(agent_check_sign(&d, key, sizeof(key), NULL, "gitx", &why) == AGENT_SIGN_REFUSE, "no longer match");
     n = make_sshsig(data, "file", "sha256", 32);
     CHECK(agent_classify_sign_data(data, n, &d) == AGENT_DATA_SSHSIG, "sha256");
     n = make_sshsig(data, "git", "sha256", 64);
@@ -582,7 +606,7 @@ static void test_classifier(void) {
     // Garbage.
     CHECK(agent_classify_sign_data(NULL, 0, &d) == AGENT_DATA_OTHER, "nothing");
     CHECK(agent_classify_sign_data((const uint8_t *) "hello world", 11, &d) == AGENT_DATA_OTHER, "text");
-    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, true, &why) == AGENT_SIGN_REFUSE, "other refused");
+    CHECK(agent_check_sign(&d, key, sizeof(key), &bound, "git", &why) == AGENT_SIGN_REFUSE, "other refused");
     for (unsigned seed = 1; seed < 2000; seed++) {
         uint8_t junk[96];
         unsigned x = seed;
@@ -594,6 +618,164 @@ static void test_classifier(void) {
         CHECK(agent_classify_sign_data(junk, len, &d) == AGENT_DATA_OTHER, "junk %u", seed);
     }
     (void) other_sid;
+}
+
+// --- One bind per connection, and signing against what the prompt showed ---
+
+static struct agent_session_bind make_bind(const uint8_t *sid, size_t sid_len, const uint8_t *key, size_t key_len) {
+    struct agent_session_bind sb = {key, key_len, sid, sid_len, (const uint8_t *) "sig", 3, false};
+    return sb;
+}
+
+static void test_sessions(void) {
+    static struct agent_sessions s;
+    agent_sessions_init(&s);
+    const uint8_t sid[32] = {7}, gh_key[] = {1, 1, 1}, own_key[] = {2, 2, 2};
+    struct agent_session_bind real = make_bind(sid, sizeof(sid), gh_key, sizeof(gh_key));
+    struct agent_session_bind fake = make_bind(sid, sizeof(sid), own_key, sizeof(own_key));
+    const uint64_t conn = 5;
+    struct agent_shown shown;
+
+    // One bind per connection: a second is a protocol error, and the first
+    // stays as it was.
+    CHECK(agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0) == AGENT_BIND_ADDED,
+            "first bind");
+    CHECK(agent_sessions_bind(&s, conn, &fake, "SHA256:attacker", "git.example.org", false, 1) == AGENT_BIND_SECOND,
+            "second bind refused");
+    const struct agent_bind *b = agent_sessions_find(&s, conn, 1);
+    CHECK(b != NULL && strcmp(b->claimed, "github.com") == 0 && b->host_key[0] == 1, "first bind kept");
+
+    // The rebind-during-prompt sequence (review NB1). The prompt shows the
+    // genuine github.com bind; while it is open the guest tries to rebind the
+    // same session under its own key and an unpinned name. The rebind is a
+    // protocol error that ends the connection, which forgets its bind; at
+    // signing the bind is not the one shown, so nothing is signed or pinned.
+    agent_sessions_show(&s, 100, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 2);
+    CHECK(agent_sessions_bind(&s, conn, &fake, "SHA256:attacker", "git.example.org", false, 3) == AGENT_BIND_SECOND,
+            "rebind while the prompt is open");
+    agent_sessions_forget(&s, conn); // the provider ended the connection
+    CHECK(agent_sessions_check(&s, 100, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 4, &shown) ==
+            AGENT_CHECK_BIND_CHANGED, "nothing signed against another bind");
+    CHECK(!agent_pin_allowed(&shown, agent_sessions_find(&s, conn, 4)), "nothing pinned");
+
+    // Even if a later bind took the slot (another connection id is never the
+    // same, but say the table were reused), its serial differs.
+    agent_sessions_init(&s);
+    CHECK(agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0) == AGENT_BIND_ADDED, "bind");
+    agent_sessions_show(&s, 101, conn, agent_sessions_find(&s, conn, 0), AGENT_SIGN_LOGIN, HB_SERVER_KNOWN,
+            "github.com", 0);
+    agent_sessions_forget(&s, conn);
+    CHECK(agent_sessions_bind(&s, conn, &fake, "SHA256:attacker", "git.example.org", false, 1) == AGENT_BIND_ADDED,
+            "a bind after the first was forgotten");
+    CHECK(agent_sessions_check(&s, 101, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 2, &shown) ==
+            AGENT_CHECK_BIND_CHANGED, "another serial: refused");
+
+    // The normal path: the same bind, state and name as shown.
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0);
+    b = agent_sessions_find(&s, conn, 0);
+    agent_sessions_show(&s, 102, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 0);
+    CHECK(agent_sessions_check(&s, 102, conn, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 1, &shown) ==
+            AGENT_CHECK_OK, "as shown");
+    CHECK(!agent_pin_allowed(&shown, b), "a known key is not pinned again");
+    CHECK(agent_sessions_check(&s, 102, conn, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 1, &shown) ==
+            AGENT_CHECK_UNSHOWN, "a decision is used once");
+    CHECK(agent_sessions_check(&s, 999, conn, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 1, &shown) ==
+            AGENT_CHECK_UNSHOWN, "no prompt showed it");
+    // The trust changed while the prompt was open (a pin added or removed).
+    agent_sessions_show(&s, 103, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 0);
+    CHECK(agent_sessions_check(&s, 103, conn, AGENT_SIGN_LOGIN, HB_SERVER_KNOWN, "github.com", 1, &shown) ==
+            AGENT_CHECK_TRUST_CHANGED, "state changed");
+    agent_sessions_show(&s, 104, 6, NULL, AGENT_SIGN_DOCUMENT, 0, "", 0);
+    CHECK(agent_sessions_check(&s, 104, conn, AGENT_SIGN_DOCUMENT, 0, "", 1, &shown) == AGENT_CHECK_UNSHOWN,
+            "another connection's decision");
+
+    // Pins only after a prompt that showed "not approved before" for this
+    // very bind and a name.
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &fake, "SHA256:own", "build.example.net", false, 0);
+    b = agent_sessions_find(&s, conn, 0);
+    agent_sessions_show(&s, 105, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 0);
+    CHECK(agent_sessions_check(&s, 105, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 1, &shown) == AGENT_CHECK_OK,
+            "unknown as shown");
+    CHECK(agent_pin_allowed(&shown, b), "pinned after an approved unknown-key prompt");
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &fake, "SHA256:own", "", false, 0);
+    b = agent_sessions_find(&s, conn, 0);
+    agent_sessions_show(&s, 106, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 0);
+    agent_sessions_check(&s, 106, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 1, &shown);
+    CHECK(!agent_pin_allowed(&shown, b), "no name, no pin");
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &fake, "SHA256:own", "aaaa...", true, 0);
+    b = agent_sessions_find(&s, conn, 0);
+    agent_sessions_show(&s, 107, conn, b, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 0);
+    agent_sessions_check(&s, 107, conn, AGENT_SIGN_LOGIN, HB_SERVER_UNKNOWN, "", 1, &shown);
+    CHECK(!agent_pin_allowed(&shown, b), "a cut name is never pinned");
+
+    // Binds expire and the table is bounded; too large a bind is refused.
+    agent_sessions_init(&s);
+    agent_sessions_bind(&s, conn, &real, "SHA256:github", "github.com", false, 0);
+    CHECK(agent_sessions_find(&s, conn, AGENT_BIND_SECONDS + 1) == NULL, "expired");
+    for (uint64_t c = 1; c <= AGENT_BINDS_MAX + 10; c++)
+        CHECK(agent_sessions_bind(&s, 1000 + c, &real, "SHA256:github", "", false, (double) c) == AGENT_BIND_ADDED,
+                "bind %llu", (unsigned long long) c);
+    CHECK(agent_sessions_find(&s, 1001, AGENT_BINDS_MAX + 10) == NULL &&
+            agent_sessions_find(&s, 1000 + AGENT_BINDS_MAX + 10, AGENT_BINDS_MAX + 10) != NULL, "oldest dropped");
+    uint8_t big[AGENT_HOST_KEY_MAX + 1] = {0};
+    struct agent_session_bind huge = make_bind(sid, sizeof(sid), big, sizeof(big));
+    CHECK(agent_sessions_bind(&s, 77, &huge, "SHA256:x", "", false, 0) == AGENT_BIND_INVALID, "too large");
+}
+
+// --- Fair order for waiting requests (review NH1) ---
+
+static void test_fairness(void) {
+    struct hb_waiting list[HB_WAITING_MAX + 4];
+    char process[HB_WAITING_MAX + 4][32];
+    size_t n = 0;
+    // One program floods from many processes and connections.
+    for (int i = 0; i < 40; i++) {
+        snprintf(process[n], sizeof(process[n]), "%d:/tmp/flood", 100 + i);
+        enum hb_admit a = hb_admit(list, n, "/tmp/flood", process[n]);
+        if (a != HB_ADMIT)
+            continue;
+        list[n] = (struct hb_waiting) {"/tmp/flood", process[n], (double) i, 50, -1};
+        n++;
+    }
+    CHECK(n == HB_WAITING_MAX / 2, "one program holds at most half the places: %zu", n);
+    // A second request from a process already waiting is refused.
+    CHECK(hb_admit(list, n, "/tmp/flood", process[0]) == HB_ADMIT_PROCESS_BUSY, "one per process");
+    // Another program is admitted, and is decided next, ahead of the flood.
+    CHECK(hb_admit(list, n, "/usr/local/libexec/termios-bus/termios-ssh-agent", "7:ssh") == HB_ADMIT,
+            "the user's request is admitted");
+    list[n++] = (struct hb_waiting) {"/usr/local/libexec/termios-bus/termios-ssh-agent", "7:ssh", 100, -1, -1};
+    CHECK(hb_pick_next(list, n) == n - 1, "the user's request goes next");
+    // Even when it was served before, it goes ahead of a program served
+    // more recently.
+    list[n - 1].program_served = 10;
+    CHECK(hb_pick_next(list, n) == n - 1, "served less recently goes first");
+    // Many programs fill the places; the last one is kept for a program with
+    // nothing waiting.
+    n = 0;
+    char program[HB_WAITING_MAX + 4][32];
+    for (int i = 0; i < HB_WAITING_MAX - 1; i++) {
+        snprintf(program[i], sizeof(program[i]), "/tmp/p%d", i);
+        snprintf(process[i], sizeof(process[i]), "%d", i);
+        CHECK(hb_admit(list, n, program[i], process[i]) == HB_ADMIT, "program %d", i);
+        list[n++] = (struct hb_waiting) {program[i], process[i], (double) i, (double) i, (double) i};
+    }
+    CHECK(hb_admit(list, n, "/tmp/p0", "other-process") == HB_ADMIT_FULL, "last place not for a waiting program");
+    CHECK(hb_admit(list, n, "/usr/bin/ssh", "9:ssh") == HB_ADMIT, "last place for a program with nothing waiting");
+    list[n++] = (struct hb_waiting) {"/usr/bin/ssh", "9:ssh", 99, -1, -1};
+    CHECK(hb_admit(list, n, "/usr/bin/other", "77:other") == HB_ADMIT_FULL, "full");
+    CHECK(hb_pick_next(list, n) == n - 1, "never served goes first");
+    // Among requests of one program, the least recently served process,
+    // then the oldest.
+    struct hb_waiting same[3] = {
+        {"/p", "1", 5, 1, 4}, {"/p", "2", 6, 1, -1}, {"/p", "3", 1, 1, 4},
+    };
+    CHECK(hb_pick_next(same, 3) == 1, "process never served first");
+    same[1].process_served = 9;
+    CHECK(hb_pick_next(same, 3) == 2, "then the oldest");
 }
 
 int main(int argc, char **argv) {
@@ -612,6 +794,8 @@ int main(int argc, char **argv) {
     test_pins();
     test_host_names();
     test_classifier();
+    test_sessions();
+    test_fairness();
     printf("hostbus-app-core-ok checks=%d external-fingerprints=%d\n", checks, (argc - 1) / 2);
     return 0;
 }
