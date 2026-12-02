@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -298,6 +299,48 @@ static void syslog_read(void) {
         check("syslog read of an empty log", again, 0, NULL);
 }
 
+// A 1 GiB read: into a mapped buffer it returns the whole count; into one
+// whose first 64 KiB are mapped it returns 64 KiB (Linux copies until the
+// fault); into an unmapped one EFAULT. A write from such a buffer to a file
+// writes the 64 KiB. None of this may need a 1 GiB host buffer.
+static void huge(void) {
+    const size_t gib = 1u << 30, part = 64 << 10;
+    int zero = open("/dev/zero", O_RDONLY);
+    char *p = mmap(NULL, gib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (zero < 0 || p == MAP_FAILED) { FAIL("setup"); return; }
+    ssize_t n = read(zero, p, gib);
+    if (n != (ssize_t) gib)
+        FAIL("read 1 GiB from /dev/zero into a mapped buffer: %zd (errno %d)", n, errno);
+    else
+        printf("%-34s ok\n", "read 1 GiB from /dev/zero");
+    munmap(p + part, gib - part);
+    n = read(zero, p, gib);
+    if (n != (ssize_t) part)
+        FAIL("read 1 GiB into 64 KiB mapped: %zd, want %zu (errno %d)", n, part, errno);
+    else
+        printf("%-34s ok\n", "read 1 GiB, 64 KiB mapped");
+    errno = 0;
+    n = read(zero, p + part, gib);
+    if (n != -1 || errno != EFAULT)
+        FAIL("read 1 GiB into an unmapped buffer: %zd (errno %d)", n, errno);
+    else
+        printf("%-34s ok\n", "read 1 GiB, unmapped: EFAULT");
+    char path[] = "/tmp/short-read-huge-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+        memset(p, 'w', part);
+        n = write(fd, p, gib);
+        if (n != (ssize_t) part)
+            FAIL("write 1 GiB from 64 KiB mapped: %zd, want %zu (errno %d)", n, part, errno);
+        else
+            printf("%-34s ok\n", "write 1 GiB, 64 KiB mapped");
+        close(fd);
+    }
+    munmap(p, part);
+    close(zero);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     buf = malloc(BIG);
@@ -309,6 +352,7 @@ int main(void) {
     stopped_child();
     altstack();
     syslog_read();
+    huge();
     if (failures) {
         printf("short-read-failed %d\n", failures);
         return 1;
