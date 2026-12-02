@@ -67,16 +67,15 @@ allows more. While it is off, or while safe mode is on, every action fails
 with a message that says so. Turning it Off again takes effect at once.
 
 Run Command and Run Script File also need the phone unlocked. Siri and some
-automations can start a shortcut on a locked phone, and Shortcuts asks for
-the phone to be unlocked first; a run that still arrives while the phone is
-locked fails with a message that says so. To let them run on a locked phone
-too, for example from an automation at night, turn on Settings >
-Permissions > Allow Shortcuts to run commands while the phone is locked,
-which is off until turned on and needs the same authentication. Termios's
-own check reads whether the app's protected data is available, which iOS
-keeps for a few seconds after the phone locks, so in those seconds only the
-unlock request of iOS applies. Open Terminal with Command brings Termios to the front, which
-always needs the phone unlocked.
+automations can start a shortcut on a locked phone; such a run fails with a
+message that asks to unlock the phone and run the shortcut again. To let them
+run on a locked phone too, for example from an automation at night, turn on
+Settings > Permissions > Allow Shortcuts to run commands while the phone is
+locked, which is off until turned on and needs the same authentication.
+Termios tells a locked phone by the app's protected data being unavailable,
+which iOS makes so a few seconds after the phone locks; a run in those first
+seconds is not refused. Open Terminal with Command brings Termios to the
+front, which always needs the phone unlocked.
 
 Once it is on, every shortcut that contains one of these actions runs its
 command without asking again: a shortcut imported from a link, and an

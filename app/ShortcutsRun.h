@@ -90,9 +90,6 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 @end
 
 @interface TermiosShortcutRunner : NSObject
-// Whether Run Command and Run Script File may run while the phone is locked:
-// the shortcuts.locked capability, off by default. Asks nothing.
-@property (class, readonly) BOOL allowsRunsWhileLocked;
 // Runs the command without a terminal and calls the handler on another
 // queue once it exits, or after the timeout.
 + (void)runRequest:(TermiosRunRequest *)request

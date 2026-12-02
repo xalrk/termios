@@ -286,10 +286,10 @@ static NSError *check_allowed(TermiosRunAction action) {
     return termios_run_denied_error(guest_policy_safe_mode());
 }
 
-// A run while the phone is locked also needs shortcuts.locked. The intents
-// ask iOS for an unlocked phone first (authenticationPolicy in
-// app/ShortcutsIntents.swift); this holds also where iOS did not ask.
-// Protected data stays available for a few seconds after the phone locks.
+// A run while the phone is locked also needs shortcuts.locked (see the
+// note on authenticationPolicy in app/ShortcutsIntents.swift). Locked means
+// that the app's protected data is unavailable, which iOS makes so a few
+// seconds after the phone locks.
 static NSError *check_unlocked(TermiosRunAction action) {
     __block BOOL unlocked = YES;
     on_main(^{
@@ -441,10 +441,6 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 
 @implementation TermiosShortcutRunner
 
-+ (BOOL)allowsRunsWhileLocked {
-    return guest_policy_allowed_now(GUEST_CAP_SHORTCUTS_LOCKED, "");
-}
-
 + (void)runRequest:(TermiosRunRequest *)request
         completionHandler:(void (^)(TermiosRunResult *result, NSError *error))completionHandler {
     if (request.startTime <= 0)
@@ -487,10 +483,6 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 #else
 
 @implementation TermiosShortcutRunner
-
-+ (BOOL)allowsRunsWhileLocked {
-    return NO;
-}
 
 + (void)runRequest:(TermiosRunRequest *)request
         completionHandler:(void (^)(TermiosRunResult *result, NSError *error))completionHandler {
