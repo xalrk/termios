@@ -16,7 +16,11 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 // while mapped) can fault on the host. kernel/user.c arms a recovery point
 // around such copies; every fault adapter calls this first, and it returns
 // only when no copy is armed on this thread (the fault is someone else's).
-void ish_user_copy_fault_recover(int sig);
+// It also recovers the translator's instruction fetch and kernel probes
+// (ish_fetch_u32, emu/tlb.h): then it returns true, and the handler must
+// return at once.
+#include <stdbool.h>
+bool ish_user_copy_fault_recover(int sig, void *context);
 extern __thread sigjmp_buf *volatile ish_user_copy_recovery;
 // Install once before starting guest threads. Preserve the previous policy for
 // non-native faults; unmatched native faults terminate instead of replaying.

@@ -31,7 +31,8 @@ static void default_fault(int sig, const siginfo_t *info) {
 }
 
 static void app_fault_handler(int sig, siginfo_t *info, void *context) {
-    ish_user_copy_fault_recover(sig);
+    if (ish_user_copy_fault_recover(sig, context))
+        return;
     enum ish_fault_result result = ish_app_native_fault_recover(sig, info, context);
     if (result == ISH_FAULT_REDIRECTED)
         return;

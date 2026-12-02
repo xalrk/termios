@@ -1,3 +1,4 @@
+#include <string.h>
 #include "emu/cpu.h"
 #include "emu/tlb.h"
 #include "kernel/task.h"
@@ -5,6 +6,57 @@
 #include "kernel/fs.h"
 #include "util/sync.h"
 #include "asbestos/frame.h"
+#if defined(__aarch64__)
+#include <ucontext.h>
+#include "platform/host_context_aarch64.h"
+#endif
+
+// ish_fetch_u32 (emu/tlb.h): one load whose fault is turned into a false
+// return by ish_fetch_fault_fixup, which moves the faulting PC to the
+// second entry. No cost on the fast path: a plain load and a return.
+#if defined(__aarch64__)
+#if defined(__APPLE__)
+#define FETCH_SYM(name) "_" #name
+#define FETCH_TYPE(name)
+#else
+#define FETCH_SYM(name) #name
+#define FETCH_TYPE(name) ".type " #name ", %function\n"
+#endif
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".globl " FETCH_SYM(ish_fetch_u32) "\n"
+    FETCH_TYPE(ish_fetch_u32)
+    FETCH_SYM(ish_fetch_u32) ":\n"
+    "    ldr w2, [x0]\n"
+    "    str w2, [x1]\n"
+    "    mov w0, #1\n"
+    "    ret\n"
+    ".globl " FETCH_SYM(ish_fetch_u32_fault) "\n"
+    FETCH_TYPE(ish_fetch_u32_fault)
+    FETCH_SYM(ish_fetch_u32_fault) ":\n"
+    "    mov w0, #0\n"
+    "    ret\n");
+void ish_fetch_u32_fault(void);
+
+bool ish_fetch_fault_fixup(void *context) {
+    ucontext_t *uc = context;
+    if (uc == NULL || host_ctx_aarch64_pc(uc) != (uint64_t) (uintptr_t) ish_fetch_u32)
+        return false;
+    host_ctx_aarch64_set_pc(uc, (uint64_t) (uintptr_t) ish_fetch_u32_fault);
+    return true;
+}
+#else
+bool ish_fetch_u32(const void *ptr, uint32_t *out) {
+    memcpy(out, ptr, sizeof(*out));
+    return true;
+}
+
+bool ish_fetch_fault_fixup(void *context) {
+    (void) context;
+    return false;
+}
+#endif
 
 void tlb_refresh(struct tlb *tlb, struct mmu *mmu) {
     uint64_t gen = __atomic_load_n(&mmu->changes, __ATOMIC_SEQ_CST);
