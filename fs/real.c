@@ -638,7 +638,12 @@ int realfs_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off
         // for its posix_fallocate + mmap(MAP_SHARED) extraction pattern.
         // We must NOT extend the file via ftruncate, because apk doesn't
         // truncate it back, leaving trailing null bytes that corrupt files.
-        if ((mmap_flags & MAP_SHARED) && (mmap_prot & PROT_WRITE)) {
+        // Read-only shared mappings too: a database (bbolt, LMDB) maps more
+        // than its file and grows the file with write(2) afterwards; the
+        // mapping must then show the new pages, as on Linux, not anonymous
+        // zeros. A page still past the end faults on the host and the guest
+        // gets SIGBUS (kernel/calls.c), as on Linux.
+        if (mmap_flags & MAP_SHARED) {
             char *memory = mmap(NULL, map_size,
                     mmap_prot, mmap_flags, fd->real_fd, real_offset);
             if (memory != MAP_FAILED) {
