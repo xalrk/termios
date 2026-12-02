@@ -22,6 +22,7 @@
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fs.h"
+#include "kernel/init.h"
 #include "kernel/task.h"
 #include "fs/fd.h"
 #include "fs/path.h"
@@ -307,9 +308,9 @@ static int ensure_inbox(NSString *inbox, int uid, int gid) {
     return 0;
 }
 
-// Imports run on their own serial queue, with init as the current task: its
-// root directory and credentials are the guest filesystem context. Files are
-// then given to the default user.
+// Imports run on their own serial queue, with a task of their own as the
+// current task: its root directory and credentials (root's) are the guest
+// filesystem context. Files are then given to the default user.
 static dispatch_queue_t inbound_queue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
@@ -334,6 +335,36 @@ static dispatch_queue_t inbound_queue(void) {
 static void show_notice(NSArray<NSString *> *landed, NSArray<NSString *> *failures);
 static void record_failed_copy(NSURL *url);
 
+static bool linux_running(void) {
+    lock(&pids_lock);
+    bool running = pid_get_task(1) != NULL;
+    unlock(&pids_lock);
+    return running;
+}
+
+// The import's task: an unstarted child of init, made the way a terminal
+// session's first task is, and current until import_done. It holds its own
+// references to the root directory and, through it, the root mount, so a
+// guest poweroff during an import (init exits, which releases init's own
+// directories and descriptors, and the system halts) frees nothing the
+// import still uses. Acting as init itself, as imports did before, used
+// init's directories after that release. NULL when Linux is not running.
+static struct task *become_import_task(void) {
+    if (!linux_running())
+        return NULL;
+    struct task *saved = current;
+    if (become_new_init_child() < 0) {
+        current = saved;
+        return NULL;
+    }
+    return current;
+}
+
+static void import_done(struct task *task, struct task *saved) {
+    task_discard_unstarted(task);
+    current = saved;
+}
+
 static void import_items(NSArray<TermiosInboundItem *> *items) {
     if (items.count == 0)
         return;
@@ -341,18 +372,15 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
     dispatch_async(inbound_queue(), ^{
         NSMutableArray<NSString *> *landed = [NSMutableArray array];
         NSMutableArray<NSString *> *failures = [NSMutableArray array];
-        lock(&pids_lock);
-        struct task *init = pid_get_task(1);
-        unlock(&pids_lock);
-        if (init == NULL) {
+        struct task *saved = current;
+        struct task *importer = become_import_task();
+        if (importer == NULL) {
             [failures addObject:@"Linux is not running, so nothing was imported."];
             for (TermiosInboundItem *item in items) {
                 if (item.owned)
                     record_failed_copy(item.url);
             }
         } else {
-            struct task *saved = current;
-            current = init;
             int uid, gid;
             NSString *home;
             find_default_user(user, &uid, &gid, &home);
@@ -360,8 +388,19 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
             int err = ensure_inbox(inbox, uid, gid);
             if (err < 0) {
                 [failures addObject:guest_errno_text(inbox, err)];
+                for (TermiosInboundItem *item in items) {
+                    if (item.owned)
+                        record_failed_copy(item.url);
+                }
             } else {
                 for (TermiosInboundItem *item in items) {
+                    if (!linux_running()) {
+                        [failures addObject:[NSString stringWithFormat:@"%@: Linux stopped before it was imported.",
+                                item.url.lastPathComponent]];
+                        if (item.owned)
+                            record_failed_copy(item.url);
+                        continue;
+                    }
                     BOOL accessing = item.securityScoped && [item.url startAccessingSecurityScopedResource];
                     NSString *error = nil;
                     NSString *path = inbound_copy_into_guest(item.url, inbox, item.name, item.securityScoped,
@@ -379,7 +418,7 @@ static void import_items(NSArray<TermiosInboundItem *> *items) {
                     }
                 }
             }
-            current = saved;
+            import_done(importer, saved);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             show_notice(landed, failures);
