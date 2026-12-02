@@ -1,19 +1,26 @@
-// The "clipboard" host-bus service: get, set and a change-event stream, so a
-// guest clipboard daemon or editor integration can wait for changes instead
-// of polling /dev/clipboard. Access goes through the broker's clipboard.read
-// and clipboard.write capabilities (HostBus.m maps the methods).
+// The "clipboard" host-bus service: change notices, so a guest clipboard
+// daemon or editor integration can wait for the clipboard to change instead
+// of polling. Reading and replacing the clipboard stay with termios clipboard
+// (app/GuestClipboard.m) and the xclip, wl-paste and pbpaste launchers; the
+// bus adds no second way to the clipboard's contents.
 //
-//   get     (call)   -> {"text": STRING or null, "change": N}
-//   set     (call)   {"text": STRING} (or raw UTF-8 with BINARY) -> {"change": N}
 //   changes (events) {"change": N, "has_text": BOOL} after each change; a
 //                    reader that falls behind gets the latest change only
 //
+// A notice tells a program that something was copied and whether it is text,
+// as termios clipboard types does, so it needs clipboard.read like a read.
+// The channel stays open, so it needs a standing grant (once per session, or
+// always; HostBus.m refuses it otherwise): before every notice the grant is
+// checked again, and the channel is closed with "denied" once it is gone (the
+// session was cleared, the level lowered, safe mode turned on).
+//
 // Change detection reads only UIPasteboard.changeCount and hasStrings, which
-// do not show the system's paste prompt; reading the text (get) may.
+// do not show the system's paste prompt.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <errno.h>
 #import "HostBus.h"
+#import "GuestPolicy.h"
 
 static NSLock *lock;
 // Subscribed channels (retained with hostbus_chan_retain) -> pending flag.
@@ -21,27 +28,37 @@ static NSMutableDictionary<NSValue *, NSNumber *> *subscribers;
 static NSInteger last_change = -1;
 static bool watching;
 
-static NSData *json(NSDictionary *object) {
-    return [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingWithoutEscapingSlashes error:nil];
+static bool still_allowed(void) {
+    return guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, "");
 }
 
-static void reply_json(struct hostbus_chan *chan, NSDictionary *object) {
-    NSData *data = json(object);
-    if (data == nil)
-        hostbus_fail(chan, 0, EIO, "provider", "cannot encode the reply");
-    else
-        hostbus_reply(chan, 0, data.bytes, data.length);
+// Any thread. Ends a subscription whose grant is gone; the provider's close
+// callback then drops it.
+static void revoke(struct hostbus_chan *chan) {
+    hostbus_fail(chan, 0, EACCES, "denied", "clipboard.read is no longer allowed");
 }
 
 // Any thread; emits the latest change to one subscriber or marks it pending.
 static void emit_to(struct hostbus_chan *chan, NSInteger change, BOOL has_text) {
-    NSData *data = json(@{@"change": @(change), @"has_text": @(has_text)});
+    if (!still_allowed()) {
+        revoke(chan);
+        return;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"change": @(change), @"has_text": @(has_text)}
+            options:0 error:nil];
     NSValue *key = [NSValue valueWithPointer:chan];
     int r = data != nil ? hostbus_emit(chan, data.bytes, data.length) : -EIO;
     [lock lock];
     if (subscribers[key] != nil)
         subscribers[key] = @(r == -EAGAIN);
     [lock unlock];
+}
+
+static NSArray<NSValue *> *subscribed(void) {
+    [lock lock];
+    NSArray<NSValue *> *chans = subscribers.allKeys;
+    [lock unlock];
+    return chans;
 }
 
 // Main thread.
@@ -52,10 +69,7 @@ static void check_change(void) {
         return;
     last_change = change;
     BOOL has_text = pasteboard.hasStrings;
-    [lock lock];
-    NSArray<NSValue *> *chans = subscribers.allKeys;
-    [lock unlock];
-    for (NSValue *chan in chans)
+    for (NSValue *chan in subscribed())
         emit_to(chan.pointerValue, change, has_text);
 }
 
@@ -74,6 +88,15 @@ static void start_watching(void) {
             usingBlock:^(NSNotification *note) {
         check_change();
     }];
+    // A lowered level or safe mode ends the subscriptions at once, not at the
+    // next change.
+    [center addObserverForName:GuestPolicyChangedNotification object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(NSNotification *note) {
+        if (still_allowed())
+            return;
+        for (NSValue *chan in subscribed())
+            revoke(chan.pointerValue);
+    }];
     // Changes made by other apps arrive without a notification.
     [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {
         if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
@@ -83,46 +106,22 @@ static void start_watching(void) {
 
 static int clipboard_open(void *ctx, struct hostbus_chan *chan, const char *method, const void *params, size_t len) {
     (void) ctx;
-    if (strcmp(method, "get") == 0) {
-        hostbus_chan_retain(chan);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
-            NSString *text = pasteboard.string;
-            reply_json(chan, @{@"text": text ?: (id) NSNull.null, @"change": @(pasteboard.changeCount)});
-            hostbus_chan_release(chan);
-        });
-        return 0;
-    }
-    if (strcmp(method, "set") == 0) {
-        NSData *data = [NSData dataWithBytes:params length:len];
-        NSString *text = nil;
-        id object = len > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if ([object isKindOfClass:NSDictionary.class] && [object[@"text"] isKindOfClass:NSString.class])
-            text = object[@"text"];
-        else if (object == nil)
-            text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (text == nil)
-            return -EINVAL;
-        hostbus_chan_retain(chan);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
-            pasteboard.string = text;
-            reply_json(chan, @{@"change": @(pasteboard.changeCount)});
-            hostbus_chan_release(chan);
-        });
-        return 0;
-    }
-    if (strcmp(method, "changes") == 0) {
-        hostbus_chan_retain(chan);
-        [lock lock];
-        subscribers[[NSValue valueWithPointer:chan]] = @NO;
-        [lock unlock];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            start_watching();
-        });
-        return 0;
-    }
-    return -ENOSYS;
+    (void) params;
+    (void) len;
+    if (strcmp(method, "changes") != 0)
+        return -ENOSYS;
+    // The policy asked the broker just before; a grant cleared since then
+    // ends here.
+    if (!still_allowed())
+        return -EACCES;
+    hostbus_chan_retain(chan);
+    [lock lock];
+    subscribers[[NSValue valueWithPointer:chan]] = @NO;
+    [lock unlock];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        start_watching();
+    });
+    return 0;
 }
 
 static void clipboard_writable(void *ctx, struct hostbus_chan *chan) {
@@ -134,6 +133,12 @@ static void clipboard_writable(void *ctx, struct hostbus_chan *chan) {
     if (!pending)
         return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        // The channel may have closed meanwhile; only subscribers are used.
+        [lock lock];
+        bool live = subscribers[key] != nil;
+        [lock unlock];
+        if (!live)
+            return;
         UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
         emit_to(chan, pasteboard.changeCount, pasteboard.hasStrings);
     });
@@ -166,8 +171,6 @@ static void clipboard_lifecycle(void *ctx, int event) {
 }
 
 static const struct hostbus_method clipboard_methods[] = {
-    {"get", HOSTBUS_CALL},
-    {"set", HOSTBUS_CALL},
     {"changes", HOSTBUS_EVENTS},
 };
 
@@ -180,8 +183,8 @@ static const struct hostbus_service_ops clipboard_ops = {
 
 static const struct hostbus_service clipboard_service = {
     .name = "clipboard",
-    .version = 1,
-    .capabilities = "[\"text\",\"changes\"]",
+    .version = 2,
+    .capabilities = "[\"changes\"]",
     .methods = clipboard_methods,
     .n_methods = sizeof(clipboard_methods) / sizeof(clipboard_methods[0]),
     .ops = &clipboard_ops,
