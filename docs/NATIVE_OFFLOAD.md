@@ -67,6 +67,29 @@ Eligible unblocked, nonignored INT/TERM/HUP/QUIT requests are sticky; SIGKILL
 has priority. Forked children clear native token/proxy/pid state. Signals win at
 completion; other pending signals retain their ordinary queue semantics.
 
+## Guest paths given to native programs
+
+A handler registered without `NATIVE_HANDLER_GUEST_ARGS` gets host paths. Each
+argument and the working directory go through `native_offload_host_path`: the
+guest walk resolves guest links and `..`, but not a link at the end, and the
+host walk then opens the result without following any host link and checks
+that the host's own name for it is that path, inside the guest root or a
+mounted folder. A name that does not exist yet gets its directory's host path
+with the name appended.
+
+| Argument | Given to the program |
+|---|---|
+| an option (`-x`, `--out=/x`), a URL or empty | unchanged |
+| absolute | its host path; the run fails with the walk's error if there is none |
+| relative, resolved | unchanged (the host working directory is the guest's), or the host path if it has `..` |
+| relative, a single name that does not exist | unchanged |
+| relative, otherwise | the run fails (a host link, a missing directory) |
+
+Options that carry a path are not resolved: a program that takes paths that
+way needs `NATIVE_HANDLER_GUEST_ARGS` and the filesystem context. The rules
+are tested in `tests/arm64/upstream/offload-policy.c` and the walk in
+`tests/arm64/upstream/offload-paths.c`.
+
 ## Restricted stream restrictions
 
 Only connected INET/INET6 TCP stdio using the actual guest socket operations is
