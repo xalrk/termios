@@ -14,6 +14,11 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <stdatomic.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <linux/openat2.h>
+#endif
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -90,18 +95,20 @@ static dev_t_ realfs_devnum_for_path(const char *path) {
 // --- Host symbolic links ---
 //
 // The guest path walk resolves symbolic links itself (fs/path.c), so the host
-// never has to follow one. Each path is opened one directory at a time with
-// O_NOFOLLOW: a symbolic link swapped in after the guest walk (a rename race)
-// fails with ELOOP instead of leading out of the mount. On a fakefs the same
-// walk starts at the host folder of a Files-folder (bind) mount for a path
-// inside one; the mount point itself is a host link in data/ that the root
-// fakefs follows on purpose, and the rest of its tree holds no host links.
+// never has to follow one: a fakefs stores the guest's links as rows in its
+// database and plain files on the host. Every path is therefore opened without
+// following any host link, on every mount: a link swapped in after the guest
+// walk (a rename race), a link that came with a shared folder, or a mount
+// point's own link in data/ fails with ELOOP instead of leading out of the
+// tree. On a fakefs a path inside a Files-folder (bind) mount starts at that
+// mount's host folder (fakefs_bind_root), whose own path is the one link that
+// is followed; until the mount is registered its link in data/ leads nowhere.
 
 struct realfs_at {
     int dirfd;        // the directory that holds the last component
     const char *leaf; // the last component, relative to dirfd
     int owned;        // dirfd when this call opened it, else -1
-    bool contained;   // walked with O_NOFOLLOW: the leaf must not be followed either
+    bool contained;   // walked without following links: the leaf must not be followed either
     char buffer[MAX_PATH];
 };
 
@@ -115,65 +122,110 @@ static bool realfs_strict(struct mount *mount) {
     return mount->fs != &fakefs;
 }
 
-// Finds the directory that holds the last component of path below the
-// mount's root. Returns 0 or a negative errno; call realfs_at_done after.
-static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at) {
-    path = fix_path(path);
-    at->dirfd = mount->root_fd;
-    at->leaf = path;
-    at->owned = -1;
-    at->contained = false;
-    if (!realfs_strict(mount)) {
-        char rest[MAX_PATH];
-        int root;
-        if (!fakefs_bind_root(path, &root, rest, sizeof(rest)))
-            return 0;
-        if (root < 0)
-            return root;
-        at->dirfd = at->owned = root;
-        size_t length = strlen(rest);
-        if (length >= sizeof(at->buffer)) {
-            realfs_at_done_(at);
-            return _ENAMETOOLONG;
-        }
-        memcpy(at->buffer, rest, length + 1);
-        path = at->buffer;
-        at->leaf = path[0] != '\0' ? path : ".";
-    }
-    at->contained = true;
-    size_t length = strlen(path);
-    if (length >= sizeof(at->buffer)) {
-        realfs_at_done_(at);
-        return _ENAMETOOLONG;
-    }
-    if (path != at->buffer)
-        memcpy(at->buffer, path, length + 1);
-    char *component = at->buffer;
-    char *slash;
-    while ((slash = strchr(component, '/')) != NULL) {
-        *slash = '\0';
+// Opens dir below base one component at a time with O_NOFOLLOW. dir is
+// modified. Returns the descriptor or a negative errno.
+static int realfs_open_dir_walk(int base, char *dir) {
+    int fd = base, owned = -1;
+    char *component = dir;
+    for (;;) {
+        char *slash = strchr(component, '/');
+        if (slash != NULL)
+            *slash = '\0';
         if (component[0] != '\0') {
-            int next = openat(at->dirfd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int next = openat(fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (next < 0) {
                 int err = errno_map();
                 // Linux reports a link here as ENOTDIR (O_DIRECTORY wins);
                 // report it as a link, as Darwin does.
                 struct stat info;
-                if (err == _ENOTDIR && fstatat(at->dirfd, component, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+                if (err == _ENOTDIR && fstatat(fd, component, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
                         S_ISLNK(info.st_mode))
                     err = _ELOOP;
-                if (at->owned >= 0)
-                    close(at->owned);
-                at->owned = -1;
+                if (owned >= 0)
+                    close(owned);
                 return err;
             }
-            if (at->owned >= 0)
-                close(at->owned);
-            at->dirfd = at->owned = next;
+            if (owned >= 0)
+                close(owned);
+            fd = owned = next;
         }
+        if (slash == NULL)
+            break;
         component = slash + 1;
     }
-    at->leaf = component[0] != '\0' ? component : ".";
+    return owned >= 0 ? owned : openat(base, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+// The same in one host call where the host can refuse every link on a path:
+// openat2(RESOLVE_NO_SYMLINKS) on Linux, O_NOFOLLOW_ANY on Darwin. Falls back
+// to the walk where neither is available.
+static int realfs_open_dir(int base, char *dir) {
+#if defined(__linux__) && defined(SYS_openat2)
+    static atomic_bool no_openat2;
+    if (!atomic_load_explicit(&no_openat2, memory_order_relaxed)) {
+        struct open_how how = {
+            .flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+            .resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH,
+        };
+        int fd = (int) syscall(SYS_openat2, base, dir, &how, sizeof(how));
+        if (fd >= 0)
+            return fd;
+        if (errno != ENOSYS && errno != EPERM && errno != E2BIG)
+            return errno_map();
+        atomic_store_explicit(&no_openat2, true, memory_order_relaxed);
+    }
+#elif defined(O_NOFOLLOW_ANY)
+    static atomic_bool no_nofollow_any;
+    if (!atomic_load_explicit(&no_nofollow_any, memory_order_relaxed)) {
+        int fd = openat(base, dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY);
+        if (fd >= 0)
+            return fd;
+        if (errno != EINVAL)
+            return errno_map();
+        atomic_store_explicit(&no_nofollow_any, true, memory_order_relaxed);
+    }
+#endif
+    return realfs_open_dir_walk(base, dir);
+}
+
+// Finds the directory that holds the last component of path below the
+// mount's root, without following a host link on the way. Returns 0 or a
+// negative errno; call realfs_at_done after.
+static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at) {
+    path = fix_path(path);
+    at->dirfd = mount->root_fd;
+    at->owned = -1;
+    at->contained = true;
+    char rest[MAX_PATH];
+    if (!realfs_strict(mount)) {
+        int root;
+        if (fakefs_bind_root(path, &root, rest, sizeof(rest))) {
+            if (root < 0)
+                return root;
+            at->dirfd = at->owned = root;
+            path = rest;
+        }
+    }
+    size_t length = strlen(path);
+    if (length >= sizeof(at->buffer)) {
+        realfs_at_done_(at);
+        return _ENAMETOOLONG;
+    }
+    memcpy(at->buffer, path, length + 1);
+    char *slash = strrchr(at->buffer, '/');
+    if (slash == NULL) {
+        at->leaf = at->buffer[0] != '\0' ? at->buffer : ".";
+        return 0;
+    }
+    *slash = '\0';
+    at->leaf = slash[1] != '\0' ? slash + 1 : ".";
+    if (at->buffer[0] == '\0')
+        return 0;
+    int dir = realfs_open_dir(at->dirfd, at->buffer);
+    realfs_at_done_(at);
+    if (dir < 0)
+        return dir;
+    at->dirfd = at->owned = dir;
     return 0;
 }
 
