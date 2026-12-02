@@ -153,7 +153,7 @@ jobs:
 
   app-compile:
     name: App host bus files for device and simulator (iOS SDK)
-    runs-on: macos-26
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 20
     steps:
       - name: Check out
