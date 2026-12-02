@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - integration
-      - merge/release-source  # TEMPORARY: remove before merging
     paths:
       - 'tools/release/**'
       - '.github/workflows/release-tools.yml'
