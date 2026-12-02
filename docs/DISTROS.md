@@ -37,7 +37,7 @@ emulator CLI release build, Alpine 3.24.2 guest. Results are from run
 | `mount-home` with `mount --bind` | Fails: the kernel accepts only `MS_RDONLY`, `MS_NOSUID`, `MS_NODEV`, `MS_NOEXEC` and `MS_SILENT` (`fs/mount.c`), so `MS_BIND` gives `EINVAL`. |
 | `mount-home --relocate` and `unmount-home` | Works: the same files are visible from both sides. |
 | `list`, `remove` | Works. |
-| `apt-get update` inside Ubuntu or Debian | Fails: `E: Problem with MergeList /var/lib/apt/lists/..._Packages`, then `The package lists or status file could not be parsed or opened`. The downloads succeed; reading the large index back fails. |
+| `apt-get update` inside Ubuntu or Debian | Fails: `E: Problem with MergeList /var/lib/apt/lists/..._Packages`, then `The package lists or status file could not be parsed or opened`. |
 | `install debian` (debootstrap in the guest) | Works: 961 s, 240 MB (it failed in `ldconfig` with SIGABRT in run 46592621338). `dpkg` calls `sync_file_range`, which returns `ENOSYS` without harm. |
 | `run debian -- bash --version` | Works. |
 
