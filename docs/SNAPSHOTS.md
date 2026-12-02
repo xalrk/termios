@@ -224,15 +224,16 @@ Guest figures are from run 46585195007; native ones from run 46592231616. Most o
 | `mkfifo`, `mknod` of a character device, Unix socket files | yes | |
 | Names with spaces, newlines, non-UTF-8 bytes, 255 bytes | yes | |
 | Extended attributes (`user.*`) | no | `ENOTSUP` |
-| `flock` between processes | yes, with the wrong error | see [emulator findings](#emulator-findings) |
+| `flock` between processes | yes | a second `LOCK_NB` gets `EAGAIN` (run 46805770479) |
 | `O_TMPFILE` | no | `EISDIR` |
 | Inode number kept across `rename` | yes | the stat cache relies on it |
 | Sequential write, 16 MiB with `fsync` | | 120 to 270 MiB/s on the runner |
 
 ### Emulator findings
 
-- `flock` with `LOCK_NB` on a file another process holds returns `EPERM` instead of `EWOULDBLOCK`: `realfs_flock` in `fs/real.c` returns the host's `-1` instead of `errno_map()`. Any guest program that checks for `EWOULDBLOCK` treats a busy lock as an error. `termios snapshot` accepts `EPERM` as "busy". Reproduce in the guest: `python3 -c 'import fcntl,os; a=os.open("/root/l",os.O_RDWR|os.O_CREAT); fcntl.flock(a,fcntl.LOCK_EX); b=os.open("/root/l",os.O_RDWR); fcntl.flock(b,fcntl.LOCK_EX|fcntl.LOCK_NB)'` raises `PermissionError` instead of `BlockingIOError`.
+- `flock` with `LOCK_NB` on a file another process holds used to return `EPERM` instead of `EWOULDBLOCK`; `realfs_flock` in `fs/real.c` now maps the error, and the probe sees `EAGAIN`. `termios snapshot` still accepts `EPERM` as "busy", for older builds.
 - `ISH_BIND_MOUNTS` with a host directory that contains the fakefs (for example the repository checkout that holds `alpine-arm64-fakefs`) mounts the directory one level above: `compute_relative_path` in `fs/fake.c` counts one `..` too many when the target is an ancestor of the link's directory. Reproduce: `ISH_BIND_MOUNTS="/mnt/src=$PWD:ro" ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/ls /mnt/src` lists the parent of `$PWD`. The test runner copies the tools to a separate directory instead.
+- The session journal's crash-recovery tests make the emulator itself crash (`HOST CRASH: signal 11`, fault address `0x10`) in the first test, `test_ash`, which kills a shell on a pseudo-terminal (run 46805770479). The journal tests therefore have no guest results; they pass natively.
 - `SEEK_DATA`/`SEEK_HOLE`, `O_TMPFILE` and extended attributes are not implemented; nothing in these tools needs them.
 
 ## Host-level snapshots of the whole root
