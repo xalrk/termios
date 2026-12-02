@@ -252,6 +252,21 @@ bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_si
     /* The folder itself is where the app's grant points: following links in
      * its own path is intended. Nothing below it is followed. */
     int fd = open(host_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOTDIR && rest[0] == '\0') {
+        /* A single file mount: the walk starts at the file's folder and the
+         * file is the leaf. Its path was made canonical when it was mounted,
+         * so the leaf is no link. */
+        char *slash = strrchr(host_root, '/');
+        if (slash != NULL && slash[1] != '\0' && strlen(slash + 1) < rest_size) {
+            strcpy(rest, slash + 1);
+            if (slash == host_root)
+                slash++;
+            *slash = '\0';
+            fd = open(host_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else {
+            errno = ENOTDIR;
+        }
+    }
     *root_fd = fd < 0 ? errno_map() : fd;
     return true;
 }
