@@ -14,7 +14,7 @@ cleanup() {
     if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
 }
 trap cleanup EXIT
-"${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/scm-rights.c" -o "$TMP/scm-rights" || exit 1
+"${CC:-clang}" -O2 -static -pthread -Wall -Wextra -Werror "$HERE/scm-rights.c" -o "$TMP/scm-rights" || exit 1
 status=0
 mkdir -p "$TMP/native"
 timeout -k 3 300 "$TMP/scm-rights" "$TMP/native" > "$TMP/native.log" 2>&1 || true
@@ -23,7 +23,7 @@ grep -qx scm-rights-ok "$TMP/native.log" || { echo "scm-rights: fails natively";
 tar -C "$TMP" -cf - scm-rights | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
 timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/mkdir -p /tmp/scm-rights.d
 for c in stream dgram seqpacket accepted dgram-named child peek ctrunc sender-closed \
-        in-flight-socket self memfd limit full cycles in-flight-limit; do
+        in-flight-socket self memfd limit full cycles in-flight-limit close-race; do
     rc=0
     timeout -k 3 120 "$ISH_BIN" -f "$ROOTFS" /usr/bin/env SCM_RIGHTS_GUEST=1 /tmp/scm-rights /tmp/scm-rights.d "$c" > "$TMP/guest-$c.log" 2>&1 < /dev/null || rc=$?
     cat "$TMP/guest-$c.log"

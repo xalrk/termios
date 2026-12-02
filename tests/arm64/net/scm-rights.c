@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -493,13 +494,65 @@ static void case_in_flight_limit(void) {
     close(p[1]);
 }
 
+// A send with a descriptor racing the close of the receiving end, while
+// another thread passes sockets over themselves and closes them (which runs
+// the emulator's collector): nothing may be left pointing at a closed
+// socket. Run many times; a use after free shows up as a crash, a hang or a
+// leak.
+static int race_pipe[2];
+static volatile int churn_stop;
+static void *race_send(void *arg) {
+    int *sv = arg;
+    send_fds(sv[0], "r", &race_pipe[1], 1, false, MSG_DONTWAIT);
+    return NULL;
+}
+static void *race_close(void *arg) {
+    int *sv = arg;
+    close(sv[1]);
+    return NULL;
+}
+static void *race_churn(void *arg) {
+    (void) arg;
+    while (!churn_stop) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0)
+            continue;
+        send_fds(sv[0], "c", sv, 2, false, MSG_DONTWAIT);
+        close(sv[0]);
+        close(sv[1]);
+    }
+    return NULL;
+}
+static void case_close_race(void) {
+    CHECK(pipe(race_pipe) == 0);
+    pthread_t churn;
+    CHECK(pthread_create(&churn, NULL, race_churn, NULL) == 0);
+    for (int i = 0; i < 3000; i++) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+            FAIL("socketpair %d: %s", i, strerror(errno));
+            break;
+        }
+        pthread_t a, b;
+        CHECK(pthread_create(&a, NULL, race_send, sv) == 0);
+        CHECK(pthread_create(&b, NULL, race_close, sv) == 0);
+        pthread_join(a, NULL);
+        pthread_join(b, NULL);
+        close(sv[0]);
+    }
+    churn_stop = 1;
+    pthread_join(churn, NULL);
+    close(race_pipe[0]);
+    close(race_pipe[1]);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     {"stream", case_stream}, {"dgram", case_dgram}, {"seqpacket", case_seqpacket},
     {"accepted", case_accepted}, {"dgram-named", case_dgram_named}, {"child", case_child},
     {"peek", case_peek}, {"ctrunc", case_ctrunc}, {"sender-closed", case_sender_closed},
     {"in-flight-socket", case_in_flight_socket}, {"self", case_self}, {"memfd", case_memfd},
     {"limit", case_limit}, {"full", case_full}, {"cycles", case_cycles},
-    {"in-flight-limit", case_in_flight_limit},
+    {"in-flight-limit", case_in_flight_limit}, {"close-race", case_close_race},
 };
 
 int main(int argc, char **argv) {
