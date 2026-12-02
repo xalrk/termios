@@ -31,13 +31,12 @@ run() {
     esac
 }
 
-# Expected differences in the matrix: Linux reports these ready, the emulator
-# does not model their readiness yet and must report them never ready (not
-# always ready, which made programs spin): a signalfd with a signal pending,
-# a message queue (Linux: an empty queue is writable) and an epoll
-# descriptor with a ready member. Their rows are left out of the byte
-# comparison; the guest's rows must show no readiness at all.
-EXPECTED_DIFF='^(signalfd-1|mqueue|epoll-1) '
+# Expected difference in the matrix: Linux reports an epoll descriptor with a
+# ready member ready, the emulator does not model nested epoll readiness yet
+# and must report it never ready (not always ready, which made programs
+# spin). Its rows are left out of the byte comparison; the guest's rows must
+# show no readiness at all.
+EXPECTED_DIFF='^(epoll-1) '
 NEVER_READY=' (ret=0( 0)*|ret=0 waited=yes|ret=0 r=0 w=0|ret=0 r=0|add=0 n=0 events=0)$'
 
 # check_expected_diff: split the matrix reports and check the guest rows.
