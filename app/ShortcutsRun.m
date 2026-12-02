@@ -25,6 +25,7 @@
 #include "kernel/task.h"
 #include "fs/dev.h"
 #include "fs/fd.h"
+#include "fs/path.h"
 #include "fs/real.h"
 
 // After the command exits, how long programs it started in the background may
