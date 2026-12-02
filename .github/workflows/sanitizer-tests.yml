@@ -100,11 +100,15 @@ jobs:
           # tests/arm64/tsan-jetsam.supp; every other report is listed.
           export TSAN_OPTIONS="log_path=$OUT/tsan:halt_on_error=0:exitcode=0:second_deadlock_stack=1:suppressions=$GITHUB_WORKSPACE/tests/arm64/tsan-jetsam.supp:handle_segv=0:report_signal_unsafe=0"
           status=0
+          SANITIZE="$SAN" bash tests/host/wrlock/run-wrlock-stress.sh >"$OUT/wrlock-stress.log" 2>&1 || status=$?
+          tail -5 "$OUT/wrlock-stress.log"
+          echo "wrlock stress exit status: $status" | tee "$OUT/result.txt"
+          status=0
           RUNS=2 TIMEOUT_S=900 MT_ITERATIONS=1000 ITERATIONS=5000 ISH_BIN="$PWD/build-san/ish" \
             ROOTFS="$RUNNER_TEMP/fakefs" bash tests/arm64/codepatch/run-code-patch.sh \
             >"$OUT/code-patch.log" 2>&1 || status=$?
           tail -40 "$OUT/code-patch.log"
-          echo "code-patch exit status: $status" | tee "$OUT/result.txt"
+          echo "code-patch exit status: $status" | tee -a "$OUT/result.txt"
 
       - name: Prepare Bun guest
         if: env.BUN != 'no'

@@ -412,6 +412,12 @@ test-arm64-code-patch: build-arm64-linux $(DEBIAN_ROOTFS_DIR)
 	ROOTFS="$(DEBIAN_ROOTFS_DIR)" \
 	./tests/arm64/codepatch/run-code-patch.sh
 
+# wrlock_t (util/sync.h) under many readers, writers, a try-lock writer and
+# read-to-write upgrades; SANITIZE=thread or SANITIZE=address to check it.
+.PHONY: test-wrlock-stress
+test-wrlock-stress:
+	CC="$(CC)" bash tests/host/wrlock/run-wrlock-stress.sh
+
 # The same against the native backend (runtime emission), with and without
 # PIC code; each guest run must report emitted native blocks.
 .PHONY: test-arm64-code-patch-native
