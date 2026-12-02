@@ -4,7 +4,13 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feature/distro-gui
+      - integration
+    paths:
+      - 'tests/distro/**'
+      - 'tests/gui/**'
+      - 'tools/guest/termios-distro'
+      - 'tools/guest/termios-gui'
+      - '.github/workflows/distro-gui-tests.yml'
 
 permissions:
   contents: read
@@ -115,7 +121,7 @@ jobs:
           retention-days: 14
 
   distro-tool:
-    name: termios-distro in the guest
+    name: termios distro in the guest
     needs: build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 355
@@ -214,7 +220,7 @@ jobs:
         timeout-minutes: 45
         run: tests/gui/xvnc-smoke.sh viewer
 
-      - name: termios-gui
+      - name: termios gui
         if: ${{ !cancelled() }}
         timeout-minutes: 30
         run: tests/gui/xvnc-smoke.sh tool
