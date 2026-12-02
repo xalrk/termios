@@ -44,6 +44,13 @@ enum prof_counter {
     PROF_CACHE_MISS_LOOKUP_NS,
     // Threads that ran guest code (first dispatcher frame per TLB).
     PROF_DISPATCH_THREADS,
+    // Retired blocks waiting to be freed: the largest amount in any one
+    // address space (all bytes, and the gadget code part), batch frees, and
+    // quantum ends past the trigger whose free did not get jetsam_lock.
+    PROF_JETSAM_PEAK_BYTES,
+    PROF_JETSAM_PEAK_CODE_BYTES,
+    PROF_JETSAM_BATCHES,
+    PROF_JETSAM_TRYLOCK_FAILED,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,
@@ -70,6 +77,13 @@ extern _Atomic uint64_t prof_counters[PROF_COUNT];
 
 static inline void prof_add(enum prof_counter counter, uint64_t value) {
     atomic_fetch_add_explicit(&prof_counters[counter], value, memory_order_relaxed);
+}
+
+static inline void prof_max(enum prof_counter counter, uint64_t value) {
+    uint64_t old = atomic_load_explicit(&prof_counters[counter], memory_order_relaxed);
+    while (value > old && !atomic_compare_exchange_weak_explicit(&prof_counters[counter], &old, value,
+                                                                 memory_order_relaxed, memory_order_relaxed))
+        ;
 }
 
 static inline uint64_t prof_now_ns(void) {

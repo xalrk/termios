@@ -707,8 +707,6 @@ struct asbestos *asbestos_new(struct mmu *mmu) {
     lock_init(&asbestos->lock);
     wrlock_init(&asbestos->jetsam_lock);
     atomic_init(&asbestos->invalidate_gen, 0);
-    atomic_init(&asbestos->jit_active_threads, 0);
-    atomic_init(&asbestos->jetsam_gen, 0);
     return asbestos;
 }
 
@@ -775,8 +773,15 @@ static inline void page_filter_add(struct asbestos *asbestos, page_t page, int d
 static void fiber_retire(struct asbestos *asbestos, struct fiber_block *block) {
     __atomic_store_n(&block->is_jetsam, true, __ATOMIC_RELAXED);
     list_add(&asbestos->jetsam, &block->jetsam);
-    atomic_fetch_add_explicit(&asbestos->jetsam_bytes,
-                              sizeof(*block) + block->used * sizeof(block->code[0]), memory_order_relaxed);
+    size_t code = block->used * sizeof(block->code[0]);
+    size_t total = atomic_fetch_add_explicit(&asbestos->jetsam_bytes, sizeof(*block) + code,
+                                             memory_order_relaxed) + sizeof(*block) + code;
+    (void) total;
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes += code;
+    prof_max(PROF_JETSAM_PEAK_BYTES, total);
+    prof_max(PROF_JETSAM_PEAK_CODE_BYTES, asbestos->prof_jetsam_code_bytes);
+#endif
 }
 
 // Finish an invalidation that dropped the `dropped` newest blocks on the
@@ -1034,7 +1039,7 @@ static bool fiber_prechain_patch_slot(struct fiber_block *source, int i, struct 
 #ifdef ISH_JIT
     jit_link(source, i, target);
 #endif
-    source->jump_ip_is_fake[i] = false;
+    __atomic_store_n(&source->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
     list_add(&target->jumps_from[i], &source->jumps_from_links[i]);
     return true;
 }
@@ -1207,7 +1212,7 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
                 jit_unlink(block, i);
 #endif
 #ifdef GUEST_ARM64
-                block->jump_ip_is_fake[i] = true;
+                __atomic_store_n(&block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
 #endif
             }
             list_remove(&block->jumps_from_links[i]);
@@ -1221,7 +1226,7 @@ static void fiber_block_disconnect(struct asbestos *asbestos, struct fiber_block
                 jit_unlink(prev_block, i);
 #endif
 #ifdef GUEST_ARM64
-                prev_block->jump_ip_is_fake[i] = true;
+                __atomic_store_n(&prev_block->jump_ip_is_fake[i], true, __ATOMIC_RELAXED);
 #endif
             }
             list_remove(&prev_block->jumps_from_links[i]);
@@ -1254,6 +1259,10 @@ static void fiber_free_jetsam(struct asbestos *asbestos) {
         free(old);
     }
     atomic_store_explicit(&asbestos->jetsam_bytes, 0, memory_order_relaxed);
+#ifdef ISH_PROFILE_COUNTERS
+    asbestos->prof_jetsam_code_bytes = 0;
+    PROF_ADD(PROF_JETSAM_BATCHES, 1);
+#endif
     struct fiber_block *block, *tmp;
     list_for_each_entry_safe(&asbestos->jetsam, block, tmp, jetsam) {
         PROF_ADD(PROF_JETSAM_FREED, 1);
@@ -1290,6 +1299,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     bool caches_stale = (tlb->block_cache_gen != invalidate_gen);
     struct fiber_block **cache = tlb->block_cache;
     if (caches_stale) {
+        PROF_ADD(PROF_CACHE_RESET_GEN, 1);
         memset(cache, 0, sizeof(tlb->block_cache));
         tlb->block_cache_gen = invalidate_gen;
     }
@@ -1315,21 +1325,9 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     int interrupt = INT_NONE;
     int crash_retry_count = 0;
     while (interrupt == INT_NONE) {
-        // The generation only moves while no thread is in this function
-        // (fiber_free_jetsam holds jetsam_lock for writing), so this finds
-        // nothing new after the check at entry; it is kept as a cheap guard.
-        invalidate_gen = asbestos_invalidate_gen_load(asbestos);
-        if (tlb->block_cache_gen != invalidate_gen) {
-            PROF_ADD(PROF_CACHE_RESET_GEN, 1);
-            memset(cache, 0, sizeof(tlb->block_cache));
-            tlb->block_cache_gen = invalidate_gen;
-            memset(frame->ret_cache, 0, sizeof(frame->ret_cache));
-            // Any last_block pointer may now refer to a jetsam'd/stale fiber.
-            // Drop it whenever invalidate_gen changes, just like other cache
-            // invalidation paths below.
-            frame->last_block = NULL;
-        }
-
+        // No generation check here: the generation moves only while no
+        // thread is in this function (fiber_free_jetsam holds jetsam_lock for
+        // writing), so the check at entry covers the whole quantum.
         addr_t ip = CPU_IP(&frame->cpu);
         // Guard: null guest PC means corrupted state (e.g., branch to unmapped
         // address 0). Return INT_GPF instead of trying to compile/execute.
@@ -1414,8 +1412,10 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         if (last_block != NULL &&
                 !fiber_block_retired(last_block) && !fiber_block_retired(block) &&
 #ifdef GUEST_ARM64
-                (last_block->jump_ip_is_fake[0] ||
-                 last_block->jump_ip_is_fake[1])
+                // Read without the lock only to decide whether to try it;
+                // the flags are checked again under the lock below.
+                (__atomic_load_n(&last_block->jump_ip_is_fake[0], __ATOMIC_RELAXED) ||
+                 __atomic_load_n(&last_block->jump_ip_is_fake[1], __ATOMIC_RELAXED))
 #else
                 (last_block->jump_ip[0] != NULL ||
                  last_block->jump_ip[1] != NULL)
@@ -1457,7 +1457,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
 #endif
                         *last_block->jump_ip[i] = (unsigned long) block->code;
 #ifdef GUEST_ARM64
-                        last_block->jump_ip_is_fake[i] = false;
+                        __atomic_store_n(&last_block->jump_ip_is_fake[i], false, __ATOMIC_RELAXED);
 #endif
                         ARM64_BLOCK_STAT_INC(arm64_block_stats_chain_patches);
                         if (i == 0)
@@ -1650,6 +1650,8 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             fiber_free_jetsam(asbestos);
             unlock(&asbestos->lock);
             write_wrunlock(&asbestos->jetsam_lock);
+        } else {
+            PROF_ADD(PROF_JETSAM_TRYLOCK_FAILED, 1);
         }
     }
 

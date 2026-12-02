@@ -819,7 +819,8 @@ def write_census(out, summary, names):
 def block_cache_table(summary):
     """Block-cache wipes, misses and asbestos->lock waits per workload (counters build)."""
     cols = ["wall s", "threads", "gen bumps", "gen wipes", "map wipes", "misses", "found unlocked", "found locked", "compiled",
-            "miss to block", "asbestos.c lock waits", "jetsam freed"]
+            "miss to block", "asbestos.c lock waits", "jetsam freed", "retired peak KiB (code)", "batches",
+            "free trylock failed"]
     lines = ["### Block cache and translation lock", "", "| Workload | " + " | ".join(cols) + " |",
              "|---|" + "---:|" * len(cols)]
     for wid, s in summary.items():
@@ -835,13 +836,16 @@ def block_cache_table(summary):
                  str(c.get("cache_reset_mem_changes", 0)), str(c.get("cache_miss", "-")),
                  str(c.get("cache_miss_unlocked", "-")), str(c.get("cache_miss_found", "-")), str(c.get("block_compile", 0)),
                  fmt_ns(c.get("cache_miss_lookup_ns", 0)), f"{wait_n} / {fmt_ns(wait_ns)}",
-                 str(c.get("jetsam_freed", 0))]
+                 str(c.get("jetsam_freed", 0)),
+                 f"{c.get('jetsam_peak_bytes', 0) // 1024} ({c.get('jetsam_peak_code_bytes', 0) // 1024})",
+                 str(c.get("jetsam_batches", "-")), str(c.get("jetsam_trylock_failed", "-"))]
         lines.append(f"| {wid} | " + " | ".join(cells) + " |")
         for k, (n, ns) in sorted(waits, key=lambda kv: -kv[1][1]):
-            lines.append(f"| &nbsp; {k} | " + " | ".join([""] * 10) + f" | {n} / {fmt_ns(ns)} | |")
+            lines.append(f"| &nbsp; {k} | " + " | ".join([""] * 10) + f" | {n} / {fmt_ns(ns)} | | | | |")
     lines += ["", "Times are summed over threads. gen wipes = whole block and return caches dropped because "
               "invalidate_gen moved; map wipes = the same after a page-table change; found = misses whose block "
-              "was already translated (without or under asbestos->lock); miss to block includes compile time."]
+              "was already translated (without or under asbestos->lock); miss to block includes compile time; "
+              "retired peak = most bytes of retired blocks waiting in one address space (gadget code part)."]
     return "\n".join(lines) + "\n"
 
 
