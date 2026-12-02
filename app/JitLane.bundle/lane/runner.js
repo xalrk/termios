@@ -31,13 +31,10 @@
     chunk_bytes: 4 << 20,      // largest out message
     timeout_ms: 600000,
   };
-  const TOOLS = { tsc: 'typescript', esbuild: 'esbuild-wasm' };
-
-  let vendor = null;
-  const vendorReady = fetch(BASE + 'vendor/index.json').then((r) => {
-    if (!r.ok) throw new Error('vendor/index.json: ' + r.status);
-    return r.json();
-  }).then((v) => { vendor = v; });
+  // Tools the page has adapters for. Their own files (compiler, WebAssembly
+  // module) arrive with each job, under options.tool_dir, like project files;
+  // the page bundle holds only this runner code.
+  const TOOLS = { tsc: true, esbuild: true };
 
   // --- Outbound ---
 
@@ -104,9 +101,11 @@
 
   // --- Workers ---
 
-  const workers = new Map(); // tool -> {worker, ready, info, initMs}
+  const workers = new Map(); // tool -> {worker, ready, info, initMs, key}
 
-  function startWorker(tool) {
+  // files: relative path within the tool's directory -> bytes; key identifies
+  // that set, so changed tool files start a new worker.
+  function startWorker(tool, key, files) {
     // A worker made from a blob: URL inherits this document's
     // Content-Security-Policy, so the no-network rules hold for tool code
     // whatever headers the host sends with the scripts.
@@ -114,7 +113,7 @@
     const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     const worker = new Worker(url);
     URL.revokeObjectURL(url);
-    const entry = { worker, info: null, initMs: 0, listeners: new Map() };
+    const entry = { worker, info: null, initMs: 0, listeners: new Map(), key };
     const t0 = performance.now();
     entry.ready = new Promise((resolve, reject) => {
       worker.onmessage = (event) => {
@@ -126,7 +125,7 @@
       };
       worker.onerror = (event) => reject(new Error(event.message || 'worker error'));
     });
-    vendorReady.then(() => worker.postMessage({ t: 'init', base: BASE, vendor, tool }));
+    worker.postMessage({ t: 'init', base: BASE, tool, files });
     workers.set(tool, entry);
     return entry;
   }
@@ -173,13 +172,9 @@
     }
     if (listed > LIMITS.listed_bytes || supplied > LIMITS.supplied_bytes)
       return fail(m.id, 'too-large', 'file set larger than the lane accepts');
+    if (!validPath((m.options || {}).tool_dir || ''))
+      return fail(m.id, 'bad-request', 'options.tool_dir must name the tool\'s directory');
     const options = m.options || {};
-    if (options.require_version) {
-      const pkg = vendor.packages[TOOLS[m.tool]];
-      const want = String(options.require_version);
-      if (!pkg || !(pkg.version === want || pkg.version.startsWith(want + '.')))
-        return fail(m.id, 'version-mismatch', m.tool + ' in the lane is ' + (pkg && pkg.version) + ', the project wants ' + want);
-    }
     const job = {
       m, need, pinned: new Set(m.files.filter((f) => f.h).map((f) => f.h)),
       runRequested: false, started: false, t0: performance.now(), dataMs: 0, received: 0,
@@ -250,9 +245,32 @@
     const timeout = Math.min(options.timeout_ms || LIMITS.timeout_ms, LIMITS.timeout_ms);
     const tStart = performance.now();
     job.timer = setTimeout(() => finish(job, { status: 'timeout' }), timeout);
+    const prefix = options.tool_dir + '/';
+    const toolFiles = {};
+    const keyParts = [];
+    for (const f of m.files) {
+      if (f.h && f.p.startsWith(prefix)) {
+        toolFiles[f.p.slice(prefix.length)] = cacheGet(f.h);
+        keyParts.push(f.p.slice(prefix.length) + ':' + f.h);
+      }
+    }
+    let version = null;
+    try {
+      version = JSON.parse(new TextDecoder().decode(toolFiles['package.json'])).version;
+    } catch (e) {
+      return fail(m.id, 'tool-missing', 'no package.json for ' + m.tool + ' under ' + options.tool_dir);
+    }
+    if (options.require_version) {
+      const want = String(options.require_version);
+      if (!(version === want || String(version).startsWith(want + '.')))
+        return fail(m.id, 'version-mismatch', m.tool + ' in the lane is ' + version + ', the project wants ' + want);
+    }
+    job.version = version;
+    const key = laneSha256(keyParts.sort().join('\n'));
     let entry = workers.get(m.tool);
+    if (entry && entry.key !== key) { stopWorker(m.tool); entry = null; }
     const cold = !entry;
-    if (!entry) entry = startWorker(m.tool);
+    if (!entry) entry = startWorker(m.tool, key, toolFiles);
     try {
       await entry.ready;
     } catch (e) {
@@ -321,12 +339,11 @@
       if (batchBytes >= LIMITS.chunk_bytes) { emit({ t: 'out', id: m.id, files: batch }); batch = []; batchBytes = 0; }
     }
     if (batch.length) emit({ t: 'out', id: m.id, files: batch });
-    const info = workers.get(m.tool) && workers.get(m.tool).info;
     emit({
       t: 'result', id: m.id, status: 'ok', exit_code: r.exit_code, stdout, stderr, truncated,
       diagnostics: r.diagnostics || null, diagnostics_match_text: r.diagnostics_match_text,
       outputs, removed: w.removed, misses: w.report.misses, outside: w.report.outside,
-      tool: m.tool, tool_version: info && info.version,
+      tool: m.tool, tool_version: job.version,
       timing: Object.assign(outcome.timing, { total_ms: performance.now() - job.t0 }),
       memory: performance.memory ? { js_heap_used: performance.memory.usedJSHeapSize } : null,
     });
@@ -339,15 +356,12 @@
     finish(job, { status: 'cancelled' });
   }
 
-  async function receive(m) {
+  function receive(m) {
     if (typeof m === 'string') m = JSON.parse(m);
-    try { await vendorReady; } catch (e) { return emit({ t: 'error', id: m.id, code: 'vendor-missing', message: e.message }); }
     switch (m.t) {
       case 'hello':
         return emit({
-          t: 'ready', protocol: PROTOCOL, limits: LIMITS,
-          tools: Object.fromEntries(Object.entries(TOOLS).map(([tool, id]) =>
-            [tool, vendor.packages[id] ? { package: vendor.packages[id].name, version: vendor.packages[id].version } : null])),
+          t: 'ready', protocol: PROTOCOL, limits: LIMITS, tools: Object.keys(TOOLS),
           cache: { entries: cache.size, bytes: cacheBytes },
           engine: navigator.userAgent, isolated: !!self.crossOriginIsolated,
           wasm: typeof WebAssembly === 'object',

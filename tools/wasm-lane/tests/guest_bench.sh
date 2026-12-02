@@ -46,7 +46,26 @@ push() { # host-dir guest-dir
 # apk verifies the signed package index with the keys in the minirootfs; the
 # existing guest tests use plain HTTP mirrors for the same reason as here
 # (TLS in the interpreted guest is slow).
-guest "echo 'nameserver 1.1.1.1' > /etc/resolv.conf; sed -i 's|https://|http://|g' /etc/apk/repositories"
+guest "echo 'nameserver 1.1.1.1' > /etc/resolv.conf"
+
+# The guest side of the lane as the overlay installs it, then termios jit
+# setup under BusyBox alone (no Python yet): download over HTTPS with
+# BusyBox wget, sha512 check, install.
+push "$REPO/app/RootfsPatch.bundle/files/usr/local" /usr/local
+setup_start=$(date +%s%N)
+setup_status=0
+guest "/usr/local/bin/termios-jit setup" >"$WORK/setup.out" 2>&1 || setup_status=$?
+setup_ms=$(( ($(date +%s%N) - setup_start) / 1000000 ))
+check_status=0
+guest "/usr/local/bin/termios-jit setup --check && command -v python3 || true" >"$WORK/setup-check.out" 2>&1 || check_status=$?
+cat "$WORK/setup.out" "$WORK/setup-check.out"
+# A tampered lock entry must be refused.
+tamper_status=0
+guest "sed 's/\t[0-9a-f]\{128\}\t/\t$(printf '%0128d' 0)\t/' /usr/local/lib/termios-jit/vendor.lock.tsv >/tmp/bad.tsv && TERMIOS_JIT_HOME=/tmp/jh TERMIOS_JIT_LOCK=/tmp/bad.tsv /usr/local/bin/termios-jit setup" \
+    >"$WORK/setup-tamper.out" 2>&1 || tamper_status=$?
+cat "$WORK/setup-tamper.out"
+
+guest "sed -i 's|https://|http://|g' /etc/apk/repositories"
 guest "apk update >/dev/null && apk add --no-cache nodejs npm python3 esbuild >/dev/null"
 versions=$(guest "node --version; python3 --version; esbuild --version; cat /etc/alpine-release")
 echo "$versions"
@@ -57,7 +76,19 @@ mkdir -p "$stage/ts" "$stage/tsgo" "$stage/fe"
 cp -r "$LANE/vendor/typescript/." "$stage/ts/"
 cp "$LANE/vendor/tsgo-linux-arm64/lib/"* "$stage/tsgo/"
 chmod 755 "$stage/tsgo/tsc"
-cp "$LANE/termios_jit.py" "$stage/fe/"
+cat >"$stage/fe/collect.py" <<'PY'
+# The front end's collection (listing and hashing) in the guest: a first run,
+# then a run that reuses the hash cache.
+import sys, time
+sys.path.insert(0, "/usr/local/lib/termios-jit")
+import termios_jit as t
+for name in ("cold", "warm"):
+    cache = t.HashCache()
+    start = time.time()
+    files, root, options = t.build_job("tsc", ["--noEmit", "-p", "."], "/work/midsize", cache)
+    cache.save()
+    print("%s entries=%d bytes=%d ms=%d" % (name, len(files.entries), files.supplied, (time.time() - start) * 1000))
+PY
 python3 "$HERE/gen_midsize.py" "$stage/midsize" --domains 40
 mkdir -p "$stage/midsize/node_modules/@types"
 cp -r "$LANE/vendor/types-node" "$stage/midsize/node_modules/@types/node"
@@ -86,7 +117,7 @@ results+=("$(time_guest guest_tsc6_node 'node /opt/ts/lib/tsc.js --noEmit -p .')
 results+=("$(time_guest guest_tsgo '/opt/tsgo/tsc --noEmit -p .')")
 results+=("$(time_guest guest_tsgo_single '/opt/tsgo/tsc --noEmit -p . --singleThreaded')")
 results+=("$(time_guest guest_esbuild 'esbuild src/main.ts --bundle --platform=node --outfile=/tmp/main.js --log-level=warning')")
-results+=("$(time_guest guest_frontend_collect "python3 -c 'import sys; sys.path.insert(0, \"/opt/fe\"); import termios_jit as t; f, r, o = t.build_job(\"tsc\", [\"--noEmit\", \"-p\", \".\"], \"/work/midsize\"); print(len(f.entries), f.supplied)'")")
+results+=("$(time_guest guest_frontend_collect "python3 /opt/fe/collect.py")")
 
 for r in "${results[@]}"; do echo "$r"; done
 
@@ -103,17 +134,23 @@ tsgo_host_status=0
 if diff <(clean "$WORK/host_tsgo.out") <(clean "$WORK/guest_tsgo.out") >"$WORK/tsgo.diff"; then tsgo_same=true; else tsgo_same=false; head -20 "$WORK/tsgo.diff"; fi
 echo "tsc 6 output equal: $same; tsgo output equal: $tsgo_same; tsgo exit on host: $tsgo_host_status"
 
-python3 - "$OUT_JSON" "$OUT_MD" "$node_flags" "$versions" "$same" "$WORK" "$tsgo_same" "$tsgo_host_status" "${results[@]}" <<'EOF'
+python3 - "$OUT_JSON" "$OUT_MD" "$node_flags" "$versions" "$same" "$WORK" "$tsgo_same" "$tsgo_host_status" \
+    "$setup_status $setup_ms $check_status $tamper_status" "${results[@]}" <<'EOF'
 import json, sys
-out_json, out_md, flags, versions, same, work, tsgo_same, tsgo_host_status = sys.argv[1:9]
+out_json, out_md, flags, versions, same, work, tsgo_same, tsgo_host_status, setup = sys.argv[1:10]
+setup_status, setup_ms, check_status, tamper_status = (int(x) for x in setup.split())
 rows = {}
-for line in sys.argv[9:]:
+for line in sys.argv[10:]:
     name, ms, status = line.split()
     with open("%s/%s.out" % (work, name), errors="replace") as f:
         tail = f.read()[-1500:]
     rows[name] = {"ms": int(ms), "status": int(status), "output_tail": tail}
 data = {"guest_node_flags": flags, "versions": versions.split("\n"), "tsc6_diagnostics_match_host": same == "true",
-        "tsgo_output_matches_host": tsgo_same == "true", "tsgo_host_exit": int(tsgo_host_status), "runs": rows}
+        "tsgo_output_matches_host": tsgo_same == "true", "tsgo_host_exit": int(tsgo_host_status),
+        "setup": {"status": setup_status, "ms": setup_ms, "check_status": check_status,
+                  "tampered_lock_status": tamper_status,
+                  "output": open("%s/setup.out" % work, errors="replace").read()[-1500:]},
+        "runs": rows}
 with open(out_json, "w") as f:
     json.dump(data, f, indent=1)
 labels = {
@@ -122,12 +159,14 @@ labels = {
     "guest_tsgo": "Guest: TypeScript 7.0.2 native linux-arm64 binary (interpreted)",
     "guest_tsgo_single": "Guest: TypeScript 7.0.2, --singleThreaded",
     "guest_esbuild": "Guest: Alpine esbuild bundling the project",
-    "guest_frontend_collect": "Guest: termios jit collecting and hashing the file set",
+    "guest_frontend_collect": "Guest: termios jit (Python) collecting and hashing the file set, twice (see output)",
 }
 lines = ["## Termios guest timing (interpreter, this runner)", "",
          "Guest Node runs with: `%s`. Guest versions: %s. tsc 6 diagnostics equal the host run: %s." % (
              flags, ", ".join(v for v in versions.split("\n") if v), same), "",
          "TypeScript 7 output equals the host run: %s; its exit status on the host: %s." % (tsgo_same, tsgo_host_status), "",
+         "`termios jit setup` under BusyBox in the guest: exit %d in %d ms; `--check` exit %d; with a wrong sha512 in the lock: exit %d." % (
+             setup_status, setup_ms, check_status, tamper_status), "",
          "| Run | Wall ms | Exit |", "|---|---:|---:|"]
 for name, row in rows.items():
     lines.append("| %s | %d | %d |" % (labels.get(name, name), row["ms"], row["status"]))
