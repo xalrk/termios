@@ -761,17 +761,24 @@ static void test_image_options(void) {
 }
 
 // termios diff: bytes that are not UTF-8, the JSON in the page, and the page.
+static NSString *utf8(NSData *data) {
+    return data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
 static void test_diff_page(void) {
-    const unsigned char mixed[] = {'a', 0xff, 'b', 0xc3, 0xa9, 0xe2, 0x82, 'c', 0xed, 0xa0, 0x80, 0xf0, 0x9f, 0x99, 0x82};
+    // e2 82 is one maximal subpart (one U+FFFD); ed a0 80 is three (ed cannot
+    // start a surrogate); f0 9f 99 82 is a valid emoji.
+    const unsigned char mixed[] = {'a', 0xff, 'b', 0xc3, 0xa9, 0xe2, 0x82, 'c', 0xed, 0xa0, 0x80, 0xf0, 0x9f, 0x99, 0x82,
+            0xf0, 0x9f, 0x99};
     NSString *text = guest_utf8_lossy([NSData dataWithBytes:mixed length:sizeof(mixed)]);
-    check([text isEqualToString:@"a�bé��c���\U0001F642"],
-            "diff: invalid UTF-8 bytes become U+FFFD, valid characters stay");
+    check([text isEqualToString:@"a\uFFFDb\u00E9\uFFFDc\uFFFD\uFFFD\uFFFD\U0001F642\uFFFD"],
+            "diff: each maximal invalid UTF-8 subpart becomes one U+FFFD, valid characters stay");
     check([guest_utf8_lossy([@"plain" dataUsingEncoding:NSUTF8StringEncoding]) isEqualToString:@"plain"] &&
             [guest_utf8_lossy([NSData data]) isEqualToString:@""], "diff: valid UTF-8 and empty input");
     const unichar separators[] = {0x2028, 0x2029};
     NSString *hostile = [NSString stringWithFormat:@"</script><script>alert(1)</script><!-- & %@",
             [NSString stringWithCharacters:separators length:2]];
-    NSString *json = guest_json_for_html(@{@"diff": hostile});
+    NSString *json = utf8(guest_json_for_html(@{@"diff": hostile}));
     check(json != nil && [json rangeOfString:@"<"].location == NSNotFound && [json rangeOfString:@">"].location == NSNotFound &&
             [json rangeOfString:@"&"].location == NSNotFound &&
             [json rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x2028, 2)]].location == NSNotFound,
@@ -782,15 +789,25 @@ static void test_diff_page(void) {
     check(guest_json_for_html(@{@"x": [NSDate date]}) == nil, "diff: what JSON cannot hold is refused");
 
     NSString *nonce = @"QUJDREVGR0hJSktMTU5PUA==";
-    NSString *page = guest_diff_page(@"var x = 1;", hostile, true, @{@"dark": @YES}, nonce);
-    check(page != nil && [page containsString:@"script-src 'nonce-QUJDREVGR0hJSktMTU5PUA=='"] &&
-            [page containsString:@"default-src 'none'"] && [page containsString:@"<script nonce=\"QUJDREVGR0hJSktMTU5PUA==\">var x = 1;"] &&
-            [page containsString:@"\"truncated\":true"], "diff: the page carries the policy, the nonce and the data");
-    NSRange data = [page rangeOfString:@"id=\"termios-diff-data\">"];
-    NSRange end = data.location != NSNotFound ? [page rangeOfString:@"</script>" options:0
-            range:NSMakeRange(NSMaxRange(data), page.length - NSMaxRange(data))] : NSMakeRange(NSNotFound, 0);
-    NSString *block = end.location != NSNotFound ? [page substringWithRange:NSMakeRange(NSMaxRange(data),
-            end.location - NSMaxRange(data))] : @"<";
+    NSDictionary *theme = @{@"dark": @YES, @"red": @"#cc6352"};
+    NSString *page = utf8(guest_diff_page(@"var x = 1;", hostile, true, theme, nonce));
+    // The page is tests/terminal/diff_page_template.html filled in, the
+    // template the browser test loads.
+    NSString *template = [NSString stringWithContentsOfFile:@"tests/terminal/diff_page_template.html"
+                                                   encoding:NSUTF8StringEncoding error:nil];
+    NSString *data = utf8(guest_json_for_html(@{@"diff": hostile, @"truncated": @YES, @"theme": theme}));
+    NSString *expected = [[[template stringByReplacingOccurrencesOfString:@"{{NONCE}}" withString:nonce]
+            stringByReplacingOccurrencesOfString:@"{{DATA}}" withString:data ?: @""]
+            stringByReplacingOccurrencesOfString:@"{{SCRIPT}}" withString:@"var x = 1;"];
+    check(template != nil && page != nil && [page isEqualToString:expected],
+            "diff: the page is the shared template filled in (run from the repository root)");
+    check([page containsString:@"default-src 'none'"] && [page containsString:@"\"truncated\":true"],
+            "diff: the page carries the policy and the data");
+    NSRange start = [page rangeOfString:@"id=\"termios-diff-data\">"];
+    NSRange end = start.location != NSNotFound ? [page rangeOfString:@"</script>" options:0
+            range:NSMakeRange(NSMaxRange(start), page.length - NSMaxRange(start))] : NSMakeRange(NSNotFound, 0);
+    NSString *block = end.location != NSNotFound ? [page substringWithRange:NSMakeRange(NSMaxRange(start),
+            end.location - NSMaxRange(start))] : @"<";
     check([block rangeOfString:@"<"].location == NSNotFound && [block containsString:@"alert(1)"],
             "diff: the data block holds the whole diff and ends where the page ends it");
     check(guest_diff_page(@"x = '</SCRIPT>'", @"", false, nil, nonce) == nil &&
@@ -799,6 +816,35 @@ static void test_diff_page(void) {
     check(guest_diff_page(@"x", @"", false, nil, @"short") == nil &&
             guest_diff_page(@"x", @"", false, nil, @"QUJDREVGR0hJSktMTU5P\"><x") == nil,
             "diff: a nonce must be long base64 text");
+    // 4 MiB of '<' is the worst case for escaping: six bytes each.
+    NSString *worst = [@"" stringByPaddingToLength:(4 << 20) withString:@"<" startingAtIndex:0];
+    NSData *big = guest_diff_page(@"x", worst, false, nil, nonce);
+    check(big != nil && big.length < (size_t) 6 * (4 << 20) + 4096, "diff: the largest page stays within six times its input");
+}
+
+// A sheet closed at once three times within a minute is refused for a minute.
+static void test_sheet_backoff(void) {
+    struct guest_sheet_backoff b = {0};
+    check(guest_sheet_backoff_allowed(&b, 0), "backoff: allowed at first");
+    guest_sheet_backoff_closed(&b, 10, 11);
+    guest_sheet_backoff_closed(&b, 12, 13);
+    check(guest_sheet_backoff_allowed(&b, 14), "backoff: two quick closes are fine");
+    guest_sheet_backoff_closed(&b, 14, 15);
+    check(!guest_sheet_backoff_allowed(&b, 16) && !guest_sheet_backoff_allowed(&b, 74) &&
+            guest_sheet_backoff_allowed(&b, 75), "backoff: the third quick close blocks for a minute");
+    struct guest_sheet_backoff c = {0};
+    guest_sheet_backoff_closed(&c, 0, 1);
+    guest_sheet_backoff_closed(&c, 2, 3);
+    guest_sheet_backoff_closed(&c, 4, 30);
+    guest_sheet_backoff_closed(&c, 31, 32);
+    check(guest_sheet_backoff_allowed(&c, 33), "backoff: a sheet that was read resets the count");
+    struct guest_sheet_backoff d = {0};
+    guest_sheet_backoff_closed(&d, 0, 1);
+    guest_sheet_backoff_closed(&d, 70, 71);
+    guest_sheet_backoff_closed(&d, 72, 73);
+    check(guest_sheet_backoff_allowed(&d, 74), "backoff: quick closes more than a minute apart do not add up");
+    guest_sheet_backoff_closed(&d, 74, 75);
+    check(!guest_sheet_backoff_allowed(&d, 76), "backoff: three within the minute do");
 }
 
 int main(void) {
@@ -821,6 +867,7 @@ int main(void) {
         test_image_options();
         test_clipboard_types();
         test_diff_page();
+        test_sheet_backoff();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

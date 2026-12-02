@@ -146,6 +146,26 @@ if [ "$(cat "$WORK_VIEWED")" = 'piped diff' ]; then pass "diff - hands stdin to 
 else fail "diff - hands stdin to the viewer"; fi
 check "diff -h shows the viewer's help" 0 diff -h
 out_is "diff help text" "viewer help"
+# Interrupted while the view is open: no temporary file is left.
+mkdir -p "$WORK/tmp"
+cat > "$WORK/bin/termios-diff" <<'SH'
+#!/bin/sh
+cat > /dev/null
+echo $$ > "$WORK_VIEWED.started"
+exec sleep 30
+SH
+rm -f "$WORK_VIEWED.started"
+TMPDIR=$WORK/tmp sh "$SCRIPT" diff > /dev/null 2>&1 &
+diff_pid=$!
+tries=0
+while [ ! -f "$WORK_VIEWED.started" ] && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+# A terminal's Ctrl-C or hangup reaches the whole job: the script and the
+# view. (A background job ignores SIGINT, so SIGTERM stands in here.)
+kill -TERM "$diff_pid" 2>/dev/null
+kill -TERM "$(cat "$WORK_VIEWED.started")" 2>/dev/null
+wait "$diff_pid" 2>/dev/null
+if [ -z "$(ls "$WORK/tmp")" ]; then pass "an interrupted diff leaves no temporary file"
+else fail "an interrupted diff leaves no temporary file" "$(ls "$WORK/tmp")"; fi
 PATH=$saved_path
 rm "$WORK/bin/termios-diff"
 

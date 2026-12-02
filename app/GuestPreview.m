@@ -16,6 +16,7 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
@@ -543,10 +544,13 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 // built from the diff text alone, allows no network, navigation or script
 // other than its own, and every part of the diff is shown as text.
 
-#define DIFF_INPUT_LIMIT ((size_t) 16 << 20)
+// A diff of 4 MiB is about 80,000 lines, more than the view draws without a
+// tap; the cap bounds the page (JSON escaping can make it six times the
+// input) and the memory one view holds.
+#define DIFF_INPUT_LIMIT ((size_t) 4 << 20)
 
 @interface TermiosDiffController : UIViewController <WKNavigationDelegate, WKUIDelegate>
-@property NSString *html;
+@property NSData *page;
 @property UIColor *background;
 @property WKWebView *webView;
 @property BOOL loaded;
@@ -570,15 +574,17 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
     self.title = @"Diff";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Close"
             style:UIBarButtonItemStyleDone target:self action:@selector(close)];
-    [self.webView loadHTMLString:self.html baseURL:nil];
-    self.html = nil;
+    [self.webView loadData:self.page MIMEType:@"text/html" characterEncodingName:@"utf-8"
+                   baseURL:[NSURL URLWithString:@"about:blank"]];
+    // The web view has its own copy now.
+    self.page = nil;
 }
 
 // The page's own load and nothing else: no link, form, redirect or script
 // can take it anywhere.
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
-    bool first = !self.loaded && [action.request.URL.absoluteString isEqualToString:@"about:blank"];
+    bool first = !self.loaded;
     self.loaded = YES;
     decisionHandler(first ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
@@ -586,6 +592,21 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
         forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
     return nil;
+}
+
+// iOS ended the page's process, usually for memory: say so instead of a
+// blank sheet. Close still works.
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    UILabel *label = [UILabel new];
+    label.text = @"The diff was too large to show. Close this and narrow it, for example with "
+            "termios diff -- PATH.";
+    label.numberOfLines = 0;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.textColor = UIColor.labelColor;
+    label.frame = CGRectInset(self.view.bounds, 24, 24);
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [webView removeFromSuperview];
+    [self.view addSubview:label];
 }
 
 - (void)close {
@@ -630,20 +651,46 @@ static void diff_usage(int fd, const char *name) {
             "       %s < FILE.diff\n", name);
 }
 
+// One termios diff at a time, from reading its input to closing its sheet;
+// the backoff is only touched while holding it.
+static atomic_flag diff_running = ATOMIC_FLAG_INIT;
+static struct guest_sheet_backoff diff_backoff;
+
+static int diff_show(int stdin_fd, int stderr_fd, const char *name);
+
 int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdout_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         diff_usage(stdout_fd, name);
         dprintf(stdout_fd, "Shows a diff in a view made for the phone: a file list, word highlights,\n"
                 "unchanged lines folded, side by side on a wide screen. With git arguments it shows\n"
-                "git diff with them; with - (or as termios-diff) it reads a unified diff from stdin.\n");
+                "git diff with them; with - (or as termios-diff) it reads a unified diff from stdin\n"
+                "(at most 4 MiB are shown).\n");
         return 0;
     }
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "-") != 0) || stdin_fd < 0) {
         diff_usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
+    // Refused before anything is read or built.
+    if (guest_ui_busy() || atomic_flag_test_and_set(&diff_running)) {
+        dprintf(stderr_fd, "%s: another sheet is open\n", name);
+        return GUEST_EXIT_BUSY;
+    }
+    int status;
+    if (!guest_sheet_backoff_allowed(&diff_backoff, CACurrentMediaTime())) {
+        dprintf(stderr_fd, "%s: the diff view was closed at once several times; it opens again in a minute\n",
+                name);
+        status = GUEST_EXIT_BUSY;
+    } else {
+        status = diff_show(stdin_fd, stderr_fd, name);
+    }
+    atomic_flag_clear(&diff_running);
+    return status;
+}
+
+static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
+    __block NSData *page = nil;
     @autoreleasepool {
         // Up to the limit; a longer diff is cut at a line end and says so.
         NSMutableData *input = [NSMutableData data];
@@ -670,9 +717,14 @@ int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
             size_t end = input.length;
             while (end > 0 && bytes[end - 1] != '\n')
                 end--;
+            if (end == 0) {
+                dprintf(stderr_fd, "%s: more than 4 MiB without a line break; not a diff that can be shown\n", name);
+                return 1;
+            }
             input.length = end;
         }
         NSString *diff = guest_utf8_lossy(input);
+        input = nil;
         if ([diff stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) {
             dprintf(stderr_fd, "%s: no changes\n", name);
             return 0;
@@ -683,29 +735,41 @@ int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         uint8_t random[18];
         arc4random_buf(random, sizeof(random));
         NSString *nonce = [[NSData dataWithBytes:random length:sizeof(random)] base64EncodedStringWithOptions:0];
-        __block NSString *html = nil;
-        __block UIColor *background = nil;
-        if (!guest_on_main(10, ^{
-            NSDictionary *theme = diff_theme();
-            html = guest_diff_page(script, diff, truncated, theme, nonce);
-            background = [[UIColor alloc] ish_initWithHexString:theme[@"background"]];
-        }) || html == nil) {
+        // Only the theme is read on the main thread; the page is built here.
+        __block NSDictionary *theme = nil;
+        if (!guest_on_main(5, ^{
+            theme = diff_theme();
+        }) || theme == nil) {
             dprintf(stderr_fd, "%s: the diff view is not available\n", name);
             return 1;
         }
-        return guest_run_ui(0, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
-            TermiosDiffController *controller = [TermiosDiffController new];
-            controller.html = html;
-            controller.background = background ?: UIColor.systemBackgroundColor;
-            controller.finish = finish;
-            UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
-            // Close only with the button, so the command always learns of it.
-            if (@available(iOS 13.0, *))
-                navigation.modalInPresentation = YES;
-            [presenter presentViewController:navigation animated:YES completion:nil];
-            return navigation;
-        }, NULL);
+        page = guest_diff_page(script, diff, truncated, theme, nonce);
+        if (page == nil) {
+            dprintf(stderr_fd, "%s: the diff view is not available\n", name);
+            return 1;
+        }
     }
+    __block UIColor *background = nil;
+    double opened = CACurrentMediaTime();
+    int status = guest_run_ui(0, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
+        TermiosDiffController *controller = [TermiosDiffController new];
+        controller.page = page;
+        page = nil;
+        NSString *color = UserPreferences.shared.palette.backgroundColor;
+        background = color != nil ? [[UIColor alloc] ish_initWithHexString:color] : nil;
+        controller.background = background ?: UIColor.systemBackgroundColor;
+        controller.finish = finish;
+        UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+        // Close only with the button, so the command always learns of it.
+        if (@available(iOS 13.0, *))
+            navigation.modalInPresentation = YES;
+        [presenter presentViewController:navigation animated:YES completion:nil];
+        return navigation;
+    }, NULL);
+    page = nil;
+    if (status == 0)
+        guest_sheet_backoff_closed(&diff_backoff, opened, CACurrentMediaTime());
+    return status;
 }
 
 #endif

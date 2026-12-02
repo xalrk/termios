@@ -1,8 +1,9 @@
-// Loads the termios diff page in headless Chromium, built the way
-// guest_diff_page in app/GuestPure.m builds it (strict Content-Security-
-// Policy, the diff as a JSON data block, app/GuestDiffView.js inline with a
-// nonce), and checks what it shows, that nothing in a diff runs, and that
-// large diffs are drawn lazily and capped.
+// Loads the termios diff page in headless Chromium, built from
+// tests/terminal/diff_page_template.html as guest_diff_page in
+// app/GuestPure.m builds it (strict Content-Security-Policy, the diff as a
+// JSON data block, app/GuestDiffView.js inline with a nonce), and checks
+// what it shows, that nothing in a diff runs, and that large diffs are drawn
+// lazily and capped.
 //
 // Usage: node tests/terminal/diff_view_browser.js [path-to-chrome]
 // Skips (exit 0) when no browser is found.
@@ -24,20 +25,16 @@ function jsonForHtml(value) {
         (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-// Mirrors guest_diff_page.
+// The page as guest_diff_page builds it: tests/guest-commands/unit.m checks
+// that its output is this template filled in.
+const template = fs.readFileSync(path.join(__dirname, 'diff_page_template.html'), 'utf8');
 function page(diff, options = {}) {
     const nonce = 'dGVzdG5vbmNlMTIzNDU2';
-    const data = jsonForHtml({diff, truncated: !!options.truncated, theme: options.theme || {
+    const data = jsonForHtml({diff, theme: options.theme || {
         dark: true, background: '#12141a', foreground: '#ebeef0', red: '#cc6352', green: '#3e8f7f', muted: '#6c747e',
         accent: '#5a86bd',
-    }});
-    return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">\n' +
-        `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; ` +
-        `style-src 'nonce-${nonce}'; img-src 'none'; base-uri 'none'; form-action 'none'">\n` +
-        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n' +
-        '<title>Diff</title>\n</head><body>\n' +
-        `<script type="application/json" id="termios-diff-data">${data}</script>\n` +
-        `<script nonce="${nonce}">${script}\nTermiosDiff.start(document);</script>\n</body></html>\n`;
+    }, truncated: !!options.truncated});
+    return template.split('{{NONCE}}').join(nonce).replace('{{DATA}}', () => data).replace('{{SCRIPT}}', () => script);
 }
 
 const hunk = (n, change) => {
@@ -216,6 +213,19 @@ async function main() {
             const later = await ev(`document.querySelectorAll('.row').length`);
             if (later <= drawn)
                 throw new Error('scrolling drew nothing more');
+        });
+
+        const files = [];
+        for (let f = 0; f < 600; f++)
+            files.push(`diff --git a/n${f} b/n${f}`, 'old mode 100644', 'new mode 100755');
+        await load(files.join('\n'));
+        await check('only the first 500 files get page elements', async () => {
+            equal(await ev(`document.querySelectorAll('section.file').length`), 500, 'sections');
+            equal(await ev(`document.querySelectorAll('.files li').length`), 500, 'list items');
+            equal(await ev(`document.querySelector('.bar .summary').textContent`), '600 files +0 \u22120', 'summary');
+            const notice = await ev(`document.querySelector('.notice').textContent`);
+            if (!notice.startsWith('100 more files are not shown'))
+                throw new Error(notice);
         });
 
         await load('');

@@ -180,17 +180,35 @@ NSString *guest_image_magic(const unsigned char *bytes, size_t length);
 
 // --- termios diff ---
 
-// Text from bytes that need not be UTF-8: each invalid byte becomes U+FFFD.
+// Text from bytes that need not be UTF-8: each maximal invalid subpart (as
+// the WHATWG decoder counts them) becomes U+FFFD.
 NSString *guest_utf8_lossy(NSData *data);
-// JSON to put inside an HTML data block: '<', '>', '&', U+2028 and U+2029
-// become \u escapes, so the text can neither end the block nor be read as
-// markup. nil when the object cannot be encoded.
-NSString *guest_json_for_html(id object);
-// The page of the diff view: a Content-Security-Policy that allows only the
-// inline script and style carrying nonce (no network, images, frames or
-// forms), the diff, truncated flag and theme as a JSON data block, then
-// script (app/GuestDiffView.js), which must not contain "</script". nil when
-// the script does or nonce is not base64 text.
-NSString *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce);
+// JSON as UTF-8 to put inside an HTML data block: '<', '>', '&', U+2028 and
+// U+2029 become \u escapes, so the text can neither end the block nor be
+// read as markup. nil when the object cannot be encoded.
+NSData *guest_json_for_html(id object);
+// The page of the diff view, as UTF-8: a Content-Security-Policy that allows
+// only the inline script and style carrying nonce (no network, images,
+// frames or forms), the diff, truncated flag and theme as a JSON data block,
+// then script (app/GuestDiffView.js), which must not contain "</script" or
+// "<!--". nil when it does, or nonce is not base64 text. The template is
+// tests/terminal/diff_page_template.html.
+NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce);
+
+// A guest command's sheet that the user closes within
+// GUEST_SHEET_QUICK_SECONDS of its opening, GUEST_SHEET_QUICK_LIMIT times
+// within GUEST_SHEET_BACKOFF_SECONDS, is not shown again for
+// GUEST_SHEET_BACKOFF_SECONDS: a program that reopens it in a loop cannot
+// keep the terminal covered. Times are in seconds on any steady clock.
+#define GUEST_SHEET_QUICK_SECONDS 3.0
+#define GUEST_SHEET_QUICK_LIMIT 3
+#define GUEST_SHEET_BACKOFF_SECONDS 60.0
+struct guest_sheet_backoff {
+    double quick[GUEST_SHEET_QUICK_LIMIT];
+    int count;
+    double blocked_until;
+};
+bool guest_sheet_backoff_allowed(const struct guest_sheet_backoff *backoff, double now);
+void guest_sheet_backoff_closed(struct guest_sheet_backoff *backoff, double opened, double closed);
 
 #endif

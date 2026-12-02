@@ -787,63 +787,145 @@ NSString *guest_utf8_lossy(NSData *data) {
     size_t i = 0;
     while (i < n) {
         unsigned char c = b[i];
-        size_t length = c < 0x80 ? 1 : (c >= 0xc2 && c <= 0xdf) ? 2 : (c >= 0xe0 && c <= 0xef) ? 3 :
-                (c >= 0xf0 && c <= 0xf4) ? 4 : 0;
-        bool valid = length > 0 && i + length <= n;
-        for (size_t k = 1; valid && k < length; k++)
-            valid = (b[i + k] & 0xc0) == 0x80;
-        // Overlong forms, surrogates and code points above U+10FFFF.
-        if (valid && length == 3)
-            valid = !(c == 0xe0 && b[i + 1] < 0xa0) && !(c == 0xed && b[i + 1] >= 0xa0);
-        if (valid && length == 4)
-            valid = !(c == 0xf0 && b[i + 1] < 0x90) && !(c == 0xf4 && b[i + 1] >= 0x90);
-        if (valid) {
+        if (c < 0x80) {
+            [clean appendBytes:b + i length:1];
+            i++;
+            continue;
+        }
+        size_t length = (c >= 0xc2 && c <= 0xdf) ? 2 : (c >= 0xe0 && c <= 0xef) ? 3 : (c >= 0xf0 && c <= 0xf4) ? 4 : 0;
+        // The longest valid start of a sequence (a "maximal subpart", as
+        // the WHATWG decoder counts them) becomes one U+FFFD.
+        size_t k = 1;
+        while (length > 0 && k < length && i + k < n) {
+            unsigned char lower = 0x80, upper = 0xbf;
+            if (k == 1) {
+                if (c == 0xe0)
+                    lower = 0xa0;
+                else if (c == 0xed)
+                    upper = 0x9f;
+                else if (c == 0xf0)
+                    lower = 0x90;
+                else if (c == 0xf4)
+                    upper = 0x8f;
+            }
+            if (b[i + k] < lower || b[i + k] > upper)
+                break;
+            k++;
+        }
+        if (length > 0 && k == length) {
             [clean appendBytes:b + i length:length];
-            i += length;
         } else {
             [clean appendBytes:replacement length:sizeof(replacement)];
-            i++;
+            if (length == 0)
+                k = 1;
         }
+        i += k;
     }
     return [[NSString alloc] initWithData:clean encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-NSString *guest_json_for_html(id object) {
-    if (![NSJSONSerialization isValidJSONObject:object])
-        return nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
-    NSString *json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-    if (json == nil)
-        return nil;
-    // Each of these appears in JSON only inside strings, where an escape
-    // means the same character.
-    NSString *safe = json;
-    static const unichar escaped[] = {'<', '>', '&', 0x2028, 0x2029};
-    for (size_t i = 0; i < sizeof(escaped) / sizeof(escaped[0]); i++) {
-        safe = [safe stringByReplacingOccurrencesOfString:[NSString stringWithCharacters:&escaped[i] length:1]
-                withString:[NSString stringWithFormat:@"\\u%04x", escaped[i]]];
+// Appends JSON's UTF-8 with '<', '>', '&', U+2028 and U+2029 as \u escapes,
+// in one pass. Each appears in JSON only inside strings, where an escape
+// means the same character.
+static void append_json_for_html(NSMutableData *out, NSData *json) {
+    const unsigned char *b = json.bytes;
+    size_t n = json.length, start = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *escape = NULL;
+        size_t skip = 1;
+        if (b[i] == '<')
+            escape = "\\u003c";
+        else if (b[i] == '>')
+            escape = "\\u003e";
+        else if (b[i] == '&')
+            escape = "\\u0026";
+        else if (b[i] == 0xe2 && i + 2 < n && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)) {
+            escape = b[i + 2] == 0xa8 ? "\\u2028" : "\\u2029";
+            skip = 3;
+        }
+        if (escape == NULL)
+            continue;
+        [out appendBytes:b + start length:i - start];
+        [out appendBytes:escape length:6];
+        i += skip - 1;
+        start = i + 1;
     }
-    return safe;
+    [out appendBytes:b + start length:n - start];
 }
 
-NSString *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce) {
+NSData *guest_json_for_html(id object) {
+    if (![NSJSONSerialization isValidJSONObject:object])
+        return nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+    if (json == nil)
+        return nil;
+    NSMutableData *out = [NSMutableData dataWithCapacity:json.length + json.length / 8];
+    append_json_for_html(out, json);
+    return out;
+}
+
+static void append_text(NSMutableData *out, NSString *text) {
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+    [out appendData:bytes];
+}
+
+NSData *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce) {
     NSCharacterSet *base64 = [NSCharacterSet characterSetWithCharactersInString:
             @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="];
     if (script == nil || nonce.length < 16 || [nonce rangeOfCharacterFromSet:base64.invertedSet].location != NSNotFound ||
             [script rangeOfString:@"</script" options:NSCaseInsensitiveSearch].location != NSNotFound ||
             [script rangeOfString:@"<!--"].location != NSNotFound)
         return nil;
-    NSString *data = guest_json_for_html(@{@"diff": diff ?: @"", @"truncated": @(truncated), @"theme": theme ?: @{}});
-    if (data == nil)
-        return nil;
-    return [NSString stringWithFormat:@"<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-%@'; "
-            "style-src 'nonce-%@'; img-src 'none'; base-uri 'none'; form-action 'none'\">\n"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
-            "<title>Diff</title>\n</head><body>\n"
-            "<script type=\"application/json\" id=\"termios-diff-data\">%@</script>\n"
-            "<script nonce=\"%@\">%@\nTermiosDiff.start(document);</script>\n</body></html>\n",
-            nonce, nonce, data, nonce, script];
+    NSMutableData *page = nil;
+    @autoreleasepool {
+        NSData *json = [NSJSONSerialization isValidJSONObject:@{@"theme": theme ?: @{}}] ?
+                [NSJSONSerialization dataWithJSONObject:@{@"diff": diff ?: @"", @"truncated": @(truncated),
+                        @"theme": theme ?: @{}} options:NSJSONWritingSortedKeys error:nil] : nil;
+        if (json == nil)
+            return nil;
+        page = [NSMutableData dataWithCapacity:json.length + json.length / 8 + script.length + 1024];
+        append_text(page, [NSString stringWithFormat:@"<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-%@'; "
+                "style-src 'nonce-%@'; img-src 'none'; base-uri 'none'; form-action 'none'\">\n"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
+                "<title>Diff</title>\n</head><body>\n"
+                "<script type=\"application/json\" id=\"termios-diff-data\">", nonce, nonce]);
+        append_json_for_html(page, json);
+        append_text(page, [NSString stringWithFormat:@"</script>\n<script nonce=\"%@\">", nonce]);
+        append_text(page, script);
+        append_text(page, @"\nTermiosDiff.start(document);</script>\n</body></html>\n");
+    }
+    return page;
+}
+
+// --- Sheets closed at once ---
+
+bool guest_sheet_backoff_allowed(const struct guest_sheet_backoff *backoff, double now) {
+    return now >= backoff->blocked_until;
+}
+
+void guest_sheet_backoff_closed(struct guest_sheet_backoff *backoff, double opened, double closed) {
+    if (closed - opened >= GUEST_SHEET_QUICK_SECONDS) {
+        backoff->count = 0;
+        return;
+    }
+    // The quick closes of the last minute, the newest last.
+    int kept = 0;
+    for (int i = 0; i < backoff->count; i++) {
+        if (closed - backoff->quick[i] < GUEST_SHEET_BACKOFF_SECONDS)
+            backoff->quick[kept++] = backoff->quick[i];
+    }
+    if (kept == GUEST_SHEET_QUICK_LIMIT) {
+        for (int i = 1; i < kept; i++)
+            backoff->quick[i - 1] = backoff->quick[i];
+        kept--;
+    }
+    backoff->quick[kept++] = closed;
+    backoff->count = kept;
+    if (kept >= GUEST_SHEET_QUICK_LIMIT) {
+        backoff->blocked_until = closed + GUEST_SHEET_BACKOFF_SECONDS;
+        backoff->count = 0;
+    }
 }
 
 // --- termios secret set ---

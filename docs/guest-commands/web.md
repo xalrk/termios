@@ -87,7 +87,8 @@ none) it runs `git --no-pager diff --no-color --no-ext-diff` with them in the
 guest, as the user's own program, and shows the output; `termios diff -`, or
 the program `termios-diff`, reads a unified diff from stdin instead, from
 `git diff`, `git show`, `diff -u` or `diff -ru`. The command waits until
-the sheet is closed.
+the sheet is closed; its temporary copy of git's output is removed however
+it ends, Ctrl-C included.
 
 The view lists the files with their added and removed line counts as jump
 buttons, then each file under a header that folds it away when tapped.
@@ -101,8 +102,18 @@ the current theme and accent.
 
 Large diffs stay responsive: files are drawn as they scroll near, a file of
 more than 3000 lines, and every file after the first 20,000 lines, waits for
-a **Show this file** tap, and a line longer than 4000 characters is cut for
-display. Input beyond 16 MiB is cut at a line end, and the view says so.
+a **Show this file** tap, only the first 500 files are listed (the view says
+how many more there are), and a line longer than 4000 characters is cut for
+display. Input beyond 4 MiB, about 80,000 lines, is cut at a line end, and
+the view says so; more than 4 MiB without a line break is refused. If iOS
+ends the view's process anyway, the sheet says so and still closes.
+
+The page is built on the command's own thread, never on the app's main
+thread, and one `termios diff` runs at a time: a second one, or one started
+while another sheet is open, is refused with status 6 before it reads its
+input. A program that reopens the view in a loop gets the same refusal for a
+minute after the view was closed within three seconds of opening, three
+times within a minute.
 
 The page holds the diff as data and shows every part of it as text: a
 Content-Security-Policy allows only the view's own script and style, and no
@@ -112,7 +123,8 @@ load. Bytes that are not UTF-8 are shown as U+FFFD.
 | Status | Meaning |
 |---|---|
 | 0 | Shown and closed, or no changes (`termios diff: no changes` on stderr). |
-| 1 | The view could not be shown. With `--exit-code`, 1 also means differences, as in git. |
+| 1 | The view could not be shown, or the input has no line break in its first 4 MiB. With `--exit-code`, 1 also means differences, as in git. |
+| 6 | Another `termios diff` or another sheet is open, or the view was closed at once three times within a minute. |
 | 2 | Usage error. |
 | 5 | Denied by the permission policy (`preview.local`). |
 | 127 | `git` is not installed (`apk add git`). |

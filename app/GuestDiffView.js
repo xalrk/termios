@@ -23,6 +23,7 @@
         WORD_DIFF_TOKEN_LIMIT: 400,
         FILE_LINE_LIMIT: 3000,
         TOTAL_LINE_LIMIT: 20000,
+        FILE_SECTION_LIMIT: 500,
         CONTEXT_KEEP: 3,
         CONTEXT_COLLAPSE: 8,
         SIDE_BY_SIDE_WIDTH: 700,
@@ -608,10 +609,17 @@ button { font: inherit; color: inherit; background: transparent; border: 0; padd
             return {files: [], setSideBySide() {}};
         }
 
+        // Every file costs page elements even before it is drawn; past the
+        // limit they are only counted.
+        const shown = files.slice(0, LIMITS.FILE_SECTION_LIMIT);
+        if (files.length > shown.length)
+            container.appendChild(el(doc, 'div', 'notice',
+                `${files.length - shown.length} more files are not shown. Narrow the diff with a path, ` +
+                'for example: termios diff -- src/'));
         const list = el(doc, 'ul', 'files');
         const sections = [];
         let budget = LIMITS.TOTAL_LINE_LIMIT;
-        files.forEach((file, index) => {
+        shown.forEach((file, index) => {
             const item = el(doc, 'li');
             const jump = el(doc, 'button');
             jump.type = 'button';
