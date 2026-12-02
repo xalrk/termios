@@ -438,29 +438,35 @@ never on the bus thread or the app's shared queues, by
   (pid N)": the shim forwards for every client of its socket.
 - **Per program.** A program is its executable path, so every fork and
   connection of one program shares its limits; a process is its pid and
-  executable path. Each process has at most one request waiting for a
-  decision; one program holds at most 8 of the 16 places, and the last place
-  is kept for a program with nothing waiting (`hb_admit`). A program's
-  cooldown after a denial or a timeout (30 seconds) and its prompt rate (3 at
-  once, then one each 10 seconds) are its own. A shared backstop bounds all
-  programs together (10 prompts at once, then one each 2 seconds), and its
-  last prompt is kept for a program that has not prompted in the last
-  minute.
-- **Order.** Requests are decided one at a time, the next being that of the
-  program served least recently, then of its least recently served process,
-  then the oldest (`hb_pick_next`). A program that floods, from any number of
-  connections or forks, cannot push another program back: a program that
-  has not asked recently waits behind at most the prompt that is open. The
-  broker also waits for a prompt of a guest command no longer than such a
+  executable path. A program is **known** once Termios first saw it five
+  minutes ago (`HB_PROGRAM_SETTLE_SECONDS`) or allowed one of its requests;
+  a name not seen before is **new**. Each process has at most one request
+  waiting for a decision; one program holds at most 8 of the 16 places, new
+  programs together at most 8, and the last place is kept for a known
+  program with nothing waiting (`hb_admit`). A known program's cooldown after
+  a denial or a timeout (30 seconds) and its prompt rate (3 at once, then one
+  each 10 seconds) are its own; all new programs share one such bucket, so a
+  program that copies itself under new names gains no prompts by it. A shared
+  backstop bounds all programs together (10 prompts at once, then one each 2
+  seconds), and its last prompt is kept for a program that has not prompted
+  in the last minute.
+- **Order.** Requests are decided one at a time: known programs before new
+  ones; among known programs, that of the program served least recently,
+  then of its least recently served process, then the oldest; new programs
+  oldest first (`hb_pick_next`). A known program that has not asked
+  recently, the user's `ssh` through the agent socket included, waits behind
+  at most the prompt that is open, however many connections, forks or copies
+  another program uses. A prompt says how many other requests are waiting.
+  The broker also waits for a prompt of a guest command no longer than such a
   prompt may stay open by itself (60 seconds). A request whose program
   canceled, closed its connection or exited is dropped before its prompt, and
   an open prompt for it is dismissed (`hostbus_policy_waiting`).
 - **Limits.** The kernel records no process start time, so a pid reused by
-  the same program counts as that program; a guest program that copies itself
-  under new names gets new shares, and behind the SSH agent socket every
-  client shares the shim's (`termios-ssh-agent`). A root guest can deny
-  service in many ways; these rules keep one program from doing it by
-  opening connections.
+  the same program counts as that program. Every client of the SSH agent
+  socket shares the shim's program; within it, the oldest request goes first.
+  Termios remembers the 256 programs seen most recently. A root guest can
+  deny service in many ways; these rules keep one program from doing it by
+  opening connections or copying itself.
 
 Audit records go to the activity log for what the broker does not record
 itself: requests allowed without a broker request, refusals, and channels
@@ -697,8 +703,10 @@ shown only with lowercase letters, digits and `. - _ : [ ]`, at most 64
 characters (longer names are cut, marked with "...", and never looked up or
 pinned); a name with any other character is shown as no name.
 
-Binds are kept in memory only, one per bus connection (`conn_id`), for at
-most an hour and the 64 most recent connections; nothing about a bind is
+Binds are kept in memory only, one per bus connection (`conn_id`), for the
+64 most recent connections (and at most a week: ssh keeps one agent
+connection for its whole session, which may authenticate again after
+hours); nothing about a bind is
 written anywhere before the user approves a signature. The shim opens one
 connection per agent client, so a signature is matched with the session-bind
 of the same ssh process. ssh sends one session-bind per agent connection, so
@@ -708,7 +716,10 @@ with it every request on it.
 **What a prompt showed is what is signed.** The prompt's decision carries the
 exact bind (by serial), the server state and the name it displayed
 (`agent_sessions_show`, keyed by the decision token the provider gets with
-`hostbus_chan_policy_token`). At signing (`agent_sessions_check`), the
+`hostbus_chan_policy_token`). The record is written only once the request is
+admitted to wait for its decision and dropped when the decision is not to
+allow, so a burst of refused requests from another program cannot push it
+out (32 records, twice the requests that can wait at once). At signing (`agent_sessions_check`), the
 connection's bind must be that same bind and the state and name the same as
 shown; otherwise nothing is signed. A pin is made only when that prompt
 showed the key as not approved before (`agent_pin_allowed`). So a program
