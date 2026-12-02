@@ -826,7 +826,7 @@ static void test_diff_page(void) {
 // waiter that gives up does not block the ones behind it.
 static void test_image_queue(void) {
     struct guest_image_queue q = {0};
-    unsigned long a, b, c, d;
+    unsigned long a = 0, b = 0, c = 0, d = 0;
     check(guest_image_queue_join(&q, 3, &a) && guest_image_queue_join(&q, 3, &b) && guest_image_queue_join(&q, 3, &c),
             "image queue: three join");
     check(!guest_image_queue_join(&q, 3, &d), "image queue: a fourth waiter is refused");
