@@ -1,0 +1,537 @@
+#!/bin/sh
+# termios-service: start, stop and supervise simple user services in a guest
+# without an init system. POSIX sh; runs under BusyBox ash and dash.
+# See docs/JOB_SPOOL.md, section "Services".
+#
+# This file is part of TermiOS and is distributed under the GNU General Public
+# License version 3 with the additional terms in LICENSE.IOS.
+
+set -u
+
+usage() {
+    cat <<'EOF'
+usage: termios-service COMMAND [NAME] [OPTIONS]
+
+  add NAME [--restart always|on-failure|no] [--cwd DIR] [--env NAME=VALUE]...
+      [--backoff-min S] [--backoff-max S] [--stop-timeout S] [--log-max BYTES]
+      [--replace] -- PROGRAM [ARG...]          define a service
+  remove NAME                                  stop it and delete its definition
+  start NAME | stop NAME | restart NAME
+  status [NAME]                                exit 0 running, 3 stopped
+  enable NAME | disable NAME                   start it when a session opens
+  list                                         every service and its state
+  logs NAME [-f]                               print (or follow) its log
+  autostart                                    start every enabled service (from the profile)
+  hook install | hook remove | hook status     the profile line that runs autostart
+
+Services live in ~/.termios/services/NAME/ (TERMIOS_SERVICE_DIR overrides).
+Exit status: 0 success, 1 failure, 2 usage error, 3 not running, 4 no such service.
+EOF
+}
+
+base=${TERMIOS_SERVICE_DIR:-${HOME:-/root}/.termios/services}
+shell=${TERMIOS_SERVICE_SHELL:-/bin/sh}
+nl='
+'
+
+case $0 in
+    /*) self=$0 ;;
+    *) self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") ;;
+esac
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'termios-service: %s\n' "$*" >&2; }
+die() { err "$2"; exit "$1"; }
+
+valid_name() {
+    case $1 in
+        '' | [-_]* | *[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 40 ]
+}
+
+is_uint() {
+    case $1 in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+need_name() {
+    [ $# -ge 1 ] || die 2 "a service name is required"
+    valid_name "$1" || die 2 "service names are up to 40 letters, digits, - and _"
+    dir=$base/$1
+}
+
+need_service() {
+    need_name "$@"
+    [ -f "$dir/argv" ] || die 4 "no service $1"
+}
+
+now() { date +%s; }
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# Reads conf into variables without evaluating anything.
+load_conf() {
+    restart=on-failure
+    cwd=${HOME:-/}
+    backoff_min=1
+    backoff_max=300
+    stop_timeout=30
+    log_max=1048576
+    [ -f "$dir/conf" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        key=${line%%=*}
+        value=${line#*=}
+        case $key in
+            restart) restart=$value ;;
+            cwd) cwd=$value ;;
+            backoff_min) is_uint "$value" && backoff_min=$value ;;
+            backoff_max) is_uint "$value" && backoff_max=$value ;;
+            stop_timeout) is_uint "$value" && stop_timeout=$value ;;
+            log_max) is_uint "$value" && log_max=$value ;;
+        esac
+    done <"$dir/conf"
+    [ "$backoff_min" -ge 1 ] || backoff_min=1
+}
+
+read_pid() {
+    pid=
+    [ -f "$1" ] || return 1
+    IFS= read -r pid <"$1" || [ -n "$pid" ] || return 1
+    is_uint "$pid" && [ "$pid" -gt 0 ]
+}
+
+# The supervisor of service $1 is alive: its PID file names a live process
+# whose command line is this script supervising $1 (PIDs are reused after the
+# app restarts, so the PID alone proves nothing).
+supervisor_pid() {
+    read_pid "$base/$1/supervisor.pid" || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ -r "/proc/$pid/cmdline" ]; then
+        cmd=$(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
+        case $cmd in
+            *"__supervise $1 "* | *"__supervise $1") return 0 ;;
+        esac
+        return 1
+    fi
+    return 0
+}
+
+rotate_log() {
+    log=$dir/log
+    if [ -f "$log" ]; then
+        size=$(wc -c <"$log" 2>/dev/null | tr -d ' ')
+        if is_uint "$size" && [ "$size" -gt "$log_max" ]; then
+            mv -f "$log" "$log.1"
+        fi
+    fi
+}
+
+write_state() {
+    {
+        say "restarts=$restarts"
+        say "last_start=$last_start"
+        say "last_exit=$last_exit"
+        say "last_exit_time=$last_exit_time"
+    } >"$dir/state.tmp" && mv -f "$dir/state.tmp" "$dir/state"
+}
+
+# --- the supervisor -------------------------------------------------------
+
+supervise() {
+    name=$1
+    dir=$base/$name
+    load_conf
+    echo $$ >"$dir/supervisor.pid.tmp" && mv -f "$dir/supervisor.pid.tmp" "$dir/supervisor.pid"
+    stopping=0
+    child=
+    trap '' HUP
+    trap 'stopping=1; [ -n "$child" ] && kill -TERM "$child" 2>/dev/null' TERM INT
+    restarts=0
+    last_exit=
+    last_exit_time=
+    backoff=$backoff_min
+    while :; do
+        rotate_log
+        set --
+        if [ -f "$dir/env" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                set -- "$@" "$line"
+            done <"$dir/env"
+        fi
+        while IFS= read -r line || [ -n "$line" ]; do
+            set -- "$@" "$line"
+        done <"$dir/argv"
+        started=$(now)
+        last_start=$(stamp)
+        write_state
+        say "termios-service: $name starting at $last_start" >>"$dir/log"
+        (cd "$cwd" && exec env "$@") </dev/null >>"$dir/log" 2>&1 &
+        child=$!
+        echo "$child" >"$dir/child.pid"
+        wait "$child"
+        status=$?
+        if [ "$stopping" = 1 ]; then
+            i=0
+            while kill -0 "$child" 2>/dev/null && [ "$i" -lt "$stop_timeout" ]; do
+                sleep 1
+                i=$((i + 1))
+            done
+            if kill -0 "$child" 2>/dev/null; then
+                say "termios-service: $name did not stop in $stop_timeout s; sending SIGKILL" >>"$dir/log"
+                kill -KILL "$child" 2>/dev/null
+            fi
+            wait "$child" 2>/dev/null
+            status=$?
+        fi
+        rm -f "$dir/child.pid"
+        last_exit=$status
+        last_exit_time=$(stamp)
+        write_state
+        say "termios-service: $name exited with status $status at $last_exit_time" >>"$dir/log"
+        [ "$stopping" = 1 ] && break
+        case $restart in
+            no) break ;;
+            on-failure) [ "$status" -eq 0 ] && break ;;
+        esac
+        if [ $(($(now) - started)) -ge 60 ]; then
+            backoff=$backoff_min
+        fi
+        say "termios-service: $name restarting in $backoff s" >>"$dir/log"
+        child=
+        sleep "$backoff" &
+        sleeper=$!
+        wait "$sleeper"
+        kill "$sleeper" 2>/dev/null
+        [ "$stopping" = 1 ] && break
+        restarts=$((restarts + 1))
+        backoff=$((backoff * 2))
+        [ "$backoff" -gt "$backoff_max" ] && backoff=$backoff_max
+    done
+    rm -f "$dir/supervisor.pid"
+    say "termios-service: $name supervisor stopped at $(stamp)" >>"$dir/log"
+    exit 0
+}
+
+# --- commands -------------------------------------------------------------
+
+take_lock() {
+    i=0
+    while ! mkdir "$dir/lock" 2>/dev/null; do
+        if read_pid "$dir/lock/pid" && ! kill -0 "$pid" 2>/dev/null; then
+            rm -rf "$dir/lock"
+            continue
+        fi
+        i=$((i + 1))
+        [ "$i" -ge 50 ] && {
+            rm -rf "$dir/lock"
+            continue
+        }
+        sleep 1
+    done
+    echo $$ >"$dir/lock/pid"
+}
+
+drop_lock() { rm -rf "$dir/lock"; }
+
+cmd_start() {
+    need_service "$@"
+    name=$1
+    if supervisor_pid "$name"; then
+        say "$name is running (pid $pid)"
+        return 0
+    fi
+    take_lock
+    if supervisor_pid "$name"; then
+        drop_lock
+        say "$name is running (pid $pid)"
+        return 0
+    fi
+    rm -f "$dir/supervisor.pid" "$dir/child.pid"
+    load_conf
+    rotate_log
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
+    else
+        "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
+    fi
+    i=0
+    while [ "$i" -lt 50 ]; do
+        supervisor_pid "$name" && break
+        sleep 0.1 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    drop_lock
+    if supervisor_pid "$name"; then
+        say "$name started (pid $pid)"
+        return 0
+    fi
+    err "$name did not start; see $dir/log"
+    return 1
+}
+
+cmd_stop() {
+    need_service "$@"
+    name=$1
+    if ! supervisor_pid "$name"; then
+        say "$name is not running"
+        return 0
+    fi
+    spid=$pid
+    load_conf
+    kill -TERM "$spid" 2>/dev/null
+    i=0
+    limit=$((stop_timeout + 5))
+    while kill -0 "$spid" 2>/dev/null && [ "$i" -lt "$limit" ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "$spid" 2>/dev/null; then
+        kill -KILL "$spid" 2>/dev/null
+        read_pid "$dir/child.pid" && kill -KILL "$pid" 2>/dev/null
+        rm -f "$dir/supervisor.pid" "$dir/child.pid"
+        err "$name did not stop in time; killed"
+    fi
+    say "$name stopped"
+    return 0
+}
+
+get_state() {
+    restarts=0
+    last_exit=
+    last_start=
+    last_exit_time=
+    [ -f "$dir/state" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            restarts=*) restarts=${line#*=} ;;
+            last_exit=*) last_exit=${line#*=} ;;
+            last_start=*) last_start=${line#*=} ;;
+            last_exit_time=*) last_exit_time=${line#*=} ;;
+        esac
+    done <"$dir/state"
+}
+
+status_line() {
+    name=$1
+    dir=$base/$name
+    get_state
+    enabled=no
+    [ -f "$dir/enabled" ] && enabled=yes
+    if supervisor_pid "$name"; then
+        spid=$pid
+        cpid=-
+        read_pid "$dir/child.pid" && kill -0 "$pid" 2>/dev/null && cpid=$pid
+        say "$name: running (supervisor $spid, process $cpid, since $last_start, restarts $restarts, enabled $enabled)"
+        return 0
+    fi
+    say "$name: stopped (last exit ${last_exit:--}${last_exit_time:+ at $last_exit_time}, enabled $enabled)"
+    return 3
+}
+
+cmd_status() {
+    if [ $# -ge 1 ]; then
+        need_service "$@"
+        status_line "$1"
+        return $?
+    fi
+    cmd_list
+}
+
+cmd_list() {
+    [ -d "$base" ] || return 0
+    for d in "$base"/*/; do
+        [ -f "$d/argv" ] || continue
+        n=${d%/}
+        n=${n##*/}
+        status_line "$n" || :
+    done
+    return 0
+}
+
+cmd_add() {
+    need_name "$@"
+    name=$1
+    shift
+    restart=on-failure
+    cwd=
+    backoff_min=1
+    backoff_max=300
+    stop_timeout=30
+    log_max=1048576
+    replace=0
+    envs=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --) shift; break ;;
+            --restart) [ $# -ge 2 ] || die 2 "--restart needs a value"; restart=$2; shift 2 ;;
+            --cwd) [ $# -ge 2 ] || die 2 "--cwd needs a value"; cwd=$2; shift 2 ;;
+            --env)
+                [ $# -ge 2 ] || die 2 "--env needs NAME=VALUE"
+                case $2 in
+                    [A-Za-z_]*=*) k=${2%%=*} ;;
+                    *) die 2 "--env needs NAME=VALUE" ;;
+                esac
+                case $k in *[!A-Za-z0-9_]*) die 2 "invalid variable name $k" ;; esac
+                case $2 in *"$nl"*) die 2 "values cannot contain newlines" ;; esac
+                envs=$envs$2$nl
+                shift 2
+                ;;
+            --backoff-min | --backoff-max | --stop-timeout | --log-max)
+                [ $# -ge 2 ] && is_uint "$2" || die 2 "$1 needs a whole number"
+                case $1 in
+                    --backoff-min) backoff_min=$2 ;;
+                    --backoff-max) backoff_max=$2 ;;
+                    --stop-timeout) stop_timeout=$2 ;;
+                    --log-max) log_max=$2 ;;
+                esac
+                shift 2
+                ;;
+            --replace) replace=1; shift ;;
+            -*) die 2 "unknown option $1" ;;
+            *) break ;;
+        esac
+    done
+    [ $# -ge 1 ] || die 2 "a program to run is required after --"
+    case $restart in always | on-failure | no) ;; *) die 2 "--restart is always, on-failure or no" ;; esac
+    case $1 in -* | *=*) die 2 "the program name cannot start with - or contain =" ;; esac
+    if [ -n "$cwd" ]; then
+        case $cwd in /*) ;; *) cwd=$(cd "$cwd" 2>/dev/null && pwd) || die 2 "no directory $cwd" ;; esac
+    fi
+    for a in "$@"; do
+        case $a in *"$nl"*) die 2 "arguments cannot contain newlines" ;; esac
+    done
+    if [ -f "$dir/argv" ] && [ "$replace" != 1 ]; then
+        die 1 "service $name exists; use --replace"
+    fi
+    mkdir -p "$dir" || die 1 "cannot create $dir"
+    chmod 700 "$base" "$dir" 2>/dev/null
+    : >"$dir/argv.tmp"
+    for a in "$@"; do
+        printf '%s\n' "$a" >>"$dir/argv.tmp"
+    done
+    printf '%s' "$envs" >"$dir/env.tmp"
+    {
+        say "restart=$restart"
+        [ -n "$cwd" ] && say "cwd=$cwd"
+        say "backoff_min=$backoff_min"
+        say "backoff_max=$backoff_max"
+        say "stop_timeout=$stop_timeout"
+        say "log_max=$log_max"
+    } >"$dir/conf.tmp"
+    mv -f "$dir/argv.tmp" "$dir/argv" && mv -f "$dir/env.tmp" "$dir/env" && mv -f "$dir/conf.tmp" "$dir/conf" ||
+        die 1 "cannot write the definition of $name"
+    say "$name defined"
+}
+
+cmd_remove() {
+    need_service "$@"
+    cmd_stop "$1" >/dev/null
+    rm -rf "${base:?}/$1"
+    say "$1 removed"
+}
+
+cmd_logs() {
+    need_service "$@"
+    if [ "${2:-}" = "-f" ]; then
+        exec tail -f "$dir/log"
+    fi
+    [ -f "$dir/log.1" ] && cat "$dir/log.1"
+    [ -f "$dir/log" ] && cat "$dir/log"
+    return 0
+}
+
+hook_target() {
+    if [ -n "${TERMIOS_SERVICE_PROFILE:-}" ]; then
+        target=$TERMIOS_SERVICE_PROFILE
+    elif [ -d /etc/profile.d ] && [ -w /etc/profile.d ]; then
+        target=/etc/profile.d/termios-service.sh
+    else
+        target=${HOME:-/root}/.profile
+    fi
+}
+
+hook_text() {
+    say "# >>> termios-service >>>"
+    say "# Start enabled user services (termios-service enable NAME) when a session opens."
+    say "if command -v termios-service >/dev/null 2>&1; then termios-service autostart >/dev/null 2>&1; fi"
+    say "# <<< termios-service <<<"
+}
+
+cmd_hook() {
+    hook_target
+    case ${1:-status} in
+        install)
+            if [ -f "$target" ] && grep -q '^# >>> termios-service >>>$' "$target"; then
+                say "hook already in $target"
+                return 0
+            fi
+            hook_text >>"$target" || die 1 "cannot write $target"
+            say "hook added to $target"
+            ;;
+        remove)
+            [ -f "$target" ] || return 0
+            sed '/^# >>> termios-service >>>$/,/^# <<< termios-service <<<$/d' "$target" >"$target.tmp" &&
+                cat "$target.tmp" >"$target" && rm -f "$target.tmp"
+            [ -s "$target" ] || { case $target in /etc/profile.d/*) rm -f "$target" ;; esac; }
+            say "hook removed from $target"
+            ;;
+        status)
+            if [ -f "$target" ] && grep -q '^# >>> termios-service >>>$' "$target"; then
+                say "hook installed in $target"
+                return 0
+            fi
+            say "hook not installed (would go to $target)"
+            return 3
+            ;;
+        *) die 2 "usage: termios-service hook install|remove|status" ;;
+    esac
+}
+
+cmd_enable() {
+    need_service "$@"
+    : >"$dir/enabled"
+    cmd_hook install >/dev/null
+    say "$1 enabled (started when a session opens)"
+}
+
+cmd_disable() {
+    need_service "$@"
+    rm -f "$dir/enabled"
+    say "$1 disabled"
+}
+
+cmd_autostart() {
+    [ -d "$base" ] || return 0
+    rc=0
+    for d in "$base"/*/; do
+        [ -f "$d/argv" ] && [ -f "$d/enabled" ] || continue
+        n=${d%/}
+        n=${n##*/}
+        supervisor_pid "$n" && continue
+        (cmd_start "$n") || rc=1
+    done
+    return $rc
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+command=$1
+shift
+case $command in
+    -h | --help | help) usage ;;
+    __supervise) need_service "$@"; supervise "$1" ;;
+    add) cmd_add "$@" ;;
+    remove) cmd_remove "$@" ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    restart) need_service "$@"; cmd_stop "$1" && cmd_start "$1" ;;
+    status) cmd_status "$@" ;;
+    list) cmd_list ;;
+    enable) cmd_enable "$@" ;;
+    disable) cmd_disable "$@" ;;
+    logs) cmd_logs "$@" ;;
+    autostart) cmd_autostart ;;
+    hook) cmd_hook "$@" ;;
+    *) err "unknown command $command"; usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,159 @@
+name: Job spool tests
+
+# Tests the guest job spool (tools/guest: termios-jobd, termios-job,
+# termios-service) natively on x86-64 Linux, and inside the TermiOS guest
+# under the interpreter on an AArch64 runner, where it also measures the
+# daemon's idle CPU cost.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/job-spool
+
+permissions:
+  contents: read
+
+concurrency:
+  group: job-spool-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native (Ubuntu, dash and BusyBox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install BusyBox
+        run: |
+          sudo apt-get update -qq
+          # busybox-static is built with more applets (inotifyd among them)
+          # than busybox; fall back to the latter.
+          sudo apt-get install -y -qq --no-install-recommends busybox-static ||
+            sudo apt-get install -y -qq --no-install-recommends busybox
+          python3 --version
+          busybox | head -1
+          busybox --list | grep -x inotifyd || echo "this BusyBox has no inotifyd"
+
+      - name: Probe the platform
+        run: python3 -I tools/guest/tests/probe_platform.py
+
+      - name: Run the tests (termios-service under dash)
+        run: tools/guest/tests/run.sh -v
+
+      - name: Run the service tests under BusyBox ash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bb"
+          ln -sf "$(command -v busybox)" "$RUNNER_TEMP/bb/ash"
+          JOBSPOOL_TEST_SH="$RUNNER_TEMP/bb/ash" tools/guest/tests/run.sh -v -k test_service
+
+  guest:
+    name: In the TermiOS guest (Linux arm64, interpreter)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      CC: clang
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise submodules
+        run: git submodule update --init --recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config git curl file tar \
+            libsqlite3-dev libarchive-dev
+
+      - name: Build the command-line runtime
+        run: make build-arm64-linux
+
+      - name: Create the Alpine fakefs from the pinned minirootfs
+        run: |
+          url=$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)
+          sha=$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)
+          test -n "$url" && test -n "$sha"
+          curl --fail --location --retry 3 --silent --show-error -o minirootfs.tar.gz "https://$url"
+          echo "$sha  minirootfs.tar.gz" | sha256sum -c -
+          ./build-arm64-linux/tools/fakefsify minirootfs.tar.gz alpine-arm64-fakefs
+
+      - name: Install Python 3 in the guest
+        run: |
+          guest() { timeout -k 10 "$1" ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+            "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root; $2"; }
+          guest 60 'test -s /etc/resolv.conf || echo "nameserver 1.1.1.1" > /etc/resolv.conf'
+          start=$(date +%s)
+          if ! guest 1500 'apk update && apk add --no-cache python3'; then
+            echo "apk over HTTPS failed under the interpreter; retrying over HTTP (the index is still signature-checked)"
+            guest 60 "sed -i 's|https://|http://|g' /etc/apk/repositories"
+            guest 1500 'apk update && apk add --no-cache python3'
+          fi
+          echo "apk add python3 took $(( $(date +%s) - start )) s"
+          guest 120 'cat /etc/alpine-release; python3 --version; apk info -v python3'
+
+      - name: Copy the tools into the guest
+        run: |
+          tar -C tools/guest --owner=0 --group=0 --numeric-owner -cf - . |
+            timeout -k 10 300 ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+              'rm -rf /opt/jobspool && mkdir -p /opt/jobspool && tar -xf - -C /opt/jobspool && ls -l /opt/jobspool'
+
+      - name: Probe the emulated kernel
+        run: |
+          mkdir -p ci-logs
+          timeout -k 10 600 ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c \
+            'export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root; python3 -I /opt/jobspool/tests/probe_platform.py /tmp' \
+            2>&1 | tee ci-logs/guest-probe.jsonl
+          echo "--- reproductions with BusyBox only (no Python):"
+          timeout -k 10 120 ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c '
+            echo "contended flock -n (Linux prints Resource temporarily unavailable):"
+            flock /tmp/repro.lock sleep 3 & sleep 1; flock -n /tmp/repro.lock true; echo "status $?"; wait
+            echo "start time field 22 of /proc/self/stat (Linux: non-zero):"
+            cut -d" " -f22 /proc/self/stat
+          ' 2>&1 | tee -a ci-logs/guest-probe.jsonl
+
+      - name: Time the commands in the guest
+        run: |
+          timeout -k 10 600 ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c '
+            export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
+            export TERMIOS_SPOOL=/tmp/timing/spool TERMIOS_JOBS_CONF=/tmp/timing/jobs.conf
+            rm -rf /tmp/timing && mkdir -m 700 /tmp/timing && printf "pointer_file =\n" > /tmp/timing/jobs.conf
+            t() { s=$(date +%s); "$@" >/dev/null; e=$?; echo "$(( $(date +%s) - s )) s (exit $e): $*"; }
+            t python3 -I -c pass
+            t python3 -I /opt/jobspool/termios-job --version
+            t python3 -I /opt/jobspool/termios-job add -- true
+            t python3 -I /opt/jobspool/termios-jobd --once
+            t python3 -I /opt/jobspool/termios-job list
+            t sh /opt/jobspool/termios-service list
+          ' 2>&1 | tee ci-logs/guest-timing.txt
+
+      - name: Run the tests in the guest
+        run: |
+          set -o pipefail
+          timeout -k 30 4800 ./build-arm64-linux/ish -f alpine-arm64-fakefs /bin/sh -c '
+            export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
+            export JOBSPOOL_TEST_SCALE=6 JOBSPOOL_TEST_JOBS=5
+            cd /opt/jobspool/tests && ./run.sh -v
+          ' 2>&1 | tee ci-logs/guest-tests.txt
+
+      - name: Measure idle CPU in the guest
+        if: always()
+        run: |
+          bash tools/guest/tests/measure_idle.sh ./build-arm64-linux/ish alpine-arm64-fakefs 120 |
+            tee ci-logs/idle-cpu.jsonl
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: job-spool-guest-logs
+          path: ci-logs/
+          if-no-files-found: warn
