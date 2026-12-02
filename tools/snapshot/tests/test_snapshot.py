@@ -1,8 +1,8 @@
-"""Tests for termios-snapshot. Standard library only.
+"""Tests for termios snapshot. Standard library only.
 
     cd tools/snapshot/tests && python3 -m unittest -v test_snapshot
 
-Runs natively and inside the TermiOS guest. Trees are built under TMPDIR,
+Runs natively and inside the Termios guest. Trees are built under TMPDIR,
 which the guest runner points at the guest's own fakefs. TSNAP_REPORT names
 a Markdown file for measurements. TSNAP_KILL_ROUNDS sets how many times the
 interruption tests kill a process (default 4).
@@ -157,10 +157,10 @@ class Base(unittest.TestCase):
         r = subprocess.run([sys.executable, TOOL] + list(args), stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, env=e, cwd=self.home, input=input)
         if ok is True and r.returncode != 0:
-            self.fail("termios-snapshot %s failed (%d):\n%s\n%s" % (
+            self.fail("termios snapshot %s failed (%d):\n%s\n%s" % (
                 " ".join(args), r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")))
         if ok is False and r.returncode == 0:
-            self.fail("termios-snapshot %s succeeded unexpectedly:\n%s" % (" ".join(args), r.stdout.decode()))
+            self.fail("termios snapshot %s succeeded unexpectedly:\n%s" % (" ".join(args), r.stdout.decode()))
         return r
 
     def out(self, *args, **kw):
@@ -591,7 +591,7 @@ def tearDownModule():
     if not REPORT:
         return
     with open(REPORT, "a") as f:
-        f.write("## termios-snapshot measurements\n\n")
+        f.write("## termios snapshot measurements\n\n")
         f.write("Python %s on %s, running as %s.\n\n" % (sys.version.split()[0], os.uname().machine,
                                                         "root" if IS_ROOT else "a user"))
         f.write("| Measurement | Value |\n|---|---|\n")

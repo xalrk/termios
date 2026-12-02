@@ -1,5 +1,5 @@
 #!/bin/sh
-# Find which shell operation hangs (or crawls) inside the TermiOS guest, and
+# Find which shell operation hangs (or crawls) inside the Termios guest, and
 # whether the emulator is spinning or blocked when it does.
 #
 #   guest-hang-repro.sh OUTDIR [SHELL...]

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the snapshot and session-journal tests inside the TermiOS guest (the
+# Run the snapshot and session-journal tests inside the Termios guest (the
 # AArch64 interpreter built for Linux), on the guest's fakefs.
 #
 #   guest-run.sh WORKDIR [STEP...]

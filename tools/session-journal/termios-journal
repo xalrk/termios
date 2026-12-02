@@ -1,8 +1,8 @@
 #!/bin/sh
-# termios-journal: what interactive and unattended sessions were doing, so
+# termios journal: what interactive and unattended sessions were doing, so
 # that work cut off by the app being killed can be understood and resumed.
 #
-# Copyright (C) 2026 the TermiOS contributors. GPLv3 with the additional
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
 # terms in LICENSE.IOS; see LICENSE.md.
 #
 # POSIX sh and awk (BusyBox is enough). The per-prompt half lives in
@@ -24,7 +24,7 @@ nl='
 
 usage() {
     cat <<'EOF'
-usage: termios-journal COMMAND [ARGS]
+usage: termios journal COMMAND [ARGS]
 
   report [SESSION]       what ended sessions were doing (default: unreported ones)
   sessions               list sessions
@@ -44,7 +44,7 @@ EOF
 }
 
 die() {
-    echo "termios-journal: $*" >&2
+    echo "termios journal: $*" >&2
     exit 1
 }
 
@@ -102,7 +102,7 @@ rotate() {
 # Prints "UPTIME BTIME START": seconds since boot, the boot time, and field
 # 22 of /proc/PID/stat (when process PID started, in clock ticks); 0 for what
 # cannot be read. Files under /proc are read with awk, never with the
-# shell's read: BusyBox ash's read polls the file first, and the TermiOS
+# shell's read: BusyBox ash's read polls the file first, and the Termios
 # guest never reports a /proc file as ready, so it blocks for good
 # (workaround; see tools/session-journal/tests/guest-hang-repro.sh).
 proc_info() {
@@ -191,7 +191,7 @@ cmd_start() {
     [ "$boot" != 0 ] || boot=$(boot_marker)
     pstart=$3
     # ash's prompt hook reads /proc/uptime with the shell's read. Where that
-    # blocks (the TermiOS guest, see proc_info), the hook leaves the time out.
+    # blocks (the Termios guest, see proc_info), the hook leaves the time out.
     uptime_ok=
     if [ "$shell" = ash ] && [ -n "$up" ]; then
         timeout 1 sh -c 'read -r x _ </proc/uptime' 2>/dev/null && uptime_ok=1
@@ -371,8 +371,8 @@ report() {
         nw = split(want, wl, " ")
         for (w = 1; w <= nw; w++) {
             sid = wl[w]
-            if (!(sid in t0)) { print "termios-journal: no record of session " sid; continue }
-            print "termios-journal: session " sid " (" shell[sid] ") ended without exiting."
+            if (!(sid in t0)) { print "termios journal: no record of session " sid; continue }
+            print "termios journal: session " sid " (" shell[sid] ") ended without exiting."
             print "  started " clock(t0[sid]) "; last activity " clock(last[sid]) " (" dur(now - last[sid]) " ago)"
             n = ncmd[sid]
             running = ""; rstart = ""; rcwd = ""
@@ -400,7 +400,7 @@ report() {
             if (lastexit != "")
                 print "  the app reported its previous run ended: " lastexit
             if (running != "")
-                print "  to resume: termios-journal resume " sid
+                print "  to resume: termios journal resume " sid
         }
     }'
 }
@@ -581,11 +581,11 @@ cmd_resume() {
         echo "  $cmd"
         [ "$new" = "$cmd" ] || echo "to continue the transfer:"
         echo "  cd $(shell_quote "$cwd") && $new"
-        echo "(termios-journal resume $isid --run runs it)"
+        echo "(termios journal resume $isid --run runs it)"
         return 0
     fi
     cd "$cwd" || die "cannot enter $cwd"
-    echo "termios-journal: running in $cwd: $new" >&2
+    echo "termios journal: running in $cwd: $new" >&2
     exec "${SHELL:-/bin/sh}" -c "$new"
 }
 
@@ -605,14 +605,14 @@ cmd_status() {
             live=$((live + 1))
             echo "live:      ${f##*/}"
         else
-            echo "cut off:   ${f##*/} (not reported yet: termios-journal report)"
+            echo "cut off:   ${f##*/} (not reported yet: termios journal report)"
         fi
     done
     [ "$live" -gt 0 ] || echo "live:      none"
 }
 
 cmd_project() {
-    [ "${1:-}" = init ] || die "usage: termios-journal project init [DIR]"
+    [ "${1:-}" = init ] || die "usage: termios journal project init [DIR]"
     d=${2:-.}
     (umask 077 && mkdir -p "$d/.termios-journal" && : >>"$d/.termios-journal/journal.log") ||
         die "cannot create $d/.termios-journal"

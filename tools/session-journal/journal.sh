@@ -7,7 +7,7 @@
 #   zsh:  ~/.zshrc ends with the same line
 #
 # Records each top-level command (start time, directory, exit status,
-# duration) in the journal kept by termios-journal. Never records output.
+# duration) in the journal kept by termios journal. Never records output.
 # Commands typed with a leading space are recorded as "(private)", and
 # arguments that look like secrets are replaced by "<redacted>".
 #
@@ -17,7 +17,7 @@
 # TERMIOS_JOURNAL_ASH_TEXT=tail makes ash read the last line of its history
 # file at each prompt (off by default: one more process per prompt).
 #
-# Copyright (C) 2026 the TermiOS contributors. GPLv3 with the additional
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
 # terms in LICENSE.IOS; see LICENSE.md.
 # shellcheck shell=sh disable=SC3043,SC3044,SC3045,SC3054,SC3028,SC2034,SC3060,SC3047,SC2154
 
@@ -143,7 +143,7 @@ _tj_findproj() {
 
 _tj_write() {
     printf '%s\n' "$1" >>"$_tj_log"
-    # "termios-journal project init" creates the file with mode 600.
+    # "termios journal project init" creates the file with mode 600.
     if [ -n "$_tj_proj" ] && [ -f "$_tj_proj" ]; then
         printf '%s\n' "$1" >>"$_tj_proj" 2>/dev/null
     fi
@@ -268,7 +268,7 @@ ash)
     # BusyBox ash has no hook before a command, so one record is written at
     # each prompt, after the command, from the prompt's command
     # substitution: a fork with no exec. The time is read from
-    # /proc/uptime (ash has no clock variable); termios-journal converts it
+    # /proc/uptime (ash has no clock variable); termios journal converts it
     # with the session's start record. The text is the last line of the
     # history file, which ash writes before running each command. The last
     # field says whether the history file changed since the previous prompt
@@ -278,8 +278,8 @@ ash)
     _tj_ash_prompt() {
         _tj_s=$?
         _tj_u=
-        # termios-journal start checked that this read returns (it blocks
-        # in the TermiOS guest; then the time is left out).
+        # termios journal start checked that this read returns (it blocks
+        # in the Termios guest; then the time is left out).
         [ -z "$_tj_uptime_ok" ] || read -r _tj_u _tj_x </proc/uptime 2>/dev/null
         _tj_r=
         if [ "${TERMIOS_JOURNAL_ASH_TEXT:-none}" = tail ] && [ -f "$_tj_hist" ]; then

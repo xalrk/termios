@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# termios-snapshot: deduplicated snapshots of directory trees in the guest.
+# termios snapshot: deduplicated snapshots of directory trees in the guest.
 #
-# Copyright (C) 2026 the TermiOS contributors. GPLv3 with the additional
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
 # terms in LICENSE.IOS; see LICENSE.md.
 #
 # Standard library only. Imports are kept few and late because every module
 # costs start-up time under the interpreter. See docs/SNAPSHOTS.md.
-"""usage: termios-snapshot COMMAND [OPTIONS] [ARGS]
+"""usage: termios snapshot COMMAND [OPTIONS] [ARGS]
 
 Commands:
   create [NAME] [PATH...]   snapshot PATHs (default: configured roots, or $HOME)
@@ -23,7 +23,7 @@ Commands:
   gc                        remove unreferenced data and leftovers
   browse NAME DIR           read-only hard-linked view of a snapshot
 
-Run "termios-snapshot COMMAND --help" for the options of one command.
+Run "termios snapshot COMMAND --help" for the options of one command.
 """
 
 import errno
@@ -58,7 +58,7 @@ class Fail(Exception):
 
 
 def warn(msg):
-    sys.stderr.write("termios-snapshot: %s\n" % msg)
+    sys.stderr.write("termios snapshot: %s\n" % msg)
 
 
 def show_path(p):
@@ -607,7 +607,7 @@ def hash_file(path, st, store, stats):
 # --- Create --------------------------------------------------------------------
 
 CREATE_USAGE = """
-usage: termios-snapshot create [NAME] [PATH...] [options]
+usage: termios snapshot create [NAME] [PATH...] [options]
 
 NAME is letters, digits, ".", "_" and "-" (default: the UTC time). A first
 argument that is not a valid name, or contains "/", is a PATH. Without
@@ -898,7 +898,7 @@ def cmd_create(store, cfg, argv):
     store.lock(float(o.get("wait", 30)))
     try:
         if store.restore_journal():
-            raise Fail("an interrupted restore must be finished first: termios-snapshot restore --resume")
+            raise Fail("an interrupted restore must be finished first: termios snapshot restore --resume")
         if name and (os.path.exists(os.path.join(store.snaps, name))):
             raise Fail("a snapshot named %s exists" % name)
         name = name or unique_name(store, default_name())
@@ -1104,7 +1104,7 @@ def git_restore(store, info, paths, dry_run, index, quiet):
 # --- List, show ------------------------------------------------------------------
 
 def cmd_list(store, cfg, argv):
-    o = Opts(argv, flags=("json",), usage="usage: termios-snapshot list [--json]")
+    o = Opts(argv, flags=("json",), usage="usage: termios snapshot list [--json]")
     infos = store.all_infos() if store.exists() else []
     if o.get("json"):
         for i in infos:
@@ -1135,9 +1135,9 @@ def cmd_list(store, cfg, argv):
 
 
 def cmd_show(store, cfg, argv):
-    o = Opts(argv, flags=("files", "json"), usage="usage: termios-snapshot show NAME [--files] [--json]")
+    o = Opts(argv, flags=("files", "json"), usage="usage: termios snapshot show NAME [--files] [--json]")
     if len(o.pos) != 1:
-        raise Fail("usage: termios-snapshot show NAME [--files] [--json]", 2)
+        raise Fail("usage: termios snapshot show NAME [--files] [--json]", 2)
     info = store.info(o.pos[0])
     if o.get("json"):
         print(json.dumps(info, indent=1))
@@ -1174,7 +1174,7 @@ def cmd_show(store, cfg, argv):
 # --- Diff ------------------------------------------------------------------------
 
 DIFF_USAGE = """
-usage: termios-snapshot diff NAME [PATH...] [--quiet] [--checksum] [-z] [--json]
+usage: termios snapshot diff NAME [PATH...] [--quiet] [--checksum] [-z] [--json]
 
 Lists what changed between the snapshot and the current files:
   A added since   D deleted since   M content changed   T type changed
@@ -1328,8 +1328,8 @@ def cmd_diff(store, cfg, argv):
 # --- Restore ---------------------------------------------------------------------
 
 RESTORE_USAGE = """
-usage: termios-snapshot restore NAME [PATH...] [options]
-       termios-snapshot restore --resume | --abandon
+usage: termios snapshot restore NAME [PATH...] [options]
+       termios snapshot restore --resume | --abandon
 
 Puts the snapshot back: whole roots, or only the PATHs given. Files that
 did not exist in the snapshot are deleted (excluded names are left alone).
@@ -1617,7 +1617,7 @@ def cmd_restore(store, cfg, argv):
             safety = journal.get("safety")
         else:
             if journal:
-                raise Fail("restore of %s was interrupted; run termios-snapshot restore --resume "
+                raise Fail("restore of %s was interrupted; run termios snapshot restore --resume "
                            "(or --abandon; safety snapshot: %s)" % (journal["snapshot"], journal.get("safety")))
             if not o.pos:
                 raise Fail(RESTORE_USAGE.strip(), 2)
@@ -1735,9 +1735,9 @@ def gc(store):
 
 def cmd_delete(store, cfg, argv):
     o = Opts(argv, flags=("no-gc", "quiet"), values=("wait",),
-             usage="usage: termios-snapshot delete NAME... [--no-gc]")
+             usage="usage: termios snapshot delete NAME... [--no-gc]")
     if not o.pos:
-        raise Fail("usage: termios-snapshot delete NAME...", 2)
+        raise Fail("usage: termios snapshot delete NAME...", 2)
     store.lock(float(o.get("wait", 30)))
     try:
         for n in o.pos:
@@ -1756,7 +1756,7 @@ def cmd_delete(store, cfg, argv):
 
 
 PRUNE_USAGE = """
-usage: termios-snapshot prune [options]
+usage: termios snapshot prune [options]
 
 Keeps the newest --keep-last snapshots, the newest snapshot of each of the
 last --keep-hourly hours, --keep-daily days and --keep-weekly weeks that
@@ -1879,7 +1879,7 @@ def cmd_prune(store, cfg, argv):
 
 
 def cmd_gc(store, cfg, argv):
-    Opts(argv, usage="usage: termios-snapshot gc")
+    Opts(argv, usage="usage: termios snapshot gc")
     store.lock()
     try:
         removed, freed = gc(store)
@@ -1892,7 +1892,7 @@ def cmd_gc(store, cfg, argv):
 # --- Auto --------------------------------------------------------------------
 
 AUTO_USAGE = """
-usage: termios-snapshot auto [options] [-- COMMAND [ARG...]]
+usage: termios snapshot auto [options] [-- COMMAND [ARG...]]
 
 For unattended use: before a risky command, or periodically from the job
 daemon. Snapshots the configured roots as auto-<time> unless nothing
@@ -1939,7 +1939,7 @@ def auto_snapshot(store, cfg, o):
     store.lock(float(o.get("wait", 300)))
     try:
         if store.restore_journal():
-            raise Fail("an interrupted restore must be finished first: termios-snapshot restore --resume")
+            raise Fail("an interrupted restore must be finished first: termios snapshot restore --resume")
         autos = [i for i in store.all_infos() if i["name"].startswith("auto-")]
         last = autos[-1] if autos else None
         if last and min_interval and time.time() - last["created"] < min_interval:
@@ -1981,7 +1981,7 @@ def auto_snapshot(store, cfg, o):
 # --- Verify, pin, status, browse ---------------------------------------------
 
 def cmd_verify(store, cfg, argv):
-    o = Opts(argv, flags=("quick",), usage="usage: termios-snapshot verify [NAME...] [--quick]")
+    o = Opts(argv, flags=("quick",), usage="usage: termios snapshot verify [NAME...] [--quick]")
     names = o.pos or store.names()
     problems = []
     checked = {}
@@ -2035,7 +2035,7 @@ def cmd_verify(store, cfg, argv):
 
 
 def cmd_pin(store, cfg, argv, on=True):
-    o = Opts(argv, usage="usage: termios-snapshot pin|unpin NAME...")
+    o = Opts(argv, usage="usage: termios snapshot pin|unpin NAME...")
     for n in o.pos:
         store.info(n)
         p = os.path.join(store.snaps, n, "pinned")
@@ -2058,7 +2058,7 @@ def dir_size(path):
 
 
 def cmd_status(store, cfg, argv):
-    o = Opts(argv, flags=("json",), usage="usage: termios-snapshot status [--json]")
+    o = Opts(argv, flags=("json",), usage="usage: termios snapshot status [--json]")
     st = {"store": store.root, "exists": store.exists()}
     if store.exists():
         st["snapshots"] = len(store.names())
@@ -2089,7 +2089,7 @@ def cmd_status(store, cfg, argv):
         print("leftovers:  %s (removed by the next create or gc)" % ", ".join(st["leftovers"]))
     j = st["interrupted_restore"]
     if j:
-        print("interrupted restore of %s (started %s); finish with: termios-snapshot restore --resume" % (
+        print("interrupted restore of %s (started %s); finish with: termios snapshot restore --resume" % (
             j["snapshot"], local(j["started"])))
         if j.get("safety"):
             print("            safety snapshot: %s" % j["safety"])
@@ -2098,7 +2098,7 @@ def cmd_status(store, cfg, argv):
 
 def cmd_browse(store, cfg, argv):
     o = Opts(argv, usage="""
-usage: termios-snapshot browse NAME DIR
+usage: termios snapshot browse NAME DIR
 
 Builds a read-only view of a files snapshot under DIR (DIR/<root path>):
 regular files are hard links to the store's objects when the file is a
@@ -2107,7 +2107,7 @@ its files are read-only and carry the objects' mode and times, not the
 original ones. Remove the view with rm -rf; the snapshot is unaffected.
 """)
     if len(o.pos) != 2:
-        raise Fail("usage: termios-snapshot browse NAME DIR", 2)
+        raise Fail("usage: termios snapshot browse NAME DIR", 2)
     info = store.info(o.pos[0])
     if info["kind"] != "files":
         raise Fail("browse works on files snapshots; for git mode use git show %s" % info["ref"], 2)
@@ -2169,7 +2169,7 @@ def main(argv):
         return 0
     cmd = COMMANDS.get(argv[1])
     if cmd is None:
-        sys.stderr.write("termios-snapshot: unknown command %s\n%s" % (argv[1], __doc__))
+        sys.stderr.write("termios snapshot: unknown command %s\n%s" % (argv[1], __doc__))
         return 2
     try:
         cfg = load_config()

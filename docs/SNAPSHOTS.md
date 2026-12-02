@@ -1,6 +1,6 @@
 # Snapshots
 
-`termios-snapshot` keeps cheap, deduplicated snapshots of chosen directory trees in the guest, so that a bad run of an unattended program can be rolled back. It runs inside the guest and needs nothing from the app. A later [host-level snapshot](#host-level-snapshots-of-the-whole-root) of the whole root filesystem, which only the app can take, is specified at the end of this page.
+`termios snapshot` keeps cheap, deduplicated snapshots of chosen directory trees in the guest, so that a bad run of an unattended program can be rolled back. It runs inside the guest and needs nothing from the app. A later [host-level snapshot](#host-level-snapshots-of-the-whole-root) of the whole root filesystem, which only the app can take, is specified at the end of this page.
 
 ## Install
 
@@ -18,14 +18,14 @@ A snapshot tool has to handle any file name (spaces, newlines, bytes that are no
 ## Quick start
 
 ```sh
-termios-snapshot create                       # snapshot the configured roots, or $HOME
-termios-snapshot create before-upgrade ~/src/app
-termios-snapshot list
-termios-snapshot diff before-upgrade          # what changed since
-termios-snapshot restore before-upgrade --dry-run
-termios-snapshot restore before-upgrade ~/src/app/config   # only one path
-termios-snapshot create --git wip ~/src/app   # git mode, see below
-termios-snapshot auto -- make deploy          # snapshot if anything changed, then run
+termios snapshot create                       # snapshot the configured roots, or $HOME
+termios snapshot create before-upgrade ~/src/app
+termios snapshot list
+termios snapshot diff before-upgrade          # what changed since
+termios snapshot restore before-upgrade --dry-run
+termios snapshot restore before-upgrade ~/src/app/config   # only one path
+termios snapshot create --git wip ~/src/app   # git mode, see below
+termios snapshot auto -- make deploy          # snapshot if anything changed, then run
 ```
 
 ## Commands
@@ -127,7 +127,7 @@ The store therefore copies each new content once into a content-addressed object
 ### Restore
 
 ```sh
-termios-snapshot restore NAME [PATH...] [--dry-run] [--to DIR] [--no-delete] [--no-safety] [--checksum]
+termios snapshot restore NAME [PATH...] [--dry-run] [--to DIR] [--no-delete] [--no-safety] [--checksum]
 ```
 
 - Without `PATH`, every root of the snapshot is restored; with paths, only those entries and what lies below them.
@@ -140,7 +140,7 @@ termios-snapshot restore NAME [PATH...] [--dry-run] [--to DIR] [--no-delete] [--
 ### Git mode
 
 ```sh
-termios-snapshot create --git [NAME] [REPOSITORY]
+termios snapshot create --git [NAME] [REPOSITORY]
 ```
 
 For a git repository, git already stores contents by hash. Git mode copies the repository's index to a temporary file (keeping its stat data, so unchanged files are not hashed again), adds every tracked and untracked, non-ignored file to that copy with `git add -A`, writes the tree, and stores it as a commit under `refs/termios/snapshots/NAME`. Like `git stash`, the commit has the current `HEAD` and a second commit holding the staged index as parents. The user's index, `HEAD`, branches, stash and working tree are not touched, and no hooks run. Commits are made as `termios-snapshot`, so no git identity is needed.
@@ -156,7 +156,7 @@ Git mode does not include ignored files, empty directories, file modes other tha
 ### Automation
 
 ```sh
-termios-snapshot auto [--reason TEXT] [--min-interval SECONDS] [--git] [--no-prune] [-- COMMAND...]
+termios snapshot auto [--reason TEXT] [--min-interval SECONDS] [--git] [--no-prune] [-- COMMAND...]
 ```
 
 `auto` snapshots the configured roots as `auto-TIME`, unless the result is identical to the last `auto-` snapshot of the same roots (then it creates nothing), prunes `auto-*` snapshots with the `auto-` settings, and finally runs `COMMAND` and exits with its status. If the snapshot fails, `COMMAND` does not run unless `--keep-going` is given. It waits up to 300 seconds for a busy store.
@@ -164,7 +164,7 @@ termios-snapshot auto [--reason TEXT] [--min-interval SECONDS] [--git] [--no-pru
 Before a risky step of an unattended program:
 
 ```sh
-termios-snapshot auto --reason "agent run 42" -- ./run-agent.sh
+termios snapshot auto --reason "agent run 42" -- ./run-agent.sh
 ```
 
 Periodically, from the job daemon (`termios-jobd`), as a scheduled job:
@@ -187,7 +187,7 @@ Periodically, from the job daemon (`termios-jobd`), as a scheduled job:
 
 Measured by `tools/snapshot/tests/test_snapshot.py` and the shell-cost probe. Numbers in the guest are from the GitHub `ubuntu-24.04-arm` runner, not a phone.
 
-| Measurement | Native (ubuntu-latest, x86-64) | TermiOS guest (ubuntu-24.04-arm) |
+| Measurement | Native (ubuntu-latest, x86-64) | Termios guest (ubuntu-24.04-arm) |
 |---|---|---|
 | `python3 -c pass` | | 422 ms (271 ms with `-S`) |
 | `create`, a tree of 32 entries and 10 MiB with odd names, links and a sparse file | 0.08 s | 2.9 s |
@@ -203,7 +203,7 @@ Guest figures are from run 46585195007; native ones from run 46592231616. Most o
 
 ## Guest filesystem capabilities
 
-`tools/snapshot/tests/fscaps.py DIR...` probes a filesystem. Results inside the TermiOS guest (command-line runtime on the GitHub `ubuntu-24.04-arm` runner, Alpine 3.24.2 fakefs, running as root). `/root` and `/tmp` gave the same answers; both are stored in the fakefs.
+`tools/snapshot/tests/fscaps.py DIR...` probes a filesystem. Results inside the Termios guest (command-line runtime on the GitHub `ubuntu-24.04-arm` runner, Alpine 3.24.2 fakefs, running as root). `/root` and `/tmp` gave the same answers; both are stored in the fakefs.
 
 | Capability | Result | Detail |
 |---|---|---|
@@ -231,7 +231,7 @@ Guest figures are from run 46585195007; native ones from run 46592231616. Most o
 
 ### Emulator findings
 
-- `flock` with `LOCK_NB` on a file another process holds returns `EPERM` instead of `EWOULDBLOCK`: `realfs_flock` in `fs/real.c` returns the host's `-1` instead of `errno_map()`. Any guest program that checks for `EWOULDBLOCK` treats a busy lock as an error. `termios-snapshot` accepts `EPERM` as "busy". Reproduce in the guest: `python3 -c 'import fcntl,os; a=os.open("/root/l",os.O_RDWR|os.O_CREAT); fcntl.flock(a,fcntl.LOCK_EX); b=os.open("/root/l",os.O_RDWR); fcntl.flock(b,fcntl.LOCK_EX|fcntl.LOCK_NB)'` raises `PermissionError` instead of `BlockingIOError`.
+- `flock` with `LOCK_NB` on a file another process holds returns `EPERM` instead of `EWOULDBLOCK`: `realfs_flock` in `fs/real.c` returns the host's `-1` instead of `errno_map()`. Any guest program that checks for `EWOULDBLOCK` treats a busy lock as an error. `termios snapshot` accepts `EPERM` as "busy". Reproduce in the guest: `python3 -c 'import fcntl,os; a=os.open("/root/l",os.O_RDWR|os.O_CREAT); fcntl.flock(a,fcntl.LOCK_EX); b=os.open("/root/l",os.O_RDWR); fcntl.flock(b,fcntl.LOCK_EX|fcntl.LOCK_NB)'` raises `PermissionError` instead of `BlockingIOError`.
 - `ISH_BIND_MOUNTS` with a host directory that contains the fakefs (for example the repository checkout that holds `alpine-arm64-fakefs`) mounts the directory one level above: `compute_relative_path` in `fs/fake.c` counts one `..` too many when the target is an ancestor of the link's directory. Reproduce: `ISH_BIND_MOUNTS="/mnt/src=$PWD:ro" ./build-arm64-linux/ish -f ./alpine-arm64-fakefs /bin/ls /mnt/src` lists the parent of `$PWD`. The test runner copies the tools to a separate directory instead.
 - `SEEK_DATA`/`SEEK_HOLE`, `O_TMPFILE` and extended attributes are not implemented; nothing in these tools needs them.
 
@@ -245,17 +245,17 @@ The guest cannot snapshot its own root filesystem: the guest sees the fakefs thr
 
 ### Command interface
 
-A new subcommand of the existing guest command, carried over the same channel as the other `termios` subcommands:
+A planned subcommand `snapshot-root` of the `termios` command, carried over the same channel as the other app subcommands. It is not built yet:
 
-```sh
-termios snapshot-root create [NAME] [--reason TEXT]
-termios snapshot-root list [--json]
-termios snapshot-root delete NAME
-termios snapshot-root restore NAME        # takes effect at the next launch of the root
-termios snapshot-root status [--json]     # sizes, pending restore, last error
+```text
+snapshot-root create [NAME] [--reason TEXT]
+snapshot-root list [--json]
+snapshot-root delete NAME
+snapshot-root restore NAME        # takes effect at the next launch of the root
+snapshot-root status [--json]     # sizes, pending restore, last error
 ```
 
-Names follow the rules of `termios-snapshot`. `create` prints the name and the time the guest was paused; `list` shows name, time, reason, entry count and the space only that snapshot holds. The command exits non-zero with a message when the app refuses (low space, a quiesce timeout).
+Names follow the rules of `termios snapshot`. `create` prints the name and the time the guest was paused; `list` shows name, time, reason, entry count and the space only that snapshot holds. The command exits non-zero with a message when the app refuses (low space, a quiesce timeout).
 
 ### Layout
 
@@ -268,7 +268,7 @@ Names follow the rules of `termios-snapshot`. `create` prints the name and the t
 <app container>/root-snapshots/<root>/.pending-restore   NAME, while a restore waits for the next launch
 ```
 
-Snapshots sit outside the root, so the guest cannot see or modify them. Each is created under a temporary name and renamed into place when complete, as in `termios-snapshot`.
+Snapshots sit outside the root, so the guest cannot see or modify them. Each is created under a temporary name and renamed into place when complete, as in `termios snapshot`.
 
 ### Quiescing
 
@@ -292,7 +292,7 @@ The pause must be taken from a host thread that is not a guest thread, and the c
 
 A root cannot be replaced while its guest runs: open files would point into the old tree. Restore is therefore staged:
 
-1. `termios snapshot-root restore NAME` writes `.pending-restore` and asks the user to restart the session (or the app offers a "restart now" button).
+1. `snapshot-root restore NAME` writes `.pending-restore` and asks the user to restart the session (or the app offers a "restart now" button).
 2. At the next launch of that root, before mounting it, the app takes a safety snapshot of the current root (`pre-restore-TIME`, a clone, no quiescing needed because nothing runs), then renames `data/` and `meta.db` aside, clones the snapshot's `data/` and copies its `meta.db` into place, deletes the aside copies, and removes `.pending-restore`. Each step is a rename or a clone into a temporary name, so a kill during it leaves either the old or the new root plus the pending marker, and the next launch repeats the step.
 3. Clones get new inode numbers. The fakefs already detects this: it stores the inode number of `meta.db` in the database and, when it differs at mount, rebuilds the inode mapping from the paths and recreates hard links (`fs/fake-rebuild.c`). The first mount after a restore therefore takes time proportional to the number of files, once.
 
@@ -304,7 +304,7 @@ A clone costs only metadata until files diverge; afterwards every block written 
 
 ### What this gives the guest
 
-`termios-snapshot` remains the tool for project trees and git repositories. Host snapshots cover what it cannot: the whole root including `/usr`, `/etc` and installed packages, taken in about a second with the guest paused, and restored as a unit. `termios-snapshot auto` could call `termios snapshot-root create` first when the app supports it.
+`termios snapshot` remains the tool for project trees and git repositories. Host snapshots cover what it cannot: the whole root including `/usr`, `/etc` and installed packages, taken in about a second with the guest paused, and restored as a unit. `termios snapshot auto` could call `snapshot-root create` first when the app supports it.
 
 ### Checks for the implementation
 
@@ -321,4 +321,4 @@ python3 -m unittest -v test_snapshot
 
 The tests build trees with symlinks (relative, absolute, dangling, to directories), hard links within and across directories, names with spaces, newlines, non-UTF-8 bytes and Unicode, a FIFO, set-user-ID and sticky modes, nanosecond times, a 10 MiB file and a 12 MiB sparse file, and, as root, foreign owners. They check: create, list, show, diff and restore round trips that reproduce every recorded property; partial restores, `--dry-run`, `--no-delete` and `--to`; excludes and `.gitignore`; deduplication across names and snapshots and the chunk-level saving on a large file; `kill -9` of `create` and of `restore` at random points, then consistency, `verify`, `--resume` and the safety snapshot; locking; a damaged object detected by `verify` and refused by `restore`; `browse`; retention by count, time buckets, pins and size; `auto`; and git mode leaving the index, `HEAD`, branch, stash and working tree unchanged. `TSNAP_REPORT` names a Markdown file for measurements, `TSNAP_KILL_ROUNDS` the number of kills per test.
 
-`.github/workflows/snapshot-tests.yml` runs them on `ubuntu-latest` and inside the TermiOS guest on `ubuntu-24.04-arm`: it builds the command-line runtime, creates the Alpine fakefs from the minirootfs pinned in `app/GuestARM64.xcconfig` after checking its SHA-256, installs `python3`, `git`, `bash` and `zsh` with `apk`, and runs `tools/snapshot/tests/guest-run.sh`, which also runs the capability probe and the [session journal](SESSION_JOURNAL.md) tests in the guest.
+`.github/workflows/snapshot-tests.yml` runs them on `ubuntu-latest` and inside the Termios guest on `ubuntu-24.04-arm`: it builds the command-line runtime, creates the Alpine fakefs from the minirootfs pinned in `app/GuestARM64.xcconfig` after checking its SHA-256, installs `python3`, `git`, `bash` and `zsh` with `apk`, and runs `tools/snapshot/tests/guest-run.sh`, which also runs the capability probe and the [session journal](SESSION_JOURNAL.md) tests in the guest.

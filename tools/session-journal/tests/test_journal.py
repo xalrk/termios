@@ -1,4 +1,4 @@
-"""Tests for the session journal (journal.sh and termios-journal).
+"""Tests for the session journal (journal.sh and termios journal).
 
     cd tools/session-journal/tests && python3 -m unittest -v test_journal
 
@@ -182,7 +182,7 @@ class Base(unittest.TestCase):
     def journal(self, *args, ok=True):
         r = subprocess.run([JOURNAL] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
         if ok and r.returncode != 0:
-            self.fail("termios-journal %s: %s %s" % (args, r.stdout.decode(errors="replace"),
+            self.fail("termios journal %s: %s %s" % (args, r.stdout.decode(errors="replace"),
                                                      r.stderr.decode(errors="replace")))
         return r
 
