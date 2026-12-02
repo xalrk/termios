@@ -187,7 +187,7 @@ static void test_defaults(void) {
     CHECK(decide(GUEST_CAP_SSH_SIGN, "", 40).verdict == GUEST_VERDICT_PROMPT);
     // The backstop: many programs at once still stop at its burst.
     for (int i = 0; i < 20; i++) {
-        char id[16];
+        char id[32];
         snprintf(id, sizeof(id), "bus:%d", 100 + i);
         guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", id, true, true, GUEST_ANSWER_ONCE, 50);
     }
@@ -199,7 +199,7 @@ static void test_defaults(void) {
     reset();
     CHECK(guest_policy_set_level(&policy, GUEST_CAP_SSH_SIGN, GUEST_LEVEL_ASK));
     for (int i = 0; i < 9; i++) {
-        char id[24];
+        char id[32];
         snprintf(id, sizeof(id), "exe:/tmp/flood%d", i);
         guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", id, true, true, GUEST_ANSWER_ONCE, 100);
     }
