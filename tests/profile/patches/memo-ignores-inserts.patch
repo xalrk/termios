@@ -1,13 +1,14 @@
 diff --git a/asbestos/asbestos.c b/asbestos/asbestos.c
-index c3edb2e0..a3986b34 100644
+index 69ba4fdd..3df58fd6 100644
 --- a/asbestos/asbestos.c
 +++ b/asbestos/asbestos.c
-@@ -911,9 +911,7 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
-         // Both counts non-zero, possibly from other pages only: rule 6. The
-         // insert counts are raised next to the filter counts, before
+@@ -915,10 +915,7 @@ void asbestos_invalidate_page(struct asbestos *asbestos, page_t page) {
          // compiling is lowered, so the handshake above covers them too.
+         // A memo of this address space implies the table exists (this thread
+         // took the memo after allocating it or seeing it under the lock).
 -        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page) &&
--                atomic_load_explicit(&asbestos->page_inserts[FIBER_PAGE_INSERT_GROUP(page)],
+-                atomic_load_explicit(&__atomic_load_n(&asbestos->page_inserts, __ATOMIC_RELAXED)
+-                                         [FIBER_PAGE_INSERT_GROUP(page)],
 -                                     memory_order_seq_cst) == empty_page_memo.inserts) {
 +        if (empty_page_memo.serial == asbestos->serial && empty_page_memo.page == FIBER_PAGE(page)) {
              PROF_ADD(PROF_DIRTY_PAGE_MEMO, 1);
