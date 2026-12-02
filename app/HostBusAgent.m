@@ -248,13 +248,16 @@ static BOOL remember_host(NSString *fingerprint) {
     NSURL *url = known_hosts_url();
     NSMutableDictionary *hosts = [[NSDictionary dictionaryWithContentsOfURL:url] mutableCopy] ?:
             [NSMutableDictionary dictionary];
-    BOOL seen = [hosts[fingerprint] isKindOfClass:NSDate.class];
+    for (id key in hosts.allKeys) {
+        if (![key isKindOfClass:NSString.class] || ![hosts[key] isKindOfClass:NSDate.class])
+            [hosts removeObjectForKey:key];
+    }
+    BOOL seen = hosts[fingerprint] != nil;
     hosts[fingerprint] = NSDate.date;
     while (hosts.count > MAX_KNOWN_HOSTS) {
         NSString *oldest = nil;
         for (NSString *key in hosts) {
-            id date = hosts[key];
-            if (oldest == nil || ![date isKindOfClass:NSDate.class] || [date compare:hosts[oldest]] == NSOrderedAscending)
+            if (oldest == nil || [(NSDate *) hosts[key] compare:hosts[oldest]] == NSOrderedAscending)
                 oldest = key;
         }
         [hosts removeObjectForKey:oldest];
