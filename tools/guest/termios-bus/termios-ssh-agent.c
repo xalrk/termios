@@ -12,7 +12,13 @@
 // exchange. The shim forwards it as the "session-bind" call, preceded by a
 // host name hint: the first name of the matching line in ~/.ssh/known_hosts
 // or /etc/ssh/ssh_known_hosts (not hashed entries). The host shows the hint as
-// the guest's claim; the host key fingerprint is what it can check.
+// the program's claim; it names a server only from its own pinned host keys.
+//
+// The socket is 0600 in a 0700 directory (XDG_RUNTIME_DIR when it is the
+// user's own private directory, else a new one under TMPDIR or /tmp), so only
+// processes of the user who started the agent can use it, and every one of
+// them can: the host cannot tell which program asked. A refused request is
+// answered with SSH_AGENT_FAILURE, and the host's reason goes to stderr.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -180,6 +186,17 @@ static void serve_client(int client) {
             err = tb_call(&bus, service, method_for(msg[0]), msg, len, TB_F_BINARY,
                     timeout_s * 1000, &reply);
         }
+        if (err < 0 && reply.payload != NULL && reply.hdr.len > 0) {
+            // The host's error JSON: printable ASCII only, one line.
+            char text[512];
+            size_t n = reply.hdr.len < sizeof(text) - 1 ? reply.hdr.len : sizeof(text) - 1;
+            for (size_t i = 0; i < n; i++) {
+                uint8_t c = ((const uint8_t *) reply.payload)[i];
+                text[i] = c >= 0x20 && c < 0x7f ? (char) c : '?';
+            }
+            text[n] = 0;
+            fprintf(stderr, "termios ssh-agent: refused: %s\n", text);
+        }
         if (err == -EPIPE || err == -EPROTO) {
             // The bus connection is unusable; reopen for the next message.
             if (have_bus)
@@ -239,8 +256,14 @@ int main(int argc, char **argv) {
     }
     umask(077);
     if (path == NULL) {
-        const char *tmp = getenv("TMPDIR");
-        snprintf(sock_dir, sizeof(sock_dir), "%s/termios-ssh-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        const char *runtime = getenv("XDG_RUNTIME_DIR"), *tmp = getenv("TMPDIR");
+        struct stat st;
+        const char *base = tmp && *tmp ? tmp : "/tmp";
+        // XDG_RUNTIME_DIR only when it is this user's private directory.
+        if (runtime && *runtime && stat(runtime, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() &&
+                (st.st_mode & 077) == 0)
+            base = runtime;
+        snprintf(sock_dir, sizeof(sock_dir), "%s/termios-ssh-XXXXXX", base);
         if (mkdtemp(sock_dir) == NULL) {
             perror("termios ssh-agent: mkdtemp");
             return 1;
@@ -256,7 +279,8 @@ int main(int argc, char **argv) {
     int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
-    if (lfd < 0 || bind(lfd, (struct sockaddr *) &addr, sizeof(addr)) < 0 || listen(lfd, 16) < 0) {
+    if (lfd < 0 || bind(lfd, (struct sockaddr *) &addr, sizeof(addr)) < 0 || chmod(sock_path, 0600) < 0 ||
+            (sock_dir[0] && chmod(sock_dir, 0700) < 0) || listen(lfd, 16) < 0) {
         perror("termios ssh-agent: socket");
         cleanup();
         return 1;

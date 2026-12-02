@@ -72,12 +72,28 @@ cli() {
     grep -q 'termios bus-build' "$W/err" && pass "dispatcher names the build" || fail "build hint"
     expect_status "agent needs the build" 69 termios-ssh-agent
     mv "$lib.aside" "$lib"
+    # A build from other sources (a Termios update changed them) is not run:
+    # without a compiler the dispatchers say how to rebuild.
+    [ -s "$lib/sources.sha256" ] && pass "the build recorded its sources" || fail "no sources.sha256"
+    cp "$lib/sources.sha256" "$W/stamp"
+    echo stale >"$lib/sources.sha256"
+    expect_status "stale client refused" 69 termios-bus stream test.echo stream
+    grep -q 'older than the sources' "$W/err" && grep -q 'termios bus-build' "$W/err" &&
+        pass "stale build named" || fail "stale hint" "$(cat "$W/err")"
+    expect_status "stale agent refused" 69 termios-ssh-agent
+    expect_status "shell client still answers" 0 termios-bus call test.echo ping '{"s":1}'
+    cp "$W/stamp" "$lib/sources.sha256"
+    expect_status "current client runs" 0 termios-bus list
 }
 
 agent_start() {
     termios-ssh-agent >"$W/agent.env" 2>"$W/agent.err" || { fail "agent start" "$(cat "$W/agent.err")"; return 1; }
     . "$W/agent.env" >/dev/null
     [ -S "$SSH_AUTH_SOCK" ] && pass "agent socket" || { fail "agent socket"; return 1; }
+    # Only the user who started the agent can reach it.
+    [ "$(stat -c %a "$SSH_AUTH_SOCK")" = 600 ] && pass "socket 0600" || fail "socket mode $(stat -c %a "$SSH_AUTH_SOCK")"
+    [ "$(stat -c %a "$(dirname "$SSH_AUTH_SOCK")")" = 700 ] && pass "socket directory 0700" ||
+        fail "directory mode $(stat -c %a "$(dirname "$SSH_AUTH_SOCK")")"
 }
 
 agent() {

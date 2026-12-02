@@ -1,11 +1,21 @@
 #!/bin/sh
 # Termios-managed: the SSH agent shim (docs/HOST_BUS.md). Runs the compiled
-# shim from /usr/local/libexec/termios-bus, building it first when a C
-# compiler is installed.
-bin=/usr/local/libexec/termios-bus/termios-ssh-agent
-if [ ! -x "$bin" ] && command -v cc >/dev/null 2>&1; then
+# shim from /usr/local/libexec/termios-bus only when it was built from the
+# sources this Termios installed (a hash of them is kept beside it), building
+# it first when a C compiler is installed.
+src=/usr/local/src/termios-bus
+lib=/usr/local/libexec/termios-bus
+bin=$lib/termios-ssh-agent
+want=$(cat "$src/termios-bus.c" "$src/termios-ssh-agent.c" "$src/termios_bus.h" 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$lib/sources.sha256" 2>/dev/null)" != "$want" ] && command -v cc >/dev/null 2>&1; then
     termios-bus-build >&2 || true
 fi
-[ -x "$bin" ] && exec "$bin" "$@"
-echo "termios ssh-agent: build it once with: apk add build-base && termios bus-build" >&2
+if [ -x "$bin" ] && [ "$(cat "$lib/sources.sha256" 2>/dev/null)" = "$want" ]; then
+    exec "$bin" "$@"
+fi
+if [ -x "$bin" ]; then
+    echo "termios ssh-agent: the built agent is older than the sources Termios installed; rebuild it with: termios bus-build" >&2
+else
+    echo "termios ssh-agent: build it once with: apk add build-base && termios bus-build" >&2
+fi
 exit 69

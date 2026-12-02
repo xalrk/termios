@@ -1,7 +1,10 @@
 #!/bin/sh
 # Termios-managed: builds the host bus client and the SSH agent shim from the
 # sources the app installs in /usr/local/src/termios-bus, with the guest's own
-# compiler (apk add build-base). Rerun after a Termios update.
+# compiler (apk add build-base), into the root-owned
+# /usr/local/libexec/termios-bus, and records a hash of the sources there; the
+# dispatchers run the programs only while the hash matches the installed
+# sources, so a Termios update that changes them asks for a rebuild.
 set -eu
 src=${TERMIOS_BUS_SRC:-/usr/local/src/termios-bus}
 out=${TERMIOS_BUS_LIBEXEC:-/usr/local/libexec/termios-bus}
@@ -10,8 +13,19 @@ if ! command -v cc >/dev/null 2>&1; then
     exit 69
 fi
 mkdir -p "$out"
+if [ ! -w "$out" ]; then
+    echo "termios bus-build: $out is not writable; run it as root" >&2
+    exit 77
+fi
+hash=$(cat "$src/termios-bus.c" "$src/termios-ssh-agent.c" "$src/termios_bus.h" | sha256sum | cut -d' ' -f1)
+rm -f "$out/sources.sha256"
 for p in termios-bus termios-ssh-agent; do
     cc -O2 -Wall -I"$src" -o "$out/$p.new" "$src/$p.c"
+    chmod 755 "$out/$p.new"
     mv "$out/$p.new" "$out/$p"
 done
+chmod 755 "$out"
+printf '%s\n' "$hash" > "$out/sources.sha256.new"
+chmod 644 "$out/sources.sha256.new"
+mv "$out/sources.sha256.new" "$out/sources.sha256"
 echo "termios bus-build: built $out/termios-bus and $out/termios-ssh-agent"
