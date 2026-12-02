@@ -12,6 +12,16 @@ from helpers import SERVICE, SpoolTest, read_text, scaled
 SH = os.environ.get("JOBSPOOL_TEST_SH", "/bin/sh")
 
 
+def gone(pid):
+    """The process has exited: no /proc entry, or a zombie. Under the guest,
+    reading the stat file of a process that just exited fails with ESRCH."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
 class Service(SpoolTest):
     def setUp(self):
         SpoolTest.setUp(self)
@@ -185,9 +195,7 @@ class Service(SpoolTest):
         child = self.pid_of("crashy", "child")
         os.kill(spid, 9)
         os.kill(child, 9)
-        self.wait_until(lambda: not os.path.exists("/proc/%d" % spid) or
-                        open("/proc/%d/stat" % spid).read().rsplit(")", 1)[1].split()[0] == "Z",
-                        scaled(10), "supervisor survived SIGKILL")
+        self.wait_until(lambda: gone(spid), scaled(10), "supervisor survived SIGKILL")
         os.mkdir(os.path.join(self.sdir("crashy"), "lock"))
         with open(os.path.join(self.sdir("crashy"), "lock", "pid"), "w") as f:
             f.write("%d\n" % os.getpid())
