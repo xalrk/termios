@@ -1224,6 +1224,7 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     // Use persistent frame from TLB (avoids malloc/free + ret_cache zeroing)
     struct fiber_frame *frame = tlb->frame;
     if (frame == NULL) {
+        PROF_ADD(PROF_DISPATCH_THREADS, 1);
         frame = calloc(1, sizeof(struct fiber_frame));
         if (frame == NULL) {
             read_wrunlock(&asbestos->jetsam_lock);
@@ -1275,8 +1276,17 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
         ARM64_BLOCK_STAT_INC(arm64_block_stats_entries);
         if (block == NULL || block->addr != ip) {
             ARM64_BLOCK_STAT_INC(arm64_block_stats_cache_misses);
+            PROF_ADD(PROF_CACHE_MISS, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            uint64_t miss_start = prof_now_ns();
+#endif
             lock(&asbestos->lock);
             block = fiber_lookup(asbestos, ip);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_add(PROF_CACHE_MISS_LOOKUP_NS, prof_now_ns() - miss_start);
+            if (block != NULL)
+                prof_add(PROF_CACHE_MISS_FOUND, 1);
+#endif
             if (block == NULL) {
                 atomic_store_explicit(&asbestos->compiling_page, FIBER_PAGE(PAGE(ip)) + 1, memory_order_seq_cst);
                 atomic_fetch_add_explicit(&asbestos->compiling, 1, memory_order_seq_cst);

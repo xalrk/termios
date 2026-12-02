@@ -34,6 +34,14 @@ enum prof_counter {
     PROF_CACHE_RESET_GEN,
     PROF_CACHE_RESET_MEM_CHANGES,
     PROF_CACHE_RESET_CRASH,
+    // C-dispatcher block-cache misses, those that found the block already in
+    // the global hash (a refill after a wipe or a collision), and the time
+    // from asking for asbestos->lock to the end of that lookup.
+    PROF_CACHE_MISS,
+    PROF_CACHE_MISS_FOUND,
+    PROF_CACHE_MISS_LOOKUP_NS,
+    // Threads that ran guest code (first dispatcher frame per TLB).
+    PROF_DISPATCH_THREADS,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,
