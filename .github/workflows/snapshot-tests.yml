@@ -9,7 +9,11 @@ on:
         default: packages snapshot journal repeat probe
   push:
     branches:
-      - feature/snapshots
+      - integration
+    paths:
+      - 'tools/snapshot/**'
+      - 'tools/session-journal/**'
+      - '.github/workflows/snapshot-tests.yml'
 
 permissions:
   contents: read
@@ -98,7 +102,7 @@ jobs:
           retention-days: 14
 
   guest:
-    name: Inside the TermiOS guest (ubuntu-24.04-arm)
+    name: Inside the Termios guest (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -140,7 +144,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## Inside the TermiOS guest (ubuntu-24.04-arm)"
+            echo "## Inside the Termios guest (ubuntu-24.04-arm)"
             for f in fscaps shellcost snapshot-report journal-report repeat-report; do
               if [ -f "$RUNNER_TEMP/guest/out/$f.md" ]; then echo; cat "$RUNNER_TEMP/guest/out/$f.md"; fi
             done
