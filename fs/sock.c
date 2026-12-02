@@ -539,6 +539,10 @@ static int sockaddr_read(addr_t sockaddr_addr, void *sockaddr, uint_t *sockaddr_
 }
 
 static int sockaddr_write(addr_t sockaddr_addr, void *sockaddr, uint_t buffer_len, uint_t *sockaddr_len) {
+    // No address was returned (a connected stream socket): the buffer was
+    // never written, so nothing in it may be read or copied.
+    if (*sockaddr_len == 0)
+        return 0;
     struct sockaddr *real_addr = sockaddr;
     struct sockaddr_ *fake_addr = sockaddr;
     fake_addr->family = sock_family_from_real(real_addr->sa_family);
@@ -1260,9 +1264,13 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         return _EFAULT;
     dword_t buffer_len = value_len;
 
+    // Zeroed, so that bytes a host option does not fill are never heap
+    // contents; no option is longer than this bound.
+    if (buffer_len > 65536)
+        buffer_len = 65536;
     char *value = NULL;
     if (buffer_len != 0) {
-        value = malloc(buffer_len);
+        value = calloc(1, buffer_len);
         if (value == NULL)
             return _ENOMEM;
     }
@@ -1380,7 +1388,7 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             goto out;
         }
 
-        socklen_t real_value_len = value_len;
+        socklen_t real_value_len = buffer_len;
         int err = getsockopt(sock->real_fd, real_level, real_opt, value, &real_value_len);
         if (err < 0) {
             ret = errno_map();

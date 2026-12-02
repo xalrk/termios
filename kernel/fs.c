@@ -155,7 +155,13 @@ dword_t sys_readlinkat(fd_t at_f, addr_t path_addr, addr_t buf_addr, dword_t buf
     struct fd *at = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
-    char buf[bufsize];
+    if ((int_t) bufsize <= 0)
+        return _EINVAL;
+    // A link target is at most a path: a larger buffer needs no more room
+    // (and a guest-chosen size must not size a stack array).
+    if (bufsize > MAX_PATH)
+        bufsize = MAX_PATH;
+    char buf[MAX_PATH];
     ssize_t size = generic_readlinkat(at, path, buf, bufsize);
     if (size >= 0) {
         STRACE(" \"%.*s\"", size, buf);
@@ -298,6 +304,11 @@ static ssize_t fd_read_buf(struct fd *fd, void *buf, size_t size) {
     return res;
 }
 
+// Linux's limits: at most UIO_MAXIOV elements, and one call transfers at
+// most MAX_RW_COUNT bytes (a longer request is shortened, not refused).
+#define UIO_MAXIOV_ 1024
+#define MAX_RW_COUNT_ 0x7ffff000u
+
 // read() and write() hold a reference to the open file for the whole call,
 // as Linux does: another thread may close the descriptor while this one is
 // blocked in it, and the object must outlive the call.
@@ -312,7 +323,9 @@ static ssize_t sys_read_buf(fd_t fd_no, void *buf, size_t size) {
 
 dword_t sys_read(fd_t fd_no, addr_t buf_addr, dword_t size) {
     STRACE("read(%d, 0x%x, %d)", fd_no, buf_addr, size);
-    char *buf = (char *) malloc(size);
+    if (size > MAX_RW_COUNT_)
+        size = MAX_RW_COUNT_;
+    char *buf = (char *) malloc(size ? size : 1);
     if (buf == NULL)
         return _ENOMEM;
     int_t res = sys_read_buf(fd_no, buf, size);
@@ -380,6 +393,8 @@ out:
 // by the inefficiency of the emulator.
 
 static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
+    if (iovec_count > UIO_MAXIOV_)
+        return ERR_PTR(_EINVAL);
 #ifdef GUEST_ARM64
     // ARM64 uses 64-bit iovec structure (16 bytes per entry)
     // We read the 64-bit version and convert to 32-bit for internal use
@@ -399,8 +414,15 @@ static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
         return ERR_PTR(_ENOMEM);
     }
     for (unsigned i = 0; i < iovec_count; i++) {
+        // A length that is negative as ssize_t is EINVAL; others are bounded
+        // by MAX_RW_COUNT rather than truncated to 32 bits.
+        if ((int64_t) iovec64[i].len < 0) {
+            free(iovec64);
+            free(iovec);
+            return ERR_PTR(_EINVAL);
+        }
         iovec[i].base = (addr_t)iovec64[i].base;
-        iovec[i].len = (uint_t)iovec64[i].len;
+        iovec[i].len = iovec64[i].len > MAX_RW_COUNT_ ? MAX_RW_COUNT_ : (uint_t)iovec64[i].len;
     }
     free(iovec64);
     return iovec;
@@ -417,11 +439,33 @@ static struct iovec_ *read_iovec(addr_t iovec_addr, unsigned iovec_count) {
 #endif
 }
 
+// The bytes one call transfers: the sum of the lengths, at most MAX_RW_COUNT.
 static ssize_t iovec_size(struct iovec_ *iovec, unsigned iovec_count) {
     size_t size = 0;
-    for (unsigned i = 0; i < iovec_count; i++)
+    for (unsigned i = 0; i < iovec_count; i++) {
         size += iovec[i].len;
+        if (size >= MAX_RW_COUNT_)
+            return MAX_RW_COUNT_;
+    }
     return size;
+}
+
+// Copies the res bytes a read returned into the guest's vector, element by
+// element in order, and nothing beyond them: the rest of the host buffer was
+// never written and holds whatever the heap held before.
+static ssize_t copy_read_to_iovec(struct iovec_ *iovec, unsigned iovec_count, const char *buf, ssize_t res) {
+    size_t offset = 0;
+    for (unsigned i = 0; i < iovec_count && offset < (size_t) res; i++) {
+        size_t chunk = iovec[i].len;
+        if (chunk > (size_t) res - offset)
+            chunk = (size_t) res - offset;
+        size_t print_size = chunk > 100 ? 100 : chunk;
+        STRACE(" {\"%.*s\", %u}", (int) print_size, buf + offset, iovec[i].len);
+        if (chunk > 0 && user_write(iovec[i].base, buf + offset, chunk))
+            return _EFAULT;
+        offset += chunk;
+    }
+    return res;
 }
 
 dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count) {
@@ -430,29 +474,15 @@ dword_t sys_readv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count) {
     if (IS_ERR(iovec))
         return PTR_ERR(iovec);
     size_t io_size = iovec_size(iovec, iovec_count);
-    char *buf = malloc(io_size);
+    char *buf = malloc(io_size ? io_size : 1);
     if (buf == NULL) {
         free(iovec);
         return _ENOMEM;
     }
     ssize_t res = sys_read_buf(fd_no, buf, io_size);
-    if (res < 0)
-        goto error;
+    if (res > 0)
+        res = copy_read_to_iovec(iovec, iovec_count, buf, res);
 
-    size_t offset = 0;
-    for (unsigned i = 0; i < iovec_count; i++) {
-        size_t print_size = iovec[i].len;
-        if (print_size > 100) print_size = 100;
-        STRACE(" {\"%.*s\", %u}", print_size, buf + offset, iovec[i].len);
-
-        if (user_write(iovec[i].base, buf + offset, iovec[i].len)) {
-            res = _EFAULT;
-            goto error;
-        }
-        offset += iovec[i].len;
-    }
-
-error:
     free(buf);
     free(iovec);
     return res;
@@ -565,7 +595,11 @@ dword_t sys_pread(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
         fd_close(fd);
         return _EBADF;
     }
-    char *buf = malloc(size+1);
+    // size + 1 below must not wrap to 0 (a 4 GiB request allocated 0 bytes
+    // and read 4 GiB into them).
+    if (size > MAX_RW_COUNT_)
+        size = MAX_RW_COUNT_;
+    char *buf = malloc((size_t) size + 1);
     if (buf == NULL) {
         fd_close(fd);
         return _ENOMEM;
@@ -612,7 +646,11 @@ dword_t sys_pwrite(fd_t f, addr_t buf_addr, dword_t size, off_t_ off) {
         fd_close(fd);
         return _EBADF;
     }
-    char *buf = malloc(size+1);
+    // size + 1 below must not wrap to 0 (a 4 GiB request allocated 0 bytes
+    // and read 4 GiB into them).
+    if (size > MAX_RW_COUNT_)
+        size = MAX_RW_COUNT_;
+    char *buf = malloc((size_t) size + 1);
     if (buf == NULL) {
         fd_close(fd);
         return _ENOMEM;
@@ -755,17 +793,7 @@ dword_t sys_preadv(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ of
     if (res > 0 && fsnotify_active())
         fsnotify_fd_event(fd, IN_ACCESS_);
 
-    size_t offset = 0;
-    for (unsigned i = 0; i < iovec_count && offset < (size_t)res; i++) {
-        size_t chunk = iovec[i].len;
-        if (chunk > (size_t)res - offset)
-            chunk = (size_t)res - offset;
-        if (user_write(iovec[i].base, buf + offset, chunk)) {
-            res = _EFAULT;
-            goto out;
-        }
-        offset += chunk;
-    }
+    res = copy_read_to_iovec(iovec, iovec_count, buf, res);
 out:
     free(buf);
     free(iovec);
