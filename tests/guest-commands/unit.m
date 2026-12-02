@@ -760,6 +760,47 @@ static void test_image_options(void) {
             guest_image_safe_properties(@{}, false)[@"{Exif}"] == nil, "image metadata: malformed or empty input");
 }
 
+// termios diff: bytes that are not UTF-8, the JSON in the page, and the page.
+static void test_diff_page(void) {
+    const unsigned char mixed[] = {'a', 0xff, 'b', 0xc3, 0xa9, 0xe2, 0x82, 'c', 0xed, 0xa0, 0x80, 0xf0, 0x9f, 0x99, 0x82};
+    NSString *text = guest_utf8_lossy([NSData dataWithBytes:mixed length:sizeof(mixed)]);
+    check([text isEqualToString:@"a�bé��c���\U0001F642"],
+            "diff: invalid UTF-8 bytes become U+FFFD, valid characters stay");
+    check([guest_utf8_lossy([@"plain" dataUsingEncoding:NSUTF8StringEncoding]) isEqualToString:@"plain"] &&
+            [guest_utf8_lossy([NSData data]) isEqualToString:@""], "diff: valid UTF-8 and empty input");
+    const unichar separators[] = {0x2028, 0x2029};
+    NSString *hostile = [NSString stringWithFormat:@"</script><script>alert(1)</script><!-- & %@",
+            [NSString stringWithCharacters:separators length:2]];
+    NSString *json = guest_json_for_html(@{@"diff": hostile});
+    check(json != nil && [json rangeOfString:@"<"].location == NSNotFound && [json rangeOfString:@">"].location == NSNotFound &&
+            [json rangeOfString:@"&"].location == NSNotFound &&
+            [json rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0x2028, 2)]].location == NSNotFound,
+            "diff: no markup characters or line separators in the JSON");
+    NSDictionary *back = json != nil ? [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+            options:0 error:nil] : nil;
+    check([back[@"diff"] isEqualToString:hostile], "diff: the escaped JSON reads back the same");
+    check(guest_json_for_html(@{@"x": [NSDate date]}) == nil, "diff: what JSON cannot hold is refused");
+
+    NSString *nonce = @"QUJDREVGR0hJSktMTU5PUA==";
+    NSString *page = guest_diff_page(@"var x = 1;", hostile, true, @{@"dark": @YES}, nonce);
+    check(page != nil && [page containsString:@"script-src 'nonce-QUJDREVGR0hJSktMTU5PUA=='"] &&
+            [page containsString:@"default-src 'none'"] && [page containsString:@"<script nonce=\"QUJDREVGR0hJSktMTU5PUA==\">var x = 1;"] &&
+            [page containsString:@"\"truncated\":true"], "diff: the page carries the policy, the nonce and the data");
+    NSRange data = [page rangeOfString:@"id=\"termios-diff-data\">"];
+    NSRange end = data.location != NSNotFound ? [page rangeOfString:@"</script>" options:0
+            range:NSMakeRange(NSMaxRange(data), page.length - NSMaxRange(data))] : NSMakeRange(NSNotFound, 0);
+    NSString *block = end.location != NSNotFound ? [page substringWithRange:NSMakeRange(NSMaxRange(data),
+            end.location - NSMaxRange(data))] : @"<";
+    check([block rangeOfString:@"<"].location == NSNotFound && [block containsString:@"alert(1)"],
+            "diff: the data block holds the whole diff and ends where the page ends it");
+    check(guest_diff_page(@"x = '</SCRIPT>'", @"", false, nil, nonce) == nil &&
+            guest_diff_page(@"x = '<!--'", @"", false, nil, nonce) == nil,
+            "diff: a script that could end its element is refused");
+    check(guest_diff_page(@"x", @"", false, nil, @"short") == nil &&
+            guest_diff_page(@"x", @"", false, nil, @"QUJDREVGR0hJSktMTU5P\"><x") == nil,
+            "diff: a nonce must be long base64 text");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -779,6 +820,7 @@ int main(void) {
         test_secret_store();
         test_image_options();
         test_clipboard_types();
+        test_diff_page();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

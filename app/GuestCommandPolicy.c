@@ -44,6 +44,8 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("haptic", GUEST_CAP_HAPTIC),
     HANDLER("shortcut", NULL),
     HANDLER("preview", NULL),
+    // A sheet of the diff text the command was given, like a local preview.
+    DISPATCH("diff", GUEST_CAP_PREVIEW_LOOPBACK),
     HANDLER("install-ipa", NULL),
     ACTIONS("web", web_actions),
     DISPATCH("pick", GUEST_CAP_PHOTOS),

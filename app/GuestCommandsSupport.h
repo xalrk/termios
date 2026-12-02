@@ -53,6 +53,7 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
 int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_clipboard_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 // Image conversion (GuestMedia.m), for termios pick, termios convert-image
 // and photos shared to Termios. Returns the new file's bytes and sets
 // *written to the format written (KEEP: the source's own); nil with *error

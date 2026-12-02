@@ -89,7 +89,7 @@ The subcommands are described on one page per area:
 | [Links, sharing and other apps](guest-commands/links.md) | `open`, `xdg-open`, `share`, `open-in`, `shortcut`, `install-ipa` |
 | [Notifications, keep-alive and downloads](guest-commands/notifications.md) | `notify`, `keepalive`, `download` |
 | [Dialogs, speech and haptics](guest-commands/dialogs.md) | `dialog`, `say`, `haptic` |
-| [Web preview, web driver and file server](guest-commands/web.md) | `preview`, `web`, `serve` |
+| [Web preview, diff view, web driver and file server](guest-commands/web.md) | `preview`, `diff`, `web`, `serve` |
 | [Photos, camera, contacts, scanning and audio](guest-commands/media.md) | `pick`, `convert-image`, `camera`, `contacts`, `scan`, `ocr`, `barcode`, `record`, `listen`, `voices` |
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
@@ -140,6 +140,10 @@ Run a Shortcut and print its result. See [the termios shortcut section](guest-co
 ## termios preview
 
 Show a web page, with snapshot, script and console capture. See [the termios preview section](guest-commands/web.md#termios-preview).
+
+## termios diff
+
+Show git diff, or a diff on stdin, in a view made for the phone. See [the termios diff section](guest-commands/web.md#termios-diff).
 
 ## termios web
 

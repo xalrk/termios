@@ -84,7 +84,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"scan": @1, @"ocr": @1, @"barcode": @1, @"record": @2, @"listen": @2, @"voices": @1, @"torch": @1,
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
-        @"quicklook": @1, @"permissions": @1, @"convert-image": @1,
+        @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1,
     };
 }
 
@@ -116,6 +116,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
                 @"--headless", @"--persistent", @"--viewport", @"--user-agent", @"-T"],
         @"pick": @[@"-v", @"-a", @"-n", @"-T", @"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
         @"convert-image": @[@"--jpeg", @"--png", @"--max-edge", @"--strip-location", @"--"],
+        @"diff": @[@"-", @"stdin"],
         @"camera": @[@"-c", @"-T", @"--"],
         @"contacts": @[@"-m", @"-T", @"--"],
         @"scan": @[@"-T", @"--"],
@@ -178,6 +179,7 @@ static const struct {
     {"haptic", guest_haptic_main, "play a haptic pattern"},
     {"shortcut", guest_shortcut_main, "run a Shortcut and print its result"},
     {"preview", guest_preview_main, "show a web page, with snapshot, script and console capture"},
+    {"diff", guest_diff_main, "show git diff, or a diff on stdin, in a view made for the phone"},
     {"install-ipa", guest_install_ipa_main, "hand an app package to an installer app"},
     {"serve", guest_serve_main, "serve a guest directory over HTTP on 127.0.0.1"},
     {"clipboard", guest_clipboard_main, "print or replace the clipboard's text or image (get|set|types)"},
@@ -251,6 +253,7 @@ static const struct guest_command guest_commands[] = {
     {"termios-haptic", guest_haptic_main},
     {"termios-shortcut", guest_shortcut_main},
     {"termios-preview", guest_preview_main},
+    {"termios-diff", guest_diff_main},
     {"termios-install-ipa", guest_install_ipa_main},
 };
 
@@ -289,7 +292,9 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 // from TermiosDispatch.h, which runs as an ordinary guest process.
 static bool termios_accept(void *context, const char *first) {
     (void) context;
-    if (first == NULL)
+    // termios diff runs git in the guest first; the script hands the output
+    // to termios-diff.
+    if (first == NULL || strcmp(first, "diff") == 0)
         return false;
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
         if (strcmp(first, subcommands[i].name) == 0)

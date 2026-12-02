@@ -1,6 +1,7 @@
 #!/bin/sh
 # Terminal tests that need no device: key sequences (C), bridge helpers
-# (node) and the bridge in headless Chromium (skipped without a browser).
+# (node), the bridge and the termios diff page in headless Chromium (skipped
+# without a browser).
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -24,7 +25,8 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iapp -o "$out" tests/terminal/colors_t
 node tools/xterm-classic/build.js --check
 sh tests/terminal/clipboard_test.sh
 sh tests/terminal/profile_test.sh
-node --test tests/terminal/bridge.test.js
+node --test tests/terminal/bridge.test.js tests/terminal/diff_view.test.js
+node tests/terminal/diff_view_browser.js "$@"
 
 if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
     node tests/terminal/browser-test.js "$@"

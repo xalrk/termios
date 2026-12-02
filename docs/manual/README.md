@@ -43,7 +43,7 @@ which derives from [iSH](https://ish.app/).
 | [The Linux system](linux.md) | Alpine, installing packages with `apk`, what is slow, where files live, disk space, networking. |
 | [Files in and out](files.md) | Folders from the Files app, the Inbox, exporting, Quick Look, sharing, the clipboard. |
 | [Keeping work alive](background.md) | Keep-alive modes, busy jobs, what iOS does in the background, notifications and questions on the lock screen. |
-| [Phone features from the command line](phone-features.md) | The `termios` subcommands grouped by task, with an example each. |
+| [Phone features from the command line](phone-features.md) | The `termios` subcommands grouped by task, with an example each, and working with an agent program on the phone. |
 | [Web apps and iOS apps](web-and-apps.md) | Serving and testing web pages, the web driver, building small iOS apps in the guest. |
 | [Permissions and safe mode](permissions.md) | What Linux programs may do, the consent prompt, the activity list, safe mode. |
 | [Self-test and troubleshooting](troubleshooting.md) | The self-test, what to do when something fails, limits and known problems. |

@@ -1,4 +1,4 @@
-# Web preview, web driver and file server
+# Web preview, diff view, web driver and file server
 
 Part of the [guest commands](../GUEST_COMMANDS.md), where the shared conventions,
 exit statuses and cancellation rules are described.
@@ -73,6 +73,50 @@ out, and 6 when another sheet is open.
 python3 -m http.server 8000 &
 termios preview -c -w 2 -e 'document.querySelectorAll("a").length' -s page.png http://127.0.0.1:8000/
 ```
+
+## termios diff
+
+```sh
+termios diff [GIT-DIFF-ARGUMENTS...]
+termios diff - < FILE.diff
+git diff --cached | termios diff -
+```
+
+Shows a diff in a sheet made for a phone screen. With git arguments (or
+none) it runs `git --no-pager diff --no-color --no-ext-diff` with them in the
+guest, as the user's own program, and shows the output; `termios diff -`, or
+the program `termios-diff`, reads a unified diff from stdin instead, from
+`git diff`, `git show`, `diff -u` or `diff -ru`. The command waits until
+the sheet is closed.
+
+The view lists the files with their added and removed line counts as jump
+buttons, then each file under a header that folds it away when tapped.
+Changed lines are coloured with the terminal theme's red and green, with
+the changed words inside them marked; runs of more than eight unchanged lines
+show their first and last three, and a tap shows the rest. When the screen
+is at least 700 points wide (landscape, iPad), **Side by side** shows the old
+and new text in two columns. Renames, copies, mode changes, new, deleted and
+binary files are labelled; binary contents are not shown. The colours follow
+the current theme and accent.
+
+Large diffs stay responsive: files are drawn as they scroll near, a file of
+more than 3000 lines, and every file after the first 20,000 lines, waits for
+a **Show this file** tap, and a line longer than 4000 characters is cut for
+display. Input beyond 16 MiB is cut at a line end, and the view says so.
+
+The page holds the diff as data and shows every part of it as text: a
+Content-Security-Policy allows only the view's own script and style, and no
+network, images, frames, forms or navigation, so nothing in a diff can run or
+load. Bytes that are not UTF-8 are shown as U+FFFD.
+
+| Status | Meaning |
+|---|---|
+| 0 | Shown and closed, or no changes (`termios diff: no changes` on stderr). |
+| 1 | The view could not be shown. With `--exit-code`, 1 also means differences, as in git. |
+| 2 | Usage error. |
+| 5 | Denied by the permission policy (`preview.local`). |
+| 127 | `git` is not installed (`apk add git`). |
+| other | git's own failure status, such as 128 outside a repository. |
 
 ## termios web
 

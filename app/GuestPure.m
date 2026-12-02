@@ -774,6 +774,78 @@ NSString *guest_image_magic(const unsigned char *b, size_t n) {
     return nil;
 }
 
+// --- termios diff ---
+
+NSString *guest_utf8_lossy(NSData *data) {
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (text != nil)
+        return text;
+    const unsigned char *b = data.bytes;
+    size_t n = data.length;
+    NSMutableData *clean = [NSMutableData dataWithCapacity:n + 16];
+    static const unsigned char replacement[] = {0xef, 0xbf, 0xbd};
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = b[i];
+        size_t length = c < 0x80 ? 1 : (c >= 0xc2 && c <= 0xdf) ? 2 : (c >= 0xe0 && c <= 0xef) ? 3 :
+                (c >= 0xf0 && c <= 0xf4) ? 4 : 0;
+        bool valid = length > 0 && i + length <= n;
+        for (size_t k = 1; valid && k < length; k++)
+            valid = (b[i + k] & 0xc0) == 0x80;
+        // Overlong forms, surrogates and code points above U+10FFFF.
+        if (valid && length == 3)
+            valid = !(c == 0xe0 && b[i + 1] < 0xa0) && !(c == 0xed && b[i + 1] >= 0xa0);
+        if (valid && length == 4)
+            valid = !(c == 0xf0 && b[i + 1] < 0x90) && !(c == 0xf4 && b[i + 1] >= 0x90);
+        if (valid) {
+            [clean appendBytes:b + i length:length];
+            i += length;
+        } else {
+            [clean appendBytes:replacement length:sizeof(replacement)];
+            i++;
+        }
+    }
+    return [[NSString alloc] initWithData:clean encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+NSString *guest_json_for_html(id object) {
+    if (![NSJSONSerialization isValidJSONObject:object])
+        return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+    NSString *json = data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (json == nil)
+        return nil;
+    // Each of these appears in JSON only inside strings, where an escape
+    // means the same character.
+    NSString *safe = json;
+    static const unichar escaped[] = {'<', '>', '&', 0x2028, 0x2029};
+    for (size_t i = 0; i < sizeof(escaped) / sizeof(escaped[0]); i++) {
+        safe = [safe stringByReplacingOccurrencesOfString:[NSString stringWithCharacters:&escaped[i] length:1]
+                withString:[NSString stringWithFormat:@"\\u%04x", escaped[i]]];
+    }
+    return safe;
+}
+
+NSString *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce) {
+    NSCharacterSet *base64 = [NSCharacterSet characterSetWithCharactersInString:
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="];
+    if (script == nil || nonce.length < 16 || [nonce rangeOfCharacterFromSet:base64.invertedSet].location != NSNotFound ||
+            [script rangeOfString:@"</script" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [script rangeOfString:@"<!--"].location != NSNotFound)
+        return nil;
+    NSString *data = guest_json_for_html(@{@"diff": diff ?: @"", @"truncated": @(truncated), @"theme": theme ?: @{}});
+    if (data == nil)
+        return nil;
+    return [NSString stringWithFormat:@"<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-%@'; "
+            "style-src 'nonce-%@'; img-src 'none'; base-uri 'none'; form-action 'none'\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
+            "<title>Diff</title>\n</head><body>\n"
+            "<script type=\"application/json\" id=\"termios-diff-data\">%@</script>\n"
+            "<script nonce=\"%@\">%@\nTermiosDiff.start(document);</script>\n</body></html>\n",
+            nonce, nonce, data, nonce, script];
+}
+
 // --- termios secret set ---
 
 int32_t guest_secret_store(int32_t (^add)(void), int32_t (^update)(void)) {

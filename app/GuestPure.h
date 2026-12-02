@@ -178,4 +178,19 @@ NSArray<NSString *> *guest_clipboard_types(bool has_text, bool has_image);
 // WebP, HEIC/HEIF/AVIF) as a MIME type, or nil.
 NSString *guest_image_magic(const unsigned char *bytes, size_t length);
 
+// --- termios diff ---
+
+// Text from bytes that need not be UTF-8: each invalid byte becomes U+FFFD.
+NSString *guest_utf8_lossy(NSData *data);
+// JSON to put inside an HTML data block: '<', '>', '&', U+2028 and U+2029
+// become \u escapes, so the text can neither end the block nor be read as
+// markup. nil when the object cannot be encoded.
+NSString *guest_json_for_html(id object);
+// The page of the diff view: a Content-Security-Policy that allows only the
+// inline script and style carrying nonce (no network, images, frames or
+// forms), the diff, truncated flag and theme as a JSON data block, then
+// script (app/GuestDiffView.js), which must not contain "</script". nil when
+// the script does or nonce is not base64 text.
+NSString *guest_diff_page(NSString *script, NSString *diff, bool truncated, NSDictionary *theme, NSString *nonce);
+
 #endif

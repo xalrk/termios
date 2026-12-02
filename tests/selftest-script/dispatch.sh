@@ -103,6 +103,52 @@ out_lacks "help lists a shadowed program once" "$WORK/other/termios-args"
 out_lacks "help leaves out app subcommand stubs" "$WORK/bin/termios-version"
 out_lacks "help leaves out non-executable files" "termios-plain"
 out_lacks "help uses no hyphenated names" '^usage: termios-'
+# termios diff: git runs in the guest with the arguments; termios-diff (the
+# app's viewer, a stand-in here) reads its output on stdin.
+mkdir -p "$WORK/git"
+cat > "$WORK/git/git" <<'SH'
+#!/bin/sh
+printf '[%s]' "$@" > "$WORK_GIT_ARGS"
+case $* in
+*--fail*) echo "fatal: not a git repository" >&2; exit 128 ;;
+*--exit-code*) printf 'diff --git a/x b/x\n'; exit 1 ;;
+esac
+printf 'diff --git a/x b/x\n'
+SH
+cat > "$WORK/bin/termios-diff" <<'SH'
+#!/bin/sh
+if [ "${1-}" = --help ]; then echo "viewer help"; exit 0; fi
+[ $# -eq 0 ] || { echo "viewer got arguments" >&2; exit 2; }
+cat > "$WORK_VIEWED"
+exit "${VIEW_STATUS:-0}"
+SH
+chmod +x "$WORK/git/git" "$WORK/bin/termios-diff"
+WORK_GIT_ARGS=$WORK/git-args WORK_VIEWED=$WORK/viewed
+export WORK_GIT_ARGS WORK_VIEWED
+saved_path=$PATH
+PATH="$WORK/git:$PATH"
+check "diff runs git and the viewer" 0 diff --cached -- 'a b.c'
+if [ "$(cat "$WORK_GIT_ARGS")" = '[--no-pager][diff][--no-color][--no-ext-diff][--cached][--][a b.c]' ]; then
+    pass "diff passes its arguments to git diff"
+else fail "diff passes its arguments to git diff" "$(cat "$WORK_GIT_ARGS")"; fi
+if [ "$(cat "$WORK_VIEWED")" = 'diff --git a/x b/x' ]; then pass "the viewer reads git's output"
+else fail "the viewer reads git's output" "$(cat "$WORK_VIEWED")"; fi
+check "a git failure is reported with git's status" 128 diff --fail
+err_has "git's message is shown" "not a git repository"
+check "git diff --exit-code keeps its status" 1 diff --exit-code
+export VIEW_STATUS=5
+check "a viewer failure (a denial) is the status" 5 diff
+unset VIEW_STATUS
+echo 'piped diff' > "$WORK/piped"
+rm -f "$WORK_VIEWED"
+sh "$SCRIPT" diff - < "$WORK/piped" > "$WORK/out" 2> "$WORK/err"
+if [ "$(cat "$WORK_VIEWED")" = 'piped diff' ]; then pass "diff - hands stdin to the viewer"
+else fail "diff - hands stdin to the viewer"; fi
+check "diff -h shows the viewer's help" 0 diff -h
+out_is "diff help text" "viewer help"
+PATH=$saved_path
+rm "$WORK/bin/termios-diff"
+
 # The self-test script from this checkout in place of the installed one.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 sed "s#/usr/local/share/termios/selftest.sh#$ROOT/app/termios-selftest.sh#" "$SCRIPT" > "$WORK/termios"
