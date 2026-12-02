@@ -111,9 +111,9 @@ ends the view's process anyway, the sheet says so and still closes.
 The page is built on the command's own thread, never on the app's main
 thread, and one `termios diff` runs at a time: a second one, or one started
 while another sheet is open, is refused with status 6 before it reads its
-input. A program that reopens the view in a loop gets the same refusal for a
-minute after the view was closed within three seconds of opening, three
-times within a minute.
+input, and the message says which. A diff whose input stops arriving for 30
+seconds gives up with status 4, so a program that never writes cannot keep
+`termios diff` to itself.
 
 The page holds the diff as data and shows every part of it as text: a
 Content-Security-Policy allows only the view's own script and style, and no
@@ -124,9 +124,10 @@ load. Bytes that are not UTF-8 are shown as U+FFFD.
 |---|---|
 | 0 | Shown and closed, or no changes (`termios diff: no changes` on stderr). |
 | 1 | The view could not be shown, or the input has no line break in its first 4 MiB. With `--exit-code`, 1 also means differences, as in git. |
-| 6 | Another `termios diff` or another sheet is open, or the view was closed at once three times within a minute. |
 | 2 | Usage error. |
+| 4 | No input arrived for 30 seconds. |
 | 5 | Denied by the permission policy (`preview.local`). |
+| 6 | Another `termios diff` is reading its input or showing its view, or another sheet is open. |
 | 127 | `git` is not installed (`apk add git`). |
 | other | git's own failure status, such as 128 outside a repository. |
 

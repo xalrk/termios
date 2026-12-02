@@ -651,10 +651,11 @@ static void diff_usage(int fd, const char *name) {
             "       %s < FILE.diff\n", name);
 }
 
-// One termios diff at a time, from reading its input to closing its sheet;
-// the backoff is only touched while holding it.
+// One termios diff at a time, from reading its input to closing its sheet.
 static atomic_flag diff_running = ATOMIC_FLAG_INIT;
-static struct guest_sheet_backoff diff_backoff;
+// A diff whose input stops arriving for this long gives up, so a program
+// that never writes cannot keep termios diff to itself.
+#define DIFF_STALL_SECONDS 30
 
 static int diff_show(int stdin_fd, int stderr_fd, const char *name);
 
@@ -673,18 +674,15 @@ int guest_diff_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
         return GUEST_EXIT_USAGE;
     }
     // Refused before anything is read or built.
-    if (guest_ui_busy() || atomic_flag_test_and_set(&diff_running)) {
-        dprintf(stderr_fd, "%s: another sheet is open\n", name);
+    if (guest_ui_busy()) {
+        dprintf(stderr_fd, "%s: another sheet is open; close it first\n", name);
         return GUEST_EXIT_BUSY;
     }
-    int status;
-    if (!guest_sheet_backoff_allowed(&diff_backoff, CACurrentMediaTime())) {
-        dprintf(stderr_fd, "%s: the diff view was closed at once several times; it opens again in a minute\n",
-                name);
-        status = GUEST_EXIT_BUSY;
-    } else {
-        status = diff_show(stdin_fd, stderr_fd, name);
+    if (atomic_flag_test_and_set(&diff_running)) {
+        dprintf(stderr_fd, "%s: another termios diff is reading its input or showing its view\n", name);
+        return GUEST_EXIT_BUSY;
     }
+    int status = diff_show(stdin_fd, stderr_fd, name);
     atomic_flag_clear(&diff_running);
     return status;
 }
@@ -693,25 +691,17 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
     __block NSData *page = nil;
     @autoreleasepool {
         // Up to the limit; a longer diff is cut at a line end and says so.
-        NSMutableData *input = [NSMutableData data];
-        bool truncated = false;
-        char buffer[65536];
-        for (;;) {
-            ssize_t n = read(stdin_fd, buffer, sizeof(buffer));
-            if (n < 0 && errno == EINTR) {
-                if (guest_cancelled())
-                    return 1;
-                continue;
-            }
-            if (n <= 0)
-                break;
-            size_t room = DIFF_INPUT_LIMIT - input.length;
-            [input appendBytes:buffer length:MIN((size_t) n, room)];
-            if ((size_t) n > room) {
-                truncated = true;
-                break;
-            }
+        enum guest_read_end end;
+        NSMutableData *input = guest_read_stream(stdin_fd, DIFF_INPUT_LIMIT, DIFF_STALL_SECONDS, ^bool {
+            return guest_cancelled();
+        }, &end);
+        if (end == GUEST_READ_CANCELLED)
+            return 1;
+        if (end == GUEST_READ_STALLED) {
+            dprintf(stderr_fd, "%s: no input for %d seconds; nothing was shown\n", name, DIFF_STALL_SECONDS);
+            return GUEST_EXIT_TIMEOUT;
         }
+        bool truncated = end == GUEST_READ_TRUNCATED;
         if (truncated) {
             const char *bytes = input.bytes;
             size_t end = input.length;
@@ -750,7 +740,6 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
         }
     }
     __block UIColor *background = nil;
-    double opened = CACurrentMediaTime();
     int status = guest_run_ui(0, stderr_fd, name, ^UIViewController *(UIViewController *presenter, void (^finish)(int)) {
         TermiosDiffController *controller = [TermiosDiffController new];
         controller.page = page;
@@ -767,8 +756,6 @@ static int diff_show(int stdin_fd, int stderr_fd, const char *name) {
         return navigation;
     }, NULL);
     page = nil;
-    if (status == 0)
-        guest_sheet_backoff_closed(&diff_backoff, opened, CACurrentMediaTime());
     return status;
 }
 
