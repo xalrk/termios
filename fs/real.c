@@ -90,18 +90,26 @@ static dev_t_ realfs_devnum_for_path(const char *path) {
 // --- Host symbolic links ---
 //
 // The guest path walk resolves symbolic links itself (fs/path.c), so the host
-// never has to follow one. On every mount except fakefs, whose bind mounts are
-// host symbolic links it follows on purpose, each path is opened one
-// directory at a time with O_NOFOLLOW: a symbolic link swapped in after the
-// guest walk (a rename race) fails with ELOOP instead of leading out of the
-// mount.
+// never has to follow one. Each path is opened one directory at a time with
+// O_NOFOLLOW: a symbolic link swapped in after the guest walk (a rename race)
+// fails with ELOOP instead of leading out of the mount. On a fakefs the same
+// walk starts at the host folder of a Files-folder (bind) mount for a path
+// inside one; the mount point itself is a host link in data/ that the root
+// fakefs follows on purpose, and the rest of its tree holds no host links.
 
 struct realfs_at {
     int dirfd;        // the directory that holds the last component
     const char *leaf; // the last component, relative to dirfd
     int owned;        // dirfd when this call opened it, else -1
+    bool contained;   // walked with O_NOFOLLOW: the leaf must not be followed either
     char buffer[MAX_PATH];
 };
+
+static void realfs_at_done_(struct realfs_at *at) {
+    if (at->owned >= 0)
+        close(at->owned);
+    at->owned = -1;
+}
 
 static bool realfs_strict(struct mount *mount) {
     return mount->fs != &fakefs;
@@ -114,12 +122,32 @@ static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at
     at->dirfd = mount->root_fd;
     at->leaf = path;
     at->owned = -1;
-    if (!realfs_strict(mount))
-        return 0;
+    at->contained = false;
+    if (!realfs_strict(mount)) {
+        char rest[MAX_PATH];
+        int root;
+        if (!fakefs_bind_root(path, &root, rest, sizeof(rest)))
+            return 0;
+        if (root < 0)
+            return root;
+        at->dirfd = at->owned = root;
+        size_t length = strlen(rest);
+        if (length >= sizeof(at->buffer)) {
+            realfs_at_done_(at);
+            return _ENAMETOOLONG;
+        }
+        memcpy(at->buffer, rest, length + 1);
+        path = at->buffer;
+        at->leaf = path[0] != '\0' ? path : ".";
+    }
+    at->contained = true;
     size_t length = strlen(path);
-    if (length >= sizeof(at->buffer))
+    if (length >= sizeof(at->buffer)) {
+        realfs_at_done_(at);
         return _ENAMETOOLONG;
-    memcpy(at->buffer, path, length + 1);
+    }
+    if (path != at->buffer)
+        memcpy(at->buffer, path, length + 1);
     char *component = at->buffer;
     char *slash;
     while ((slash = strchr(component, '/')) != NULL) {
@@ -150,9 +178,29 @@ static int realfs_at(struct mount *mount, const char *path, struct realfs_at *at
 }
 
 static void realfs_at_done(struct realfs_at *at) {
-    if (at->owned >= 0)
-        close(at->owned);
-    at->owned = -1;
+    realfs_at_done_(at);
+}
+
+int realfs_host_openat(struct mount *mount, const char *path, int real_flags, int mode) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    int fd = openat(at.dirfd, at.leaf, real_flags | (at.contained ? O_NOFOLLOW : 0), mode);
+    int res = fd < 0 ? errno_map() : fd;
+    realfs_at_done(&at);
+    return res;
+}
+
+int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st) {
+    struct realfs_at at;
+    int err = realfs_at(mount, path, &at);
+    if (err < 0)
+        return err;
+    if (fstatat(at.dirfd, at.leaf, st, AT_SYMLINK_NOFOLLOW) < 0)
+        err = errno_map();
+    realfs_at_done(&at);
+    return err;
 }
 
 void realfs_clear_nonblock(int real_fd) {
@@ -188,7 +236,7 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
         free(fd);
         return ERR_PTR(err);
     }
-    int fd_no = openat(at.dirfd, at.leaf, real_flags | (realfs_strict(mount) ? O_NOFOLLOW : 0), mode);
+    int fd_no = openat(at.dirfd, at.leaf, real_flags | (at.contained ? O_NOFOLLOW : 0), mode);
     if (fd_no < 0)
         err = errno_map();
     realfs_at_done(&at);
@@ -727,7 +775,7 @@ int realfs_truncate(struct mount *mount, const char *path, off_t_ size) {
     int err = realfs_at(mount, path, &at);
     if (err < 0)
         return err;
-    int fd = openat(at.dirfd, at.leaf, O_RDWR | (realfs_strict(mount) ? O_NOFOLLOW : 0));
+    int fd = openat(at.dirfd, at.leaf, O_RDWR | (at.contained ? O_NOFOLLOW : 0));
     if (fd < 0)
         err = errno_map();
     realfs_at_done(&at);

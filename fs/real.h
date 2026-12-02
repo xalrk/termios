@@ -24,6 +24,13 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
 // open of a FIFO would not wait for the other end.
 void realfs_clear_nonblock(int real_fd);
 
+// open() and lstat() of a path on a realfs or fakefs mount, walking it one
+// directory at a time without following host links (see realfs_at). Return a
+// host descriptor or 0, or a negative errno.
+struct stat;
+int realfs_host_openat(struct mount *mount, const char *path, int real_flags, int mode);
+int realfs_host_lstat(struct mount *mount, const char *path, struct stat *st);
+
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize);
 int realfs_link(struct mount *mount, const char *src, const char *dst);
 int realfs_unlink(struct mount *mount, const char *path);

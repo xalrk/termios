@@ -34,4 +34,10 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
  * offload handlers that execute on the host but receive guest paths. */
 bool fakefs_bind_mount_translate_path(const char *path, char *out_path, size_t out_size);
 
+/* For a guest path at or under a bind mount: opens the mount's host folder
+ * (*root_fd, or a negative errno) and writes the rest of the path, relative
+ * to it, to rest ("" for the mount point). Returns false for other paths. The
+ * caller walks rest one component at a time without following host links. */
+bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_size);
+
 #endif
