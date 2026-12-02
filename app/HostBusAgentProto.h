@@ -59,6 +59,13 @@ struct agent_session_bind {
 // 0 when msg is a well-formed session-bind extension, -1 otherwise.
 int agent_parse_session_bind(const uint8_t *msg, size_t len, struct agent_session_bind *out);
 
+// Whether the data of a SIGN_REQUEST belongs to the session a session-bind
+// named: SSH user authentication data starts with the session identifier as
+// an SSH string (RFC 4252, section 7). OpenSSH's own agent refuses a
+// signature for another session on a bound connection, and so does the app.
+bool agent_sign_data_in_session(const uint8_t *data, size_t data_len, const uint8_t *session_id,
+        size_t session_id_len);
+
 // Params of a "session-bind" bus call from termios-ssh-agent: u32 length and
 // a host name hint (from the guest's known_hosts; a guest claim, never
 // verified), then the agent message. 0 or -1.

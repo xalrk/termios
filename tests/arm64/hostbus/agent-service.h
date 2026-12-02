@@ -35,10 +35,16 @@ int agent_service_register(const char *name, const struct agent_backend *b);
 // The latest session-bind the service accepted. With HOSTBUS_TEST_AGENT_LOG
 // set, each one is also appended there as a line:
 //   session-bind hint=HINT fp=SHA256:... verified=yes|no|unsupported
+// and each signature request after one as
+//   sign in-session=yes|no
+// (whether its data carries that session-bind's session identifier, the
+// check app/HostBusAgent.m makes).
 struct agent_session_bind_note {
     char hint[256];
     uint8_t host_key[1024];
     size_t host_key_len;
+    uint8_t session_id[128];
+    size_t session_id_len;
     int count;
 };
 extern struct agent_session_bind_note agent_last_session_bind;

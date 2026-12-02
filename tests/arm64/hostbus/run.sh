@@ -50,7 +50,7 @@ native() {
     grep -q '^hostbus-agent-unit-ok' "$EV/native-agent-unit.log"
     # App-side pure code; fingerprints are also checked against ssh-keygen.
     "$CC" "${CFLAGS[@]}" "${san[@]}" "$HERE/app-core-unit.c" "$PROJECT/app/HostBusCore.c" \
-        "$PROJECT/app/HostBusAgentProto.c" -o "$out/app-core-unit"
+        "$PROJECT/app/HostBusAgentProto.c" "$PROJECT/app/GuestPolicyCore.c" -o "$out/app-core-unit"
     local pairs=()
     if command -v ssh-keygen >/dev/null; then
         for t in ed25519 ecdsa rsa; do
@@ -301,6 +301,9 @@ guest() {
         cat "$EV/agent.log" 2>/dev/null || true
         grep -qF "session-bind hint=[127.0.0.1]:2222 fp=$fp verified=yes" "$EV/agent.log" ||
             { echo "no verified session-bind for $fp"; return 1; }
+        # The login's signature carried that session's identifier, which the
+        # app's provider requires on a bound connection.
+        grep -qx 'sign in-session=yes' "$EV/agent.log" || { echo "no signature in the bound session"; return 1; }
     fi
     (( signs - before >= want )) || { echo "policy saw $((signs - before)) signatures, expected $want"; return 1; }
     echo "policy-checked-signatures $((signs - before))"

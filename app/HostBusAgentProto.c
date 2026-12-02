@@ -107,6 +107,16 @@ int agent_parse_session_bind(const uint8_t *msg, size_t len, struct agent_sessio
     return 0;
 }
 
+bool agent_sign_data_in_session(const uint8_t *data, size_t data_len, const uint8_t *session_id,
+        size_t session_id_len) {
+    struct ssh_reader r = {data, data_len};
+    const uint8_t *sid;
+    size_t sid_len;
+    if (session_id_len == 0 || ssh_read_string(&r, &sid, &sid_len) < 0)
+        return false;
+    return sid_len == session_id_len && memcmp(sid, session_id, sid_len) == 0;
+}
+
 int agent_parse_session_bind_call(const uint8_t *params, size_t len, const char **hint, size_t *hint_len,
         const uint8_t **msg, size_t *msg_len) {
     struct ssh_reader r = {params, len};

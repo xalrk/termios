@@ -68,11 +68,14 @@ static int agent_open(void *ctx, struct hostbus_chan *chan, const char *method,
         struct agent_session_bind sb;
         if (agent_parse_session_bind_call(msg, len, &hint, &hint_len, &msg, &msg_len) == 0 &&
                 agent_parse_session_bind(msg, msg_len, &sb) == 0 &&
-                sb.host_key_len <= sizeof(agent_last_session_bind.host_key)) {
+                sb.host_key_len <= sizeof(agent_last_session_bind.host_key) &&
+                sb.session_id_len <= sizeof(agent_last_session_bind.session_id)) {
             memcpy(agent_last_session_bind.hint, hint, hint_len);
             agent_last_session_bind.hint[hint_len] = 0;
             memcpy(agent_last_session_bind.host_key, sb.host_key, sb.host_key_len);
             agent_last_session_bind.host_key_len = sb.host_key_len;
+            memcpy(agent_last_session_bind.session_id, sb.session_id, sb.session_id_len);
+            agent_last_session_bind.session_id_len = sb.session_id_len;
             agent_last_session_bind.count++;
             int v = b->verify_host ? b->verify_host(b->ctx, &sb) : -1;
             const char *path = getenv("HOSTBUS_TEST_AGENT_LOG");
@@ -93,6 +96,19 @@ static int agent_open(void *ctx, struct hostbus_chan *chan, const char *method,
         // the method would not cover what is signed.
         n = agent_failure(out);
     } else {
+        const uint8_t *blob, *data;
+        size_t blob_len, data_len;
+        uint32_t flags;
+        const char *path = getenv("HOSTBUS_TEST_AGENT_LOG");
+        if (agent_last_session_bind.count > 0 && path != NULL && *path != '\0' &&
+                agent_parse_sign(msg, len, &blob, &blob_len, &data, &data_len, &flags) == 0) {
+            FILE *f = fopen(path, "a");
+            if (f) {
+                fprintf(f, "sign in-session=%s\n", agent_sign_data_in_session(data, data_len,
+                        agent_last_session_bind.session_id, agent_last_session_bind.session_id_len) ? "yes" : "no");
+                fclose(f);
+            }
+        }
         n = agent_handle(b, msg, len, out, AGENT_MAX_MSG);
     }
     int err = hostbus_reply(chan, 0, out, n);
