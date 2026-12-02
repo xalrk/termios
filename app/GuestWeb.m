@@ -908,6 +908,59 @@ static int web_navigate(TermiosWebSession *session, double timeout, int fd, void
     return [output[@"ok"] boolValue] ? 0 : 1;
 }
 
+// Draws the pages of a full-page PDF one below the other into one image:
+// at the view's own pixel density, cut at WEB_PAGE_MAX_HEIGHT view points of
+// the page, and scaled down to WEB_SNAPSHOT_MAX_PIXELS a side and
+// WEB_SNAPSHOT_MAX_AREA pixels. Any thread.
+static UIImage *full_page_image(NSData *pdf, double view_width, double scale) {
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef) pdf);
+    CGPDFDocumentRef document = provider != NULL ? CGPDFDocumentCreateWithProvider(provider) : NULL;
+    CGDataProviderRelease(provider);
+    size_t pages = document != NULL ? CGPDFDocumentGetNumberOfPages(document) : 0;
+    double width = 0, height = 0;
+    for (size_t i = 1; i <= pages; i++) {
+        CGRect box = CGPDFPageGetBoxRect(CGPDFDocumentGetPage(document, i), kCGPDFMediaBox);
+        width = MAX(width, box.size.width);
+        height += box.size.height;
+    }
+    if (width < 1 || height < 1 || view_width < 1 || scale <= 0) {
+        CGPDFDocumentRelease(document);
+        return nil;
+    }
+    double kept = MIN(height, WEB_PAGE_MAX_HEIGHT * width / view_width);
+    double factor = MIN(view_width * scale / width, MIN(WEB_SNAPSHOT_MAX_PIXELS / kept, WEB_SNAPSHOT_MAX_PIXELS / width));
+    factor = MIN(factor, sqrt(WEB_SNAPSHOT_MAX_AREA / (width * kept)));
+    size_t wide = (size_t) MAX(1.0, floor(width * factor)), high = (size_t) MAX(1.0, floor(kept * factor));
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(NULL, wide, high, 8, 0, space, kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(space);
+    UIImage *image = nil;
+    if (context != NULL) {
+        CGContextSetRGBFillColor(context, 1, 1, 1, 1);
+        CGContextFillRect(context, CGRectMake(0, 0, wide, high));
+        CGContextScaleCTM(context, factor, factor);
+        // Both spaces have y upwards: the first page's top edge goes to the
+        // top of the image, at y = kept; what falls below y = 0 is cut.
+        double top = 0;
+        for (size_t i = 1; i <= pages && top < kept; i++) {
+            CGPDFPageRef page = CGPDFDocumentGetPage(document, i);
+            CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+            CGContextSaveGState(context);
+            CGContextTranslateCTM(context, -box.origin.x, kept - top - box.size.height - box.origin.y);
+            CGContextDrawPDFPage(context, page);
+            CGContextRestoreGState(context);
+            top += box.size.height;
+        }
+        CGImageRef bitmap = CGBitmapContextCreateImage(context);
+        CGContextRelease(context);
+        if (bitmap != NULL)
+            image = [UIImage imageWithCGImage:bitmap];
+        CGImageRelease(bitmap);
+    }
+    CGPDFDocumentRelease(document);
+    return image;
+}
+
 API_AVAILABLE(ios(14.0))
 static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_page, NSString *selector,
         int stdout_fd) {
@@ -922,10 +975,11 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
     if (state[@"error"] != nil)
         return web_print(stdout_fd, state, nil);
     __block CGRect original = CGRectNull;
+    __block CGFloat scale = 1;
     id captured = on_main_async(30, ^(void (^done)(id)) {
         WKWebView *view = session.webView;
         original = view.frame;
-        CGFloat scale = UIScreen.mainScreen.scale;
+        scale = UIScreen.mainScreen.scale;
         void (^take)(CGRect) = ^(CGRect area) {
             WKSnapshotConfiguration *configuration = [WKSnapshotConfiguration new];
             CGSize size = CGRectIsNull(area) ? view.bounds.size : area.size;
@@ -954,13 +1008,18 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
             else
                 take(area);
         } else if (full_page) {
-            // Grow the view to the page's height, let it lay out, then capture.
-            double height = MIN(MAX([state[@"height"] doubleValue], original.size.height), WEB_PAGE_MAX_HEIGHT);
-            view.frame = CGRectMake(original.origin.x, original.origin.y, original.size.width, height);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (0.4 * NSEC_PER_SEC)),
-                    dispatch_get_main_queue(), ^{
-                take(CGRectMake(0, 0, original.size.width, height));
-            });
+            // The page as WebKit lays it out in the view, drawn into a PDF:
+            // the view keeps its size, so the page's viewport never changes.
+            // A page taller than WEB_PAGE_MAX_HEIGHT view points (converted
+            // to page units by the page's width) is drawn only that far.
+            WKPDFConfiguration *configuration = [WKPDFConfiguration new];
+            double width = [state[@"width"] doubleValue], height = [state[@"height"] doubleValue];
+            double limit = WEB_PAGE_MAX_HEIGHT * MAX(1.0, width / MAX(1.0, original.size.width));
+            if (width > 0 && height > limit)
+                configuration.rect = CGRectMake(0, 0, width, limit);
+            [view createPDFWithConfiguration:configuration completionHandler:^(NSData *data, NSError *error) {
+                done(data.length > 0 ? data : (id) (error.localizedDescription ?: @"snapshot failed"));
+            }];
         } else {
             take(CGRectNull);
         }
@@ -972,8 +1031,11 @@ static int web_snapshot(TermiosWebSession *session, NSString *path, bool full_pa
                 session.webView.frame = original;
         });
     }
-    // Encoded here, on the guest thread, so a large image does not stall the
-    // interface.
+    // Drawn and encoded here, on the guest thread, so a large image does not
+    // stall the interface.
+    if ([captured isKindOfClass:NSData.class]) {
+        captured = full_page_image(captured, original.size.width, scale) ?: @"the page could not be drawn";
+    }
     NSData *png = [captured isKindOfClass:UIImage.class] ? UIImagePNGRepresentation(captured) : nil;
     if (png == nil)
         return web_fail(stdout_fd, captured == nil ? @"timeout" : @"snapshot-failed",
