@@ -86,6 +86,10 @@ WORKLOADS = [
     ("threads-node", "threads", "node workers.js 4 600",
      f"node {NODE_GUEST_FLAGS} workers.js 4 600", 600),
     ("threads-bun", "threads", "bun workers.js 4 600", None, 600),
+    # pthread_create and join, one after another: glibc maps a 128 MiB stack
+    # (RLIMIT_STACK) for each thread, musl 128 KiB.
+    ("threads-create-glibc", "threads", "./thread-create-glibc 100", None, 600),
+    ("threads-create-musl", "threads", "./thread-create-musl 100", None, 300),
 ]
 
 # JavaScriptCore tier choices under the interpreter, run only when named
