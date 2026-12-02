@@ -1,0 +1,222 @@
+#!/bin/sh
+# termios session: named terminal sessions that the Termios terminal and SSH
+# clients can share. A session keeps running when every client detaches.
+# Built on tmux. See docs/INBOUND_ACCESS.md.
+
+set -u
+PROG='termios session'
+DEFAULT_NAME=main
+TMUX_BIN=${TERMIOS_SESSION_TMUX:-tmux}
+
+usage() {
+    cat <<EOF
+Usage: $PROG [NAME]         attach to NAME (default $DEFAULT_NAME), creating it
+       $PROG new [-d] NAME [-- COMMAND...]
+                            create NAME running COMMAND (default: a shell);
+                            -d leaves it detached
+       $PROG attach NAME    attach to an existing session
+       $PROG watch NAME     attach read-only: see output, type nothing
+       $PROG list           list sessions and their attached clients
+       $PROG detach [NAME]  detach every client of NAME (default: this one)
+       $PROG send NAME TEXT...
+                            type TEXT into NAME, then Enter
+       $PROG log NAME FILE  append everything NAME prints to FILE
+       $PROG kill NAME      end NAME and its programs
+       $PROG help
+
+Detach from inside a session with Ctrl-B then D. Names use letters, digits,
+'_' and '-'. Exit status: 0 success, 1 failure, 2 usage error.
+EOF
+}
+
+warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { warn "$*"; exit 1; }
+usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit 2; }
+
+valid_name() {
+    case $1 in
+        ''|-*|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 64 ]
+}
+
+need_name() {
+    [ $# -ge 1 ] && [ -n "$1" ] || usage_error "a session name is needed"
+    valid_name "$1" || usage_error "invalid session name '$1' (letters, digits, '_' and '-')"
+}
+
+have_tmux() {
+    command -v "$TMUX_BIN" >/dev/null 2>&1 || die "tmux is not installed; install it with: apk add tmux"
+}
+
+# t ARGS: tmux with a terminal type it knows, on the default server socket so
+# plain tmux commands see the same sessions.
+t() {
+    case ${TERM:-} in ''|dumb|unknown) TERM=xterm-256color; export TERM ;; esac
+    "$TMUX_BIN" "$@"
+}
+
+exists() { t has-session -t "=$1" 2>/dev/null; }
+
+need_terminal() {
+    [ -t 0 ] && [ -t 1 ] && return 0
+    die "attaching needs a terminal; with ssh, use ssh -t"
+}
+
+# attach NAME [read-only]: switch when already inside tmux, else attach.
+attach() {
+    need_terminal
+    if [ -n "${TMUX:-}" ]; then
+        if [ "${2:-}" = ro ]; then
+            die "already inside a session; detach first (Ctrl-B then D) to watch $1"
+        fi
+        exec "$TMUX_BIN" switch-client -t "=$1"
+    fi
+    if [ "${2:-}" = ro ]; then
+        exec "$TMUX_BIN" attach-session -r -t "=$1"
+    fi
+    exec "$TMUX_BIN" attach-session -t "=$1"
+}
+
+cmd_default() {
+    local name=${1:-$DEFAULT_NAME}
+    [ $# -le 1 ] || usage_error "too many arguments"
+    need_name "$name"
+    have_tmux
+    need_terminal
+    if exists "$name"; then
+        attach "$name"
+    fi
+    if [ -n "${TMUX:-}" ]; then
+        t new-session -d -s "$name" && attach "$name"
+        exit 1
+    fi
+    exec "$TMUX_BIN" new-session -s "$name"
+}
+
+cmd_new() {
+    local detached=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -d) detached=1 ;;
+            --) usage_error "a session name is needed before --" ;;
+            -*) usage_error "unknown option for new: $1" ;;
+            *) break ;;
+        esac
+        shift
+    done
+    need_name "${1:-}"
+    local name=$1
+    shift
+    if [ $# -gt 0 ]; then
+        [ "$1" = -- ] || usage_error "put the command after --"
+        shift
+        [ $# -gt 0 ] || usage_error "no command after --"
+    fi
+    have_tmux
+    exists "$name" && die "session $name already exists; attach with: $PROG attach $name"
+    if [ $detached = 1 ] || [ -n "${TMUX:-}" ] || ! [ -t 0 ] || ! [ -t 1 ]; then
+        t new-session -d -s "$name" -x 120 -y 40 "$@" || die "could not create $name"
+        printf 'Created %s. Attach with: %s attach %s\n' "$name" "$PROG" "$name"
+        return 0
+    fi
+    exec "$TMUX_BIN" new-session -s "$name" "$@"
+}
+
+cmd_attach() {
+    [ $# = 1 ] || usage_error "attach takes one session name"
+    need_name "$1"
+    have_tmux
+    exists "$1" || die "no session named $1 (see: $PROG list)"
+    attach "$1"
+}
+
+cmd_watch() {
+    [ $# = 1 ] || usage_error "watch takes one session name"
+    need_name "$1"
+    have_tmux
+    exists "$1" || die "no session named $1 (see: $PROG list)"
+    attach "$1" ro
+}
+
+cmd_list() {
+    [ $# = 0 ] || usage_error "list takes no arguments"
+    have_tmux
+    local out
+    # tmux replaces control characters such as tabs in formats, so the
+    # fields are split on '|', which session names cannot contain.
+    if ! out=$(t list-sessions -F '#{session_name}|#{session_attached}|#{session_windows}|#{t:session_created}' 2>/dev/null) ||
+       [ -z "$out" ]; then
+        echo "No sessions."
+        return 0
+    fi
+    printf '%-20s %-9s %-8s %s\n' NAME CLIENTS WINDOWS CREATED
+    printf '%s\n' "$out" | while IFS='|' read -r n c w d; do
+        printf '%-20s %-9s %-8s %s\n' "$n" "$c" "$w" "$d"
+    done
+}
+
+cmd_detach() {
+    [ $# -le 1 ] || usage_error "detach takes at most one session name"
+    have_tmux
+    if [ $# = 1 ]; then
+        need_name "$1"
+        exists "$1" || die "no session named $1"
+        t detach-client -s "=$1"
+    else
+        [ -n "${TMUX:-}" ] || usage_error "not inside a session; name the session to detach its clients"
+        t detach-client
+    fi
+}
+
+cmd_send() {
+    [ $# -ge 2 ] || usage_error "send needs a session name and text"
+    need_name "$1"
+    local name=$1
+    shift
+    have_tmux
+    exists "$name" || die "no session named $name"
+    t send-keys -t "=$name:" -l -- "$*" && t send-keys -t "=$name:" Enter
+}
+
+cmd_log() {
+    [ $# = 2 ] || usage_error "log takes a session name and a file"
+    need_name "$1"
+    have_tmux
+    exists "$1" || die "no session named $1"
+    local file=$2
+    case $file in /*) ;; *) file=$(pwd)/$file ;; esac
+    : >> "$file" || die "cannot write $file"
+    # The file name is quoted for the shell tmux runs.
+    local q
+    q=$(printf '%s' "$file" | sed "s/'/'\\\\''/g")
+    t pipe-pane -o -t "=$1:" "cat >> '$q'" || die "could not start logging"
+    printf 'Logging %s to %s (run the same command again to stop).\n' "$1" "$file"
+}
+
+cmd_kill() {
+    [ $# = 1 ] || usage_error "kill takes one session name"
+    need_name "$1"
+    have_tmux
+    exists "$1" || die "no session named $1"
+    t kill-session -t "=$1"
+}
+
+if [ $# = 0 ]; then
+    cmd_default
+    exit $?
+fi
+cmd=$1
+case $cmd in
+    new) shift; cmd_new "$@" ;;
+    attach|a) shift; cmd_attach "$@" ;;
+    watch) shift; cmd_watch "$@" ;;
+    list|ls) shift; cmd_list "$@" ;;
+    detach) shift; cmd_detach "$@" ;;
+    send) shift; cmd_send "$@" ;;
+    log) shift; cmd_log "$@" ;;
+    kill) shift; cmd_kill "$@" ;;
+    help|-h|--help) usage ;;
+    -*) usage_error "unknown option: $cmd" ;;
+    *) cmd_default "$@" ;;
+esac

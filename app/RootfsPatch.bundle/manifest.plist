@@ -238,6 +238,22 @@
 			<key>mode</key>
 			<integer>420</integer>
 		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-sshd</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-sshd</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-session</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-session</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
 	</array>
 	<key>version</key>
 	<integer>15</integer>
