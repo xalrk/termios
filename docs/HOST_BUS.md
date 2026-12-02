@@ -177,6 +177,11 @@ The built-in service `bus` needs no provider and is exempt from the policy hook:
   `{"version":1,"services":[{"name":...,"version":...,"methods":[{"name":...,"kind":"call"}],"capabilities":[...]}]}`.
 - `bus stats` (call) returns this connection's queue counters and limits.
 - `bus lifecycle` (events) delivers `{"event":"suspend"|"resume","seq":N}`.
+  It needs no permission because it tells a program nothing new:
+  `/run/termios/events.log` and `termios keepalive wait-event` already give
+  every guest program the app's `foreground`, `background` and `resume`
+  events ([Events](BACKGROUND.md#events)). Nothing in Termios uses it; it is
+  kept for guest programs that pause work while the app is suspended.
 
 ### Authorisation and audit hooks
 
@@ -308,9 +313,22 @@ fixed per protocol version. The policy hook identifies the guest process that
 wrote the frame; for the SSH agent that is `termios ssh-agent`, not the
 program connected to its socket. A `cancel` callback can name a request the
 provider never received when the cancel overtook a deferred decision;
-providers ignore unknown ids. No bus-wide memory cap exists beyond the
-per-connection bounds; the guest's descriptor limit bounds the number of
-connections.
+providers ignore unknown ids.
+
+### Memory across connections
+
+One byte budget of 8 MiB covers every connection together: assembly
+buffers, work-item payloads, queued frames, and 16 KiB charged for each open
+connection. Past it, `open` fails with `ENFILE`, and a frame that would need a
+new assembly buffer is handed back unconsumed: `write` returns `EAGAIN` with
+`O_NONBLOCK`, or the bytes before it, or waits (looking again every 10 ms,
+since memory freed on another connection does not wake it). Frames without a
+payload (`CANCEL`, `CLOSE`, `CREDIT`) always pass. Provider frames and work
+items made from an already assembled frame are charged but never refused, so a
+reply never fails for lack of budget; each connection's own bounds above
+limit them. Every charge is given back when its buffer, item or frame is
+freed (`hostbus_bytes_in_use`; the unit test and the fuzzer check that it
+returns to zero).
 
 
 ## Guest use
@@ -354,18 +372,29 @@ The app installs them through the root file system overlay
 
 | Guest path | Content |
 |---|---|
-| `/usr/local/bin/termios-bus` | dispatcher: runs the compiled client; without one, `list` and `call` use the shell client |
-| `/usr/local/bin/termios-ssh-agent` | dispatcher for the agent shim |
-| `/usr/local/bin/termios-bus-build` | builds both programs into `/usr/local/libexec/termios-bus` |
+| `/usr/local/bin/termios-bus` | dispatcher: runs the compiled client when it matches the installed sources; otherwise `list` and `call` use the shell client |
+| `/usr/local/bin/termios-ssh-agent` | dispatcher for the agent shim, which runs only when it matches the installed sources |
+| `/usr/local/bin/termios-bus-build` | builds both programs into `/usr/local/libexec/termios-bus` and records `sources.sha256` there |
 | `/usr/local/share/termios-bus/termios-bus.sh` | the shell client |
 | `/usr/local/src/termios-bus/` | the C sources |
 | `/usr/local/include/termios_bus.h` | the C header |
 
 The programs are built on first use with the guest's own compiler
 (`apk add build-base`); a dispatcher builds them by itself when a compiler is
-installed. Without a compiler, `termios bus list` and `termios bus call`
-still work through the shell client; `stream`, `listen`, `call -b` and the SSH
-agent print the build command and exit with 69.
+installed. `termios bus-build` writes a SHA-256 of the three sources beside the
+programs, and the dispatchers run a program only while that hash matches the
+sources the overlay installed: after a Termios update that changes them, they
+rebuild (with a compiler) or refuse with the rebuild command. Without a
+compiler, `termios bus list` and `termios bus call` still work through the
+shell client; `stream`, `listen`, `call -b` and the SSH agent print the build
+command and exit with 69.
+
+The programs, the hash and the sources are root-owned files in the guest
+(`termios bus-build` refuses to run when it cannot write there). A program
+running as root in the guest can replace any of them, and a replaced shim
+keeps running until the next rebuild. That gives it nothing it lacks
+otherwise: a guest program can open `/dev/termios-bus` and ask the SSH agent
+directly, and every request passes the same policy and prompts.
 
 This delivery was chosen over building binaries in CI because the app is
 built on macOS, which has no Linux musl toolchain without third-party
@@ -388,22 +417,38 @@ Anything not in the table is denied and logged.
 | `ssh-agent` | `request-identities` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: public keys only |
 | `ssh-agent` | `session-bind` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: names the server of a login |
 | `ssh-agent` | `message` | call | `ssh.sign` | no prompt while `ssh.sign` is not off: every other message is refused |
-| `ssh-agent` | `sign` | call | `ssh.sign` | the broker decides, every time, unless the key's approval window is open |
+| `ssh-agent` | `sign` | call | `ssh.sign` | the broker decides, every time ([SSH key agent](#ssh-key-agent)) |
 
 The first step runs on the bus thread without a prompt
 (`hb_policy_step`): a capability that is off, or safe mode, refuses at once,
-approval windows included, so with the defaults nothing reaches the SSH agent.
-Requests that need the broker are deferred: one serial queue calls
-`guest_policy_request_for`, which may show the consent prompt and wait, then
-completes the decision, so neither the bus thread nor the app's shared worker
-threads wait for a prompt. At most 16 requests wait for a decision across all
-connections; more are refused at once, since each holds its frame's params in
-the kernel until it is decided. The prompt names the calling program by its
-executable path and pid (from the kernel, as the program's file is named) and
-shows the request in plain words, then what the provider adds (key, server,
-host key), one labelled row each. A request the provider would refuse anyway
-(a malformed or unknown key, a signature for another login) is refused
-without a prompt.
+so with the defaults nothing reaches the SSH agent. Nothing skips the broker
+after that. A request the provider would refuse anyway (malformed, an unknown
+key, data it never signs, a server key that does not match its pinned name)
+is refused without a prompt.
+
+Requests that need the broker are deferred and decided on worker threads,
+never on the bus thread or the app's shared queues, by
+`guest_policy_request_for`:
+
+- **Who asks.** The prompt names the program by the executable path and pid
+  the kernel recorded for the frame. That is the file's name in the guest, so
+  a program can name itself anything. Behind the SSH agent socket it reads
+  "through the SSH agent socket (the program that asked cannot be
+  identified), carried by `/usr/local/libexec/termios-bus/termios-ssh-agent`
+  (pid N)": the shim forwards for every client of its socket.
+- **Per program.** A program is one bus connection (the shim opens one per
+  client of its socket). Each program has at most one request waiting for a
+  decision; a second is refused at once. Its cooldown after a denial or a
+  timeout (30 seconds) and its prompt rate (3 at once, then one each 10
+  seconds) are its own, so one program cannot keep another, the user's own
+  `ssh` included, from asking. A shared backstop bounds all programs
+  together: 16 waiting requests, 10 prompts at once, then one each 2
+  seconds.
+- **Waiting.** The broker shows one prompt at a time. A request waits for
+  another program's prompt no longer than such a prompt may stay open by
+  itself (60 seconds), then fails as busy. A request whose program canceled,
+  closed its connection or exited is dropped before its prompt, and an open
+  prompt for it is dismissed (`hostbus_policy_waiting`).
 
 Audit records go to the activity log for what the broker does not record
 itself: requests allowed without a broker request, refusals, and channels
@@ -456,13 +501,19 @@ a message sent under another method is refused without signing.
 
 In the guest, `termios ssh-agent` listens on a Unix socket, prints
 `SSH_AUTH_SOCK` and `SSH_AGENT_PID` lines like `ssh-agent(1)`, and forwards each
-message. A refused or failed call is answered with `FAILURE`.
+message. A refused or failed call is answered with `FAILURE`, and the
+reason Termios gives goes to the agent's standard error. The socket is mode
+0600 in a directory of mode 0700 (`XDG_RUNTIME_DIR` when it is the user's own
+private directory, otherwise a new directory under `TMPDIR` or `/tmp`), so
+only processes of the user who started the agent can use it, and any of them
+can: Termios cannot tell which one asked.
 
 ```sh
 termios ssh-key create github            # consent, then Face ID or the passcode
 termios ssh-key public github            # add this line to the git host
 eval "$(termios ssh-agent)"
 ssh -T git@github.com
+termios ssh-key policy github sshsig:on  # only to sign git commits with it
 git -c gpg.format=ssh -c user.signingkey="key::$(termios ssh-key public github)" commit -S
 ```
 
@@ -472,11 +523,14 @@ git -c gpg.format=ssh -c user.signingkey="key::$(termios ssh-key public github)"
 
 | Action | Consent | Output |
 |---|---|---|
-| `create NAME [--approve-for MINUTES] [--biometry-only]` | `ssh.key` prompt, then device owner authentication | the public key line |
-| `list [--json]` | none | name, fingerprint, policy, storage |
+| `create NAME [--biometry-only]` | `ssh.key` prompt, then device owner authentication | the public key line |
+| `list [--json]` | none | name, fingerprint, `sshsig:on` or `sshsig:off`, storage |
 | `public NAME` | none | `ecdsa-sha2-nistp256 AAAA… NAME@termios` |
-| `policy NAME ask\|window:MINUTES` | `ssh.key` prompt and authentication | |
+| `policy NAME sshsig:on\|sshsig:off` | `ssh.key` prompt and authentication | |
 | `delete NAME` | `ssh.key` prompt and authentication | |
+| `forget-host HOST` | `ssh.key` prompt and authentication | |
+
+`list` and `public` show public data and need no permission.
 
 Keys are P-256 keys created in the Secure Enclave
 (`kSecAttrTokenIDSecureEnclave`) with private-key usage access control; the
@@ -499,12 +553,24 @@ so), removing the passcode deletes them, and they are usable only while the
 phone is unlocked. While the phone is locked a signature fails and the agent
 answers `FAILURE`; the consent prompt is not shown in the background either.
 
-Keys live in the app's default Keychain access group, which is tied to the
-signing team and bundle identifier. Reinstalling Termios under another signing
-identity, which free developer signing and re-signing by sideloading tools
-do, loses access to every key, by design. Keys are not in backups and cannot
-be restored or moved to another phone: keep another way into each server, and
-treat a key as replaceable.
+Keys, their settings and the pinned host keys live in the app's own Keychain
+access group (its application identifier, `TEAM.BUNDLE`), named in every
+query. Reinstalling Termios under another signing identity, which free
+developer signing and re-signing by sideloading tools do, loses access to
+every key, by design. Keys are not in backups and cannot be restored or moved
+to another phone: keep another way into each server, and treat a key as
+replaceable.
+
+**Container apps.** When Termios runs inside another app, such as
+LiveContainer, the Keychain is that app's and every app it hosts shares it: a
+hosted app could add its own keys under Termios's names, or ask for Termios's
+keys (their own access control still applies). Termios checks at run time
+that its application identifier is its own bundle identifier's and that the
+access group can be written; otherwise `termios ssh-key create` refuses and no
+key is offered or used. On a device, only keys in the Secure Enclave are
+offered; a software key under Termios's names could only come from another
+app. The check cannot tell a container app that presents Termios's own
+identifiers.
 
 ### Signing
 
@@ -514,29 +580,56 @@ Touch ID or the passcode, no program can list the keys, name a server or ask
 for a signature, and `termios ssh-key create` is refused. Safe mode turns
 both off again.
 
+**What may be signed.** The agent parses the data of every signature request
+(`agent_classify_sign_data` in `app/HostBusAgentProto.c`) and signs only:
+
+- **An SSH login**: user authentication data for the `publickey` method
+  (RFC 4252, section 7: session identifier, user name, service
+  `ssh-connection`, the key) or its host-bound variant
+  (`publickey-hostbound-v00@openssh.com`, which also names the server's host
+  key). Only on a connection whose session-bind has the same session
+  identifier (and, host-bound, the same host key), for this key and
+  `ecdsa-sha2-nistp256`.
+- **An SSHSIG document** (`ssh-keygen -Y sign`, git commit and tag signing),
+  only for a key whose policy is `sshsig:on`. Off by default.
+
+Anything else, and any login without a matching session-bind, is refused
+without a prompt.
+
+**What an approval allows.** The prompt says it in one row:
+
+- a login: "this program may log in as USER to github.com (known key), once",
+  or "… to the server holding host key SHA256:…, once";
+- a document: "one signature over a document, not a login, in namespace
+  "git" (a git commit or tag)".
+
+Approving lets that program do, once, what the key can do on that server: a
+login with a key that GitHub accepts reaches every repository the key
+reaches. Prefer a key per purpose: a login key added as a deploy key to one
+repository (or to a separate machine account), and a separate key with
+`sshsig:on` and no login rights for signing commits.
+
 Each signature needs, in this order:
 
 1. **A consent tap** in the broker's prompt (capability `ssh.sign`, which can
    be set to `ask` or `off` only, never `session` or `always`). The prompt
-   names the program, the key and its fingerprint, and the server when ssh
-   sent a session-bind.
-2. **User presence** through the system prompt for the key, whose reason
-   names the key and the server, for example "sign in to github.com with SSH
-   key github". Face ID shows the reason only when it falls back to the
-   passcode.
+   names the program, the key and its fingerprint, what the approval allows,
+   and the server (see below).
+2. **User presence** through the system prompt for the key, with a new
+   authentication context every time. Its reason names the server only when
+   the server's key is pinned ("sign in to github.com with SSH key github");
+   otherwise "sign in to an unverified server with SSH key github", or "sign
+   a document with SSH key github". Face ID shows the reason only when it
+   falls back to the passcode.
 
-A key's policy can open an approval window: `window:N` (1 to 5 minutes) means
-that after one signature approved in both steps, signatures with that key
-skip both prompts for N minutes, by reusing the evaluated authentication
-context; the default is `ask`, every time. The window ends early when the key's
-policy changes, when it is deleted, or when Termios is suspended. A window
-skips prompts only: safe mode or `ssh.sign` set to `off` still refuses. Face ID on
-its own is passive (looking at the phone is enough), which is why the
-consent tap comes first unless a window is open.
+There are no approval windows: nothing reuses an authentication context, and
+no signature skips either step. A stored key setting from an earlier build
+that names a window (`window:N`) is read as no window.
 
 `CANCEL` or a timeout from the guest, or the end of the agent client's
 connection, invalidates the authentication context, which dismisses the
-system prompt; the signature then fails.
+system prompt; the signature then fails. A program that stops waiting before
+its consent prompt appears gets none.
 
 ### Which server
 
@@ -544,29 +637,52 @@ ssh sends `session-bind@openssh.com` after key exchange with the server's host
 key, the session identifier and the server's signature over it. The shim
 forwards it with a host name hint, the first name of the matching line in the
 guest's `~/.ssh/known_hosts` or `/etc/ssh/ssh_known_hosts` (hashed entries
-are skipped). The provider:
+are skipped).
 
-- verifies the server's signature over the session identifier for ECDSA
-  (P-256, P-384, P-521) and RSA (`rsa-sha2-256`, `rsa-sha2-512`) host keys
-  with the Security framework; a bad signature refuses the binding. Ed25519
-  host keys are shown as "not checked": the Security framework has no
-  Ed25519, and CryptoKit's is Swift-only;
-- shows the host key fingerprint (`SHA256:…`, as `ssh-keygen -l` prints it)
-  and whether Termios has seen it before (a list of fingerprints in the app's
-  Application Support folder, outside the guest's reach);
-- shows the host name as the guest's claim: a program can write any name
-  into `known_hosts`, while the fingerprint is what a server cannot forge.
+The provider verifies the server's signature over the session identifier for
+every key type: Ed25519 with CryptoKit (`app/HostBusEd25519.swift`), ECDSA
+(P-256, P-384, P-521) and RSA (`rsa-sha2-256`, `rsa-sha2-512`) with the
+Security framework (`app/HostBusVerify.m`). A bind whose signature does not
+verify, or with any other key type, is refused.
 
-Bindings are kept per bus connection (`conn_id`), and the shim opens one
-connection per agent client, so a signature is matched with the session-bind
-of the same ssh process. On a connection with a binding, the data to sign must
-start with that session's identifier, as SSH user authentication data does;
-any other signature is refused without a prompt, as OpenSSH's own agent
-refuses it, so the server a prompt names is the one the signature logs in to.
-`ssh-keygen -Y sign` sends no session-bind; its prompt says the server is not
-named. Session-binds need no prompt, so what a program can make the app keep
-from them is bounded: the bindings of the 64 most recent connections (an hour
-at most) and the 512 most recently seen host key fingerprints.
+A verified bind proves only that the holder of that host key signed that
+session identifier. A guest program can make its own host key and sign any
+session with it, so neither the bind nor the name in `known_hosts` says
+which server it is. Termios names a server only from its own pins
+(`app/HostBusCore.c`, `hb_server_state`), which no guest program can write:
+
+- **Shipped pins**: the host key fingerprints github.com, gitlab.com and
+  bitbucket.org publish on their own pages
+  ([GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints),
+  [GitLab](https://docs.gitlab.com/user/gitlab_com/),
+  [Bitbucket](https://support.atlassian.com/bitbucket-cloud/docs/configure-ssh-and-two-step-verification/)).
+  GitHub's DSA key is left out; OpenSSH no longer accepts DSA host keys.
+- **Approved pins**: a name and a host key are paired only when the user
+  approves a signed login whose bind had that key and that claimed name. They
+  are kept in the Keychain, at most 4 keys for each of 256 names.
+  `termios ssh-key forget-host HOST` removes a name's approved keys (for a
+  server whose key really changed); shipped pins cannot be removed.
+
+The prompt's server row has three states:
+
+| State | Server row | System prompt reason |
+|---|---|---|
+| The host key is pinned for a name | "Server: github.com (known key)" | names the server |
+| The host key is not pinned | "Server key SHA256:… has not been approved before", and on its own row "Name claimed by the program: …" when there is one | "an unverified server" |
+| The claimed name is pinned to other keys | refused before any prompt: the bind is answered with an error the agent prints, and the user gets a notice in the activity strip and log | |
+
+The third state is what an impersonation looks like: a program that presents
+its own key as github.com is refused, and a program that only makes up its
+own server gets the second state, never a known name. The claimed name is
+shown only with lowercase letters, digits and `. - _ : [ ]`, at most 64
+characters (longer names are cut, marked with "...", and never looked up or
+pinned); a name with any other character is shown as no name.
+
+Binds are kept in memory only, per bus connection (`conn_id`), for at most an
+hour and the 64 most recent connections; nothing about a bind is written
+anywhere before the user approves a signature. The shim opens one connection
+per agent client, so a signature is matched with the session-bind of the
+same ssh process.
 
 ### Simulator
 
@@ -578,19 +694,30 @@ comment. Device builds contain no software-key path; CI checks both objects.
 ## Tests
 
 `tests/arm64/hostbus/run.sh` has four modes; the workflow
-`.github/workflows/hostbus-tests.yml` runs all of them and compiles the app
-files for the device and simulator SDKs.
+`.github/workflows/hostbus-tests.yml` runs all of them, compiles the app
+files (and the Ed25519 Swift file) for the device and simulator SDKs, and on
+macOS checks the session-bind verifier (`verify-unit.m`) against real
+Ed25519, ECDSA P-256, P-384, P-521 and RSA SHA-256 and SHA-512 signatures
+made with OpenSSL (`verify-vectors.h`): each verifies, and each fails with a
+changed bit in the signature, the session or the key, or with another key's
+signature.
 
 | Mode | Where | Covers |
 |---|---|---|
-| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, events, lifecycle, teardown, concurrent connections, agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table and its first step against the broker's defaults, levels and safe mode, the session identifier check, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
+| `native` | any Linux host, with address, undefined-behaviour and thread sanitizers in CI | wire format, admission, slots, credit, cancellation, timeouts, deny and defer policy, a deferred decision dropped once its channel ends, events, lifecycle, teardown, concurrent connections, the bus-wide byte budget (open and new frames refused past it, every charge given back), agent framing, a deterministic fuzzer, the client tool through a pseudo-terminal bridge, and the app's pure code: policy table and its first step against the broker's defaults, levels and safe mode, the sign data classifier (logins, host-bound logins, SSHSIG, malformed data and random bytes), the shipped pins and the three server states, host name cleaning, key policies without windows, SHA-256 and fingerprints (checked against `ssh-keygen -l`), DER and SSH signature encodings, RSA key encoding, session-bind parsing, key names and policies |
 | `linked` | AArch64 Linux | the unit tests and fuzzer against the real `libish.a` |
 | `prepare` | AArch64 Linux with `sudo` | Alpine root file system with OpenSSH and the overlay's files; the tools built by the overlay's `termios bus-build` in an Alpine chroot |
-| `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a flooding provider against a slow reader, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` with open channels, `poll`, `EINTR`, latency and throughput; the command line, the dispatcher without a compiled client and the shell client; the SSH agent with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login with strict host key checking to an sshd on the runner, a verified session-bind with the known_hosts name, the login's signature carrying the bound session's identifier, policy records for every signature, and policy denial |
+| `guest` | AArch64 Linux | under the emulator: ordering, cancellation, a flooding provider against a slow reader, six concurrent processes, fork inheritance, `O_CLOEXEC`, `SIGKILL` with open channels, `poll`, `EINTR`, latency and throughput; the command line, the dispatcher without a compiled client, a build older than the installed sources refused, and the shell client; the SSH agent with its socket 0600 in a 0700 directory with `ssh-add -l`, `ssh-keygen -Y sign` and verify, a login with strict host key checking to an sshd on the runner, a verified session-bind with the known_hosts name, the login's signature carrying the bound session's identifier, policy records for every signature, and policy denial |
 
-The broker side, `guest_policy_request_for` with the SSH capabilities and a
-clipboard grant shared with `termios clipboard`, is tested by
-`tests/policy/policy-broker.m` (macOS, in the policy tests).
+The broker side, `guest_policy_request_for` with the SSH capabilities, cooldowns
+per program, a program that stopped waiting, and a clipboard grant shared with
+`termios clipboard`, is tested by `tests/policy/policy-broker.m` (macOS, in the
+policy tests); per-program cooldowns, prompt limits and the backstop also in
+`tests/policy/policy-core.c`.
+
+The test agent service (`agent-service.c`) is not the app's provider: the
+guest tests cover the protocol and the shim with a real OpenSSH, not the
+app's signing rules, pins or prompts.
 
 The test key store (`agent-openssl.c`) converts signatures with the app's own
 code (`hb_ecdsa_der_to_ssh`, `hb_p256_blob`), so the login covers it. The fake
@@ -612,32 +739,45 @@ for the device and a passcode set:
    ID or the passcode.
 2. `termios ssh-key create test`: the consent prompt, then device owner
    authentication; a public key line is printed. `termios ssh-key list` shows
-   `secure-enclave`.
+   `secure-enclave` and `sshsig:off`.
 3. Add the public key to a git host. `eval "$(termios ssh-agent)"`, then
-   `ssh -T git@github.com`: the consent prompt names the key, the server
-   (`github.com` once it is in `known_hosts`), the host key fingerprint
-   (Ed25519: "not checked") and "first time seen"; after Allow, Face ID or the
-   passcode; the host greets the key. Repeat: "seen before".
-4. `git push` over SSH to a repository: one consent and one Face ID per
-   connection.
+   `ssh -T git@github.com`: the consent prompt names the key, "log in as git
+   to github.com (known key), once" and "Server: github.com (known key)",
+   and the program as "through the SSH agent socket"; after Allow, Face ID or
+   the passcode, whose reason (passcode fallback) names github.com.
+4. `git push` twice: one consent and one Face ID each time; nothing is
+   skipped.
 5. Deny path: Deny in the consent prompt; ssh reports the agent refused and
-   falls back to other methods. Cancel path: start `ssh`, then Ctrl-C while
-   Face ID shows; the system prompt disappears.
-6. `termios ssh-key policy test window:2`, sign twice within two minutes: the
-   second signature shows no prompt. Check after three minutes: both prompts
-   again. Check that leaving Termios without keep-alive ends the window.
-7. Lock the phone during a running `ssh` with keep-alive on: a signature
-   fails while locked, and works again after unlocking.
-8. A device without a passcode: `termios ssh-key create` refuses with the
-   passcode message.
-9. `termios bus listen clipboard changes`: the prompt for `clipboard.read`;
-   "Allow Once" ends the channel with `denied`, "Allow for This Session"
-   keeps it. Copy text in another app: one event within a second of
-   returning to Termios. Then set "Read the clipboard" to Off in the
-   permission settings: the channel ends with `denied`.
-10. Reinstall Termios under another signing team: `termios ssh-key list` is
+   the agent prints the reason. Cancel path: start `ssh`, then Ctrl-C while
+   Face ID shows; the system prompt disappears. Ctrl-C while the consent
+   prompt shows: the consent prompt disappears.
+6. An unknown server: `ssh` to a server not pinned: "Server key SHA256:… has
+   not been approved before" and "Name claimed by the program: …"; the
+   passcode fallback says "an unverified server". After an approved login,
+   the next login to it shows "(known key)".
+7. Impersonation (review B2): generate a host key, bind a made-up session
+   with the name `github.com` through `termios bus call -b ssh-agent
+   session-bind`: refused, with a notice in the activity strip; then sign
+   data starting with that session: refused, no prompt.
+8. Signatures the agent never makes: `ssh-keygen -Y sign -n git` with
+   `sshsig:off`: refused without a prompt; after `termios ssh-key policy test
+   sshsig:on`: a prompt "one signature over a document, not a login, in
+   namespace "git"". A `sign` of arbitrary bytes on a fresh connection:
+   refused without a prompt.
+9. Two programs: while one program's prompt is open, `ssh` from another
+   shell waits at most for that prompt, then asks; after a Deny for one
+   program, another program still gets its own prompt.
+10. Lock the phone during a running `ssh` with keep-alive on: a signature
+    fails while locked, and works again after unlocking.
+11. A device without a passcode: `termios ssh-key create` refuses with the
+    passcode message. Inside a container app (LiveContainer):
+    `termios ssh-key create` refuses with the Keychain message.
+12. `termios bus listen clipboard changes`: the prompt for `clipboard.read`;
+    "Allow Once" ends the channel with `denied`, "Allow for This Session"
+    keeps it. Copy text in another app: one event within a second of
+    returning to Termios. Then set "Read the clipboard" to Off in the
+    permission settings: the channel ends with `denied`.
+13. Reinstall Termios under another signing team: `termios ssh-key list` is
     empty.
-
-Also to confirm on a device: that reusing an evaluated context really skips
-the system prompt for a Secure Enclave key, and that the reason string appears
-in the passcode fallback.
+14. After a Termios update that changes the bus tool sources, without a
+    compiler: `termios ssh-agent` refuses and names `termios bus-build`.
