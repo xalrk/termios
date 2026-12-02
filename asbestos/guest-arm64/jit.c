@@ -2312,6 +2312,13 @@ static bool slot_claim(struct jit_ctx *ctx, unsigned idx, struct fiber_block *b,
     bool ok = !owner || owner == b;
     if (ok)
         slot_set(ctx, idx, b, base, dbase);
+#ifdef ISH_PROFILE_COUNTERS
+    // A retired block keeps its slot until the batch frees it; a new
+    // translation of the same code then runs on gadgets meanwhile.
+    else
+        PROF_ADD(__atomic_load_n(&owner->is_jetsam, __ATOMIC_RELAXED) ? PROF_JIT_SLOT_HELD_RETIRED
+                                                                       : PROF_JIT_SLOT_HELD_LIVE, 1);
+#endif
     pthread_mutex_unlock(&ctx_lock);
     return ok;
 }

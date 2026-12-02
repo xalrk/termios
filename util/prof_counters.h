@@ -51,6 +51,12 @@ enum prof_counter {
     PROF_JETSAM_PEAK_CODE_BYTES,
     PROF_JETSAM_BATCHES,
     PROF_JETSAM_TRYLOCK_FAILED,
+    // The most bytes still waiting when such a free did not get the lock.
+    PROF_JETSAM_PEAK_BACKLOG_BYTES,
+    // Native backend: a translation that could not take its context slot
+    // because a retired or a live block still held it.
+    PROF_JIT_SLOT_HELD_RETIRED,
+    PROF_JIT_SLOT_HELD_LIVE,
     PROF_BLOCK_COMPILE,
     PROF_BLOCK_COMPILE_NS,
     PROF_JETSAM_FREED,

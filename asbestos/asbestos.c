@@ -1653,7 +1653,8 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
     // makes every thread wipe its caches once, so wait until enough are
     // waiting. jetsam_bytes is read without lock; a stale value only moves
     // the batch to a later quantum end.
-    if (atomic_load_explicit(&asbestos->jetsam_bytes, memory_order_relaxed) >= FIBER_JETSAM_BATCH_BYTES) {
+    size_t waiting = atomic_load_explicit(&asbestos->jetsam_bytes, memory_order_relaxed);
+    if (waiting >= FIBER_JETSAM_BATCH_BYTES) {
         // This runs while task_run_current still holds mem->lock for reading.
         // Do not block here: a concurrent page-fault handler may be queued for
         // mem->lock write, which makes new/read re-entry block on glibc's
@@ -1665,6 +1666,9 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             write_wrunlock(&asbestos->jetsam_lock);
         } else {
             PROF_ADD(PROF_JETSAM_TRYLOCK_FAILED, 1);
+#ifdef ISH_PROFILE_COUNTERS
+            prof_max(PROF_JETSAM_PEAK_BACKLOG_BYTES, waiting);
+#endif
         }
     }
 
