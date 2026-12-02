@@ -137,17 +137,27 @@ private func standardInput(_ text: String?, _ file: IntentFile?) throws -> Data?
     return file.data
 }
 
+// The request is handed to the runner's queue and cancelled from any thread;
+// its cancel flag is atomic and the rest is not changed after the start.
+extension TermiosRunRequest: @unchecked Sendable {}
+
+// Stopping the shortcut stops the command too (unless Keep Running After
+// Timeout is on).
 @available(iOS 16.0, *)
 private func runInLinux(_ request: TermiosRunRequest) async throws -> CommandResultEntity {
-    let result: TermiosRunResult = try await withCheckedThrowingContinuation { continuation in
-        TermiosShortcutRunner.run(request) { result, error in
-            if let result = result {
-                continuation.resume(returning: result)
-            } else {
-                continuation.resume(throwing: TermiosIntentError(
-                    message: error?.localizedDescription ?? "The command could not be run."))
+    let result: TermiosRunResult = try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            TermiosShortcutRunner.run(request) { result, error in
+                if let result = result {
+                    continuation.resume(returning: result)
+                } else {
+                    continuation.resume(throwing: TermiosIntentError(
+                        message: error?.localizedDescription ?? "The command could not be run."))
+                }
             }
         }
+    } onCancel: {
+        request.cancel()
     }
     let entity = CommandResultEntity(result)
     CommandResultStore.shared.add(entity)
@@ -192,7 +202,8 @@ struct RunCommandIntent: AppIntent {
     var timeout: Int
 
     @Parameter(title: "Keep Running After Timeout",
-               description: "Leave the command running after the timeout instead of stopping it.", default: false)
+               description: "Leave the command running after the timeout, or when the shortcut is stopped, instead of stopping it.",
+               default: false)
     var keepRunning: Bool
 
     static var parameterSummary: some ParameterSummary {
@@ -258,7 +269,8 @@ struct RunScriptFileIntent: AppIntent {
     var timeout: Int
 
     @Parameter(title: "Keep Running After Timeout",
-               description: "Leave the script running after the timeout instead of stopping it.", default: false)
+               description: "Leave the script running after the timeout, or when the shortcut is stopped, instead of stopping it.",
+               default: false)
     var keepRunning: Bool
 
     static var parameterSummary: some ParameterSummary {

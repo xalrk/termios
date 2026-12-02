@@ -103,18 +103,23 @@ static void forget_run(int pid) {
     });
 }
 
-// Waits up to seconds for the process to end. The exit hook reports the end
-// of a process (ProcessExitedNotification, with its status); a process that
-// ends without it is noticed by looking at the pid table.
-static bool wait_for_exit(TermiosRunExit *ended, int pid, double seconds) {
+enum run_wait { RUN_EXITED, RUN_TIMED_OUT, RUN_CANCELLED };
+
+// Waits up to seconds for the process to end, or until the request is
+// cancelled (request may be nil). The exit hook reports the end of a process
+// (ProcessExitedNotification, with its status); a process that ends without
+// it is noticed by looking at the pid table.
+static enum run_wait wait_for_exit(TermiosRunExit *ended, int pid, double seconds, TermiosRunRequest *request) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
     for (;;) {
+        if (request.cancelled)
+            return RUN_CANCELLED;
         double left = deadline.timeIntervalSinceNow;
         if (left <= 0)
-            return false;
+            return RUN_TIMED_OUT;
         double slice = left < RUN_POLL ? left : RUN_POLL;
         if (dispatch_semaphore_wait(ended.done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (slice * NSEC_PER_SEC))) == 0)
-            return true;
+            return RUN_EXITED;
         int status = 0;
         bool known = false;
         if (!process_ended(pid, &status, &known))
@@ -122,11 +127,11 @@ static bool wait_for_exit(TermiosRunExit *ended, int pid, double seconds) {
         // The notification goes through the main queue and may be on its way.
         if (dispatch_semaphore_wait(ended.done,
                 dispatch_time(DISPATCH_TIME_NOW, (int64_t) (RUN_NOTIFICATION_WAIT * NSEC_PER_SEC))) == 0)
-            return true;
+            return RUN_EXITED;
         forget_run(pid);
         ended.status = status;
         ended.statusUnknown = !known;
-        return true;
+        return RUN_EXITED;
     }
 }
 
@@ -347,7 +352,11 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
     int host_fds[3] = {input, out[1], err[1]};
     NSDate *start = NSDate.date;
     int pid = 0;
-    if (termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime) <= 0) {
+    if (request.cancelled) {
+        for (int i = 0; i < 3; i++)
+            close(host_fds[i]);
+        failure = @"The shortcut was stopped before the command started.";
+    } else if (termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime) <= 0) {
         for (int i = 0; i < 3; i++)
             close(host_fds[i]);
         failure = @"Termios could not start the command within the time iOS gives an action. Run the shortcut again.";
@@ -361,13 +370,15 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         *error = termios_run_error(TermiosRunErrorFailed, failure);
         log_run(request.action, -1, NO, 0);
     } else {
-        bool exited = wait_for_exit(ended, pid,
-                termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime));
+        enum run_wait waited = wait_for_exit(ended, pid,
+                termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime), request);
+        bool exited = waited == RUN_EXITED;
+        bool cancelled = waited == RUN_CANCELLED;
         if (!exited && !request.keepRunning) {
             // The whole process group: the command and what it started,
             // unless a program moved itself into a group of its own.
             send_group_signal((dword_t) pid, SIGKILL_, SIGINFO_NIL);
-            wait_for_exit(ended, pid, RUN_KILL_WAIT);
+            wait_for_exit(ended, pid, RUN_KILL_WAIT, nil);
         }
         double seconds = -start.timeIntervalSinceNow;
         if (exited || !request.keepRunning) {
@@ -379,7 +390,14 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         // With keepRunning the readers go on until the command closes its
         // output, dropping what is over the limit, so it never blocks or
         // gets SIGPIPE; the result holds what came so far.
-        if (!exited && !request.keepRunning) {
+        if (cancelled) {
+            *error = termios_run_error(TermiosRunErrorCancelled, request.keepRunning ?
+                    @"The shortcut was stopped; the command was left running." :
+                    @"The shortcut was stopped, and so was the command.");
+            journal_event(@"shortcuts", [NSString stringWithFormat:@"%@ cancelled, %@ after %.1f s",
+                    termios_run_action_name(request.action), request.keepRunning ? @"left running" : @"stopped",
+                    seconds]);
+        } else if (!exited && !request.keepRunning) {
             *error = termios_run_timeout_error(timeout, termios_run_text(stdout_reader.data),
                     termios_run_text(stderr_reader.data));
             log_run(request.action, 0, YES, seconds);

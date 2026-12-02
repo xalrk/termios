@@ -16,11 +16,21 @@ NSErrorDomain const TermiosRunErrorDomain = @"dev.termios.shortcuts";
 static NSString *const kScriptLauncher =
         @"if [ -x \"$0\" ] && [ ! -d \"$0\" ]; then exec \"$0\" \"$@\"; fi; exec /bin/sh \"$0\" \"$@\"";
 
-@implementation TermiosRunRequest
+@implementation TermiosRunRequest {
+    atomic_bool _cancelled;
+}
 - (instancetype)init {
-    if (self = [super init])
+    if (self = [super init]) {
         _arguments = @[];
+        atomic_init(&_cancelled, false);
+    }
     return self;
+}
+- (void)cancel {
+    atomic_store(&_cancelled, true);
+}
+- (BOOL)cancelled {
+    return atomic_load(&_cancelled);
 }
 @end
 

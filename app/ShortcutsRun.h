@@ -50,6 +50,7 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
     TermiosRunErrorNotRunning,     // Linux is not running
     TermiosRunErrorTimedOut,       // stopped after the timeout
     TermiosRunErrorFailed,         // the command could not be started
+    TermiosRunErrorCancelled,      // the shortcut was stopped
 };
 
 @interface TermiosRunRequest : NSObject
@@ -69,7 +70,12 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
 // the runner received the request.
 @property (nonatomic) double startTime;
 // After the timeout, leave the command running instead of stopping it.
+// Also when the shortcut is stopped.
 @property (nonatomic) BOOL keepRunning;
+// The shortcut was stopped: the runner stops the command (unless
+// keepRunning) and fails the run. Safe from any thread.
+- (void)cancel;
+@property (readonly) BOOL cancelled;
 @end
 
 @interface TermiosRunResult : NSObject

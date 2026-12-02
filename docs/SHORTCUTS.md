@@ -135,6 +135,10 @@ at most a few more seconds: every run ends within 20 seconds of its start. A
 program that moved itself into another session or process group, such as a
 daemon, is not stopped.
 
+Stopping the shortcut while the action runs, in the Shortcuts app or from
+the notification, stops the command the same way, unless Keep Running After
+Timeout is on.
+
 With Keep Running After Timeout on, the command is left running at the
 timeout instead, and the action returns what it wrote so far with Timed Out
 set and Exit Status -1. iOS suspends Termios soon afterwards, and the command
