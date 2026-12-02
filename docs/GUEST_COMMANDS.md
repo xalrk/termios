@@ -94,6 +94,7 @@ The subcommands are described on one page per area:
 | [Device information, controls and secrets](guest-commands/device.md) | `info`, `torch`, `brightness`, `audio`, `sensor`, `network`, `auth`, `secret`, `facts`, `selftest` (also `doctor`; the report format is in [SELFTEST.md](SELFTEST.md)) |
 | [Clipboard](#clipboard) | `clipboard` |
 | [Files](FILES.md) | `files`, `mounts`, `export`, `quicklook` |
+| [SSH key agent](HOST_BUS.md#ssh-key-agent) | `ssh-key` |
 
 The sections below link each subcommand to its page.
 
@@ -213,6 +214,10 @@ Serve a guest directory over HTTP on 127.0.0.1. See [the termios serve section](
 
 `termios files`, `termios mounts`, `termios export` and `termios quicklook` move
 files between the Files app and the guest; see [Files](FILES.md).
+
+## termios ssh-key
+
+Create, list or delete SSH keys kept in the Secure Enclave, for `termios ssh-agent`. See [SSH key agent](HOST_BUS.md#ssh-key-agent).
 
 ## Clipboard
 
