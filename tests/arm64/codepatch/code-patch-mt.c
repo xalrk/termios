@@ -35,6 +35,13 @@
 //   lookup   in several fresh processes, four threads each run 4096 new
 //            functions twice while the block table grows; every call must
 //            reach its own function.
+//   memo     a page D shares both filter slots with code on other pages. A
+//            patcher writes a function that starts on the page before D and
+//            ends on D through read() (a kernel write) and flushes it; after
+//            each patch it writes a data word on D through read() while D has
+//            no block, so the interpreter remembers D as empty. Executors
+//            translate and run the function meanwhile, inserting its block
+//            after that memo; the next patch must still be seen by everyone.
 //   reserve  one thread jumps into never-written pages of a large
 //            MAP_NORESERVE mapping (zeros: an undefined instruction, so
 //            SIGILL) while another thread patches and runs code; translating
@@ -458,6 +465,120 @@ static void lookup(int processes) {
     check(ok, "lookup: calls reach their own function while the block table grows");
 }
 
+// --- memo
+static uint32_t filter_slot1(uintptr_t addr) {
+    uint64_t page = (addr >> 12) & ((1ull << 36) - 1);
+    return (uint32_t) ((page * 0x9e3779b97f4a7c15ull) >> (64 - 15));
+}
+
+static uint32_t filter_slot2(uintptr_t addr) {
+    uint64_t page = (addr >> 12) & ((1ull << 36) - 1);
+    return (uint32_t) ((page * 0xc2b2ae3d27d4eb4full) >> (64 - 15));
+}
+
+// Maps n pages near `near` so that the last one's first filter slot (or
+// second, by `slot`) equals want; returns the first page, or NULL.
+static uint32_t *map_slot_run(uintptr_t near, int n, uint32_t (*slot)(uintptr_t), uint32_t want) {
+    int tries = 0;
+    for (uintptr_t k = 16; k < ((uintptr_t) 1 << 24) && tries < 64; k++) {
+        uintptr_t last = (near >> 12) + k;
+        if (slot(last << 12) != want)
+            continue;
+        tries++;
+        void *at = (void *) ((last - (uintptr_t) (n - 1)) << 12);
+        void *got = mmap(at, (size_t) n * PAGE, PROT_READ | PROT_WRITE | PROT_EXEC,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (got == at)
+            return got;
+        if (got != MAP_FAILED)
+            munmap(got, (size_t) n * PAGE);
+    }
+    return NULL;
+}
+
+static uint32_t *memo_fn;          // starts on the page before D, ends on D
+static _Atomic int memo_seq;
+
+static void *memo_executor(void *arg) {
+    (void) arg;
+    while (!atomic_load(&stop) && !atomic_load(&stale)) {
+        int k = atomic_load_explicit(&memo_seq, memory_order_acquire);
+        isb();
+        int r = call(memo_fn);
+        if (r < k + 1) {
+            report_stale("memo: executor got %d after patch %d (of %d)", r, k, k);
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+// Writes word w at p through read() from a pipe, so the kernel writes it.
+static void kernel_put(int fds[2], uint32_t *p, uint32_t w) {
+    if (write(fds[1], &w, 4) != 4 || read(fds[0], p, 4) != 4)
+        exit(2);
+}
+
+static void memo_case(int iterations) {
+    // Two pages: code starts on the first and ends on the second, D. Code
+    // on q1 and q2 takes D's first and second filter slots.
+    uint32_t *two = map_code(NULL, 2 * PAGE);
+    uintptr_t dp = (uintptr_t) two + PAGE;
+    uint32_t *q1 = map_slot_run(dp, 1, filter_slot1, filter_slot1(dp));
+    uint32_t *q2 = map_slot_run(dp, 1, filter_slot2, filter_slot2(dp));
+    if (q1 == NULL || q2 == NULL) {
+        printf("  SKIP  memo: no mappings were placed at pages that share the filter slots\n");
+        munmap(two, 2 * PAGE);
+        return;
+    }
+    uint32_t *d = two + PAGE / 4;
+    q1[0] = MOVZ_W0(1); q1[1] = RET;
+    q2[0] = MOVZ_W0(2); q2[1] = RET;
+    flush(q1, 8);
+    flush(q2, 8);
+    call(q1);
+    call(q2);   // D's two filter counts are now non-zero
+    memo_fn = &two[PAGE / 4 - 1];
+    memo_fn[0] = NOP;           // last word of the first page
+    d[0] = MOVZ_W0(1);
+    d[1] = RET;
+    flush(memo_fn, 12);
+    int fds[2];
+    if (pipe(fds) != 0)
+        exit(2);
+    atomic_store(&memo_seq, 0);
+    pthread_t t[MAX_EXECUTORS];
+    int n = executors < 4 ? executors : 4;
+    for (int i = 0; i < n; i++)
+        pthread_create(&t[i], NULL, memo_executor, NULL);
+    int own = 0;
+    for (int k = 1; k <= iterations && !own && !atomic_load(&stale); k++) {
+        kernel_put(fds, &d[0], MOVZ_W0(k + 1));
+        flush(&d[0], 4);
+        if (call(memo_fn) != k + 1) {
+            fprintf(stderr, "memo: patch %d not seen by the patching thread\n", k);
+            own = 1;
+        }
+        atomic_store_explicit(&memo_seq, k, memory_order_release);
+        // A data word on D while D may hold no block: the page is remembered
+        // as empty until an executor's translation inserts a block on it.
+        kernel_put(fds, &d[512], (uint32_t) k);
+    }
+    atomic_store(&stop, 1);
+    for (int i = 0; i < n; i++)
+        pthread_join(t[i], NULL);
+    atomic_store(&stop, 0);
+    if (atomic_load(&stale))
+        fprintf(stderr, "memo: %s\n", stale_what);
+    check(!own && !atomic_load(&stale), "memo: a page remembered as empty, then given a block by another thread, is patched");
+    atomic_store(&stale, 0);
+    close(fds[0]);
+    close(fds[1]);
+    munmap(two, 2 * PAGE);
+    munmap(q1, PAGE);
+    munmap(q2, PAGE);
+}
+
 // --- reserve
 static _Atomic int reserve_stop;
 static sigjmp_buf reserve_jump;
@@ -533,6 +654,7 @@ int main(int argc, char **argv) {
     regions(iterations / 10, 1);
     batch(3);
     lookup(4);
+    memo_case(iterations / 3);
     reserve(200);
     if (failures) {
         printf("code-patch-mt: %d failure(s)\n", failures);

@@ -29,6 +29,9 @@ if [ "${REQUIRE_NATIVE:-0}" = 1 ]; then
     export ISH_JIT_STATS=1
     native_args=(--native)
 fi
+# Cases that need pages placed at chosen filter slots skip when they cannot
+# place them; a case that skipped in every run has not been tested.
+declare -A slot_skips=()
 for run in $(seq "$RUNS"); do
     for t in $TESTS; do
         if [ "$t" = code-patch ]; then
@@ -50,6 +53,15 @@ for run in $(seq "$RUNS"); do
             echo "$t: no native blocks were emitted in run $run" >&2
             exit 1
         fi
+        if grep -q 'SKIP .*filter slots' "$HOST_TMP/guest.out"; then
+            slot_skips[$t]=$(( ${slot_skips[$t]:-0} + 1 ))
+        fi
     done
+done
+for t in $TESTS; do
+    if [ "${slot_skips[$t]:-0}" -eq "$RUNS" ]; then
+        echo "$t: the filter-slot cases skipped in every run" >&2
+        exit 1
+    fi
 done
 echo code-patch-gate-ok
