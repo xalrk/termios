@@ -1,7 +1,7 @@
 name: Job spool tests
 
-# Tests the guest job spool (tools/guest: termios-jobd, termios-job,
-# termios-service) natively on x86-64 Linux, and inside the TermiOS guest
+# Tests the guest job spool (tools/guest: termios jobd, termios job,
+# termios service) natively on AArch64 Linux, and inside the Termios guest
 # under the interpreter on an AArch64 runner, where it also measures the
 # daemon's idle CPU cost.
 
@@ -9,7 +9,13 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feature/job-spool
+      - integration
+    paths:
+      - 'tools/guest/termios-job'
+      - 'tools/guest/termios-jobd'
+      - 'tools/guest/termios-service'
+      - 'tools/guest/tests/**'
+      - '.github/workflows/job-spool-tests.yml'
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ concurrency:
 jobs:
   native:
     name: Native (Ubuntu, dash and BusyBox)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - name: Check out
@@ -43,7 +49,7 @@ jobs:
       - name: Probe the platform
         run: python3 -I tools/guest/tests/probe_platform.py
 
-      - name: Run the tests (termios-service under dash)
+      - name: Run the tests (termios service under dash)
         run: tools/guest/tests/run.sh -v
 
       - name: Run the service tests under BusyBox ash
@@ -53,7 +59,7 @@ jobs:
           JOBSPOOL_TEST_SH="$RUNNER_TEMP/bb/ash" tools/guest/tests/run.sh -v -k test_service
 
   guest:
-    name: In the TermiOS guest (Linux arm64, interpreter)
+    name: In the Termios guest (Linux arm64, interpreter)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
