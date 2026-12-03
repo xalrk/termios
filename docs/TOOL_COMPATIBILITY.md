@@ -174,8 +174,6 @@ Diagnostics the runtime printed while commands still succeeded:
 | `install:containers` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `install:agent-cli` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `agent-doctor` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x32)` |
-| `agent-doctor` | `N(tput) stub syscall 151 (setfsuid) (x2)` |
-| `agent-doctor` | `N(tput) stub syscall 152 (setfsgid) (x2)` |
 | `install:python` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `pip-pure` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `pip-wheel` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
@@ -185,8 +183,6 @@ Diagnostics the runtime printed while commands still succeeded:
 | `install:php` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
 | `install:lua` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:c-cpp` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x8)` |
-| `test:c-cpp` | `N(gdb) stub syscall 151 (setfsuid) (x2)` |
-| `test:c-cpp` | `N(gdb) stub syscall 152 (setfsgid) (x2)` |
 | `install:rust` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:go` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
 | `install:zig` | `NETDIAG connect(pid=N comm=* fd=N) errno=101 (x4)` |
