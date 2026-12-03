@@ -230,6 +230,10 @@ LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 
+# select and poll after root raised RLIMIT_NOFILE far past fs.nr_open.
+build regress_select_nofile
+check regress_select_nofile 'select-nofile: 0 failure(s)'
+
 build regress_statx_cwd
 check regress_statx_cwd 'statx-cwd: 0 failure(s)'
 
