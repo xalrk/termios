@@ -55,6 +55,7 @@ on:
       - meson_options.txt
       - tests/sim/**
       - tools/native-probe/**
+      - tools/native/**
       - .github/workflows/sim-tests.yml
 
 permissions:
@@ -315,6 +316,10 @@ jobs:
           mkdir -p "$app/Frameworks"
           cp -R "$fw" "$app/Frameworks/"
           codesign --force --sign - --timestamp=none "$app/Frameworks/NativeProbe.framework"
+          # ripgrep as Rg.framework (tools/native/rg), for the rg stage.
+          bash harness/tools/native/rg/build.sh ios-sim build/rg "$BUNDLE_ID"
+          cp -R build/rg/Rg.framework "$app/Frameworks/"
+          codesign --force --sign - --timestamp=none "$app/Frameworks/Rg.framework"
           codesign --force --sign - --timestamp=none --preserve-metadata=identifier,entitlements,flags "$app"
           codesign --verify --deep --strict --verbose=2 "$app" || echo "codesign verification failed"
           echo "SIM_APP=$GITHUB_WORKSPACE/$app" >> "$GITHUB_ENV"

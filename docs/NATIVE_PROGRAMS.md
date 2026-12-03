@@ -20,9 +20,11 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `CFBundleExecutable` | string | The program's Mach-O file inside the framework. |
 | `LKNativeCommands` | array of strings | Guest command names that run the program. |
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
+| `LKNativeGuestEnvironment` | array of strings | Optional names of variables the program reads from the guest environment the command was run with, instead of the app's. A value starting with `/` is a guest path: the program gets its host path, or no variable when it has none. |
 | `LKNativeVerbose` | Boolean | Optional. When true, each run first prints, on the command's stderr, how many pointer slots were rewritten and how many imports exist for each rebound symbol. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
-| `LKNativePathArguments` | dictionary | Optional. Which arguments are paths: `Options`, an array of option names whose value is a path (the next argument, or for a name starting with `--` also the text after `=`), and `Positions`, an array of argument indexes from 1, where a negative index counts from the end (`-1` is the last argument). See [Arguments](#arguments). |
+| `LKNativeFreshData` | Boolean | Optional, with `LKNativeRepeatable`. When true, each run after the first starts with the program image's writable data as it was after loading. See [Fresh data](#fresh-data). |
+| `LKNativePathArguments` | dictionary | Optional. Which arguments are paths: `Options`, an array of option names whose value is a path (the next argument, or for a name starting with `--` also the text after `=`), and `Positions`, an array of argument indexes from 1, where a negative index counts from the end (`-1` is the last argument). With `Operands`, the program's option grammar instead of `Positions`. See [Arguments](#arguments) and [Option grammar](#option-grammar). |
 
 Command names may contain letters, digits, `.`, `_`, `+` and `-`, up to 64
 characters, and must not start with `.`. A name already claimed by another
@@ -44,9 +46,14 @@ thread starts, so frameworks are only discovered at app launch.
 
 The guest shell finds a command through `PATH`, so a file must exist under that
 name. For each registered name the app creates `/usr/local/bin/NAME` in the
-booted root when no file exists there. The placeholder is a shell script
-without a `#!` line; it prints an error and exits with status 127 only if the
-native program could not be started and the guest ran the file instead. An
+booted root when no file exists there. The placeholder is a shell script that
+runs when the app does not run the command (`NO_OFFLOAD=1`, arguments the
+program does not take, or a program that cannot start): it runs the guest's
+own program of the same name in `/usr/bin` or `/bin` when one is installed,
+and otherwise prints an error and exits with status 127. It starts with
+`#!/bin/sh`, except for the names `ffmpeg` and `ffprobe`, whose placeholder
+has no `#!` line because exec does not offload a shebang script with those
+names. An
 existing file is left unchanged. Only an exec of exactly `/usr/local/bin/NAME`
 runs the native program, so a guest program of the same name elsewhere is not
 shadowed, and `NO_OFFLOAD=1` in the guest environment turns the native program
@@ -59,16 +66,18 @@ The handler is registered with the program as its context, so `argv[0]` may
 be anything. It receives the legacy handler arguments: argv with guest paths translated to host
 paths (see [Arguments](#arguments)), the host directory of the guest working
 directory as the working directory of the program's threads, and pipe-backed
-stdout and stderr. The guest environment is not passed. The program's
-environment is the app's environment plus `LKNativeEnvironment`.
+stdout and stderr. The program's environment is the app's environment plus
+`LKNativeEnvironment`, with the guest's values of the variables named in
+`LKNativeGuestEnvironment`; the rest of the guest environment is not passed.
 
 For each run the handler:
 
-1. refuses with status 125 if another native program is running, or if this
-   program already ran since the app launched and is not marked
-   `LKNativeRepeatable`, because many runtimes cannot be initialised twice. A
-   repeated run reuses the loaded image, so the program's static state carries
-   over from the previous run;
+1. waits while another native program runs (see [One at a time](#one-at-a-time)),
+   and refuses with status 125 if this program already ran since the app
+   launched and is not marked `LKNativeRepeatable`, because many runtimes
+   cannot be initialised twice. A repeated run reuses the loaded image, so the
+   program's static state carries over from the previous run unless the
+   framework sets `LKNativeFreshData`;
 2. loads the executable with `dlopen(RTLD_NOW | RTLD_LOCAL)`, returning 126
    with the `dlerror()` text on failure;
 3. rebinds selected imports in the program's image only;
@@ -80,7 +89,48 @@ For each run the handler:
    status modulo 256 as the guest exit status.
 
 Output reaches the guest byte for byte: carriage returns are not translated, and
-interrupted or short writes are retried.
+interrupted or short writes are retried. With `ShowTypedPaths` (see
+[Option grammar](#option-grammar)), host paths in it are shown as typed.
+
+## One at a time
+
+Descriptors 0 to 2 belong to the whole app, so one native program runs at a
+time. A command started while another runs waits for it; Ctrl-C, `SIGTERM`,
+`SIGHUP` or `SIGQUIT` ends the wait with status 128 plus the signal number.
+When the guest has its own program of the same name in `/usr/bin` or `/bin`,
+the command runs that program instead (through the placeholder) when waiting
+looks like a deadlock: the running program's output has waited 300 ms for its
+reader, or the running program has waited 300 ms for its standard input
+(the two commands may be joined by a pipe, as in `rg a | rg b`), or the wait
+has lasted 60 seconds. Without such a program the command waits until the
+running one ends.
+
+## Interrupting a program
+
+Ctrl-C, `SIGTERM`, `SIGHUP` (for example from closing the terminal),
+`SIGQUIT` or `SIGKILL` sent to the guest task ends the command at once with
+status 128 plus the signal number. The program's threads cannot be stopped
+safely, so they keep running: from then on their standard output and error
+are a pipe that nobody reads and their standard input is at its end. A
+program that ends on a failed write, as ripgrep does, ends at its next
+write; one that does not write runs until it is done. Until it has ended
+the app's descriptors 0 to 2 stay redirected and the next native program
+waits for it, so the program can run again in the same session, without
+restarting Termios. Signals do not reach the program itself.
+
+## Fresh data
+
+A repeated run reuses the loaded image, so static variables keep the values
+the previous run left. Programs that set process-wide state once, such as a
+Rust program's logger or an error flag, then fail or misreport on the second
+run. With `LKNativeFreshData`, the loader saves the image's writable segments
+(everything writable except `__DATA_CONST`) at the first run, after loading
+and static initialisers and before the imports are rebound, and copies them
+back before each later run. Memory that earlier runs allocated and kept in
+those variables is leaked, and threads left running by an earlier run would
+see their variables reset, so the key suits programs whose threads have all
+ended when `main` returns. Only the program's own image is restored, not its
+dependent dylibs.
 
 ## Working directory
 
@@ -140,6 +190,45 @@ glob pattern that matches one, refuses the run. For ffmpeg, for example:
 </dict>
 ```
 
+## Option grammar
+
+With `Operands` in `LKNativePathArguments`, the app reads the arguments as a
+getopt-style parser does (Rust's `lexopt`, for example): `--name=value` and
+`--name value`, short options bundled with the value of the first one that
+takes a value glued (`-iA3`, `-A=3`) or in the next argument (`-iA 3`), `--`
+ending the options and `-` alone an operand. The keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `Options` | array of strings | Options whose value is a path. |
+| `Values` | array of strings | The other options that take a value. Every option not listed takes none. |
+| `Operands` | string | `paths`: every operand is a path. `after-pattern`: the first operand is text (a pattern) unless one of `PatternOptions` was given; the others are paths. |
+| `PatternOptions` | array of strings | Options after which every operand is a path (an option that gives the pattern, or a mode without one). |
+| `Decline` | array of strings | Options the program is not run with: the command runs the guest's own program of the same name, through the placeholder. |
+| `DeclineEnvironment` | array of strings | Variables that do the same when the guest environment sets them. |
+| `TextUnchecked` | Boolean | Arguments that are not paths are text the program never opens (patterns, globs, numbers), passed as they are without the checks of [Arguments](#arguments). |
+| `ShowTypedPaths` | Boolean | The program's stdout and stderr show each path it was given as typed, and any other host path inside the guest root as its guest path. A path argument with a quote, backslash or control character, which a JSON string would escape, makes the command run the guest's own program instead. |
+
+Paths are resolved as in [Arguments](#arguments). A path typed with a
+trailing `/` keeps it, so that the program joins names to it as typed. The
+output is rewritten as it passes: the longest host path that matches wins,
+and text that may be the start of one is held back until more output, or
+its end, decides.
+
+## Directory walks
+
+Links, FIFOs, sockets and devices made in the guest are small regular files
+on the host, the mount point of a shared folder is a host link, and the host
+may hold files the guest does not have (files a native program created in a
+new subdirectory, for example). A program that lists directories with
+`opendir` and `readdir` gets each entry's `d_type` as the guest sees it, from
+the root file system's database, and no entry the guest does not have. In a
+mounted folder, an entry that the database does not know yet keeps the
+host's type, so a host link there stays a link. A walk that trusts `d_type`,
+as Rust's directory walkers do, therefore skips guest links (unless the
+program follows links) and enters shared folders. `stat` and `lstat` are not
+rewritten: they still answer with the host's types.
+
 ## Network
 
 The program opens its own sockets with the app's rights: they do not go
@@ -164,7 +253,8 @@ libraries the program loads, keep their bindings.
 |---|---|
 | `exit`, `_exit`, `_Exit` | Record the status and finish the run. `exit` flushes `stdout` and `stderr`; `_exit` and `_Exit` discard their buffered output. The entry thread ends with `pthread_exit`; another calling thread is parked. |
 | `err`, `verr`, `errc`, `verrc`, `errx`, `verrx` | Print the message as the system functions do, with the program's name, then end the run like `exit`. |
-| `signal`, `sigaction` | Installing a handler for `SIGPIPE` or `SIGUSR1` fails with `EINVAL`, because the app ignores `SIGPIPE` and the emulator uses `SIGUSR1`. Other signals pass through to the system. |
+| `signal`, `sigaction` | Setting `SIGPIPE` to `SIG_IGN` passes through, since the app already ignores it; any other disposition for `SIGPIPE`, and installing a handler for `SIGUSR1`, `SIGSEGV` or `SIGBUS`, fails with `EINVAL`, because the emulator uses `SIGUSR1` and the app's fault handler takes `SIGSEGV` and `SIGBUS`. Other signals pass through to the system. |
+| `abort` | Ends the run with status 134, discarding buffered output as `_exit` does, instead of ending the app. |
 | `fclose` | Closing `stdin`, `stdout` or `stderr` only flushes the stream, since the streams and their descriptors belong to the app. Other streams close normally. |
 | `_NSGetMachExecuteHeader`, `_NSGetExecutablePath`, `_NSGetArgc`, `_NSGetArgv`, `_NSGetEnviron`, `_NSGetProgname` | Answer for the program: its image, its executable path, its argv and environment. |
 | `getsectiondata`, `getsegmentdata` | Use the program's header when given the app's `_mh_execute_header`. |
@@ -172,6 +262,10 @@ libraries the program loads, keep their bindings.
 | `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
 | `pthread_create` | The new thread starts in the working directory of the thread that creates it. Fails with `EAGAIN` when that directory cannot be opened. Also rebound in the framework's dependent dylibs. |
 | `chdir`, `fchdir` | Change the working directory of the calling thread only; refused with `EACCES` on a thread the program did not create. Also rebound in the framework's dependent dylibs. |
+| `isatty` | For descriptors 0 to 2, whether the guest's descriptor is a terminal (the program's own are pipes). |
+| `getenv` | Answers from the program's environment, which holds the guest's values of `LKNativeGuestEnvironment`. |
+| `read` | Notes when the program waits for its standard input (see [One at a time](#one-at-a-time)). |
+| `opendir`, `fdopendir`, `readdir`, `closedir` | Entries and their types as the guest sees them (see [Directory walks](#directory-walks)). |
 | `exit`, `_exit`, `_Exit` in dependent dylibs | End the run, as in the program's own image. |
 
 The app logs the number of pointer slots matched for each symbol, and prints
@@ -212,14 +306,14 @@ a function pointer stored in initialised data, is not rewritten.
   for the main thread stops, and Termios has to be restarted.
 - `atexit` handlers and static destructors do not run on `exit`.
 - Descriptors 0 to 2 are redirected for the whole process while the program
-  runs. Output written after the run by leaked threads goes to the app's own
+  runs. Lines the app logs meanwhile (`NSLog` writes them to stderr, starting
+  with the date, the time and `Termios[PID:`) are taken out of the program's
+  output; other writes of the app to those descriptors reach the guest.
+  Output written after the run by leaked threads goes to the app's own
   descriptors.
-- Ctrl-C, `SIGTERM`, `SIGHUP` (for example from closing the terminal),
-  `SIGQUIT` or `SIGKILL` sent to the guest task abandons the run: the command
-  returns 128 plus the signal number at once, descriptors 0 to 2 are restored,
-  and the program's threads keep running, since they cannot be stopped safely.
-  The program is then refused until Termios restarts. Signals do not reach
-  the program itself.
+- An interrupted program keeps running until it ends by itself (see
+  [Interrupting a program](#interrupting-a-program)); one that never ends
+  keeps the next native program waiting until Termios restarts.
 - Once the program has finished, output it still writes, for example from a
   thread holding a duplicate of the output pipe, is forwarded for at most two
   more seconds; then the guest command completes.
@@ -234,6 +328,36 @@ a function pointer stored in initialised data, is not rewritten.
   holds a stream's lock.
 - Only arm64 images are supported; pointers are written without arm64e
   authentication.
+
+## Native rg
+
+Builds with `Rg.framework` (`tools/native/rg`, the unmodified ripgrep 15.1.0
+release) run `rg` natively: a search runs at the device's full speed instead
+of through the interpreter, and Claude Code's searches, which call `rg`, are
+faster too. The output is the same as that of Alpine's `ripgrep` package
+(colour, headings and line numbers on a terminal, paths as typed).
+
+The guest's own `rg` (`apk add ripgrep`) runs instead, more slowly, when the
+command uses an option the native build does not have or that depends on
+the host: `-L`/`--follow`, `-z`/`--search-zip`, `--pre`, `--hostname-bin`,
+`--path-separator`, `--hyperlink-format`, `-P`/`--pcre2`, `--engine`,
+`--auto-hybrid-regex` or `--pcre2-version`; when `RIPGREP_CONFIG_PATH` is set;
+when a path argument would leave the guest's files or holds a quote,
+backslash or control character; and when it would wait for another native
+`rg` that may be waiting for it (see [One at a time](#one-at-a-time)).
+Without the package installed, those commands print an error and exit with
+status 127.
+
+To run the guest's own `rg` for one command or a whole session, set
+`NO_OFFLOAD=1`:
+
+```sh
+NO_OFFLOAD=1 rg needle
+export NO_OFFLOAD=1
+```
+
+`rg --version` tells which one runs: the native build reports
+`features:-pcre2`.
 
 ## Probe
 

@@ -106,16 +106,63 @@ int native_offload_set_context_accept(const char *guest_name, native_context_acc
 //            text after "=" ("--output=FILE").
 //   positions: argument indexes that are paths, from 1; a negative index
 //            counts from the end (-1 is the last argument).
+//
+// Optionally the program's option grammar (native_offload_grammar_roles in
+// native_offload_policy.h), which replaces positions: operands says which
+// operands are paths, value_options name the other options that take a
+// value, and pattern_options the options after which every operand is a
+// path. decline_options, and decline_env (variable names) set in the guest
+// environment, make exec run the guest file instead (for a placeholder that
+// runs the guest's own program of the same name). With text_unchecked,
+// arguments that are not paths are text the program never opens, passed as
+// they are without the checks above. With map_output, each host path given
+// to the program appears in its stdout and stderr as the text typed for it,
+// and any other host path inside the guest root as its guest path.
 #define NATIVE_PATH_ARGS_MAX 16
+#define NATIVE_GRAMMAR_MAX 64
 struct native_path_args {
     const char *const *options;
     const int *positions;
     unsigned position_count;
+    const char *const *value_options;
+    const char *const *pattern_options;
+    const char *const *decline_options;
+    const char *const *decline_env;
+    unsigned operands; // 0 (positions), NATIVE_OPERANDS_PATHS or NATIVE_OPERANDS_PATTERN
+    bool text_unchecked;
+    bool map_output;
 };
 // Copies the declaration. Returns 0, or -1 when the name is not a legacy
 // handler, the declaration is too large (NATIVE_PATH_ARGS_MAX options or
-// positions) or registration has closed.
+// positions, NATIVE_GRAMMAR_MAX names in another list) or registration has
+// closed.
 int native_offload_set_path_args(const char *guest_name, const struct native_path_args *spec);
+
+// For a legacy handler while it runs, on its own thread: a variable of the
+// guest environment the command was executed with (NULL when unset), and
+// whether the guest's descriptor 0, 1 or 2 is a terminal.
+const char *native_offload_handler_getenv(const char *name);
+bool native_offload_handler_isatty(int fd);
+
+// How long, in milliseconds, output of a legacy handler with
+// NATIVE_HANDLER_EXACT_OUTPUT has been waiting for its guest reader (a full
+// pipe), or 0 when none is waiting.
+long long native_offload_output_stalled_ms(void);
+
+// For a native program that walks directories itself: what the guest has
+// of a host directory it reached and of its entries. host_dir is resolved
+// (absolute, no links, "." or ".."). native_offload_guest_dir writes the
+// guest path of the directory and returns NATIVE_DIR_ROOT (in the guest's
+// root file system), NATIVE_DIR_MOUNTED (in a mounted folder) or
+// NATIVE_DIR_OTHER (no guest path known). native_offload_guest_entry_type
+// returns the type (DT_*) the guest sees for the entry name of that
+// directory, given the host's, or -1 when the guest has no such entry.
+// Callable from any thread.
+#define NATIVE_DIR_OTHER 0
+#define NATIVE_DIR_ROOT 1
+#define NATIVE_DIR_MOUNTED 2
+int native_offload_guest_dir(const char *host_dir, char *guest_dir, size_t size);
+int native_offload_guest_entry_type(int where, const char *guest_dir, const char *name, int host_type);
 
 // Explicit guest filesystem context for cooperative handlers. Owned by
 // the calling guest thread; never use it from an unregistered host worker or

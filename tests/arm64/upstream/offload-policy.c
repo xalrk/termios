@@ -21,6 +21,15 @@ static void check(const char *label, bool actual, bool expected) {
     }
 }
 
+// Collects what native_offload_map_output hands out.
+struct sink { char *out; size_t n; };
+static void append_piece(const char *piece, size_t length, void *data) {
+    struct sink *sink = data;
+    memcpy(sink->out + sink->n, piece, length);
+    sink->n += length;
+    sink->out[sink->n] = '\0';
+}
+
 // Build a packed exec envp ("A=1\0B=2\0\0") from a NULL-terminated list.
 static const char *packed(char *buf, size_t cap, const char *const *vars) {
     size_t off = 0;
@@ -230,6 +239,172 @@ int main(void) {
         struct net_policy_addr wifi = {.family = AF_INET, .bytes = {192, 168, 1, 23}};
         check("the phone's own address", native_offload_arg_names_device("http://192.168.1.23:8000/", &wifi, 1), true);
         check("another LAN host",       native_offload_arg_names_device("http://192.168.1.24:8000/", &wifi, 1), false);
+    }
+
+    // An option grammar (ripgrep's, abridged): which arguments are paths.
+    {
+        static const char *const paths[] = {"-f", "--file", "--ignore-file", NULL};
+        static const char *const values[] = {"-A", "-e", "--regexp", "-g", "--glob", "-t", "--type", "-m", NULL};
+        static const char *const pattern[] = {"-e", "--regexp", "-f", "--file", "--files", NULL};
+        static const char *const decline[] = {"-L", "--follow", "-z", "--pre", NULL};
+        struct native_grammar g = {paths, values, pattern, decline, NATIVE_OPERANDS_PATTERN};
+        struct {
+            const char *label;
+            const char *argv[8];
+            const char *roles; // per argument from argv[1]: t text, p path, P path after a prefix; "-" declined
+        } cases[] = {
+            {"pattern then paths",       {"rg", "needle", "src", "/etc"}, "tpp"},
+            {"options before pattern",   {"rg", "-n", "-i", "needle", "."}, "tttp"},
+            {"value option",             {"rg", "-g", "*.c", "needle", "src"}, "tttp"},
+            {"glued short value",        {"rg", "-A3", "needle", "src"}, "ttp"},
+            {"bundle with a value",      {"rg", "-iA", "3", "needle"}, "ttt"},
+            {"long with =",              {"rg", "--glob=!x/**", "needle", "x"}, "ttp"},
+            {"-e: every operand a path", {"rg", "-e", "needle", "a", "b"}, "ttpp"},
+            {"--files",                  {"rg", "--files", "src", "/x"}, "tpp"},
+            {"-f path",                  {"rg", "-f", "pats.txt", "src"}, "tpp"},
+            {"-f glued",                 {"rg", "-fpats.txt", "src"}, "Pp"},
+            {"--file=",                  {"rg", "--file=pats.txt", "src"}, "Pp"},
+            {"--ignore-file",            {"rg", "--ignore-file", "ig", "needle"}, "tpt"},
+            {"-- ends options",          {"rg", "--", "-needle", "-x"}, "ttp"},
+            {"- is an operand",          {"rg", "needle", "-"}, "tp"},
+            {"value that looks like -x", {"rg", "-e", "-L", "src"}, "ttp"},
+            {"declined short",           {"rg", "-L", "needle"}, "-"},
+            {"declined in a bundle",     {"rg", "-iz", "needle"}, "-"},
+            {"declined long",            {"rg", "--pre=cat", "needle"}, "-"},
+            {"declined after a value",   {"rg", "-m", "1", "--follow", "x"}, "-"},
+        };
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            int argc = 0;
+            while (cases[c].argv[argc] != NULL)
+                argc++;
+            unsigned char role[8];
+            size_t prefix[8];
+            bool ok = native_offload_grammar_roles(&g, argc, cases[c].argv, role, prefix);
+            char got[8] = {0};
+            if (!ok) {
+                got[0] = '-';
+            } else {
+                for (int i = 1; i < argc; i++)
+                    got[i - 1] = role[i] == NATIVE_ROLE_TEXT ? 't' : prefix[i] ? 'P' : 'p';
+            }
+            if (strcmp(got, cases[c].roles) != 0)
+                printf("     %s: got %s, want %s\n", cases[c].label, got, cases[c].roles);
+            check(cases[c].label, strcmp(got, cases[c].roles) == 0, true);
+        }
+        unsigned char role[4];
+        size_t prefix[4];
+        const char *glued[] = {"rg", "-f=pats", NULL};
+        native_offload_grammar_roles(&g, 2, glued, role, prefix);
+        check("-f=value prefix",        prefix[1] == 3, true);
+        const char *long_value[] = {"rg", "--file=pats", NULL};
+        native_offload_grammar_roles(&g, 2, long_value, role, prefix);
+        check("--file=value prefix",    prefix[1] == 7, true);
+    }
+    check("showable path",          native_offload_path_showable("src/a b.c"), true);
+    check("quote not showable",     native_offload_path_showable("a\"b"), false);
+    check("backslash not showable", native_offload_path_showable("a\\b"), false);
+    check("newline not showable",   native_offload_path_showable("a\nb"), false);
+
+    // Host paths in output shown as typed.
+    {
+        struct native_path_pair pairs[] = {
+            {"/h/data/", "/", 8, 1},
+            {"/h/data/home/u/proj", "proj", 19, 4},
+            {"/h/data/home/u/proj/src/", "src/", 24, 4},
+        };
+        struct {
+            const char *label, *in, *want;
+        } cases[] = {
+            {"operand path",            "/h/data/home/u/proj/a.c:1:x\n", "proj/a.c:1:x\n"},
+            {"longest wins",            "/h/data/home/u/proj/src/b.c\n", "src/b.c\n"},
+            {"other host path",         "rg: /h/data/etc/x: denied\n", "rg: /etc/x: denied\n"},
+            {"colour codes around it",  "\033[35m/h/data/home/u/proj/a.c\033[0m:", "\033[35mproj/a.c\033[0m:"},
+            {"JSON",                    "{\"path\":{\"text\":\"/h/data/home/u/proj/a.c\"}}", "{\"path\":{\"text\":\"proj/a.c\"}}"},
+            {"relative paths stay",     "src/a.c:1:/x\n", "src/a.c:1:/x\n"},
+            {"no host path",            "/usr/bin/x\n", "/usr/bin/x\n"},
+        };
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            char out[256] = {0};
+            struct sink sink = {out, 0};
+            size_t n = strlen(cases[c].in);
+            // Fed one byte at a time, as the worst split a pipe can give.
+            char pending[256];
+            size_t held = 0;
+            for (size_t i = 0; i < n; i++) {
+                pending[held++] = cases[c].in[i];
+                size_t keep = native_offload_map_output(pairs, 3, pending, held, false, append_piece, &sink);
+                memmove(pending, pending + held - keep, keep);
+                held = keep;
+            }
+            native_offload_map_output(pairs, 3, pending, held, true, append_piece, &sink);
+            if (strcmp(out, cases[c].want) != 0)
+                printf("     %s: got [%s]\n", cases[c].label, out);
+            check(cases[c].label, strcmp(out, cases[c].want) == 0, true);
+            char whole[256] = {0};
+            struct sink sink2 = {whole, 0};
+            size_t keep = native_offload_map_output(pairs, 3, cases[c].in, n, false, append_piece, &sink2);
+            native_offload_map_output(pairs, 3, cases[c].in + n - keep, keep, true, append_piece, &sink2);
+            check("  in one piece too", strcmp(whole, cases[c].want) == 0, true);
+        }
+        char out[64] = {0};
+        struct sink sink = {out, 0};
+        size_t keep = native_offload_map_output(pairs, 3, "x /h/data/ho", 12, false, append_piece, &sink);
+        check("partial host path held", keep == 10 && strcmp(out, "x ") == 0, true);
+        native_offload_map_output(pairs, 3, "/h/data/ho", 10, true, append_piece, &sink);
+        check("held text at the end",   strcmp(out, "x /ho") == 0, true);
+    }
+
+    // The app's own log lines taken out of a program's output.
+    {
+        const char *tag = "Termios[42:";
+        const char *log = "2026-12-03 03:45:14.491 Termios[42:777] guest process pid 9 exited with code 0\n";
+        char want[512], in[512], buf[512];
+        struct {
+            const char *label, *before, *after;
+        } cases[] = {
+            {"log line alone",          "", ""},
+            {"between lines",           "a.txt:1:x\n", "b.txt:2:y\n"},
+            {"inside a line",           "a.txt:1:", "x\n"},
+        };
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            snprintf(in, sizeof(in), "%s%s%s", cases[c].before, log, cases[c].after);
+            snprintf(want, sizeof(want), "%s%s", cases[c].before, cases[c].after);
+            // Whole, and fed one byte at a time.
+            size_t n = strlen(in);
+            memcpy(buf, in, n);
+            size_t held = native_offload_drop_log(tag, buf, &n, false, 2048);
+            buf[n - held] = '\0';
+            check(cases[c].label, held == 0 && strcmp(buf, want) == 0, true);
+            char out[512] = {0}, pending[512];
+            size_t out_n = 0, pend = 0;
+            for (size_t i = 0; in[i]; i++) {
+                pending[pend++] = in[i];
+                size_t kept = pend;
+                size_t h = native_offload_drop_log(tag, pending, &kept, false, 2048);
+                memcpy(out + out_n, pending, kept - h);
+                out_n += kept - h;
+                memmove(pending, pending + kept - h, h);
+                pend = h;
+            }
+            size_t kept = pend;
+            native_offload_drop_log(tag, pending, &kept, true, 2048);
+            memcpy(out + out_n, pending, kept);
+            out[out_n + kept] = '\0';
+            if (strcmp(out, want) != 0)
+                printf("     %s, byte by byte: got [%s]\n", cases[c].label, out);
+            check("  byte by byte", strcmp(out, want) == 0, true);
+        }
+        char other[] = "2026-12-03 03:45:14.491 Termios[43:1] another app's pid\n12:34\n";
+        size_t n = strlen(other);
+        size_t held = native_offload_drop_log(tag, other, &n, false, 2048);
+        check("another pid stays",      held == 0 && n == strlen("2026-12-03 03:45:14.491 Termios[43:1] another app's pid\n12:34\n"), true);
+        char tail[] = "count 12";
+        n = strlen(tail);
+        held = native_offload_drop_log(tag, tail, &n, false, 2048);
+        check("digits at the end held", held == 2 && n == 8, true);
+        n = strlen(tail);
+        held = native_offload_drop_log(tag, tail, &n, true, 2048);
+        check("and given at the end",   held == 0 && n == 8, true);
     }
 
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");

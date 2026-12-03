@@ -3,7 +3,8 @@
 //
 // A framework opts in with the Info.plist key LKNativeCommands (array of
 // command names) and may set LKNativeEnvironment (dictionary of strings),
-// LKNativeRepeatable (Boolean) and LKNativePathArguments (dictionary).
+// LKNativeGuestEnvironment (array of variable names), LKNativeRepeatable and
+// LKNativeFreshData (Booleans) and LKNativePathArguments (dictionary).
 // Each name is registered as a legacy native offload handler, so the handler
 // receives host-translated argv, the host CWD as its thread's working
 // directory and pipe-backed stdout/stderr.
@@ -30,6 +31,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <crt_externs.h>
+#include <dirent.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -40,6 +42,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/native_offload.h"
+#include "kernel/native_offload_policy.h"
 #include "fs/fd.h"
 #include "fs/path.h"
 #include "util/fchdir.h"
@@ -49,6 +52,14 @@
 #define NATIVE_EXIT_BUSY 125
 #define NATIVE_EXIT_CANNOT_RUN 126
 #define NATIVE_CANCEL_POLL_NS 100000000L
+// A command started while another native program runs waits for it. When
+// the guest has its own program of the same name, the command runs that
+// instead once the running program's output has waited this long for its
+// reader, or it has waited this long for its input (the two may be joined
+// by a pipe, each waiting for the other), or the wait has taken
+// NATIVE_WAIT_LIMIT_MS in all.
+#define NATIVE_STALL_MS 300
+#define NATIVE_WAIT_LIMIT_MS 60000
 
 typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
 
@@ -60,9 +71,17 @@ struct native_program {
     char **environment;   // LKNativeEnvironment as KEY=VALUE, NULL-terminated
     bool started;         // has run in this app session
     bool repeatable;      // LKNativeRepeatable: may run again after a run ends
-    bool abandoned;       // a run was cancelled by a guest signal; never run again
+    bool abandoned;       // a run cancelled by a guest signal is still going
     bool verbose;         // LKNativeVerbose: report rebinding on stderr
     bool path_args;       // LKNativePathArguments was given
+    bool fresh_data;      // LKNativeFreshData: writable data put back before each later run
+    bool data_saved;
+    unsigned data_count;
+    struct native_data_copy {
+        uint8_t *address;
+        size_t size;
+        void *copy;
+    } data[8];
     // Images the framework's first dlopen brought in besides its own, outside
     // the system (its dependent dylibs): rebound for threads and chdir too.
     bool dependents_scanned;
@@ -72,6 +91,17 @@ struct native_program {
     char *path_options[NATIVE_PATH_ARGS_MAX + 1];
     int path_positions[NATIVE_PATH_ARGS_MAX];
     unsigned path_position_count;
+    // The option grammar of LKNativePathArguments.
+    char *value_options[NATIVE_GRAMMAR_MAX + 1];
+    char *pattern_options[NATIVE_GRAMMAR_MAX + 1];
+    char *decline_options[NATIVE_GRAMMAR_MAX + 1];
+    char *decline_env[NATIVE_GRAMMAR_MAX + 1];
+    unsigned operands;
+    bool text_unchecked;
+    bool map_output;
+    // LKNativeGuestEnvironment: variables the program reads from the guest.
+    char *guest_env[NATIVE_GRAMMAR_MAX + 1];
+    char *command;        // the first command name registered for it
     struct native_run *run;
 };
 
@@ -97,6 +127,11 @@ struct native_run {
     bool done;
     bool entry_finished;
     bool discard_output; // ended through _exit or _Exit
+    bool abandoned;      // cancelled: descriptors 0-2 stay redirected until it ends
+    bool released;
+    bool tty[3];         // the guest's descriptors 0-2 are terminals
+    int saved[3];        // the app's descriptors 0-2 while the run has them
+    int null_fd;
     int status;
 };
 
@@ -110,6 +145,15 @@ static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
 static bool program_running;
 static struct native_run *latest_run;
 static __thread struct native_run *entry_thread_run;
+// Since when (monotonic ms) the running program waits in a read of its
+// standard input, or 0.
+static _Atomic long long stdin_wait_since;
+
+static long long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
 
 // --- Run lookup and completion ---
 
@@ -131,16 +175,40 @@ static struct native_run *run_for_caller(const void *caller) {
     return run;
 }
 
+enum stream_end { STREAMS_FLUSH, STREAMS_DISCARD, STREAMS_LEAVE };
+static void restore_stdio(int saved[3], enum stream_end end);
+
+// A cancelled run has ended: the app gets descriptors 0-2 back and the next
+// native program may start.
+static void release_abandoned(struct native_run *run) {
+    restore_stdio(run->saved, STREAMS_DISCARD);
+    if (run->null_fd >= 0)
+        close(run->null_fd);
+    run->null_fd = -1;
+    pthread_mutex_lock(&run_lock);
+    run->program->abandoned = false;
+    program_running = false;
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+    NSLog(@"native program %s: the cancelled run has ended", run->program->name);
+}
+
 static void finish_run(struct native_run *run, int status, bool from_entry) {
+    bool release = false;
     pthread_mutex_lock(&run_lock);
     if (!run->done) {
         run->done = true;
         run->status = status;
     }
-    if (from_entry)
+    if (from_entry) {
         run->entry_finished = true;
+        release = run->abandoned && !run->released;
+        run->released = run->released || release;
+    }
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
+    if (release)
+        release_abandoned(run);
 }
 
 static void park_thread(void) __attribute__((__noreturn__));
@@ -207,6 +275,13 @@ static void native__Exit(int status) {
     native_exit_common(status, __builtin_return_address(0), false);
 }
 
+// abort ends the run with the status a shell reports for SIGABRT, instead
+// of the app. Buffered output is discarded, as with _exit.
+static void native_abort(void) __attribute__((__noreturn__));
+static void native_abort(void) {
+    native_exit_common(128 + SIGABRT, __builtin_return_address(0), false);
+}
+
 // err(3) and friends: print as the system versions do, with the program's
 // name, then end the run instead of calling the real exit.
 static void native_err_print(const void *caller, const char *format, va_list args, bool with_code, int code) {
@@ -266,14 +341,18 @@ static void native_errx(int status, const char *format, ...) {
     native_exit_common(status, __builtin_return_address(0), true);
 }
 
-// SIGPIPE stays ignored (the app relies on EPIPE) and SIGUSR1 is used by the
-// emulator, so the program may not take either; other signals pass through.
-static bool reserved_signal(int signo) {
-    return signo == SIGPIPE || signo == SIGUSR1;
+// SIGPIPE stays ignored (the app relies on EPIPE): setting it to SIG_IGN, as
+// the Rust runtime does at start, changes nothing and is allowed; any other
+// disposition is refused. SIGUSR1 is used by the emulator, and SIGSEGV and
+// SIGBUS belong to the app's fault handler. Other signals pass through.
+static bool reserved_signal(int signo, void (*handler)(int)) {
+    if (signo == SIGPIPE)
+        return handler != SIG_IGN;
+    return signo == SIGUSR1 || signo == SIGSEGV || signo == SIGBUS;
 }
 
 static void (*native_signal(int signo, void (*handler)(int)))(int) {
-    if (reserved_signal(signo)) {
+    if (reserved_signal(signo, handler)) {
         errno = EINVAL;
         return SIG_ERR;
     }
@@ -281,7 +360,8 @@ static void (*native_signal(int signo, void (*handler)(int)))(int) {
 }
 
 static int native_sigaction(int signo, const struct sigaction *action, struct sigaction *previous) {
-    if (action != NULL && reserved_signal(signo)) {
+    if (action != NULL && reserved_signal(signo,
+            (action->sa_flags & SA_SIGINFO) ? SIG_DFL : action->sa_handler)) {
         errno = EINVAL;
         return -1;
     }
@@ -294,6 +374,150 @@ static int native_fclose(FILE *stream) {
     if (stream == stdin || stream == stdout || stream == stderr)
         return stream == stdin ? 0 : fflush(stream);
     return fclose(stream);
+}
+
+// Descriptors 0-2 are pipes to the app's forwarders; what the program asks
+// about them is answered for the guest's own descriptors, so that it colours
+// and lays out output for a terminal as the guest's program would.
+static int native_isatty(int fd) {
+    struct native_run *run = fd >= 0 && fd < 3 ? run_for_caller(__builtin_return_address(0)) : NULL;
+    if (run == NULL)
+        return isatty(fd);
+    if (run->tty[fd])
+        return 1;
+    errno = ENOTTY;
+    return 0;
+}
+
+// The program's environment (run->envp): the app's, with the variables of
+// LKNativeGuestEnvironment taken from the guest.
+static char *native_getenv(const char *name) {
+    struct native_run *run = run_for_caller(__builtin_return_address(0));
+    if (run == NULL || name == NULL)
+        return getenv(name);
+    size_t n = strlen(name);
+    for (char **variable = run->envp; *variable != NULL; variable++)
+        if (strncmp(*variable, name, n) == 0 && (*variable)[n] == '=')
+            return *variable + n + 1;
+    return NULL;
+}
+
+// Notes when the program waits for its standard input, which a command
+// waiting to start may be the writer of.
+static ssize_t native_read(int fd, void *buffer, size_t size) {
+    if (fd != 0)
+        return read(fd, buffer, size);
+    atomic_store(&stdin_wait_since, now_ms());
+    ssize_t n = read(fd, buffer, size);
+    int error = errno;
+    atomic_store(&stdin_wait_since, 0);
+    errno = error;
+    return n;
+}
+
+// --- Directory walks as the guest sees them ---
+//
+// Links, FIFOs and devices made in the guest are small regular files on the
+// host, a mounted folder's mount point is a host link, and the host may hold
+// files the guest does not have. readdir answers each entry's type from the
+// guest's file system and leaves out entries the guest does not have, so a
+// program that trusts d_type (as Rust's walkers do) walks what the guest
+// would.
+
+struct native_dir {
+    DIR *dir;
+    int where; // NATIVE_DIR_*
+    char guest[MAX_PATH];
+};
+
+#define NATIVE_DIRS_MAX 256
+static pthread_mutex_t dirs_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct native_dir *dirs[NATIVE_DIRS_MAX];
+
+static struct native_dir *native_dir_find(DIR *dir) {
+    struct native_dir *found = NULL;
+    pthread_mutex_lock(&dirs_lock);
+    for (unsigned i = 0; i < NATIVE_DIRS_MAX && found == NULL; i++)
+        if (dirs[i] != NULL && dirs[i]->dir == dir)
+            found = dirs[i];
+    pthread_mutex_unlock(&dirs_lock);
+    return found;
+}
+
+static void native_dir_note(DIR *dir) {
+    char host[PATH_MAX];
+    if (fcntl(dirfd(dir), F_GETPATH, host) < 0)
+        return;
+    struct native_dir *info = malloc(sizeof(*info));
+    if (info == NULL)
+        return;
+    info->dir = dir;
+    info->where = native_offload_guest_dir(host, info->guest, sizeof(info->guest));
+    if (info->where == NATIVE_DIR_OTHER) {
+        free(info);
+        return;
+    }
+    pthread_mutex_lock(&dirs_lock);
+    unsigned i = 0;
+    while (i < NATIVE_DIRS_MAX && dirs[i] != NULL)
+        i++;
+    if (i < NATIVE_DIRS_MAX)
+        dirs[i] = info;
+    pthread_mutex_unlock(&dirs_lock);
+    if (i == NATIVE_DIRS_MAX) {
+        NSLog(@"native program: too many open directories; one is read as the host has it");
+        free(info);
+    }
+}
+
+static DIR *native_opendir(const char *path) {
+    DIR *dir = opendir(path);
+    if (dir != NULL) {
+        int error = errno;
+        native_dir_note(dir);
+        errno = error;
+    }
+    return dir;
+}
+
+static DIR *native_fdopendir(int fd) {
+    DIR *dir = fdopendir(fd);
+    if (dir != NULL) {
+        int error = errno;
+        native_dir_note(dir);
+        errno = error;
+    }
+    return dir;
+}
+
+static struct dirent *native_readdir(DIR *dir) {
+    struct native_dir *info = native_dir_find(dir);
+    for (;;) {
+        struct dirent *entry = readdir(dir);
+        if (entry == NULL || info == NULL)
+            return entry;
+        // The end of the directory leaves errno alone, so the lookup must too.
+        int error = errno;
+        int type = native_offload_guest_entry_type(info->where, info->guest, entry->d_name, entry->d_type);
+        errno = error;
+        if (type < 0)
+            continue;
+        entry->d_type = (uint8_t) type;
+        return entry;
+    }
+}
+
+static int native_closedir(DIR *dir) {
+    pthread_mutex_lock(&dirs_lock);
+    for (unsigned i = 0; i < NATIVE_DIRS_MAX; i++) {
+        if (dirs[i] != NULL && dirs[i]->dir == dir) {
+            free(dirs[i]);
+            dirs[i] = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&dirs_lock);
+    return closedir(dir);
 }
 
 static struct mach_header_64 *native_NSGetMachExecuteHeader(void) {
@@ -418,6 +642,50 @@ static intptr_t native_dyld_get_image_vmaddr_slide(uint32_t index) {
 }
 
 // --- Loading and running ---
+
+#ifndef SG_READ_ONLY
+#define SG_READ_ONLY 0x10
+#endif
+
+// LKNativeFreshData: the image's writable segments as they are after loading
+// (fixups applied, static initialisers run), saved before the first run and
+// copied back before each later run, so that the program's static variables
+// start as they did the first time. Segments made read-only after fixups
+// (__DATA_CONST) are left alone; imports are rebound after this. Memory the
+// earlier runs allocated and kept in those variables is leaked. Returns false
+// when the segments cannot be saved.
+static bool keep_data_fresh(struct native_program *program, const struct mach_header_64 *header, intptr_t slide) {
+    if (program->data_saved) {
+        for (unsigned i = 0; i < program->data_count; i++)
+            memcpy(program->data[i].address, program->data[i].copy, program->data[i].size);
+        return true;
+    }
+    const struct load_command *command = (const struct load_command *) (header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *) command;
+            if ((segment->initprot & VM_PROT_WRITE) && !(segment->flags & SG_READ_ONLY) &&
+                    strncmp(segment->segname, "__DATA_CONST", sizeof(segment->segname)) != 0 &&
+                    segment->vmsize > 0) {
+                void *copy = program->data_count < 8 ? malloc((size_t) segment->vmsize) : NULL;
+                if (copy == NULL) {
+                    for (unsigned j = 0; j < program->data_count; j++)
+                        free(program->data[j].copy);
+                    program->data_count = 0;
+                    return false;
+                }
+                uint8_t *address = (uint8_t *) (uintptr_t) (slide + (intptr_t) segment->vmaddr);
+                memcpy(copy, address, (size_t) segment->vmsize);
+                program->data[program->data_count++] = (struct native_data_copy) {
+                    address, (size_t) segment->vmsize, copy,
+                };
+            }
+        }
+        command = (const struct load_command *) ((const char *) command + command->cmdsize);
+    }
+    program->data_saved = true;
+    return true;
+}
 
 static bool find_image(const char *path, const struct mach_header_64 **header, intptr_t *slide) {
     char wanted[PATH_MAX];
@@ -618,8 +886,6 @@ static bool redirect_stdio(const int fds[3], int saved[3]) {
     return true;
 }
 
-enum stream_end { STREAMS_FLUSH, STREAMS_DISCARD, STREAMS_LEAVE };
-
 // saved[i] == -2 means nothing was replaced; -1 means it was closed before.
 static void restore_stdio(int saved[3], enum stream_end end) {
     if (end != STREAMS_LEAVE) {
@@ -639,8 +905,10 @@ static void restore_stdio(int saved[3], enum stream_end end) {
     }
 }
 
+// environment: the program's (NULL-terminated, taken over by the run).
 static int run_program(struct native_program *program, const char *command,
-        int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+        int argc, char **argv, char **environment, int stdin_fd, int stdout_fd, int stderr_fd,
+        bool *still_running) {
     uint32_t images_before = _dyld_image_count();
     void *handle = dlopen(program->path, RTLD_NOW | RTLD_LOCAL);
     if (handle == NULL) {
@@ -655,9 +923,16 @@ static int run_program(struct native_program *program, const char *command,
         return NATIVE_EXIT_CANNOT_RUN;
     }
     run->program = program;
+    run->null_fd = -1;
+    for (int i = 0; i < 3; i++)
+        run->tty[i] = native_offload_handler_isatty(i);
     if (!find_image(program->path, &run->header, &run->slide)) {
         dprintf(stderr_fd, "%s: cannot find the loaded image of %s\n", command, program->path);
         return NATIVE_EXIT_CANNOT_RUN;
+    }
+    if (program->fresh_data && !keep_data_fresh(program, run->header, run->slide)) {
+        NSLog(@"native program %s: cannot save its writable data; later runs keep their state", program->name);
+        program->fresh_data = false;
     }
     // Dependent dylibs loaded with the framework (not system libraries, not
     // the program's own image), remembered at the first load: they create
@@ -681,13 +956,9 @@ static int run_program(struct native_program *program, const char *command,
         return NATIVE_EXIT_CANNOT_RUN;
     }
 
-    char **environment = *_NSGetEnviron();
-    size_t environment_count = 0;
-    while (environment[environment_count] != NULL)
-        environment_count++;
     run->argc = argc;
     run->argv = copy_strings(argv, (size_t) argc);
-    run->envp = copy_strings(environment, environment_count);
+    run->envp = environment;
     const char *base = strrchr(argv[0], '/');
     run->progname = strdup(base != NULL ? base + 1 : argv[0]);
     if (asprintf(&run->apple[0], "executable_path=%s", program->path) < 0)
@@ -715,6 +986,7 @@ static int run_program(struct native_program *program, const char *command,
         {"verrc", (void *) native_verrc, NULL, 0},
         {"errx", (void *) native_errx, NULL, 0},
         {"verrx", (void *) native_verrx, NULL, 0},
+        {"abort", (void *) native_abort, NULL, 0},
         {"_NSGetMachExecuteHeader", (void *) native_NSGetMachExecuteHeader, NULL, 0},
         {"_NSGetExecutablePath", (void *) native_NSGetExecutablePath, NULL, 0},
         {"_NSGetArgc", (void *) native_NSGetArgc, NULL, 0},
@@ -732,6 +1004,13 @@ static int run_program(struct native_program *program, const char *command,
         {"pthread_create", (void *) native_pthread_create, NULL, 0},
         {"chdir", (void *) native_chdir, NULL, 0},
         {"fchdir", (void *) native_fchdir, NULL, 0},
+        {"isatty", (void *) native_isatty, NULL, 0},
+        {"getenv", (void *) native_getenv, NULL, 0},
+        {"read", (void *) native_read, NULL, 0},
+        {"opendir", (void *) native_opendir, NULL, 0},
+        {"fdopendir", (void *) native_fdopendir, NULL, 0},
+        {"readdir", (void *) native_readdir, NULL, 0},
+        {"closedir", (void *) native_closedir, NULL, 0},
     };
     size_t rebinding_count = sizeof(rebindings) / sizeof(rebindings[0]);
     int rebind_result = native_rebind_image(run->header, run->slide, rebindings, rebinding_count);
@@ -784,7 +1063,7 @@ static int run_program(struct native_program *program, const char *command,
             null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
         fds[i] = null_fd;
     }
-    int saved[3];
+    int *saved = run->saved;
     if (!redirect_stdio(fds, saved)) {
         int error = errno;
         restore_stdio(saved, STREAMS_FLUSH);
@@ -830,8 +1109,12 @@ static int run_program(struct native_program *program, const char *command,
 
     // The guest task waits here until main returns or the program calls exit.
     // Ctrl-C, SIGTERM, SIGHUP, SIGQUIT or SIGKILL sent to the guest task
-    // abandons the run instead: the program's threads keep running (they
-    // cannot be stopped safely), and the program is not run again.
+    // cancels the run instead: the command returns at once, and the
+    // program's threads, which cannot be stopped safely, find their output
+    // gone (a pipe with no reader) and their input at its end, so a program
+    // that ends on a failed write stops at its next one. Until it has ended
+    // the app's descriptors 0-2 stay redirected, and the next native program
+    // waits for it (release_abandoned).
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     int signo = 0;
@@ -849,8 +1132,25 @@ static int run_program(struct native_program *program, const char *command,
         pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
     }
     bool abandoned = !run->done;
-    if (abandoned)
+    if (abandoned) {
+        // Under the lock, so that the run cannot end and give the
+        // descriptors back before they point at the dead ends.
+        run->abandoned = true;
         program->abandoned = true;
+        run->null_fd = null_fd;
+        int dead[2];
+        int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (pipe(dead) == 0) {
+            close(dead[0]);
+            dup2(dead[1], 1);
+            dup2(dead[1], 2);
+            close(dead[1]);
+        }
+        if (input >= 0) {
+            dup2(input, 0);
+            close(input);
+        }
+    }
     bool joinable = run->entry_finished;
     int status = run->status;
     bool discard = run->discard_output;
@@ -861,15 +1161,12 @@ static int run_program(struct native_program *program, const char *command,
         pthread_join(run->thread, NULL);
     else
         pthread_detach(run->thread);
-
-    // An abandoned program may hold a stream's lock; leave the streams alone.
-    restore_stdio(saved, abandoned ? STREAMS_LEAVE : discard ? STREAMS_DISCARD : STREAMS_FLUSH);
     if (abandoned) {
-        if (null_fd >= 0)
-            close(null_fd);
-        dprintf(stderr_fd, "%s: interrupted; the program's threads keep running until Termios restarts\n", command);
+        *still_running = true;
+        NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
         return 128 + (signo != 0 ? signo : SIGINT_);
     }
+    restore_stdio(saved, discard ? STREAMS_DISCARD : STREAMS_FLUSH);
     if (null_fd >= 0)
         close(null_fd);
     return status & 0xff;
@@ -883,6 +1180,112 @@ static struct native_program *find_command(const char *name) {
     return NULL;
 }
 
+// Whether the guest has its own program of the command's name, which the
+// placeholder runs when the app does not run the command.
+static bool guest_has_own(const struct native_program *program) {
+    static const char *const dirs[] = {"/usr/bin/", "/bin/"};
+    for (unsigned i = 0; i < 2 && program->command != NULL; i++) {
+        char path[MAX_PATH];
+        struct statbuf stat;
+        snprintf(path, sizeof(path), "%s%s", dirs[i], program->command);
+        if (generic_statat(AT_PWD, path, &stat, true) == 0 && (stat.mode & S_IFMT) == S_IFREG && (stat.mode & 0111))
+            return true;
+    }
+    return false;
+}
+
+// Waits, with run_lock held, until no native program runs. Returns 0, or the
+// guest signal that cancelled the wait, or -1 when the guest's own program
+// should run instead (only with fallback: see NATIVE_STALL_MS).
+static int wait_for_turn(bool fallback) {
+    struct native_cancel cancel;
+    bool cancellable = native_cancel_begin(current, &cancel);
+    long long start = now_ms();
+    int result = 0;
+    while (program_running) {
+        if (cancellable && (result = native_cancel_signal(&cancel)) != 0)
+            break;
+        if (fallback) {
+            long long reading = atomic_load(&stdin_wait_since);
+            if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
+                    (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
+                    now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
+                result = -1;
+                break;
+            }
+        }
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_nsec += NATIVE_CANCEL_POLL_NS;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+    }
+    if (cancellable) {
+        // native_cancel_finish takes the task's signal lock, never held
+        // around run_lock elsewhere.
+        int signo = native_cancel_finish(current, &cancel);
+        if (result == 0)
+            result = signo;
+    }
+    return result;
+}
+
+// Before exec commits: a command that would wait for another native program
+// runs the guest's own program instead when waiting looks like a deadlock
+// (wait_for_turn). Declining on a signal lets the signal end the guest
+// program at once.
+static bool native_program_accept(void *context, const char *first_argument) {
+    (void) first_argument;
+    struct native_program *program = context;
+    pthread_mutex_lock(&run_lock);
+    bool busy = program_running;
+    pthread_mutex_unlock(&run_lock);
+    if (!busy)
+        return true;
+    bool fallback = guest_has_own(program);
+    pthread_mutex_lock(&run_lock);
+    int result = program_running ? wait_for_turn(fallback) : 0;
+    pthread_mutex_unlock(&run_lock);
+    return result == 0;
+}
+
+// The program's environment: the app's, where each variable named in
+// LKNativeGuestEnvironment is the guest's (a value starting with "/" is a
+// guest path and given as its host path, or left out without one).
+static char **program_environment(const struct native_program *program) {
+    char **app = *_NSGetEnviron();
+    size_t count = 0, guest = 0;
+    while (app[count] != NULL)
+        count++;
+    while (program->guest_env[guest] != NULL)
+        guest++;
+    char **environment = calloc(count + guest + 1, sizeof(char *));
+    if (environment == NULL)
+        return NULL;
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+        bool replaced = false;
+        for (size_t g = 0; g < guest && !replaced; g++) {
+            size_t length = strlen(program->guest_env[g]);
+            replaced = strncmp(app[i], program->guest_env[g], length) == 0 && app[i][length] == '=';
+        }
+        if (!replaced && (environment[n] = strdup(app[i])) != NULL)
+            n++;
+    }
+    for (size_t g = 0; g < guest; g++) {
+        const char *value = native_offload_handler_getenv(program->guest_env[g]);
+        char host[PATH_MAX];
+        if (value != NULL && value[0] == '/')
+            value = native_offload_host_path(value, host, sizeof(host)) == 0 ? host : NULL;
+        if (value != NULL && asprintf(&environment[n], "%s=%s", program->guest_env[g], value) >= 0)
+            n++;
+    }
+    return environment;
+}
+
 // The registration context is the program, so argv[0] (exec -a, a login
 // shell's "-name") does not matter; the executed path names the command.
 static int native_program_main(void *context, const char *guest_file, int argc, char **argv,
@@ -890,32 +1293,49 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     struct native_program *program = context;
     const char *command = strrchr(guest_file, '/');
     command = command != NULL ? command + 1 : guest_file;
+    // Another native program may have started since the command was
+    // accepted: wait for it (descriptors 0-2 are the process's).
     pthread_mutex_lock(&run_lock);
+    int waited = program_running ? wait_for_turn(false) : 0;
     const char *refusal = NULL;
-    if (program_running)
-        refusal = "another native program is running";
-    else if (program->abandoned)
-        refusal = "an interrupted run of this program is still running; restart Termios to run it again";
-    else if (program->started && !program->repeatable)
-        refusal = "this native program already ran; restart the app to run it again";
-    else
-        program_running = true;
+    if (waited == 0) {
+        if (program->started && !program->repeatable)
+            refusal = "this native program already ran; restart the app to run it again";
+        else
+            program_running = true;
+    }
     pthread_mutex_unlock(&run_lock);
+    if (waited != 0)
+        return 128 + waited;
     if (refusal != NULL) {
         dprintf(stderr_fd, "%s: %s\n", command, refusal);
         return NATIVE_EXIT_BUSY;
     }
-    int status = run_program(program, command, argc, argv, stdin_fd, stdout_fd, stderr_fd);
-    pthread_mutex_lock(&run_lock);
-    program_running = false;
-    pthread_mutex_unlock(&run_lock);
+    char **environment = program_environment(program);
+    bool still_running = false;
+    int status = environment == NULL ? NATIVE_EXIT_CANNOT_RUN :
+        run_program(program, command, argc, argv, environment, stdin_fd, stdout_fd, stderr_fd, &still_running);
+    // A cancelled run that has not ended keeps the turn until it does.
+    if (!still_running) {
+        pthread_mutex_lock(&run_lock);
+        program_running = false;
+        pthread_cond_broadcast(&run_cond);
+        pthread_mutex_unlock(&run_lock);
+    }
     return status;
 }
 
 // --- Discovery at startup ---
 
-// The placeholder has no "#!" line on purpose: exec treats a shebang script
-// at a system path as the user's own program and would not offload it.
+// The placeholder runs when the app does not run the command: NO_OFFLOAD=1,
+// arguments the program does not take, or a program that cannot start. It
+// then runs the guest's own program of the same name in /usr/bin or /bin,
+// when one is installed. For ffmpeg and ffprobe it has no "#!" line: exec
+// treats a shebang script at a system path with those names as the user's
+// own program and would not offload it. Other names get "#!/bin/sh", so that
+// programs that exec it directly (without a shell) can run it too; the
+// "Termios-managed" marker keeps it replaceable by managed installs
+// (guest_managed_decision) after that line.
 void native_command_install_stub(const char *name) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s/%s", NATIVE_STUB_DIR, name);
@@ -932,12 +1352,16 @@ void native_command_install_stub(const char *name) {
         NSLog(@"native command: cannot create %s: %ld", path, (long) PTR_ERR(fd));
         return;
     }
-    char script[512];
+    char script[1024];
     int length = snprintf(script, sizeof(script),
-            "# Placeholder for the command '%s' provided by the app.\n"
-            "# Reaching this script means the app could not run the command.\n"
+            "%s"
+            "# Placeholder for the command '%s' provided by the app (Termios-managed).\n"
+            "# Reaching this script means the app did not run the command; the\n"
+            "# guest's own program of the same name runs instead when installed.\n"
+            "for p in /usr/bin/%s /bin/%s; do [ -x \"$p\" ] && exec \"$p\" \"$@\"; done\n"
             "echo '%s: command provided by the app is unavailable' >&2\n"
-            "exit 127\n", name, name);
+            "exit 127\n",
+            native_offload_name_is_generic(name) ? "" : "#!/bin/sh\n", name, name, name, name);
     if (length > 0 && (size_t) length < sizeof(script))
         fd->ops->write(fd, script, (size_t) length);
     fd_close(fd);
@@ -1071,32 +1495,62 @@ static char **environment_from_plist(id object, NSString *framework) {
     return environment;
 }
 
-// LKNativePathArguments: {Options: [option names], Positions: [integers]}.
+// A plist array of at most max strings into out (NULL-terminated); option
+// names must start with "-". A missing value is an empty list.
+static bool names_from_plist(char **out, id value, unsigned max, bool options) {
+    out[0] = NULL;
+    if (value == nil)
+        return true;
+    if (![value isKindOfClass:NSArray.class])
+        return false;
+    unsigned count = 0;
+    for (id name in (NSArray *) value) {
+        if (![name isKindOfClass:NSString.class] || [name length] == 0 || (options && ![name hasPrefix:@"-"]) ||
+                count == max)
+            return false;
+        out[count] = strdup([name UTF8String]);
+        if (out[count++] == NULL)
+            return false;
+        out[count] = NULL;
+    }
+    return true;
+}
+
+// LKNativePathArguments: {Options: [option names], Positions: [integers]},
+// or with an option grammar {Options, Values, PatternOptions, Operands:
+// "paths" | "after-pattern", Decline, DeclineEnvironment, TextUnchecked,
+// ShowTypedPaths} (see docs/NATIVE_PROGRAMS.md).
 static bool path_args_from_plist(struct native_program *program, id value, NSString *framework) {
     (void) framework;
     if (![value isKindOfClass:NSDictionary.class])
         return false;
     NSDictionary *dictionary = value;
-    id options = dictionary[@"Options"], positions = dictionary[@"Positions"];
-    if ((options != nil && ![options isKindOfClass:NSArray.class]) ||
-            (positions != nil && ![positions isKindOfClass:NSArray.class]))
+    id positions = dictionary[@"Positions"];
+    if (positions != nil && ![positions isKindOfClass:NSArray.class])
+        return false;
+    if (!names_from_plist(program->path_options, dictionary[@"Options"], NATIVE_PATH_ARGS_MAX, true) ||
+            !names_from_plist(program->value_options, dictionary[@"Values"], NATIVE_GRAMMAR_MAX, true) ||
+            !names_from_plist(program->pattern_options, dictionary[@"PatternOptions"], NATIVE_GRAMMAR_MAX, true) ||
+            !names_from_plist(program->decline_options, dictionary[@"Decline"], NATIVE_GRAMMAR_MAX, true) ||
+            !names_from_plist(program->decline_env, dictionary[@"DeclineEnvironment"], NATIVE_GRAMMAR_MAX, false))
         return false;
     unsigned count = 0;
-    for (id option in (NSArray *) options) {
-        if (![option isKindOfClass:NSString.class] || ![option hasPrefix:@"-"] || count == NATIVE_PATH_ARGS_MAX)
-            return false;
-        program->path_options[count] = strdup([option UTF8String]);
-        if (program->path_options[count++] == NULL)
-            return false;
-    }
-    program->path_options[count] = NULL;
-    count = 0;
     for (id position in (NSArray *) positions) {
         if (![position isKindOfClass:NSNumber.class] || [position intValue] == 0 || count == NATIVE_PATH_ARGS_MAX)
             return false;
         program->path_positions[count++] = [position intValue];
     }
     program->path_position_count = count;
+    id operands = dictionary[@"Operands"];
+    if ([operands isEqual:@"paths"])
+        program->operands = NATIVE_OPERANDS_PATHS;
+    else if ([operands isEqual:@"after-pattern"])
+        program->operands = NATIVE_OPERANDS_PATTERN;
+    else if (operands != nil)
+        return false;
+    id unchecked = dictionary[@"TextUnchecked"], typed = dictionary[@"ShowTypedPaths"];
+    program->text_unchecked = [unchecked isKindOfClass:NSNumber.class] && [unchecked boolValue];
+    program->map_output = [typed isKindOfClass:NSNumber.class] && [typed boolValue];
     program->path_args = true;
     return true;
 }
@@ -1133,11 +1587,19 @@ void native_programs_init(void) {
             program->environment = environment_from_plist(info[@"LKNativeEnvironment"], framework);
             id repeatable = info[@"LKNativeRepeatable"];
             program->repeatable = [repeatable isKindOfClass:NSNumber.class] && [repeatable boolValue];
+            id fresh = info[@"LKNativeFreshData"];
+            program->fresh_data = [fresh isKindOfClass:NSNumber.class] && [fresh boolValue];
             id verbose = info[@"LKNativeVerbose"];
             program->verbose = [verbose isKindOfClass:NSNumber.class] && [verbose boolValue];
+            if (!names_from_plist(program->guest_env, info[@"LKNativeGuestEnvironment"], NATIVE_GRAMMAR_MAX, false)) {
+                NSLog(@"native program %@: LKNativeGuestEnvironment is not valid; the app's environment is used", framework);
+                program->guest_env[0] = NULL;
+            }
             if (info[@"LKNativePathArguments"] != nil && !path_args_from_plist(program, info[@"LKNativePathArguments"], framework)) {
                 NSLog(@"native program %@: LKNativePathArguments is not valid; every argument is checked as a path", framework);
                 program->path_args = false;
+                program->operands = 0;
+                program->text_unchecked = program->map_output = false;
             }
             if (program->name == NULL || program->path == NULL)
                 break;
@@ -1166,10 +1628,21 @@ void native_programs_init(void) {
                         .options = (const char *const *) program->path_options,
                         .positions = program->path_positions,
                         .position_count = program->path_position_count,
+                        .value_options = (const char *const *) program->value_options,
+                        .pattern_options = (const char *const *) program->pattern_options,
+                        .decline_options = (const char *const *) program->decline_options,
+                        .decline_env = (const char *const *) program->decline_env,
+                        .operands = program->operands,
+                        .text_unchecked = program->text_unchecked,
+                        .map_output = program->map_output,
                     };
                     if (native_offload_set_path_args(command, &spec) != 0)
                         NSLog(@"native program %@: cannot declare the path arguments of %@", framework, name);
                 }
+                if (native_offload_set_context_accept(command, native_program_accept) != 0)
+                    NSLog(@"native program %@: cannot set the start check of %@", framework, name);
+                if (program->command == NULL)
+                    program->command = command;
                 commands[command_count++] = (struct native_command) {
                     .name = command, .program = program,
                 };

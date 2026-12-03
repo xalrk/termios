@@ -244,6 +244,9 @@ static void test_managed_decision(void) {
             "managed: a marked file is replaced");
     check(guest_managed_decision(true, true, strlen(placeholder), placeholder, strlen(placeholder)) ==
             GUEST_MANAGED_REPLACE, "managed: the old placeholder is replaced");
+    const char *shebang_placeholder = "#!/bin/sh\n# Placeholder for the command 'x' provided by the app (Termios-managed).\n";
+    check(guest_managed_decision(true, true, strlen(shebang_placeholder), shebang_placeholder,
+            strlen(shebang_placeholder)) == GUEST_MANAGED_REPLACE, "managed: the placeholder with #! is replaced");
     check(guest_managed_decision(true, true, strlen(theirs), theirs, strlen(theirs)) == GUEST_MANAGED_LEAVE,
             "managed: someone else's file is left");
     check(guest_managed_decision(true, false, 0, NULL, 0) == GUEST_MANAGED_LEAVE,
