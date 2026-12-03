@@ -9,6 +9,7 @@
 #include "fs/stat.h"
 #include "fs/proc.h"
 #include "fs/sockrestart.h"
+#include "fs/path.h"
 
 // FIXME almost everything that uses the structs in this file does so without any kind of sane locking
 
@@ -234,6 +235,15 @@ struct fd *fdtable_get(struct fdtable *table, fd_t f);
 struct fd *f_get(fd_t f);
 // Lookup + retain under the table lock. Caller must fd_close() the result.
 struct fd *f_get_retained(fd_t f);
+// A descriptor reference dropped with fd_close when the variable goes out of
+// scope, so that every return of a system call releases what it looked up:
+//     struct fd *fd FD_REF = f_get_retained(f);
+// NULL and AT_PWD hold nothing. Set the variable to NULL to keep the reference.
+static inline void fd_ref_drop(struct fd **fd) {
+    if (*fd != NULL && *fd != AT_PWD)
+        fd_close(*fd);
+}
+#define FD_REF __attribute__((cleanup(fd_ref_drop)))
 // Pins the publishing table, not the object. Keep an independent fd reference
 // until rollback/release. Initialize to zero; release on every successful path.
 struct fd_install_token {
