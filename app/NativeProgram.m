@@ -37,7 +37,9 @@
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
+#include <sys/time.h>
 #include <sys/uio.h>
+#include <time.h>
 #include "NativeProgram.h"
 #include "NativeRebind.h"
 #include "NativeContain.h"
@@ -1086,62 +1088,85 @@ static int clear_stream(FILE *stream) {
 // --- The app's NSLog while a program has descriptors 0-2 ---
 //
 // NSLog also writes to stderr when it is a pipe, which during a run is the
-// guest's. While a run holds the descriptors, NSLog goes through Foundation's
-// log function hook to the system log and to the app's own stderr instead,
-// so no line of it, nor of a multi-line message, reaches the program's
-// output. Lines of other writers to stderr still do (docs/NATIVE_PROGRAMS.md).
+// guest's. While a run holds the descriptors, NSLog goes to the system log and
+// to the app's own stderr instead, so no line of it, nor of a multi-line
+// message, reaches the program's output. Lines of other writers to stderr
+// still do (docs/NATIVE_PROGRAMS.md).
+//
+// The hook goes in once, at startup, and stays; between runs it logs as NSLog
+// does. Foundation's log function is not swapped while other threads may be
+// inside NSLog: swapped back on the thread of a cancelled run while its guest
+// thread was in NSLog, the app ended with a fault right after.
 
 typedef void (*native_log_function)(const char *string, unsigned length, BOOL banner);
 static native_log_function previous_log_function;
-static bool log_function_installed;
-static _Atomic int app_stderr = -1;
-// Held while app_stderr is written to, and while it is withdrawn before its
-// descriptor closes: NSLog on another thread (the guest thread of a cancelled
-// run logs while the run's own thread gives the descriptors back) must not
-// write to a closed descriptor, or to whatever file took its number.
+// While a run holds descriptors 0-2: diverted, and app_stderr is the run's
+// copy of the app's stderr (-1 when the app had none).
+static bool diverted;
+static int app_stderr = -1;
+// Held while a line is written, and while app_stderr changes: a line goes
+// whole to the app's stderr, never to a closed descriptor, to whatever file
+// took its number, or to the guest's pipe.
 static pthread_mutex_t app_stderr_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void native_log(const char *string, unsigned length, BOOL banner) {
-    (void) banner;
-    os_log(OS_LOG_DEFAULT, "%{public}.*s", (int) length, string);
     pthread_mutex_lock(&app_stderr_lock);
-    int fd = atomic_load(&app_stderr);
+    int fd = diverted ? app_stderr : STDERR_FILENO;
+    if (!diverted && previous_log_function != NULL) {
+        previous_log_function(string, length, banner);
+        pthread_mutex_unlock(&app_stderr_lock);
+        return;
+    }
+    os_log(OS_LOG_DEFAULT, "%{public}.*s", (int) length, string);
+    // Between runs, the app's stderr with NSLog's banner; during a run, the
+    // app's own stderr (often /dev/null) without it, never the guest's pipe.
+    char prefix[128] = "";
+    if (!diverted) {
+        struct timeval now;
+        struct tm local;
+        uint64_t thread = 0;
+        gettimeofday(&now, NULL);
+        localtime_r(&now.tv_sec, &local);
+        pthread_threadid_np(NULL, &thread);
+        snprintf(prefix, sizeof(prefix), "%04d-%02d-%02d %02d:%02d:%02d.%03d %s[%d:%llu] ",
+                local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
+                local.tm_sec, (int) (now.tv_usec / 1000), getprogname(), (int) getpid(),
+                (unsigned long long) thread);
+    }
     if (fd >= 0) {
-        // The app's own stderr (often /dev/null), never the guest's pipe.
-        struct iovec lines[2] = {{(void *) string, length}, {(void *) "\n", 1}};
-        ssize_t ignored = writev(fd, lines, length > 0 && string[length - 1] == '\n' ? 1 : 2);
+        struct iovec lines[3] = {{prefix, strlen(prefix)}, {(void *) string, length}, {(void *) "\n", 1}};
+        ssize_t ignored = writev(fd, lines, length > 0 && string[length - 1] == '\n' ? 2 : 3);
         (void) ignored;
     }
     pthread_mutex_unlock(&app_stderr_lock);
 }
 
-// Called with the run's saved descriptors in place (redirect_stdio).
-static void divert_app_log(int saved_stderr) {
-    static native_log_function (*get)(void);
-    static void (*set)(native_log_function);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        get = (native_log_function (*)(void)) dlsym(RTLD_DEFAULT, "_NSLogCStringFunction");
-        set = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT, "_NSSetLogCStringFunction");
-    });
-    if (get == NULL || set == NULL || log_function_installed)
-        return;
-    atomic_store(&app_stderr, saved_stderr);
-    previous_log_function = get();
-    set(native_log);
-    log_function_installed = true;
-}
-
-static void restore_app_log(void) {
-    if (!log_function_installed)
-        return;
+// At startup, before guest threads log.
+static void install_app_log(void) {
+    native_log_function (*get)(void) = (native_log_function (*)(void)) dlsym(RTLD_DEFAULT,
+            "_NSLogCStringFunction");
     void (*set)(native_log_function) = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT,
             "_NSSetLogCStringFunction");
-    if (set != NULL)
-        set(previous_log_function);
-    log_function_installed = false;
+    if (get == NULL || set == NULL)
+        return;
+    previous_log_function = get();
+    set(native_log);
+}
+
+// Called with the run's saved descriptors in place (redirect_stdio), before
+// descriptor 2 becomes the guest's.
+static void divert_app_log(int saved_stderr) {
     pthread_mutex_lock(&app_stderr_lock);
-    atomic_store(&app_stderr, -1);
+    diverted = true;
+    app_stderr = saved_stderr;
+    pthread_mutex_unlock(&app_stderr_lock);
+}
+
+// After descriptor 2 is the app's again, before the saved copy closes.
+static void restore_app_log(void) {
+    pthread_mutex_lock(&app_stderr_lock);
+    diverted = false;
+    app_stderr = -1;
     pthread_mutex_unlock(&app_stderr_lock);
 }
 
@@ -1458,16 +1483,19 @@ static int run_program(struct native_program *program, const char *command,
             close(input);
         }
     }
+    // From here an abandoned run, its descriptors included, is the entry
+    // thread's (release_abandoned): this thread reads nothing of it.
     bool joinable = run->entry_finished;
     int status = run->status;
     bool discard = run->discard_output;
+    pthread_t thread = run->thread;
     pthread_mutex_unlock(&run_lock);
     if (cancellable)
         signo = native_cancel_finish(current, &cancel);
     if (joinable)
-        pthread_join(run->thread, NULL);
+        pthread_join(thread, NULL);
     else
-        pthread_detach(run->thread);
+        pthread_detach(thread);
     if (abandoned) {
         *still_running = true;
         NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
@@ -1918,6 +1946,7 @@ static bool path_args_from_plist(struct native_program *program, id value, NSStr
 
 void native_programs_init(void) {
     native_contain_allowed = native_path_allowed;
+    install_app_log();
     atexit(log_exit);
     @autoreleasepool {
         NSString *directory = NSBundle.mainBundle.privateFrameworksPath;
