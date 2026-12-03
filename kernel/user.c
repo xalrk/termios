@@ -63,36 +63,55 @@ static int user_memcpy(struct mem *mem, addr_t guest, void *dst, const void *src
 
 // [T-ish-mem-uaf-user-write] These take an explicit `mem` snapshot (never read
 // task->mem again inside) so the whole copy runs against one validated mem.
+// Whether [addr, addr + count) lies inside the guest's address space. A range
+// that wraps past 2^64 used to end the copy loops below before their first
+// iteration, so the copy "succeeded" without copying; past the 48-bit space,
+// the page table would alias the address to a lower page.
+static bool user_range_ok(addr_t addr, size_t count) {
+    if (count == 0)
+        return true;
+    addr_t last = addr + (count - 1);
+    return last >= addr && PAGE(last) < MEM_PAGES;
+}
+
+// Bytes from p to the end of its page, at most left.
+static size_t user_chunk(addr_t p, size_t left) {
+    size_t chunk = PAGE_SIZE - PGOFFSET(p);
+    return chunk < left ? chunk : left;
+}
+
 static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count) {
     char *cbuf = (char *) buf;
-    addr_t p = addr;
-    while (p < addr + count) {
-        addr_t chunk_end = (PAGE(p) + 1) << PAGE_BITS;
-        if (chunk_end > addr + count)
-            chunk_end = addr + count;
+    if (!user_range_ok(addr, count))
+        return 1;
+    size_t done = 0;
+    while (done < count) {
+        addr_t p = addr + done;
+        size_t chunk = user_chunk(p, count - done);
         const char *ptr = mem_ptr(mem, p, MEM_READ);
         if (ptr == NULL)
             return 1;
-        if (user_memcpy(mem, p, &cbuf[p - addr], ptr, chunk_end - p))
+        if (user_memcpy(mem, p, &cbuf[done], ptr, chunk))
             return 1;
-        p = chunk_end;
+        done += chunk;
     }
     return 0;
 }
 
 static int __user_write_mem(struct mem *mem, addr_t addr, const void *buf, size_t count, bool ptrace) {
     const char *cbuf = (const char *) buf;
-    addr_t p = addr;
-    while (p < addr + count) {
-        addr_t chunk_end = (PAGE(p) + 1) << PAGE_BITS;
-        if (chunk_end > addr + count)
-            chunk_end = addr + count;
+    if (!user_range_ok(addr, count))
+        return 1;
+    size_t done = 0;
+    while (done < count) {
+        addr_t p = addr + done;
+        size_t chunk = user_chunk(p, count - done);
         char *ptr = mem_ptr(mem, p, ptrace ? MEM_WRITE_PTRACE : MEM_WRITE);
         if (ptr == NULL)
             return 1;
-        if (user_memcpy(mem, p, ptr, &cbuf[p - addr], chunk_end - p))
+        if (user_memcpy(mem, p, ptr, &cbuf[done], chunk))
             return 1;
-        p = chunk_end;
+        done += chunk;
     }
     return 0;
 }
@@ -113,11 +132,9 @@ size_t user_accessible(addr_t addr, size_t count, bool write) {
     size_t ok = 0;
     while (ok < count) {
         addr_t p = addr + ok;
-        if (p < addr)
+        if (p < addr || PAGE(p) >= MEM_PAGES)
             break;
-        size_t chunk = (((addr_t) PAGE(p) + 1) << PAGE_BITS) - p;
-        if (chunk > count - ok)
-            chunk = count - ok;
+        size_t chunk = user_chunk(p, count - ok);
         if (mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
             break;
         ok += chunk;
