@@ -17,6 +17,7 @@ void guest_policy_test_store(NSData *data, OSStatus status);
 NSData *guest_policy_test_stored(void);
 void guest_policy_test_reload(void);
 bool guest_policy_test_device_services(void);
+bool guest_policy_test_net_listen(void);
 
 static unsigned checks;
 #define CHECK(condition) do { checks++; if (!(condition)) { \
@@ -569,6 +570,49 @@ static void test_device_services(void) {
     free(policy);
 }
 
+// The kernel's listening switch follows net.listen in the same way, on its
+// own: turning one switch on leaves the other off.
+static void test_net_listen(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_net_listen());
+    NSDictionary *status = guest_policy_status();
+    CHECK([status[@"capabilities"][@"net.listen"][@"level"] isEqual:@"off"]);
+    CHECK(on_thread(^int { return guest_policy_request(GUEST_CAP_NET_LISTEN, "", NULL); }) == GUEST_EXIT_DENIED);
+    CHECK(!guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, ""));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_net_listen() && guest_policy_test_device_services());
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_NET_LISTEN, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_net_listen() && !guest_policy_test_device_services());
+    CHECK(guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, ""));
+    status = guest_policy_status();
+    CHECK([status[@"capabilities"][@"net.listen"][@"level"] isEqual:@"always"]);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_net_listen() && !guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, ""));
+    policy->safe_mode = false;
+    guest_policy_apply(policy);
+    CHECK(guest_policy_test_net_listen());
+    // A stored setting applies when the policy is read at launch.
+    NSData *stored = guest_policy_encode(policy);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_test_net_listen());
+    guest_policy_test_store(stored, errSecSuccess);
+    guest_policy_test_reload();
+    CHECK(guest_policy_test_net_listen());
+    guest_policy_test_store(stored, errSecInteractionNotAllowed);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_net_listen() && guest_policy_safe_mode());
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_reload();
+    CHECK(!guest_policy_test_net_listen());
+    free(policy);
+}
+
 // Host bus requests (app/HostBus.m) are made on a worker thread for a guest
 // program: the prompt names that program, the detail is rows, the SSH
 // capabilities follow their level and safe mode, and a clipboard read over
@@ -794,6 +838,7 @@ int main(void) {
         test_commands();
         test_activity();
         test_device_services();
+        test_net_listen();
         test_host_bus_requests();
         test_jit_requests();
         test_decode_fuzz();
