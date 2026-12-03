@@ -8,6 +8,7 @@
 #include "fs/path.h"
 #include "fs/dev.h"
 #include "kernel/task.h"
+#include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/fsnotify.h"
 
@@ -132,6 +133,10 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
             type = DEV_BLOCK;
         else
             type = DEV_CHAR;
+        // Device nodes on a nodev mount do not open, as on Linux.
+        err = _EACCES;
+        if (mount->flags & MS_NODEV_)
+            goto error;
         err = dev_open(dev_major(stat.rdev), dev_minor(stat.rdev), type, fd);
         if (err < 0)
             goto error;
