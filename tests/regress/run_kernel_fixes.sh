@@ -140,6 +140,10 @@ check regress_futex_abs_clock '0 failed'
 build regress_fcntl_lock_noinode
 check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 
+# F_SETLKW and flock wait for the holder, and a signal ends the wait.
+build regress_lock_wait
+LANES='native guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)'
+
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 
