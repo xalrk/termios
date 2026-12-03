@@ -209,6 +209,10 @@ check regress_threads_glibc_static 'threads: 0 failure(s)'
 build_glibc regress_threads_glibc_dynamic regress_threads dynamic
 LANES='native guest-fakefs' check regress_threads_glibc_dynamic 'threads: 0 failure(s)'
 
+# Guest ranges that wrap past 2^64 or leave the 48-bit space fault.
+build regress_user_range
+check regress_user_range 'user-range: 0 failure(s)'
+
 build regress_fd_path
 CLEAN_STDERR=1 check regress_fd_path 'fd-path: 0 failure(s)'
 
