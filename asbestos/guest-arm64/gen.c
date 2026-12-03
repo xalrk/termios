@@ -5419,11 +5419,11 @@ static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
 
     // SSHLL/USHLL/SSHLL2/USHLL2 (vector, immediate) - signed/unsigned shift left long
     // Encoding: 0 Q U 011110 immh immb 10100 1 Rn Rd
-    // Mask 0x8f80fc00 checks bit31=0,bits[28:23]=011110,opcode=10100,bit10=1
+    // Mask 0x9f80fc00 checks bit31=0,bits[28:23]=011110,opcode=10100,bit10=1
     // Q at bit 30: 0=lower half (SSHLL/USHLL), 1=upper half (SSHLL2/USHLL2)
     // U at bit 29 distinguishes signed/unsigned
     // immh determines size: 0001=B->H, 001x=H->S, 01xx=S->D
-    if ((insn & 0x8f80fc00) == 0x0f00a400) {
+    if ((insn & 0x9f80fc00) == 0x0f00a400) {
         uint32_t Q = (insn >> 30) & 1;
         uint32_t U = (insn >> 29) & 1;
         uint32_t immh = (insn >> 19) & 0xf;
@@ -6406,7 +6406,7 @@ skip_three_different:
     // NOT/RBIT (vector) - AdvSIMD two-register misc (bytes only)
     // NOT:  0 Q 1 01110 00 10000 00101 10 Rn Rd  (U=1, size=00, opcode=0x05)
     // RBIT: 0 Q 1 01110 01 10000 00101 10 Rn Rd  (U=1, size=01, opcode=0x05)
-    if ((insn & 0xbf3ffc00) == 0x2e205800) {   // NOT (size=00)
+    if ((insn & 0xbffffc00) == 0x2e205800) {   // NOT (size=00)
         uint32_t Q = (insn >> 30) & 1;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rd = insn & 0x1f;
@@ -6414,7 +6414,7 @@ skip_three_different:
         gen(state, rd | (rn << 8) | (Q << 16));
         return 1;
     }
-    if ((insn & 0xbf3ffc00) == 0x2e605800) {   // RBIT (size=01)
+    if ((insn & 0xbffffc00) == 0x2e605800) {   // RBIT (size=01)
         uint32_t Q = (insn >> 30) & 1;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rd = insn & 0x1f;
@@ -6616,20 +6616,6 @@ skip_three_different:
         return 1;
     }
 
-    // RBIT (vector) - reverse bits in each byte
-    // 0 Q 1 01110 sz 10000 00101 10 Rn Rd
-    // Mask 0xbf3ffc00 checks fixed bits, ignores Q, sz, Rn, Rd
-    // Value: sz must be 00 for .8B/.16B
-    if ((insn & 0xbf3ffc00) == 0x2e205800) {
-        uint32_t Q = (insn >> 30) & 1;
-        uint32_t rn = (insn >> 5) & 0x1f;
-        uint32_t rd = insn & 0x1f;
-
-        gen(state, (unsigned long) gadget_rbit_vec);
-        gen(state, rd | (rn << 8) | (Q << 16));
-        return 1;
-    }
-
     // ADDV (across lanes) - add all vector elements into scalar
     // 0 Q U 01110 size 11000 1 10110 10 Rn Rd  (U=0, opcode=11011)
     // Mask: 0xbf3ffc00 checks fixed bits, Value: 0x0e31b800
@@ -6758,7 +6744,10 @@ skip_three_different:
 
 
         void *gadget = NULL;
-        if (rmode == 0 && opcode == 3) {
+        if (type > 1 && !(type == 2 && sf == 1 && rmode == 1 && opcode >= 6)) {
+            // Half precision (type 3) needs FP16, which the guest is not
+            // offered; type 2 only encodes FMOV to or from Vn.D[1].
+        } else if (rmode == 0 && opcode == 3) {
             // UCVTF - unsigned int to float
             gadget = gadget_ucvtf_scalar;
         } else if (rmode == 0 && opcode == 2) {
@@ -7294,9 +7283,9 @@ skip_three_different:
 
     // AdvSIMD scalar x indexed element
     // Pattern: 01 op 11111 size L M Rm opcode H 0 Rn Rd
-    // Fixed: bits[31:30]=01, bits[28:24]=11111, bit[10]=0
-    // Mask: 0xff000400, Value: 0x5f000000
-    if ((insn & 0xff000400) == 0x5f000000) {
+    // Fixed: bits[31:30]=01, bits[28:24]=11111, bit[10]=0 (U=1 is FMULX)
+    // Mask: 0xdf000400, Value: 0x5f000000
+    if ((insn & 0xdf000400) == 0x5f000000) {
         uint32_t U = (insn >> 29) & 1;
         uint32_t size = (insn >> 22) & 3;
         uint32_t L = (insn >> 21) & 1;
