@@ -119,14 +119,17 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
 
     struct statbuf stat = {};
 
-    if ((flags & AT_EMPTY_PATH_) && strcmp(path, "") == 0) {
+    // AT_FDCWD with "" names the working directory, which has no descriptor
+    // here: it takes the path branch below as ".".
+    if ((flags & AT_EMPTY_PATH_) && strcmp(path, "") == 0 && at != AT_PWD) {
         struct fd *fd = at;
         int err = fd->mount->fs->fstat(fd, &stat);
         if (err < 0)
             return err;
     } else {
         bool follow_links = !(flags & AT_SYMLINK_NOFOLLOW_);
-        int err = generic_statat(at, path, &stat, follow_links);
+        bool cwd = (flags & AT_EMPTY_PATH_) && path[0] == '\0';
+        int err = generic_statat(at, cwd ? "." : path, &stat, follow_links);
         if (err < 0)
             return err;
     }
