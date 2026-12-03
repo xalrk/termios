@@ -63,6 +63,9 @@ struct fd {
             // Connected to a destination fs/net_policy.h might refuse later
             // (a loopback VPN turned on after connect): sends recheck it.
             bool policy_recheck;
+            // A bind to the wildcard address that net.listen narrowed to
+            // loopback (fs/sock.c): 1 for 0.0.0.0 or ::, 2 for ::ffff:0.0.0.0.
+            uint8_t listen_narrowed;
 
             // These are only used as strong references, to keep the inode
             // alive while there is a listener.
