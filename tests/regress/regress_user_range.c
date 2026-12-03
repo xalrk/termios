@@ -110,7 +110,7 @@ static void on_segv(int sig, siginfo_t *info, void *ctx) {
 
 // rt_sigreturn with the frame 64 bytes below 2^64: SIGSEGV, and the
 // registers are not loaded from anywhere.
-static void sigreturn(void) {
+static void bad_sigreturn(void) {
     pid_t pid = fork();
     if (pid == 0) {
         static char alt[65536];
@@ -140,7 +140,7 @@ int main(void) {
     clock_writes();
     top_page();
     mqueue();
-    sigreturn();
+    bad_sigreturn();
     printf("user-range: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }
