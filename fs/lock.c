@@ -258,10 +258,17 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     if (inode == NULL)
         return;
     lock(&inode->lock);
+    bool removed = false;
     struct file_lock *lock, *tmp;
     list_for_each_entry_safe(&inode->posix_locks, lock, tmp, locks) {
-        if (lock->owner == owner)
+        if (lock->owner == owner) {
             file_lock_delete(lock);
+            removed = true;
+        }
     }
+    // F_SETLKW waiters: the locks of a process that closed the file or exited
+    // are gone.
+    if (removed)
+        notify(&inode->posix_unlock);
     unlock(&inode->lock);
 }
