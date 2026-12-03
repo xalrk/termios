@@ -234,9 +234,12 @@ class Guest:
         with open(os.path.join(CTL, 'agent.sh'), 'w') as f:
             f.write(AGENT)
         self.n = 0
+        # Process 1 is a shell that waits for the login shell (a command
+        # after it keeps the shell from replacing itself), so it reaps
+        # orphans, such as a daemon that exited, as /sbin/init does in the app.
         self.console = Term('console', [ISH, '-f', FAKEFS, '/bin/sh', '-c',
                                         'setsid sh /mnt/ctl/agent.sh </dev/null >/mnt/ctl/agent.log 2>&1 & '
-                                        'cd /root; exec /bin/sh -l'],
+                                        'cd /root; /bin/sh -l; s=$?; exit $s'],
                             env={'ISH_BIND_MOUNTS': self.binds()})
         rc, out = self.x('echo agent-ready', 120)
         return 'agent-ready' in out
@@ -751,8 +754,9 @@ def phase_suspend():
     # the tmux session inside survives and the server drops the dead
     # connection after it continues.
     before = sshd_sessions()
+    # ssh reports the timeout at log level INFO.
     e = ssh_term('suspend-E', 'tmux new-session -s keep /root/echoer.sh keep',
-                 opts=('-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2'))
+                 opts=('-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=INFO'))
     terms = [e]
     try:
         if not (e.expect(r'started-keep', LOGIN) and (e.send('k1\r') or e.expect(r'got-k1', STEP))):
@@ -869,7 +873,8 @@ def phase_session():
     G.until('tmux has-session -t main')
     b = ssh_term('session-B', 'termios session attach main')
     try:
-        b_ok = b.expect(r'[#$] ', LOGIN) is not None
+        # tmux draws the prompt without its trailing space.
+        b_ok = b.expect(r':~ ?[#$]', LOGIN) is not None
         m = con.mark()
         b.send('echo from-laptop-$((50+5))\r')
         got = con.expect(r'from-laptop-55', STEP, m)
