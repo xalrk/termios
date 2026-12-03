@@ -209,6 +209,12 @@ extern const struct fs_ops tmpfs;
 // A memfd_create(2) file: on a tmpfs of its own, unnamed (fs/tmp.c).
 struct fd *tmpfs_memfd_create(const char *name);
 extern const struct fs_ops fusefs;
+// Makes a file system type known to mount(2) by name. A type registered with
+// FS_APP_ONLY is refused (EPERM) when a guest program names it: only the app
+// mounts it, through do_mount. fs_register sets FS_APP_ONLY for the types
+// whose mount asks the user for a host folder ("ios", "ios-unsafe").
+#define FS_APP_ONLY (1 << 0)
+void fs_register_flags(const struct fs_ops *fs, unsigned flags);
 void fs_register(const struct fs_ops *fs);
 
 #endif

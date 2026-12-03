@@ -6,22 +6,39 @@
 #include "fs/real.h"
 
 #define MAX_FILESYSTEMS 10
-static const struct fs_ops *filesystems[MAX_FILESYSTEMS] = {
-    &realfs,
-    &procfs,
-    &devptsfs,
-    &tmpfs,
-    &fusefs,
+static struct {
+    const struct fs_ops *fs;
+    unsigned flags;
+} filesystems[MAX_FILESYSTEMS] = {
+    {&realfs},
+    {&procfs},
+    {&devptsfs},
+    {&tmpfs},
+    {&fusefs},
 };
 
-void fs_register(const struct fs_ops *fs) {
+void fs_register_flags(const struct fs_ops *fs, unsigned flags) {
     for (unsigned i = 0; i < MAX_FILESYSTEMS; i++) {
-        if (filesystems[i] == NULL) {
-            filesystems[i] = fs;
+        if (filesystems[i].fs == NULL) {
+            filesystems[i].fs = fs;
+            filesystems[i].flags = flags;
             return;
         }
     }
     assert(!"reached filesystem limit");
+}
+
+// Mounting these presents the Files folder picker and serves the picked host
+// folder: a guest program must not be able to ask for that.
+static const char *const app_only_filesystems[] = {"ios", "ios-unsafe"};
+
+void fs_register(const struct fs_ops *fs) {
+    unsigned flags = 0;
+    for (size_t i = 0; i < sizeof(app_only_filesystems) / sizeof(app_only_filesystems[0]); i++) {
+        if (strcmp(fs->name, app_only_filesystems[i]) == 0)
+            flags |= FS_APP_ONLY;
+    }
+    fs_register_flags(fs, flags);
 }
 
 // === MOUNT CACHE: Thread-local cache for mount lookups ===
@@ -257,14 +274,20 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     }
 
     const struct fs_ops *fs = NULL;
+    unsigned fs_flags = 0;
     for (size_t i = 0; i < sizeof(filesystems)/sizeof(filesystems[0]); i++) {
-        if (filesystems[i] && (strcmp(filesystems[i]->name, type) == 0)) {
-            fs = filesystems[i];
+        if (filesystems[i].fs && (strcmp(filesystems[i].fs->name, type) == 0)) {
+            fs = filesystems[i].fs;
+            fs_flags = filesystems[i].flags;
             break;
         }
     }
     if (fs == NULL)
         return _EINVAL;
+    // Before anything of the file system runs: its mount may wait for the
+    // user, and it must not be asked for at all.
+    if (fs_flags & FS_APP_ONLY)
+        return _EPERM;
 
     struct statbuf stat;
     int err = generic_statat(AT_PWD, point_raw, &stat, true);
