@@ -22,6 +22,7 @@
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#import "GuestWebNavigation.h"
 #import "TerminalColors.h"
 #import "Theme.h"
 #import "UserPreferences.h"
@@ -254,7 +255,7 @@ static NSString *const console_script =
     if (!allowed && self.run.blocked.count < 20)
         [self.run.blocked addObject:url.absoluteString.length > 200 ?
                 [url.absoluteString substringToIndex:200] : url.absoluteString ?: @""];
-    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel);
 }
 
 // window.open and target=_blank load in the same view (subject to the
@@ -619,7 +620,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     bool first = !self.loaded;
     self.loaded = YES;
-    decisionHandler(first ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(first ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration

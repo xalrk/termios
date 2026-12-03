@@ -24,6 +24,7 @@
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#import "GuestWebNavigation.h"
 
 #define WEB_LOAD_TIMEOUT 30
 #define WEB_WAIT_TIMEOUT 10
@@ -562,7 +563,7 @@ static NSNumber *number_value(id value) {
         allowed = false;
     if (!allowed && self.blocked.count < 20)
         [self.blocked addObject:string_value(url.absoluteString, 200)];
-    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel, preferences);
+    decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel, preferences);
 }
 
 // Camera, microphone and motion requests from the page: WebKit asks the user
