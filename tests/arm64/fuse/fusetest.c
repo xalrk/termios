@@ -6,6 +6,8 @@
 //   fusetest bench <mnt> [n]       round-trip and throughput measurements
 //   fusetest hello                 prints "exec-ok" (used by the exec check)
 //   fusetest seq|seqw|opbench ...  measurements on any mounted filesystem
+//   fusetest races <mnt> <mnt-2>   concurrent use of one descriptor (clone-race,
+//                                  readdir-race); run under AddressSanitizer
 //
 // Output lines: "ok <name>", "FAIL <name>: <detail>", "info <name>: <text>".
 #define _GNU_SOURCE
@@ -29,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -1574,6 +1577,167 @@ static int run_abort_timeout(const char *mnt) {
     return failed != 0;
 }
 
+// ===================== races =====================
+// Concurrent use of one descriptor that the emulator once got wrong. Each must
+// end without an error; under AddressSanitizer, also without a report.
+//   clone-race    threads clone one new /dev/fuse descriptor at once, or a
+//                 clone races a mount naming the descriptor: one wins, the
+//                 others fail with EINVAL. The descriptor is then closed and a
+//                 request queued, which visits every descriptor of the
+//                 connection (a descriptor bound twice was left there freed).
+//   readdir-race  getdents64 in two threads and lseek(0) in a third on one
+//                 directory descriptor (the entry buffer was freed twice).
+
+#define CLONE_THREADS 4
+
+struct clone_arg {
+    pthread_barrier_t *bar;
+    int dev, src;
+    const char *mount_at; // mount the descriptor here instead of cloning
+    int ok, err;
+};
+
+static void *clone_thread(void *p) {
+    struct clone_arg *a = p;
+    uint32_t src = (uint32_t) a->src;
+    char opts[128];
+    if (a->mount_at != NULL)
+        snprintf(opts, sizeof(opts), "fd=%d,rootmode=40000,user_id=%u,group_id=%u", a->dev, getuid(), getgid());
+    pthread_barrier_wait(a->bar);
+    int r = a->mount_at != NULL ? mount("fusetest", a->mount_at, "fuse.fusetest", MS_NOSUID | MS_NODEV, opts)
+        : ioctl(a->dev, FUSE_DEV_IOC_CLONE, &src);
+    a->ok = r == 0;
+    a->err = r == 0 ? 0 : errno;
+    return NULL;
+}
+
+// One round: threads[0..n) clone dev from src at once (thread 0 mounts it at
+// mount_at instead, when given). Returns the number of winners, or -1 when a
+// loser failed with something other than EINVAL.
+static int clone_round(int src, const char *mount_at, int n) {
+    int dev = open("/dev/fuse", O_RDWR | O_CLOEXEC);
+    if (dev < 0)
+        return -1;
+    pthread_barrier_t bar;
+    pthread_barrier_init(&bar, NULL, (unsigned) n);
+    pthread_t t[CLONE_THREADS];
+    struct clone_arg a[CLONE_THREADS];
+    for (int i = 0; i < n; i++) {
+        a[i] = (struct clone_arg) {&bar, dev, src, i == 0 ? mount_at : NULL, 0, 0};
+        pthread_create(&t[i], NULL, clone_thread, &a[i]);
+    }
+    int wins = 0, odd = 0;
+    for (int i = 0; i < n; i++) {
+        pthread_join(t[i], NULL);
+        wins += a[i].ok;
+        if (!a[i].ok && a[i].err != EINVAL && a[i].err != EBUSY)
+            odd++;
+    }
+    pthread_barrier_destroy(&bar);
+    if (mount_at != NULL && a[0].ok)
+        umount2(mount_at, MNT_DETACH);
+    close(dev);
+    return odd ? -1 : wins;
+}
+
+static void t_clone_race(int src, const char *mnt2) {
+    struct stat st;
+    int bad = 0, rounds = 0;
+    for (int r = 0; r < 200; r++, rounds++) {
+        int wins = clone_round(src, NULL, CLONE_THREADS);
+        if (wins != 1)
+            bad++;
+        // queues a request: every descriptor of the connection is visited
+        if (stat(pth(A, "hello"), &st) != 0)
+            bad++;
+    }
+    CHECK("clone-race", bad == 0, "%d of %d rounds had other than one winner or a failed stat", bad, rounds);
+    bad = 0;
+    mkdir(mnt2, 0755);
+    for (int r = 0; r < 50; r++) {
+        int wins = clone_round(src, mnt2, 2);
+        if (wins != 1)
+            bad++;
+        if (stat(pth(A, "hello"), &st) != 0)
+            bad++;
+    }
+    CHECK("clone-mount-race", bad == 0, "%d of 50 rounds had other than one winner or a failed stat", bad);
+}
+
+struct dir_arg {
+    int fd;
+    bool seeker;
+    double until;
+    long calls, errors;
+};
+
+static void *dir_thread(void *p) {
+    struct dir_arg *a = p;
+    char buf[512];
+    while (now_s() < a->until) {
+        long r = a->seeker ? (long) lseek(a->fd, 0, SEEK_SET) : syscall(SYS_getdents64, a->fd, buf, sizeof(buf));
+        a->calls++;
+        if (r < 0)
+            a->errors++;
+        else if (r == 0)
+            lseek(a->fd, 0, SEEK_SET);
+    }
+    return NULL;
+}
+
+static void t_readdir_race(void) {
+    const char *d = pth(A, "racedir");
+    mkdir(d, 0755);
+    char name[4096];
+    for (int i = 0; i < 300; i++) {
+        snprintf(name, sizeof(name), "%s/a-name-long-enough-to-need-several-buffers-%04d", d, i);
+        mknod(name, S_IFREG | 0644, 0);
+    }
+    int fd = open(d, O_RDONLY | O_DIRECTORY);
+    pthread_t t[3];
+    struct dir_arg a[3];
+    double until = now_s() + 4;
+    for (int i = 0; i < 3; i++) {
+        a[i] = (struct dir_arg) {fd, i == 2, until, 0, 0};
+        pthread_create(&t[i], NULL, dir_thread, &a[i]);
+    }
+    long calls = 0, errors = 0;
+    for (int i = 0; i < 3; i++) {
+        pthread_join(t[i], NULL);
+        calls += a[i].calls;
+        errors += a[i].errors;
+    }
+    close(fd);
+    for (int i = 0; i < 300; i++) {
+        snprintf(name, sizeof(name), "%s/a-name-long-enough-to-need-several-buffers-%04d", d, i);
+        unlink(name);
+    }
+    rmdir(d);
+    info("readdir-race", "%ld getdents64 calls, %ld lseek calls", a[0].calls + a[1].calls, a[2].calls);
+    CHECK("readdir-race", errors == 0 && a[0].calls > 0 && a[2].calls > 0, "%ld of %ld calls failed", errors, calls);
+}
+
+static int run_races(const char *mnt, const char *mnt2) {
+    A = mnt;
+    mkdir(mnt, 0755);
+    // A guest root file system may lack the node: make it as root would.
+    if (access("/dev/fuse", F_OK) != 0)
+        mknod("/dev/fuse", S_IFCHR | 0666, makedev(10, 229));
+    int fd = do_mount(mnt);
+    if (fd < 0)
+        return 2;
+    // one polling daemon thread: queued requests wake the pollers
+    pid_t d = start_daemon(fd, 1, true);
+    t_clone_race(fd, mnt2);
+    t_readdir_race();
+    close(fd);
+    CHECK("races-umount", umount(mnt) == 0, "errno %d", errno);
+    int status = 0;
+    waitpid(d, &status, 0);
+    printf("fusetest-summary: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+}
+
 static void *noop_thread(void *p) {
     return p;
 }
@@ -1700,6 +1864,8 @@ int main(int argc, char **argv) {
         return run_all(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "bench"))
         return run_bench(argv[2], argc >= 4 ? atoi(argv[3]) : 2000);
+    if (argc >= 4 && !strcmp(argv[1], "races"))
+        return run_races(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "abort-timeout"))
         return run_abort_timeout(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "pthread-min"))
