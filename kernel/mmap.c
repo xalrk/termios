@@ -128,7 +128,10 @@ void mm_release(struct mm *mm) {
     }
 }
 
-static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd_t fd_no, dword_t offset) {
+// fd: the file to map with a reference held by the caller (NULL when the
+// descriptor does not exist), looked up before mem->lock is taken so that the
+// caller's release, which may be the last one, never runs under it.
+static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, struct fd *fd, dword_t offset) {
     int err;
     pages_t pages = (len + PAGE_SIZE - 1) / PAGE_SIZE;
     if (!pages) return _EINVAL;
@@ -235,7 +238,6 @@ static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd
             mem_remove_reservations(current->mem, page, pages);
     } else {
         // fd must be valid
-        struct fd *fd = f_get(fd_no);
         if (fd == NULL || (fd->flags & O_PATH_))
             return _EBADF;
         if ((flags & MMAP_SHARED) && (prot & P_WRITE) && (fd->flags & O_ACCMODE_) == O_RDONLY_)
@@ -264,8 +266,11 @@ static addr_t mmap_common(addr_t addr, dword_t len, dword_t prot, dword_t flags,
     if ((flags & MMAP_PRIVATE) && (flags & MMAP_SHARED))
         return _EINVAL;
 
+    // Held for the whole call: a file system's mmap may drop mem->lock and
+    // wait (FUSE), while another thread closes the descriptor.
+    struct fd *fd FD_REF = flags & MMAP_ANONYMOUS ? NULL : f_get_retained(fd_no);
     write_wrlock(&current->mem->lock);
-    addr_t res = do_mmap(addr, len, prot, flags, fd_no, offset);
+    addr_t res = do_mmap(addr, len, prot, flags, fd, offset);
     write_wrunlock(&current->mem->lock);
     return res;
 }
@@ -286,11 +291,12 @@ addr_t sys_mmap64(addr_t addr, addr_t len, dword_t prot, dword_t flags, fd_t fd_
     if ((flags & MMAP_PRIVATE) && (flags & MMAP_SHARED))
         return _EINVAL;
 
+    struct fd *fd FD_REF = flags & MMAP_ANONYMOUS ? NULL : f_get_retained(fd_no);
     write_wrlock(&current->mem->lock);
 #ifdef ISH_PROFILE_COUNTERS
     uint64_t held_from = prof_now_ns();
 #endif
-    addr_t res = do_mmap(addr, len, prot, flags, fd_no, (dword_t)offset);
+    addr_t res = do_mmap(addr, len, prot, flags, fd, (dword_t)offset);
 #ifdef ISH_PROFILE_COUNTERS
     prof_add(PROF_MMAP_HOLD_NS, prof_now_ns() - held_from);
 #endif
