@@ -16065,9 +16065,9 @@ make_widening_accum umlsl, umlsl
 
 // Table entry helpers. Every entry is 8 bytes: the operation, then br x17.
 .macro sx_group name
-    .global NAME(simdx_\()\name)
+    .global NAME(gadget_simdx_\()\name)
     .align 3
-NAME(simdx_\()\name):
+NAME(gadget_simdx_\()\name):
 .endm
 .macro sx insn:vararg
     \insn

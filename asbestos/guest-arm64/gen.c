@@ -4660,39 +4660,100 @@ extern void gadget_simdx_int(void);
 extern void gadget_simdx_int_elem(void);
 extern void gadget_simdx_fp(void);
 extern void gadget_simdx_fp_elem(void);
-#define SIMDX_TABLES(X) \
-    X(sqabs_v) X(sqneg_v) X(suqadd_v) X(usqadd_v) X(urecpe_v) X(ursqrte_v) \
-    X(sqabs_s) X(sqneg_s) X(suqadd_s) X(usqadd_s) X(sqxtn_s) X(uqxtn_s) X(sqxtun_s) \
-    X(fcvtns_s) X(fcvtnu_s) X(fcvtms_s) X(fcvtmu_s) X(fcvtps_s) X(fcvtpu_s) \
-    X(fcvtas_s) X(fcvtau_s) X(frecpe_s) X(frsqrte_s) X(frecpx_s) X(fcvtxn_s) \
-    X(sqshl_s) X(uqshl_s) X(sqrshl_s) X(uqrshl_s) X(srshl_d) X(urshl_d) X(cmtst_d) \
-    X(sqdmulh_s) X(sqrdmulh_s) \
-    X(fmulx_s) X(fcmeq_s) X(fcmge_s) X(fcmgt_s) X(facge_s) X(facgt_s) X(frecps_s) X(frsqrts_s) \
-    X(fmaxnmp_v) X(fminnmp_v) \
-    X(sqdmull_s) X(sqdmull_v) X(sqdmull_e) X(sqdmlal_s) X(sqdmlal_v) X(sqdmlal_e) \
-    X(sqdmlsl_s) X(sqdmlsl_v) X(sqdmlsl_e) X(sqdmulh_e) X(sqrdmulh_e) X(fmulx_se) X(fmulx_ve) \
-    X(sqshl_vi) X(uqshl_vi) X(sqshlu_vi) X(sqshl_si) X(uqshl_si) X(sqshlu_si) \
-    X(sqshrn_si) X(sqrshrn_si) X(uqshrn_si) X(uqrshrn_si) X(sqshrun_si) X(sqrshrun_si) \
-    X(sli_d) X(sri_d) X(srshr_d) X(urshr_d) X(srsra_d) X(ursra_d) X(ushr_d64) X(usra_d64)
-#define SIMDX_DECLARE(name) extern const char simdx_##name[];
-SIMDX_TABLES(SIMDX_DECLARE)
-#undef SIMDX_DECLARE
+// Tables of 8-byte entries (one instruction and "br x17"), see math.S.
+extern void gadget_simdx_sqabs_v(void);
+extern void gadget_simdx_sqneg_v(void);
+extern void gadget_simdx_suqadd_v(void);
+extern void gadget_simdx_usqadd_v(void);
+extern void gadget_simdx_urecpe_v(void);
+extern void gadget_simdx_ursqrte_v(void);
+extern void gadget_simdx_sqabs_s(void);
+extern void gadget_simdx_sqneg_s(void);
+extern void gadget_simdx_suqadd_s(void);
+extern void gadget_simdx_usqadd_s(void);
+extern void gadget_simdx_sqxtn_s(void);
+extern void gadget_simdx_uqxtn_s(void);
+extern void gadget_simdx_sqxtun_s(void);
+extern void gadget_simdx_fcvtns_s(void);
+extern void gadget_simdx_fcvtnu_s(void);
+extern void gadget_simdx_fcvtms_s(void);
+extern void gadget_simdx_fcvtmu_s(void);
+extern void gadget_simdx_fcvtps_s(void);
+extern void gadget_simdx_fcvtpu_s(void);
+extern void gadget_simdx_fcvtas_s(void);
+extern void gadget_simdx_fcvtau_s(void);
+extern void gadget_simdx_frecpe_s(void);
+extern void gadget_simdx_frsqrte_s(void);
+extern void gadget_simdx_frecpx_s(void);
+extern void gadget_simdx_fcvtxn_s(void);
+extern void gadget_simdx_sqshl_s(void);
+extern void gadget_simdx_uqshl_s(void);
+extern void gadget_simdx_sqrshl_s(void);
+extern void gadget_simdx_uqrshl_s(void);
+extern void gadget_simdx_srshl_d(void);
+extern void gadget_simdx_urshl_d(void);
+extern void gadget_simdx_cmtst_d(void);
+extern void gadget_simdx_sqdmulh_s(void);
+extern void gadget_simdx_sqrdmulh_s(void);
+extern void gadget_simdx_fmulx_s(void);
+extern void gadget_simdx_fcmeq_s(void);
+extern void gadget_simdx_fcmge_s(void);
+extern void gadget_simdx_fcmgt_s(void);
+extern void gadget_simdx_facge_s(void);
+extern void gadget_simdx_facgt_s(void);
+extern void gadget_simdx_frecps_s(void);
+extern void gadget_simdx_frsqrts_s(void);
+extern void gadget_simdx_fmaxnmp_v(void);
+extern void gadget_simdx_fminnmp_v(void);
+extern void gadget_simdx_sqdmull_s(void);
+extern void gadget_simdx_sqdmull_v(void);
+extern void gadget_simdx_sqdmull_e(void);
+extern void gadget_simdx_sqdmlal_s(void);
+extern void gadget_simdx_sqdmlal_v(void);
+extern void gadget_simdx_sqdmlal_e(void);
+extern void gadget_simdx_sqdmlsl_s(void);
+extern void gadget_simdx_sqdmlsl_v(void);
+extern void gadget_simdx_sqdmlsl_e(void);
+extern void gadget_simdx_sqdmulh_e(void);
+extern void gadget_simdx_sqrdmulh_e(void);
+extern void gadget_simdx_fmulx_se(void);
+extern void gadget_simdx_fmulx_ve(void);
+extern void gadget_simdx_sqshl_vi(void);
+extern void gadget_simdx_uqshl_vi(void);
+extern void gadget_simdx_sqshlu_vi(void);
+extern void gadget_simdx_sqshl_si(void);
+extern void gadget_simdx_uqshl_si(void);
+extern void gadget_simdx_sqshlu_si(void);
+extern void gadget_simdx_sqshrn_si(void);
+extern void gadget_simdx_sqrshrn_si(void);
+extern void gadget_simdx_uqshrn_si(void);
+extern void gadget_simdx_uqrshrn_si(void);
+extern void gadget_simdx_sqshrun_si(void);
+extern void gadget_simdx_sqrshrun_si(void);
+extern void gadget_simdx_sli_d(void);
+extern void gadget_simdx_sri_d(void);
+extern void gadget_simdx_srshr_d(void);
+extern void gadget_simdx_urshr_d(void);
+extern void gadget_simdx_srsra_d(void);
+extern void gadget_simdx_ursra_d(void);
+extern void gadget_simdx_ushr_d64(void);
+extern void gadget_simdx_usra_d64(void);
 
 // Each table entry is 8 bytes (one instruction and "br x17").
-static void gen_simdx(struct gen_state *state, void (*gadget)(void), const char *table,
+static void gen_simdx(struct gen_state *state, void (*gadget)(void), void (*table)(void),
         unsigned index, uint32_t rd, uint32_t rn, uint32_t rm) {
     gen(state, (unsigned long) gadget);
     gen(state, rd | (rn << 8) | (rm << 16));
-    gen(state, (unsigned long) (table + 8 * index));
+    gen(state, (unsigned long) table + 8 * index);
 }
 
 // By-element forms: lane 0 of v2 receives element `index` of Vm, whose size
 // is 1 << esize bytes (esize 1=H, 2=S, 3=D).
-static void gen_simdx_elem(struct gen_state *state, void (*gadget)(void), const char *table,
+static void gen_simdx_elem(struct gen_state *state, void (*gadget)(void), void (*table)(void),
         unsigned entry, uint32_t rd, uint32_t rn, uint32_t rm, uint32_t esize, uint32_t index) {
     gen(state, (unsigned long) gadget);
     gen(state, rd | (rn << 8) | (rm << 16) | ((uint64_t) (index << esize) << 24) | ((uint64_t) esize << 32));
-    gen(state, (unsigned long) (table + 8 * entry));
+    gen(state, (unsigned long) table + 8 * entry);
 }
 
 // Decodes the AdvSIMD forms that the native tables cover. Returns 1 when the
@@ -4707,13 +4768,13 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
         uint32_t opcode = (insn >> 12) & 0x1f;
         if (opcode == 0x03 || opcode == 0x07) {    // SUQADD/USQADD, SQABS/SQNEG
             if (size == 3 && !Q) return 0;
-            const char *t = opcode == 0x07 ? (U ? simdx_sqneg_v : simdx_sqabs_v)
-                                           : (U ? simdx_usqadd_v : simdx_suqadd_v);
+            void (*t)(void) = opcode == 0x07 ? (U ? gadget_simdx_sqneg_v : gadget_simdx_sqabs_v)
+                                           : (U ? gadget_simdx_usqadd_v : gadget_simdx_suqadd_v);
             gen_simdx(state, gadget_simdx_int, t, size * 2 + Q, rd, rn, 0);
             return 1;
         }
         if (opcode == 0x1c && size == 2) {         // URECPE/URSQRTE (32-bit only)
-            gen_simdx(state, gadget_simdx_int, U ? simdx_ursqrte_v : simdx_urecpe_v, Q, rd, rn, 0);
+            gen_simdx(state, gadget_simdx_int, U ? gadget_simdx_ursqrte_v : gadget_simdx_urecpe_v, Q, rd, rn, 0);
             return 1;
         }
         return 0;
@@ -4722,28 +4783,28 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
     // Two-register miscellaneous, scalar: 01 U 11110 size 10000 opcode 10 Rn Rd
     if ((insn & 0xdf3e0c00) == 0x5e200800) {
         uint32_t opcode = (insn >> 12) & 0x1f;
-        const char *t = NULL;
+        void (*t)(void) = NULL;
         void (*gadget)(void) = gadget_simdx_int;
         unsigned index = size;
-        if (opcode == 0x03) t = U ? simdx_usqadd_s : simdx_suqadd_s;
-        else if (opcode == 0x07) t = U ? simdx_sqneg_s : simdx_sqabs_s;
-        else if (opcode == 0x14 && size < 3) t = U ? simdx_uqxtn_s : simdx_sqxtn_s;
-        else if (opcode == 0x12 && U && size < 3) t = simdx_sqxtun_s;
+        if (opcode == 0x03) t = U ? gadget_simdx_usqadd_s : gadget_simdx_suqadd_s;
+        else if (opcode == 0x07) t = U ? gadget_simdx_sqneg_s : gadget_simdx_sqabs_s;
+        else if (opcode == 0x14 && size < 3) t = U ? gadget_simdx_uqxtn_s : gadget_simdx_sqxtn_s;
+        else if (opcode == 0x12 && U && size < 3) t = gadget_simdx_sqxtun_s;
         else {
             // FP forms: size<1> selects the opcode group, size<0> is sz
-            static const char *const fp_low[2][32] = {
-                [0] = {[0x1a] = simdx_fcvtns_s, [0x1b] = simdx_fcvtms_s, [0x1c] = simdx_fcvtas_s},
-                [1] = {[0x1a] = simdx_fcvtnu_s, [0x1b] = simdx_fcvtmu_s, [0x1c] = simdx_fcvtau_s},
+            static void (*const fp_low[2][32])(void) = {
+                [0] = {[0x1a] = gadget_simdx_fcvtns_s, [0x1b] = gadget_simdx_fcvtms_s, [0x1c] = gadget_simdx_fcvtas_s},
+                [1] = {[0x1a] = gadget_simdx_fcvtnu_s, [0x1b] = gadget_simdx_fcvtmu_s, [0x1c] = gadget_simdx_fcvtau_s},
             };
-            static const char *const fp_high[2][32] = {
-                [0] = {[0x1a] = simdx_fcvtps_s, [0x1d] = simdx_frecpe_s, [0x1f] = simdx_frecpx_s},
-                [1] = {[0x1a] = simdx_fcvtpu_s, [0x1d] = simdx_frsqrte_s},
+            static void (*const fp_high[2][32])(void) = {
+                [0] = {[0x1a] = gadget_simdx_fcvtps_s, [0x1d] = gadget_simdx_frecpe_s, [0x1f] = gadget_simdx_frecpx_s},
+                [1] = {[0x1a] = gadget_simdx_fcvtpu_s, [0x1d] = gadget_simdx_frsqrte_s},
             };
             gadget = gadget_simdx_fp;
             index = sz;
             t = (size & 2) ? fp_high[U][opcode] : fp_low[U][opcode];
             if (!t && U && opcode == 0x16 && size == 1) {   // FCVTXN Sd, Dn
-                t = simdx_fcvtxn_s;
+                t = gadget_simdx_fcvtxn_s;
                 index = 0;
             }
         }
@@ -4755,14 +4816,14 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
     // Three-same, scalar: 01 U 11110 size 1 Rm opcode 1 Rn Rd
     if ((insn & 0xdf200400) == 0x5e200400) {
         uint32_t opcode = (insn >> 11) & 0x1f;
-        const char *t = NULL;
+        void (*t)(void) = NULL;
         unsigned index = size;
-        if (opcode == 0x09) t = U ? simdx_uqshl_s : simdx_sqshl_s;
-        else if (opcode == 0x0b) t = U ? simdx_uqrshl_s : simdx_sqrshl_s;
-        else if (opcode == 0x0a && size == 3) { t = U ? simdx_urshl_d : simdx_srshl_d; index = 0; }
-        else if (opcode == 0x11 && size == 3 && !U) { t = simdx_cmtst_d; index = 0; }
+        if (opcode == 0x09) t = U ? gadget_simdx_uqshl_s : gadget_simdx_sqshl_s;
+        else if (opcode == 0x0b) t = U ? gadget_simdx_uqrshl_s : gadget_simdx_sqrshl_s;
+        else if (opcode == 0x0a && size == 3) { t = U ? gadget_simdx_urshl_d : gadget_simdx_srshl_d; index = 0; }
+        else if (opcode == 0x11 && size == 3 && !U) { t = gadget_simdx_cmtst_d; index = 0; }
         else if (opcode == 0x16 && (size == 1 || size == 2)) {
-            t = U ? simdx_sqrdmulh_s : simdx_sqdmulh_s;
+            t = U ? gadget_simdx_sqrdmulh_s : gadget_simdx_sqdmulh_s;
             index = size - 1;
         }
         if (t) {
@@ -4770,11 +4831,11 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
             return 1;
         }
         // FP: bit 23 and U select the operation, sz the precision
-        static const char *const fp[2][2][32] = {
-            [0][0] = {[0x1b] = simdx_fmulx_s, [0x1c] = simdx_fcmeq_s, [0x1f] = simdx_frecps_s},
-            [0][1] = {[0x1f] = simdx_frsqrts_s},
-            [1][0] = {[0x1c] = simdx_fcmge_s, [0x1d] = simdx_facge_s},
-            [1][1] = {[0x1c] = simdx_fcmgt_s, [0x1d] = simdx_facgt_s},
+        static void (*const fp[2][2][32])(void) = {
+            [0][0] = {[0x1b] = gadget_simdx_fmulx_s, [0x1c] = gadget_simdx_fcmeq_s, [0x1f] = gadget_simdx_frecps_s},
+            [0][1] = {[0x1f] = gadget_simdx_frsqrts_s},
+            [1][0] = {[0x1c] = gadget_simdx_fcmge_s, [0x1d] = gadget_simdx_facge_s},
+            [1][1] = {[0x1c] = gadget_simdx_fcmgt_s, [0x1d] = gadget_simdx_facgt_s},
         };
         t = fp[U][size >> 1][opcode];
         if (!t) return 0;
@@ -4788,10 +4849,10 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
     if (scalar3d || (insn & 0xbf200c00) == 0x0e200000) {
         uint32_t opcode = (insn >> 12) & 0xf;
         if (size != 1 && size != 2) return 0;
-        const char *t;
-        if (opcode == 0x9) t = scalar3d ? simdx_sqdmlal_s : simdx_sqdmlal_v;
-        else if (opcode == 0xb) t = scalar3d ? simdx_sqdmlsl_s : simdx_sqdmlsl_v;
-        else if (opcode == 0xd) t = scalar3d ? simdx_sqdmull_s : simdx_sqdmull_v;
+        void (*t)(void);
+        if (opcode == 0x9) t = scalar3d ? gadget_simdx_sqdmlal_s : gadget_simdx_sqdmlal_v;
+        else if (opcode == 0xb) t = scalar3d ? gadget_simdx_sqdmlsl_s : gadget_simdx_sqdmlsl_v;
+        else if (opcode == 0xd) t = scalar3d ? gadget_simdx_sqdmull_s : gadget_simdx_sqdmull_v;
         else return 0;
         gen_simdx(state, gadget_simdx_int, t, scalar3d ? size - 1 : (size - 1) * 2 + Q, rd, rn, rm);
         return 1;
@@ -4800,7 +4861,7 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
     // FMAXNMP/FMINNMP (vector): 0 Q 1 01110 o1 sz 1 Rm 11000 1 Rn Rd
     if ((insn & 0xbf20fc00) == 0x2e20c400) {
         if (sz && !Q) return 0;
-        gen_simdx(state, gadget_simdx_fp, (size & 2) ? simdx_fminnmp_v : simdx_fmaxnmp_v,
+        gen_simdx(state, gadget_simdx_fp, (size & 2) ? gadget_simdx_fminnmp_v : gadget_simdx_fmaxnmp_v,
                   sz * 2 + Q, rd, rn, rm);
         return 1;
     }
@@ -4827,18 +4888,18 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
         if (!scalar_elem || (U && opcode == 0x9)) {   // FMULX (by element)
             if (size < 2 || (!scalar_elem && size == 3 && !Q)) return 0;
             if (scalar_elem)
-                gen_simdx_elem(state, gadget_simdx_fp_elem, simdx_fmulx_se, sz, rd, rn, erm, size, index);
+                gen_simdx_elem(state, gadget_simdx_fp_elem, gadget_simdx_fmulx_se, sz, rd, rn, erm, size, index);
             else
-                gen_simdx_elem(state, gadget_simdx_fp_elem, simdx_fmulx_ve, sz * 2 + Q, rd, rn, erm, size, index);
+                gen_simdx_elem(state, gadget_simdx_fp_elem, gadget_simdx_fmulx_ve, sz * 2 + Q, rd, rn, erm, size, index);
             return 1;
         }
         if (U || size == 3) return 0;
-        const char *t;
-        if (opcode == 0x3) t = simdx_sqdmlal_e;
-        else if (opcode == 0x7) t = simdx_sqdmlsl_e;
-        else if (opcode == 0xb) t = simdx_sqdmull_e;
-        else if (opcode == 0xc) t = simdx_sqdmulh_e;
-        else if (opcode == 0xd) t = simdx_sqrdmulh_e;
+        void (*t)(void);
+        if (opcode == 0x3) t = gadget_simdx_sqdmlal_e;
+        else if (opcode == 0x7) t = gadget_simdx_sqdmlsl_e;
+        else if (opcode == 0xb) t = gadget_simdx_sqdmull_e;
+        else if (opcode == 0xc) t = gadget_simdx_sqdmulh_e;
+        else if (opcode == 0xd) t = gadget_simdx_sqrdmulh_e;
         else return 0;
         gen_simdx_elem(state, gadget_simdx_int_elem, t, size - 1, rd, rn, erm, size, index);
         return 1;
@@ -4855,14 +4916,14 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
         uint32_t bits = 8u << esize;
         uint32_t lshift = immhb - bits, rshift = 2 * bits - immhb;
         if (opcode == 0x0c || opcode == 0x0e) {      // SQSHLU, SQSHL/UQSHL (immediate)
-            const char *t;
+            void (*t)(void);
             if (opcode == 0x0c) {
                 if (!U) return 0;
-                t = scalar_sh ? simdx_sqshlu_si : simdx_sqshlu_vi;
+                t = scalar_sh ? gadget_simdx_sqshlu_si : gadget_simdx_sqshlu_vi;
             } else if (scalar_sh) {
-                t = U ? simdx_uqshl_si : simdx_sqshl_si;
+                t = U ? gadget_simdx_uqshl_si : gadget_simdx_sqshl_si;
             } else {
-                t = U ? simdx_uqshl_vi : simdx_sqshl_vi;
+                t = U ? gadget_simdx_uqshl_vi : gadget_simdx_sqshl_vi;
             }
             unsigned base;
             if (scalar_sh) {
@@ -4878,26 +4939,26 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
         }
         if (!scalar_sh) return 0;
         if (opcode >= 0x10 && opcode <= 0x13) {      // saturating shift right narrow
-            static const char *const narrow[2][4] = {
-                {NULL, NULL, simdx_sqshrn_si, simdx_sqrshrn_si},
-                {simdx_sqshrun_si, simdx_sqrshrun_si, simdx_uqshrn_si, simdx_uqrshrn_si},
+            static void (*const narrow[2][4])(void) = {
+                {NULL, NULL, gadget_simdx_sqshrn_si, gadget_simdx_sqrshrn_si},
+                {gadget_simdx_sqshrun_si, gadget_simdx_sqrshrun_si, gadget_simdx_uqshrn_si, gadget_simdx_uqrshrn_si},
             };
             static const unsigned narrow_base[3] = {0, 8, 24};
-            const char *t = narrow[U][opcode - 0x10];
+            void (*t)(void) = narrow[U][opcode - 0x10];
             if (!t || esize == 3) return 0;
             // immh selects the narrow (destination) element size
             gen_simdx(state, gadget_simdx_int, t, narrow_base[esize] + rshift - 1, rd, rn, 0);
             return 1;
         }
         if (esize != 3) return 0;
-        const char *t = NULL;
+        void (*t)(void) = NULL;
         unsigned index = rshift - 1;
-        if (opcode == 0x04) t = U ? simdx_urshr_d : simdx_srshr_d;
-        else if (opcode == 0x06) t = U ? simdx_ursra_d : simdx_srsra_d;
-        else if (opcode == 0x08 && U) t = simdx_sri_d;
-        else if (opcode == 0x0a && U) { t = simdx_sli_d; index = lshift; }
-        else if (opcode == 0x00 && U && rshift == 64) { t = simdx_ushr_d64; index = 0; }
-        else if (opcode == 0x02 && U && rshift == 64) { t = simdx_usra_d64; index = 0; }
+        if (opcode == 0x04) t = U ? gadget_simdx_urshr_d : gadget_simdx_srshr_d;
+        else if (opcode == 0x06) t = U ? gadget_simdx_ursra_d : gadget_simdx_srsra_d;
+        else if (opcode == 0x08 && U) t = gadget_simdx_sri_d;
+        else if (opcode == 0x0a && U) { t = gadget_simdx_sli_d; index = lshift; }
+        else if (opcode == 0x00 && U && rshift == 64) { t = gadget_simdx_ushr_d64; index = 0; }
+        else if (opcode == 0x02 && U && rshift == 64) { t = gadget_simdx_usra_d64; index = 0; }
         if (!t) return 0;
         gen_simdx(state, gadget_simdx_int, t, index, rd, rn, 0);
         return 1;
