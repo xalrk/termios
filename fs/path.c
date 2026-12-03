@@ -210,7 +210,10 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
             fd_close(held);
         if (err < 0)
             return err;
-        assert(path_is_normalized(at_path));
+        // A descriptor with no place in the file system (a socket, a pipe)
+        // names no directory to start from.
+        if (!path_is_normalized(at_path))
+            return _ENOTDIR;
     }
 
     return __path_normalize(at != NULL ? at_path : NULL, path, out, flags, 0, NULL);
