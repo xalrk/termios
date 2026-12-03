@@ -275,7 +275,9 @@ int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf)
     for (size_t i = 0; i < count; i++) {
         struct mount *mount = rows[i].mount;
         struct statbuf stat = {0};
-        if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
+        if (mount->fs->dev != NULL)
+            stat.dev = mount->fs->dev(mount);
+        else if (mount->fs->stat == NULL || mount->fs->stat(mount, "", &stat) < 0)
             stat.dev = 0;
         const char *point = mount->point[0] == '\0' ? "/" : mount->point;
         proc_printf(buf, "%u %u %d:%d / ", rows[i].id, rows[i].parent,

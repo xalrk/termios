@@ -222,6 +222,7 @@ shot boot 2
 stage fs "files, pipes and processes"
 
 check dd-urandom 0 60 dd if=/dev/urandom of="$WORK/random.bin" bs=1024 count=1024
+assert dev-fuse "/dev/fuse is character device 10:229" test "$(stat -c %t:%T /dev/fuse 2>/dev/null)" = a:e5
 assert file-size "1 MiB written" test "$(wc -c <"$WORK/random.bin")" -eq 1048576
 check copy 0 60 cp "$WORK/random.bin" "$WORK/copy.bin"
 check compare 0 60 cmp "$WORK/random.bin" "$WORK/copy.bin"

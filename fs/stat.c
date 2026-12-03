@@ -53,7 +53,8 @@ static struct fd *at_fd(fd_t f) {
     return f_get(f);
 }
 
-static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, bool follow_links) {
+static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, bool follow_links,
+        bool empty_path) {
     int err;
     char path[MAX_PATH];
     if (user_read_string(path_addr, path, sizeof(path)))
@@ -63,7 +64,13 @@ static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, b
     if (at == NULL)
         return _EBADF;
     struct statbuf stat = {};
-    if ((err = generic_statat(at, path, &stat, follow_links)) < 0)
+    // AT_EMPTY_PATH with "": the descriptor itself, also an O_PATH one of a
+    // symbolic link (libfuse's passthrough_ll reads attributes this way).
+    if (empty_path && path[0] == '\0' && at != AT_PWD)
+        err = at->mount->fs->fstat(at, &stat);
+    else
+        err = generic_statat(at, empty_path && path[0] == '\0' ? "." : path, &stat, follow_links);
+    if (err < 0)
         return err;
     struct stat_arm64 arm64stat = stat_convert_arm64(stat);
     if (user_put(statbuf_addr, arm64stat))
@@ -72,15 +79,16 @@ static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, b
 }
 
 dword_t sys_stat64(addr_t path_addr, addr_t statbuf_addr) {
-    return sys_stat_path(AT_FDCWD_, path_addr, statbuf_addr, true);
+    return sys_stat_path(AT_FDCWD_, path_addr, statbuf_addr, true, false);
 }
 
 dword_t sys_lstat64(addr_t path_addr, addr_t statbuf_addr) {
-    return sys_stat_path(AT_FDCWD_, path_addr, statbuf_addr, false);
+    return sys_stat_path(AT_FDCWD_, path_addr, statbuf_addr, false, false);
 }
 
 dword_t sys_fstatat64(fd_t at, addr_t path_addr, addr_t statbuf_addr, dword_t flags) {
-    return sys_stat_path(at, path_addr, statbuf_addr, !(flags & AT_SYMLINK_NOFOLLOW_));
+    return sys_stat_path(at, path_addr, statbuf_addr, !(flags & AT_SYMLINK_NOFOLLOW_),
+            flags & AT_EMPTY_PATH_);
 }
 
 dword_t sys_fstat64(fd_t fd_no, addr_t statbuf_addr) {
