@@ -213,6 +213,10 @@ LANES='native guest-fakefs' check regress_threads_glibc_dynamic 'threads: 0 fail
 build regress_user_range
 check regress_user_range 'user-range: 0 failure(s)'
 
+# Device numbers outside the device tables open with ENXIO (guest root only).
+build regress_dev_numbers
+LANES='guest guest-fakefs' check regress_dev_numbers 'dev-numbers: 0 failure(s)'
+
 build regress_fd_path
 CLEAN_STDERR=1 check regress_fd_path 'fd-path: 0 failure(s)'
 
