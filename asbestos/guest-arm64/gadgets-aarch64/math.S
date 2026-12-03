@@ -15974,3 +15974,358 @@ make_widening_accum umlsl, umlsl
     str d0, [x14]
     str xzr, [x14, #8]
     gret
+
+/*
+ * Native-table gadgets for less common AdvSIMD instructions.
+ *
+ * The decoder picks one entry of the tables below and passes its address in
+ * the code stream. Each entry is a single host instruction that reads v0
+ * (Vd, for accumulating and narrowing forms), v1 (Vn) and v2 (Vm, or the
+ * selected Vm element in lane 0) and writes v0, followed by "br x17". Scalar
+ * and 64-bit vector forms zero the rest of v0 on the host, so the gadget
+ * always stores all 128 bits back to Vd.
+ *
+ * simdx_int runs the entry under the guest FPSR so that saturation sets the
+ * cumulative FPSR.QC bit; simdx_fp runs it under the guest FPCR and FPSR.
+ * The _elem variants load one element of Vm into lane 0 of v2 first.
+ * Code stream: [gadget][rd | rn<<8 | rm<<16 | elem_byte_offset<<24 |
+ *               elem_size<<32 (1=H, 2=S, 3=D)][entry address]
+ */
+.macro simdx_load elem
+    ldr x8, [_pc], #8
+    ldr x15, [_pc], #8
+    and x9, x8, #0x1f
+    ubfx x10, x8, #8, #5
+    ubfx x11, x8, #16, #5
+    add x13, _cpu, #CPU_fp
+    add x14, x13, x9, lsl #4
+    add x10, x13, x10, lsl #4
+    add x11, x13, x11, lsl #4
+    ldr q0, [x14]
+    ldr q1, [x10]
+.if \elem
+    ubfx x12, x8, #24, #8
+    lsr x16, x8, #32
+    add x11, x11, x12
+    cmp x16, #2
+    b.eq 2f
+    b.hi 3f
+    ldr h2, [x11]
+    b 4f
+2:  ldr s2, [x11]
+    b 4f
+3:  ldr d2, [x11]
+4:
+.else
+    ldr q2, [x11]
+.endif
+.endm
+
+.macro simdx_int_body elem
+    simdx_load \elem
+    mrs x12, fpsr
+    ldr w16, [_cpu, #CPU_fpsr]
+    msr fpsr, x16
+    adr x17, 1f
+    br x15
+1:  mrs x16, fpsr
+    str w16, [_cpu, #CPU_fpsr]
+    msr fpsr, x12
+    str q0, [x14]
+    gret
+.endm
+
+.macro simdx_fp_body elem
+    simdx_load \elem
+    fp_guest_enter x12, x16, x9, w9
+    adr x17, 1f
+    br x15
+1:  fp_guest_leave x12, x16, x9, w9
+    str q0, [x14]
+    gret
+.endm
+
+.gadget simdx_int
+    simdx_int_body 0
+.gadget simdx_int_elem
+    simdx_int_body 1
+.gadget simdx_fp
+    simdx_fp_body 0
+.gadget simdx_fp_elem
+    simdx_fp_body 1
+
+// Table entry helpers. Every entry is 8 bytes: the operation, then br x17.
+.macro sx_group name
+    .global NAME(simdx_\()\name)
+    .align 3
+NAME(simdx_\()\name):
+.endm
+.macro sx insn:vararg
+    \insn
+    br x17
+.endm
+// One entry per immediate value lo..hi: "\ops, #imm".
+.macro sx_imm ops, lo, hi
+    .set .Lsx_k, \lo
+    .rept \hi - \lo + 1
+    sx \ops, #(.Lsx_k)
+    .set .Lsx_k, .Lsx_k + 1
+    .endr
+.endm
+// Vector two-register forms, indexed by size*2+Q. The .1D slot (size=3,
+// Q=0) is reserved and never decoded; it repeats the .2D entry.
+.macro sx_vec2 op
+    sx \op v0.8b, v1.8b
+    sx \op v0.16b, v1.16b
+    sx \op v0.4h, v1.4h
+    sx \op v0.8h, v1.8h
+    sx \op v0.2s, v1.2s
+    sx \op v0.4s, v1.4s
+    sx \op v0.2d, v1.2d
+    sx \op v0.2d, v1.2d
+.endm
+// Scalar forms indexed by size (B, H, S, D).
+.macro sx_s2 op
+    sx \op b0, b1
+    sx \op h0, h1
+    sx \op s0, s1
+    sx \op d0, d1
+.endm
+.macro sx_s3 op
+    sx \op b0, b1, b2
+    sx \op h0, h1, h2
+    sx \op s0, s1, s2
+    sx \op d0, d1, d2
+.endm
+// Scalar FP forms indexed by sz (S, D).
+.macro sx_f2 op
+    sx \op s0, s1
+    sx \op d0, d1
+.endm
+.macro sx_f3 op
+    sx \op s0, s1, s2
+    sx \op d0, d1, d2
+.endm
+// Saturating shift left by immediate, vector: 8B(8) 16B(8) 4H(16) 8H(16)
+// 2S(32) 4S(32) 2D(64) entries at offsets 0, 8, 16, 32, 48, 80, 112.
+.macro sx_vshl op
+    sx_imm "\op v0.8b, v1.8b", 0, 7
+    sx_imm "\op v0.16b, v1.16b", 0, 7
+    sx_imm "\op v0.4h, v1.4h", 0, 15
+    sx_imm "\op v0.8h, v1.8h", 0, 15
+    sx_imm "\op v0.2s, v1.2s", 0, 31
+    sx_imm "\op v0.4s, v1.4s", 0, 31
+    sx_imm "\op v0.2d, v1.2d", 0, 63
+.endm
+// Saturating shift left by immediate, scalar: B(8) H(16) S(32) D(64) at
+// offsets 0, 8, 24, 56.
+.macro sx_sshl op
+    sx_imm "\op b0, b1", 0, 7
+    sx_imm "\op h0, h1", 0, 15
+    sx_imm "\op s0, s1", 0, 31
+    sx_imm "\op d0, d1", 0, 63
+.endm
+// Saturating shift right narrow, scalar: B<-H shifts 1..8, H<-S 1..16,
+// S<-D 1..32 at offsets 0, 8, 24 (index shift-1 within each part).
+.macro sx_snarrow op
+    sx_imm "\op b0, h1", 1, 8
+    sx_imm "\op h0, s1", 1, 16
+    sx_imm "\op s0, d1", 1, 32
+.endm
+
+    .align 3
+// Two-register miscellaneous, vector (index size*2+Q)
+sx_group sqabs_v
+    sx_vec2 sqabs
+sx_group sqneg_v
+    sx_vec2 sqneg
+sx_group suqadd_v
+    sx_vec2 suqadd
+sx_group usqadd_v
+    sx_vec2 usqadd
+// URECPE/URSQRTE: 2S, 4S (index Q)
+sx_group urecpe_v
+    sx urecpe v0.2s, v1.2s
+    sx urecpe v0.4s, v1.4s
+sx_group ursqrte_v
+    sx ursqrte v0.2s, v1.2s
+    sx ursqrte v0.4s, v1.4s
+
+// Two-register miscellaneous, scalar (index size)
+sx_group sqabs_s
+    sx_s2 sqabs
+sx_group sqneg_s
+    sx_s2 sqneg
+sx_group suqadd_s
+    sx_s2 suqadd
+sx_group usqadd_s
+    sx_s2 usqadd
+sx_group sqxtn_s
+    sx sqxtn b0, h1
+    sx sqxtn h0, s1
+    sx sqxtn s0, d1
+sx_group uqxtn_s
+    sx uqxtn b0, h1
+    sx uqxtn h0, s1
+    sx uqxtn s0, d1
+sx_group sqxtun_s
+    sx sqxtun b0, h1
+    sx sqxtun h0, s1
+    sx sqxtun s0, d1
+
+// FP two-register miscellaneous, scalar (index sz)
+sx_group fcvtns_s
+    sx_f2 fcvtns
+sx_group fcvtnu_s
+    sx_f2 fcvtnu
+sx_group fcvtms_s
+    sx_f2 fcvtms
+sx_group fcvtmu_s
+    sx_f2 fcvtmu
+sx_group fcvtps_s
+    sx_f2 fcvtps
+sx_group fcvtpu_s
+    sx_f2 fcvtpu
+sx_group fcvtas_s
+    sx_f2 fcvtas
+sx_group fcvtau_s
+    sx_f2 fcvtau
+sx_group frecpe_s
+    sx_f2 frecpe
+sx_group frsqrte_s
+    sx_f2 frsqrte
+sx_group frecpx_s
+    sx_f2 frecpx
+sx_group fcvtxn_s
+    sx fcvtxn s0, d1
+
+// Three-same, scalar integer (index size)
+sx_group sqshl_s
+    sx_s3 sqshl
+sx_group uqshl_s
+    sx_s3 uqshl
+sx_group sqrshl_s
+    sx_s3 sqrshl
+sx_group uqrshl_s
+    sx_s3 uqrshl
+sx_group srshl_d
+    sx srshl d0, d1, d2
+sx_group urshl_d
+    sx urshl d0, d1, d2
+sx_group cmtst_d
+    sx cmtst d0, d1, d2
+// SQDMULH/SQRDMULH scalar: H, S (index size-1)
+sx_group sqdmulh_s
+    sx sqdmulh h0, h1, h2
+    sx sqdmulh s0, s1, s2
+sx_group sqrdmulh_s
+    sx sqrdmulh h0, h1, h2
+    sx sqrdmulh s0, s1, s2
+
+// Three-same, scalar FP (index sz)
+sx_group fmulx_s
+    sx_f3 fmulx
+sx_group fcmeq_s
+    sx_f3 fcmeq
+sx_group fcmge_s
+    sx_f3 fcmge
+sx_group fcmgt_s
+    sx_f3 fcmgt
+sx_group facge_s
+    sx_f3 facge
+sx_group facgt_s
+    sx_f3 facgt
+sx_group frecps_s
+    sx_f3 frecps
+sx_group frsqrts_s
+    sx_f3 frsqrts
+
+// FMAXNMP/FMINNMP vector (index sz*2+Q; 1D slot reserved)
+sx_group fmaxnmp_v
+    sx fmaxnmp v0.2s, v1.2s, v2.2s
+    sx fmaxnmp v0.4s, v1.4s, v2.4s
+    sx fmaxnmp v0.2d, v1.2d, v2.2d
+    sx fmaxnmp v0.2d, v1.2d, v2.2d
+sx_group fminnmp_v
+    sx fminnmp v0.2s, v1.2s, v2.2s
+    sx fminnmp v0.4s, v1.4s, v2.4s
+    sx fminnmp v0.2d, v1.2d, v2.2d
+    sx fminnmp v0.2d, v1.2d, v2.2d
+
+// Saturating doubling multiply long, scalar (index size-1) and vector
+// (index (size-1)*2+Q)
+.macro sx_qdml op
+sx_group \op\()_s
+    sx \op s0, h1, h2
+    sx \op d0, s1, s2
+sx_group \op\()_v
+    sx \op v0.4s, v1.4h, v2.4h
+    sx \op\()2 v0.4s, v1.8h, v2.8h
+    sx \op v0.2d, v1.2s, v2.2s
+    sx \op\()2 v0.2d, v1.4s, v2.4s
+sx_group \op\()_e
+    sx \op s0, h1, v2.h[0]
+    sx \op d0, s1, v2.s[0]
+.endm
+sx_qdml sqdmull
+sx_qdml sqdmlal
+sx_qdml sqdmlsl
+
+// By element, scalar: SQDMULH/SQRDMULH (index size-1)
+sx_group sqdmulh_e
+    sx sqdmulh h0, h1, v2.h[0]
+    sx sqdmulh s0, s1, v2.s[0]
+sx_group sqrdmulh_e
+    sx sqrdmulh h0, h1, v2.h[0]
+    sx sqrdmulh s0, s1, v2.s[0]
+// FMULX by element: vector 2S, 4S, 2D (index sz*2+Q, 1D slot reserved)
+sx_group fmulx_ve
+    sx fmulx v0.2s, v1.2s, v2.s[0]
+    sx fmulx v0.4s, v1.4s, v2.s[0]
+    sx fmulx v0.2d, v1.2d, v2.d[0]
+    sx fmulx v0.2d, v1.2d, v2.d[0]
+
+// Shift by immediate
+sx_group sqshl_vi
+    sx_vshl sqshl
+sx_group uqshl_vi
+    sx_vshl uqshl
+sx_group sqshlu_vi
+    sx_vshl sqshlu
+sx_group sqshl_si
+    sx_sshl sqshl
+sx_group uqshl_si
+    sx_sshl uqshl
+sx_group sqshlu_si
+    sx_sshl sqshlu
+sx_group sqshrn_si
+    sx_snarrow sqshrn
+sx_group sqrshrn_si
+    sx_snarrow sqrshrn
+sx_group uqshrn_si
+    sx_snarrow uqshrn
+sx_group uqrshrn_si
+    sx_snarrow uqrshrn
+sx_group sqshrun_si
+    sx_snarrow sqshrun
+sx_group sqrshrun_si
+    sx_snarrow sqrshrun
+// 64-bit scalar only: SLI shifts 0..63 (index shift), the rest 1..64
+// (index shift-1)
+sx_group sli_d
+    sx_imm "sli d0, d1", 0, 63
+sx_group sri_d
+    sx_imm "sri d0, d1", 1, 64
+sx_group srshr_d
+    sx_imm "srshr d0, d1", 1, 64
+sx_group urshr_d
+    sx_imm "urshr d0, d1", 1, 64
+sx_group srsra_d
+    sx_imm "srsra d0, d1", 1, 64
+sx_group ursra_d
+    sx_imm "ursra d0, d1", 1, 64
+// USHR/USRA D by 64, which the shift gadgets cannot express
+sx_group ushr_d64
+    sx ushr d0, d1, #64
+sx_group usra_d64
+    sx usra d0, d1, #64
