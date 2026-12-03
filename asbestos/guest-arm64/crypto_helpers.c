@@ -667,11 +667,12 @@ void sm3partw1_helper(uint32_t *vd, uint32_t *vn, uint32_t *vm) {
     uint32_t r0 = t0 ^ rol32(vm[1], 15);
     uint32_t r1 = t1 ^ rol32(vm[2], 15);
     uint32_t r2 = t2 ^ rol32(vm[3], 15);
-    uint32_t r3 = t3 ^ rol32(r0, 15);
 
     r0 = r0 ^ rol32(r0, 15) ^ rol32(r0, 23);
     r1 = r1 ^ rol32(r1, 15) ^ rol32(r1, 23);
     r2 = r2 ^ rol32(r2, 15) ^ rol32(r2, 23);
+    // The architecture computes lane 3 from the already updated lane 0.
+    uint32_t r3 = t3 ^ rol32(r0, 15);
     r3 = r3 ^ rol32(r3, 15) ^ rol32(r3, 23);
 
     vd[0] = r0;
