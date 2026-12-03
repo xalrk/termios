@@ -865,7 +865,7 @@ static inline int fast_fstat64(struct cpu_state *cpu) {
     addr_t statbuf_addr = (addr_t)cpu->regs[1];
 
     // Quick validation: fd must be valid
-    struct fd *fd = f_get(fd_no);
+    struct fd *fd FD_REF = f_get_retained(fd_no);
     if (fd == NULL)
         return -1;  // Fall back to slow path
 

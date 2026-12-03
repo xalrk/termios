@@ -47,10 +47,11 @@ int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bo
 }
 
 // TODO get rid of this and maybe everything else in the file
+// AT_PWD, or the descriptor with a reference held: declare with FD_REF.
 static struct fd *at_fd(fd_t f) {
     if (f == AT_FDCWD_)
         return AT_PWD;
-    return f_get(f);
+    return f_get_retained(f);
 }
 
 static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, bool follow_links,
@@ -60,7 +61,7 @@ static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, b
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
     STRACE("stat(at=%d, path=\"%s\", statbuf=0x%x, follow_links=%d)", at_f, path, statbuf_addr, follow_links);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     struct statbuf stat = {};
@@ -93,7 +94,7 @@ dword_t sys_fstatat64(fd_t at, addr_t path_addr, addr_t statbuf_addr, dword_t fl
 
 dword_t sys_fstat64(fd_t fd_no, addr_t statbuf_addr) {
     STRACE("fstat64(%d, 0x%x)", fd_no, statbuf_addr);
-    struct fd *fd = f_get(fd_no);
+    struct fd *fd FD_REF = f_get_retained(fd_no);
     if (fd == NULL)
         return _EBADF;
     struct statbuf stat = {};
@@ -110,7 +111,7 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
     char path[MAX_PATH];
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
 

@@ -468,7 +468,7 @@ dup_out:
         unlock(&table->lock);
         return result;
     }
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     struct flock32_ flock32;
