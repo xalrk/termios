@@ -259,6 +259,7 @@ build regress_stop_exit
 TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
+host_check host_mount_app_only mount-app-only-ok
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
