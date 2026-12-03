@@ -232,6 +232,8 @@ void fdtable_free(struct fdtable *table);
 void fdtable_do_cloexec(struct fdtable *table);
 struct fd *fdtable_get(struct fdtable *table, fd_t f);
 
+// The table's pointer without a reference: another thread's close may free it
+// at once. For tests and inspection only; system calls use f_get_retained.
 struct fd *f_get(fd_t f);
 // Lookup + retain under the table lock. Caller must fd_close() the result.
 struct fd *f_get_retained(fd_t f);
