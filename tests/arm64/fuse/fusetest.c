@@ -1393,6 +1393,36 @@ static void t_two_mounts(void) {
     CHECK("two-mounts-distinct-dev", sa.st_dev != sb.st_dev, "same st_dev");
 }
 
+// A daemon that stops answering holds up only callers on its own mount:
+// /proc/self/mountinfo lists the mount without asking it.
+static void t_mountinfo_stopped_daemon(pid_t daemon_b) {
+    kill(daemon_b, SIGSTOP);
+    usleep(1300000); // past the root's attribute timeout
+    pid_t c = fork();
+    if (c == 0) {
+        int f = open("/proc/self/mountinfo", O_RDONLY);
+        char buf[4096];
+        ssize_t n, total = 0;
+        while (f >= 0 && (n = read(f, buf, sizeof(buf))) > 0)
+            total += n;
+        _exit(f >= 0 && total > 0 ? 0 : 1);
+    }
+    int status = -1;
+    for (int i = 0; i < 100; i++) {
+        if (waitpid(c, &status, WNOHANG) == c)
+            break;
+        usleep(50000);
+    }
+    bool done = status != -1;
+    if (!done) {
+        kill(c, SIGKILL);
+        waitpid(c, &status, 0);
+    }
+    kill(daemon_b, SIGCONT);
+    CHECK("mountinfo-stopped-daemon", done && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "%s, status %#x", done ? "finished" : "still reading after 5 s", status);
+}
+
 static void t_daemon_death(pid_t daemon_b) {
     int fd = open(pth(B, "copy"), O_RDONLY);
     kill(daemon_b, SIGKILL);
@@ -1495,6 +1525,7 @@ static int run_all(const char *a, const char *b) {
     t_allow_other();
     t_clone_fd();
     t_two_mounts();
+    t_mountinfo_stopped_daemon(db);
     t_daemon_death(db);
     t_opcodes_seen();
 

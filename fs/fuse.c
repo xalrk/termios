@@ -1664,11 +1664,18 @@ static int fuse_umount(struct mount *mount) {
     return 0;
 }
 
+// /proc/PID/mountinfo: the device number without asking the daemon.
+static dev_t_ fuse_mount_dev(struct mount *mount) {
+    struct fuse_conn *conn = mount_conn(mount);
+    return conn != NULL ? conn->dev : 0;
+}
+
 const struct fs_ops fusefs = {
     .name = "fuse",
     .magic = FUSE_SUPER_MAGIC_,
     .mount = fuse_mount,
     .umount = fuse_umount,
+    .dev = fuse_mount_dev,
     .statfs = fuse_statfs,
     .open = fuse_open,
     .readlink = fuse_readlink,
