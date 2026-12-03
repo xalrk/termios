@@ -949,6 +949,8 @@ static off_t_ fuse_lseek(struct fd *fd, off_t_ off, int whence) {
     if (ff == NULL)
         return _EBADF;
     if (ff->is_dir) {
+        // The lseek system calls hold fd->lock here, which keeps dir_reset
+        // apart from fuse_readdir.
         if (whence == LSEEK_CUR)
             off += (off_t_) fd->offset;
         else if (whence != LSEEK_SET)
@@ -990,7 +992,7 @@ static off_t_ fuse_lseek(struct fd *fd, off_t_ off, int whence) {
     return res;
 }
 
-static int fuse_readdir(struct fd *fd, struct dir_entry *entry) {
+static int fuse_readdir_locked(struct fd *fd, struct dir_entry *entry) {
     struct fuse_file *ff = fd->fs_data;
     struct fuse_conn *conn = fd_conn(fd);
     if (ff == NULL || !ff->is_dir || !ff->opened)
@@ -1046,19 +1048,33 @@ static int fuse_readdir(struct fd *fd, struct dir_entry *entry) {
     }
 }
 
+// Threads sharing a directory descriptor share its buffer: replacing or
+// freeing ff->dbuf happens under fd->lock (sys_lseek holds it around
+// fuse_lseek), so one thread never reads or frees the buffer another has
+// freed. The lock is held while the daemon answers a READDIR, as fuse_read
+// holds it for a READ.
+static int fuse_readdir(struct fd *fd, struct dir_entry *entry) {
+    lock(&fd->lock);
+    int res = fuse_readdir_locked(fd, entry);
+    unlock(&fd->lock);
+    return res;
+}
+
 static void fuse_seekdir(struct fd *fd, unsigned long ptr) {
     struct fuse_file *ff = fd->fs_data;
     if (ff == NULL || !ff->is_dir)
         return;
-    if (ptr == ff->cookie)
-        return;
-    if (ptr == ff->prev_cookie && ff->dbuf != NULL) {
+    lock(&fd->lock);
+    if (ptr == ff->cookie) {
+        // nothing to do
+    } else if (ptr == ff->prev_cookie && ff->dbuf != NULL) {
         // getdents stepping back over the entry that did not fit
         ff->dpos = ff->prev_dpos;
         ff->cookie = ff->prev_cookie;
-        return;
+    } else {
+        dir_reset(ff, ptr);
     }
-    dir_reset(ff, ptr);
+    unlock(&fd->lock);
 }
 
 static int fuse_fsync(struct fd *fd) {
