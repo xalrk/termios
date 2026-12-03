@@ -11,6 +11,40 @@ TermiOS implements the kernel side of FUSE (Filesystem in Userspace) inside its 
 | `tests/arm64/fuse/` | Raw-protocol test daemon and client, acceptance stages for libfuse, sshfs, git and rclone |
 | `.github/workflows/fuse-tests.yml` | Runs the stages on `ubuntu-24.04-arm`, natively and in the guest |
 
+The app (`app/AppDelegate.m`) and the command-line runtime (`xX_main_Xx.h`) create `/dev/fuse` at start-up, character device 10:229 with mode 0666 as on Linux. Opening it gives nothing by itself: only root can mount a FUSE file system.
+
+## Mounting a folder from another computer
+
+`sshfs` mounts a folder of any computer that accepts SSH logins: Linux, macOS with Remote Login turned on, Windows with its OpenSSH server. The phone connects out; the other computer needs nothing besides its SSH server.
+
+```sh
+apk add sshfs                     # brings fuse3 (fusermount3) and openssh-client
+mkdir -p /mnt/laptop
+sshfs -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 \
+    user@laptop.local:/home/user/project /mnt/laptop
+ls /mnt/laptop
+grep fuse /proc/mounts            # the mount, with sshfs's source
+umount /mnt/laptop                # or: fusermount3 -u /mnt/laptop
+```
+
+`sshfs` returns once the folder is mounted and keeps serving it in the background; it starts `ssh`, so `~/.ssh/config`, keys and the agent apply as for any `ssh` command. A password or passphrase prompt appears in the terminal before it returns. Add `-f` to keep it in the foreground and `-o sshfs_debug,debug` to see every request. The mount is seen by guest programs only, not by the Files app.
+
+### When the app is suspended or the network drops
+
+- iOS suspends the app a few seconds after it leaves the foreground ([Background work](BACKGROUND.md)). `sshfs`, `ssh` and every program using the mount stop together and continue when the app is opened again; nothing on the mount is lost by the pause. With `termios keepalive on` the app keeps running and the mount stays usable in the background.
+- During a longer pause the other computer, a router or iOS may close the TCP connection. After the app resumes, `ssh` notices a dead connection within `ServerAliveInterval` × `ServerAliveCountMax` seconds (45 s with the options above); until then operations on the mount wait. A waiting program can be stopped with Ctrl-C.
+- With `-o reconnect`, `sshfs` then opens a new connection and the mount keeps working. Files that were open across the drop report I/O errors (`EIO`) and have to be opened again.
+- Without `reconnect`, `sshfs` exits when `ssh` does. Every operation on the mount then fails with "Transport endpoint is not connected" (`ENOTCONN`) until `umount /mnt/laptop`; mount it again afterwards.
+- A server that stops answering without closing the connection makes operations on the mount wait. `kill` the `sshfs` process: waiting operations fail, and `umount` removes the mount. Other mounts and programs that do not use this mount are not held up.
+- When iOS ends the app, every guest process ends with it, and FUSE mounts are not restored at the next start: the mount point is an empty directory again.
+
+### Limits in practice
+
+- No page cache: every read and write goes through `sshfs` and `ssh` under the interpreter. Expect tens of megabytes per second on a fast network (about 20 MB/s on a GitHub arm64 runner against a local server) and about a millisecond for each uncached operation; `ls -l` of a large directory is fast, opening many small files is not.
+- Programs that need a writable shared memory mapping of a file fail on a FUSE mount: SQLite in WAL mode, LMDB. Keep such databases on the guest file system.
+- git works on an `sshfs` mount; see [sshfs](#sshfs) below for `safe.directory` and `clone --no-hardlinks`.
+- Only root mounts with `mount(2)`; other guest users mount through `fusermount3`, which `sshfs` runs by itself.
+
 ## Design
 
 ### Wire protocol
@@ -37,7 +71,7 @@ mount(fsname, mountpoint, "fuse.<subtype>", MS_NOSUID | MS_NODEV,
 
 If that `mount(2)` fails with `EPERM`, libfuse falls back to the setuid helper `fusermount3`, which mounts the same way and passes the descriptor back over a Unix socket with `SCM_RIGHTS` (`_FUSE_COMMFD`). Go programs that use the bazil/anacrolix FUSE packages, `rclone mount` among them, always go through `fusermount3`.
 
-The guest runs as root, so the direct `mount(2)` succeeds and `fusermount3` is only needed by programs that insist on it; this kernel supports `SCM_RIGHTS` on Unix sockets, so that path works too. `sys_mount` accepts `fuse.<subtype>` as `fuse` (the subtype is not recorded, so `/proc/mounts` shows `fuse`). The `fuse` filesystem's mount hook parses the options (Linux requires `fd`, `rootmode`, `user_id` and `group_id`; unknown options fail with `EINVAL`), looks up the descriptor in the caller's table, checks that it is an unbound `/dev/fuse`, binds it to a new connection and queues `FUSE_INIT`. The hook does not wait: as in Linux, requests made before the INIT reply wait for it.
+As on Linux, `mount(2)` of a `fuse` file system needs root (an effective user id of 0); anyone else gets `EPERM`. The guest's usual user is root, so the direct `mount(2)` succeeds. For other users libfuse runs `fusermount3`, which Alpine's `fuse3` package installs setuid root; this kernel honours the setuid bit and supports `SCM_RIGHTS` on Unix sockets, so that path works too. `sys_mount` accepts `fuse.<subtype>` as `fuse` (the subtype is not recorded, so `/proc/mounts` shows `fuse`). The `fuse` filesystem's mount hook parses the options (Linux requires `fd`, `rootmode`, `user_id` and `group_id`; unknown options fail with `EINVAL`), looks up the descriptor in the caller's table, checks that it is an unbound `/dev/fuse`, binds it to a new connection and queues `FUSE_INIT`. The hook does not wait: as in Linux, requests made before the INIT reply wait for it.
 
 libfuse does not touch `/etc/mtab` unless `/run/mount/utab` exists, so nothing else runs at mount time. At unmount it closes its descriptor, then calls `umount2(mountpoint, MNT_DETACH)` (root) or `fusermount3 -u`.
 
@@ -45,7 +79,7 @@ libfuse does not touch `/etc/mtab` unless `/run/mount/utab` exists, so nothing e
 
 The kernel advertises protocol **7.31** (Linux 5.4). libfuse 3.18 replies with its own minor (7.45) and both sides use the lower one, which fixes every structure at its 7.31 size: `fuse_init_in` is the 16-byte form without `flags2`, so no extended flags (`FUSE_INIT_EXT`) are negotiated; `fuse_entry_out`, `fuse_attr_out`, `fuse_read_in`, `fuse_write_in`, `fuse_create_in` and `fuse_mknod_in` have their full modern sizes, which have not changed since 7.12. 7.31 is old enough that every current libfuse, go-fuse and bazil release supports it and new enough for `BATCH_FORGET` (7.16), `RENAME2` (7.23) and `FUSE_MAX_PAGES` (7.28). gVisor's user-space FUSE uses the same version.
 
-Offered flags: `FUSE_ASYNC_READ`, `FUSE_ATOMIC_O_TRUNC`, `FUSE_BIG_WRITES`, `FUSE_PARALLEL_DIROPS`, `FUSE_MAX_PAGES`. Everything else is left off: there is no page cache (so no writeback cache, `AUTO_INVAL_DATA` or splice), no lock forwarding, no `READDIRPLUS`, no `DONT_MASK` (the kernel applies the umask, as Linux does without that flag). The reply's `max_write` is clamped to 4 KiB..`max_pages` × 4 KiB (at most 1 MiB); reads are split at `max_pages` × 4 KiB and at `max_read=` when given. A failed INIT, or a major version other than 7, makes every request fail with `ECONNREFUSED`.
+Offered flags: `FUSE_ASYNC_READ`, `FUSE_ATOMIC_O_TRUNC`, `FUSE_BIG_WRITES`, `FUSE_PARALLEL_DIROPS`, `FUSE_MAX_PAGES`. Everything else is left off: there is no page cache (so no writeback cache, `AUTO_INVAL_DATA` or splice), no lock forwarding, no `READDIRPLUS`, no `DONT_MASK` (the kernel applies the umask, as Linux does without that flag). `max_pages` is capped at 255, not Linux's 256: `read(2)` and `write(2)` pass through a host buffer of at most 1 MiB (`RW_CHUNK_` in `kernel/fs.c`), and a `WRITE` request or a `READ` reply, header included, must fit in one call. The reply's `max_write` is clamped to 4 KiB..`max_pages` × 4 KiB (at most 1020 KiB); reads are split at `max_pages` × 4 KiB and at `max_read=` when given. A failed INIT, or a major version other than 7, makes every request fail with `ECONNREFUSED`.
 
 ### Request lifecycle
 
@@ -65,7 +99,9 @@ Timeouts: entry and attribute validity come from each reply (`entry_valid`, `att
 
 Abort and daemon death: closing the last descriptor bound to a connection (daemon exit or crash), unmounting, or a request timeout aborts the connection: queued and in-flight requests fail with `ECONNABORTED`, later operations with `ENOTCONN` ("Transport endpoint is not connected"), and the mount stays until it is unmounted. No `FUSE_DESTROY` is sent at unmount, which matches Linux for non-block (`fuse`, not `fuseblk`) mounts; libfuse runs its destroy callback itself when its read returns `ENODEV`.
 
-Back-pressure: at most 256 synchronous requests wait unread; further requesters block (interruptibly) until the daemon reads. Background requests (`RELEASE`, asynchronous `FLUSH`) and forgets are not bounded because their producers cannot block.
+Back-pressure: at most 256 synchronous requests wait unread; further requesters block (interruptibly) until the daemon reads. Background requests (`RELEASE`, asynchronous `FLUSH`) and forgets are not bounded because their producers cannot block; there is at most one of each per open file or cached node.
+
+Memory: every buffer the kernel side holds is bounded by the protocol, not by the daemon: a request and its reply buffer (at most `max_pages` × 4 KiB) belong to the thread waiting for them, a directory stream keeps one `READDIR` reply of at most 32 KiB, and the entry cache holds at most 8192 names. A reply larger than its request allows fails with `EINVAL`. Mapped files are the exception, see [Memory mapping and execution](#memory-mapping-and-execution).
 
 ### Operations
 
@@ -115,9 +151,11 @@ Deadlock argument: a cycle would need a thread that holds a kernel lock while wa
 
 There is no page cache. A private mapping (`MAP_PRIVATE`, including every `PT_LOAD` segment of an executable) is filled with `READ` requests when it is created; writes to it stay private, as they should. A read-only shared mapping is accepted and holds a snapshot of the file at `mmap` time; later changes to the file are not visible through it. A writable shared mapping fails with `ENODEV`, because there is nothing that could write the pages back. Executing binaries, loading shared libraries and `mmap`-reading files (as `git`, `sha256sum` and compilers do) therefore work; programs that need writable shared file mappings (SQLite's WAL index, LMDB) do not work on a FUSE mount.
 
+The mapping's host memory is anonymous and filled when the mapping is made, up to the end of the file. Its pages are charged to the guest memory cap as those of a private file mapping are ([Memory admission](MEMORY_ADMISSION.md#when-anonymous-pages-are-charged)): when the guest first writes one (`P_PRIVATE_COPY`), not when the daemon's data is read in.
+
 ## Using FUSE in the guest
 
-The command-line runtime creates `/dev/fuse` (character device 10:229, mode 0666) at start-up together with the other device nodes. In an existing root filesystem without it:
+The app and the command-line runtime create `/dev/fuse` (character device 10:229, mode 0666) at start-up together with the other device nodes. In a root filesystem used by an older build without it:
 
 ```sh
 mknod -m 666 /dev/fuse c 10 229
@@ -139,11 +177,17 @@ git on sshfs: a repository on the mount belongs to the remote account, so git ru
 
 ### libfuse filesystems
 
-`apk add fuse3` provides `fusermount3` and the library; `fuse3-dev` the headers for building filesystems with the guest compiler. Programs built on libfuse 3 mount with `mount(2)` directly because the guest runs as root.
+`apk add fuse3` provides `fusermount3` and the library; `fuse3-dev` the headers for building filesystems with the guest compiler. Programs built on libfuse 3 mount with `mount(2)` directly when they run as root, and through `fusermount3` otherwise.
 
 ### rclone
 
-`rclone mount` and `rclone mount2` read `/proc/self/mountinfo` before mounting, which this kernel does not provide yet, and stop with `cannot get mounts: open /proc/self/mountinfo: no such file or directory`. The FUSE side does not take part in that failure.
+`rclone mount` mounts through `fusermount3`, which passes the descriptor back over a Unix socket. It reads `/proc/self/mountinfo` before and after mounting; that file lists a FUSE mount from the kernel's own records without a request to the daemon, so a daemon that stops answering does not hold up readers of it.
+
+```sh
+apk add rclone fuse3
+rclone mount remote:path /mnt/remote &   # a remote set up with rclone config
+fusermount3 -u /mnt/remote
+```
 
 ## Status
 
@@ -157,9 +201,10 @@ git on sshfs: a repository on the mount belongs to the remote account, so git ru
 | Writable shared `mmap` | Refused with `ENODEV` |
 | `access(2)` forwarding, extended attributes, lock forwarding, `READDIRPLUS`, writeback cache, splice | Not implemented (see Operations) |
 | libfuse 3.18.3 `hello`, `hello_ll`, `passthrough` | Work (built with the guest's gcc) |
-| libfuse 3.18.3 `passthrough_ll` | Mounts, but its `fstatat(fd, "", AT_EMPTY_PATH \| AT_SYMLINK_NOFOLLOW)` calls fail with `ENOENT` in this kernel's `fstatat`, so every `GETATTR` and `LOOKUP` it answers is `ENOENT` |
+| libfuse 3.18.3 `passthrough_ll` | Works: its `fstatat(fd, "", AT_EMPTY_PATH \| AT_SYMLINK_NOFOLLOW)` on `O_PATH` descriptors is answered from the descriptor |
 | git on sshfs | Works: clone (`--no-hardlinks`), build with `make`, run the built binary, commit, push to a bare repository |
-| rclone 1.75 | `rclone version` starts in about a second; `mount` and `mount2` stop before mounting because `/proc/self/mountinfo` is missing |
+| rclone 1.75 | Works with the local backend: mount through `fusermount3`, list, read, write, unmount |
+| `/proc/self/mountinfo` with a stopped daemon | Lists the mount without waiting |
 | sshfs 3.7 | Works: mount, list, read, write, rename, symlinks, chmod, times, 8 MiB copy with checksum, concurrent access, unmount |
 
 `.github/workflows/fuse-tests.yml` records the full acceptance table, with timings, in each run's summary.
@@ -188,12 +233,13 @@ The kernel round trip is a hand-off between two host threads and costs about as 
 - A FUSE daemon is an ordinary guest program with the guest's privileges. The kernel trusts its replies only as far as their format: sizes are checked, names in directory listings may not contain `/`, a node id cannot be reused as the root, and file types do not change under a cached node.
 - A mount is visible to every guest process, as on Linux. Without `allow_other`, only processes whose real, effective and saved user and group ids equal the mounting user's (`user_id=`, `group_id=`) may use it, including root. In the usual single-user guest everything runs as root and mounts with `user_id=0`, so `allow_other` changes nothing; it matters once processes run as other users.
 - `default_permissions` is in effect for every mount: permission checks use the file's mode bits from the daemon, and root bypasses them.
-- A daemon can make callers wait indefinitely. Callers can always be killed; killing the daemon fails every waiting call with `ECONNABORTED` and later ones with `ENOTCONN`, after which `umount` removes the mount. `ISH_FUSE_REQUEST_TIMEOUT` bounds the wait for unattended runs.
+- Mounting needs root, as on Linux; other users mount through the setuid `fusermount3`.
+- A daemon can make callers wait indefinitely. Callers can always be killed; killing the daemon fails every waiting call with `ECONNABORTED` and later ones with `ENOTCONN`, after which `umount` removes the mount. `ISH_FUSE_REQUEST_TIMEOUT` bounds the wait for unattended runs of the command-line runtime.
 - Data passes through host memory of the app; nothing leaves the guest except what the daemon itself sends (for example over `ssh`).
 
 ## Limits
 
-- No page cache: every `read` and `write` reaches the daemon, in pieces of at most `max_pages` × 4 KiB (1 MiB with libfuse 3).
+- No page cache: every `read` and `write` reaches the daemon, in pieces of at most `max_pages` × 4 KiB (1020 KiB with libfuse 3).
 - `getcwd(2)` and `/proc/<pid>/fd` show the path a file or directory was opened with; a later rename of a parent is not reflected.
 - `close(2)` sends `FLUSH` and `RELEASE` without waiting when the closing process has itself read from `/dev/fuse` (it might be the daemon); its `close` then does not report the daemon's flush result.
 - `FUSE_DESTROY` is not sent; `fuseblk` mounts are not supported.
