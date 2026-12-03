@@ -15,6 +15,7 @@ static BOOL excluded(NSURL *url) {
     // A fresh URL each time: resource values are cached per URL object.
     NSURL *fresh = [NSURL fileURLWithPath:url.path];
     CHECK([fresh getResourceValue:&value forKey:NSURLIsExcludedFromBackupKey error:nil]);
+    printf("  %s excluded=%d\n", url.lastPathComponent.UTF8String, value.boolValue);
     return value.boolValue;
 }
 

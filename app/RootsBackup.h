@@ -18,13 +18,25 @@ static inline BOOL roots_include_in_backups(void) {
 // Marks rootsDir and every item directly in it as excluded from backups, or
 // clears the mark when include is YES. Returns NO when a mark could not be
 // set (the rest are still set).
+static inline BOOL roots_set_backup_mark(NSURL *url, NSNumber *excluded) {
+    // A new URL object each time: an NSURL caches resource values, and a
+    // cached value would hide what is on disk.
+    NSURL *fresh = [NSURL fileURLWithPath:url.path isDirectory:YES];
+    NSError *error = nil;
+    if (![fresh setResourceValue:excluded forKey:NSURLIsExcludedFromBackupKey error:&error]) {
+        NSLog(@"roots: cannot set the backup mark of %@: %@", url.lastPathComponent, error);
+        return NO;
+    }
+    return YES;
+}
+
 static inline BOOL roots_apply_backup_mark(NSURL *rootsDir, BOOL include) {
     NSNumber *excluded = include ? @NO : @YES;
-    BOOL ok = [rootsDir setResourceValue:excluded forKey:NSURLIsExcludedFromBackupKey error:nil];
+    BOOL ok = roots_set_backup_mark(rootsDir, excluded);
     NSArray<NSURL *> *roots = [NSFileManager.defaultManager contentsOfDirectoryAtURL:rootsDir
             includingPropertiesForKeys:nil options:0 error:nil];
     for (NSURL *root in roots)
-        ok = [root setResourceValue:excluded forKey:NSURLIsExcludedFromBackupKey error:nil] && ok;
+        ok = roots_set_backup_mark(root, excluded) && ok;
     return ok;
 }
 
