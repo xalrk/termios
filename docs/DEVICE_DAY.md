@@ -353,7 +353,7 @@ meta() { for f in "$@"; do echo "== $f"; exiftool -a -G1 -s "$f" | grep -iE 'gps
 
 | Id | Do | Expected |
 |---|---|---|
-| C1 | `echo hello > /dev/clipboard`, then `cat /dev/clipboard` | `hello`; the read asks for **Read the clipboard** once per launch (see P11). |
+| C1 | `echo hello > /dev/clipboard`, then `cat /dev/clipboard` | `hello`; the read asks for **Read the clipboard** unless allowed since Termios last came to the front (see P11 and P16). |
 | C2 | In Photos, copy the portrait photo; then `termios clipboard types` and `termios clipboard get -t image/png -o p.png`, then `termios quicklook p.png` | `image/png`; a PNG of at most 4096 pixels on its longer edge, upright. |
 | C3 | `wl-paste --list-types`, then `wl-paste --type image/png > w.png` and `xclip -selection clipboard -t image/png -o > x.png`; `cmp w.png x.png && echo same` | `image/png` listed; both files are PNG images. |
 | C4 | `termios clipboard set -t image/png ~/picks-conv/IMG.jpg` with one of M2's files, then paste in Notes or Messages | The image pastes, upright. |
