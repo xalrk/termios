@@ -8,6 +8,10 @@ on:
       - integration
     paths:
       - 'tools/wasm-lane/**'
+      - 'app/GuestJit*'
+      - 'app/JitLane.bundle/**'
+      - 'app/RootfsPatch.bundle/files/usr/local/bin/termios-jit'
+      - 'app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/**'
       - '.github/workflows/wasm-lane-tests.yml'
 
 permissions:
@@ -34,7 +38,33 @@ jobs:
           persist-credentials: false
 
       - name: Fetch pinned packages (sha512 checked, nothing executed)
-        run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures,bench
+        run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures,bench --cache "$RUNNER_TEMP/tarballs"
+
+      - name: Guest lock file matches vendor.lock.json
+        run: python3 tools/wasm-lane/fetch_vendor.py --check-tsv app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/vendor.lock.tsv
+
+      - name: termios jit setup with BusyBox tools only (from the fetched tarballs)
+        run: |
+          sudo apt-get install -y --no-install-recommends busybox
+          mkdir -p "$RUNNER_TEMP/bb"
+          bb=$(command -v busybox)
+          "$bb" --install -s "$RUNNER_TEMP/bb"
+          home="$RUNNER_TEMP/jit-home"
+          # Only BusyBox applets on PATH; the scripts' /bin/sh is replaced by BusyBox sh.
+          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" TERMIOS_JIT_LIB="$PWD/app/RootfsPatch.bundle/files/usr/local/lib/termios-jit" \
+            "$bb" sh app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/setup.sh --from "$RUNNER_TEMP/tarballs"
+          env -i PATH="$RUNNER_TEMP/bb" TERMIOS_JIT_HOME="$home" \
+            "$bb" sh app/RootfsPatch.bundle/files/usr/local/lib/termios-jit/setup.sh --check
+          cmp "$home/vendor/typescript/lib/typescript.js" tools/wasm-lane/vendor/typescript/lib/typescript.js
+          cmp "$home/vendor/esbuild-wasm/esbuild.wasm" tools/wasm-lane/vendor/esbuild-wasm/esbuild.wasm
+          find "$home/vendor" -type f | wc -l
+
+      - name: Native core (C) and manifest equality with the Python front end
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iapp app/GuestJitCore.c tools/wasm-lane/tests/native/core_test.c \
+            -o "$RUNNER_TEMP/core_test"
+          "$RUNNER_TEMP/core_test" unit
+          python3 tools/wasm-lane/tests/manifest_equal.py "$RUNNER_TEMP/core_test"
 
       - name: Show tools
         run: |
@@ -88,6 +118,18 @@ jobs:
 
       - name: Fetch pinned packages (sha512 checked, nothing executed)
         run: python3 tools/wasm-lane/fetch_vendor.py --group lane,fixtures
+
+      - name: Native helpers (Foundation, CommonCrypto) and manifest equality
+        run: |
+          mkdir -p build
+          clang -std=c11 -Wall -Wextra -Werror -Iapp -c app/GuestJitCore.c -o build/jit-core.o
+          clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -DGUEST_ARM64=1 -Iapp -framework Foundation \
+            build/jit-core.o app/GuestJitPure.m tools/wasm-lane/tests/native/pure_test.m -o build/jit-pure
+          ./build/jit-pure
+          clang -std=c11 -Wall -Wextra -Werror -Iapp app/GuestJitCore.c tools/wasm-lane/tests/native/core_test.c \
+            -o build/jit-core-test
+          ./build/jit-core-test unit
+          python3 tools/wasm-lane/tests/manifest_equal.py build/jit-core-test
 
       - name: Enable Safari automation
         run: |

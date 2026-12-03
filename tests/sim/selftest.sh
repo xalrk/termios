@@ -997,6 +997,19 @@ show notify
 shot after-notify 1
 
 # ---------------------------------------------------------------------------
+stage jit "termios jit-exec is registered and off until the user turns it on"
+
+# A valid request with no files: the jit capability is off by default, so it
+# is refused (exit 5) before any web view starts, and no response is written.
+check jit-help 0 20 termios jit-exec -h
+check jit-usage 2 20 termios jit-exec
+jit_header='{"protocol":1,"kind":"request","tool":"tsc","args":[],"cwd":"/tmp","env":{},"options":{"tool_dir":"/tmp"},"files":[],"roots":[]}'
+printf "TLP1\\$(printf '%03o' ${#jit_header})\\000\\000\\000%s" "$jit_header" >"$WORK/jit.req"
+check jit-off 5 20 termios jit-exec "$WORK/jit.req" "$WORK/jit.resp"
+expect jit-off-denied jit-off 'denied by policy \(jit' "the denial names the jit capability"
+assert jit-off-no-response "no response file" test ! -e "$WORK/jit.resp"
+
+# ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
 # A command with 60,000 arguments is refused with exit 2. If the app ends

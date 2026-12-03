@@ -15,8 +15,8 @@ name: Simulator tests
 #
 # The job fails when the build fails, the shell does not start, the app is
 # not running 15 s after the shell started, or the app is not running 25 s
-# after the relaunch. Self-test failures are warnings unless
-# SELFTEST_BLOCKING below is 'true'.
+# after the relaunch, or a self-test check fails (unless SELFTEST_BLOCKING
+# below is 'false', which turns self-test failures into warnings).
 #
 # Run from the Actions tab with a ref, it builds that ref with this
 # workflow's tests/sim scripts, tools/native-probe and app/xcode-meson.sh. A
@@ -25,11 +25,9 @@ name: Simulator tests
 # reports are uploaded as artifacts.
 
 env:
-  # Set to 'true' to make failed self-test checks fail the job. 'false' while
-  # the self-test has known failures: they are reported as warnings. Still to
-  # pass first: boot/ttyname and probe/probe-cwd-file, probe-heartbeat,
-  # probe-heartbeat-gap and probe-heartbeat-file (kernel fixes).
-  SELFTEST_BLOCKING: 'false'
+  # 'true' makes failed self-test checks fail the job. Set to 'false' to
+  # report them as warnings instead.
+  SELFTEST_BLOCKING: 'true'
 
 on:
   workflow_dispatch:
@@ -491,6 +489,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Evaluate
+        if: always()
         env:
           PROBE_OUTCOME: ${{ steps.probe.outcome }}
           PREPARE_OUTCOME: ${{ steps.prepare.outcome }}

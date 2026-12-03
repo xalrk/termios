@@ -18,15 +18,13 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LANE = os.path.dirname(HERE)
-sys.path.insert(0, LANE)
-sys.path.insert(0, os.path.join(LANE, "host"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "host"))
+from paths import LANE, BUNDLE, FRONT_END, VENDOR  # noqa: E402
 sys.path.insert(0, HERE)
 
 import termios_jit  # noqa: E402
 import gen_midsize  # noqa: E402
 
-VENDOR = os.path.join(LANE, "vendor")
 TSC = os.path.join(VENDOR, "typescript", "lib", "tsc.js")
 ESBUILD = os.path.join(VENDOR, "esbuild-wasm", "bin", "esbuild")
 NODE = os.environ.get("NODE", shutil.which("node") or "node")
@@ -127,7 +125,7 @@ def lane_runs(browser_kind, project, runs, results, max_mb=100):
                     f.write((line * (size // len(line) + 1))[:size])
             fileset, root, options = termios_jit.build_job("tsc", ["--version"], folder)
             request = {"tool": "tsc", "args": ["--version"], "cwd": folder, "files": fileset.files(),
-                       "roots": fileset.roots, "options": {}}
+                       "roots": fileset.roots, "options": options}
             row = {"files": count, "mb": round(fileset.supplied / 1e6, 1)}
             for mode in ("inline", "pack"):
                 reset()
@@ -198,6 +196,7 @@ def main():
     parser.add_argument("--markdown")
     args = parser.parse_args()
     work = os.path.realpath(tempfile.mkdtemp(prefix="lane-bench-"))
+    os.environ["XDG_CACHE_HOME"] = os.path.join(work, "cache")
     project = make_project(work)
     r = {"label": args.label, "runs": args.runs, "machine": platform.machine(),
          "node_version": subprocess.run([NODE, "--version"], capture_output=True, text=True).stdout.strip(),

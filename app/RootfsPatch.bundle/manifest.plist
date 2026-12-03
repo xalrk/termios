@@ -240,6 +240,38 @@
 		</dict>
 		<dict>
 			<key>dst</key>
+			<string>/usr/local/bin/termios-jit</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-jit</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/lib/termios-jit/termios_jit.py</string>
+			<key>src</key>
+			<string>files/usr/local/lib/termios-jit/termios_jit.py</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/lib/termios-jit/setup.sh</string>
+			<key>src</key>
+			<string>files/usr/local/lib/termios-jit/setup.sh</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/lib/termios-jit/vendor.lock.tsv</string>
+			<key>src</key>
+			<string>files/usr/local/lib/termios-jit/vendor.lock.tsv</string>
+			<key>mode</key>
+			<integer>420</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
 			<string>/usr/local/bin/termios-sshd</string>
 			<key>src</key>
 			<string>files/usr/local/bin/termios-sshd</string>
@@ -256,6 +288,6 @@
 		</dict>
 	</array>
 	<key>version</key>
-	<integer>15</integer>
+	<integer>17</integer>
 </dict>
 </plist>
