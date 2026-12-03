@@ -1,0 +1,174 @@
+# Kept programs
+
+`termios keep` keeps a long-lived terminal program, such as a coding agent,
+an editor or a REPL, running between visits, and starts it again where it
+left off after the app was stopped.
+
+Two costs go away:
+
+- **Start-up.** A large program can take many seconds to become ready in the
+  guest, because its start-up code runs in the interpreter. A kept program
+  pays that once; coming back to it attaches in a fraction of a second.
+- **Remembering where you were.** When iOS ends Termios, every guest program
+  ends with it. The next `termios keep NAME` says what was running, in which
+  directory and when it was last seen, and starts it again there, with the
+  program's own "continue" option when one was recorded.
+
+It needs tmux (`apk add tmux`). `termios keep` says so when tmux is missing
+and installs nothing by itself.
+
+## The three commands most people need
+
+```sh
+termios keep agent --resume 'my-agent --continue' -- my-agent   # start, or come back
+termios keep agent                                                # come back later
+termios keep list                                                 # what is kept
+```
+
+The first line starts `my-agent` in the current directory, in a tmux session
+of its own, and attaches the terminal to it. Detach with **Ctrl-B then D**:
+the program keeps running and the shell returns. The detach keys are shown
+in the status line when a program starts. `termios keep agent` (or the same
+first line again) attaches to the running program at once, without starting
+anything.
+
+`--resume` is optional. It names the command that continues the program's
+previous work, for programs that have one (many coding agents have an option
+to continue the last conversation). Without it, a restart runs the original
+command again.
+
+## After the app was stopped
+
+When Termios was ended (closed from the app switcher, or ended by iOS while
+in the background), the tmux server and the program are gone, but the record
+of the program stays. The next `termios keep agent`:
+
+1. prints one line, for example
+   `termios keep: agent was running 'my-agent' in /root/project, last seen 2026-12-02 21:04; continuing with: my-agent --continue`;
+2. starts the resume command (or, without one, the original command) in the
+   recorded directory;
+3. attaches the terminal.
+
+`termios keep agent --fresh -- my-agent` ignores the record and starts anew;
+add `--resume` again to keep a resume command. Giving a different command
+than the recorded one also starts anew and replaces the record.
+
+What survives the app being stopped, and what does not:
+
+| Kept | Lost |
+|---|---|
+| The record: name, directory, command, resume command, last seen | The program's memory: anything it had not written to disk |
+| The working directory and every file in it | The screen contents and scrollback |
+| The program's own saved state, which its resume command reads (for example a coding agent's conversation history) | Child processes, open connections, shells started inside it |
+
+When the program ends by itself (you quit it), `termios keep NAME` starts the
+original command again, not the resume command, and says that it ended. A
+program that exits with an error leaves its last screen up until Enter is
+pressed, so the message stays readable.
+
+"Last seen" is the last time `termios keep` saw the program running: when it
+started, when a terminal attached or detached (tmux hooks), and each
+`termios keep list` or `termios keep status`. Nothing polls. A program left
+attached when the app was stopped may have run for some time after the time
+shown.
+
+## All commands
+
+| Command | Effect |
+|---|---|
+| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. |
+| `termios keep NAME` | Attach, or restart the recorded program as described above. |
+| `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
+| `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. |
+| `termios keep stop NAME` | End the program; the record stays, and the next `termios keep NAME` continues it with the resume command. |
+| `termios keep forget NAME` | Remove the record of a program that is not running. |
+| `termios keep warm NAME on`, `off` | Start NAME, detached, whenever the guest starts (see below). `termios keep warm NAME` prints the setting. |
+
+Names use letters, digits, `_` and `-`. Exit status: 0 success, 1 failure,
+2 usage error, except for `status`.
+
+Without a terminal (a script, or `ssh` without `-t`), `termios keep NAME --
+COMMAND` starts the program detached and prints how to attach; attaching
+needs a terminal (`ssh -t phone termios keep agent`).
+
+## Terminals and window size
+
+Several terminals can attach to the same program: the app's own terminal,
+other screens and SSH logins ([Log in from another computer](INBOUND_ACCESS.md)).
+They all show the same screen, and keys typed in any of them reach the
+program. The window follows tmux's `window-size` option, by default `latest`:
+the size of the terminal that was used most recently, so rotating the phone
+or typing on a laptop resizes the program for everyone.
+
+`termios keep NAME` inside the kept program itself does nothing but say so;
+inside another kept program it switches the terminal to NAME. Inside an
+unrelated tmux session it runs nested, so the inner tmux takes Ctrl-B
+pressed twice.
+
+Kept programs run on a tmux server of their own (`tmux -L termios-keep`), so
+`tmux kill-server`, `termios session` and other tmux sessions do not touch
+them. `tmux -L termios-keep ls` lists them as tmux sees them. The server reads
+`~/.tmux.conf` as usual.
+
+## Warm start
+
+`termios keep warm agent on` starts the program, detached, every time the
+guest starts, so it is already past its start-up when it is first wanted.
+After an app restart it starts with the resume command, as
+`termios keep agent` would. Warm start is off by default, and only programs
+recorded with `termios keep` and then set to warm are ever started.
+
+The guest starts with `/sbin/init`, which reads `/etc/inittab`. While at
+least one program is warm, `/etc/inittab` has one more line:
+
+```text
+# termios keep: start the programs set to warm (termios keep warm NAME off removes it)
+::once:/usr/local/bin/termios-keep _boot /root/.local/state/termios/keep
+```
+
+`termios keep warm NAME off` for the last warm program, or `termios keep
+forget` on it, removes the line again, so with nothing warm the boot does no
+extra work. Changing `/etc/inittab` needs root, which is the default guest
+user. The setting takes effect at the next guest start.
+
+What warm start costs:
+
+- **Memory**, all the time the app runs: the program's own memory (for a
+  coding agent built on Node.js, often a few hundred megabytes) plus a few
+  megabytes for tmux, whether or not the program is used. That memory counts
+  against the app's limit, which iOS enforces by ending the app.
+- **Processor time and battery at every guest start**: the program's whole
+  start-up runs each time Termios launches, including launches iOS makes in
+  the background for scheduled refreshes ([Background work](BACKGROUND.md)),
+  where it competes with the work the launch was for.
+- **Battery while idle**: whatever the program does while waiting (timers,
+  network checks). A program that only waits for input costs little.
+
+## Files
+
+The records live in `~/.local/state/termios/keep` (or
+`$XDG_STATE_HOME/termios/keep`), next to the [session journal](SESSION_JOURNAL.md),
+in a directory only its user can read:
+
+| File | Contents |
+|---|---|
+| `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording |
+| `NAME.seen` | Its modification time is "last seen" |
+| `NAME.exit` | Present when the program ended by itself: its exit status and time |
+
+The record is read as text and never run as a script. It is replaced in one
+step, so a full disk keeps the old record; when it cannot be written, the
+program still starts and `termios keep` says the record was not saved. An
+unreadable record never stops attaching to a running program; to restart a
+stopped one, `--fresh` with the command writes a new record.
+
+## Tests
+
+`tools/keep/tests/unit.sh` checks arguments, records and exit codes against
+a tmux stub under dash and BusyBox sh. `tools/keep/tests/e2e.py` runs the
+real guest and tmux on the Linux command-line runtime, boots it with
+`/sbin/init` and stops it by killing the runtime, as iOS ends the app: a
+cold start, re-attaching (timed), input after re-attaching, two terminals,
+the restart with the resume command, `--fresh`, warm start on and off
+across guest restarts, and the exit codes. The `Keep tests` workflow
+(`.github/workflows/keep-tests.yml`) runs both on an AArch64 runner.
