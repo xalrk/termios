@@ -219,6 +219,18 @@ static void finish_run(struct native_run *run, int status, bool from_entry) {
         release_abandoned(run);
 }
 
+// The app ends through exit(): one line in the system log with the state of
+// the latest native run, so that such an end can be told from a signal or a
+// kill, which leave no line. Read without run_lock, which the thread that
+// called exit or a parked thread may hold.
+static void log_exit(void) {
+    struct native_run *run = latest_run;
+    os_log(OS_LOG_DEFAULT, "native program: the app exits through exit(); latest run %{public}s: %{public}s",
+            run != NULL ? run->program->name : "none",
+            run == NULL ? "-" : !run->done ? (run->abandoned ? "cancelled, still going" : "running") :
+            run->abandoned ? "cancelled, ended" : "ended");
+}
+
 static void park_thread(void) __attribute__((__noreturn__));
 static void park_thread(void) {
     for (;;)
@@ -1906,6 +1918,7 @@ static bool path_args_from_plist(struct native_program *program, id value, NSStr
 
 void native_programs_init(void) {
     native_contain_allowed = native_path_allowed;
+    atexit(log_exit);
     @autoreleasepool {
         NSString *directory = NSBundle.mainBundle.privateFrameworksPath;
         if (directory == nil)
