@@ -902,115 +902,322 @@ void shl_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
 }
 
 /*
- * Shift-by-immediate helpers (USHR, SSHR, USRA, SSRA, SRI, SLI, vector).
- * esize: 0=8-bit, 1=16-bit, 2=32-bit, 3=64-bit lanes. Right shifts range
- * over 1..lane width and left shifts over 0..width-1; a right shift by the
- * full width gives 0 (unsigned) or the sign fill (signed). Q=0 forms clear
- * bits 127:64 of the destination.
+ * Shift-by-immediate helpers (vector). Right shifts range over 1..lane width:
+ * a shift by the full width gives 0 (unsigned) or the sign fill (signed);
+ * C shifts by the type width are undefined, so those cases are handled
+ * before the loops. Q=0 forms clear bits 127:64 of the destination.
  */
-static inline uint64_t shift_lane_get(const uint8_t *v, int esize, int i) {
-    switch (esize) {
-    case 0: return v[i];
-    case 1: { uint16_t x; memcpy(&x, v + 2 * i, 2); return x; }
-    case 2: { uint32_t x; memcpy(&x, v + 4 * i, 4); return x; }
-    default: { uint64_t x; memcpy(&x, v + 8 * i, 8); return x; }
-    }
-}
 
-static inline void shift_lane_set(uint8_t *v, int esize, int i, uint64_t x) {
-    memcpy(v + (i << esize), &x, (size_t) 1 << esize);   // little-endian host
-}
-
-static inline uint64_t shift_lane_ushr(uint64_t x, int shift, int bits) {
-    return shift >= bits ? 0 : x >> shift;
-}
-
-static inline uint64_t shift_lane_sshr(uint64_t x, int shift, int bits) {
-    int64_t sx = (int64_t) (x << (64 - bits)) >> (64 - bits);   // sign-extend the lane
-    return (uint64_t) (sx >> (shift >= bits ? bits - 1 : shift));
-}
-
-enum { SHIFT_USHR, SHIFT_SSHR, SHIFT_USRA, SHIFT_SSRA, SHIFT_SRI, SHIFT_SLI };
-
-// Inlined with constant kind and esize, so each lane loop is specialised.
-static inline __attribute__((always_inline)) void shift_imm_lanes(int kind, uint8_t *rd,
-        const uint8_t *rn, int shift, int esize, int Q) {
-    int bits = 8 << esize;
-    uint64_t lane_mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
-    int count = (Q ? 16 : 8) >> esize;
-    for (int i = 0; i < count; i++) {
-        uint64_t n = shift_lane_get(rn, esize, i), d = shift_lane_get(rd, esize, i), r;
-        switch (kind) {
-        case SHIFT_USHR: r = shift_lane_ushr(n, shift, bits); break;
-        case SHIFT_SSHR: r = shift_lane_sshr(n, shift, bits); break;
-        case SHIFT_USRA: r = d + shift_lane_ushr(n, shift, bits); break;
-        case SHIFT_SSRA: r = d + shift_lane_sshr(n, shift, bits); break;
-        case SHIFT_SRI: {
-            uint64_t keep = shift >= bits ? lane_mask : ~(lane_mask >> shift);
-            r = (d & keep) | (shift_lane_ushr(n, shift, bits) & ~keep);
-            break;
-        }
-        default: {   // SHIFT_SLI
-            uint64_t keep = (UINT64_C(1) << shift) - 1;
-            r = (d & keep) | ((n << shift) & ~keep);
-            break;
-        }
-        }
-        shift_lane_set(rd, esize, i, r & lane_mask);
-    }
-    if (!Q)
-        memset(rd + 8, 0, 8);
-}
-
-static inline __attribute__((always_inline)) void shift_imm_vec(int kind, uint8_t *rd,
-        const uint8_t *rn, int shift, int esize, int Q) {
-    switch (esize) {
-    case 0: shift_imm_lanes(kind, rd, rn, shift, 0, Q); break;
-    case 1: shift_imm_lanes(kind, rd, rn, shift, 1, Q); break;
-    case 2: shift_imm_lanes(kind, rd, rn, shift, 2, Q); break;
-    default: shift_imm_lanes(kind, rd, rn, shift, 3, Q); break;
-    }
-}
-
+/*
+ * USHR immediate helper - unsigned shift right
+ */
 void ushr_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_USHR, rd, rn, shift, esize, Q);
-}
-
-void sshr_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_SSHR, rd, rn, shift, esize, Q);
-}
-
-void usra_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_USRA, rd, rn, shift, esize, Q);
-}
-
-void ssra_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_SSRA, rd, rn, shift, esize, Q);
+    if (shift >= (8 << esize)) {
+        memset(rd, 0, 16);
+        return;
+    }
+    if (esize == 0) {
+        // 8-bit elements
+        int count = Q ? 16 : 8;
+        for (int i = 0; i < count; i++) {
+            rd[i] = rn[i] >> shift;
+        }
+        if (!Q) {
+            for (int i = 8; i < 16; i++) rd[i] = 0;
+        }
+    } else if (esize == 1) {
+        // 16-bit elements
+        uint16_t *src = (uint16_t *)rn;
+        uint16_t *dst = (uint16_t *)rd;
+        int count = Q ? 8 : 4;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            for (int i = 4; i < 8; i++) dst[i] = 0;
+        }
+    } else if (esize == 2) {
+        // 32-bit elements
+        uint32_t *src = (uint32_t *)rn;
+        uint32_t *dst = (uint32_t *)rd;
+        int count = Q ? 4 : 2;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            dst[2] = 0;
+            dst[3] = 0;
+        }
+    } else if (esize == 3) {
+        // 64-bit elements
+        uint64_t *src = (uint64_t *)rn;
+        uint64_t *dst = (uint64_t *)rd;
+        int count = Q ? 2 : 1;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            dst[1] = 0;
+        }
+    }
 }
 
 /*
- * USRA/SSRA (scalar D register), shift 1..64.
+ * SSHR immediate helper - signed shift right
+ */
+void sshr_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
+    if (shift >= (8 << esize))
+        shift = (8 << esize) - 1;   // same result: every bit is the sign
+    if (esize == 0) {
+        // 8-bit signed elements
+        int8_t *src = (int8_t *)rn;
+        int8_t *dst = (int8_t *)rd;
+        int count = Q ? 16 : 8;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            for (int i = 8; i < 16; i++) ((uint8_t *)rd)[i] = 0;
+        }
+    } else if (esize == 1) {
+        // 16-bit signed elements
+        int16_t *src = (int16_t *)rn;
+        int16_t *dst = (int16_t *)rd;
+        int count = Q ? 8 : 4;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            for (int i = 4; i < 8; i++) ((uint16_t *)rd)[i] = 0;
+        }
+    } else if (esize == 2) {
+        // 32-bit signed elements
+        int32_t *src = (int32_t *)rn;
+        int32_t *dst = (int32_t *)rd;
+        int count = Q ? 4 : 2;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            ((uint32_t *)rd)[2] = 0;
+            ((uint32_t *)rd)[3] = 0;
+        }
+    } else if (esize == 3) {
+        // 64-bit signed elements
+        int64_t *src = (int64_t *)rn;
+        int64_t *dst = (int64_t *)rd;
+        int count = Q ? 2 : 1;
+        for (int i = 0; i < count; i++) {
+            dst[i] = src[i] >> shift;
+        }
+        if (!Q) {
+            ((uint64_t *)rd)[1] = 0;
+        }
+    }
+}
+
+/*
+ * USRA (vector, immediate) - Unsigned Shift Right and Accumulate
+ * rd = rd + (rn >> shift) (unsigned)
+ */
+void usra_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
+    if (shift >= (8 << esize)) {
+        // Every lane gains 0
+        if (!Q) memset(rd + 8, 0, 8);
+        return;
+    }
+    if (esize == 0) {
+        // 8-bit elements
+        int count = Q ? 16 : 8;
+        for (int i = 0; i < count; i++) {
+            rd[i] = rd[i] + (rn[i] >> shift);
+        }
+    } else if (esize == 1) {
+        // 16-bit elements
+        uint16_t *src = (uint16_t *)rn;
+        uint16_t *dst = (uint16_t *)rd;
+        int count = Q ? 8 : 4;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    } else if (esize == 2) {
+        // 32-bit elements
+        uint32_t *src = (uint32_t *)rn;
+        uint32_t *dst = (uint32_t *)rd;
+        int count = Q ? 4 : 2;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    } else if (esize == 3) {
+        // 64-bit elements
+        uint64_t *src = (uint64_t *)rn;
+        uint64_t *dst = (uint64_t *)rd;
+        int count = Q ? 2 : 1;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    }
+    if (!Q) memset(rd + 8, 0, 8);
+}
+
+/*
+ * SSRA (vector, immediate) - Signed Shift Right and Accumulate
+ * rd = rd + (rn >> shift) (signed)
+ */
+void ssra_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
+    if (shift >= (8 << esize))
+        shift = (8 << esize) - 1;   // same result: every bit is the sign
+    if (esize == 0) {
+        // 8-bit signed elements
+        int8_t *src = (int8_t *)rn;
+        int8_t *dst = (int8_t *)rd;
+        int count = Q ? 16 : 8;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    } else if (esize == 1) {
+        // 16-bit signed elements
+        int16_t *src = (int16_t *)rn;
+        int16_t *dst = (int16_t *)rd;
+        int count = Q ? 8 : 4;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    } else if (esize == 2) {
+        // 32-bit signed elements
+        int32_t *src = (int32_t *)rn;
+        int32_t *dst = (int32_t *)rd;
+        int count = Q ? 4 : 2;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    } else if (esize == 3) {
+        // 64-bit signed elements
+        int64_t *src = (int64_t *)rn;
+        int64_t *dst = (int64_t *)rd;
+        int count = Q ? 2 : 1;
+        for (int i = 0; i < count; i++) {
+            dst[i] = dst[i] + (src[i] >> shift);
+        }
+    }
+    if (!Q) memset(rd + 8, 0, 8);
+}
+
+/*
+ * USRA (scalar) - Unsigned Shift Right and Accumulate (scalar D register)
  */
 void usra_scalar_helper(uint64_t *rd, uint64_t *rn, int shift) {
-    rd[0] += shift_lane_ushr(rn[0], shift, 64);
-    rd[1] = 0;
-}
-
-void ssra_scalar_helper(int64_t *rd, int64_t *rn, int shift) {
-    rd[0] = (int64_t) ((uint64_t) rd[0] + shift_lane_sshr((uint64_t) rn[0], shift, 64));
-    rd[1] = 0;
+    *rd = *rd + (shift >= 64 ? 0 : *rn >> shift);
 }
 
 /*
- * SRI: insert the lane shifted right, keeping the top `shift` bits of Vd.
- * SLI: insert the lane shifted left, keeping the low `shift` bits of Vd.
+ * SSRA (scalar) - Signed Shift Right and Accumulate (scalar D register)
  */
-void sri_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_SRI, rd, rn, shift, esize, Q);
+void ssra_scalar_helper(int64_t *rd, int64_t *rn, int shift) {
+    *rd = *rd + (*rn >> (shift >= 64 ? 63 : shift));
 }
 
+/*
+ * SRI (vector, immediate) - Shift Right and Insert
+ * For each element: rd = (rd & ~mask) | ((rn >> shift) & mask)
+ * where mask = (1 << (element_bits - shift)) - 1
+ * i.e., the lower (element_bits - shift) bits are inserted from the shifted source
+ */
+void sri_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
+    if (shift >= (8 << esize)) {
+        // Nothing is inserted
+        if (!Q) memset(rd + 8, 0, 8);
+        return;
+    }
+    if (esize == 0) {
+        // 8-bit elements
+        int count = Q ? 16 : 8;
+        uint8_t mask = (1 << (8 - shift)) - 1;  // Mask for inserted bits
+        for (int i = 0; i < count; i++) {
+            uint8_t shifted = rn[i] >> shift;
+            rd[i] = (rd[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 1) {
+        // 16-bit elements
+        uint16_t *src = (uint16_t *)rn;
+        uint16_t *dst = (uint16_t *)rd;
+        int count = Q ? 8 : 4;
+        uint16_t mask = (1 << (16 - shift)) - 1;
+        for (int i = 0; i < count; i++) {
+            uint16_t shifted = src[i] >> shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 2) {
+        // 32-bit elements
+        uint32_t *src = (uint32_t *)rn;
+        uint32_t *dst = (uint32_t *)rd;
+        int count = Q ? 4 : 2;
+        uint32_t mask = (1UL << (32 - shift)) - 1;
+        for (int i = 0; i < count; i++) {
+            uint32_t shifted = src[i] >> shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 3) {
+        // 64-bit elements
+        uint64_t *src = (uint64_t *)rn;
+        uint64_t *dst = (uint64_t *)rd;
+        int count = Q ? 2 : 1;
+        uint64_t mask = (1ULL << (64 - shift)) - 1;
+        for (int i = 0; i < count; i++) {
+            uint64_t shifted = src[i] >> shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    }
+    if (!Q) memset(rd + 8, 0, 8);
+}
+
+/*
+ * SLI (vector, immediate) - Shift Left and Insert
+ * For each element: rd = (rd & ~mask) | ((rn << shift) & mask)
+ * where mask = ~((1 << shift) - 1)
+ * i.e., the upper (element_bits - shift) bits are inserted from the shifted source
+ */
 void sli_imm_helper(uint8_t *rd, uint8_t *rn, int shift, int esize, int Q) {
-    shift_imm_vec(SHIFT_SLI, rd, rn, shift, esize, Q);
+    if (esize == 0) {
+        // 8-bit elements
+        int count = Q ? 16 : 8;
+        uint8_t mask = ~((1 << shift) - 1);  // Mask for inserted bits (upper bits)
+        for (int i = 0; i < count; i++) {
+            uint8_t shifted = rn[i] << shift;
+            rd[i] = (rd[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 1) {
+        // 16-bit elements
+        uint16_t *src = (uint16_t *)rn;
+        uint16_t *dst = (uint16_t *)rd;
+        int count = Q ? 8 : 4;
+        uint16_t mask = ~((1 << shift) - 1);
+        for (int i = 0; i < count; i++) {
+            uint16_t shifted = src[i] << shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 2) {
+        // 32-bit elements
+        uint32_t *src = (uint32_t *)rn;
+        uint32_t *dst = (uint32_t *)rd;
+        int count = Q ? 4 : 2;
+        uint32_t mask = ~((1UL << shift) - 1);
+        for (int i = 0; i < count; i++) {
+            uint32_t shifted = src[i] << shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    } else if (esize == 3) {
+        // 64-bit elements
+        uint64_t *src = (uint64_t *)rn;
+        uint64_t *dst = (uint64_t *)rd;
+        int count = Q ? 2 : 1;
+        uint64_t mask = ~((1ULL << shift) - 1);
+        for (int i = 0; i < count; i++) {
+            uint64_t shifted = src[i] << shift;
+            dst[i] = (dst[i] & ~mask) | (shifted & mask);
+        }
+    }
+    if (!Q) memset(rd + 8, 0, 8);
 }
 
 /*
