@@ -32,6 +32,9 @@ struct task {
     uid_t_ uid, gid;
     uid_t_ euid, egid;
     uid_t_ suid, sgid;
+    // File system ids: set to euid and egid whenever those change, and by
+    // setfsuid and setfsgid. Nothing checks them yet.
+    uid_t_ fsuid, fsgid;
 #define MAX_GROUPS 32
     unsigned ngroups;
     uid_t_ groups[MAX_GROUPS];

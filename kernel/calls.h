@@ -254,6 +254,8 @@ int_t sys_setreuid(uid_t_ ruid, uid_t_ euid);
 int_t sys_setregid(uid_t_ rgid, uid_t_ egid);
 int_t sys_getresuid(addr_t ruid_addr, addr_t euid_addr, addr_t suid_addr);
 int_t sys_getresgid(addr_t rgid_addr, addr_t egid_addr, addr_t sgid_addr);
+dword_t sys_setfsuid(uid_t_ fsuid);
+dword_t sys_setfsgid(uid_t_ fsgid);
 int_t sys_getgroups(dword_t size, addr_t list);
 int_t sys_setgroups(dword_t size, addr_t list);
 int_t sys_capget(addr_t header_addr, addr_t data_addr);

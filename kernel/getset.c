@@ -48,7 +48,7 @@ int_t sys_setuid(uid_t_ uid) {
         if (uid != current->uid && uid != current->suid)
             return _EPERM;
     }
-    current->euid = uid;
+    current->euid = current->fsuid = uid;
     return 0;
 }
 
@@ -69,6 +69,7 @@ dword_t sys_setresuid(uid_t_ ruid, uid_t_ euid, uid_t_ suid) {
         current->euid = euid;
     if (suid != (uid_t) -1)
         current->suid = suid;
+    current->fsuid = current->euid;
     return 0;
 }
 
@@ -113,7 +114,7 @@ int_t sys_setgid(uid_t_ gid) {
         if (gid != current->gid && gid != current->sgid)
             return _EPERM;
     }
-    current->egid = gid;
+    current->egid = current->fsgid = gid;
     return 0;
 }
 
@@ -134,6 +135,7 @@ dword_t sys_setresgid(uid_t_ rgid, uid_t_ egid, uid_t_ sgid) {
         current->egid = egid;
     if (sgid != (uid_t) -1)
         current->sgid = sgid;
+    current->fsgid = current->egid;
     return 0;
 }
 
@@ -150,6 +152,26 @@ int_t sys_getresgid(addr_t rgid_addr, addr_t egid_addr, addr_t sgid_addr) {
 
 int_t sys_setregid(uid_t_ rgid, uid_t_ egid) {
     return sys_setresgid(rgid, egid, -1);
+}
+
+// setfsuid and setfsgid return the previous id and never fail: an id the
+// caller may not take, or -1, leaves it unchanged.
+dword_t sys_setfsuid(uid_t_ fsuid) {
+    STRACE("setfsuid(%d)", fsuid);
+    uid_t_ old = current->fsuid;
+    if (fsuid != (uid_t_) -1 && (superuser() || fsuid == current->uid || fsuid == current->euid ||
+            fsuid == current->suid || fsuid == current->fsuid))
+        current->fsuid = fsuid;
+    return old;
+}
+
+dword_t sys_setfsgid(uid_t_ fsgid) {
+    STRACE("setfsgid(%d)", fsgid);
+    uid_t_ old = current->fsgid;
+    if (fsgid != (uid_t_) -1 && (superuser() || fsgid == current->gid || fsgid == current->egid ||
+            fsgid == current->sgid || fsgid == current->fsgid))
+        current->fsgid = fsgid;
+    return old;
 }
 
 int_t sys_getgroups(dword_t size, addr_t list) {

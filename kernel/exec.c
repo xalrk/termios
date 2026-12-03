@@ -629,6 +629,8 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
         current->sgid = current->egid;
         current->egid = stat.gid;
     }
+    current->fsuid = current->euid;
+    current->fsgid = current->egid;
     // A new program is dumpable again, as on Linux, unless it raised its ids.
     current->group->not_dumpable = raise && (stat.mode & (S_ISUID | S_ISGID));
 
