@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       native_rg:
-        description: Build ripgrep as Rg.framework (tools/native/rg) and embed it in both IPAs
+        description: Build ripgrep as Rg.framework (tools/native/rg) and embed it in both IPAs (always on for pushes)
         type: boolean
-        default: false
+        default: true
   push:
     branches:
       - dev
@@ -158,7 +158,7 @@ jobs:
           nm -gU "$fw/NativeProbe" | grep ' _main$'
 
       - name: Build Rg framework
-        if: inputs.native_rg
+        if: github.event_name != 'workflow_dispatch' || inputs.native_rg
         run: bash tools/native/rg/build.sh ios build/rg "$BUNDLE_ID"
 
       - name: Package IPAs
