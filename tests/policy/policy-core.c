@@ -61,6 +61,7 @@ static void test_table(void) {
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
+        {"jit", "jit", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -159,6 +160,31 @@ static void test_defaults(void) {
     CHECK(decide(GUEST_CAP_DEVICE_SERVICES, "", 0).verdict == GUEST_VERDICT_DENY);
     CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
     reset();
+    // The JIT lane: off by default and in safe mode; every level can be set,
+    // raising it needs authentication, a session grant is offered, and it
+    // never flashes the indicator (nothing leaves Termios).
+    {
+        const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_JIT);
+        CHECK(info->default_level == GUEST_LEVEL_OFF && !info->safe_mode && !info->flash && info->offer_session);
+        expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        CHECK(guest_policy_effective_level(&policy, GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_JIT, GUEST_LEVEL_ASK));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        CHECK(!guest_policy_change_needs_auth(&policy, &before));
+        struct guest_decision asked = decide(GUEST_CAP_JIT, "", 0);
+        CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK && !asked.needs_auth);
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_JIT, GUEST_LEVEL_SESSION));
+        CHECK(decide(GUEST_CAP_JIT, "", 0).offer_session);
+        before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_JIT, GUEST_LEVEL_ALWAYS));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        policy.safe_mode = true;
+        expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
+        CHECK(guest_policy_effective_level(&policy, GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+        reset();
+    }
     // Requests made for one program (the host bus) cool down and rate-limit
     // per program: one program's denials and prompts never hold back
     // another's, and the commands' own bucket is untouched; a shared backstop

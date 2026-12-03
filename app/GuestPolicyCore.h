@@ -74,6 +74,8 @@ enum guest_capability {
     // Host bus SSH agent (docs/HOST_BUS.md): never session or always.
     GUEST_CAP_SSH_SIGN,
     GUEST_CAP_SSH_KEY,
+    // termios jit-exec (docs/JIT_LANE.md): guest-supplied code in a web view.
+    GUEST_CAP_JIT,
     GUEST_CAP_COUNT,
 };
 

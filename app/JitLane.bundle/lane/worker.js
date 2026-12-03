@@ -2,7 +2,7 @@
 // so the tool's code stays loaded and compiled. Terminating the worker is how
 // a job is cancelled or stopped at its time limit.
 //
-// Page -> worker:  {t: 'init', base, vendor, tool}
+// Page -> worker:  {t: 'init', base, tool, files}
 //                  {t: 'run', id, job, entries, roots}
 // Worker -> page:  {t: 'inited', info} | {t: 'progress', id, phase, n}
 //                  {t: 'result', id, result, outputs, report, timing}
@@ -14,11 +14,23 @@ self.LaneTools = { register(def) { adapter = def; } };
 
 function now() { return performance.now(); }
 
+// The tool's own files come from the job (message.files: relative path ->
+// bytes). Scripts among them run through blob: URLs, which the page's
+// policy allows for scripts; nothing is fetched from anywhere else.
 async function init(message) {
   importScripts(message.base + 'lane/vfs.js', message.base + 'lane/sha256.js',
     message.base + 'adapters/' + message.tool + '.js');
   if (!adapter || adapter.name !== message.tool) throw new Error('adapter did not register: ' + message.tool);
-  return adapter.init({ base: message.base, vendor: message.vendor });
+  const files = message.files || {};
+  const file = (path) => {
+    if (!files[path]) throw new Error('tool file missing: ' + path);
+    return files[path];
+  };
+  const script = (path) => {
+    const url = URL.createObjectURL(new Blob([file(path)], { type: 'text/javascript' }));
+    try { importScripts(url); } finally { URL.revokeObjectURL(url); }
+  };
+  return adapter.init({ file, script });
 }
 
 async function run(message) {
