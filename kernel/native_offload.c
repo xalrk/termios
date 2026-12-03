@@ -733,6 +733,7 @@ static void register_new_files(size_t argc, const char *packed_argv) {
 
 // --- CWD resolution ---
 
+#ifdef HAS_POSIX_SPAWN
 static char *get_host_cwd(int *error) {
     *error = _ENOENT;
     if (!current->fs || !current->fs->pwd)
@@ -749,6 +750,7 @@ static char *get_host_cwd(int *error) {
     *error = 0;
     return host_cwd;
 }
+#endif // HAS_POSIX_SPAWN
 
 // --- Pipe forwarding for stdout/stderr ---
 // Two modes:

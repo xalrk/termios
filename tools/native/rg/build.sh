@@ -10,7 +10,6 @@
 # target with `cargo build --locked` from the release's Cargo.lock. The
 # binary is linked as a dynamic library that exports `main`; ripgrep's source
 # is not changed.
-#
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/pin.sh"
