@@ -1580,11 +1580,12 @@ static int run_abort_timeout(const char *mnt) {
 // ===================== races =====================
 // Concurrent use of one descriptor that the emulator once got wrong. Each must
 // end without an error; under AddressSanitizer, also without a report.
-//   clone-race    threads clone one new /dev/fuse descriptor at once, or a
-//                 clone races a mount naming the descriptor: one wins, the
-//                 others fail with EINVAL. The descriptor is then closed and a
-//                 request queued, which visits every descriptor of the
-//                 connection (a descriptor bound twice was left there freed).
+//   clone-race    threads clone one new /dev/fuse descriptor at once: one
+//                 wins, the others fail with EINVAL. Then a clone races a
+//                 mount naming the descriptor (Linux lets both succeed; the
+//                 emulator binds it once). Each time the descriptor is then
+//                 closed and a request queued, which visits every descriptor of
+//                 the connection (a descriptor bound twice was left there freed).
 //   readdir-race  getdents64 in two threads and lseek(0) in a third on one
 //                 directory descriptor (the entry buffer was freed twice).
 
@@ -1634,6 +1635,15 @@ static int clone_round(int src, const char *mount_at, int n) {
             odd++;
     }
     pthread_barrier_destroy(&bar);
+    if (wins != 1 || odd) { // more than one is normal for a mount on Linux
+        static int shown;
+        if (shown++ < 3) {
+            printf("info clone-round: %s, %d winner(s):", mount_at != NULL ? "mount and clone" : "clones", wins);
+            for (int i = 0; i < n; i++)
+                printf(" %s", a[i].ok ? "ok" : strerror(a[i].err));
+            printf("\n");
+        }
+    }
     if (mount_at != NULL && a[0].ok)
         umount2(mount_at, MNT_DETACH);
     close(dev);
@@ -1656,12 +1666,12 @@ static void t_clone_race(int src, const char *mnt2) {
     mkdir(mnt2, 0755);
     for (int r = 0; r < 50; r++) {
         int wins = clone_round(src, mnt2, 2);
-        if (wins != 1)
+        if (wins < 1)
             bad++;
         if (stat(pth(A, "hello"), &st) != 0)
             bad++;
     }
-    CHECK("clone-mount-race", bad == 0, "%d of 50 rounds had other than one winner or a failed stat", bad);
+    CHECK("clone-mount-race", bad == 0, "%d of 50 rounds had no winner or a failed stat", bad);
 }
 
 struct dir_arg {
