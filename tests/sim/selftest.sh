@@ -817,16 +817,22 @@ else
         rg_same outside-rel --sort path needle
         export HOME="$_home"
         rm -rf "$H"
+        # A link in the shared folder that leads out of it. "ln -s" from the
+        # guest stores a guest link there as a small regular host file holding
+        # the target's text (fs/fake.c fakefs_symlink), not a host link, so
+        # native rg reads that text as the ignore file and nothing else: every
+        # ignore file it opens must be inside the folder. Host links (made by
+        # other apps) are checked by tests/policy/native-contain.c.
         if [ -d /mnt/Termios ] && mkdir -p /mnt/Termios/rg-outside 2>/dev/null; then
             printf 'needle outside\n' >/mnt/Termios/rg-outside/f.txt
-            # On the host this leads from the shared folder to the app's own
-            # Library; in the guest to /mnt/Library, which does not exist.
             ln -sf ../../Library /mnt/Termios/rg-outside/.ignore
             run rg-outside-link 60 rg --debug --sort path needle /mnt/Termios/rg-outside
-            if grep -q 'opened gitignore file: .*rg-outside/\.ignore' "$LOGS/rg-outside-link.out"; then
-                result FAIL rg-outside-link "a host link out of the shared folder was opened"
+            if grep 'opened gitignore file: ' "$LOGS/rg-outside-link.out" |
+                    grep -qv 'opened gitignore file: /mnt/Termios/'; then
+                result FAIL rg-outside-link "an ignore file outside the shared folder was opened"
+                grep 'opened gitignore file: ' "$LOGS/rg-outside-link.out" | head -n 5 | sed 's/^/    | /'
             else
-                result PASS rg-outside-link "a host link out of the shared folder stays missing"
+                result PASS rg-outside-link "ignore files opened only inside the shared folder"
             fi
             rg_same outside-link --sort path needle /mnt/Termios/rg-outside
             rm -rf /mnt/Termios/rg-outside
