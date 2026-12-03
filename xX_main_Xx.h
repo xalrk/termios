@@ -122,6 +122,7 @@ static inline int xX_main_Xx(int argc, char *const argv[], const char *envp) {
         generic_mknodat(AT_PWD, "/dev/ptmx", S_IFCHR|0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR));
         if (hostbus_init() == 0)
             generic_mknodat(AT_PWD, "/dev/termios-bus", S_IFCHR|0666, dev_make(DYN_DEV_MAJOR, DEV_HOSTBUS_MINOR));
+        generic_mknodat(AT_PWD, "/dev/fuse", S_IFCHR|0666, dev_make(10, 229)); // fs/fuse.h
     }
 #ifdef ISH_HOSTBUS_TEST_PROVIDERS
     // Test builds only (tests/arm64/hostbus/run.sh): fake providers and policy.

@@ -205,6 +205,7 @@ extern const struct fs_ops devptsfs;
 extern const struct fs_ops tmpfs;
 // A memfd_create(2) file: on a tmpfs of its own, unnamed (fs/tmp.c).
 struct fd *tmpfs_memfd_create(const char *name);
+extern const struct fs_ops fusefs;
 void fs_register(const struct fs_ops *fs);
 
 #endif

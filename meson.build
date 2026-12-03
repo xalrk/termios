@@ -184,6 +184,8 @@ if get_option('kernel') == 'ish'
         'fs/tty-real.c',
         'fs/pty.c',
         'fs/tmp.c',
+        'fs/fuse.c',
+        'fs/fuse_dev.c',
 
         'fs/poll.c',
         'kernel/poll.c',
