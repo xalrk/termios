@@ -22,6 +22,9 @@ if [ "$(uname -s)" = Darwin ]; then
     clang -fobjc-arc -Wall -Wextra -Werror -I app -framework Foundation \
         tests/background/journal_record_test.m app/JournalRecord.m app/SafeFile.c -o "$out/journal-record"
     "$out/journal-record"
+    clang -fobjc-arc -Wall -Wextra -Werror -I app -framework Foundation \
+        tests/background/roots_backup_test.m -o "$out/roots-backup"
+    "$out/roots-backup"
 else
-    echo "notify store and journal record: skipped (needs macOS)"
+    echo "notify store, journal record and roots backup: skipped (needs macOS)"
 fi

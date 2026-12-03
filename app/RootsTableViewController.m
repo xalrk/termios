@@ -11,6 +11,7 @@
 #import "UIApplication+OpenURL.h"
 #import "UIViewController+Extras.h"
 #import "NSObject+SaneKVO.h"
+#import "RootsBackup.h"
 
 @interface RootsTableViewController ()
 @end
@@ -36,14 +37,41 @@
     }];
 }
 
+// Section 0 lists the roots (storyboard cells); section 1 holds the backup
+// switch, made here.
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 1;
+    return 2;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return Roots.instance.roots.count;
+    return section == 0 ? (NSInteger) Roots.instance.roots.count : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section != 1)
+        return nil;
+    return @"Off: the Linux file systems, with every key, token and sign-in stored in them, stay out of iCloud "
+            "and computer backups, and restoring a backup brings back Termios without them. Export a file "
+            "system to keep a copy.";
+}
+
+- (void)backupSwitchChanged:(UISwitch *)sender {
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:RootsIncludeInBackupsKey];
+    [Roots.instance applyBackupSetting];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                reuseIdentifier:nil];
+        cell.textLabel.text = @"Include Linux Files in Device Backups";
+        cell.textLabel.numberOfLines = 0;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = roots_include_in_backups();
+        [toggle addTarget:self action:@selector(backupSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        return cell;
+    }
     NSString *ident = @"Root";
     if ([Roots.instance.roots[indexPath.row] isEqual:Roots.instance.defaultRoot])
         ident = @"Default Root";
@@ -54,6 +82,10 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+}
+
+- (BOOL)tableView:(UITableView *)tableView shouldHighlightRowAtIndexPath:(NSIndexPath *)indexPath {
+    return indexPath.section == 0;
 }
 
 - (void)prepareForSegue:(UIStoryboardSegue *)segue sender:(id)sender {

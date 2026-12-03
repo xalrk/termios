@@ -94,6 +94,23 @@ system, and choose which one starts. Exporting is the way to keep a copy of
 the whole guest before an experiment or before deleting the app; what
 deleting the app removes is decided by iOS.
 
+### Device backups
+
+The Linux systems are kept out of iCloud and computer (Finder) backups, because
+they hold everything programs store: SSH keys, tokens, sign-ins and
+transcripts. Restoring the phone from a backup therefore brings back Termios's
+settings and the files in its shared folder (`/mnt/Termios`), but not the
+Linux systems: Termios starts again with a fresh system, and everything
+installed or created inside the old one is gone unless it was exported. Keys,
+secrets and permissions that Termios keeps in the iOS Keychain are restored
+only as iOS restores Keychain items, which this setting does not change.
+
+Settings > Filesystems > **Include Linux Files in Device Backups** (off by
+default) puts the systems into backups; a restore then brings them back as
+they were when the backup was made, secrets included. Use it only with
+backups you trust, such as encrypted computer backups or iCloud with Advanced
+Data Protection.
+
 When an update of the app brings new versions of a few files it manages,
 they replace the old ones at the next start: `/etc/motd`, `/etc/resolv.conf`,
 `/etc/profile.d/termios-terminal.sh` and two JavaScript helper files in
