@@ -43,20 +43,39 @@ static int select_event_callback(void *context, int types, union poll_fd_info in
     return hit ? 1 : 0;
 }
 
+// Linux's default fs.nr_open: no Linux process has a descriptor at or above
+// it, whatever RLIMIT_NOFILE says (root may raise that without bound here).
+#define SELECT_MAX_FDS (1 << 20)
+// Sets for up to this many descriptors (FD_SETSIZE) live on the stack.
+#define SELECT_STACK_FDS 1024
+
+static dword_t select_sets(fd_t nfds, char *sets, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, struct timespec *timeout_addr, const char *name);
+
 static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, struct timespec *timeout_addr, const char *name) {
-    if (nfds < 0 || (unsigned) nfds > rlimit(RLIMIT_NOFILE_))
+    if (nfds < 0 || (unsigned) nfds > rlimit(RLIMIT_NOFILE_) || nfds > SELECT_MAX_FDS)
         return _EINVAL;
+    // Six sets: the three the caller passed and copies of what it asked.
+    char stack_sets[6 * BITS_SIZE(SELECT_STACK_FDS)];
+    if (nfds <= SELECT_STACK_FDS)
+        return select_sets(nfds, stack_sets, readfds_addr, writefds_addr, exceptfds_addr, timeout_addr, name);
+    char *sets = malloc(6 * BITS_SIZE(nfds));
+    if (sets == NULL)
+        return _ENOMEM;
+    dword_t err = select_sets(nfds, sets, readfds_addr, writefds_addr, exceptfds_addr, timeout_addr, name);
+    free(sets);
+    return err;
+}
+
+static dword_t select_sets(fd_t nfds, char *sets, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, struct timespec *timeout_addr, const char *name) {
     size_t fdset_size = BITS_SIZE(nfds);
-    char readfds[fdset_size];
+    char *readfds = sets, *writefds = sets + fdset_size, *exceptfds = sets + 2 * fdset_size;
+    char *want_read = sets + 3 * fdset_size, *want_write = sets + 4 * fdset_size, *want_except = sets + 5 * fdset_size;
     if (user_read_or_zero(readfds_addr, readfds, fdset_size))
         return _EFAULT;
-    char writefds[fdset_size];
     if (user_read_or_zero(writefds_addr, writefds, fdset_size))
         return _EFAULT;
-    char exceptfds[fdset_size];
     if (user_read_or_zero(exceptfds_addr, exceptfds, fdset_size))
         return _EFAULT;
-    char want_read[fdset_size], want_write[fdset_size], want_except[fdset_size];
 
     STRACE("%s(%d, 0x%x, 0x%x, 0x%x, 0x%x {%lus %luns}) ",
            name, nfds, readfds_addr, writefds_addr, exceptfds_addr,
