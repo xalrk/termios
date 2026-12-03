@@ -51,9 +51,10 @@ static void as_user(void) {
     if (fd >= 0)
         close(fd);
     fails_with(open(DIR_ "/file", O_RDWR), EACCES, "O_RDWR of a read-only file: EACCES");
-    // In a writable directory the same calls work.
-    fd = open(DIR_ "/sub/own", O_WRONLY | O_CREAT | O_EXCL, 0644);
-    check(fd >= 0, "create in a writable directory");
+    // In a writable directory the same calls work, and a new file opens
+    // for writing whatever mode it is created with.
+    fd = open(DIR_ "/sub/own", O_WRONLY | O_CREAT | O_EXCL, 0444);
+    check(fd >= 0, "create a read-only file for writing in a writable directory");
     if (fd >= 0)
         close(fd);
     fails_with(rename(DIR_ "/sub/own", DIR_ "/own"), EACCES, "rename into the directory: EACCES");

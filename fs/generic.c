@@ -67,6 +67,13 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
             return ERR_PTR(_ETXTBSY);
         }
     }
+    // A file this open creates is opened with the access asked for, whatever
+    // its mode, as on Linux (open(O_CREAT | O_WRONLY, 0444) succeeds).
+    bool creates = false;
+    if ((flags & O_CREAT_) && !superuser() && mount->fs->stat != NULL) {
+        struct statbuf existing;
+        creates = mount->fs->stat(mount, path, &existing) < 0;
+    }
     struct fsnotify_obj before;
     bool notify = fsnotify_active() && (flags & (O_CREAT_ | O_TRUNC_));
     if (notify)
@@ -107,7 +114,7 @@ static struct fd *generic_openat_impl(struct fs_info *fs, struct fd *at,
     // a link (left unresolved by O_NOFOLLOW), a device or a socket is the
     // object itself.
     bool path_only = flags & O_PATH_;
-    if (!path_only) {
+    if (!path_only && !creates) {
         err = access_check(&stat, accmode);
         if (err < 0)
             goto error;
