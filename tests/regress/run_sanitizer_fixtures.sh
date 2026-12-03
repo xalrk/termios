@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Guest fixtures for bounds and lifetime fixes, run in a fakefs under an
+# emulator built with a sanitizer (sanitizer-tests.yml): out-of-range device
+# numbers, wrapping guest ranges, and descriptors used by several threads
+# while another closes them. Without the fixes these read or write past
+# tables or use freed memory, which only a sanitizer reliably reports; the
+# sanitizer's own log files (ASAN_OPTIONS=log_path=...) decide the job. Each
+# fixture must also exit 0 and print its marker line.
+#
+#   ISH_BIN=... ROOTFS=<fakefs> run_sanitizer_fixtures.sh
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT="$(cd "$HERE/../.." && pwd)"
+ISH_BIN="${ISH_BIN:?set ISH_BIN}"
+ROOTFS="${ROOTFS:?set ROOTFS to a fakefs}"
+GUEST_CC="${GUEST_CC:-$(command -v musl-gcc || true)}"
+test -n "$GUEST_CC" || { echo 'missing musl-gcc (set GUEST_CC)' >&2; exit 1; }
+TIMEOUT_S="${TIMEOUT_S:-900}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/bin"
+failed=0
+
+guest() { timeout -k 10 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$@"; }
+
+build() {
+    local src=$1 name
+    name=$(basename "$src" .c)
+    "$GUEST_CC" -O1 -static -pthread -Wall "$src" -o "$TMP/bin/$name"
+}
+
+# check <fixture> <marker> [args...]
+check() {
+    local name=$1 marker=$2; shift 2
+    local status=0
+    guest "/tmp/sanitizer-fixtures/$name" "$@" > "$TMP/$name.log" 2>&1 < /dev/null || status=$?
+    cat "$TMP/$name.log"
+    if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$TMP/$name.log"; then
+        echo "FAIL $name $* (exit $status)"
+        failed=1
+    else
+        echo "ok   $name $*"
+    fi
+}
+
+build "$HERE/regress_dev_numbers.c"
+build "$HERE/regress_user_range.c"
+build "$PROJECT/tests/arm64/fuse/fusetest.c"
+tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures && tar -xf - -C /tmp/sanitizer-fixtures'
+
+check regress_dev_numbers 'dev-numbers: 0 failure(s)'
+check regress_user_range 'user-range: 0 failure(s)'
+check fusetest 'fusetest-summary: 4 passed, 0 failed' races /mnt/sanitizer-races /mnt/sanitizer-races-2
+
+guest /bin/rm -rf /tmp/sanitizer-fixtures > /dev/null 2>&1 || true
+if [ "$failed" != 0 ]; then
+    echo 'sanitizer-fixtures: FAILED'
+    exit 1
+fi
+echo 'sanitizer-fixtures-ok'
