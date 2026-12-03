@@ -683,10 +683,18 @@ static void scan_dir_for_new_files(struct fakefs_db *fs, const char *guest_dir) 
 
 // Get guest CWD path (thread-local legacy scan buffer or NULL)
 static const char *get_guest_cwd(void) {
-    if (!current->fs || !current->fs->pwd)
+    if (!current->fs)
+        return NULL;
+    // Held while its path is read: a chdir in another thread drops the
+    // working directory's reference.
+    lock(&current->fs->lock);
+    struct fd *pwd = current->fs->pwd ? fd_retain(current->fs->pwd) : NULL;
+    unlock(&current->fs->lock);
+    if (!pwd)
         return NULL;
     static __thread char guest_cwd[MAX_PATH];
-    int err = current->fs->pwd->mount->fs->getpath(current->fs->pwd, guest_cwd);
+    int err = pwd->mount->fs->getpath(pwd, guest_cwd);
+    fd_close(pwd);
     if (err < 0) return NULL;
     return guest_cwd;
 }
