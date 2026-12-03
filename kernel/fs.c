@@ -15,10 +15,11 @@
 #include "fs/sock.h"
 #include "platform/platform.h"
 
+// AT_PWD, or the descriptor with a reference held: declare with FD_REF.
 static struct fd *at_fd(fd_t f) {
     if (f == AT_FDCWD_)
         return AT_PWD;
-    return f_get(f);
+    return f_get_retained(f);
 }
 
 static void apply_umask(mode_t_ *mode) {
@@ -53,7 +54,7 @@ dword_t sys_faccessat(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags) 
     char path[MAX_PATH];
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     STRACE("faccessat(%d, \"%s\", 0x%x, %d)", at_f, path, mode, flags);
@@ -80,7 +81,7 @@ fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
     if (flags & O_CREAT_)
         apply_umask(&mode);
 
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL) {
         return _EBADF;
     }
@@ -153,7 +154,7 @@ dword_t sys_readlinkat(fd_t at_f, addr_t path_addr, addr_t buf_addr, dword_t buf
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
     STRACE("readlinkat(%d, \"%s\", %#x, %#x)", at_f, path, buf_addr, bufsize);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     if ((int_t) bufsize <= 0)
@@ -184,10 +185,10 @@ dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_add
     if (user_read_string(dst_addr, dst, sizeof(dst)))
         return _EFAULT;
     STRACE("linkat(%d, \"%s\", %d, \"%s\")", src_at_f, src, dst_at_f, dst);
-    struct fd *src_at = at_fd(src_at_f);
+    struct fd *src_at FD_REF = at_fd(src_at_f);
     if (src_at == NULL)
         return _EBADF;
-    struct fd *dst_at = at_fd(dst_at_f);
+    struct fd *dst_at FD_REF = at_fd(dst_at_f);
     if (dst_at == NULL)
         return _EBADF;
     return generic_linkat(src_at, src, dst_at, dst);
@@ -203,7 +204,7 @@ dword_t sys_unlinkat(fd_t at_f, addr_t path_addr, int_t flags) {
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
     STRACE("unlinkat(%d, \"%s\", %d)", at_f, path, flags);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     if (flags & AT_REMOVEDIR_)
@@ -226,10 +227,10 @@ dword_t sys_renameat2(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_
     if (user_read_string(dst_addr, dst, sizeof(dst)))
         return _EFAULT;
     STRACE("renameat(%d, \"%s\", %d, \"%s\")", src_at_f, src, dst_at_f, dst);
-    struct fd *src_at = at_fd(src_at_f);
+    struct fd *src_at FD_REF = at_fd(src_at_f);
     if (src_at == NULL)
         return _EBADF;
-    struct fd *dst_at = at_fd(dst_at_f);
+    struct fd *dst_at FD_REF = at_fd(dst_at_f);
     if (dst_at == NULL)
         return _EBADF;
     return generic_renameat(src_at, src, dst_at, dst);
@@ -251,7 +252,7 @@ dword_t sys_symlinkat(addr_t target_addr, fd_t at_f, addr_t link_addr) {
     if (user_read_string(link_addr, link, sizeof(link)))
         return _EFAULT;
     STRACE("symlinkat(\"%s\", %d, \"%s\")", target, at_f, link);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     return generic_symlinkat(target, at, link);
@@ -267,7 +268,7 @@ dword_t sys_mknodat(fd_t at_f, addr_t path_addr, mode_t_ mode, dev_t_ dev) {
         return _EFAULT;
     STRACE("mknodat(%d, \"%s\", %#x, %#x)", at_f, path, mode, dev);
     apply_umask(&mode);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     return generic_mknodat(at, path, mode, dev);
@@ -615,7 +616,7 @@ dword_t sys_pwritev(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count, off_t_ o
 }
 
 dword_t sys__llseek(fd_t f, dword_t off_high, dword_t off_low, addr_t res_addr, dword_t whence) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (!fd->ops->lseek)
@@ -634,7 +635,7 @@ dword_t sys__llseek(fd_t f, dword_t off_high, dword_t off_low, addr_t res_addr, 
 }
 
 dword_t sys_lseek(fd_t f, dword_t off, dword_t whence) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (!fd->ops->lseek)
@@ -650,7 +651,7 @@ dword_t sys_lseek(fd_t f, dword_t off, dword_t whence) {
 // 64-bit lseek for ARM64
 // Returns the new file position directly (not via pointer like _llseek)
 qword_t sys_lseek64(fd_t f, sqword_t off, dword_t whence) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (!fd->ops->lseek)
@@ -801,7 +802,7 @@ static int set_nonblock(struct fd *fd, addr_t nb_addr) {
 
 dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
     STRACE("ioctl(%d, 0x%x, 0x%llx)", f, cmd, (unsigned long long)arg);
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (fd->flags & O_PATH_)
@@ -886,10 +887,11 @@ dword_t sys_chdir(addr_t path_addr) {
 
 dword_t sys_fchdir(fd_t f) {
     STRACE("fchdir(%d)", f);
-    struct fd *dir = f_get(f);
+    // The reference taken under the table lock becomes the working
+    // directory's: a close in another thread cannot free it first.
+    struct fd *dir = f_get_retained(f);
     if (dir == NULL)
         return _EBADF;
-    dir->refcount++;
     fs_chdir(current->fs, dir);
     return 0;
 }
@@ -1008,11 +1010,17 @@ dword_t sys_statfs64(addr_t path_addr, dword_t buf_size, addr_t buf_addr) {
 }
 
 dword_t sys_fstatfs(fd_t f, addr_t buf_addr) {
-    return statfs_mount(f_get(f)->mount, buf_addr);
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL)
+        return _EBADF;
+    return statfs_mount(fd->mount, buf_addr);
 }
 
 dword_t sys_fstatfs64(fd_t f, addr_t buf_addr) {
-    return statfs64_mount(f_get(f)->mount, buf_addr);
+    struct fd *fd FD_REF = f_get_retained(f);
+    if (fd == NULL)
+        return _EBADF;
+    return statfs64_mount(fd->mount, buf_addr);
 }
 
 #if defined(GUEST_ARM64)
@@ -1058,7 +1066,7 @@ dword_t sys_statfs_arm64(addr_t path_addr, addr_t buf_addr) {
 
 dword_t sys_fstatfs_arm64(fd_t f, addr_t buf_addr) {
     STRACE("fstatfs(%d, %#llx)", f, (unsigned long long)buf_addr);
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     return statfs_arm64_mount(fd->mount, buf_addr);
@@ -1066,7 +1074,7 @@ dword_t sys_fstatfs_arm64(fd_t f, addr_t buf_addr) {
 #endif
 
 dword_t sys_flock(fd_t f, dword_t operation) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     // TODO: POSIX doesn't allow flock to fail in this way. The check is here
@@ -1084,7 +1092,7 @@ static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec ati
     STRACE("utimensat(%d, %s, {{%lld, %lld}, {%lld, %lld}}, %d)", at_f, path,
             (long long)atime.tv_sec, (long long)atime.tv_nsec,
             (long long)mtime.tv_sec, (long long)mtime.tv_nsec, flags);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
 
@@ -1153,7 +1161,7 @@ static int generic_fsetattr(struct fd *fd, struct attr attr) {
 
 dword_t sys_fchmod(fd_t f, dword_t mode) {
     STRACE("fchmod(%d, %o)", f, mode);
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (fd->flags & O_PATH_)
@@ -1173,12 +1181,12 @@ static dword_t do_fchmodat(fd_t at_f, addr_t path_addr, dword_t mode, dword_t fl
     if ((flags & AT_EMPTY_PATH_) && path[0] == '\0') {
         if (at_f == AT_FDCWD_)
             return generic_setattrat(AT_PWD, ".", make_attr(mode, mode), true);
-        struct fd *fd = f_get(at_f);
+        struct fd *fd FD_REF = f_get_retained(at_f);
         if (fd == NULL)
             return _EBADF;
         return generic_fsetattr(fd, make_attr(mode, mode));
     }
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     return generic_setattrat(at, path, make_attr(mode, mode), !(flags & AT_SYMLINK_NOFOLLOW_));
@@ -1198,7 +1206,7 @@ dword_t sys_chmod(addr_t path_addr, dword_t mode) {
 
 dword_t sys_fchown32(fd_t f, uid_t_ owner, uid_t_ group) {
     STRACE("fchown(%d, %d, %d)", f, owner, group);
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (fd->flags & O_PATH_)
@@ -1225,7 +1233,7 @@ dword_t sys_fchownat(fd_t at_f, addr_t path_addr, dword_t owner, dword_t group, 
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
     STRACE("fchownat(%d, \"%s\", %d, %d, %d)", at_f, path, owner, group, flags);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     // realfs can't change ownership on host, silently succeed
@@ -1265,7 +1273,7 @@ dword_t sys_truncate64(addr_t path_addr, off_t_ size) {
 
 dword_t sys_ftruncate64(fd_t f, off_t_ size) {
     STRACE("ftruncate64(%d, %lld [0x%llx])", f, (long long)size, (unsigned long long)size);
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (fd->flags & O_PATH_)
@@ -1274,7 +1282,7 @@ dword_t sys_ftruncate64(fd_t f, off_t_ size) {
 }
 
 dword_t sys_fallocate(fd_t f, dword_t UNUSED(mode), off_t_ offset, off_t_ len) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     struct statbuf statbuf;
@@ -1291,7 +1299,7 @@ dword_t sys_mkdirat(fd_t at_f, addr_t path_addr, mode_t_ mode) {
     if (user_read_string(path_addr, path, sizeof(path)))
         return _EFAULT;
     STRACE("mkdirat(%d, %s, 0%o)", at_f, path, mode);
-    struct fd *at = at_fd(at_f);
+    struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
     apply_umask(&mode);
@@ -1312,7 +1320,7 @@ dword_t sys_rmdir(addr_t path_addr) {
 }
 
 dword_t sys_fsync(fd_t f) {
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
     if (fd->flags & O_PATH_)
@@ -1329,10 +1337,10 @@ dword_t sys_sendfile(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count)
 }
 dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t count) {
     STRACE("sendfile64(%d, %d, 0x%x, %d)", out_fd, in_fd, offset_addr, count);
-    struct fd *in = f_get(in_fd);
+    struct fd *in FD_REF = f_get_retained(in_fd);
     if (in == NULL)
         return _EBADF;
-    struct fd *out = f_get(out_fd);
+    struct fd *out FD_REF = f_get_retained(out_fd);
     if (out == NULL)
         return _EBADF;
     if (!in->ops->read && !in->ops->pread)
@@ -1399,10 +1407,10 @@ dword_t sys_copy_file_range(fd_t in_fd, addr_t in_off_addr, fd_t out_fd,
     STRACE("copy_file_range(%d, 0x%x, %d, 0x%x, %d, %d)", in_fd, in_off_addr, out_fd, out_off_addr, len, flags);
     if (flags != 0)
         return _EINVAL;
-    struct fd *in = f_get(in_fd);
+    struct fd *in FD_REF = f_get_retained(in_fd);
     if (in == NULL)
         return _EBADF;
-    struct fd *out = f_get(out_fd);
+    struct fd *out FD_REF = f_get_retained(out_fd);
     if (out == NULL)
         return _EBADF;
     if (!in->ops->read && !in->ops->pread)
@@ -1496,7 +1504,7 @@ dword_t sys_fadvise64(fd_t f, uint64_t offset, uint64_t len, dword_t advice) {
     STRACE("fadvise64(%d, %llu, %llu, %d)", f, offset, len, advice);
 
     // Validate file descriptor
-    struct fd *fd = f_get(f);
+    struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
 
