@@ -177,6 +177,195 @@ static inline bool native_offload_arg_declared(const char *const *options, const
     return false;
 }
 
+// --- Programs that declare their option grammar ---
+//
+// With a grammar, the arguments are read as a getopt-style parser (such as
+// Rust's lexopt) reads them: "--name=value" and "--name value"; short
+// options bundled, the value of the first one that takes one being the rest
+// of the argument ("-iA3", "-A=3") or the next argument ("-iA 3"); "--" ends
+// the options, and "-" alone is an operand.
+
+enum native_arg_role {
+    NATIVE_ROLE_TEXT, // text: an option, an option's value, a pattern
+    NATIVE_ROLE_PATH, // a path: the whole argument, or the part after its prefix
+};
+
+enum native_operands {
+    NATIVE_OPERANDS_PATHS = 1,   // every operand is a path
+    NATIVE_OPERANDS_PATTERN = 2, // the first operand is text unless a pattern option was given
+};
+
+struct native_grammar {
+    const char *const *path_options;    // options whose value is a path
+    const char *const *value_options;   // other options that take a value
+    const char *const *pattern_options; // options after which every operand is a path
+    const char *const *decline_options; // options the program is not run with
+    unsigned operands;                  // enum native_operands
+};
+
+static inline bool native_offload_in_list(const char *const *list, const char *name, size_t length) {
+    for (; list != NULL && *list != NULL; list++)
+        if (strlen(*list) == length && strncmp(*list, name, length) == 0)
+            return true;
+    return false;
+}
+
+// Fills role[i] and prefix[i] (the length of "--name=" or "-n" before a path
+// glued to its option) for argv[1] to argv[argc - 1]. Returns false when an
+// option of decline_options appears: the program is not run.
+static inline bool native_offload_grammar_roles(const struct native_grammar *g, int argc,
+        const char *const *argv, unsigned char *role, size_t *prefix) {
+    bool options_end = false, pattern_given = false;
+    int first_operand = -1;
+    for (int i = 1; i < argc; i++) {
+        role[i] = NATIVE_ROLE_TEXT;
+        prefix[i] = 0;
+    }
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (options_end || a[0] != '-' || a[1] == '\0') {
+            if (first_operand < 0)
+                first_operand = i;
+            role[i] = NATIVE_ROLE_PATH;
+            continue;
+        }
+        if (a[1] == '-' && a[2] == '\0') {
+            options_end = true;
+            continue;
+        }
+        if (a[1] == '-') {
+            const char *eq = strchr(a, '=');
+            size_t n = eq != NULL ? (size_t) (eq - a) : strlen(a);
+            if (native_offload_in_list(g->decline_options, a, n))
+                return false;
+            if (native_offload_in_list(g->pattern_options, a, n))
+                pattern_given = true;
+            bool path = native_offload_in_list(g->path_options, a, n);
+            if (path || native_offload_in_list(g->value_options, a, n)) {
+                if (eq != NULL) {
+                    if (path) {
+                        role[i] = NATIVE_ROLE_PATH;
+                        prefix[i] = n + 1;
+                    }
+                } else if (i + 1 < argc) {
+                    i++;
+                    role[i] = path ? NATIVE_ROLE_PATH : NATIVE_ROLE_TEXT;
+                }
+            }
+            continue;
+        }
+        for (size_t j = 1; a[j] != '\0'; j++) {
+            char name[2] = {'-', a[j]};
+            if (native_offload_in_list(g->decline_options, name, 2))
+                return false;
+            if (native_offload_in_list(g->pattern_options, name, 2))
+                pattern_given = true;
+            bool path = native_offload_in_list(g->path_options, name, 2);
+            if (path || native_offload_in_list(g->value_options, name, 2)) {
+                if (a[j + 1] != '\0') {
+                    if (path) {
+                        role[i] = NATIVE_ROLE_PATH;
+                        prefix[i] = j + 1 + (a[j + 1] == '=');
+                    }
+                } else if (i + 1 < argc) {
+                    i++;
+                    role[i] = path ? NATIVE_ROLE_PATH : NATIVE_ROLE_TEXT;
+                }
+                break;
+            }
+        }
+    }
+    if (g->operands == NATIVE_OPERANDS_PATTERN && !pattern_given && first_operand > 0)
+        role[first_operand] = NATIVE_ROLE_TEXT;
+    return true;
+}
+
+// Whether a path can be shown in the program's output in place of its host
+// path, also inside a JSON string: no quote, backslash or control character.
+static inline bool native_offload_path_showable(const char *path) {
+    for (const unsigned char *p = (const unsigned char *) path; *p; p++)
+        if (*p < 0x20 || *p == 0x7f || *p == '"' || *p == '\\')
+            return false;
+    return true;
+}
+
+// --- Showing the paths the user typed in a program's output ---
+//
+// The program gets host paths for the guest paths it was given and prints
+// them (search results, error messages). The output is rewritten: each host
+// path given (from, an absolute path) becomes the text typed for it (to);
+// where several match, the longest wins.
+
+struct native_path_pair {
+    const char *from, *to;
+    size_t from_length, to_length;
+};
+
+// The pair whose from is the longest that buf[0..n) starts with, or -1.
+// *partial: buf[0..n) is a proper prefix of a longer from, so that more
+// output may still complete it.
+static inline int native_offload_map_match(const struct native_path_pair *pairs, unsigned count,
+        const char *buf, size_t n, bool *partial) {
+    int best = -1;
+    *partial = false;
+    for (unsigned k = 0; k < count; k++) {
+        size_t length = pairs[k].from_length;
+        if (length == 0)
+            continue;
+        if (length <= n) {
+            if ((best < 0 || length > pairs[best].from_length) && memcmp(buf, pairs[k].from, length) == 0)
+                best = (int) k;
+        } else if (memcmp(buf, pairs[k].from, n) == 0) {
+            *partial = true;
+        }
+    }
+    if (best >= 0 && *partial) {
+        // Only a from longer than the match can still complete.
+        bool longer = false;
+        for (unsigned k = 0; k < count; k++)
+            if (pairs[k].from_length > n && memcmp(buf, pairs[k].from, n) == 0)
+                longer = true;
+        *partial = longer;
+    }
+    return best;
+}
+
+// Rewrites buf[0..n), handing each piece to emit. Returns how many bytes at
+// the end were held back because they may start a host path: the caller
+// passes them again before the next output, or with final set (the output
+// has ended), when nothing is held back.
+static inline size_t native_offload_map_output(const struct native_path_pair *pairs, unsigned count,
+        const char *buf, size_t n, bool final, void (*emit)(const char *piece, size_t length, void *data),
+        void *data) {
+    size_t start = 0, i = 0;
+    while (i < n) {
+        const char *slash = memchr(buf + i, '/', n - i);
+        if (slash == NULL)
+            break;
+        i = (size_t) (slash - buf);
+        bool partial;
+        int k = native_offload_map_match(pairs, count, buf + i, n - i, &partial);
+        if (partial && !final) {
+            if (i > start)
+                emit(buf + start, i - start, data);
+            return n - i;
+        }
+        if (k < 0) {
+            i++;
+            continue;
+        }
+        if (i > start)
+            emit(buf + start, i - start, data);
+        if (pairs[k].to_length > 0)
+            emit(pairs[k].to, pairs[k].to_length, data);
+        i += pairs[k].from_length;
+        start = i;
+    }
+    if (n > start)
+        emit(buf + start, n - start, data);
+    return 0;
+}
+
 // Characters around which programs such as ffmpeg take a string apart.
 static inline bool native_offload_text_separator(char c) {
     return c != '\0' && strchr("=:,;'\"[]()|<> \t\\@", c) != NULL;

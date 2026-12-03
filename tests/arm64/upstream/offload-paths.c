@@ -22,6 +22,8 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/native_offload.h"
+#include "kernel/native_offload_policy.h"
+#include <dirent.h>
 #include "fs/real.h"
 #include "fs/fd.h"
 #include "util/fchdir.h"
@@ -115,6 +117,8 @@ static const struct {
     const char *args[MAX_ARGS], *want[MAX_ARGS];
     bool declared, open_first;
     int open_errno; // with open_first
+    bool grammar;    // registered with ripgrep's grammar (rg_grammar below)
+    const char *env; // one variable of the guest environment, or NULL
 } cases[] = {
     {"abs-inside", {"/mnt/f/file"}, {"F/file"}},
     {"abs-new", {"/mnt/f/new.out"}, {"F/new.out"}},
@@ -190,6 +194,25 @@ static const struct {
     {"decl-url-device", {"-i", "tcp://127.0.0.1:62078", "o"}, {"refused"}, true},
     {"url-loopback", {"http://127.1:8080/x"}, {"refused"}},
     {"url-vpn", {"--in=rtsp://10.7.0.1/s"}, {"refused"}},
+    // An option grammar (ripgrep's): the pattern and option values are text
+    // passed as they are, operands are paths, some options decline the run
+    // (the guest's own program runs instead).
+    {"rg-pattern-abs", {"/etc/x", "/mnt/f/file"}, {"=", "F/file"}, .grammar = true},
+    {"rg-pattern-url", {"http://127.0.0.1:62078/", "file"}, {"=", "F/file"}, .grammar = true},
+    {"rg-e-paths", {"-e", "needle", "file"}, {"=", "=", "F/file"}, .grammar = true},
+    {"rg-glob", {"-g", "!D/**", "-n", "pat", "."}, {"=", "=", "=", "=", "F"}, .grammar = true},
+    {"rg-dir-slash", {"pat", "sub/"}, {"=", "F/sub/"}, .grammar = true},
+    {"rg-files", {"--files", "sub", "/a/sl"}, {"=", "F/sub", "R/a/item"}, .grammar = true},
+    {"rg-file-option", {"-ffile", "sub"}, {"-f|F/file", "F/sub"}, .grammar = true},
+    {"rg-dashdash", {"--", "-pat", "-weird"}, {"=", "=", "="}, .grammar = true},
+    {"rg-path-link", {"pat", "L"}, {"refused"}, .grammar = true},
+    {"rg-path-through-link", {"pat", "D/secret"}, {"refused"}, .grammar = true},
+    {"rg-decline", {"-L", "pat"}, {"refused"}, .grammar = true},
+    {"rg-decline-bundle", {"-iz", "pat"}, {"refused"}, .grammar = true},
+    {"rg-decline-long", {"--pre=cat", "pat"}, {"refused"}, .grammar = true},
+    {"rg-decline-env", {"pat", "file"}, {"refused"}, .grammar = true, .env = "RIPGREP_CONFIG_PATH=/x"},
+    {"rg-other-env", {"pat", "file"}, {"=", "F/file"}, .grammar = true, .env = "TERM=xterm"},
+    {"rg-unshowable", {"pat", "a\\b"}, {"refused"}, .grammar = true},
 };
 
 static int expand(char *out, size_t size, const char *spec, const char *arg, const char *data, const char *folder) {
@@ -270,6 +293,51 @@ static int lock_case(const char *name, const char *folder, const char *start_cwd
     return 0;
 }
 
+// What a native program walking directories itself is told of them
+// (native_offload_guest_dir, native_offload_guest_entry_type): the types the
+// guest sees, and nothing the guest does not have. The root holds /a/item, a
+// guest link /a/sl and a file made on the host only (/h/host-only); the
+// folder, mounted at /mnt/f, holds file, sub/ and host links.
+static int dir_types_case(const char *data, const char *folder) {
+    assert(mount_root(&fakefs, data) == 0 && become_first_process() == 0);
+    assert(fakefs_bind_mount("/mnt/f", folder, false) == 0);
+    int failed = 0;
+    char host[PATH_MAX], guest[MAX_PATH];
+#define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL: %s\n", what); failed = 1; } else printf("ok: %s\n", what); } while (0)
+    snprintf(host, sizeof(host), "%s/a", data);
+    int a = native_offload_guest_dir(host, guest, sizeof(guest));
+    EXPECT("/a is in the root", a == NATIVE_DIR_ROOT && strcmp(guest, "/a") == 0);
+    EXPECT("a guest link is a link", native_offload_guest_entry_type(a, guest, "sl", DT_REG) == DT_LNK);
+    EXPECT("a file is a file", native_offload_guest_entry_type(a, guest, "item", DT_REG) == DT_REG);
+    snprintf(host, sizeof(host), "%s/h", data);
+    char h_guest[MAX_PATH];
+    int h = native_offload_guest_dir(host, h_guest, sizeof(h_guest));
+    EXPECT("a file the guest has", native_offload_guest_entry_type(h, h_guest, "item", DT_REG) == DT_REG);
+    EXPECT("a host-only file is left out", native_offload_guest_entry_type(h, h_guest, "host-only", DT_REG) == -1);
+    EXPECT("dot entries pass", native_offload_guest_entry_type(a, guest, "..", DT_DIR) == DT_DIR);
+    int root = native_offload_guest_dir(data, guest, sizeof(guest));
+    EXPECT("the root is \"\"", root == NATIVE_DIR_ROOT && strcmp(guest, "") == 0);
+    EXPECT("/a is a directory", native_offload_guest_entry_type(root, guest, "a", DT_DIR) == DT_DIR);
+    snprintf(host, sizeof(host), "%s/mnt", data);
+    int mnt = native_offload_guest_dir(host, guest, sizeof(guest));
+    EXPECT("the mount point (a host link) is a directory",
+           mnt == NATIVE_DIR_ROOT && native_offload_guest_entry_type(mnt, guest, "f", DT_LNK) == DT_DIR);
+    int f = native_offload_guest_dir(folder, guest, sizeof(guest));
+    EXPECT("the folder is mounted at /mnt/f", f == NATIVE_DIR_MOUNTED && strcmp(guest, "/mnt/f") == 0);
+    EXPECT("a file in the folder", native_offload_guest_entry_type(f, guest, "file", DT_REG) == DT_REG);
+    EXPECT("a host link in the folder stays a link", native_offload_guest_entry_type(f, guest, "L", DT_LNK) == DT_LNK);
+    snprintf(host, sizeof(host), "%s/sub", folder);
+    int sub = native_offload_guest_dir(host, guest, sizeof(guest));
+    EXPECT("a folder's subdirectory", sub == NATIVE_DIR_MOUNTED && strcmp(guest, "/mnt/f/sub") == 0);
+    EXPECT("elsewhere has no guest path", native_offload_guest_dir("/proc", guest, sizeof(guest)) == NATIVE_DIR_OTHER);
+    EXPECT("elsewhere keeps the host's type", native_offload_guest_entry_type(NATIVE_DIR_OTHER, "", "x", DT_REG) == DT_REG);
+#undef EXPECT
+    if (failed)
+        return 1;
+    printf("offload-paths-ok dir-types\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     assert(argc == 4);
     char data[PATH_MAX], folder[PATH_MAX], start_cwd[PATH_MAX];
@@ -277,6 +345,8 @@ int main(int argc, char **argv) {
     assert(realpath(argv[2], data) && realpath(argv[3], folder));
     pthread_t watch;
     assert(pthread_create(&watch, NULL, watcher, NULL) == 0);
+    if (strcmp(argv[1], "dir-types") == 0)
+        return dir_types_case(data, folder);
     if (strncmp(argv[1], "lock-", 5) == 0) {
         int status = lock_case(argv[1], folder, start_cwd);
         assert(status != 2);
@@ -287,7 +357,19 @@ int main(int argc, char **argv) {
         which++;
     assert(which < sizeof(cases) / sizeof(cases[0]));
     assert(native_offload_add_handler("probe", handler) == 0);
-    if (cases[which].declared) {
+    if (cases[which].grammar) {
+        static const char *const options[] = {"-f", "--file", "--ignore-file", NULL};
+        static const char *const values[] = {"-A", "-e", "--regexp", "-g", "--glob", "-m", NULL};
+        static const char *const pattern[] = {"-e", "--regexp", "-f", "--file", "--files", NULL};
+        static const char *const decline[] = {"-L", "--follow", "-z", "--pre", NULL};
+        static const char *const decline_env[] = {"RIPGREP_CONFIG_PATH", NULL};
+        struct native_path_args spec = {
+            .options = options, .value_options = values, .pattern_options = pattern,
+            .decline_options = decline, .decline_env = decline_env, .operands = NATIVE_OPERANDS_PATTERN,
+            .text_unchecked = true, .map_output = true,
+        };
+        assert(native_offload_set_path_args("probe", &spec) == 0);
+    } else if (cases[which].declared) {
 #ifdef NATIVE_PATH_ARGS_MAX
         static const char *const options[] = {"-i", "--out", NULL};
         static const int positions[] = {-1};
@@ -316,9 +398,12 @@ int main(int argc, char **argv) {
     packed[n] = '\0';
     bool refused = strcmp(cases[which].want[0], "refused") == 0;
 
+    char env[256] = {0}; // packed: "NAME=VALUE\0\0"
+    if (cases[which].env != NULL)
+        snprintf(env, sizeof(env) - 1, "%s", cases[which].env);
     int ret = 0;
     if (setjmp(exited) == 0)
-        ret = native_offload_exec("[builtin]", "/bin/probe", count + 1, packed, "");
+        ret = native_offload_exec("[builtin]", "/bin/probe", count + 1, packed, env);
     printf("%-24s", cases[which].name);
     for (unsigned i = 0; i < count; i++)
         printf(" %s", cases[which].args[i]);

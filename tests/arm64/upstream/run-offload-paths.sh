@@ -10,8 +10,9 @@ PROJECT=$(cd "$HERE/../../.." && pwd)
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 if [[ -z ${EVIDENCE_DIR:-} ]]; then trap 'rm -rf "$TMP"' EXIT; fi
-mkdir -p "$TMP/root"/{a,mnt/outside,bin} "$TMP/folder" "$TMP/outside"
+mkdir -p "$TMP/root"/{a,h,mnt/outside,bin} "$TMP/folder" "$TMP/outside"
 printf alpha > "$TMP/root/a/item"
+printf eta > "$TMP/root/h/item"
 printf guest-own > "$TMP/root/mnt/outside/secret"
 ln -s item "$TMP/root/a/sl"
 printf file > "$TMP/folder/file"
@@ -25,6 +26,9 @@ ln -s "$TMP/outside" "$TMP/folder/D"
 ln -s ../outside "$TMP/folder/X"
 tar -C "$TMP/root" -czf "$TMP/root.tar.gz" .
 "$BUILD_DIR/tools/fakefsify" "$TMP/root.tar.gz" "$TMP/fake"
+# A file the host has and the guest does not (not in the database), where
+# no case makes the app record new files.
+printf host > "$TMP/fake/data/h/host-only"
 DEFS=(-D_GNU_SOURCE -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1 -DISH_NATIVE_OFFLOAD_TEST_HANDLERS=1)
 if grep -q -- '-DISH_JIT=1' "$BUILD_DIR/compile_commands.json"; then DEFS+=(-DISH_JIT=1); fi
 # The offload source and headers of the tree the build came from, so that a
@@ -46,7 +50,10 @@ for c in abs-inside abs-new abs-dotdot abs-guest-link abs-link abs-through-link 
     decl-ratio decl-scale decl-input-word decl-long decl-last-new decl-input-up decl-movie-up decl-text-abs \
     decl-text-concat decl-glued-up decl-text-link decl-last-link decl-url decl-movie-link decl-concat-link \
     decl-subfile-link decl-response-link decl-glob-link decl-text-sub decl-text-app-cwd decl-url-device \
-    url-loopback url-vpn lock-other-thread lock-no-descriptor; do
+    url-loopback url-vpn lock-other-thread lock-no-descriptor \
+    rg-pattern-abs rg-pattern-url rg-e-paths rg-glob rg-dir-slash rg-files rg-file-option rg-dashdash \
+    rg-path-link rg-path-through-link rg-decline rg-decline-bundle rg-decline-long rg-decline-env \
+    rg-other-env rg-unshowable dir-types; do
     if ! (cd "$TMP/app" && timeout -k 3 30 "$TMP/offload-paths" "$c" "$TMP/fake/data" "$TMP/folder") > "$TMP/$c.log" 2>&1 ||
             ! grep -q "^offload-paths-ok $c\$" "$TMP/$c.log"; then
         status=1
