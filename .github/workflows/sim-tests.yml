@@ -453,6 +453,14 @@ jobs:
               --predicate "process == \"$process\" AND eventMessage CONTAINS \"SELFTEST\"" > "$OUT/selftest-log.txt" 2>&1 || true
             echo "--- self-test log lines"
             cat "$OUT/selftest-log.txt"
+            # What the system recorded about the app's process: when the app
+            # ends without a crash report, the line "termination reported by
+            # launchd" gives its exit status or signal.
+            xcrun simctl spawn "$SIM_UDID" log show --style compact --last 150m \
+              --predicate "(process == \"runningboardd\" OR process == \"launchd_sim\" OR process == \"SpringBoard\") AND (eventMessage CONTAINS \"$process\" OR eventMessage CONTAINS \"${BUNDLE_ID:-dev.termios.app}\")" \
+              > "$OUT/lifecycle-log.txt" 2>&1 || true
+            echo "--- process lifecycle lines (last 40 of $(wc -l < "$OUT/lifecycle-log.txt"))"
+            grep -iE "terminat|exited|exit|signal|kill|jetsam|crash" "$OUT/lifecycle-log.txt" | tail -n 40 || true
             dev="$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data"
             find "$dev/Library/Logs" -type f -newer build/start-marker \( -name '*.ips' -o -name '*.crash' \) \
               -exec cp {} "$OUT/crashes/" \; 2>/dev/null || true
