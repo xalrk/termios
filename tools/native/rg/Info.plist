@@ -28,6 +28,13 @@
     <true/>
     <key>LKNativeFreshData</key>
     <true/>
+    <key>LKNativeGuestEnvironment</key>
+    <array>
+        <string>TERM</string>
+        <string>NO_COLOR</string>
+        <string>HOME</string>
+        <string>XDG_CONFIG_HOME</string>
+    </array>
     <key>LKNativePathArguments</key>
     <dict>
         <key>Options</key>
@@ -36,6 +43,92 @@
             <string>--file</string>
             <string>--ignore-file</string>
         </array>
+        <key>Values</key>
+        <array>
+            <string>-A</string>
+            <string>--after-context</string>
+            <string>-B</string>
+            <string>--before-context</string>
+            <string>--color</string>
+            <string>--colors</string>
+            <string>-C</string>
+            <string>--context</string>
+            <string>--context-separator</string>
+            <string>--dfa-size-limit</string>
+            <string>-E</string>
+            <string>--encoding</string>
+            <string>--engine</string>
+            <string>--field-context-separator</string>
+            <string>--field-match-separator</string>
+            <string>--generate</string>
+            <string>-g</string>
+            <string>--glob</string>
+            <string>--hostname-bin</string>
+            <string>--hyperlink-format</string>
+            <string>--iglob</string>
+            <string>-M</string>
+            <string>--max-columns</string>
+            <string>-m</string>
+            <string>--max-count</string>
+            <string>-d</string>
+            <string>--max-depth</string>
+            <string>--maxdepth</string>
+            <string>--max-filesize</string>
+            <string>--path-separator</string>
+            <string>--pre</string>
+            <string>--pre-glob</string>
+            <string>--regex-size-limit</string>
+            <string>-e</string>
+            <string>--regexp</string>
+            <string>-r</string>
+            <string>--replace</string>
+            <string>--sort</string>
+            <string>--sortr</string>
+            <string>-j</string>
+            <string>--threads</string>
+            <string>-t</string>
+            <string>--type</string>
+            <string>--type-add</string>
+            <string>--type-clear</string>
+            <string>-T</string>
+            <string>--type-not</string>
+        </array>
+        <key>PatternOptions</key>
+        <array>
+            <string>-e</string>
+            <string>--regexp</string>
+            <string>-f</string>
+            <string>--file</string>
+            <string>--files</string>
+            <string>--type-list</string>
+            <string>--generate</string>
+        </array>
+        <key>Operands</key>
+        <string>after-pattern</string>
+        <key>Decline</key>
+        <array>
+            <string>-L</string>
+            <string>--follow</string>
+            <string>-z</string>
+            <string>--search-zip</string>
+            <string>--pre</string>
+            <string>--hostname-bin</string>
+            <string>--path-separator</string>
+            <string>--hyperlink-format</string>
+            <string>-P</string>
+            <string>--pcre2</string>
+            <string>--engine</string>
+            <string>--auto-hybrid-regex</string>
+            <string>--pcre2-version</string>
+        </array>
+        <key>DeclineEnvironment</key>
+        <array>
+            <string>RIPGREP_CONFIG_PATH</string>
+        </array>
+        <key>TextUnchecked</key>
+        <true/>
+        <key>ShowTypedPaths</key>
+        <true/>
     </dict>
 </dict>
 </plist>
