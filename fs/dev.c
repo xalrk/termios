@@ -21,6 +21,9 @@ struct dev_ops *char_devs[256] = {
 };
 
 int dev_open(int major, int minor, int type, struct fd *fd) {
+    // Device numbers come from the guest (mknod, a FUSE daemon's rdev).
+    if (major < 0 || major >= 256)
+        return _ENXIO;
     struct dev_ops *dev = (type == DEV_BLOCK ? block_devs : char_devs)[major];
     if (dev == NULL)
         return _ENXIO;

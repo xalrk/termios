@@ -54,6 +54,9 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
 }
 
 struct tty *tty_get(struct tty_driver *driver, int type, int num) {
+    // num is a guest-chosen minor when a device node is opened.
+    if (num < 0 || (unsigned) num >= driver->limit)
+        return ERR_PTR(_ENXIO);
     lock(&ttys_lock);
     struct tty *tty = driver->ttys[num];
     // pty_reserve_next stores 1 to avoid races on the same tty
@@ -182,7 +185,9 @@ static int tty_device_open(int major, int minor, struct fd *fd) {
         }
     } else {
         struct tty_driver *driver = tty_drivers[major];
-        assert(driver != NULL);
+        // The console driver is not there until create_stdio runs.
+        if (driver == NULL)
+            return _ENXIO;
         tty = tty_get(driver, major, minor);
         if (IS_ERR(tty))
             return PTR_ERR(tty);
