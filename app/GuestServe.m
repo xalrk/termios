@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #import "GuestCommandsSupport.h"
+#import "GuestPolicy.h"
 
 #define SERVE_REQUEST_LIMIT 8192
 #define SERVE_FILE_LIMIT ((size_t) 256 << 20)
@@ -77,7 +78,8 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
         dprintf(stdout_fd, "usage: %s [-p PORT] [-a] [DIRECTORY]\nServes DIRECTORY (default .) over HTTP on "
-                "127.0.0.1 (all interfaces with -a) until interrupted.\n", name);
+                "127.0.0.1 (all interfaces with -a, which needs the net.listen permission) until interrupted.\n",
+                name);
         return 0;
     }
     __block long port = 8000;
@@ -100,6 +102,14 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     if (!guest_is_directory(directory)) {
         dprintf(stderr_fd, "%s: %s: not a directory\n", name, directory);
         return GUEST_EXIT_USAGE;
+    }
+    // Listening on every interface makes the files reachable from other
+    // devices. This socket is the app's own, so the kernel's net.listen rule
+    // does not see it: the command checks the permission itself.
+    if (all && !guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, "")) {
+        dprintf(stderr_fd, "%s: -a needs Allow servers on the local network (net.listen), which is off; turn it on "
+                "in Settings, Permissions (termios permissions open), or serve on 127.0.0.1 without -a\n", name);
+        return GUEST_EXIT_DENIED;
     }
     NSString *root = guest_string(directory);
     if ([root hasSuffix:@"/"] && root.length > 1)
