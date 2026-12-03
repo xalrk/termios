@@ -1,0 +1,322 @@
+#!/bin/sh
+# Unit tests for termios keep (tools/keep): arguments, records, restarts,
+# warm start and exit codes, with a tmux stub. POSIX sh.
+#
+#   sh tools/keep/tests/unit.sh [SHELL]
+#
+# SHELL (default sh) runs the script under test, for example dash or
+# "busybox sh". tmux is a stub that keeps its sessions as files; nothing
+# else is started. The attach cases need script(1) for a terminal and are
+# skipped without it.
+
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+KIT=$(cd "$HERE/.." && pwd)
+RUN_SHELL=${1:-sh}
+# The script runs with a reduced PATH, so name the shell by its full path.
+set -- $RUN_SHELL
+first=$(command -v "$1") || { echo "no shell: $1" >&2; exit 2; }
+shift
+RUN_SHELL="$first $*"
+TMP=$(mktemp -d) || exit 2
+trap 'chmod -R u+w "$TMP" 2>/dev/null; rm -rf "${TMP:?}"' EXIT
+PASS=0
+FAIL=0
+SKIP=0
+
+# ---------------------------------------------------------------------------
+# The tmux stub: one file per session in $STUB_SESS; every call is logged,
+# arguments in brackets.
+
+mkdir -p "$TMP/bin" "$TMP/notmux"
+cat > "$TMP/bin/tmux" <<'EOF'
+#!/bin/sh
+[ "$1" = -L ] && { echo "socket $2" >> "$STUB_LOG"; shift 2; }
+line=tmux
+for a; do line="$line [$a]"; done
+echo "$line" >> "$STUB_LOG"
+case $1 in
+    has-session) [ -e "$STUB_SESS/${3#=}" ] ;;
+    new-session)
+        name=
+        while [ $# -gt 0 ]; do [ "$1" = -s ] && name=$2; shift; done
+        : > "$STUB_SESS/$name" ;;
+    kill-session) rm -f "$STUB_SESS/${3#=}" ;;
+    list-sessions) ls "$STUB_SESS" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$TMP/bin/tmux"
+mkdir -p "$TMP/tools"
+for c in sh awk sed grep cat tr cut head tail mkdir mv rm ls chmod date touch sleep env setsid pwd wc; do
+    p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/tools/$c" ;; esac
+done
+PATH_UNDER_TEST=$TMP/bin:$TMP/tools
+SCRIPT=$KIT/termios-keep
+export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions"
+STATE=$TMP/home/.local/state/termios/keep
+INITTAB=$TMP/inittab
+
+# ---------------------------------------------------------------------------
+# Harness.
+
+# run ARGS...: no terminal, stdin from /dev/null; sets OUT, ERR and RC.
+run() {
+    : > "$STUB_LOG"
+    env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
+        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" \
+        setsid $RUN_SHELL "$SCRIPT" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+    OUT=$(cat "$TMP/out")
+    ERR=$(cat "$TMP/err")
+}
+
+# run_tty ARGS...: the same on a terminal from script(1).
+HAVE_SCRIPT=0
+SCRIPT_BIN=$(command -v script 2>/dev/null)
+if [ -n "$SCRIPT_BIN" ] && "$SCRIPT_BIN" -qec true /dev/null >/dev/null 2>&1; then
+    HAVE_SCRIPT=1
+fi
+run_tty() {
+    : > "$STUB_LOG"
+    local cmd="$RUN_SHELL '$SCRIPT'"
+    for a; do cmd="$cmd '$a'"; done
+    env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
+        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" \
+        "$SCRIPT_BIN" -qec "$cmd" /dev/null < /dev/null > "$TMP/out" 2>&1
+    RC=$?
+    OUT=$(tr -d '\r' < "$TMP/out")
+    ERR=
+}
+
+ok() { PASS=$((PASS + 1)); }
+no() {
+    FAIL=$((FAIL + 1))
+    printf 'FAIL: %s\n  status: %s\n  stdout: %s\n  stderr: %s\n  tmux: %s\n' "$CASE" "$RC" "$OUT" "$ERR" \
+        "$(cat "$STUB_LOG" 2>/dev/null)"
+}
+case_() { CASE=$*; }
+expect_rc() { [ "$RC" = "$1" ] && ok || no; }
+expect_out() { case $OUT in *"$1"*) ok ;; *) no ;; esac; }
+expect_err() { case $ERR in *"$1"*) ok ;; *) no ;; esac; }
+expect_no() { case "$OUT$ERR" in *"$1"*) no ;; *) ok ;; esac; }
+expect_file() { grep -Fq -- "$2" "$1" 2>/dev/null && ok || no; }
+expect_nofile() { grep -Fq -- "$2" "$1" 2>/dev/null && no || ok; }
+expect_exists() { [ -e "$1" ] && ok || no; }
+expect_gone() { [ -e "$1" ] && no || ok; }
+
+reset() {
+    chmod -R u+w "$TMP/home" 2>/dev/null
+    rm -rf "${TMP:?}/home" "$STUB_SESS"
+    mkdir -p "$TMP/home/proj" "$STUB_SESS"
+    printf '::sysinit:/sbin/openrc sysinit\n' > "$INITTAB"
+    cd "$TMP/home/proj" || exit 2
+}
+
+# record NAME DIR COMMAND RESUME [WARM]: a record as termios keep writes it.
+record() {
+    mkdir -p "$STATE"
+    printf 'version=1\ndir=%s\ncommand=%s\nresume=%s\nwarm=%s\nhome=%s\npath=%s\n' \
+        "$2" "$3" "$4" "${5:-0}" "$TMP/home" "$PATH_UNDER_TEST" > "$STATE/$1.conf"
+}
+
+reset
+
+# ---------------------------------------------------------------------------
+# Arguments.
+
+case_ 'no arguments'; run; expect_rc 2; expect_err 'Usage:'
+case_ 'help'; run help; expect_rc 0; expect_out 'termios keep NAME'; expect_out 'Ctrl-B then D'
+for name in 'a.b' 'a b' '-x' '_x' list stop warm "$(printf 'n%.0s' $(seq 70))" 'a/b'; do
+    case_ "refuses name '$name'"; run status "$name"; expect_rc 2
+done
+case_ 'unknown option'; run demo --bogus; expect_rc 2; expect_err 'unknown option'
+case_ 'command without --'; run demo prog; expect_rc 2; expect_err 'put the command after --'
+case_ 'empty command after --'; run demo --; expect_rc 2
+case_ '--resume needs a value'; run demo --resume; expect_rc 2
+case_ 'command must be one line'; run demo -- prog "$(printf 'a\nb')"; expect_rc 2
+case_ 'unknown NAME with no command'; run demo; expect_rc 1; expect_err 'nothing is kept as demo'
+case_ 'missing directory'; run demo --dir "$TMP/nowhere" -- prog; expect_rc 1; expect_err 'no such directory'
+case_ 'tmux missing'; RUN_PATH="$TMP/notmux:$TMP/tools" run demo -- prog
+expect_rc 1; expect_err 'apk add tmux'
+
+# ---------------------------------------------------------------------------
+# Starting: without a terminal the program starts detached.
+
+reset
+case_ 'start detached'; run demo --resume 'prog --continue' -- prog 'it'\''s' two
+expect_rc 0; expect_out 'Started demo'
+expect_file "$STUB_LOG" 'socket termios-keep'
+expect_file "$STUB_LOG" "tmux [new-session] [-d] [-s] [demo] [-c] [$TMP/home/proj] [--] [$SCRIPT] [_run] [demo] ['prog' 'it'\\''s' 'two' ]"
+expect_file "$STUB_LOG" "[set-hook] [-t] [=demo:] [client-attached] [run-shell -b \"touch '$STATE/demo.seen'\"]"
+expect_file "$STATE/demo.conf" "dir=$TMP/home/proj"
+expect_file "$STATE/demo.conf" "command='prog' 'it'\\''s' 'two'"
+expect_file "$STATE/demo.conf" 'resume=prog --continue'
+expect_exists "$STATE/demo.seen"
+case_ 'state directory is private'; [ "$(ls -ld "$STATE" | cut -c1-10)" = drwx------ ] && ok || no
+case_ 'record is private'; [ "$(ls -l "$STATE/demo.conf" | cut -c1-10)" = -rw------- ] && ok || no
+case_ 'status alive'; run status demo; expect_rc 0
+case_ 'list alive'; run list; expect_rc 0; expect_out 'demo'; expect_out 'alive'; expect_out "$TMP/home/proj"
+case_ 'attach needs a terminal'; run demo; expect_rc 1; expect_err 'ssh -t'
+case_ 'fresh refused while running'; run demo --fresh -- prog; expect_rc 1; expect_err 'stop it first'
+case_ 'inside the kept program: no nesting'; IN_TMUX=/tmp/tmux-0/termios-keep,1,0 IN_KEEP=demo run demo
+expect_rc 0; expect_err 'already inside demo'
+expect_nofile "$STUB_LOG" 'attach-session'
+case_ '--dir'; reset; run other --dir "$TMP" -- prog; expect_rc 0; expect_file "$STATE/other.conf" "dir=$TMP"
+
+# ---------------------------------------------------------------------------
+# After the app was stopped: a record, no session.
+
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+case_ 'status stopped'; run status demo; expect_rc 1
+case_ 'list stopped'; run list; expect_out 'stopped'
+case_ 'restart resumes'; cd /; run demo; cd "$TMP/home/proj" || exit 2
+expect_rc 0; expect_out "demo was running 'prog' in $TMP/home/proj, last seen"
+expect_out 'continuing with: prog --continue'
+expect_file "$STUB_LOG" "[-c] [$TMP/home/proj] [--] [$SCRIPT] [_run] [demo] [prog --continue ]"
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+case_ 'restart with the same command resumes'; run demo -- prog
+expect_rc 0; expect_out 'continuing with'; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+case_ 'restart without a resume command'; run demo
+expect_rc 0; expect_out 'starting it again'; expect_file "$STUB_LOG" "[_run] [demo] ['prog' ]"
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+printf '3 1700000000\n' > "$STATE/demo.exit"
+case_ 'ended by itself: the original command'; run demo
+expect_rc 0; expect_out 'ended by itself (status 3'; expect_file "$STUB_LOG" "[_run] [demo] ['prog' ]"
+expect_gone "$STATE/demo.exit"
+case_ 'status after the end is alive again'; run status demo; expect_rc 0
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+case_ '--fresh ignores the record'; run demo --fresh -- prog2
+expect_rc 0; expect_no 'continuing'; expect_file "$STUB_LOG" "[_run] [demo] ['prog2' ]"
+expect_file "$STATE/demo.conf" 'resume='; expect_nofile "$STATE/demo.conf" 'resume=prog'
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+case_ 'another command replaces the record'; run demo -- other
+expect_rc 0; expect_file "$STATE/demo.conf" "command='other'"; expect_file "$STUB_LOG" "[_run] [demo] ['other' ]"
+reset
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+: > "$STUB_SESS/demo"
+printf '1 1700000000\n' > "$STATE/demo.exit"
+case_ 'a session left by an ended program is replaced'; run demo
+expect_rc 0; expect_file "$STUB_LOG" 'kill-session'; expect_file "$STUB_LOG" 'new-session'
+
+# ---------------------------------------------------------------------------
+# Damaged state: the running program is never lost.
+
+reset
+: > "$STUB_SESS/demo"
+mkdir -p "$STATE"
+printf 'garbage\0\n$(touch %s/pwned)\n' "$TMP" > "$STATE/demo.conf"
+case_ 'corrupt record, program running: status'; run status demo; expect_rc 0
+case_ 'corrupt record, program running: list'; run list; expect_rc 0; expect_out 'unreadable record'
+case_ 'corrupt record is never run'; expect_gone "$TMP/pwned"
+rm -f "$STUB_SESS/demo"
+case_ 'corrupt record, stopped'; run demo; expect_rc 1; expect_err 'cannot be read'
+case_ 'corrupt record replaced by a command'; run demo -- prog; expect_rc 0; expect_file "$STATE/demo.conf" 'version=1'
+if [ "$(id -u)" != 0 ]; then
+    reset
+    mkdir -p "$STATE"
+    chmod 500 "$STATE"
+    case_ 'state not writable: the program still starts'; run demo -- prog
+    expect_rc 0; expect_err 'could not save the record'; expect_file "$STUB_LOG" 'new-session'
+    chmod 700 "$STATE"
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# stop, forget, status.
+
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+: > "$STUB_SESS/demo"
+case_ 'forget a running program'; run forget demo; expect_rc 1; expect_err 'stop it first'
+case_ 'stop'; run stop demo; expect_rc 0; expect_exists "$STATE/demo.stopping"; expect_file "$STUB_LOG" '[kill-session] [-t] [=demo]'
+case_ 'stop again'; run stop demo; expect_rc 1
+case_ 'status after stop'; run status demo; expect_rc 1
+case_ 'forget'; run forget demo; expect_rc 0; expect_gone "$STATE/demo.conf"; expect_gone "$STATE/demo.stopping"
+case_ 'status unknown'; run status demo; expect_rc 2
+case_ 'forget unknown'; run forget demo; expect_rc 1
+case_ 'list empty'; run list; expect_rc 0; expect_out 'Nothing is kept.'
+case_ 'status needs a name'; run status; expect_rc 2
+
+# ---------------------------------------------------------------------------
+# The program's own end, recorded by _run.
+
+reset
+mkdir -p "$STATE"
+case_ '_run records an exit'; run _run demo 'exit 3'; expect_rc 3; expect_file "$STATE/demo.exit" '3 '
+expect_out 'ended with status 3'
+case_ '_run sets TERMIOS_KEEP'; run _run demo 'echo "in=$TERMIOS_KEEP"'; expect_rc 0; expect_out 'in=demo'
+expect_file "$STATE/demo.exit" '0 '
+rm -f "$STATE/demo.exit"
+: > "$STATE/demo.stopping"
+case_ '_run after stop records nothing'; run _run demo 'exit 129'; expect_rc 129; expect_gone "$STATE/demo.exit"
+
+# ---------------------------------------------------------------------------
+# Warm start: one line in the inittab while something is warm.
+
+reset
+LINE="::once:$SCRIPT _boot $STATE"
+case_ 'warm unknown'; run warm demo on; expect_rc 1
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+record two "$TMP/home/proj" "'prog2'" ''
+if case $SCRIPT$STATE in *[!A-Za-z0-9/._-]*) false ;; esac; then
+    case_ 'warm on'; run warm demo on; expect_rc 0; expect_file "$INITTAB" "$LINE"; expect_file "$STATE/demo.conf" 'warm=1'
+    expect_file "$INITTAB" '::sysinit:/sbin/openrc sysinit'
+    case_ 'warm on twice: one line'; run warm demo on; expect_rc 0
+    [ "$(grep -Fxc -- "$LINE" "$INITTAB")" = 1 ] && ok || no
+    case_ 'warm shows the state'; run warm demo; expect_out 'demo: warm'
+    case_ 'list shows warm'; run list; expect_out 'stopped,warm'
+    case_ 'second warm'; run warm two on; expect_rc 0
+    case_ 'one off, line stays'; run warm demo off; expect_rc 0; expect_file "$INITTAB" "$LINE"
+    case_ '_boot starts the warm program'; run _boot "$STATE"
+    expect_rc 0; expect_file "$STUB_LOG" "[_run] [two] ['prog2' ]"; expect_nofile "$STUB_LOG" '[demo]'
+    case_ '_boot leaves a running program alone'; run _boot "$STATE"; expect_nofile "$STUB_LOG" 'new-session'
+    case_ 'last off removes the line'; run warm two off; expect_rc 0; expect_nofile "$INITTAB" "$LINE"
+    expect_nofile "$INITTAB" 'termios keep'; expect_file "$INITTAB" '::sysinit:/sbin/openrc sysinit'
+    reset
+    record demo "$TMP/home/proj" "'prog'" 'prog --continue' 1
+    case_ '_boot resumes'; run _boot "$STATE"; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'
+    case_ 'forgetting the last warm program removes the line'
+    run warm demo on; rm -f "$STUB_SESS/demo"; run forget demo; expect_rc 0; expect_nofile "$INITTAB" "$LINE"
+    chmod 500 "$TMP"
+    record demo "$TMP/home/proj" "'prog'" ''
+    if [ "$(id -u)" != 0 ]; then
+        case_ 'warm on without access to the inittab'; run warm demo on; expect_rc 1; expect_err 'needs root'
+        expect_file "$STATE/demo.conf" 'warm=0'
+    fi
+    chmod 700 "$TMP"
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# Attaching, on a terminal.
+
+if [ $HAVE_SCRIPT = 1 ]; then
+    reset
+    case_ 'start on a terminal attaches with the detach keys'; run_tty demo -- prog
+    expect_file "$STUB_LOG" '[attach-session] [-t] [=demo] [;] [display-message] [-d] [6000]'
+    expect_file "$STUB_LOG" 'Detach: #{prefix} then d'
+    case_ 'fast path: attach, nothing else'; run_tty demo
+    expect_file "$STUB_LOG" 'tmux [attach-session] [-t] [=demo]'
+    expect_nofile "$STUB_LOG" 'display-message'; expect_nofile "$STUB_LOG" 'new-session'
+    [ "$(grep -c '^tmux' "$STUB_LOG")" = 2 ] && ok || no
+    case_ 'a different command while running'; run_tty demo -- other; expect_out 'already running'
+    case_ 'inside another kept program: switch'; IN_TMUX=/tmp/tmux-0/termios-keep,1,0 IN_KEEP=x run_tty demo
+    expect_file "$STUB_LOG" '[switch-client] [-t] [=demo]'
+    case_ 'inside another tmux: nested client'; IN_TMUX=/tmp/tmux-0/default,1,0 run_tty demo
+    expect_file "$STUB_LOG" 'tmux [attach-session] [-t] [=demo]'
+else
+    SKIP=$((SKIP + 1))
+fi
+
+echo "unit tests ($RUN_SHELL): $PASS passed, $FAIL failed, $SKIP groups skipped"
+[ $FAIL = 0 ]
