@@ -77,7 +77,7 @@ int_t sys_inotify_add_watch(fd_t inotify_f, addr_t path_addr, uint_t mask) {
     // until IN_MASK_ADD widens it) and rejects one with no known bit at all.
     if (!(mask & (ADD_WATCH_BITS | IN_UNMOUNT_ | IN_Q_OVERFLOW_ | IN_IGNORED_ | IN_ISDIR_)))
         return _EINVAL;
-    struct fd *fd = f_get(inotify_f);
+    struct fd *fd FD_REF = f_get_retained(inotify_f);
     if (fd == NULL)
         return _EBADF;
     struct fsnotify_group *group = inotify_group(fd);
@@ -113,7 +113,7 @@ int_t sys_inotify_add_watch(fd_t inotify_f, addr_t path_addr, uint_t mask) {
 
 int_t sys_inotify_rm_watch(fd_t inotify_f, int_t wd) {
     STRACE("inotify_rm_watch(%d, %d)", inotify_f, wd);
-    struct fd *fd = f_get(inotify_f);
+    struct fd *fd FD_REF = f_get_retained(inotify_f);
     if (fd == NULL)
         return _EBADF;
     struct fsnotify_group *group = inotify_group(fd);

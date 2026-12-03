@@ -1196,7 +1196,7 @@ int_t sys_signalfd4(int_t fd_no, addr_t mask_addr, size_t mask_size, int_t flags
     sigset_del(&mask, SIGKILL_);
     sigset_del(&mask, SIGSTOP_);
     if (fd_no >= 0) {
-        struct fd *fd = f_get(fd_no);
+        struct fd *fd FD_REF = f_get_retained(fd_no);
         if (fd == NULL)
             return _EBADF;
         if (fd->ops != &signalfd_ops)

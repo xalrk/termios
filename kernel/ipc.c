@@ -472,7 +472,7 @@ int_t sys_mq_unlink(addr_t name_addr) {
 int_t sys_mq_timedsend(fd_t mqdes, addr_t msg_ptr, size_t msg_len, uint_t msg_prio, addr_t abs_timeout_addr) {
     (void)abs_timeout_addr;
     STRACE("mq_timedsend(%d, %#llx, %#zx, %u, %#llx)", mqdes, (unsigned long long)msg_ptr, msg_len, msg_prio, (unsigned long long)abs_timeout_addr);
-    struct fd *fd = f_get(mqdes);
+    struct fd *fd FD_REF = f_get_retained(mqdes);
     if (fd == NULL || fd->ops != &mqfd_ops)
         return _EBADF;
     char *buf = malloc(msg_len ? msg_len : 1);
@@ -528,7 +528,7 @@ int_t sys_mq_timedsend(fd_t mqdes, addr_t msg_ptr, size_t msg_len, uint_t msg_pr
 ssize_t sys_mq_timedreceive(fd_t mqdes, addr_t msg_ptr, size_t msg_len, addr_t msg_prio_addr, addr_t abs_timeout_addr) {
     (void)abs_timeout_addr;
     STRACE("mq_timedreceive(%d, %#llx, %#zx, %#llx, %#llx)", mqdes, (unsigned long long)msg_ptr, msg_len, (unsigned long long)msg_prio_addr, (unsigned long long)abs_timeout_addr);
-    struct fd *fd = f_get(mqdes);
+    struct fd *fd FD_REF = f_get_retained(mqdes);
     if (fd == NULL || fd->ops != &mqfd_ops)
         return _EBADF;
     struct mq_queue *queue = fd->data;
@@ -569,14 +569,14 @@ ssize_t sys_mq_timedreceive(fd_t mqdes, addr_t msg_ptr, size_t msg_len, addr_t m
 
 int_t sys_mq_notify(fd_t mqdes, addr_t notification_addr) {
     (void)notification_addr;
-    struct fd *fd = f_get(mqdes);
+    struct fd *fd FD_REF = f_get_retained(mqdes);
     if (fd == NULL || fd->ops != &mqfd_ops)
         return _EBADF;
     return 0;
 }
 
 int_t sys_mq_getsetattr(fd_t mqdes, addr_t newattr_addr, addr_t oldattr_addr) {
-    struct fd *fd = f_get(mqdes);
+    struct fd *fd FD_REF = f_get_retained(mqdes);
     if (fd == NULL || fd->ops != &mqfd_ops)
         return _EBADF;
     lock(&shm_lock);
