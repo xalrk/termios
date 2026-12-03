@@ -143,7 +143,9 @@ static int pty_reserve_next() {
         if (pty_slave.ttys[pty_num] == NULL)
             break;
     }
-    pty_slave.ttys[pty_num] = (void *) 1; // anything non-null to reserve it
+    // With every slot taken, pty_num is MAX_PTYS: one past the table.
+    if (pty_num < MAX_PTYS)
+        pty_slave.ttys[pty_num] = (void *) 1; // anything non-null to reserve it
     unlock(&ttys_lock);
     return pty_num;
 }
@@ -183,7 +185,7 @@ static bool isdigits(const char *str) {
 static const struct fd_ops devpts_fdops;
 
 static bool devpts_pty_exists(int pty_num) {
-    if (pty_num < 0 || pty_num > MAX_PTYS)
+    if (pty_num < 0 || pty_num >= MAX_PTYS)
         return false;
     lock(&ttys_lock);
     bool exists = pty_slave.ttys[pty_num] != NULL;
