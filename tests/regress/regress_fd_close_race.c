@@ -53,10 +53,15 @@ static void msleep(int ms) {
 }
 
 // --- accept ---
+// Each blocking case starts its call in a thread, waits until the thread is
+// about to make it and a little longer, then closes. On a slow machine the
+// close can still come first (the call then fails with EBADF, correctly): the
+// round is run again, up to three times.
 static int listener;
-static atomic_int accept_result, accept_errno, accept_done;
+static atomic_int accept_result, accept_errno, accept_done, accept_started;
 static void *acceptor(void *arg) {
     (void) arg;
+    atomic_store(&accept_started, 1);
     int r = accept(listener, NULL, NULL);
     atomic_store(&accept_errno, r < 0 ? errno : 0);
     atomic_store(&accept_result, r);
@@ -64,20 +69,34 @@ static void *acceptor(void *arg) {
     return NULL;
 }
 
-static void t_accept(void) {
+static void wait_started(atomic_int *started) {
+    for (int i = 0; i < 500 && !atomic_load(started); i++)
+        msleep(10);
+    msleep(500);
+}
+
+// 1: checked, 0: the close came before the call, run again
+static int accept_round(int last) {
     listener = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t len = sizeof(a);
     if (listener < 0 || bind(listener, (void *) &a, sizeof(a)) != 0 || listen(listener, 4) != 0 ||
             getsockname(listener, (void *) &a, &len) != 0) {
         check(0, "accept: set up a listener");
-        return;
+        return 1;
     }
+    atomic_store(&accept_done, 0);
+    atomic_store(&accept_started, 0);
     pthread_t t;
     pthread_create(&t, NULL, acceptor, NULL);
-    msleep(300);
+    wait_started(&accept_started);
     check(close(listener) == 0, "accept: close the listening socket from another thread");
     msleep(300);
+    if (!last && atomic_load(&accept_done) && atomic_load(&accept_errno) == EBADF) {
+        printf("  note: the close came before accept; again\n");
+        pthread_join(t, NULL);
+        return 0;
+    }
     // As on Linux, the blocked accept is not woken by the close.
     check(!atomic_load(&accept_done), "accept: still blocked after the close");
     pthread_kill(t, SIGUSR1);
@@ -96,34 +115,57 @@ static void t_accept(void) {
     check(connect(c, (void *) &a, sizeof(a)) != 0 && errno == ECONNREFUSED,
         "accept: the socket is closed once the call returns");
     close(c);
+    return 1;
+}
+
+static void t_accept(void) {
+    for (int i = 0; i < 3 && !accept_round(i == 2); i++)
+        ;
 }
 
 // --- recv ---
 static int pair[2];
 static char recv_buf[16];
 static atomic_long recv_result;
+static atomic_int recv_errno, recv_started;
 static void *receiver(void *arg) {
     (void) arg;
-    atomic_store(&recv_result, recv(pair[0], recv_buf, sizeof(recv_buf), 0));
+    atomic_store(&recv_started, 1);
+    long r = recv(pair[0], recv_buf, sizeof(recv_buf), 0);
+    atomic_store(&recv_errno, r < 0 ? errno : 0);
+    atomic_store(&recv_result, r);
     return NULL;
 }
 
-static void t_recv(void) {
+static int recv_round(int last) {
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
         check(0, "recv: socketpair");
-        return;
+        return 1;
     }
     atomic_store(&recv_result, -2);
+    atomic_store(&recv_started, 0);
     pthread_t t;
     pthread_create(&t, NULL, receiver, NULL);
-    msleep(300);
+    wait_started(&recv_started);
     check(close(pair[0]) == 0, "recv: close the receiving end from another thread");
     msleep(100);
+    if (!last && atomic_load(&recv_result) == -1 && atomic_load(&recv_errno) == EBADF) {
+        printf("  note: the close came before recv; again\n");
+        pthread_join(t, NULL);
+        close(pair[1]);
+        return 0;
+    }
     check(write(pair[1], "hello", 5) == 5, "recv: write to the other end");
     pthread_join(t, NULL);
     check(atomic_load(&recv_result) == 5 && memcmp(recv_buf, "hello", 5) == 0,
         "recv: the blocked call still gets the data");
     close(pair[1]);
+    return 1;
+}
+
+static void t_recv(void) {
+    for (int i = 0; i < 3 && !recv_round(i == 2); i++)
+        ;
 }
 
 // --- close while in use ---
