@@ -273,6 +273,7 @@ TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
+host_check host_tty_open_leak tty-open-leak-ok malloc free
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
