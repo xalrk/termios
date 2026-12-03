@@ -294,6 +294,24 @@ config_unsafe() {
         ! grep -Eq '^AuthenticationMethods publickey$' "$SSHD_CONFIG"
 }
 
+# listen_permitted: whether the app lets guest servers listen on the
+# phone's network addresses (its net.listen permission). Without it the
+# kernel keeps servers on this phone: a wildcard address becomes 127.0.0.1
+# and other addresses are refused. The command-line runtime has no app, no
+# termios permissions command and no such permission.
+listen_permitted() {
+    command -v termios-permissions >/dev/null 2>&1 || return 0
+    termios-permissions show 2>/dev/null | tr -d ' \n\t' |
+        grep -q '"net.listen":{[^}]*"level":"always"'
+}
+
+# need_listen WHERE: stop unless the network listening WHERE asks for is
+# allowed. -y does not skip this: only the owner can turn it on, in the app.
+need_listen() {
+    listen_permitted && return 0
+    die "listening on $1 (and mosh's UDP ports) needs Allow servers on the local network (net.listen), which is off; turn it on in Settings, Permissions (termios permissions open), or keep --listen loopback"
+}
+
 reach_warning() {
     is_loopback "$1" && return 0
     warn "listening on $1: $(reach "$LISTEN" "$1") can try to log in."
@@ -344,6 +362,7 @@ cmd_setup() {
     set_login "$user"
 
     if [ "$listen" != loopback ] && ! is_loopback "$addr"; then
+        need_listen "${addr:-$listen}"
         reach_warning "${addr:-$listen}"
         confirm "Accept connections from $(reach "$listen" "$addr")?" || die "setup cancelled"
     fi
@@ -427,6 +446,7 @@ cmd_start() {
         return 0
     fi
     addr=$(resolve_listen "$LISTEN") || die "no $LISTEN address now: is that network connected? ($PROG setup --listen chooses another)"
+    is_loopback "$addr" || need_listen "$addr"
     [ -f "$HOST_KEY" ] || die "missing host key; run: $PROG setup"
     [ "$(key_count)" != 0 ] || warn "no keys in $AUTH_KEYS yet: nobody can log in until one is added"
     rm -f "$PIDFILE"
@@ -521,7 +541,9 @@ cmd_status() {
     addr=$(resolve_listen "$LISTEN") || addr="(no $LISTEN address now)"
     say "Server:    OpenSSH, $state"
     say "Listen:    $addr port $PORT ($LISTEN)"
-    if [ -n "$pid" ]; then
+    if ! is_loopback "$addr" && ! listen_permitted; then
+        say "Reachable: this phone only: Allow servers on the local network (net.listen) is off"
+    elif [ -n "$pid" ]; then
         say "Reachable: $(reach "$LISTEN" "$addr")"
     else
         say "Reachable: nobody (stopped); when started: $(reach "$LISTEN" "$addr")"
@@ -712,6 +734,8 @@ cmd_doctor() {
     local addr pid line
     if addr=$(resolve_listen "$LISTEN"); then
         ok "listen address $addr: $(reach "$LISTEN" "$addr")"
+        is_loopback "$addr" || listen_permitted ||
+            bad "listening on $addr needs Allow servers on the local network (net.listen): termios permissions open"
     else
         bad "no $LISTEN address now"
     fi
