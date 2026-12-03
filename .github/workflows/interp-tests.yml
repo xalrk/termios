@@ -1,8 +1,10 @@
 name: Interpreter tests
 
 # Builds the command-line runtime on an AArch64 Linux runner and runs the
-# focused interpreter fixtures: the fixed-point SIMD conversion oracle and
-# the lazy reservation stress fixture, in an Alpine guest.
+# focused interpreter fixtures in an Alpine guest: the fixed-point SIMD
+# conversion oracle, the AdvSIMD instruction fixture and encoding sweep
+# (both compared with the runner's own CPU), ugrep against GNU grep, and the
+# lazy reservation stress fixture.
 
 on:
   workflow_dispatch:
@@ -54,6 +56,18 @@ jobs:
 
       - name: Fixed-point SIMD conversions
         run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/fp/run-fixpt-convert.sh
+
+      - name: AdvSIMD instructions against native results
+        if: ${{ !cancelled() }}
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/simd-gaps/run-insns.sh
+
+      - name: SIMD and FP encoding sweep against native results
+        if: ${{ !cancelled() }}
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" EVIDENCE_DIR="$RUNNER_TEMP/simd-sweep" bash tests/arm64/simd-gaps/run-sweep.sh
+
+      - name: ugrep against GNU grep in the guest
+        if: ${{ !cancelled() }}
+        run: ROOTFS="$PWD/alpine-arm64-fakefs" bash tests/arm64/simd-gaps/run-ugrep.sh
 
       - name: Lazy reservation stress
         if: ${{ !cancelled() }}
