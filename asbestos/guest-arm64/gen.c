@@ -7726,6 +7726,7 @@ skip_three_different:
             else if (esize == 2) shift = 64 - immhb;
             else if (esize == 1) shift = 32 - immhb;
             else shift = 16 - immhb;
+            if (shift == 64) shift = 63;  // same result; asr takes the count mod 64
             gadget = gadget_sshr_imm_scalar;
         } else if (U == 1 && opcode == 0x00) {
             // USHR (scalar)
@@ -7740,6 +7741,7 @@ skip_three_different:
             else if (esize == 2) shift = 64 - immhb;
             else if (esize == 1) shift = 32 - immhb;
             else shift = 16 - immhb;
+            if (shift == 64) shift = 63;  // same result; asr takes the count mod 64
             gadget = gadget_ssra_imm_scalar;
         } else if (U == 1 && opcode == 0x02) {
             // USRA (scalar) - unsigned shift right and accumulate

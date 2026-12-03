@@ -10055,7 +10055,7 @@ make_rounding_sra ursra, "urshl v3.8b, v0.8b, v1.8b", "urshl v3.16b, v0.16b, v1.
     lsr x17, x17, x11       // unsigned shift right
     add x16, x16, x17       // accumulate
     str x16, [x14]
-    // Don't clear upper bits - accumulate preserves scalar nature
+    str xzr, [x14, #8]      // a scalar result clears bits 127:64
     gret
 
 /*
@@ -10082,6 +10082,7 @@ make_rounding_sra ursra, "urshl v3.8b, v0.8b, v1.8b", "urshl v3.16b, v0.16b, v1.
     asr x17, x17, x11       // arithmetic (signed) shift right
     add x16, x16, x17
     str x16, [x14]
+    str xzr, [x14, #8]      // a scalar result clears bits 127:64
     gret
 
 /*
