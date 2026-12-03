@@ -324,17 +324,73 @@ static void test_session_grants(void) {
     // Prompt answers other than "for this session" never add a grant.
     reset();
     guest_session_record(&session, GUEST_CAP_SHORTCUT, "Backup", true, true, GUEST_ANSWER_SESSION, 0);
-    CHECK(!guest_session_has_grant(&session, GUEST_CAP_SHORTCUT, "Backup"));
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_SHORTCUT, "Backup", 0));
     guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 0);
     expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
     // The grant table replaces its oldest entries when full.
     for (int i = 0; i < GUEST_SESSION_GRANTS + 10; i++) {
         char host[32];
         snprintf(host, sizeof(host), "h%d.example", i);
-        guest_session_add_grant(&session, GUEST_CAP_OPEN_WEB, host);
+        guest_session_add_grant(&session, GUEST_CAP_OPEN_WEB, host, 2, false);
     }
     CHECK(session.grant_count == GUEST_SESSION_GRANTS);
-    CHECK(guest_session_has_grant(&session, GUEST_CAP_OPEN_WEB, "h265.example"));
+    CHECK(guest_session_has_grant(&session, GUEST_CAP_OPEN_WEB, "h265.example", 2));
+}
+
+// "Allow for this session" ends when the app goes to the background, or when
+// the grant has not been used for GUEST_SESSION_IDLE_SECONDS. Self-test
+// grants (lasting) stay.
+static void test_session_grant_end(void) {
+    const double idle = GUEST_SESSION_IDLE_SECONDS;
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 100);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 101, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // Unused for the idle period: asked again.
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 100 + idle - 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 100 + idle, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_CLIPBOARD_READ, "", 100 + idle));
+    // Each use without a prompt moves the end.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 0);
+    for (int i = 1; i <= 4; i++) {
+        double t = i * (idle - 10);
+        expect(GUEST_CAP_CLIPBOARD_READ, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+        guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, false, GUEST_ANSWER_ONCE, t);
+    }
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 4 * (idle - 10) + idle - 1, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // A standing check (decide only, as the host bus clipboard notices do)
+    // is no use: the subscription ends with the grant.
+    double last = 4 * (idle - 10);
+    for (double t = last + 60; t < last + idle; t += 60)
+        expect(GUEST_CAP_CLIPBOARD_READ, "", t, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", last + idle + 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // A use without a grant (Always) refreshes nothing and adds nothing.
+    reset();
+    guest_session_record(&session, GUEST_CAP_SAY, "", true, false, GUEST_ANSWER_ONCE, 0);
+    CHECK(session.grant_count == 0);
+
+    // Going to the background ends every grant, keyed or not, at once;
+    // lasting grants stay.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 0);
+    guest_session_record(&session, GUEST_CAP_OPEN_WEB, "example.com", true, true, GUEST_ANSWER_SESSION, 0);
+    guest_session_record(&session, GUEST_CAP_KEEPALIVE, "", true, true, GUEST_ANSWER_SESSION, 0);
+    guest_session_add_grant(&session, GUEST_CAP_SENSOR, "", 0, true);
+    CHECK(session.grant_count == 4);
+    guest_session_end_grants(&session);
+    CHECK(session.grant_count == 1);
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_CLIPBOARD_READ, "", 1));
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_OPEN_WEB, "example.com", 1));
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_KEEPALIVE, "", 1));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 100, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    expect(GUEST_CAP_SENSOR, "", 2 * idle, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // A new answer grants again, and a lasting grant stays lasting.
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, 5);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 6, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    guest_session_add_grant(&session, GUEST_CAP_SENSOR, "", 7, false);
+    guest_session_end_grants(&session);
+    expect(GUEST_CAP_SENSOR, "", 8, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_CLIPBOARD_READ, "", 9));
 }
 
 static void test_lists(void) {
@@ -800,6 +856,7 @@ int main(void) {
     test_table();
     test_defaults();
     test_session_grants();
+    test_session_grant_end();
     test_lists();
     test_safe_mode();
     test_rates();

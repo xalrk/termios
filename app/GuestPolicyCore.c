@@ -477,27 +477,50 @@ void guest_session_reset(struct guest_session *session) {
     memset(session, 0, sizeof(*session));
 }
 
-bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
-        const char *key) {
+static struct guest_session_grant *grant_find(const struct guest_session *session,
+        enum guest_capability capability, const char *key) {
     for (unsigned i = 0; i < session->grant_count; i++) {
         if (session->grants[i].capability == capability && strcmp(session->grants[i].key, key) == 0)
-            return true;
+            return (struct guest_session_grant *) &session->grants[i];
     }
-    return false;
+    return NULL;
 }
 
-void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key) {
-    if (guest_session_has_grant(session, capability, key) || strlen(key) >= GUEST_POLICY_KEY_MAX)
+static bool grant_live(const struct guest_session_grant *grant, double now) {
+    return grant != NULL && (grant->lasting || now - grant->last_used < GUEST_SESSION_IDLE_SECONDS);
+}
+
+bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
+        const char *key, double now) {
+    return grant_live(grant_find(session, capability, key), now);
+}
+
+void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now, bool lasting) {
+    if (strlen(key) >= GUEST_POLICY_KEY_MAX)
         return;
-    struct guest_session_grant *grant;
-    if (session->grant_count < GUEST_SESSION_GRANTS) {
+    struct guest_session_grant *grant = grant_find(session, capability, key);
+    if (grant == NULL && session->grant_count < GUEST_SESSION_GRANTS) {
         grant = &session->grants[session->grant_count++];
-    } else {
+    } else if (grant == NULL) {
         grant = &session->grants[session->grant_next];
         session->grant_next = (session->grant_next + 1) % GUEST_SESSION_GRANTS;
     }
     grant->capability = (uint8_t) capability;
+    grant->lasting = grant->lasting || lasting;
     strcpy(grant->key, key);
+    grant->last_used = now;
+}
+
+void guest_session_end_grants(struct guest_session *session) {
+    unsigned kept = 0;
+    for (unsigned i = 0; i < session->grant_count; i++) {
+        if (session->grants[i].lasting)
+            session->grants[kept++] = session->grants[i];
+    }
+    memset(&session->grants[kept], 0, (session->grant_count - kept) * sizeof(session->grants[0]));
+    session->grant_count = kept;
+    session->grant_next = 0;
 }
 
 static double bucket_tokens(const struct guest_bucket *bucket, double rate, double burst, double now) {
@@ -619,7 +642,7 @@ struct guest_decision guest_policy_decide_for(const struct guest_policy *policy,
         decision.reason = GUEST_REASON_ALWAYS;
         return decision;
     }
-    if (level == GUEST_LEVEL_SESSION && guest_session_has_grant(session, capability, key)) {
+    if (level == GUEST_LEVEL_SESSION && guest_session_has_grant(session, capability, key, now)) {
         decision.verdict = GUEST_VERDICT_ALLOW;
         decision.reason = GUEST_REASON_SESSION;
         decision.needs_auth = false;
@@ -670,8 +693,13 @@ void guest_session_record_for(struct guest_session *session, enum guest_capabili
     if (allowed) {
         if (info->rate > 0)
             bucket_take(&session->buckets[capability], info->rate, info->burst, now);
-        if (prompted && answer == GUEST_ANSWER_SESSION && info->offer_session)
-            guest_session_add_grant(session, capability, key);
+        if (prompted && answer == GUEST_ANSWER_SESSION && info->offer_session) {
+            guest_session_add_grant(session, capability, key, now, false);
+        } else if (!prompted) {
+            struct guest_session_grant *grant = grant_find(session, capability, key);
+            if (grant_live(grant, now))
+                grant->last_used = now;
+        }
         return;
     }
     if (prompted && (answer == GUEST_ANSWER_DENY || answer == GUEST_ANSWER_TIMEOUT ||

@@ -175,6 +175,10 @@ const char *guest_policy_storage_description(void);
 void guest_policy_reload_if_unreadable(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
+// Ends the "Allow for This Session" grants (not those of self-test mode), as
+// when the app goes to the background, and posts
+// GuestPolicyChangedNotification so standing uses end too.
+void guest_policy_end_session_grants(void);
 // Self-test mode only (app/SelfTest.m, which a launch argument turns on):
 // adds the session grant that "Allow for This Session" would add, for the
 // unattended run. Like that grant it counts only where the level is session,

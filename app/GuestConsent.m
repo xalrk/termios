@@ -194,6 +194,10 @@ static NSString *target_kind(enum guest_capability capability) {
         [notes addObject:@"Not encrypted (http)."];
     if (_request.needsAuth)
         [notes addObject:@"Allowing asks you to confirm, then for Face ID, Touch ID or the device passcode."];
+    if (_request.offerSession)
+        [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
+                "program do this without asking, not only this one, until Termios goes to the background or "
+                "%d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
     for (NSString *note in notes)
         [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:note],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
@@ -226,7 +230,7 @@ static NSString *target_kind(enum guest_capability capability) {
     NSMutableArray<UIButton *> *allow = [NSMutableArray array];
     [allow addObject:[self buttonWithTitle:@"Allow Once" action:@selector(allowOnceTapped) bold:NO]];
     if (_request.offerSession)
-        [allow addObject:[self buttonWithTitle:@"Allow for This Session" action:@selector(allowSessionTapped) bold:NO]];
+        [allow addObject:[self buttonWithTitle:@"Allow All Programs for Now" action:@selector(allowSessionTapped) bold:NO]];
     _allowButtons = allow;
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:[@[_denyButton] arrayByAddingObjectsFromArray:allow]];
     buttons.spacing = 4;

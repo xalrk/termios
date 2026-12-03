@@ -191,9 +191,17 @@ struct guest_bucket {
     double updated;
 };
 
+// "Allow for this session" covers every guest program and ends when the app
+// goes to the background (guest_session_end_grants) or when it has not been
+// used for GUEST_SESSION_IDLE_SECONDS, whichever comes first. A lasting grant
+// (self-test mode) ends only with guest_session_reset.
+#define GUEST_SESSION_IDLE_SECONDS (15.0 * 60.0)
+
 struct guest_session_grant {
     uint8_t capability;
+    bool lasting;
     char key[GUEST_POLICY_KEY_MAX];
+    double last_used;
 };
 
 // Requests made for one guest program by an app service (the host bus) name
@@ -245,9 +253,13 @@ struct guest_session {
 };
 
 void guest_session_reset(struct guest_session *session);
+// Whether a grant for capability and key is in force at now.
 bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
-        const char *key);
-void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key);
+        const char *key, double now);
+void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now, bool lasting);
+// Ends every grant except lasting ones: the app went to the background.
+void guest_session_end_grants(struct guest_session *session);
 
 // --- Decisions ---
 
@@ -309,7 +321,8 @@ enum guest_answer {
 const char *guest_answer_text(enum guest_answer answer);
 
 // Records the outcome: consumes a rate-limit token when allowed, adds a
-// session grant for GUEST_ANSWER_SESSION, starts a cooldown when a prompt was
+// session grant for GUEST_ANSWER_SESSION (an allowed use without a prompt
+// counts as a use of the grant in force), starts a cooldown when a prompt was
 // denied or timed out, and counts prompts. prompted is false for decisions
 // that needed no prompt (answer is ignored then).
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
