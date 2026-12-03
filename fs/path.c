@@ -5,6 +5,39 @@
 #include "fs/path.h"
 #include "misc.h"
 
+// Creating or removing an entry needs write and search permission on its
+// directory. As on Linux the entry is looked up first: creating one that
+// exists and removing one that does not are left to the file system call,
+// which answers EEXIST or ENOENT (or opens the existing file).
+static int check_parent_write(const char *path, int flags) {
+    if (superuser())
+        return 0;
+    const char *slash = strrchr(path, '/');
+    if (slash == NULL)
+        return 0; // the root itself
+    int want = flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE);
+    char buf[MAX_PATH];
+    struct statbuf stat;
+    struct mount *mount;
+    if (want != (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE)) {
+        strcpy(buf, path);
+        mount = find_mount_and_trim_path(buf);
+        bool exists = mount->fs->stat(mount, buf, &stat) >= 0;
+        mount_release(mount);
+        if (exists != (want == N_PARENT_DIR_REMOVE))
+            return 0;
+    }
+    size_t len = slash - path;
+    memcpy(buf, path, len);
+    buf[len] = '\0';
+    mount = find_mount_and_trim_path(buf);
+    int err = mount->fs->stat(mount, buf, &stat);
+    mount_release(mount);
+    if (err < 0)
+        return err;
+    return access_check(&stat, AC_W | AC_X);
+}
+
 static int __path_normalize(const char *at_path, const char *path, char *out,
         int flags, int levels, const char *root_path) {
     // you must choose one
@@ -142,6 +175,8 @@ static int __path_normalize(const char *at_path, const char *path, char *out,
     *o = '\0';
     assert(path_is_normalized(out));
 
+    if (flags & (N_PARENT_DIR_WRITE | N_PARENT_DIR_REMOVE))
+        return check_parent_write(out, flags);
     return 0;
 }
 

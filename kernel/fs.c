@@ -37,7 +37,8 @@ int access_check(struct statbuf *stat, int check) {
     } else if (current->egid == stat->gid) {
         check <<= 3;
     }
-    if (!(stat->mode & check))
+    // Every bit asked for must be granted: O_RDWR needs read and write.
+    if ((stat->mode & check) != (dword_t) check)
         return _EACCES;
     return 0;
 }

@@ -174,6 +174,9 @@ LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=$EINTR_TIMEOUT_S check re
 build regress_unlink_dir
 LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
 
+build regress_parent_write
+LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 failure(s)'
+
 # PROT_NONE reservations once the host cannot back them: give iSH 1 GiB of
 # host address space beyond what it uses at rest, and reserve 3 GiB.
 build regress_prot_none_reserve

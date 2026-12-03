@@ -5,7 +5,12 @@
 
 #define N_SYMLINK_FOLLOW 1
 #define N_SYMLINK_NOFOLLOW 2
+// Write and search permission on the directory holding the last component,
+// as Linux asks for a call that creates it (checked when it does not exist
+// yet), that removes it (checked when it exists), or both, for the target
+// of a rename (checked always).
 #define N_PARENT_DIR_WRITE 4
+#define N_PARENT_DIR_REMOVE 8
 
 // Normalizes the path specified and writes the result into the out buffer.
 //
