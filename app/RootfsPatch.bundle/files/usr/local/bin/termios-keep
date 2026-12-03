@@ -98,7 +98,7 @@ mark_seen() { touch_file "$STATE/$1.seen"; }
 # read_record NAME: sets r_dir, r_cmd, r_resume, r_warm, r_home, r_path;
 # fails when there is no usable record. The file is read, never run.
 read_record() {
-    r_dir= r_cmd= r_resume= r_warm=0 r_home= r_path= r_version=
+    r_dir='' r_cmd='' r_resume='' r_warm=0 r_home='' r_path='' r_version=''
     [ -f "$STATE/$1.conf" ] || return 1
     local line
     while IFS= read -r line || [ -n "$line" ]; do
@@ -172,7 +172,7 @@ start() {
 
 # The keep command itself.
 cmd_keep() {
-    local name= dir= resume= fresh=0 have_resume=0 have_cmd=0
+    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0
     while [ $# -gt 0 ]; do
         case $1 in
             --dir) [ $# -ge 2 ] || usage_error "--dir needs a directory"; dir=$2; shift ;;
