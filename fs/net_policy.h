@@ -18,6 +18,12 @@
 // Everything else, loopback and LAN included, is allowed. The app may allow
 // these destinations with sock_set_device_services_allowed() (fs/sock.h).
 //
+// Which addresses a guest server may listen on (net_policy_listen below):
+// while the app's net.listen permission is off, a TCP or UDP bind to the
+// unspecified (wildcard) address is narrowed to loopback, and a bind to any
+// other address that is not loopback is refused. The app turns the
+// permission on with sock_set_net_listen_allowed() (fs/sock.h).
+//
 // Header-only and free of kernel state so that the unit test can run the
 // classifier alone (tests/arm64/net/net-policy-unit.c).
 #ifndef FS_NET_POLICY_H
@@ -133,6 +139,66 @@ static inline bool net_policy_refuses(struct net_policy_addr dest, uint16_t port
             return true;
     }
     return false;
+}
+
+// --- Listening ---
+
+static inline bool net_policy_loopback(const struct net_policy_addr *a) {
+    static const uint8_t one[16] = {[15] = 1};
+    if (a->family == AF_INET)
+        return a->bytes[0] == 127;
+    return a->family == AF_INET6 && memcmp(a->bytes, one, 16) == 0;
+}
+
+static inline bool net_policy_unspecified(const struct net_policy_addr *a) {
+    static const uint8_t zero[16] = {0};
+    return (a->family == AF_INET || a->family == AF_INET6) &&
+        memcmp(a->bytes, zero, a->family == AF_INET ? 4 : 16) == 0;
+}
+
+enum net_listen_rule {
+    NET_LISTEN_KEEP,     // bind the address asked for
+    NET_LISTEN_LOOPBACK, // bind loopback instead (net_policy_listen_loopback)
+    NET_LISTEN_REFUSE,   // refuse the bind (EACCES)
+};
+
+// What a bind of a TCP or UDP (udp) socket to addr:port becomes while the
+// net.listen permission is off. Loopback (127.0.0.0/8, ::1, and their
+// IPv4-mapped forms) is kept. The unspecified address (0.0.0.0, ::,
+// ::ffff:0.0.0.0) is narrowed to loopback, except a UDP bind to port 0: the
+// host gives every unbound UDP socket that address and a free port at its
+// first send, so the explicit form (a resolver's, for instance) is a client
+// and gains nothing. Every other address, a phone's network address, a
+// link-local or a multicast address, is refused, whatever the port.
+static inline enum net_listen_rule net_policy_listen(struct net_policy_addr addr, uint16_t port, bool udp) {
+    addr = net_policy_normalize(addr);
+    if (net_policy_loopback(&addr))
+        return NET_LISTEN_KEEP;
+    if (net_policy_unspecified(&addr))
+        return udp && port == 0 ? NET_LISTEN_KEEP : NET_LISTEN_LOOPBACK;
+    return NET_LISTEN_REFUSE;
+}
+
+// The loopback address bound instead of an unspecified one, in the family it
+// was asked in: 127.0.0.1 for 0.0.0.0 and ::ffff:0.0.0.0 (as ::ffff:127.0.0.1),
+// ::1 for :: on an IPv6-only socket. A dual-stack :: (IPV6_V6ONLY off, the
+// default) would take both families, but one host socket can be bound to one
+// address only, so it gets ::ffff:127.0.0.1: IPv4 loopback, which
+// http://127.0.0.1:PORT/ and most local clients use. Callers fall back to ::1
+// where the host refuses an IPv4-mapped bind.
+static inline struct net_policy_addr net_policy_listen_loopback(struct net_policy_addr asked, bool v6only) {
+    struct net_policy_addr lo = {.family = asked.family};
+    if (asked.family == AF_INET) {
+        lo.bytes[0] = 127;
+        lo.bytes[3] = 1;
+    } else if (v6only && net_policy_unspecified(&asked)) {
+        lo.bytes[15] = 1;
+    } else {
+        lo.bytes[10] = lo.bytes[11] = 0xff;
+        lo.bytes[12] = 127;
+        lo.bytes[15] = 1;
+    }
+    return lo;
 }
 
 #endif
