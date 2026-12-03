@@ -43,6 +43,12 @@ static const char *get_data(clip_fd *fd, size_t *len) {
         *len = fd_priv(fd).buffer_len;
         return fd_priv(fd).buffer;
     }
+    // A descriptor that cannot read, which needed only clipboard.write, never
+    // sees the clipboard: neither its text nor its length (lseek).
+    if ((fd->flags & O_ACCMODE_) == O_WRONLY_) {
+        *len = 0;
+        return "";
+    }
 
     if (check_read_generation(fd) != 0) {
         return NULL;
@@ -243,8 +249,10 @@ static int clipboard_open(int major, int minor, clip_fd *fd) {
     // Zero fd_priv data
     memset(&fd_priv(fd), 0, sizeof(fd_priv(fd)));
 
-    // If O_TRUNC is not set, initialize buffer with current pasteboard contents
-    if (!(fd->flags & O_TRUNC_)) {
+    // If O_TRUNC is not set and the descriptor can read, initialize buffer
+    // with current pasteboard contents. A write-only descriptor starts empty,
+    // so appending (>>) replaces the clipboard.
+    if (!(fd->flags & O_TRUNC_) && (fd->flags & O_ACCMODE_) != O_WRONLY_) {
         ssize_t len = clipboard_read_sync(fd);
         if (len < 0) {
             return (int) len;

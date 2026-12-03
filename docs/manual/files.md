@@ -144,7 +144,9 @@ termios clipboard get -t image/png -o shot.png   # paste an image
 termios clipboard set -t image/png photo.jpg     # copy an image
 ```
 
-`/dev/clipboard` works on text only; `termios clipboard` also reads the
+`/dev/clipboard` works on text only. Opening it only for writing never reads
+the clipboard, so `>>` replaces the clipboard rather than appending to it.
+`termios clipboard` also reads the
 clipboard's image as PNG and copies an image file. The command form reports a
 refusal as an exit status, which the device cannot. The usual clipboard
 commands of other systems, `pbcopy`, `pbpaste`, `xclip`, `xsel`, `wl-copy`,

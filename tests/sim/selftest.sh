@@ -457,6 +457,19 @@ token="selftest-$$-$(date +%s)"
 check clipboard-write 0 20 sh -c "printf '%s' '$token' > /dev/clipboard"
 check clipboard-read 0 20 cat /dev/clipboard
 expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was written"
+# A write-only descriptor needs only clipboard.write: it must not learn the
+# clipboard's length (or its text), and closing it unwritten changes nothing.
+if command -v python3 >/dev/null 2>&1; then
+    check clipboard-writeonly 0 20 python3 -c 'import os
+fd = os.open("/dev/clipboard", os.O_WRONLY | os.O_APPEND)
+print(os.lseek(fd, 0, os.SEEK_END))
+os.close(fd)'
+    expect clipboard-writeonly-length clipboard-writeonly '^0$' "write-only: length 0, not the clipboard's"
+    check clipboard-after-writeonly 0 20 cat /dev/clipboard
+    expect clipboard-writeonly-kept clipboard-after-writeonly "^$token\$" "the clipboard is unchanged"
+else
+    result SKIP clipboard-writeonly "needs python3"
+fi
 
 check open-unsupported-scheme 2 20 termios open foo:bar
 check open-javascript 2 20 termios open -a 'javascript:alert(1)'
