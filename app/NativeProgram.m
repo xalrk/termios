@@ -36,6 +36,8 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
+#include <os/log.h>
+#include <sys/uio.h>
 #include "NativeProgram.h"
 #include "NativeRebind.h"
 #include "NativeContain.h"
@@ -1069,6 +1071,59 @@ static int clear_stream(FILE *stream) {
     return 0;
 }
 
+// --- The app's NSLog while a program has descriptors 0-2 ---
+//
+// NSLog also writes to stderr when it is a pipe, which during a run is the
+// guest's. While a run holds the descriptors, NSLog goes through Foundation's
+// log function hook to the system log and to the app's own stderr instead,
+// so no line of it, nor of a multi-line message, reaches the program's
+// output. Lines of other writers to stderr still do (docs/NATIVE_PROGRAMS.md).
+
+typedef void (*native_log_function)(const char *string, unsigned length, BOOL banner);
+static native_log_function previous_log_function;
+static bool log_function_installed;
+static _Atomic int app_stderr = -1;
+
+static void native_log(const char *string, unsigned length, BOOL banner) {
+    (void) banner;
+    os_log(OS_LOG_DEFAULT, "%{public}.*s", (int) length, string);
+    int fd = atomic_load(&app_stderr);
+    if (fd >= 0) {
+        // The app's own stderr (often /dev/null), never the guest's pipe.
+        struct iovec lines[2] = {{(void *) string, length}, {(void *) "\n", 1}};
+        ssize_t ignored = writev(fd, lines, length > 0 && string[length - 1] == '\n' ? 1 : 2);
+        (void) ignored;
+    }
+}
+
+// Called with the run's saved descriptors in place (redirect_stdio).
+static void divert_app_log(int saved_stderr) {
+    static native_log_function (*get)(void);
+    static void (*set)(native_log_function);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        get = (native_log_function (*)(void)) dlsym(RTLD_DEFAULT, "_NSLogCStringFunction");
+        set = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT, "_NSSetLogCStringFunction");
+    });
+    if (get == NULL || set == NULL || log_function_installed)
+        return;
+    atomic_store(&app_stderr, saved_stderr);
+    previous_log_function = get();
+    set(native_log);
+    log_function_installed = true;
+}
+
+static void restore_app_log(void) {
+    if (!log_function_installed)
+        return;
+    void (*set)(native_log_function) = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT,
+            "_NSSetLogCStringFunction");
+    if (set != NULL)
+        set(previous_log_function);
+    log_function_installed = false;
+    atomic_store(&app_stderr, -1);
+}
+
 // Descriptors 0, 1 and 2 are process-wide: while a program runs, anything else
 // in the app that writes to stdout or stderr goes to the guest as well.
 static bool redirect_stdio(const int fds[3], int saved[3]) {
@@ -1092,6 +1147,7 @@ static bool redirect_stdio(const int fds[3], int saved[3]) {
             return false;
         }
     }
+    divert_app_log(saved[2]);
     for (int i = 0; i < 3; i++) {
         if (dup2(fds[i], i) < 0)
             return false;
@@ -1115,12 +1171,15 @@ static void restore_stdio(int saved[3], enum stream_end end) {
             continue;
         if (saved[i] >= 0) {
             dup2(saved[i], i);
+            if (i == 2)
+                restore_app_log(); // before the saved descriptor closes
             close(saved[i]);
         } else {
             close(i);
         }
         saved[i] = -1;
     }
+    restore_app_log();
 }
 
 // environment: the program's (NULL-terminated, taken over by the run).
