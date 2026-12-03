@@ -913,6 +913,14 @@ static void t_basic(void) {
     CHECK("readlink", n == 5 && memcmp(buf, "hello", 5) == 0, "n=%zd errno %d", n, errno);
     CHECK("stat-through-symlink", stat(pth(A, "link"), &st) == 0 && st.st_size == 12, "errno %d", errno);
     CHECK("lstat-symlink", lstat(pth(A, "link"), &st) == 0 && S_ISLNK(st.st_mode), "errno %d", errno);
+    // libfuse's passthrough_ll reads attributes from an O_PATH descriptor
+    // of a symbolic link with fstatat and an empty path
+    int pfd = open(pth(A, "link"), O_PATH | O_NOFOLLOW);
+    errno = 0;
+    CHECK("fstatat-empty-path", pfd >= 0 && fstatat(pfd, "", &st, AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISLNK(st.st_mode), "fd %d errno %d", pfd, errno);
+    if (pfd >= 0)
+        close(pfd);
     errno = 0;
     CHECK("enoent", stat(pth(A, "missing"), &st) < 0 && errno == ENOENT, "errno %d", errno);
     n = read_file(pth(A, "eio"), buf, sizeof(buf));
@@ -1416,6 +1424,23 @@ static void t_allow_other(void) {
     int status = 0;
     waitpid(c, &status, 0);
     CHECK("no-allow-other-denies-other-user", WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x", status);
+    // mount(2) of a FUSE file system needs privilege; other users go
+    // through the setuid fusermount3
+    c = fork();
+    if (c == 0) {
+        if (setgid(1000) || setuid(1000))
+            _exit(3);
+        int fd = open("/dev/fuse", O_RDWR | O_CLOEXEC);
+        if (fd < 0)
+            _exit(4);
+        char opts[128];
+        snprintf(opts, sizeof(opts), "fd=%d,rootmode=40000,user_id=1000,group_id=1000", fd);
+        errno = 0;
+        int r = mount("fusetest", "/tmp", "fuse.fusetest", MS_NOSUID | MS_NODEV, opts);
+        _exit(r < 0 && errno == EPERM ? 0 : 1);
+    }
+    waitpid(c, &status, 0);
+    CHECK("mount-needs-root", WIFEXITED(status) && WEXITSTATUS(status) == 0, "status %#x", status);
 }
 
 static void t_clone_fd(void) {

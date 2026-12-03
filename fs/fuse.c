@@ -1605,6 +1605,10 @@ static int bind_device(struct fuse_conn *conn, int fd_no) {
 }
 
 static int fuse_mount(struct mount *mount) {
+    // As on Linux, mount(2) of a FUSE file system needs privilege. libfuse
+    // answers EPERM by running the setuid fusermount3, which mounts as root.
+    if (!superuser())
+        return _EPERM;
     struct fuse_conn *conn = fuse_conn_new();
     if (conn == NULL)
         return _ENOMEM;
