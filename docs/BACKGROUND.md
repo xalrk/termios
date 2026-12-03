@@ -238,7 +238,11 @@ The keep-alive releases everything:
   start and stop the mechanisms each time.
 
 `on` is forgotten when the app is terminated, unless `set persist on` was
-given; the mode and the other settings are kept.
+given; the mode and the other settings are kept. `set persist on` needs the
+`keepalive` permission at `always` (Settings > Permissions > Background
+keep-alive): a permission given only for the session cannot make keep-alive
+come back at every launch, and the command then exits with status 5.
+`set persist off` needs only the usual permission.
 
 Termios itself can turn every mechanism off, for example in a safe mode: then
 `on` fails with a message, busy jobs hold nothing, location data for programs

@@ -46,7 +46,10 @@ say:
 ## Capabilities and levels
 
 Each capability has a level: `off`, `ask` (every time), `session` (ask once,
-then allowed until Termios quits) or `always`. Some capabilities also have an
+then allowed for a while) or `always`. A `session` answer, **Allow All
+Programs for Now**, lets every Linux program, not only the one that asked, do
+the same thing without asking until Termios goes to the background (or the
+phone locks) or 15 minutes pass without it being used. Some capabilities also have an
 allow-list, such as web hosts that may always be opened. Examples of the
 defaults:
 
@@ -77,7 +80,7 @@ A request at level `ask`, or `session` without
 an earlier answer, opens the consent prompt: a Termios window above
 everything else in the app, naming the capability, the target (such as the
 web host) and the program that asked. Its buttons are **Deny**, **Allow
-Once** and, where offered, **Allow for This Session**. The Allow buttons
+Once** and, where offered, **Allow All Programs for Now**. The Allow buttons
 ignore taps for the first 600 milliseconds, Return and Escape mean Deny, and
 the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
@@ -98,7 +101,7 @@ termios permissions test open.web example.com
 Settings > Permissions > Activity lists the latest 200 requests the policy
 decided since Termios started, with the time, capability, target, decision
 and the program's name as the program gives it. **Forget Session Permissions** withdraws every
-"Allow for This Session" answer.
+"Allow All Programs for Now" answer.
 
 ## Safe mode
 

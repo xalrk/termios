@@ -9,6 +9,7 @@
 #import "Roots.h"
 #import "AppGroup.h"
 #import "NSObject+SaneKVO.h"
+#import "RootsBackup.h"
 #include "tools/fakefs.h"
 
 static NSURL *RootsDir(void) {
@@ -60,8 +61,14 @@ static NSString *kDefaultRoot = @"Default Root";
 
         if ((!self.defaultRoot || ![self.roots containsObject:self.defaultRoot]) && self.roots.count)
             self.defaultRoot = self.roots.firstObject;
+        [self applyBackupSetting];
     }
     return self;
+}
+
+- (void)applyBackupSetting {
+    if (!roots_apply_backup_mark(RootsDir(), roots_include_in_backups()))
+        NSLog(@"roots: the backup setting could not be applied to every file system");
 }
 
 - (NSString *)defaultRoot {
@@ -150,6 +157,7 @@ void root_progress_callback(void *cookie, double progress, const char *message, 
     }
     if (![NSFileManager.defaultManager moveItemAtURL:tempDestination toURL:destination error:error])
         return NO;
+    [self applyBackupSetting];
 
     void (^addRoot)(void) = ^{
         [[self mutableOrderedSetValueForKey:@"roots"] addObject:name];

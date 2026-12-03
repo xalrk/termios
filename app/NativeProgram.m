@@ -36,8 +36,11 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
+#include <os/log.h>
+#include <sys/uio.h>
 #include "NativeProgram.h"
 #include "NativeRebind.h"
+#include "NativeContain.h"
 #import "GuestPure.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
@@ -101,6 +104,11 @@ struct native_program {
     bool map_output;
     // LKNativeGuestEnvironment: variables the program reads from the guest.
     char *guest_env[NATIVE_GRAMMAR_MAX + 1];
+    // LKNativeGitExcludes: HOME is git_home, an app-made directory that holds
+    // only .config/git/ignore, a link to the guest's global git excludes file
+    // (no HOME when it could not be made), and XDG_CONFIG_HOME is unset.
+    bool git_excludes;
+    char *git_home;
     char *command;        // the first command name registered for it
     struct native_run *run;
 };
@@ -471,7 +479,10 @@ static void native_dir_note(DIR *dir) {
 }
 
 static DIR *native_opendir(const char *path) {
-    DIR *dir = opendir(path);
+    int fd = native_contain_openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
+    if (dir == NULL && fd >= 0)
+        native_contain_close(fd);
     if (dir != NULL) {
         int error = errno;
         native_dir_note(dir);
@@ -481,6 +492,10 @@ static DIR *native_opendir(const char *path) {
 }
 
 static DIR *native_fdopendir(int fd) {
+    if (fd >= 0 && !native_contain_fd_allowed(fd)) {
+        errno = ENOENT;
+        return NULL;
+    }
     DIR *dir = fdopendir(fd);
     if (dir != NULL) {
         int error = errno;
@@ -518,6 +533,202 @@ static int native_closedir(DIR *dir) {
     }
     pthread_mutex_unlock(&dirs_lock);
     return closedir(dir);
+}
+
+// --- Files: only the guest's ---
+//
+// Every import that takes a path is answered inside the guest's root file
+// system and its mounted folders (NativeContain.h); a path elsewhere is
+// missing. Imports the loader cannot answer that way fail instead
+// (contained_imports below).
+
+static bool native_path_allowed(const char *resolved) {
+    char guest[MAX_PATH];
+    return native_offload_guest_dir(resolved, guest, sizeof(guest)) != NATIVE_DIR_OTHER;
+}
+
+static int native_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = (mode_t) va_arg(args, int);
+        va_end(args);
+    }
+    return native_contain_openat(AT_FDCWD, path, flags, mode);
+}
+
+static int native_openat(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = (mode_t) va_arg(args, int);
+        va_end(args);
+    }
+    return native_contain_openat(dirfd, path, flags, mode);
+}
+
+static int native_stat(const char *path, struct stat *st) {
+    return native_contain_fstatat(AT_FDCWD, path, st, 0);
+}
+
+static int native_lstat(const char *path, struct stat *st) {
+    return native_contain_fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
+}
+
+static int native_fstatat(int dirfd, const char *path, struct stat *st, int flag) {
+    return native_contain_fstatat(dirfd, path, st, flag);
+}
+
+static char *native_realpath(const char *path, char *resolved) {
+    return native_contain_realpath(path, resolved);
+}
+
+static ssize_t native_readlink(const char *path, char *buffer, size_t size) {
+    return native_contain_readlinkat(AT_FDCWD, path, buffer, size);
+}
+
+static ssize_t native_readlinkat(int dirfd, const char *path, char *buffer, size_t size) {
+    return native_contain_readlinkat(dirfd, path, buffer, size);
+}
+
+static int native_access(const char *path, int mode) {
+    return native_contain_faccessat(AT_FDCWD, path, mode, 0);
+}
+
+static int native_faccessat(int dirfd, const char *path, int mode, int flag) {
+    return native_contain_faccessat(dirfd, path, mode, flag);
+}
+
+static int native_unlink(const char *path) {
+    return native_contain_unlinkat(AT_FDCWD, path, 0);
+}
+
+static int native_unlinkat(int dirfd, const char *path, int flag) {
+    return native_contain_unlinkat(dirfd, path, flag);
+}
+
+// Path functions not answered inside the guest's files: they fail. Called
+// with any arguments; only the return register matters.
+static int native_refuse(void) {
+    errno = EACCES;
+    return -1;
+}
+
+static void *native_refuse_pointer(void) {
+    errno = EACCES;
+    return NULL;
+}
+
+static int native_refuse_spawn(void) {
+    return EPERM;
+}
+
+static void *native_dlsym(void *handle, const char *symbol);
+
+// Imports rebound in the program's image and its dependent dylibs. An image
+// that imports one of them where no pointer slot could be rewritten does not
+// run.
+static const struct {
+    const char *name;
+    void *replacement;
+} contained_imports[] = {
+    {"open", (void *) native_open},
+    {"open$NOCANCEL", (void *) native_open},
+    {"openat", (void *) native_openat},
+    {"openat$NOCANCEL", (void *) native_openat},
+    {"stat", (void *) native_stat},
+    {"stat64", (void *) native_stat},
+    {"lstat", (void *) native_lstat},
+    {"lstat64", (void *) native_lstat},
+    {"fstatat", (void *) native_fstatat},
+    {"fstatat64", (void *) native_fstatat},
+    {"realpath", (void *) native_realpath},
+    {"realpath$DARWIN_EXTSN", (void *) native_realpath},
+    {"readlink", (void *) native_readlink},
+    {"readlinkat", (void *) native_readlinkat},
+    {"access", (void *) native_access},
+    {"faccessat", (void *) native_faccessat},
+    {"unlink", (void *) native_unlink},
+    {"unlinkat", (void *) native_unlinkat},
+    {"dlsym", (void *) native_dlsym},
+    // Programs and roots: never from the app process.
+    {"execv", (void *) native_refuse}, {"execve", (void *) native_refuse},
+    {"execvp", (void *) native_refuse}, {"execvP", (void *) native_refuse},
+    {"execl", (void *) native_refuse}, {"execle", (void *) native_refuse},
+    {"execlp", (void *) native_refuse}, {"fexecve", (void *) native_refuse},
+    {"posix_spawn", (void *) native_refuse_spawn}, {"posix_spawnp", (void *) native_refuse_spawn},
+    {"chroot", (void *) native_refuse},
+    // Path functions not answered inside the guest's files, and library
+    // functions that walk or open paths inside the system library, where
+    // the rebinding does not reach.
+    {"fopen", (void *) native_refuse_pointer}, {"freopen", (void *) native_refuse_pointer},
+    {"opendir$INODE64", (void *) native_refuse_pointer}, {"__opendir2", (void *) native_refuse_pointer},
+    {"__opendir2$INODE64", (void *) native_refuse_pointer},
+    {"scandir", (void *) native_refuse}, {"scandir_b", (void *) native_refuse},
+    {"glob", (void *) native_refuse}, {"glob_b", (void *) native_refuse},
+    {"fts_open", (void *) native_refuse_pointer}, {"fts_open_b", (void *) native_refuse_pointer},
+    {"ftw", (void *) native_refuse}, {"nftw", (void *) native_refuse},
+    {"mkdir", (void *) native_refuse}, {"mkdirat", (void *) native_refuse},
+    {"rmdir", (void *) native_refuse}, {"rename", (void *) native_refuse},
+    {"renameat", (void *) native_refuse}, {"renamex_np", (void *) native_refuse},
+    {"renameatx_np", (void *) native_refuse}, {"symlink", (void *) native_refuse},
+    {"symlinkat", (void *) native_refuse}, {"link", (void *) native_refuse},
+    {"linkat", (void *) native_refuse}, {"truncate", (void *) native_refuse},
+    {"chmod", (void *) native_refuse}, {"fchmodat", (void *) native_refuse},
+    {"lchmod", (void *) native_refuse}, {"chown", (void *) native_refuse},
+    {"lchown", (void *) native_refuse}, {"fchownat", (void *) native_refuse},
+    {"chflags", (void *) native_refuse}, {"lchflags", (void *) native_refuse},
+    {"utimes", (void *) native_refuse}, {"lutimes", (void *) native_refuse},
+    {"utimensat", (void *) native_refuse}, {"utime", (void *) native_refuse},
+    {"mkfifo", (void *) native_refuse}, {"mkfifoat", (void *) native_refuse},
+    {"mknod", (void *) native_refuse}, {"mknodat", (void *) native_refuse},
+    {"statfs", (void *) native_refuse}, {"statfs64", (void *) native_refuse},
+    {"statvfs", (void *) native_refuse}, {"pathconf", (void *) native_refuse},
+    {"getattrlist", (void *) native_refuse}, {"getattrlistat", (void *) native_refuse},
+    {"setattrlist", (void *) native_refuse}, {"setattrlistat", (void *) native_refuse},
+    {"getxattr", (void *) native_refuse}, {"setxattr", (void *) native_refuse},
+    {"listxattr", (void *) native_refuse}, {"removexattr", (void *) native_refuse},
+    {"clonefile", (void *) native_refuse}, {"clonefileat", (void *) native_refuse},
+    {"copyfile", (void *) native_refuse}, {"searchfs", (void *) native_refuse},
+    {"exchangedata", (void *) native_refuse}, {"undelete", (void *) native_refuse},
+    {"revoke", (void *) native_refuse}, {"mount", (void *) native_refuse},
+    {"unmount", (void *) native_refuse}, {"mkstemp", (void *) native_refuse},
+    {"mkstemps", (void *) native_refuse}, {"mkostemp", (void *) native_refuse},
+    {"mkostemps", (void *) native_refuse}, {"mkdtemp", (void *) native_refuse_pointer},
+    {"mktemp", (void *) native_refuse_pointer}, {"tmpfile", (void *) native_refuse_pointer},
+    {"tempnam", (void *) native_refuse_pointer}, {"tmpnam", (void *) native_refuse_pointer},
+};
+#define CONTAINED_IMPORT_COUNT (sizeof(contained_imports) / sizeof(contained_imports[0]))
+
+// A function looked up by name is answered like an import of that name.
+static void *native_dlsym(void *handle, const char *symbol) {
+    for (size_t i = 0; symbol != NULL && i < CONTAINED_IMPORT_COUNT; i++) {
+        if (strcmp(symbol, contained_imports[i].name) == 0)
+            return contained_imports[i].replacement;
+    }
+    return dlsym(handle, symbol);
+}
+
+// Rebinds the contained imports in one image. Returns false (with the name
+// in *missed) when the image imports one whose slots were not all reached.
+static bool rebind_contained(const struct mach_header_64 *header, intptr_t slide, const char **missed) {
+    struct native_rebinding rebindings[CONTAINED_IMPORT_COUNT];
+    for (size_t i = 0; i < CONTAINED_IMPORT_COUNT; i++)
+        rebindings[i] = (struct native_rebinding) {contained_imports[i].name, contained_imports[i].replacement, NULL, 0, 0};
+    int result = native_rebind_image(header, slide, rebindings, CONTAINED_IMPORT_COUNT);
+    for (size_t i = 0; i < CONTAINED_IMPORT_COUNT; i++) {
+        if (rebindings[i].imported != 0 && rebindings[i].matched == 0) {
+            *missed = rebindings[i].name;
+            return false;
+        }
+    }
+    if (result != 0) {
+        *missed = "(the symbol tables)";
+        return false;
+    }
+    return true;
 }
 
 static struct mach_header_64 *native_NSGetMachExecuteHeader(void) {
@@ -785,7 +996,12 @@ static int native_chdir(const char *path) {
         errno = EACCES;
         return -1;
     }
-    return pthread_chdir_np(path);
+    int fd = native_contain_openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    int result = pthread_fchdir_np(fd);
+    native_contain_close(fd);
+    return result;
 }
 
 static int native_fchdir(int fd) {
@@ -795,6 +1011,10 @@ static int native_fchdir(int fd) {
     }
     if (!native_thread) {
         errno = EACCES;
+        return -1;
+    }
+    if (!native_contain_fd_allowed(fd)) {
+        errno = ENOENT;
         return -1;
     }
     return pthread_fchdir_np(fd);
@@ -851,6 +1071,59 @@ static int clear_stream(FILE *stream) {
     return 0;
 }
 
+// --- The app's NSLog while a program has descriptors 0-2 ---
+//
+// NSLog also writes to stderr when it is a pipe, which during a run is the
+// guest's. While a run holds the descriptors, NSLog goes through Foundation's
+// log function hook to the system log and to the app's own stderr instead,
+// so no line of it, nor of a multi-line message, reaches the program's
+// output. Lines of other writers to stderr still do (docs/NATIVE_PROGRAMS.md).
+
+typedef void (*native_log_function)(const char *string, unsigned length, BOOL banner);
+static native_log_function previous_log_function;
+static bool log_function_installed;
+static _Atomic int app_stderr = -1;
+
+static void native_log(const char *string, unsigned length, BOOL banner) {
+    (void) banner;
+    os_log(OS_LOG_DEFAULT, "%{public}.*s", (int) length, string);
+    int fd = atomic_load(&app_stderr);
+    if (fd >= 0) {
+        // The app's own stderr (often /dev/null), never the guest's pipe.
+        struct iovec lines[2] = {{(void *) string, length}, {(void *) "\n", 1}};
+        ssize_t ignored = writev(fd, lines, length > 0 && string[length - 1] == '\n' ? 1 : 2);
+        (void) ignored;
+    }
+}
+
+// Called with the run's saved descriptors in place (redirect_stdio).
+static void divert_app_log(int saved_stderr) {
+    static native_log_function (*get)(void);
+    static void (*set)(native_log_function);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        get = (native_log_function (*)(void)) dlsym(RTLD_DEFAULT, "_NSLogCStringFunction");
+        set = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT, "_NSSetLogCStringFunction");
+    });
+    if (get == NULL || set == NULL || log_function_installed)
+        return;
+    atomic_store(&app_stderr, saved_stderr);
+    previous_log_function = get();
+    set(native_log);
+    log_function_installed = true;
+}
+
+static void restore_app_log(void) {
+    if (!log_function_installed)
+        return;
+    void (*set)(native_log_function) = (void (*)(native_log_function)) dlsym(RTLD_DEFAULT,
+            "_NSSetLogCStringFunction");
+    if (set != NULL)
+        set(previous_log_function);
+    log_function_installed = false;
+    atomic_store(&app_stderr, -1);
+}
+
 // Descriptors 0, 1 and 2 are process-wide: while a program runs, anything else
 // in the app that writes to stdout or stderr goes to the guest as well.
 static bool redirect_stdio(const int fds[3], int saved[3]) {
@@ -874,6 +1147,7 @@ static bool redirect_stdio(const int fds[3], int saved[3]) {
             return false;
         }
     }
+    divert_app_log(saved[2]);
     for (int i = 0; i < 3; i++) {
         if (dup2(fds[i], i) < 0)
             return false;
@@ -897,12 +1171,15 @@ static void restore_stdio(int saved[3], enum stream_end end) {
             continue;
         if (saved[i] >= 0) {
             dup2(saved[i], i);
+            if (i == 2)
+                restore_app_log(); // before the saved descriptor closes
             close(saved[i]);
         } else {
             close(i);
         }
         saved[i] = -1;
     }
+    restore_app_log();
 }
 
 // environment: the program's (NULL-terminated, taken over by the run).
@@ -1052,6 +1329,15 @@ static int run_program(struct native_program *program, const char *command,
             dprintf(stderr_fd, "%s: cannot intercept %s in %s\n", command, rebindings[i].name, program->name);
             return NATIVE_EXIT_CANNOT_RUN;
         }
+    }
+    // Likewise a path function that would reach files outside the guest's.
+    const char *missed = NULL;
+    bool contained = rebind_contained(run->header, run->slide, &missed);
+    for (unsigned d = 0; contained && d < program->dependent_count; d++)
+        contained = rebind_contained(program->dependents[d], program->dependent_slides[d], &missed);
+    if (!contained) {
+        dprintf(stderr_fd, "%s: cannot intercept %s in %s\n", command, missed, program->name);
+        return NATIVE_EXIT_CANNOT_RUN;
     }
 
     int null_fd = -1;
@@ -1252,9 +1538,55 @@ static bool native_program_accept(void *context, const char *first_argument) {
     return result == 0;
 }
 
+// The start of a regular guest file, for the git configuration: opened
+// without waiting (a FIFO cannot hold the run) and following guest links, as
+// the guest's rg would open it.
+static long read_guest_head(void *context, const char *path, char *buffer, size_t size) {
+    (void) context;
+    struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_, 0);
+    if (IS_ERR(fd))
+        return -1;
+    long length = -1;
+    struct statbuf stat;
+    if (fd->mount->fs->fstat(fd, &stat) == 0 && (stat.mode & S_IFMT) == S_IFREG && fd->ops->read != NULL) {
+        size_t used = 0;
+        ssize_t n;
+        while (used < size && (n = fd->ops->read(fd, buffer + used, size - used)) > 0)
+            used += (size_t) n;
+        length = (long) used;
+    }
+    fd_close(fd);
+    return length;
+}
+
+// LKNativeGitExcludes: points git_home/.config/git/ignore at the host path
+// of the global excludes file the guest's rg would read, worked out in guest
+// paths (guest links and ".." resolve inside the guest), or removes it when
+// there is none. The program gets git_home as HOME and no XDG_CONFIG_HOME,
+// so it finds that file and no other configuration. Runs on the guest
+// task's thread, one run at a time.
+static void prepare_git_home(const struct native_program *program) {
+    char link[PATH_MAX];
+    if (snprintf(link, sizeof(link), "%s/.config/git/ignore", program->git_home) >= (int) sizeof(link))
+        return;
+    unlink(link);
+    char guest[MAX_PATH], host[PATH_MAX];
+    if (!native_git_global_excludes(native_offload_handler_getenv("HOME"),
+            native_offload_handler_getenv("XDG_CONFIG_HOME"), read_guest_head, NULL, guest, sizeof(guest)))
+        return;
+    if (native_offload_host_path(guest, host, sizeof(host)) == 0 && symlink(host, link) != 0)
+        NSLog(@"native program %s: cannot link the git excludes file: %s", program->name, strerror(errno));
+}
+
+static bool git_home_variable(const struct native_program *program, const char *variable) {
+    return program->git_excludes &&
+        (strncmp(variable, "HOME=", 5) == 0 || strncmp(variable, "XDG_CONFIG_HOME=", 16) == 0);
+}
+
 // The program's environment: the app's, where each variable named in
 // LKNativeGuestEnvironment is the guest's (a value starting with "/" is a
-// guest path and given as its host path, or left out without one).
+// guest path and given as its host path, or left out without one), and
+// with LKNativeGitExcludes HOME is git_home.
 static char **program_environment(const struct native_program *program) {
     char **app = *_NSGetEnviron();
     size_t count = 0, guest = 0;
@@ -1262,12 +1594,12 @@ static char **program_environment(const struct native_program *program) {
         count++;
     while (program->guest_env[guest] != NULL)
         guest++;
-    char **environment = calloc(count + guest + 1, sizeof(char *));
+    char **environment = calloc(count + guest + 2, sizeof(char *));
     if (environment == NULL)
         return NULL;
     size_t n = 0;
     for (size_t i = 0; i < count; i++) {
-        bool replaced = false;
+        bool replaced = git_home_variable(program, app[i]);
         for (size_t g = 0; g < guest && !replaced; g++) {
             size_t length = strlen(program->guest_env[g]);
             replaced = strncmp(app[i], program->guest_env[g], length) == 0 && app[i][length] == '=';
@@ -1275,7 +1607,15 @@ static char **program_environment(const struct native_program *program) {
         if (!replaced && (environment[n] = strdup(app[i])) != NULL)
             n++;
     }
+    if (program->git_home != NULL) {
+        prepare_git_home(program);
+        if (asprintf(&environment[n], "HOME=%s", program->git_home) >= 0)
+            n++;
+    }
     for (size_t g = 0; g < guest; g++) {
+        if (program->git_excludes && (strcmp(program->guest_env[g], "HOME") == 0 ||
+                strcmp(program->guest_env[g], "XDG_CONFIG_HOME") == 0))
+            continue;
         const char *value = native_offload_handler_getenv(program->guest_env[g]);
         char host[PATH_MAX];
         if (value != NULL && value[0] == '/')
@@ -1556,6 +1896,7 @@ static bool path_args_from_plist(struct native_program *program, id value, NSStr
 }
 
 void native_programs_init(void) {
+    native_contain_allowed = native_path_allowed;
     @autoreleasepool {
         NSString *directory = NSBundle.mainBundle.privateFrameworksPath;
         if (directory == nil)
@@ -1591,6 +1932,18 @@ void native_programs_init(void) {
             program->fresh_data = [fresh isKindOfClass:NSNumber.class] && [fresh boolValue];
             id verbose = info[@"LKNativeVerbose"];
             program->verbose = [verbose isKindOfClass:NSNumber.class] && [verbose boolValue];
+            id git = info[@"LKNativeGitExcludes"];
+            program->git_excludes = [git isKindOfClass:NSNumber.class] && [git boolValue];
+            if (program->git_excludes) {
+                NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [@"native-home" stringByAppendingPathComponent:framework]];
+                NSString *git_dir = [home stringByAppendingPathComponent:@".config/git"];
+                if ([NSFileManager.defaultManager createDirectoryAtPath:git_dir withIntermediateDirectories:YES
+                        attributes:nil error:nil])
+                    program->git_home = strdup(home.fileSystemRepresentation);
+                else
+                    NSLog(@"native program %@: cannot create its home; it runs without one", framework);
+            }
             if (!names_from_plist(program->guest_env, info[@"LKNativeGuestEnvironment"], NATIVE_GRAMMAR_MAX, false)) {
                 NSLog(@"native program %@: LKNativeGuestEnvironment is not valid; the app's environment is used", framework);
                 program->guest_env[0] = NULL;

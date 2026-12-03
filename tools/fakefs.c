@@ -43,10 +43,13 @@ static bool progress_update(struct progress *p, double progress, const char *mes
 // This isn't linked with ish which is why there's so much copy/pasted code
 
 // I hate this code
-static bool path_normalize(const char *path, char *out) {
+// Fails on "..", and on a result that would not fit in out_size bytes (an
+// archive entry's name can be longer than MAX_PATH).
+static bool path_normalize(const char *path, char *out, size_t out_size) {
 #define ends_path(c) (c == '\0' || c == '/')
     // normalized format:
     // ( '/' path-component ) *
+    char *end = out + out_size - 1; // room for the terminating NUL
     while (path[0] != '\0') {
         while (path[0] == '/')
             path++;
@@ -58,9 +61,14 @@ static bool path_normalize(const char *path, char *out) {
         if (path[0] == '.' && ends_path(path[1])) {
             path++;
         } else {
+            if (out == end)
+                return false;
             *out++ = '/';
-            while (path[0] != '/' && path[0] != '\0')
+            while (path[0] != '/' && path[0] != '\0') {
+                if (out == end)
+                    return false;
                 *out++ = *path++;
+            }
         }
     }
     *out = '\0';
@@ -123,9 +131,9 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
     struct archive_entry *entry;
     while ((err = archive_read_next_header(archive, &entry)) == ARCHIVE_OK) {
         char entry_path[MAX_PATH];
-        if (!path_normalize(archive_entry_pathname(entry), entry_path)) {
+        if (!path_normalize(archive_entry_pathname(entry), entry_path, sizeof(entry_path))) {
             // Avoid pwnage
-            fprintf(stderr, "warning: skipped possible path traversal %s\n", archive_entry_pathname(entry));
+            fprintf(stderr, "warning: skipped a path with .. or longer than %d bytes\n", MAX_PATH - 1);
             continue;
         }
         if (!progress_update(&p, (double) archive_filter_bytes(archive, -1) / archive_bytes, entry_path))
@@ -136,8 +144,9 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
         const char *hardlink = archive_entry_hardlink(entry);
         if (hardlink) {
             char hardlink_path[MAX_PATH];
-            if (!path_normalize(hardlink, hardlink_path)) {
-                fprintf(stderr, "warning: almost pwned by hardlink %s\n", hardlink);
+            if (!path_normalize(hardlink, hardlink_path, sizeof(hardlink_path))) {
+                fprintf(stderr, "warning: skipped a hard link to a path with .. or longer than %d bytes\n",
+                        MAX_PATH - 1);
                 continue;
             }
             if (linkat(root_fd, fix_path(hardlink_path), root_fd, fix_path(entry_path), 0) < 0)

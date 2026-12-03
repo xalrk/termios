@@ -42,6 +42,15 @@ The page is treated as untrusted:
   the main frame to a loopback, private or link-local address or a `.local`
   name; a page whose own URL is local can. Names that resolve to such
   addresses are not detected. Blocked addresses are listed in the summary.
+- A link, redirect or script that moves the main frame to a host other than
+  the one the command was allowed for goes ahead only when that destination
+  is already allowed without asking: `preview.local` for a loopback address,
+  `preview.remote` for that host (allowed for now, or always). Nothing is
+  asked; a refused navigation is listed in the summary. A local page cannot
+  take the preview to a remote site this way, as with `termios web`.
+- `-e` runs only when the page is still on the allowed host, an `about:` page
+  or a site allowed as above; otherwise `result_error` says the script did
+  not run.
 - `window.open` and links with `target=_blank` load in the same view, subject
   to the same rules; no second window opens.
 - Console messages are cut to 8 KiB each. At most 1,000 messages or 1 MiB are

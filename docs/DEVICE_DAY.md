@@ -223,10 +223,12 @@ before giving the guest any account, token or key.
 | P8 | `termios pick ~/p8` and pick any photo; Settings > Permissions > **Image recognition** to **Off**; `termios convert-image ~/p8/* ~/p8.jpg; echo $?`; set it back to **Always** and repeat | Exit status 5 while Off, without a prompt; 0 once back. |
 | P9 | Settings > Permissions > **Preview local pages** to **Off**; `printf 'a\n' > a; printf 'b\n' > b; diff -u a b \| termios diff -; echo $?`; set it back | Exit status 5 while Off; with it back on, a diff sheet. |
 | P10 | `termios pick ~/` | The system photo picker opens with no Termios prompt first (Photos is `always`: the picker is the consent). Cancel: exit status 1. |
-| P11 | Copy some text in another app, then `termios clipboard types` | A Termios consent prompt for **Read the clipboard** (at `session`, once per launch); after Allow, `text/plain;charset=utf-8` and `text/plain`. Note whether iOS also shows its own paste prompt. |
+| P11 | Copy some text in another app, then `termios clipboard types` | A Termios consent prompt for **Read the clipboard** (at `session`); after **Allow All Programs for Now**, `text/plain;charset=utf-8` and `text/plain`. Note whether iOS also shows its own paste prompt. |
 | P12 | Turn **Safe Mode** on, close Termios from the app switcher, open it, run `ls -la /mnt/Termios`, `termios mounts refresh`, `termios info`; then turn safe mode off and relaunch | In safe mode `/mnt/Termios` is an empty directory, `termios mounts refresh` mounts nothing, and only `info` (and `haptic`) are allowed. After safe mode is off and a relaunch, the shared folder is back. |
 | P13 | With **Test Requests** on: start `termios permissions test open.web example.com` while the on-screen keyboard is up; then again and press Return, then Escape, on a hardware keyboard if one is at hand; then again, open Control Center as the prompt appears, close it and tap **Allow Once** at once | The prompt sits above the keyboard and is readable; Return and Escape both deny; after Control Center the first tap within 600 milliseconds does nothing. |
 | P14 | Settings > Permissions > Activity | The requests above, with time, capability, target, decision and program name. |
+| P15 | `termios preview -w 1 https://maps.apple.com/` and tap **Allow All Programs for Now**; then `cd /tmp && python3 -m http.server 8000 &` and `termios preview -e "location.href='https://maps.apple.com/?q=Paris'" -w 3 http://127.0.0.1:8000/` | Maps does not open: the page loads in the preview sheet (`final_url` is the Maps address). Before the fix, Maps opened. |
+| P16 | After P11, run `termios clipboard types` again (no prompt); switch to another app for a moment, come back and run it again | The second run asks again: a session answer ends when Termios goes to the background. |
 
 Only if the app is reinstalled later under a different Apple ID: run
 `termios permissions` and note whether the policy returned to the defaults
@@ -351,7 +353,7 @@ meta() { for f in "$@"; do echo "== $f"; exiftool -a -G1 -s "$f" | grep -iE 'gps
 
 | Id | Do | Expected |
 |---|---|---|
-| C1 | `echo hello > /dev/clipboard`, then `cat /dev/clipboard` | `hello`; the read asks for **Read the clipboard** once per launch (see P11). |
+| C1 | `echo hello > /dev/clipboard`, then `cat /dev/clipboard` | `hello`; the read asks for **Read the clipboard** unless allowed since Termios last came to the front (see P11 and P16). |
 | C2 | In Photos, copy the portrait photo; then `termios clipboard types` and `termios clipboard get -t image/png -o p.png`, then `termios quicklook p.png` | `image/png`; a PNG of at most 4096 pixels on its longer edge, upright. |
 | C3 | `wl-paste --list-types`, then `wl-paste --type image/png > w.png` and `xclip -selection clipboard -t image/png -o > x.png`; `cmp w.png x.png && echo same` | `image/png` listed; both files are PNG images. |
 | C4 | `termios clipboard set -t image/png ~/picks-conv/IMG.jpg` with one of M2's files, then paste in Notes or Messages | The image pastes, upright. |

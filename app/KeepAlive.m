@@ -1399,6 +1399,11 @@ static int set_command(int argc, char **argv, int stdout_fd, int stderr_fd, cons
         bool on = strcmp(value, "on") == 0;
         if (!on && strcmp(value, "off") != 0)
             return keepalive_usage(stderr_fd, name);
+        if (!keepalive_guest_may_set_persist(on, guest_policy_allowed_always(GUEST_CAP_KEEPALIVE, ""))) {
+            dprintf(stderr_fd, "%s: persist on needs Background keep-alive set to Always in Settings > Permissions; "
+                    "a permission for this session cannot make keep-alive come back at every launch\n", name);
+            return GUEST_EXIT_DENIED;
+        }
         keepalive_on_main(^{
             policy.settings.persist = on;
         });

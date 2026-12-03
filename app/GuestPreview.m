@@ -22,6 +22,7 @@
 #include <string.h>
 #import "GuestCommandsSupport.h"
 #import "GuestPolicy.h"
+#import "GuestWebNavigation.h"
 #import "TerminalColors.h"
 #import "Theme.h"
 #import "UserPreferences.h"
@@ -205,6 +206,25 @@ static NSString *const console_script =
     });
 }
 
+- (BOOL)onApprovedHost:(NSURL *)url {
+    NSString *host = url.host.lowercaseString;
+    return host.length > 0 && [host isEqualToString:self.run.url.host.lowercaseString];
+}
+
+// Whether the page now shown may run the guest's script: on the approved
+// host, an about: page, or a site the preview permission allows now.
+- (BOOL)pageApproved {
+    NSURL *url = self.webView.URL;
+    if (url == nil)
+        return NO;
+    NSString *scheme = url.scheme.lowercaseString;
+    if ([scheme isEqualToString:@"about"])
+        return YES;
+    if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])
+        return NO;
+    return [self onApprovedHost:url] || guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String);
+}
+
 - (void)updateLabel {
     NSURL *url = self.webView.URL ?: self.run.url;
     NSString *host = url.host.length > 0 ? url.host : url.absoluteString;
@@ -222,13 +242,20 @@ static NSString *const console_script =
     bool allowed = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] ||
             [url.absoluteString isEqualToString:@"about:blank"] || [url.absoluteString isEqualToString:@"about:srcdoc"] ||
             (!main_frame && ([scheme isEqualToString:@"data"] || [scheme isEqualToString:@"blob"]));
-    if (allowed && main_frame && !self.run.localTarget && ([scheme isEqualToString:@"http"] ||
-            [scheme isEqualToString:@"https"]) && guest_local_host(url.host))
+    bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+    if (allowed && main_frame && !self.run.localTarget && web && guest_local_host(url.host))
+        allowed = false;
+    // Links, redirects and scripts move the page by themselves: away from the
+    // host the command was approved for, the destination needs the consent a
+    // preview of it would (preview.local or preview.remote) already given, as
+    // termios web requires. Nothing is asked here.
+    if (allowed && main_frame && web && ![self onApprovedHost:url] &&
+            !guest_policy_preview_navigation_allowed(url.absoluteString.UTF8String))
         allowed = false;
     if (!allowed && self.run.blocked.count < 20)
         [self.run.blocked addObject:url.absoluteString.length > 200 ?
                 [url.absoluteString substringToIndex:200] : url.absoluteString ?: @""];
-    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel);
 }
 
 // window.open and target=_blank load in the same view (subject to the
@@ -310,6 +337,13 @@ static NSString *const console_script =
     if (self.closing)
         return;
     if (self.run.script == nil || self.run.error != nil) {
+        [self takeSnapshot];
+        return;
+    }
+    // Never in a page from a site the preview was not allowed to show.
+    if (![self pageApproved]) {
+        self.run.evaluated = YES;
+        self.run.resultError = @"the page is not on an approved site; the script did not run";
         [self takeSnapshot];
         return;
     }
@@ -586,7 +620,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
         decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     bool first = !self.loaded;
     self.loaded = YES;
-    decisionHandler(first ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(first ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration

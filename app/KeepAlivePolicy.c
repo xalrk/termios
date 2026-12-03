@@ -247,3 +247,7 @@ const char *keepalive_identifier_with_suffix(const char *suffix, const char *con
     }
     return NULL;
 }
+
+bool keepalive_guest_may_set_persist(bool on, bool keepalive_always) {
+    return !on || keepalive_always;
+}

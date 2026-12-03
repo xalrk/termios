@@ -492,10 +492,11 @@ bus has no second way to the clipboard's contents. It adds change notices:
 A notice tells a program that something was copied and whether it is text, as
 `termios clipboard types` does, so it needs `clipboard.read`, the capability
 `termios clipboard get` asks for. The channel stays open, so it needs a
-standing grant: "Allow for This Session" at the default level, or `always`.
+standing grant: "Allow All Programs for Now" at the default level, or `always`.
 At `ask`, or after "Allow Once", the channel is refused. Before each notice
-the grant is checked again; once it is gone (the session cleared, the level
-lowered, safe mode on) the channel ends with `denied`.
+the grant is checked again; once it is gone (Termios went to the background,
+15 minutes passed without a clipboard read under it, the session was cleared,
+the level lowered, safe mode on) the channel ends with `denied`.
 
 Change detection reads only the change count, which shows no paste prompt.
 Changes made by other apps are noticed within a second while Termios is
@@ -821,8 +822,8 @@ for the device and a passcode set:
     passcode message. Inside a container app (LiveContainer):
     `termios ssh-key create` refuses with the Keychain message.
 12. `termios bus listen clipboard changes`: the prompt for `clipboard.read`;
-    "Allow Once" ends the channel with `denied`, "Allow for This Session"
-    keeps it. Copy text in another app: one event within a second of
+    "Allow Once" ends the channel with `denied`, "Allow All Programs for Now"
+    keeps it until Termios goes to the background. Copy text in another app: one event within a second of
     returning to Termios. Then set "Read the clipboard" to Off in the
     permission settings: the channel ends with `denied`.
 13. Reinstall Termios under another signing team: `termios ssh-key list` is

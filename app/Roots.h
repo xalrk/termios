@@ -27,6 +27,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)exportRootNamed:(NSString *)name toArchive:(NSURL *)archive error:(NSError **)error progressReporter:(id<ProgressReporter> _Nullable)progress;
 - (BOOL)destroyRootNamed:(NSString *)name error:(NSError **)error;
 - (BOOL)renameRoot:(NSString *)name toName:(NSString *)newName error:(NSError **)error;
+// Applies "Include Linux Files in Device Backups" (RootsBackup.h) to the
+// roots folder and every root in it.
+- (void)applyBackupSetting;
 
 @end
 

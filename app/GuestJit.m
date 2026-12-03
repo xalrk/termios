@@ -43,6 +43,7 @@
 #import "GuestJit.h"
 #import "GuestJitPure.h"
 #import "GuestPolicy.h"
+#import "GuestWebNavigation.h"
 #include "GuestJitCore.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
@@ -363,7 +364,7 @@ static void jit_forget_hashes(void);
     bool allowed = !self.loaded && main_frame && [action.request.URL.absoluteString isEqualToString:JIT_RUNNER];
     if (allowed)
         self.loaded = YES;
-    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel);
 }
 
 // Only the runner page itself is displayed; nothing becomes a download.

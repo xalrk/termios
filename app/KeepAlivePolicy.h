@@ -80,6 +80,13 @@ const char *keepalive_reason_name(enum keepalive_reason reason);
 bool keepalive_parse_thermal(const char *text, int *limit);
 const char *keepalive_thermal_name(int state);
 
+// Whether a guest command may set "persist" to on: keep-alive would then come
+// back at every later launch, so only when the keepalive permission is at
+// "always" (keepalive_always), set by the owner, and never on a grant that
+// lasts only while Termios is in the foreground. Turning it off is always
+// allowed.
+bool keepalive_guest_may_set_persist(bool on, bool keepalive_always);
+
 // --- Background task identifiers ---
 
 // True when identifier is listed in permitted, either exactly or through an

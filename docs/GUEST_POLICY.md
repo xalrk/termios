@@ -94,8 +94,16 @@ for `clipboard.read`, whatever its other flags. `termios keepalive location-data
 ## Capabilities
 
 Levels, from the most restrictive: `off`, `ask` (every time), `session` (ask
-once, then allowed until Termios quits; per target where the capability has
-targets) and `always`.
+once, then allowed for a while; per target where the capability has targets)
+and `always`.
+
+A session grant ("Allow All Programs for Now" on the prompt) covers every
+guest program, not only the one that asked. It ends when Termios goes to the
+background (including when the phone locks) or when it has not been used for
+15 minutes, whichever comes first (`GUEST_SESSION_IDLE_SECONDS` in
+`app/GuestPolicyCore.h`); the next request asks again. A check that a
+standing use is still allowed, such as the host bus clipboard notices, does
+not count as a use. The prompt says this next to the button.
 
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
 |---|---|---|---|---|---|
@@ -122,7 +130,7 @@ Any settings change that allows more than before needs a confirmation and
 then Face ID, Touch ID or the device passcode: a level raised (back from `off`
 included), an allow-list entry added or raised, a blocked entry removed, safe
 mode turned off, Test Requests turned on. Lowering or blocking needs neither.
-The prompt offers "Allow for This Session" only where the level is `session`,
+The prompt offers "Allow All Programs for Now" only where the level is `session`,
 the level at which a session grant is honoured; at `ask` it offers only
 "Allow Once".
 
@@ -150,7 +158,7 @@ subcommand's review settles them:
 | `jit` | `jit` | off | ask, session, always | `termios jit-exec`, which `termios jit` uses: JavaScript and WebAssembly the program supplies run in a hidden web view with no network ([JIT lane](JIT_LANE.md#security)) |
 
 For these, `always` on a capability whose default is not `always` needs
-authentication, and the prompt offers "Allow for this session". `ssh.sign`
+authentication, and the prompt offers "Allow All Programs for Now". `ssh.sign`
 and `ssh.key` are off until the user turns them on, which needs
 authentication like every raise, and have no `session` or `always`: every
 signature and every key change shows the prompt, and `ssh.key` also needs
@@ -270,7 +278,8 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   `\u{202E}`; runs of spaces show as one) and long text is cut in the middle.
 - **Opaque.** The backdrop hides the terminal, so nothing a program prints can
   sit next to the card and read as part of it.
-- **Buttons.** Deny, Allow Once and, where offered, Allow for This Session;
+- **Buttons.** Deny, Allow Once and, where offered, Allow All Programs for Now
+  (with a note that it covers every program and how long it lasts);
   side by side in compact height, so they never push the target out of view.
   Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
   that was under way does not deny by accident; Return never means Allow.

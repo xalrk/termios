@@ -21,6 +21,7 @@ signed like any other embedded framework. Its `Info.plist` declares:
 | `LKNativeCommands` | array of strings | Guest command names that run the program. |
 | `LKNativeEnvironment` | dictionary of strings | Optional variables set with `setenv` in the app's environment at startup. When two frameworks set the same variable, the later one in name order wins. |
 | `LKNativeGuestEnvironment` | array of strings | Optional names of variables the program reads from the guest environment the command was run with, instead of the app's. A value starting with `/` is a guest path: the program gets its host path, or no variable when it has none. |
+| `LKNativeGitExcludes` | Boolean | Optional. When true, the program gets no `XDG_CONFIG_HOME` and, as `HOME`, a directory the app makes whose only content is `.config/git/ignore`, a link to the global git excludes file the guest's own program would read. See [Git configuration](#git-configuration). |
 | `LKNativeVerbose` | Boolean | Optional. When true, each run first prints, on the command's stderr, how many pointer slots were rewritten and how many imports exist for each rebound symbol. |
 | `LKNativeRepeatable` | Boolean | Optional. When true, the program may run again in the same app session. |
 | `LKNativeFreshData` | Boolean | Optional, with `LKNativeRepeatable`. When true, each run after the first starts with the program image's writable data as it was after loading. See [Fresh data](#fresh-data). |
@@ -229,6 +230,45 @@ as Rust's directory walkers do, therefore skips guest links (unless the
 program follows links) and enters shared folders. `stat` and `lstat` are not
 rewritten: they still answer with the host's types.
 
+## Files outside the guest
+
+The program sees only the guest's root file system and its mounted folders.
+Every import that takes a path (`open`, `openat`, `stat`, `lstat`,
+`fstatat`, `opendir`, `realpath`, `readlink`, `readlinkat`, `access`,
+`faccessat`, `unlink`, `unlinkat`, `chdir`, and `fdopendir` and `fchdir`
+for descriptors) answers as if a file elsewhere did not exist: the call
+fails with `ENOENT`, whether the file exists or not. The check is made on
+the file actually reached: the file is opened without waiting and never as
+a controlling terminal, and the path of the open descriptor must lie inside
+those trees. Absolute paths, relative paths with any number of `..`, host
+links (a shared folder can hold them) and names in a directory descriptor
+are all judged this way. A name that cannot be opened is judged by its
+directory, and a last component that is a host link is reported as missing.
+Writes are opened in the checked directory without following a final link.
+`access` and `faccessat` answer only for names the program could `stat`.
+
+Other functions that take a path, or that walk or open paths inside the
+system library where the rebinding does not reach (`fopen`, `scandir`,
+`glob`, `fts_open`, `mkdir`, `rename`, `symlink`, `chmod`, `statfs`,
+`getattrlist`, the `exec` family, `posix_spawn` and others), fail with
+`EACCES` (`posix_spawn` and `posix_spawnp` return `EPERM`). `dlsym` returns
+these replacements for their names. A program image that imports one of
+these functions without the loader reaching all its pointer slots does not
+run (status 126).
+
+## Git configuration
+
+ripgrep reads git's global configuration: `core.excludesFile` from
+`$HOME/.gitconfig`, then from `${XDG_CONFIG_HOME:-$HOME/.config}/git/config`,
+and otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore`, with `~` in the
+value replaced by `$HOME`. With `LKNativeGitExcludes`, the app reads those
+files from the guest with the guest's `HOME` and `XDG_CONFIG_HOME`, works out
+the excludes file as a guest path (guest links and `..` resolve inside the
+guest, so `~/../../..` stops at `/`) and links its host path from the
+program's own `HOME`. The program reads no text the guest wrote as a host
+path. An excludes file that has no host path (on a tmpfs, for example) is
+not applied by the native program.
+
 ## Network
 
 The program opens its own sockets with the app's rights: they do not go
@@ -261,11 +301,12 @@ libraries the program loads, keep their bindings.
 | `getsectbyname`, `getsegbyname`, `getsectdata` | Search the program's image. `getsectdata` returns the unslid address, as the system function does. |
 | `_dyld_get_image_header`, `_dyld_get_image_name`, `_dyld_get_image_vmaddr_slide` | Index 0 describes the program's image. |
 | `pthread_create` | The new thread starts in the working directory of the thread that creates it. Fails with `EAGAIN` when that directory cannot be opened. Also rebound in the framework's dependent dylibs. |
-| `chdir`, `fchdir` | Change the working directory of the calling thread only; refused with `EACCES` on a thread the program did not create. Also rebound in the framework's dependent dylibs. |
+| `chdir`, `fchdir` | Change the working directory of the calling thread only; refused with `EACCES` on a thread the program did not create, and with `ENOENT` for a directory outside the guest's files. Also rebound in the framework's dependent dylibs. |
 | `isatty` | For descriptors 0 to 2, whether the guest's descriptor is a terminal (the program's own are pipes). |
 | `getenv` | Answers from the program's environment, which holds the guest's values of `LKNativeGuestEnvironment`. |
 | `read` | Notes when the program waits for its standard input (see [One at a time](#one-at-a-time)). |
 | `opendir`, `fdopendir`, `readdir`, `closedir` | Entries and their types as the guest sees them (see [Directory walks](#directory-walks)). |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `realpath`, `readlink`, `readlinkat`, `access`, `faccessat`, `unlink`, `unlinkat`, `dlsym`, and other path functions | Only the guest's files (see [Files outside the guest](#files-outside-the-guest)). Also rebound in the framework's dependent dylibs. |
 | `exit`, `_exit`, `_Exit` in dependent dylibs | End the run, as in the program's own image. |
 
 The app logs the number of pointer slots matched for each symbol, and prints
@@ -288,8 +329,8 @@ a function pointer stored in initialised data, is not rewritten.
   or `out/` in an empty tree. Write output to the working directory or name it
   by an absolute path argument.
 - Guest file ownership and permissions do not apply: the program opens host
-  files directly with the app's access, including paths outside the guest
-  root.
+  files in the guest's tree directly with the app's access (see
+  [Files outside the guest](#files-outside-the-guest) for the rest).
 - Static initialisers run during `dlopen`, before the imports are rebound.
 - The program image's imports are rebound, and in the dylibs the framework
   brings with it only `pthread_create`, `chdir`, `fchdir` and the `exit`
@@ -306,9 +347,12 @@ a function pointer stored in initialised data, is not rewritten.
   for the main thread stops, and Termios has to be restarted.
 - `atexit` handlers and static destructors do not run on `exit`.
 - Descriptors 0 to 2 are redirected for the whole process while the program
-  runs. Lines the app logs meanwhile (`NSLog` writes them to stderr, starting
-  with the date, the time and `Termios[PID:`) are taken out of the program's
-  output; other writes of the app to those descriptors reach the guest.
+  runs. Meanwhile `NSLog` writes to the system log and the app's own stderr
+  only (through Foundation's log function hook), so no line the app logs that
+  way, nor any line of a multi-line message, reaches the guest; lines that
+  still start with the date, the time and `Termios[PID:` are also taken out
+  of the program's output. Other writes of the app to those descriptors
+  (`printf` from another thread) reach the guest.
   Output written after the run by leaked threads goes to the app's own
   descriptors.
 - An interrupted program keeps running until it ends by itself (see
@@ -393,6 +437,10 @@ packages a second IPA containing it.
 | `native-probe --alloc-file MIB` | The same through one `MAP_SHARED` mapping of an unlinked file in `TMPDIR`, to compare the ceiling of file-backed memory, whose dirty pages the system can write back, with anonymous memory. |
 | `native-probe --locked-io SECONDS FILE` | Appends a line to `FILE` and calls `fsync` every second, reporting the file's data-protection class and each failed write: lock the phone meanwhile to see whether files stay writable while it is locked. |
 | `native-probe --bench SECONDS` | A fixed integer workload, reported per second with the thermal state (0 nominal to 3 critical) and low-power mode. |
+
+Its checks of files outside the guest (the app-group container, `TMPDIR`)
+find them missing or refused, as any native program does (see
+[Files outside the guest](#files-outside-the-guest)).
 
 `--json` before any of these prints each line as a JSON object,
 `{"check":"NAME","result":"TEXT"}`, which `termios selftest` collects into

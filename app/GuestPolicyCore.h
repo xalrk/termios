@@ -191,9 +191,17 @@ struct guest_bucket {
     double updated;
 };
 
+// "Allow for this session" covers every guest program and ends when the app
+// goes to the background (guest_session_end_grants) or when it has not been
+// used for GUEST_SESSION_IDLE_SECONDS, whichever comes first. A lasting grant
+// (self-test mode) ends only with guest_session_reset.
+#define GUEST_SESSION_IDLE_SECONDS (15.0 * 60.0)
+
 struct guest_session_grant {
     uint8_t capability;
+    bool lasting;
     char key[GUEST_POLICY_KEY_MAX];
+    double last_used;
 };
 
 // Requests made for one guest program by an app service (the host bus) name
@@ -245,9 +253,13 @@ struct guest_session {
 };
 
 void guest_session_reset(struct guest_session *session);
+// Whether a grant for capability and key is in force at now.
 bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
-        const char *key);
-void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key);
+        const char *key, double now);
+void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now, bool lasting);
+// Ends every grant except lasting ones: the app went to the background.
+void guest_session_end_grants(struct guest_session *session);
 
 // --- Decisions ---
 
@@ -309,7 +321,8 @@ enum guest_answer {
 const char *guest_answer_text(enum guest_answer answer);
 
 // Records the outcome: consumes a rate-limit token when allowed, adds a
-// session grant for GUEST_ANSWER_SESSION, starts a cooldown when a prompt was
+// session grant for GUEST_ANSWER_SESSION (an allowed use without a prompt
+// counts as a use of the grant in force), starts a cooldown when a prompt was
 // denied or timed out, and counts prompts. prompted is false for decisions
 // that needed no prompt (answer is ignored then).
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
@@ -359,6 +372,20 @@ enum guest_host_class guest_host_classify(const char *canonical_host);
 bool guest_scheme_hard_denied(const char *scheme);
 const char *const *guest_hard_denied_schemes(void);
 bool guest_scheme_is_web(const char *scheme);
+
+// A main-frame navigation a page starts by itself (a link, a redirect, a
+// script) in termios web or termios preview, away from the host the command
+// was approved for: about: pages are free, anything but http, https and
+// about: is refused, and a web URL needs a standing permission (never a
+// prompt) of the capability and key written to *capability and key:
+// web.local/web.remote, or with preview preview.local/preview.remote.
+enum guest_navigation {
+    GUEST_NAVIGATION_REFUSE,
+    GUEST_NAVIGATION_FREE,
+    GUEST_NAVIGATION_CHECK,
+};
+enum guest_navigation guest_navigation_needs(const char *text, bool preview, enum guest_capability *capability,
+        char *key, size_t key_size);
 
 // --- Display ---
 

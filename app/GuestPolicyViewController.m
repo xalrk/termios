@@ -542,7 +542,9 @@ static const enum guest_capability listed_capabilities[] = {
                     "Shortcuts, installer, settings, file, script and data links are never opened by link, "
                     "whatever the settings.";
         case SECTION_SESSION:
-            return @"Session permissions last until Termios quits. Test requests let termios permissions test "
+            return @"Session permissions (\u201CAllow All Programs for Now\u201D) cover every Linux program and end "
+                    "when Termios goes to the background or after 15 minutes without use. Test requests let "
+                    "termios permissions test "
                     "show a real prompt that grants nothing; they turn off when Termios quits.";
     }
     return nil;

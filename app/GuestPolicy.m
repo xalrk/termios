@@ -641,6 +641,18 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
     return allowed;
 }
 
+bool guest_policy_allowed_always(enum guest_capability capability, const char *target) {
+    char key[GUEST_POLICY_KEY_MAX];
+    if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
+        return false;
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    struct guest_decision decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(),
+            now());
+    pthread_mutex_unlock(&policy_lock);
+    return decision.verdict == GUEST_VERDICT_ALLOW && decision.reason == GUEST_REASON_ALWAYS;
+}
+
 int guest_policy_request_web_page(const char *text) {
     struct guest_url *url = malloc(sizeof(*url));
     if (url == NULL)
@@ -848,19 +860,26 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
     return allowed;
 }
 
-bool guest_policy_web_navigation_allowed(const char *text) {
-    struct guest_url *url = malloc(sizeof(*url));
-    if (url == NULL)
-        return false;
-    bool allowed = true;
-    if (text != NULL && guest_url_parse(text, url, NULL) && guest_scheme_is_web(url->scheme)) {
-        bool local = url->host_class == GUEST_HOST_LOOPBACK;
-        allowed = guest_policy_allowed_now(local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE, local ? "" : url->host);
-    } else if (text == NULL || strncmp(text, "about:", 6) != 0) {
-        allowed = false; // only http, https and about: in the main frame
+static bool navigation_allowed(const char *text, bool preview) {
+    enum guest_capability capability = GUEST_CAP_COUNT;
+    char key[GUEST_POLICY_KEY_MAX];
+    switch (guest_navigation_needs(text, preview, &capability, key, sizeof(key))) {
+        case GUEST_NAVIGATION_FREE:
+            return true;
+        case GUEST_NAVIGATION_CHECK:
+            return guest_policy_allowed_now(capability, key);
+        case GUEST_NAVIGATION_REFUSE:
+            break;
     }
-    free(url);
-    return allowed;
+    return false; // only http, https and about: in the main frame
+}
+
+bool guest_policy_web_navigation_allowed(const char *text) {
+    return navigation_allowed(text, false);
+}
+
+bool guest_policy_preview_navigation_allowed(const char *text) {
+    return navigation_allowed(text, true);
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {
@@ -955,6 +974,15 @@ void guest_policy_clear_session(void) {
     pthread_mutex_unlock(&policy_lock);
 }
 
+void guest_policy_end_session_grants(void) {
+    pthread_mutex_lock(&policy_lock);
+    guest_session_end_grants(&session);
+    pthread_mutex_unlock(&policy_lock);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:GuestPolicyChangedNotification object:nil];
+    });
+}
+
 bool guest_policy_self_test_grant(enum guest_capability capability, const char *target) {
     const struct guest_capability_info *info = guest_capability_get(capability);
     char key[GUEST_POLICY_KEY_MAX];
@@ -962,7 +990,7 @@ bool guest_policy_self_test_grant(enum guest_capability capability, const char *
         return false;
     pthread_mutex_lock(&policy_lock);
     ensure_loaded_locked();
-    guest_session_add_grant(&session, capability, key);
+    guest_session_add_grant(&session, capability, key, now(), true);
     pthread_mutex_unlock(&policy_lock);
     NSLog(@"guest policy: self-test mode granted %s%s%s until Termios quits", info->id, key[0] != '\0' ? " " : "",
             key);
@@ -1088,6 +1116,12 @@ void guest_policy_init(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil
                                                      queue:nil usingBlock:^(NSNotification *note) {
         guest_policy_reload_if_unreadable();
+    }];
+    // "Allow for This Session" lasts while Termios stays in the foreground
+    // (and is used at least every GUEST_SESSION_IDLE_SECONDS).
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil
+                                                     queue:nil usingBlock:^(NSNotification *note) {
+        guest_policy_end_session_grants();
     }];
 #endif
 }

@@ -299,7 +299,7 @@ The Settings button on the key bar, or ⌘, opens Settings:
 | External Keyboard | Option and backtick mapping, Control-Space, hiding the key bar. |
 | Terminal | Key Bar, Restore Screens, Confirm Multi-line Paste, Programs Can Read Clipboard, WebGL Renderer, Inline Images (sixel and iTerm2 images), Notify on Bell. |
 | Keep Screen Turned On | Stops the screen dimming while Termios is in front. |
-| Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts. |
+| Filesystems | The Linux systems installed in the app: import, export, rename, choose which one starts, and whether they go into device backups (off by default). |
 | Mounts | Folders from the Files app; see [Files in and out](files.md). |
 | Permissions | What Linux programs may do; see [Permissions and safe mode](permissions.md). |
 | Reset Rootfs | Replaces the Linux system with a fresh copy, after asking; everything in it is lost. |

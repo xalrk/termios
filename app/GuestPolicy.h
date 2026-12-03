@@ -82,6 +82,8 @@ int guest_policy_request_web_page(const char *url);
 // asking. http and https need web.local or web.remote allowed now; about:
 // pages pass; anything else is refused. Asks nothing.
 bool guest_policy_web_navigation_allowed(const char *url);
+// The same for termios preview, with preview.local and preview.remote.
+bool guest_policy_preview_navigation_allowed(const char *url);
 // Whether termios download may follow a redirect from the URL it was
 // approved for to another: http or https, and the same host or a host the
 // download capability allows now without a prompt. Asks nothing.
@@ -89,6 +91,9 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);
+// Whether the capability is allowed for target at "always" (by its level or
+// an allow-list entry), not merely by a session grant. Asks nothing.
+bool guest_policy_allowed_always(enum guest_capability capability, const char *target);
 
 // Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
 int guest_policy_device_open(enum guest_capability capability);
@@ -175,6 +180,10 @@ const char *guest_policy_storage_description(void);
 void guest_policy_reload_if_unreadable(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);
+// Ends the "Allow for This Session" grants (not those of self-test mode), as
+// when the app goes to the background, and posts
+// GuestPolicyChangedNotification so standing uses end too.
+void guest_policy_end_session_grants(void);
 // Self-test mode only (app/SelfTest.m, which a launch argument turns on):
 // adds the session grant that "Allow for This Session" would add, for the
 // unattended run. Like that grant it counts only where the level is session,

@@ -457,6 +457,19 @@ token="selftest-$$-$(date +%s)"
 check clipboard-write 0 20 sh -c "printf '%s' '$token' > /dev/clipboard"
 check clipboard-read 0 20 cat /dev/clipboard
 expect clipboard-roundtrip clipboard-read "^$token\$" "read back what was written"
+# A write-only descriptor needs only clipboard.write: it must not learn the
+# clipboard's length (or its text), and closing it unwritten changes nothing.
+if command -v python3 >/dev/null 2>&1; then
+    check clipboard-writeonly 0 20 python3 -c 'import os
+fd = os.open("/dev/clipboard", os.O_WRONLY | os.O_APPEND)
+print(os.lseek(fd, 0, os.SEEK_END))
+os.close(fd)'
+    expect clipboard-writeonly-length clipboard-writeonly '^0$' "write-only: length 0, not the clipboard's"
+    check clipboard-after-writeonly 0 20 cat /dev/clipboard
+    expect clipboard-writeonly-kept clipboard-after-writeonly "^$token\$" "the clipboard is unchanged"
+else
+    result SKIP clipboard-writeonly "needs python3"
+fi
 
 check open-unsupported-scheme 2 20 termios open foo:bar
 check open-javascript 2 20 termios open -a 'javascript:alert(1)'
@@ -773,6 +786,58 @@ else
             rm -rf /mnt/Termios/rg-selftest
         else
             result SKIP rg-same-shared "/mnt/Termios is not mounted"
+        fi
+        # Files outside the guest's: native rg finds them missing, as the
+        # guest's rg does. The root's database (meta.db) lies on the host one
+        # level above the guest's /, so "../" once per component of a guest
+        # directory and once more reaches it there, and stops at / in the
+        # guest. Routes: a global git excludes file named through "~" (HOME)
+        # and by a relative path, and a host link in a shared folder.
+        dots() { _d=; _i=0; while [ "$_i" -lt "$1" ]; do _d="$_d../"; _i=$((_i + 1)); done; printf %s "$_d"; }
+        depth() { printf '%s' "$1" | tr -cd / | wc -c; }
+        H=$WORK/rghome
+        mkdir -p "$H"
+        _home=$HOME
+        export HOME="$H"
+        printf '[core]\n\texcludesFile = ~/%smeta.db\n' "$(dots $(($(depth "$H") + 1)))" >"$H/.gitconfig"
+        run rg-outside-home 60 rg --debug --sort path needle
+        if grep -q 'opened gitignore file: .*meta\.db' "$LOGS/rg-outside-home.out"; then
+            result FAIL rg-outside-home "an excludes file above the root (through ~) was opened"
+        else
+            result PASS rg-outside-home "an excludes file above the root (through ~) stays missing"
+        fi
+        rg_same outside-home --sort path needle
+        printf '[core]\n\texcludesFile = %smeta.db\n' "$(dots $(($(depth "$T") + 1)))" >"$H/.gitconfig"
+        run rg-outside-rel 60 rg --debug --sort path needle
+        if grep -q 'opened gitignore file: .*meta\.db' "$LOGS/rg-outside-rel.out"; then
+            result FAIL rg-outside-rel "an excludes file above the root (relative) was opened"
+        else
+            result PASS rg-outside-rel "an excludes file above the root (relative) stays missing"
+        fi
+        rg_same outside-rel --sort path needle
+        export HOME="$_home"
+        rm -rf "$H"
+        # A link in the shared folder that leads out of it. "ln -s" from the
+        # guest stores a guest link there as a small regular host file holding
+        # the target's text (fs/fake.c fakefs_symlink), not a host link, so
+        # native rg reads that text as the ignore file and nothing else: every
+        # ignore file it opens must be inside the folder. Host links (made by
+        # other apps) are checked by tests/policy/native-contain.c.
+        if [ -d /mnt/Termios ] && mkdir -p /mnt/Termios/rg-outside 2>/dev/null; then
+            printf 'needle outside\n' >/mnt/Termios/rg-outside/f.txt
+            ln -sf ../../Library /mnt/Termios/rg-outside/.ignore
+            run rg-outside-link 60 rg --debug --sort path needle /mnt/Termios/rg-outside
+            if grep 'opened gitignore file: ' "$LOGS/rg-outside-link.out" |
+                    grep -qv 'opened gitignore file: /mnt/Termios/'; then
+                result FAIL rg-outside-link "an ignore file outside the shared folder was opened"
+                grep 'opened gitignore file: ' "$LOGS/rg-outside-link.out" | head -n 5 | sed 's/^/    | /'
+            else
+                result PASS rg-outside-link "ignore files opened only inside the shared folder"
+            fi
+            rg_same outside-link --sort path needle /mnt/Termios/rg-outside
+            rm -rf /mnt/Termios/rg-outside
+        else
+            result SKIP rg-outside-link "/mnt/Termios is not mounted"
         fi
         # Options the native build does not have, and a configuration file:
         # the guest's own rg runs, so the output is the guest's.

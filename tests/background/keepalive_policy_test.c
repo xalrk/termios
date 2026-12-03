@@ -206,6 +206,15 @@ static void test_thermal(void) {
     CHECK(strcmp(keepalive_thermal_name(KEEPALIVE_THERMAL_SERIOUS), "serious") == 0);
 }
 
+// set persist on from the guest needs keepalive at always: a session
+// grant must not make keep-alive come back at every launch.
+static void test_guest_persist(void) {
+    CHECK(keepalive_guest_may_set_persist(true, true));
+    CHECK(!keepalive_guest_may_set_persist(true, false));
+    CHECK(keepalive_guest_may_set_persist(false, false));
+    CHECK(keepalive_guest_may_set_persist(false, true));
+}
+
 static void test_disabled(void) {
     struct keepalive_decision decision;
     struct keepalive_conditions conditions = normal();
@@ -343,6 +352,7 @@ int main(void) {
     test_disabled();
     test_mode_text();
     test_identifiers();
+    test_guest_persist();
     if (failures != 0) {
         fprintf(stderr, "keep-alive policy: %d failures\n", failures);
         return 1;
