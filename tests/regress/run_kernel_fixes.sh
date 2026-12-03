@@ -221,6 +221,10 @@ check regress_user_range 'user-range: 0 failure(s)'
 build regress_dev_numbers
 LANES='guest guest-fakefs' check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 
+# Device nodes on a nodev mount do not open (guest root only).
+build regress_mount_nodev
+LANES='guest guest-fakefs' check regress_mount_nodev 'mount-nodev: 0 failure(s)'
+
 # A descriptor closed or a directory changed by one thread while another
 # uses it: the call in progress keeps the open file.
 build regress_fd_close_race
