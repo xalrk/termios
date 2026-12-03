@@ -1,0 +1,147 @@
+name: Keep tests
+
+# termios keep (tools/keep, docs/KEEP.md): unit tests against a tmux stub
+# under dash and busybox sh, then the end-to-end test on an AArch64 Linux
+# runner with the command-line runtime, the pinned Alpine fakefs and real
+# tmux: the guest boots /sbin/init and is stopped by killing the runtime, as
+# iOS ends the app.
+
+on:
+  workflow_dispatch:
+    inputs:
+      emulator_ref:
+        description: Build the runtime from this ref instead (tests stay from the triggering commit)
+        required: false
+        default: ''
+  push:
+    branches:
+      - work/keep-alive
+      - integration
+    paths:
+      - 'tools/keep/**'
+      - 'app/RootfsPatch.bundle/files/usr/local/bin/termios-keep'
+      - '.github/workflows/keep-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Keep script (unit)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dash busybox shellcheck
+
+      - name: Syntax and ShellCheck
+        run: |
+          for f in tools/keep/termios-keep tools/keep/tests/unit.sh; do
+            dash -n "$f"
+          done
+          python3 -m py_compile tools/keep/tests/e2e.py
+          shellcheck -s sh -S warning -e SC3043 tools/keep/termios-keep
+
+      - name: App overlay copy matches tools/keep
+        run: |
+          cmp tools/keep/termios-keep app/RootfsPatch.bundle/files/usr/local/bin/termios-keep
+          grep -q '<string>/usr/local/bin/termios-keep</string>' app/RootfsPatch.bundle/manifest.plist
+
+      - name: Unit tests
+        run: |
+          sh tools/keep/tests/unit.sh dash
+          sh tools/keep/tests/unit.sh 'busybox sh'
+
+  e2e:
+    name: Keep end to end (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      CC: clang
+      WORK: ${{ github.workspace }}/keep-work
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out runtime sources
+        if: ${{ inputs.emulator_ref != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.emulator_ref }}
+          path: emulator
+
+      - name: Select runtime sources
+        run: |
+          if [ -d emulator ]; then src="$PWD/emulator"; else src="$PWD"; fi
+          echo "EMU=$src" >> "$GITHUB_ENV"
+          git -C "$src" log -1 --format='Runtime sources: %H %s'
+
+      - name: Initialise submodules
+        run: git -C "$EMU" submodule update --init --recursive
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file tar curl libsqlite3-dev libarchive-dev
+          clang --version | head -1
+
+      - name: Build
+        run: make -C "$EMU" build-arm64-linux
+
+      - name: Create Alpine fakefs
+        run: |
+          set -eu
+          cfg=app/GuestARM64.xcconfig
+          url="https://$(sed -n 's/^ROOTFS_URL = //p' "$cfg")"
+          sum=$(sed -n 's/^ROOTFS_SHA256 = //p' "$cfg")
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "$url"
+          echo "$sum  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          "$EMU/build-arm64-linux/tools/fakefsify" "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
+
+      - name: End-to-end checks
+        timeout-minutes: 45
+        run: |
+          ISH="$EMU/build-arm64-linux/ish" FAKEFS="$RUNNER_TEMP/fakefs" \
+            python3 -I tools/keep/tests/e2e.py
+
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo '## termios keep'
+            echo
+            echo "Runtime: \`$(git -C "$EMU" rev-parse HEAD)\`"
+            echo
+            echo '| Check | Result | Detail |'
+            echo '|---|---|---|'
+            if [ -f "$WORK/results.tsv" ]; then
+              awk -F'\t' '{r = $2; if (r == "fails") r = "**fails**"; printf "| `%s` | %s | %s |\n", $1, r, $3}' \
+                "$WORK/results.tsv"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keep-logs
+          path: |
+            keep-work/logs
+            keep-work/results.tsv
+          if-no-files-found: ignore
+          retention-days: 14

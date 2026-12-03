@@ -115,6 +115,9 @@ out.
 - The SSH connection is not what keeps work alive: tmux, screen or
   `termios session` is. A program inside one keeps its state across a
   dropped connection, and `tmux attach` shows it again.
+- Closing Termios ends tmux too. `termios keep` records what a long-lived
+  program was running and where, and starts it again with its own resume
+  option at the next visit ([Kept programs](KEEP.md)).
 - Closing Termios from the app switcher ends every guest program.
 
 ## Security
