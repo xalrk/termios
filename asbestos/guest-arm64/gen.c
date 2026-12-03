@@ -4670,7 +4670,7 @@ extern void gadget_simdx_fp_elem(void);
     X(fmulx_s) X(fcmeq_s) X(fcmge_s) X(fcmgt_s) X(facge_s) X(facgt_s) X(frecps_s) X(frsqrts_s) \
     X(fmaxnmp_v) X(fminnmp_v) \
     X(sqdmull_s) X(sqdmull_v) X(sqdmull_e) X(sqdmlal_s) X(sqdmlal_v) X(sqdmlal_e) \
-    X(sqdmlsl_s) X(sqdmlsl_v) X(sqdmlsl_e) X(sqdmulh_e) X(sqrdmulh_e) X(fmulx_ve) \
+    X(sqdmlsl_s) X(sqdmlsl_v) X(sqdmlsl_e) X(sqdmulh_e) X(sqrdmulh_e) X(fmulx_se) X(fmulx_ve) \
     X(sqshl_vi) X(uqshl_vi) X(sqshlu_vi) X(sqshl_si) X(uqshl_si) X(sqshlu_si) \
     X(sqshrn_si) X(sqrshrn_si) X(uqshrn_si) X(uqrshrn_si) X(sqshrun_si) X(sqrshrun_si) \
     X(sli_d) X(sri_d) X(srshr_d) X(urshr_d) X(srsra_d) X(ursra_d) X(ushr_d64) X(usra_d64)
@@ -4824,12 +4824,14 @@ static int gen_simd_extra(struct gen_state *state, uint32_t insn) {
         } else {
             return 0;
         }
-        if (!scalar_elem) {                           // FMULX (vector, by element)
-            if (size < 2 || (size == 3 && !Q)) return 0;
-            gen_simdx_elem(state, gadget_simdx_fp_elem, simdx_fmulx_ve, sz * 2 + Q, rd, rn, erm, size, index);
+        if (!scalar_elem || (U && opcode == 0x9)) {   // FMULX (by element)
+            if (size < 2 || (!scalar_elem && size == 3 && !Q)) return 0;
+            if (scalar_elem)
+                gen_simdx_elem(state, gadget_simdx_fp_elem, simdx_fmulx_se, sz, rd, rn, erm, size, index);
+            else
+                gen_simdx_elem(state, gadget_simdx_fp_elem, simdx_fmulx_ve, sz * 2 + Q, rd, rn, erm, size, index);
             return 1;
         }
-        // Scalar FMULX by element has its own gadget further down.
         if (U || size == 3) return 0;
         const char *t;
         if (opcode == 0x3) t = simdx_sqdmlal_e;

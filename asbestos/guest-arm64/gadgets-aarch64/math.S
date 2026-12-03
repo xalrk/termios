@@ -16287,7 +16287,11 @@ sx_group sqdmulh_e
 sx_group sqrdmulh_e
     sx sqrdmulh h0, h1, v2.h[0]
     sx sqrdmulh s0, s1, v2.s[0]
-// FMULX by element: vector 2S, 4S, 2D (index sz*2+Q, 1D slot reserved)
+// FMULX by element: scalar S, D (index sz); vector 2S, 4S, 2D (index
+// sz*2+Q, 1D slot reserved)
+sx_group fmulx_se
+    sx fmulx s0, s1, v2.s[0]
+    sx fmulx d0, d1, v2.d[0]
 sx_group fmulx_ve
     sx fmulx v0.2s, v1.2s, v2.s[0]
     sx fmulx v0.4s, v1.4s, v2.s[0]
