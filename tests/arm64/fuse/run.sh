@@ -106,6 +106,15 @@ stage_proto() {
     done < "$OUT/proto-guest.set"
     grep '^info ' "$OUT/proto-native.log" | sed 's/^info /native /' | while read -r l; do record proto "${l%%:*}" info "${l#*: }"; done
     grep '^info ' "$OUT/proto-guest.log" | sed 's/^info /guest /' | while read -r l; do record proto "${l%%:*}" info "${l#*: }"; done
+    # one descriptor used by several threads at once (clone, readdir)
+    sudo timeout -k 5 300 "$OUT/fusetest" races /tmp/fusetest-native-r /tmp/fusetest-native-r2 > "$OUT/races-native.log" 2>&1
+    record proto races-native info "exit $? $(tail -n 1 "$OUT/races-native.log")"
+    GUEST_TIMEOUT=600 guest /tmp/fusetest races /mnt/fusetest-r /mnt/fusetest-r2 > "$OUT/races-guest.log" 2>&1
+    local races_rc=$?
+    cat "$OUT/races-guest.log"
+    grep -E '^(ok|FAIL) ' "$OUT/races-guest.log" | while read -r st name rest; do
+        record proto "$name" "$([ "$st" = ok ] && echo ok || echo fail)" "guest ${rest#: }"
+    done
     # request timeout (emulator only: Linux configures it differently)
     ISH_FUSE_REQUEST_TIMEOUT=2 guest /tmp/fusetest abort-timeout /mnt/fusetest-timeout > "$OUT/timeout-guest.log" 2>&1
     local timeout_rc=$?
@@ -116,7 +125,7 @@ stage_proto() {
     if ! diff "$OUT/proto-native.set" "$OUT/proto-guest.set"; then
         echo "native and guest results differ"
     fi
-    [ "$native_rc" = 0 ] && [ "$guest_rc" = 0 ] && [ "$timeout_rc" = 0 ]
+    [ "$native_rc" = 0 ] && [ "$guest_rc" = 0 ] && [ "$timeout_rc" = 0 ] && [ "$races_rc" = 0 ]
 }
 
 stage_bench() {
