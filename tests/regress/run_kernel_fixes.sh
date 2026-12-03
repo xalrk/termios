@@ -226,6 +226,10 @@ LANES='guest guest-fakefs' check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 build regress_fd_close_race
 LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 
+# setfsuid and setfsgid return the previous id, quietly (tmux calls them).
+build regress_setfsuid
+CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
+
 build regress_statx_cwd
 check regress_statx_cwd 'statx-cwd: 0 failure(s)'
 
