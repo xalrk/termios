@@ -1079,7 +1079,7 @@ NSDictionary *guest_policy_status(void) {
 // Guest programs may not mount host folders with "mount -t real": the app
 // never reads back anything from a folder the guest can write, and it reads
 // Documents/themes at launch, so even Documents stays out. Folders reach the
-// guest only through the Files picker (mount -t ios, termios files), where
+// guest only through the Files picker (the Mounts screen, termios files), where
 // the user chooses them.
 static int realfs_mount_policy(const char *host_path) {
     @autoreleasepool {

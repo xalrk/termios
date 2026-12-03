@@ -434,8 +434,7 @@ Files app are the ways to work on guest files from other apps.
 
 ## mount -t ios
 
-The older `mount -t ios SOURCE POINT` command also presents a folder picker
-and mounts the result at `POINT`. Every file operation on such a mount goes
-through iOS file coordination, which lets file providers fetch files on demand
-but makes each operation much slower. Use mounts from the Files app, described
-above, for regular work.
+The older `mount -t ios SOURCE POINT` and `mount -t ios-unsafe` commands are
+refused with `EPERM` when a guest program runs them: they presented a folder
+picker that did not say which program had asked. Mount folders from the Mounts
+screen, described above.

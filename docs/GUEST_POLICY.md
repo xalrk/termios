@@ -464,7 +464,7 @@ refuse every `mount -t real` from a guest program with `EPERM`, logged in the
 activity list, including the app's Documents folder, which reaches the guest
 only as the shared folder at `/mnt/Termios`. The check runs on the directory actually
 opened, after symbolic links and `..` are resolved. Folders reach the guest
-only through the Files picker (`mount -t ios`, `termios files --in-place`),
+only through the Files picker (the Mounts screen, `termios files --in-place`),
 where the user chooses them. The command-line build sets no policy and mounts
 any directory as before.
 
@@ -572,7 +572,7 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   that names the right host can still serve a phishing flow, such as a
   device-code sign-in started by someone else.
 - Process names in prompts and the log are chosen by the programs.
-- On realfs mounts (`/run/termios`, folders picked with `mount -t ios`) the
+- On realfs mounts (`/run/termios`, folders restored from older `ios` mounts) the
   host never follows a symbolic link: every path is opened one directory at a
   time with `O_NOFOLLOW`, so a link swapped in after the guest resolved the
   path fails with `ELOOP` (tested in

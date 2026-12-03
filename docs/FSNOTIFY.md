@@ -156,8 +156,8 @@ of one emulator instance together.
 
 Guest operations pass through the emulated VFS, so they are reported exactly.
 Changes made by other host processes to host-backed directories (fakefs bind
-mounts such as Files folders mounted from the Mounts screen, `mount -t ios`
-mounts and realfs mounts) need a host watcher: a backend. Without one, only
+mounts such as Files folders mounted from the Mounts screen, and realfs
+mounts) need a host watcher: a backend. Without one, only
 guest changes are reported.
 
 ### What the core does for every backend

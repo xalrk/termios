@@ -237,7 +237,7 @@
 
 - (void)confirmResetMounts {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset Mounts"
-                                                                   message:@"This removes every folder mounted from the Files app, and forgets the mount -t ios mounts. The files in those folders are not changed."
+                                                                   message:@"This removes every folder mounted from the Files app. The files in those folders are not changed."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Remove All"
@@ -246,7 +246,7 @@
 #if !ISH_LINUX
         iosfs_clear_all_bookmarks();
         [self showAlertWithTitle:@"Mounts Removed"
-                         message:@"The folders mounted from the Files app were removed, and mount -t ios mounts are not restored at the next launch."];
+                         message:@"The folders mounted from the Files app were removed and are not restored at the next launch."];
 #endif
     }]];
     [self presentViewController:alert animated:YES completion:nil];
