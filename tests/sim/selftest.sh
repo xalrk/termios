@@ -1316,6 +1316,83 @@ expect jit-off-denied jit-off 'denied by policy \(jit' "the denial names the jit
 assert jit-off-no-response "no response file" test ! -e "$WORK/jit.resp"
 
 # ---------------------------------------------------------------------------
+stage listen "servers listen on this phone only while net.listen is off (the default)"
+
+check listen-permission-off 0 20 sh -c "termios permissions | tr -d ' \\n\\t' | grep -q '\"net.listen\":{[^}]*\"level\":\"off\"'"
+# termios serve -a is refused before it listens, with the way to turn it on.
+check listen-serve-all 5 20 termios serve -a -p 18473 "$WWW"
+expect listen-serve-all-says listen-serve-all 'net\.listen' "the refusal names the permission"
+if command -v python3 >/dev/null 2>&1; then
+    # A wildcard bind ends up on 127.0.0.1 (getsockname says so) and answers
+    # there; a bind to an address that is not loopback fails with EACCES
+    # (13); with the permission on, 192.0.2.1 would fail with EADDRNOTAVAIL.
+    run listen-python 30 python3 -c '
+import errno, socket
+s = socket.socket()
+s.bind(("0.0.0.0", 0))
+s.listen(4)
+host, port = s.getsockname()
+print("wildcard bound to", host, port)
+c = socket.create_connection(("127.0.0.1", port), timeout=5)
+print("loopback connect ok")
+c.close()
+v6 = socket.socket(socket.AF_INET6)
+v6.bind(("::", 0))
+v6.listen(4)
+print("dual-stack bound to", v6.getsockname()[0])
+c = socket.create_connection(("127.0.0.1", v6.getsockname()[1]), timeout=5)
+print("dual-stack loopback connect ok")
+c.close()
+try:
+    socket.socket().bind(("192.0.2.1", 0))
+    print("specific bind errno 0")
+except OSError as e:
+    print("specific bind errno", e.errno)
+try:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.connect(("192.0.2.1", 9))
+    lan = probe.getsockname()[0]
+except OSError:
+    lan = None
+if lan and not lan.startswith("127."):
+    try:
+        socket.socket().bind((lan, 0))
+        print("lan bind errno 0")
+    except OSError as e:
+        print("lan bind errno", e.errno)
+    try:
+        socket.create_connection((lan, port), timeout=3).close()
+        print("lan connect reached the server")
+    except OSError as e:
+        print("lan connect refused", e.errno)
+else:
+    print("no network address")
+'
+    show listen-python 20
+    expect listen-wildcard-on-loopback listen-python '^wildcard bound to 127\.0\.0\.1 ' "getsockname reports 127.0.0.1"
+    expect listen-wildcard-answers listen-python '^loopback connect ok$' "reachable on 127.0.0.1"
+    expect listen-dual-stack listen-python '^dual-stack loopback connect ok$' ":: answers on 127.0.0.1"
+    expect listen-specific-refused listen-python '^specific bind errno 13$' "bind to 192.0.2.1 fails with EACCES"
+    if grep -q '^lan bind' "$LOGS/listen-python.out"; then
+        expect listen-lan-bind-refused listen-python '^lan bind errno 13$' "bind to the network address fails with EACCES"
+        expect listen-lan-unreachable listen-python '^lan connect refused' "the server is not reachable at the network address"
+    else
+        result SKIP listen-lan "no network address"
+    fi
+else
+    # BusyBox httpd: a wildcard port answers on 127.0.0.1; an address that
+    # is not loopback cannot be bound.
+    busybox httpd -f -p 18474 -h "$WWW" >"$LOGS/listen-httpd.out" 2>&1 &
+    httpd=$!
+    sleep 2
+    check listen-wildcard-answers 0 20 wget -q -O /dev/null http://127.0.0.1:18474/
+    kill "$httpd" 2>/dev/null
+    check listen-specific-refused 1 20 busybox httpd -f -p 192.0.2.1:18475 -h "$WWW"
+    expect listen-specific-eacces listen-specific-refused 'Permission denied' "bind fails with EACCES"
+fi
+check listen-dmesg 0 20 sh -c 'dmesg | grep -q "NETPOLICY .*net.listen"'
+
+# ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
 # A command with 60,000 arguments is refused with exit 2. If the app ends
