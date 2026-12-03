@@ -259,7 +259,12 @@ HTTP on `127.0.0.1:PORT` (default 8000) until interrupted, so a page can be
 shown with `termios preview` or tested with `termios web` without installing
 a web server package. It prints one JSON line with `serving`, `url` and
 `all_interfaces` once it listens. `-a` listens on all interfaces instead,
-which makes the files reachable from other devices on the network.
+which makes the files reachable from other devices on the network. It needs
+**Allow servers on the local network** (`net.listen`) in Settings >
+Permissions, off by default: while that is off, `-a` stops before listening
+with exit status 5 and one line naming the setting and `termios permissions
+open`. Without `-a` nothing changes
+([Servers on the network](../GUEST_POLICY.md#servers-on-the-network)).
 
 It answers `GET` and `HEAD` only, maps a path ending in `/` or naming a
 directory to its `index.html`, refuses paths containing `..`, sets the content
