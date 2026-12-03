@@ -32,9 +32,9 @@
     <array>
         <string>TERM</string>
         <string>NO_COLOR</string>
-        <string>HOME</string>
-        <string>XDG_CONFIG_HOME</string>
     </array>
+    <key>LKNativeGitExcludes</key>
+    <true/>
     <key>LKNativePathArguments</key>
     <dict>
         <key>Options</key>
