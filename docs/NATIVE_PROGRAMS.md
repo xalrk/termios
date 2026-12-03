@@ -306,7 +306,10 @@ a function pointer stored in initialised data, is not rewritten.
   for the main thread stops, and Termios has to be restarted.
 - `atexit` handlers and static destructors do not run on `exit`.
 - Descriptors 0 to 2 are redirected for the whole process while the program
-  runs. Output written after the run by leaked threads goes to the app's own
+  runs. Lines the app logs meanwhile (`NSLog` writes them to stderr, starting
+  with the date, the time and `Termios[PID:`) are taken out of the program's
+  output; other writes of the app to those descriptors reach the guest.
+  Output written after the run by leaked threads goes to the app's own
   descriptors.
 - An interrupted program keeps running until it ends by itself (see
   [Interrupting a program](#interrupting-a-program)); one that never ends

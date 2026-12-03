@@ -354,6 +354,59 @@ int main(void) {
         check("held text at the end",   strcmp(out, "x /ho") == 0, true);
     }
 
+    // The app's own log lines taken out of a program's output.
+    {
+        const char *tag = "Termios[42:";
+        const char *log = "2026-12-03 03:45:14.491 Termios[42:777] guest process pid 9 exited with code 0\n";
+        char want[512], in[512], buf[512];
+        struct {
+            const char *label, *before, *after;
+        } cases[] = {
+            {"log line alone",          "", ""},
+            {"between lines",           "a.txt:1:x\n", "b.txt:2:y\n"},
+            {"inside a line",           "a.txt:1:", "x\n"},
+        };
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            snprintf(in, sizeof(in), "%s%s%s", cases[c].before, log, cases[c].after);
+            snprintf(want, sizeof(want), "%s%s", cases[c].before, cases[c].after);
+            // Whole, and fed one byte at a time.
+            size_t n = strlen(in);
+            memcpy(buf, in, n);
+            size_t held = native_offload_drop_log(tag, buf, &n, false, 2048);
+            buf[n - held] = '\0';
+            check(cases[c].label, held == 0 && strcmp(buf, want) == 0, true);
+            char out[512] = {0}, pending[512];
+            size_t out_n = 0, pend = 0;
+            for (size_t i = 0; in[i]; i++) {
+                pending[pend++] = in[i];
+                size_t kept = pend;
+                size_t h = native_offload_drop_log(tag, pending, &kept, false, 2048);
+                memcpy(out + out_n, pending, kept - h);
+                out_n += kept - h;
+                memmove(pending, pending + kept - h, h);
+                pend = h;
+            }
+            size_t kept = pend;
+            native_offload_drop_log(tag, pending, &kept, true, 2048);
+            memcpy(out + out_n, pending, kept);
+            out[out_n + kept] = '\0';
+            if (strcmp(out, want) != 0)
+                printf("     %s, byte by byte: got [%s]\n", cases[c].label, out);
+            check("  byte by byte", strcmp(out, want) == 0, true);
+        }
+        char other[] = "2026-12-03 03:45:14.491 Termios[43:1] another app's pid\n12:34\n";
+        size_t n = strlen(other);
+        size_t held = native_offload_drop_log(tag, other, &n, false, 2048);
+        check("another pid stays",      held == 0 && n == strlen("2026-12-03 03:45:14.491 Termios[43:1] another app's pid\n12:34\n"), true);
+        char tail[] = "count 12";
+        n = strlen(tail);
+        held = native_offload_drop_log(tag, tail, &n, false, 2048);
+        check("digits at the end held", held == 2 && n == 8, true);
+        n = strlen(tail);
+        held = native_offload_drop_log(tag, tail, &n, true, 2048);
+        check("and given at the end",   held == 0 && n == 8, true);
+    }
+
     printf("\n%s\n", failures == 0 ? "✅ ALL PASSED" : "❌ FAILURES");
     return failures == 0 ? 0 : 1;
 }

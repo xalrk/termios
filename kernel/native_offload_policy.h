@@ -366,6 +366,54 @@ static inline size_t native_offload_map_output(const struct native_path_pair *pa
     return 0;
 }
 
+// --- The app's own log lines in a program's output ---
+//
+// While a native program runs, descriptors 0-2 of the whole app are its
+// pipes, so a line the app logs meanwhile (NSLog writes to stderr:
+// "2026-12-03 03:45:14.491 Termios[20354:84479] text\n") would reach the
+// guest. tag is "NAME[PID:" for the app: such lines are taken out.
+
+// Whether buf[0..n) starts with "DDDD-DD-DD DD:DD:DD.DDD " and tag: 1 when
+// it does, 0 when it does not, -1 when buf is too short to tell.
+static inline int native_offload_log_prefix(const char *buf, size_t n, const char *tag) {
+    static const char shape[] = "dddd-dd-dd dd:dd:dd.ddd ";
+    size_t shape_length = sizeof(shape) - 1, tag_length = strlen(tag);
+    for (size_t i = 0; i < shape_length + tag_length; i++) {
+        if (i >= n)
+            return -1;
+        char want = i < shape_length ? shape[i] : tag[i - shape_length];
+        bool ok = i < shape_length && want == 'd' ? buf[i] >= '0' && buf[i] <= '9' : buf[i] == want;
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}
+
+// Takes the app's log lines out of buf[0..*n), moving the rest together and
+// updating *n. Returns how many bytes at the end were held back because they
+// may start such a line (at most limit; unless final, when nothing is held).
+static inline size_t native_offload_drop_log(const char *tag, char *buf, size_t *n, bool final, size_t limit) {
+    size_t out = 0, i = 0, length = *n;
+    while (i < length) {
+        if (buf[i] >= '0' && buf[i] <= '9') {
+            int prefix = native_offload_log_prefix(buf + i, length - i, tag);
+            const char *newline = prefix == 1 ? memchr(buf + i, '\n', length - i) : NULL;
+            if (newline != NULL) {
+                i = (size_t) (newline - buf) + 1;
+                continue;
+            }
+            if (!final && (prefix == -1 || prefix == 1) && length - i <= limit) {
+                memmove(buf + out, buf + i, length - i);
+                *n = out + (length - i);
+                return length - i;
+            }
+        }
+        buf[out++] = buf[i++];
+    }
+    *n = out;
+    return 0;
+}
+
 // Characters around which programs such as ffmpeg take a string apart.
 static inline bool native_offload_text_separator(char c) {
     return c != '\0' && strchr("=:,;'\"[]()|<> \t\\@", c) != NULL;

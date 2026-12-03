@@ -832,22 +832,52 @@ static void forward_emit_piece(const char *piece, size_t length, void *data) {
         emit->broken = true;
 }
 
+#define LOG_HOLD_MAX 2048
+
+// The app's log lines are taken out first (native_offload_drop_log), then
+// host paths are shown as typed; each stage may hold back the end of what
+// was read until more output decides. Returns how many bytes at the end of
+// buf stay held.
+static size_t forward_exact_chunk(struct pipe_fwd *fwd, struct forward_emit *emit, const char *tag,
+        char *buf, size_t total, bool final, bool release_log) {
+    size_t kept = total;
+    size_t log_held = native_offload_drop_log(tag, buf, &kept, final || release_log, LOG_HOLD_MAX);
+    size_t ready = kept - log_held, map_held = 0;
+    if (fwd->pair_count == 0)
+        forward_emit_piece(buf, ready, emit);
+    else
+        map_held = native_offload_map_output(fwd->pairs, fwd->pair_count, buf, ready, final,
+                forward_emit_piece, emit);
+    size_t held = map_held + log_held;
+    memmove(buf, buf + kept - held, held);
+    return held;
+}
+
 static void forward_exact(struct pipe_fwd *fwd) {
-    // With host paths to show as typed, the end of what was read may be the
-    // start of one: up to the longest host path is held back until more
-    // output (or its end) decides.
+    // Held back at most: the longest host path, and a log line in progress.
     size_t longest = 0;
     for (unsigned k = 0; k < fwd->pair_count; k++)
         if (fwd->pairs[k].from_length > longest)
             longest = fwd->pairs[k].from_length;
     size_t held = 0;
-    static __thread char fallback[4096];
-    char *buf = malloc(4096 + longest);
-    bool owned = buf != NULL;
-    if (!owned) {
-        fwd->pair_count = 0; // shown as the program wrote it
-        buf = fallback;
+    char *buf = malloc(4096 + longest + LOG_HOLD_MAX);
+    if (buf == NULL) {
+        // Forwarded as the program wrote it.
+        char plain[4096];
+        for (;;) {
+            ssize_t n = read(fwd->pipe_rd, plain, sizeof(plain));
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) break;
+            forward_write_exact(fwd, plain, (size_t) n, &(long long) {0});
+        }
+        return;
     }
+    char tag[64];
+#ifdef __APPLE__
+    snprintf(tag, sizeof(tag), "%s[%d:", getprogname(), (int) getpid());
+#else
+    snprintf(tag, sizeof(tag), "ish[%d:", (int) getpid());
+#endif
     long long deadline = 0;
     struct forward_emit emit = {.fwd = fwd, .deadline = &deadline}; // keeps draining once broken
     for (;;) {
@@ -857,23 +887,21 @@ static void forward_exact(struct pipe_fwd *fwd) {
         struct pollfd ready = {.fd = fwd->pipe_rd, .events = POLLIN};
         int r = poll(&ready, 1, EXACT_POLL_MS);
         if (r < 0 && errno != EINTR) break;
+        if (r == 0 && held > 0) {
+            // A log line is written whole: what waited a poll interval is
+            // the program's, unless it may be a host path.
+            held = forward_exact_chunk(fwd, &emit, tag, buf, held, false, true);
+            continue;
+        }
         if (r <= 0) continue;
         ssize_t n = read(fwd->pipe_rd, buf + held, 4096);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) break;
-        size_t total = held + (size_t) n;
-        if (fwd->pair_count == 0) {
-            forward_emit_piece(buf, total, &emit);
-            continue;
-        }
-        held = native_offload_map_output(fwd->pairs, fwd->pair_count, buf, total, false,
-                forward_emit_piece, &emit);
-        memmove(buf, buf + total - held, held);
+        held = forward_exact_chunk(fwd, &emit, tag, buf, held + (size_t) n, false, false);
     }
     if (held > 0)
-        native_offload_map_output(fwd->pairs, fwd->pair_count, buf, held, true, forward_emit_piece, &emit);
-    if (owned)
-        free(buf);
+        forward_exact_chunk(fwd, &emit, tag, buf, held, true, true);
+    free(buf);
 }
 
 static void *pipe_forward_thread(void *arg) {

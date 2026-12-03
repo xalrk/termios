@@ -682,10 +682,9 @@ rg_same() {
     fi
 }
 
-# pty_run COMMAND...: runs the command with a terminal as its stdin, stdout
-# and stderr, and prints what it wrote there.
-pty_run() {
-    python3 -c 'import os, pty, sys
+# python3 -c "$PTY_RUN" COMMAND...: runs the command with a terminal as its
+# stdin, stdout and stderr, and prints what it wrote there.
+PTY_RUN='import os, pty, sys
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[1], sys.argv[1:])
@@ -700,8 +699,7 @@ while True:
     out += d
 _, st = os.waitpid(pid, 0)
 sys.stdout.buffer.write(out)
-sys.exit(os.waitstatus_to_exitcode(st))' "$@"
-}
+sys.exit(os.waitstatus_to_exitcode(st))'
 
 if [ ! -f /usr/local/bin/rg ]; then
     result SKIP rg "Rg.framework is not embedded in this build"
@@ -775,12 +773,20 @@ else
         else
             result SKIP rg-same-shared "/mnt/Termios is not mounted"
         fi
-        # Options the native build does not have: the guest's own rg runs.
+        # Options the native build does not have, and a configuration file:
+        # the guest's own rg runs, so the output is the guest's.
         rg_same follow --sort path -L needle
-        check rg-fallback-pcre2 0 60 rg --pcre2-version
-        expect rg-fallback-pcre2-guest rg-fallback-pcre2 'PCRE2 [0-9]' "rg --pcre2-version ran the guest's rg"
-        check rg-fallback-config 0 60 env RIPGREP_CONFIG_PATH=/dev/null rg --version
-        expect rg-fallback-config-guest rg-fallback-config 'features:.*\+pcre2' "RIPGREP_CONFIG_PATH set: the guest's rg ran"
+        rg_same pcre2-version --pcre2-version
+        run rg-g-version 60 env NO_OFFLOAD=1 rg --version
+        run rg-config 60 env RIPGREP_CONFIG_PATH=/dev/null rg --version
+        if cmp -s "$LOGS/rg-version.out" "$LOGS/rg-g-version.out"; then
+            result INFO rg-fallback-config "both builds print the same --version; not told apart"
+        elif cmp -s "$LOGS/rg-config.out" "$LOGS/rg-g-version.out"; then
+            result PASS rg-fallback-config "RIPGREP_CONFIG_PATH set: the guest's rg ran"
+        else
+            result FAIL rg-fallback-config "RIPGREP_CONFIG_PATH set: not the guest's rg"
+            show rg-config 5
+        fi
     else
         result SKIP rg-compare "no guest rg (apk add ripgrep failed)"
     fi
@@ -788,10 +794,10 @@ else
     # Colour and layout on a terminal, as the guest's rg gives them.
     if command -v python3 >/dev/null 2>&1 && [ -x /usr/bin/rg ]; then
         for t in xterm-256color dumb; do
-            run "rg-n-pty-$t" 60 pty_run env TERM=$t rg --sort path needle
+            run "rg-n-pty-$t" 60 python3 -c "$PTY_RUN" env TERM=$t rg --sort path needle
             _nrc=$rc
-            run "rg-g-pty-$t" 600 pty_run env TERM=$t NO_OFFLOAD=1 rg --sort path needle
-            if [ "$_nrc" = "$rc" ] && cmp -s "$LOGS/rg-n-pty-$t.out" "$LOGS/rg-g-pty-$t.out"; then
+            run "rg-g-pty-$t" 600 python3 -c "$PTY_RUN" env TERM=$t NO_OFFLOAD=1 rg --sort path needle
+            if [ "$_nrc" = 0 ] && [ "$rc" = 0 ] && cmp -s "$LOGS/rg-n-pty-$t.out" "$LOGS/rg-g-pty-$t.out"; then
                 result PASS "rg-same-pty-$t" "on a terminal with TERM=$t: same output"
             else
                 result FAIL "rg-same-pty-$t" "on a terminal with TERM=$t: native exit $_nrc, guest exit $rc"
@@ -804,7 +810,7 @@ else
         else
             result FAIL rg-colour "no colour on a terminal with TERM=xterm-256color"
         fi
-        run rg-n-pty-nocolor 60 pty_run env TERM=xterm-256color NO_COLOR=1 rg --sort path needle
+        run rg-n-pty-nocolor 60 python3 -c "$PTY_RUN" env TERM=xterm-256color NO_COLOR=1 rg --sort path needle
         if [ "$rc" = 0 ] && ! grep -q "$esc\[" "$LOGS/rg-n-pty-nocolor.out"; then
             result PASS rg-no-color "NO_COLOR=1: no colour"
         else
@@ -841,11 +847,17 @@ else
         show rg-pipeline 5
     fi
 
-    # Ctrl-C (SIGINT) during a long search, then rg again in the same app.
-    check rg-interrupted "130 124 0 1" 60 timeout -s INT 1 rg -uuu -c --no-messages . /
+    # Ctrl-C (SIGINT) while rg reads a pipe that never ends, then rg again in
+    # the same app: the interrupted one ends at its next write.
+    check rg-interrupted 130 60 sh -c '(while :; do echo needle; sleep 0.05; done) | timeout -s INT 1 rg --line-buffered needle'
     result INFO rg-interrupted-time "returned after ${elapsed}s"
     check rg-after-interrupt 0 90 rg --version
-    expect rg-after-interrupt-native rg-after-interrupt 'features:.*-pcre2' "native rg runs again after Ctrl-C (waited ${elapsed}s)"
+    if cmp -s "$LOGS/rg-after-interrupt.out" "$LOGS/rg-version.out"; then
+        result PASS rg-after-interrupt-native "native rg runs again after Ctrl-C (waited ${elapsed}s)"
+    else
+        result FAIL rg-after-interrupt-native "rg --version after Ctrl-C is not the native build's"
+        show rg-after-interrupt 5
+    fi
     check rg-search-after-interrupt 0 60 rg --sort path needle
     if cmp -s "$LOGS/rg-search-after-interrupt.out" "$LOGS/rg-native.out"; then
         result PASS rg-search-after-interrupt-output "same output as before Ctrl-C"
@@ -858,11 +870,18 @@ else
     i=0
     while [ $i -lt 20 ]; do
         run rg-repeat 60 rg --sort path needle
-        [ $rc = 0 ] && cmp -s "$LOGS/rg-repeat.out" "$LOGS/rg-native.out" && ok=$((ok + 1))
+        if [ $rc = 0 ] && cmp -s "$LOGS/rg-repeat.out" "$LOGS/rg-native.out"; then
+            ok=$((ok + 1))
+        else
+            cp "$LOGS/rg-repeat.out" "$LOGS/rg-repeat-bad.out"
+        fi
         i=$((i + 1))
     done
     if [ $ok = 20 ]; then result PASS rg-repeat "20 runs in a row, same output"
-    else result FAIL rg-repeat "$ok of 20 runs gave the first run's output"; show rg-repeat; fi
+    else
+        result FAIL rg-repeat "$ok of 20 runs gave the first run's output"
+        diff "$LOGS/rg-native.out" "$LOGS/rg-repeat-bad.out" | head -n 10 | sed 's/^/    | /'
+    fi
 
     # Speed on a larger tree: the guest's /usr.
     if [ -x /usr/bin/rg ]; then
