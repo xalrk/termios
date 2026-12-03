@@ -157,6 +157,9 @@ struct fs_ops {
     int (*mount)(struct mount *mount);
     int (*umount)(struct mount *mount);
     int (*statfs)(struct mount *mount, struct statfsbuf *stat);
+    // Optional: the device number stat reports for files of the mount, for
+    // /proc/PID/mountinfo without a call that may wait (a FUSE daemon).
+    dev_t_ (*dev)(struct mount *mount);
 
     struct fd *(*open)(struct mount *mount, const char *path, int flags, int mode); // required
     ssize_t (*readlink)(struct mount *mount, const char *path, char *buf, size_t bufsize);
@@ -205,6 +208,7 @@ extern const struct fs_ops devptsfs;
 extern const struct fs_ops tmpfs;
 // A memfd_create(2) file: on a tmpfs of its own, unnamed (fs/tmp.c).
 struct fd *tmpfs_memfd_create(const char *name);
+extern const struct fs_ops fusefs;
 void fs_register(const struct fs_ops *fs);
 
 #endif

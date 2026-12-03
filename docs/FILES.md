@@ -165,6 +165,11 @@ and written with plain system calls, so files from such providers may appear
 empty or missing in the guest. Copy those files in with `termios files`
 instead, which receives a complete copy from iOS.
 
+### Another computer over SSH
+
+A folder of another computer can be mounted inside the guest with `sshfs`,
+without the Files app: see [Mounting a folder from another computer](FUSE.md#mounting-a-folder-from-another-computer).
+
 ## Behaviour of mounted folders
 
 A mounted folder is read and written directly, so other apps see changes at
