@@ -217,6 +217,11 @@ check regress_user_range 'user-range: 0 failure(s)'
 build regress_dev_numbers
 LANES='guest guest-fakefs' check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 
+# A descriptor closed or a directory changed by one thread while another
+# uses it: the call in progress keeps the open file.
+build regress_fd_close_race
+LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
+
 build regress_fd_path
 CLEAN_STDERR=1 check regress_fd_path 'fd-path: 0 failure(s)'
 
@@ -260,6 +265,7 @@ TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
+host_check host_fd_refs fd-refs-ok
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'

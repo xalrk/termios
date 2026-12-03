@@ -7,7 +7,8 @@
 # sanitizer's own log files (ASAN_OPTIONS=log_path=...) decide the job. Each
 # fixture must also exit 0 and print its marker line.
 #
-#   ISH_BIN=... ROOTFS=<fakefs> run_sanitizer_fixtures.sh
+#   ISH_BIN=... ROOTFS=<fakefs> [BUILD_DIR=<sanitizer build>] run_sanitizer_fixtures.sh
+# With BUILD_DIR, the host-linked checks are linked against that build too.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT="$(cd "$HERE/../.." && pwd)"
@@ -45,12 +46,38 @@ check() {
 
 build "$HERE/regress_dev_numbers.c"
 build "$HERE/regress_user_range.c"
+build "$HERE/regress_fd_close_race.c"
 build "$PROJECT/tests/arm64/fuse/fusetest.c"
 tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures && tar -xf - -C /tmp/sanitizer-fixtures'
 
 check regress_dev_numbers 'dev-numbers: 0 failure(s)'
 check regress_user_range 'user-range: 0 failure(s)'
 check fusetest 'fusetest-summary: 4 passed, 0 failed' races /mnt/sanitizer-races /mnt/sanitizer-races-2
+check regress_fd_close_race 'fd-close-race: 0 failure(s)'
+
+# Host-linked checks against the sanitizer build's own libraries.
+host() {
+    local name=$1 marker=$2 status=0
+    if ! "${CC:-clang}" -O1 -Wall -fsanitize=address -DGUEST_ARM64=1 -DENGINE_ASBESTOS=1 -I"$PROJECT" -I"$BUILD_DIR" \
+            -pthread "$HERE/$name.c" -Wl,--start-group "$BUILD_DIR/libish.a" "$BUILD_DIR/libish_emu.a" \
+            "$BUILD_DIR/libfakefs.a" -Wl,--end-group -lrt -lm -ldl -lsqlite3 -o "$TMP/$name"; then
+        echo "FAIL $name (does not build)"
+        failed=1
+        return
+    fi
+    timeout -k 5 120 "$TMP/$name" > "$TMP/$name.log" 2>&1 || status=$?
+    cat "$TMP/$name.log"
+    if [ "$status" != 0 ] || ! grep -Fxq -- "$marker" "$TMP/$name.log"; then
+        echo "FAIL $name (exit $status)"
+        failed=1
+    else
+        echo "ok   $name"
+    fi
+}
+if [ -n "${BUILD_DIR:-}" ]; then
+    host host_fd_refs fd-refs-ok
+    host host_mount_app_only mount-app-only-ok
+fi
 
 guest /bin/rm -rf /tmp/sanitizer-fixtures > /dev/null 2>&1 || true
 if [ "$failed" != 0 ]; then

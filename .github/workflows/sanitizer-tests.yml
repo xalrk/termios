@@ -119,7 +119,7 @@ jobs:
         run: |
           export ASAN_OPTIONS="log_path=$OUT/asan:handle_segv=0:allow_user_segv_handler=1:detect_leaks=0"
           status=0
-          ISH_BIN="$PWD/build-san/ish" ROOTFS="$RUNNER_TEMP/fakefs" \
+          ISH_BIN="$PWD/build-san/ish" ROOTFS="$RUNNER_TEMP/fakefs" BUILD_DIR="$PWD/build-san" \
             bash tests/regress/run_sanitizer_fixtures.sh > "$OUT/kernel-fixtures.log" 2>&1 || status=$?
           tail -80 "$OUT/kernel-fixtures.log"
           echo "kernel fixtures exit status: $status" | tee -a "$OUT/result.txt"
