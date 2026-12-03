@@ -67,12 +67,29 @@ defaults:
 | `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |
 | `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
 | `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
+| `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
 
 The full table, with rate limits, is in the
 [reference](../GUEST_POLICY.md#capabilities). Raising a capability to
 `always`, adding to an allow-list where that grants more, and turning safe
 mode off ask for Face ID, Touch ID or the passcode; a phone without a passcode
 cannot make those changes.
+
+## Servers reachable from other devices
+
+Linux programs use the phone's own network connections, so a server that
+listens on every address, such as `python3 -m http.server` or a development
+server started with `--host`, could be reached by anyone on the same Wi-Fi.
+**Allow servers on the local network** (`net.listen`) is off by default.
+While it is off, such a server listens on this phone only: it answers at
+`http://127.0.0.1:PORT/` from the terminal, `termios preview` and other apps
+on the phone, and not at the phone's Wi-Fi or VPN address. A program that
+asks for one of the phone's network addresses gets "Permission denied", and
+the activity list shows the refusal. `termios serve -a`, `termios sshd setup
+--listen wifi`, `vpn` or `all`, and mosh need it on. Turning it on, in
+Settings > Permissions, asks for Face ID, Touch ID or the passcode; a Linux
+program cannot turn it on, and safe mode turns it off. A server already
+listening when it is turned off keeps listening until it is restarted.
 
 ## The consent prompt
 
@@ -120,6 +137,6 @@ off; the switch is not in the iOS Settings app either.
   files: any Linux program can read what another stored in the guest and send
   it anywhere.
 - Servers in the guest can be reached by other apps on the phone, and from
-  the network when bound to `0.0.0.0`.
+  the network while **Allow servers on the local network** is on.
 - A prompt shows what a program asks for, not why. Program names in prompts
   and in the activity list are chosen by the programs.

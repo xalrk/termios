@@ -17,6 +17,18 @@ int_t sys_socketcall(dword_t call_num, addr_t args_addr);
 // connect, sendto or sendmsg.
 void sock_set_device_services_allowed(bool allowed);
 bool sock_device_services_allowed(void);
+// Whether guest TCP and UDP sockets may listen on the phone's network
+// addresses (fs/net_policy.h, net.listen). In the app false until the app
+// sets it from its policy; in the command-line runtime true, unless the
+// environment has ISH_NET_LISTEN=0. Any thread, any time; it applies to the
+// next bind, listen or multicast join. While false, a wildcard bind listens
+// on loopback, and a bind to another address fails with EACCES.
+void sock_set_net_listen_allowed(bool allowed);
+bool sock_net_listen_allowed(void);
+// Called for each refusal while net.listen is off, on the guest thread that
+// asked, with a short description such as "bind 192.168.1.20:8000". The app
+// sets it once at startup, to list refusals in its activity log.
+extern void (*sock_listen_refused_hook)(const char *what);
 // A socket whose sends are messages (datagram, sequenced packet, raw):
 // one write is one message.
 bool sock_is_message_socket(struct fd *fd);

@@ -60,6 +60,7 @@ static void test_table(void) {
         {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
+        {"net.listen", "net.listen", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
         {"jit", "jit", GUEST_LEVEL_OFF},
     };
@@ -142,24 +143,31 @@ static void test_defaults(void) {
     policy.safe_mode = true;
     CHECK(decide(GUEST_CAP_SHORTCUTS_LOCKED, "", 0).verdict == GUEST_VERDICT_DENY);
     reset();
-    // The phone's device services: off by default, off or always only,
-    // raising it needs authentication, and safe mode turns it off.
-    expect(GUEST_CAP_DEVICE_SERVICES, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
-    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
-    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ASK));
-    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_SESSION));
-    {
-        struct guest_policy before = policy;
-        CHECK(guest_policy_set_level(&policy, GUEST_CAP_DEVICE_SERVICES, GUEST_LEVEL_ALWAYS));
-        CHECK(guest_policy_change_needs_auth(&before, &policy));
-        CHECK(!guest_policy_change_needs_auth(&policy, &before));
+    // The kernel's switches, the phone's device services and servers on the
+    // network: off by default, off or always only, raising one needs
+    // authentication, and safe mode turns it off.
+    static const enum guest_capability switches[] = {GUEST_CAP_DEVICE_SERVICES, GUEST_CAP_NET_LISTEN};
+    for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
+        enum guest_capability cap = switches[i];
+        const struct guest_capability_info *info = guest_capability_get(cap);
+        CHECK(info->auth_always && !info->safe_mode && !info->offer_session);
+        expect(cap, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_ASK));
+        CHECK(!guest_policy_set_level(&policy, cap, GUEST_LEVEL_SESSION));
+        {
+            struct guest_policy before = policy;
+            CHECK(guest_policy_set_level(&policy, cap, GUEST_LEVEL_ALWAYS));
+            CHECK(guest_policy_change_needs_auth(&before, &policy));
+            CHECK(!guest_policy_change_needs_auth(&policy, &before));
+        }
+        expect(cap, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_ALWAYS);
+        policy.safe_mode = true;
+        CHECK(decide(cap, "", 0).verdict == GUEST_VERDICT_DENY);
+        CHECK(guest_policy_effective_level(&policy, cap) == GUEST_LEVEL_OFF);
+        reset();
     }
-    expect(GUEST_CAP_DEVICE_SERVICES, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
-    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_ALWAYS);
-    policy.safe_mode = true;
-    CHECK(decide(GUEST_CAP_DEVICE_SERVICES, "", 0).verdict == GUEST_VERDICT_DENY);
-    CHECK(guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_OFF);
-    reset();
     // The JIT lane: off by default and in safe mode; every level can be set,
     // raising it needs authentication, a session grant is offered, and it
     // never flashes the indicator (nothing leaves Termios).

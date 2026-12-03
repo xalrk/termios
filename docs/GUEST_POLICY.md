@@ -188,7 +188,7 @@ and newer actions:
 | `notify.ask` | `notify` | always | off | `termios notify --ask` |
 | `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
 | `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
-| `serve` | `serve` | always | off | `termios serve`; guest programs can listen on sockets themselves |
+| `serve` | `serve` | always | off | `termios serve`; `-a` also needs `net.listen` ([Servers on the network](#servers-on-the-network)) |
 
 Inbound requests, which come from outside the guest:
 
@@ -540,6 +540,51 @@ Sources for the addresses and the port: the defaults of SideStore's StosVPN
 (`StikDebug/Device/DeviceConnectionContext.swift`), and the lockdown port in
 the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
 
+## Servers on the network
+
+Guest sockets are the app's own sockets, so a guest server that listens on
+every address is reachable from the Wi-Fi network, a VPN such as Tailscale,
+and any other network the phone is on. The capability `net.listen`, shown in
+settings as "Allow servers on the local network", decides whether it may.
+It is `off` by default, otherwise `always`, never a prompt; turning it on
+needs authentication like any other raise, and safe mode turns it off. The
+app sets the kernel's switch, `sock_set_net_listen_allowed(bool)` in
+`fs/sock.h`, at launch and whenever the policy changes; it applies from the
+next `bind`, `listen` or group join. A server already listening on the
+network when the permission goes off keeps listening until it is restarted.
+
+While it is off, for TCP and UDP sockets (`fs/net_policy.h`,
+`net_policy_listen`):
+
+| Bind or listen | What happens |
+|---|---|
+| loopback: 127.0.0.0/8, `::1`, `::ffff:127.x.x.x` | As asked. |
+| 0.0.0.0, `::ffff:0.0.0.0` | Bound to 127.0.0.1 (`::ffff:127.0.0.1`) instead. |
+| `::` with `IPV6_V6ONLY` set | Bound to `::1` instead. |
+| `::` dual-stack (the default) | Bound to `::ffff:127.0.0.1`: one host socket has one address, so it answers on 127.0.0.1 and not on `[::1]`. Where the host refuses that bind, `::1`. |
+| `listen` without a `bind` (TCP) | Bound to loopback first, as above. |
+| a UDP socket bound to the wildcard address and port 0 | As asked: every UDP client gets that address at its first send, so the explicit form (a resolver's) is no server. |
+| any other address: one of the phone's, link-local, multicast, another host's | `EACCES`, whatever the port. |
+| joining a multicast group | `EACCES` (with the permission on, `EINVAL`: joins are not passed to the host). |
+
+`getsockname` reports the address bound. A TCP socket whose wildcard bind
+was narrowed and that then connects to another host gets a new host socket
+bound to the wildcard address and the same port, with the options it had,
+so outgoing connections work as before. A UDP socket bound to a fixed port
+on the wildcard address is taken for a server: it stays on loopback and
+cannot send to other hosts until the permission is on. Unix sockets, loopback and
+connections the guest makes are not affected. Each refusal is logged as
+`NETPOLICY` in `dmesg` and as one line in the activity list; each narrowing
+is logged in `dmesg` only. The command-line runtime has no policy and lets
+programs listen as before; `ISH_NET_LISTEN=0` in its environment gives it
+the app's default, which `tests/arm64/net/net-listen.c` uses.
+
+Commands that listen on the network for the guest check the permission
+themselves, refuse with one line naming it and the way to turn it on, and
+cannot be told to skip it: `termios serve -a`, whose socket is the app's own,
+and `termios sshd setup --listen wifi|vpn|all|ADDRESS` and `start`
+([Inbound access](INBOUND_ACCESS.md#security)). mosh's UDP ports need it too.
+
 ## Impossible regardless of settings
 
 - A guest program changing the policy, safe mode or session grants.
@@ -564,8 +609,9 @@ the `idevice` library that StikDebug uses (`idevice/src/services/lockdown.rs`).
   interpreter or the emulated kernel defeats every native check.
 - Any guest program can read credentials stored in the guest and send them
   over the network; the policy covers phone features, not the network.
-- Guest servers are reachable from other apps on loopback, and from the local
-  network when bound to `0.0.0.0`.
+- Guest servers are reachable from other apps on the phone through
+  loopback, and from the network once `net.listen` is on. Native programs
+  open their own sockets and are not covered by `net.listen`.
 - Text from previews, Shortcuts and the clipboard can carry instructions for
   agent programs. An allowed Shortcut does whatever it was built to do.
 - Prompts show what the program asks for; they cannot show why. A prompt

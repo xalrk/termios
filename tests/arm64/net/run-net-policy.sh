@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The guest network policy (fs/net_policy.h): the classifier alone, natively,
 # then the socket layer in the guest; bounded socket sends (net-sends.c),
-# with the emulator's peak memory checked; and, with password-less sudo, a
-# socket connected before a host address in 10.7.0.0/24 appears.
+# with the emulator's peak memory checked; the net.listen rule (net-listen.c)
+# under ISH_NET_LISTEN=0, the app's default, and without it, the command-line
+# runtime's; and, with password-less sudo, a socket connected before a host
+# address in 10.7.0.0/24 appears.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PROJECT=$(cd "$HERE/../../.." && pwd)
@@ -11,7 +13,8 @@ ROOTFS=${ROOTFS:-$PROJECT/alpine-arm64-fakefs}
 TMP=${EVIDENCE_DIR:-$(mktemp -d)}
 mkdir -p "$TMP"
 cleanup() {
-    timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/rm -f /tmp/net-policy /tmp/net-sends > /dev/null 2>&1 || true
+    timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/rm -f /tmp/net-policy /tmp/net-sends /tmp/net-listen > /dev/null 2>&1 || true
+    if [ -n "${REMOTE_PID:-}" ]; then kill "$REMOTE_PID" 2> /dev/null || true; fi
     if [ -n "${DUMMY:-}" ]; then sudo -n ip link del "$DUMMY" 2> /dev/null || true; fi
     if [ -z "${EVIDENCE_DIR:-}" ]; then rm -rf "$TMP"; fi
 }
@@ -20,7 +23,8 @@ trap cleanup EXIT
 "$TMP/net-policy-unit"
 "${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/net-policy.c" -o "$TMP/net-policy"
 "${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/net-sends.c" -o "$TMP/net-sends"
-tar -C "$TMP" -cf - net-policy net-sends | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
+"${CC:-clang}" -O2 -static -Wall -Wextra -Werror "$HERE/net-listen.c" -o "$TMP/net-listen"
+tar -C "$TMP" -cf - net-policy net-sends net-listen | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
 status=0
 timeout -k 3 120 "$ISH_BIN" -f "$ROOTFS" /tmp/net-policy > "$TMP/guest.log" 2>&1 || status=$?
 cat "$TMP/guest.log"
@@ -42,6 +46,42 @@ print(f"peak resident memory: {peak} MiB")
 sys.exit(0 if r.returncode == 0 and "net-sends-ok" in r.stdout and peak < 1024 else 1)
 PY
 cat "$TMP/sends.log"
+
+# net.listen: one of the host's network addresses, and a host listener on it
+# for the outgoing checks.
+LAN=$(python3 -I -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.connect(("192.0.2.1", 9))
+print(s.getsockname()[0])' 2> /dev/null) || LAN=-
+case $LAN in 127.*|'') LAN=- ;; esac
+REMOTE_PORT=0
+if [ "$LAN" != - ]; then
+    python3 -I -c 'import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], 0))
+s.listen(64)
+print(s.getsockname()[1], flush=True)
+time.sleep(300)' "$LAN" > "$TMP/remote-port" &
+    REMOTE_PID=$!
+    for _ in $(seq 50); do [ -s "$TMP/remote-port" ] && break; sleep 0.1; done
+    REMOTE_PORT=$(cat "$TMP/remote-port")
+fi
+for mode in off on; do
+    status=0
+    if [ "$mode" = off ]; then
+        ISH_NET_LISTEN=0 timeout -k 3 120 "$ISH_BIN" -f "$ROOTFS" /tmp/net-listen off "$LAN" "$REMOTE_PORT" \
+            > "$TMP/listen-$mode.log" 2>&1 || status=$?
+    else
+        timeout -k 3 120 "$ISH_BIN" -f "$ROOTFS" /tmp/net-listen on "$LAN" "$REMOTE_PORT" \
+            > "$TMP/listen-$mode.log" 2>&1 || status=$?
+    fi
+    cat "$TMP/listen-$mode.log"
+    if [ "$status" != 0 ] || ! grep -qx net-listen-ok "$TMP/listen-$mode.log"; then
+        echo "net-listen $mode: FAILED (exit $status)"
+        failed=1
+    fi
+done
 
 if sudo -n true 2> /dev/null && command -v ip > /dev/null; then
     DUMMY=tvpn$$

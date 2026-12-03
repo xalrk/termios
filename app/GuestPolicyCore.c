@@ -138,7 +138,8 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     // Guest programs can open listening sockets themselves; this covers the
     // command that does it for them.
     PROVISIONAL(GUEST_CAP_SERVE, "serve", "serve", "Serve files over HTTP",
-        "Programs serve a guest directory over HTTP on this device, or with -a on the local network.",
+        "Programs serve a guest directory over HTTP on this device, or with -a on the local network, which also "
+        "needs Allow servers on the local network (net.listen).",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS),
 #undef PROVISIONAL
     // A Shortcut or automation can run while nobody watches, so this is off
@@ -164,6 +165,16 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         "own developer services (lockdownd and the services it starts). A program that has the phone's pairing "
         "file could then do what a development tool on a computer can, such as installing apps or attaching a "
         "debugger.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
+    // Guest TCP and UDP servers on the phone's network addresses: while off,
+    // the kernel narrows wildcard binds to loopback and refuses binds to
+    // other addresses (fs/net_policy.h); the app sets the kernel's switch
+    // from it at launch and whenever the policy changes.
+    [GUEST_CAP_NET_LISTEN] = {"net.listen", "net.listen", "Allow servers on the local network",
+        "Linux programs accept connections from other devices: on the same Wi-Fi, on a VPN such as Tailscale, "
+        "and on any other network the phone is on. While this is off, a server that listens on every address "
+        "listens on this phone only (127.0.0.1), and listening on one of the phone's network addresses is "
+        "refused. termios serve -a and termios sshd setup --listen wifi, vpn or all need it.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
     // The host bus SSH agent (docs/HOST_BUS.md). Off until the user turns
     // them on, with authentication; never session or always, since Face ID is

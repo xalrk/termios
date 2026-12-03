@@ -39,6 +39,13 @@ static void sock_set_device_services_allowed(bool allowed) {
 bool guest_policy_test_device_services(void) {
     return device_services_switch;
 }
+static bool net_listen_switch;
+static void sock_set_net_listen_allowed(bool allowed) {
+    net_listen_switch = allowed;
+}
+bool guest_policy_test_net_listen(void) {
+    return net_listen_switch;
+}
 #endif
 
 #define POLICY_FORMAT_VERSION 1
@@ -249,6 +256,7 @@ static void describe_storage_locked(void) {
 static void apply_switches_locked(void) {
     sock_set_device_services_allowed(
             guest_policy_effective_level(&policy, GUEST_CAP_DEVICE_SERVICES) == GUEST_LEVEL_ALWAYS);
+    sock_set_net_listen_allowed(guest_policy_effective_level(&policy, GUEST_CAP_NET_LISTEN) == GUEST_LEVEL_ALWAYS);
 }
 
 // A missing item means defaults. An item that exists but cannot be read or
@@ -1092,6 +1100,15 @@ static int realfs_mount_policy(const char *host_path) {
     return _EPERM;
 }
 
+// A bind or multicast join the kernel refused while net.listen is off
+// (fs/sock.c), on the guest thread that asked.
+static void listen_refused(const char *what) {
+    @autoreleasepool {
+        guest_activity_record(@(guest_capability_get(GUEST_CAP_NET_LISTEN)->title), display(what, DISPLAY_TARGET_CHARS),
+                @"refused: Allow servers on the local network is off", claimed_process(), NO);
+    }
+}
+
 // Keep-alive status shows location data as allowed when a request would be
 // allowed without asking; opening /dev/location asks the broker itself.
 static bool location_permission(void) {
@@ -1105,6 +1122,7 @@ void guest_policy_init(void) {
     pthread_mutex_unlock(&policy_lock);
 #ifndef GUEST_POLICY_STANDALONE
     realfs_guest_mount_policy = realfs_mount_policy;
+    sock_listen_refused_hook = listen_refused;
     location_data_permission = location_permission;
     // A keep-alive restored from the previous run does not survive safe mode.
     if (guest_policy_safe_mode())

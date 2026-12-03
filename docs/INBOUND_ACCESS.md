@@ -10,11 +10,12 @@ The `Inbound access tests` workflow checks this on an AArch64 Linux runner,
 with the runner as the laptop ([Tests](#tests)). Nothing on this page has
 been measured on a phone yet.
 
-## Five steps
+## Six steps
 
 On the phone, in Termios:
 
 ```sh
+termios permissions open            # turn on Allow servers on the local network
 termios sshd setup --listen wifi    # installs OpenSSH; wifi, vpn, all or loopback
 termios sshd add-key --clipboard    # after copying the laptop's public key
 termios sshd start                  # prints the address and the host key fingerprint
@@ -56,6 +57,16 @@ a `known_hosts` line. With an entry named `phone` (`Host phone`, `HostName`, `Po
 Every choice other than `loopback` asks first (`-y` confirms). `wifi` and
 `vpn` look the address up again at each `start`, since it changes between
 networks. State lives in `/etc/termios-sshd`.
+
+Every choice other than `loopback` also needs **Allow servers on the local
+network** (`net.listen`) in Settings > Permissions, which is off by default
+and asks for Face ID, Touch ID or the passcode to turn on. While it is off,
+`setup` and `start` stop with one line naming it and `termios permissions
+open`, and `-y` does not skip that; `status` and `doctor` say the server is
+reachable from this phone only. A server on `loopback` needs nothing. mosh's
+UDP ports (60000 to 61000) need the same permission, since `mosh-server` is
+a guest program listening on the network
+([Servers on the network](GUEST_POLICY.md#servers-on-the-network)).
 
 ## Sessions that survive a disconnect
 
@@ -133,9 +144,11 @@ out.
   laptop's login from the phone's terminal ([Guest policy](GUEST_POLICY.md)).
   `termios sshd setup --user NAME` logs in as an ordinary account instead,
   such as the one `termios setup base` creates; root logins are then refused.
-- The app has no permission setting for listening sockets: guest programs
-  may listen on any port. Only `termios keepalive on`, which keeps the server
-  reachable in the background, asks for permission (`keepalive`).
+- Guest programs listen on this phone only until `net.listen` is on: a
+  wildcard address becomes 127.0.0.1 and the phone's network addresses are
+  refused, whatever the program. `termios keepalive on`, which keeps the
+  server reachable in the background, asks for its own permission
+  (`keepalive`).
 - Compare the host key fingerprint at the first connection, and keep the
   server on `loopback` or `vpn` when the Wi-Fi is not your own.
 

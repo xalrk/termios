@@ -1,4 +1,6 @@
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <net/if.h>
 #include <poll.h>
@@ -25,6 +27,9 @@ const struct fd_ops socket_fdops;
 #include "fs/net_policy.h"
 #include <ifaddrs.h>
 #include <stdatomic.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 bool ish_netlink_stub_enabled(void) {
     const char *v = getenv("ISH_NETLINK_STUB");
@@ -566,6 +571,8 @@ static int sockaddr_write(addr_t sockaddr_addr, void *sockaddr, uint_t buffer_le
     return 0;
 }
 
+static int sock_listen_bind(struct fd *sock, void *sockaddr, uint_t sockaddr_len);
+
 int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("bind(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -576,6 +583,11 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     struct sockaddr_max_ sockaddr;
     int err = sockaddr_read_bind(sockaddr_addr, &sockaddr, &sockaddr_len, sock);
     if (err < 0)
+        return err;
+
+    // INET and INET6 binds while net.listen is off (fs/net_policy.h).
+    err = sock_listen_bind(sock, &sockaddr, sockaddr_len);
+    if (err != 1)
         return err;
 
     err = bind(sock->real_fd, (void *) &sockaddr, sockaddr_len);
@@ -689,6 +701,273 @@ static bool sock_policy_refuses_peer(struct fd *sock) {
     return sock_policy_refuses(&peer, len);
 }
 
+// --- Listening on the network (fs/net_policy.h, net.listen) ---
+
+// 0 until first read or set, then 1 allowed, 2 not allowed.
+static atomic_int net_listen_state;
+
+void (*sock_listen_refused_hook)(const char *what);
+
+static bool net_listen_default(void) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // The app: off until its policy says otherwise (app/GuestPolicy.m).
+    return false;
+#else
+    // The command-line runtime has no permission policy and listens as
+    // before; ISH_NET_LISTEN=0 gives it the app's default, for the tests.
+    const char *value = getenv("ISH_NET_LISTEN");
+    return value == NULL || strcmp(value, "0") != 0;
+#endif
+}
+
+void sock_set_net_listen_allowed(bool allowed) {
+    atomic_store(&net_listen_state, allowed ? 1 : 2);
+}
+
+bool sock_net_listen_allowed(void) {
+    int state = atomic_load(&net_listen_state);
+    if (state == 0) {
+        atomic_compare_exchange_strong(&net_listen_state, &state, net_listen_default() ? 1 : 2);
+        state = atomic_load(&net_listen_state);
+    }
+    return state == 1;
+}
+
+// TCP and UDP over IPv4 or IPv6, which the rule covers. ICMP datagram
+// sockets do not listen; Unix sockets stay on the phone.
+static bool sock_listen_covered(struct fd *sock, bool *udp) {
+    if (sock->socket.domain != AF_INET_ && sock->socket.domain != AF_INET6_)
+        return false;
+    *udp = sock->socket.type != SOCK_STREAM_;
+    if (!*udp)
+        return true;
+    return (sock->socket.type == SOCK_DGRAM_ && sock->socket.protocol == 0) ||
+        ((sock->socket.type == SOCK_DGRAM_ || sock->socket.type == SOCK_RAW_) &&
+         sock->socket.protocol == IPPROTO_UDP);
+}
+
+static void sock_format_addr(const void *sockaddr, char *text, size_t size) {
+    const struct sockaddr *sa = sockaddr;
+    char host[INET6_ADDRSTRLEN] = "?";
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *in = sockaddr;
+        inet_ntop(AF_INET, &in->sin_addr, host, sizeof(host));
+        snprintf(text, size, "%s:%u", host, ntohs(in->sin_port));
+    } else {
+        const struct sockaddr_in6 *in6 = sockaddr;
+        inet_ntop(AF_INET6, &in6->sin6_addr, host, sizeof(host));
+        snprintf(text, size, "[%s]:%u", host, ntohs(in6->sin6_port));
+    }
+}
+
+// One refusal: the kernel log and, in the app, the activity list.
+static void sock_listen_refused(const char *what) {
+    printk("NETPOLICY refused pid=%d comm=%s %s (net.listen)\n", current->pid, current->comm, what);
+    void (*hook)(const char *) = sock_listen_refused_hook;
+    if (hook != NULL)
+        hook(what);
+}
+
+static bool sock_v6only(int real_fd) {
+    int value = 0;
+    socklen_t len = sizeof(value);
+    return getsockopt(real_fd, IPPROTO_IPV6, IPV6_V6ONLY, &value, &len) == 0 && value != 0;
+}
+
+// Binds the socket to the loopback address that stands for the unspecified
+// address asked (same family and port), falling back to ::1 where the host
+// refuses an IPv4-mapped bind. Returns 0 or a guest error.
+static int sock_bind_loopback(struct fd *sock, void *sockaddr, uint_t len, struct net_policy_addr asked) {
+    struct net_policy_addr lo = net_policy_listen_loopback(asked, sock_v6only(sock->real_fd));
+    struct sockaddr *sa = sockaddr;
+    if (sa->sa_family == AF_INET) {
+        memcpy(&((struct sockaddr_in *) sockaddr)->sin_addr, lo.bytes, 4);
+    } else {
+        struct sockaddr_in6 *in6 = sockaddr;
+        memcpy(&in6->sin6_addr, lo.bytes, 16);
+        in6->sin6_scope_id = 0;
+    }
+    if (bind(sock->real_fd, sockaddr, len) == 0)
+        return 0;
+    int saved = errno;
+    if (sa->sa_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *) sockaddr)->sin6_addr) &&
+            net_policy_unspecified(&asked) && saved != EADDRINUSE && saved != EACCES) {
+        ((struct sockaddr_in6 *) sockaddr)->sin6_addr = in6addr_loopback;
+        if (bind(sock->real_fd, sockaddr, len) == 0)
+            return 0;
+        saved = errno;
+    }
+    errno = saved;
+    return errno_map();
+}
+
+// The policy for an INET or INET6 bind, with sockaddr in host format: 1 to
+// bind as asked, 0 when it bound the socket to loopback instead, or a guest
+// error (EACCES for a refused address).
+static int sock_listen_bind(struct fd *sock, void *sockaddr, uint_t sockaddr_len) {
+    bool udp;
+    if (!sock_listen_covered(sock, &udp) || sock_net_listen_allowed())
+        return 1;
+    struct net_policy_addr asked;
+    uint16_t port;
+    if (!sock_policy_dest(sockaddr, sockaddr_len, &asked, &port))
+        return 1; // the host refuses it as it is
+    char what[INET6_ADDRSTRLEN + 16];
+    switch (net_policy_listen(asked, port, udp)) {
+        case NET_LISTEN_KEEP:
+            return 1;
+        case NET_LISTEN_REFUSE: {
+            char text[INET6_ADDRSTRLEN + 8];
+            sock_format_addr(sockaddr, text, sizeof(text));
+            snprintf(what, sizeof(what), "bind %s", text);
+            sock_listen_refused(what);
+            return _EACCES;
+        }
+        case NET_LISTEN_LOOPBACK:
+            break;
+    }
+    struct net_policy_addr normal = net_policy_normalize(asked);
+    int kind = asked.family == AF_INET6 && normal.family == AF_INET ? 2 : 1;
+    int err = sock_bind_loopback(sock, sockaddr, sockaddr_len, asked);
+    if (err < 0)
+        return err;
+    sock->socket.listen_narrowed = kind;
+    sock_format_addr(sockaddr, what, sizeof(what));
+    printk("NETPOLICY narrowed pid=%d comm=%s bind to %s (net.listen)\n", current->pid, current->comm, what);
+    return 0;
+}
+
+// listen() on a TCP socket that was never bound: the host would bind it to
+// the wildcard address and a free port, so it is bound to loopback first.
+static int sock_listen_unbound(struct fd *sock) {
+    bool udp;
+    if (!sock_listen_covered(sock, &udp) || udp || sock_net_listen_allowed())
+        return 0;
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
+        return 0; // listen reports the problem
+    struct net_policy_addr asked = {.family = name.ss_family};
+    if (name.ss_family == AF_INET) {
+        if (((struct sockaddr_in *) &name)->sin_port != 0)
+            return 0;
+        len = sizeof(struct sockaddr_in);
+    } else if (name.ss_family == AF_INET6) {
+        if (((struct sockaddr_in6 *) &name)->sin6_port != 0)
+            return 0;
+        len = sizeof(struct sockaddr_in6);
+    } else {
+        return 0;
+    }
+    memset(&name, 0, sizeof(name));
+    name.ss_family = asked.family;
+#ifdef __APPLE__
+    name.ss_len = (uint8_t) len;
+#endif
+    int err = sock_bind_loopback(sock, &name, len, asked);
+    if (err < 0)
+        return err;
+    sock->socket.listen_narrowed = 1;
+    char what[INET6_ADDRSTRLEN + 16];
+    sock_format_addr(&name, what, sizeof(what));
+    printk("NETPOLICY narrowed pid=%d comm=%s listen without bind to %s (net.listen)\n",
+           current->pid, current->comm, what);
+    return 0;
+}
+
+// Options a program may have set on a TCP socket before connecting, carried
+// over to the socket that replaces it (sock_listen_restore). Buffer sizes are
+// left alone on Linux, which reports twice the size set.
+static const struct {
+    int level, option;
+} sock_carried_options[] = {
+    {SOL_SOCKET, SO_REUSEADDR}, {SOL_SOCKET, SO_REUSEPORT}, {SOL_SOCKET, SO_KEEPALIVE},
+    {SOL_SOCKET, SO_LINGER}, {SOL_SOCKET, SO_RCVTIMEO}, {SOL_SOCKET, SO_SNDTIMEO},
+    {SOL_SOCKET, SO_OOBINLINE},
+#ifdef __APPLE__
+    {SOL_SOCKET, SO_SNDBUF}, {SOL_SOCKET, SO_RCVBUF}, {SOL_SOCKET, SO_NOSIGPIPE},
+    {IPPROTO_IP, IP_BOUND_IF}, {IPPROTO_IPV6, IPV6_BOUND_IF}, {IPPROTO_TCP, TCP_KEEPALIVE},
+#else
+    {SOL_SOCKET, SO_BINDTODEVICE}, {IPPROTO_TCP, TCP_KEEPIDLE},
+#endif
+    {IPPROTO_TCP, TCP_NODELAY}, {IPPROTO_TCP, TCP_KEEPINTVL}, {IPPROTO_TCP, TCP_KEEPCNT},
+    {IPPROTO_IP, IP_TOS}, {IPPROTO_IP, IP_TTL},
+    {IPPROTO_IPV6, IPV6_V6ONLY}, {IPPROTO_IPV6, IPV6_TCLASS}, {IPPROTO_IPV6, IPV6_UNICAST_HOPS},
+};
+
+// A TCP socket whose wildcard bind was narrowed to loopback and that now
+// connects to another host: an outgoing connection, which net.listen leaves
+// alone. A socket bound to loopback cannot reach other hosts, so a new host
+// socket takes its place, with the options set so far, bound to the address
+// first asked for and the same port.
+static int sock_listen_restore(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
+        return errno_map();
+    int fresh = socket(name.ss_family, SOCK_STREAM, 0);
+    if (fresh < 0)
+        return errno_map();
+    for (size_t i = 0; i < sizeof(sock_carried_options) / sizeof(sock_carried_options[0]); i++) {
+        int level = sock_carried_options[i].level, option = sock_carried_options[i].option;
+        if ((level == IPPROTO_IP && name.ss_family != AF_INET) || (level == IPPROTO_IPV6 && name.ss_family != AF_INET6))
+            continue;
+        char value[64], fresh_value[64];
+        socklen_t value_len = sizeof(value), fresh_len = sizeof(fresh_value);
+        if (getsockopt(sock->real_fd, level, option, value, &value_len) < 0)
+            continue;
+        if (getsockopt(fresh, level, option, fresh_value, &fresh_len) == 0 && fresh_len == value_len &&
+                memcmp(value, fresh_value, value_len) == 0)
+            continue;
+        setsockopt(fresh, level, option, value, value_len);
+    }
+    int status_flags = fcntl(sock->real_fd, F_GETFL);
+    int fd_flags = fcntl(sock->real_fd, F_GETFD);
+    // The host descriptor keeps its number, which the guest's poll
+    // registrations name.
+    if (dup2(fresh, sock->real_fd) < 0) {
+        int saved = errno;
+        close(fresh);
+        errno = saved;
+        return errno_map();
+    }
+    close(fresh);
+    if (status_flags >= 0)
+        fcntl(sock->real_fd, F_SETFL, status_flags);
+    if (fd_flags >= 0)
+        fcntl(sock->real_fd, F_SETFD, fd_flags);
+    if (name.ss_family == AF_INET) {
+        ((struct sockaddr_in *) &name)->sin_addr.s_addr = htonl(INADDR_ANY);
+    } else {
+        struct in6_addr *a = &((struct sockaddr_in6 *) &name)->sin6_addr;
+        *a = in6addr_any;
+        if (sock->socket.listen_narrowed == 2)
+            a->s6_addr[10] = a->s6_addr[11] = 0xff;
+    }
+    sock->socket.listen_narrowed = 0;
+    if (bind(sock->real_fd, (struct sockaddr *) &name, len) < 0) {
+        // The port was taken meanwhile: any free port, as an unbound socket
+        // would get at connect.
+        if (name.ss_family == AF_INET)
+            ((struct sockaddr_in *) &name)->sin_port = 0;
+        else
+            ((struct sockaddr_in6 *) &name)->sin6_port = 0;
+        if (bind(sock->real_fd, (struct sockaddr *) &name, len) < 0)
+            return errno_map();
+    }
+    return 0;
+}
+
+// Whether a host-format destination is loopback, in any form.
+static bool sock_dest_loopback(const void *sockaddr, size_t len) {
+    struct net_policy_addr dest;
+    uint16_t port;
+    if (!sock_policy_dest(sockaddr, len, &dest, &port))
+        return true;
+    dest = net_policy_normalize(dest);
+    return net_policy_loopback(&dest) || net_policy_unspecified(&dest);
+}
+
 int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -702,6 +981,13 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     if (sock_policy_refuses(&sockaddr, sockaddr_len))
         return _ECONNREFUSED;
     sock->socket.policy_recheck = sock_policy_candidate(&sockaddr, sockaddr_len);
+    // A wildcard bind narrowed to loopback, then an outgoing connection.
+    if (sock->socket.listen_narrowed && sock->socket.type == SOCK_STREAM_ &&
+            !sock_dest_loopback(&sockaddr, sockaddr_len)) {
+        err = sock_listen_restore(sock);
+        if (err < 0)
+            return err;
+    }
 
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
@@ -742,7 +1028,10 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
-    int err = listen(sock->real_fd, backlog);
+    int err = sock_listen_unbound(sock);
+    if (err < 0)
+        return err;
+    err = listen(sock->real_fd, backlog);
     if (err < 0)
         return errno_map();
     sockrestart_begin_listen(sock);
@@ -1394,6 +1683,16 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         goto out;
     }
 #endif
+
+    // Joining a multicast group receives from the network: refused while
+    // net.listen is off. (Joins are not passed to the host in any case.)
+    if (((level == IPPROTO_IP && (option == 35 || option == 39)) || (level == IPPROTO_IPV6 && option == 20) ||
+            ((level == IPPROTO_IP || level == IPPROTO_IPV6) && (option == 42 || option == 46))) &&
+            (sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_) && !sock_net_listen_allowed()) {
+        sock_listen_refused("join a multicast group");
+        ret = _EACCES;
+        goto out;
+    }
 
     int real_opt = sock_opt_to_real(option, level);
     if (real_opt < 0) {

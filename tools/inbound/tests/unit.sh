@@ -289,6 +289,58 @@ STUB_NETWORK=
 case_ 'sshd: setup for vpn with no VPN warns and still sets up'; run termios-sshd setup --no-install --listen vpn -y
 expect_rc 0; expect_err 'start looks for it again'
 
+# In the app, listening beyond loopback needs the net.listen permission, as
+# termios permissions reports it; -y does not skip it. The command-line
+# runtime has no termios-permissions (the cases above).
+mkdir -p "$TMP/appbin"
+cat > "$TMP/appbin/termios-permissions" <<'EOF'
+#!/bin/sh
+[ "$1" = show ] || exit 2
+[ "$STUB_NET_LISTEN" = fail ] && exit 1
+printf '{"capabilities":{"net.device-services":{"level":"always","setting":"always"},\n'
+printf '  "net.listen":{"level":"%s","levels":["off","always"],"setting":"%s","title":"Allow servers"}}}\n' \
+    "$STUB_NET_LISTEN" "$STUB_NET_LISTEN"
+EOF
+chmod +x "$TMP/appbin/termios-permissions"
+SAVED_PATH=$PATH_UNDER_TEST
+PATH_UNDER_TEST=$TMP/appbin:$PATH_UNDER_TEST
+STUB_NETWORK=$NETWORK
+export STUB_NET_LISTEN=off
+for listen in wifi vpn all 192.168.1.5; do
+    reset_state
+    case_ "sshd: $listen -y with net.listen off"; run termios-sshd setup --no-install --listen $listen -y
+    expect_rc 1; expect_err 'needs Allow servers on the local network (net.listen)'; expect_err 'termios permissions open'
+    [ ! -f "$TMP/state/config" ] && ok || no
+done
+reset_state
+case_ 'sshd: loopback with net.listen off'; run termios-sshd setup --no-install --listen loopback
+expect_rc 0; expect_file "$TMP/state/config" 'LISTEN=loopback'
+case_ 'sshd: 127.0.0.2 with net.listen off'; run termios-sshd setup --no-install --listen 127.0.0.2 -y
+expect_rc 0
+STUB_NET_LISTEN=fail
+case_ 'sshd: termios permissions failing counts as off'; run termios-sshd setup --no-install --listen wifi -y
+expect_rc 1; expect_err 'net.listen'
+STUB_NET_LISTEN=always
+reset_state
+case_ 'sshd: wifi with net.listen on'; run termios-sshd setup --no-install --listen wifi -y
+expect_rc 0; expect_file "$TMP/state/config" 'LISTEN=wifi'
+run termios-sshd add-key -y "$TMP/k1.pub"
+STUB_NET_LISTEN=off
+case_ 'sshd: start on wifi after net.listen was turned off'; run termios-sshd start
+expect_rc 1; expect_err 'net.listen'
+[ ! -e "$STUB_RUN" ] && ok || no
+case_ 'sshd: status says this phone only'; run termios-sshd status
+expect_rc 3; expect_out 'this phone only: Allow servers on the local network (net.listen) is off'
+case_ 'sshd: doctor names the permission'; run termios-sshd doctor
+expect_rc 1; expect_out 'needs Allow servers on the local network'
+STUB_NET_LISTEN=always
+case_ 'sshd: start on wifi with net.listen on'; run termios-sshd start
+expect_rc 0; expect_out 'listening on 192.168.1.5 port 8022'
+run termios-sshd stop
+PATH_UNDER_TEST=$SAVED_PATH
+STUB_NETWORK=
+reset_state
+
 # Foreground mode for a supervisor: TERM reaches the server and the pid file
 # goes away.
 run termios-sshd setup --no-install --listen loopback
