@@ -42,6 +42,9 @@ This builds release and debug variants. Treat compiler errors, assembler errors 
 | Scalar saturation | `CC=clang make test-arm64-scalar-saturation` | 19,696 native/guest B/H/S/D add/subtract cases, aliases, full destination clearing, cumulative FPSR.QC and NZCV. |
 | Gzip compatibility/cleanup | `CC=clang make test-arm64-gzip ROOTFS_DIR=/absolute/disposable-alpine-fakefs` | Same frozen BusyBox native/guest compressed bytes, host/guest inflate, bad-input status and file lifecycle; deterministic corpus and hashes, no package fetch. |
 | AdvSIMD FP conversions | `CC=clang make test-arm64-fcvt-vector` | Native AArch64 oracle plus guest widening/narrowing, FP state and decoder masks. |
+| AdvSIMD instructions | `bash tests/arm64/simd-gaps/run-insns.sh` | Native/guest Vd and FPSR for the saturating, reciprocal, by-element and shift forms on edge values, FP forms also under three FPCR settings. |
+| SIMD and FP encoding sweep | `bash tests/arm64/simd-gaps/run-sweep.sh` | Every SIMD and FP data-processing encoding with Rd=16, Rn=17 that the host CPU accepts: same Vd, X16 and NZCV in the guest, or an undefined instruction only for extensions the guest is not offered (checked with `objdump`). |
+| ugrep | `bash tests/arm64/simd-gaps/run-ugrep.sh` | Alpine's ugrep (NEON matcher) against GNU grep in the guest on the interpreter and kernel sources; installs both with `apk`. |
 | Precise load fault PC | `CC=clang make test-arm64-load64-fault-pc` | Native AArch64 oracle plus 18 guest LDR/CBZ/CBNZ cases: alignment, split loads, exact signal PC and retry state after isolated unmap/remap. |
 | CPU poke delivery | `CC=clang make test-arm64-poke-stress` | Native oracle and five guest repetitions of acknowledged signals to a compute-bound process. |
 | Full-width seeks | `CC=clang make test-arm64-lseek-width` | Static raw-syscall/libc boundary oracle and guest Python sparse-file integration (Debian rootfs with Python required). |

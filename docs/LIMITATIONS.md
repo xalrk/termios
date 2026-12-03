@@ -37,7 +37,7 @@ bounded by the cooperative API.
 
 Only an AArch64 guest is supported. `meson_options.txt` accepts only `arm64`, and `meson.build` rejects another guest architecture. The Linux command-line build also requires an AArch64 host for the precompiled AArch64 gadgets.
 
-Instruction support is incomplete. Unsupported or unrecognised encodings raise the guest undefined-instruction path. The decoder includes many AdvSIMD and cryptographic operations, but no exhaustive architecture-conformance result exists.
+Instruction support is incomplete. Unsupported or unrecognised encodings raise the guest undefined-instruction path. The guest is offered the base FP and AdvSIMD instruction sets only (`AT_HWCAP` reports `fp` and `asimd`, `AT_HWCAP2` is zero). `tests/arm64/simd-gaps/run-sweep.sh` runs every SIMD and FP data-processing encoding, with one fixed choice of registers and two input states, on the host CPU and in the guest: on a Cortex-A76 host every base encoding gives the host's result, and the FP16, RDM and dot product encodings raise SIGILL. Several older gadgets do not set the FPSR exception flags and run under the host FPCR. Load/store and other instruction classes have no such sweep.
 
 ## Linux facilities
 
