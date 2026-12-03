@@ -286,6 +286,14 @@
 			<key>mode</key>
 			<integer>493</integer>
 		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-keep</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-keep</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
 	</array>
 	<key>version</key>
 	<integer>17</integer>

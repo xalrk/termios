@@ -1,0 +1,444 @@
+#!/bin/sh
+# termios keep: keep a long-lived terminal program running between visits,
+# and start it again where it left off after the app was stopped. Built on
+# tmux, with a server of its own. See docs/KEEP.md.
+#
+# Copyright (C) 2026 the Termios contributors. GPLv3 with the additional
+# terms in LICENSE.IOS; see LICENSE.md.
+
+set -u
+PROG='termios keep'
+TMUX_BIN=${TERMIOS_KEEP_TMUX:-tmux}
+SOCKET=${TERMIOS_KEEP_SOCKET:-termios-keep}
+STATE=${TERMIOS_KEEP_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep}
+INITTAB=${TERMIOS_KEEP_INITTAB:-/etc/inittab}
+case $0 in
+    /*) SELF=$0 ;;
+    */*) SELF=$(pwd)/$0 ;;
+    *) SELF=$(command -v "$0" 2>/dev/null) || SELF=/usr/local/bin/termios-keep ;;
+esac
+NL='
+'
+
+usage() {
+    cat <<EOF
+Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [-- COMMAND...]
+                            attach to the kept program NAME; when it is not
+                            running, start COMMAND (or the recorded one) in
+                            DIR (default: here) and attach. After the app was
+                            stopped, the recorded program starts again in its
+                            directory, with the --resume command if one was
+                            given; --fresh ignores the record
+       $PROG list           kept programs: state, directory, last seen
+       $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown
+       $PROG stop NAME      end NAME; the record stays
+       $PROG forget NAME    remove the record of a program that is not running
+       $PROG warm NAME on|off
+                            start NAME, detached, whenever the guest starts
+       $PROG help
+
+Detach with Ctrl-B then D; the program keeps running. Names use letters,
+digits, '_' and '-'. Exit status: 0 success, 1 failure, 2 usage error.
+EOF
+}
+
+warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() { warn "$*"; exit 1; }
+usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit 2; }
+
+valid_name() {
+    case $1 in
+        ''|-*|_*|*[!A-Za-z0-9_-]*|list|ls|status|stop|forget|warm|help) return 1 ;;
+    esac
+    [ "${#1}" -le 64 ]
+}
+
+need_name() {
+    [ -n "${1:-}" ] || usage_error "a name is needed"
+    valid_name "$1" || usage_error "invalid name '$1' (letters, digits, '_' and '-'; not a subcommand)"
+}
+
+have_tmux() {
+    command -v "$TMUX_BIN" >/dev/null 2>&1 || die "tmux is not installed; install it with: apk add tmux"
+}
+
+# t ARGS: tmux on this tool's own server, with a terminal type it knows.
+t() {
+    case ${TERM:-} in ''|dumb|unknown|linux) TERM=xterm-256color; export TERM ;; esac
+    "$TMUX_BIN" -L "$SOCKET" "$@"
+}
+
+has_session() { t has-session -t "=$1" 2>/dev/null; }
+
+# alive NAME: the session exists and the program in it has not ended.
+alive() { [ ! -e "$STATE/$1.exit" ] && has_session "$1"; }
+
+ensure_state() {
+    [ -d "$STATE" ] && return 0
+    (umask 077 && mkdir -p "$STATE") 2>/dev/null || return 1
+    chmod 700 "$STATE" 2>/dev/null
+    return 0
+}
+
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+
+# seen NAME: when NAME was last seen running, or '-'.
+seen() {
+    [ -e "$STATE/$1.seen" ] || { printf -- '-'; return; }
+    date -r "$STATE/$1.seen" '+%Y-%m-%d %H:%M' 2>/dev/null || printf -- '-'
+}
+
+# touch FILE: create or update FILE, quietly. Not ':', whose failed
+# redirection would end the script.
+touch_file() { { printf '' > "$1"; } 2>/dev/null; }
+
+mark_seen() { touch_file "$STATE/$1.seen"; }
+
+# read_record NAME: sets r_dir, r_cmd, r_resume, r_warm, r_home, r_path;
+# fails when there is no usable record. The file is read, never run.
+read_record() {
+    r_dir= r_cmd= r_resume= r_warm=0 r_home= r_path= r_version=
+    [ -f "$STATE/$1.conf" ] || return 1
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            version=*) r_version=${line#version=} ;;
+            dir=*) r_dir=${line#dir=} ;;
+            command=*) r_cmd=${line#command=} ;;
+            resume=*) r_resume=${line#resume=} ;;
+            warm=*) r_warm=${line#warm=} ;;
+            home=*) r_home=${line#home=} ;;
+            path=*) r_path=${line#path=} ;;
+        esac
+    done < "$STATE/$1.conf" 2>/dev/null
+    [ "$r_version" = 1 ] && [ -n "$r_dir" ] && [ -n "$r_cmd" ]
+}
+
+# write_record NAME: from r_*; atomic, so a full disk leaves the old record.
+write_record() {
+    ensure_state || { warn "cannot create $STATE; $1 runs, but is not recorded"; return 1; }
+    local tmp="$STATE/.$1.conf.$$"
+    if (umask 077 && printf 'version=1\ndir=%s\ncommand=%s\nresume=%s\nwarm=%s\nhome=%s\npath=%s\n' \
+            "$r_dir" "$r_cmd" "$r_resume" "$r_warm" "$r_home" "$r_path" > "$tmp") 2>/dev/null &&
+       mv -f "$tmp" "$STATE/$1.conf" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp" 2>/dev/null
+    warn "could not save the record of $1 (disk full?); it runs, but cannot be started again after the app stops"
+    return 1
+}
+
+need_terminal() {
+    [ -t 0 ] && [ -t 1 ] && return 0
+    die "attaching needs a terminal; with ssh, use ssh -t"
+}
+
+# attach NAME [hint]: attach this terminal, or switch to NAME when already
+# inside a kept program.
+attach() {
+    need_terminal
+    local hint=
+    [ "${2:-}" = hint ] && hint="$1 keeps running when you leave. Detach: #{prefix} then d"
+    case ${TMUX:-} in
+        */"$SOCKET",*)
+            exec "$TMUX_BIN" -L "$SOCKET" switch-client -t "=$1" ;;
+        ?*)
+            # Inside another tmux: run this server's client nested in it.
+            unset TMUX ;;
+    esac
+    if [ -n "$hint" ]; then
+        exec "$TMUX_BIN" -L "$SOCKET" attach-session -t "=$1" \; display-message -d 6000 "$hint"
+    fi
+    exec "$TMUX_BIN" -L "$SOCKET" attach-session -t "=$1"
+}
+
+# start NAME SHELL-COMMAND: a detached session in r_dir running the command
+# through this script (_run), which records how the program ends.
+start() {
+    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" 2>/dev/null
+    [ -d "$r_dir" ] || die "directory $r_dir does not exist"
+    # A trailing space: tmux takes an argument ending in ';' as a separator.
+    t new-session -d -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 " ||
+        die "could not start $1"
+    mark_seen "$1"
+    local seenf="$STATE/$1.seen"
+    case $seenf in
+        *[!A-Za-z0-9/._-]*) ;;
+        *) t set-hook -t "=$1:" client-attached "run-shell -b \"touch '$seenf'\"" \; \
+             set-hook -t "=$1:" client-detached "run-shell -b \"touch '$seenf'\"" 2>/dev/null ;;
+    esac
+}
+
+# The keep command itself.
+cmd_keep() {
+    local name= dir= resume= fresh=0 have_resume=0 have_cmd=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --dir) [ $# -ge 2 ] || usage_error "--dir needs a directory"; dir=$2; shift ;;
+            --dir=*) dir=${1#--dir=} ;;
+            --resume) [ $# -ge 2 ] || usage_error "--resume needs a command"; resume=$2; have_resume=1; shift ;;
+            --resume=*) resume=${1#--resume=}; have_resume=1 ;;
+            --fresh) fresh=1 ;;
+            --) shift; have_cmd=1; break ;;
+            -*) usage_error "unknown option: $1" ;;
+            *) [ -z "$name" ] || usage_error "put the command after --"; name=$1 ;;
+        esac
+        shift
+    done
+    need_name "$name"
+    [ $have_cmd = 0 ] || [ $# -gt 0 ] || usage_error "no command after --"
+    have_tmux
+
+    # Inside the kept program itself: never nest.
+    if [ "${TERMIOS_KEEP:-}" = "$name" ]; then
+        case ${TMUX:-} in
+            */"$SOCKET",*) warn "already inside $name; detach with Ctrl-B then D"; exit 0 ;;
+        esac
+    fi
+
+    # The fast path: the program is running.
+    if [ $fresh = 0 ] && alive "$name"; then
+        if [ $have_cmd = 1 ] && read_record "$name"; then
+            local given=
+            for a; do given="$given${given:+ }$(q "$a")"; done
+            [ "$given" = "$r_cmd" ] ||
+                warn "$name is already running $r_cmd; attaching (stop it first to change the command)"
+        fi
+        mark_seen "$name"
+        attach "$name"
+    fi
+    if [ $fresh = 1 ] && alive "$name"; then
+        die "$name is running; stop it first: $PROG stop $name"
+    fi
+
+    case $dir$resume in *"$NL"*) usage_error "the directory and resume command must be one line" ;; esac
+    for a; do case $a in *"$NL"*) usage_error "the command must be one line" ;; esac; done
+    if [ -n "$dir" ]; then
+        dir=$(cd "$dir" 2>/dev/null && pwd) || die "no such directory: $dir"
+    fi
+
+    local how=start record=0 given=
+    for a; do given="$given${given:+ }$(q "$a")"; done
+    if [ $fresh = 0 ] && read_record "$name"; then
+        record=1
+    elif [ $fresh = 0 ] && [ -f "$STATE/$name.conf" ] && [ $have_cmd = 0 ]; then
+        die "the record of $name cannot be read; start it with: $PROG $name --fresh -- COMMAND"
+    fi
+    if [ $record = 1 ] && { [ $have_cmd = 0 ] || [ "$given" = "$r_cmd" ]; }; then
+        # Start the recorded program again.
+        [ -z "$dir" ] || r_dir=$dir
+        [ $have_resume = 0 ] || r_resume=$resume
+        local when
+        when=$(seen "$name")
+        if [ -f "$STATE/$name.exit" ]; then
+            local st
+            st=$(cut -d ' ' -f 1 "$STATE/$name.exit" 2>/dev/null)
+            printf '%s: %s ended by itself (status %s, last seen %s); starting %s in %s\n' \
+                "$PROG" "$name" "${st:-?}" "$when" "$r_cmd" "$r_dir"
+        elif [ -n "$r_resume" ]; then
+            how=resume
+            printf '%s: %s was running %s in %s, last seen %s; continuing with: %s\n' \
+                "$PROG" "$name" "$r_cmd" "$r_dir" "$when" "$r_resume"
+        else
+            printf '%s: %s was running %s in %s, last seen %s; starting it again\n' \
+                "$PROG" "$name" "$r_cmd" "$r_dir" "$when"
+        fi
+        [ $have_resume = 0 ] && [ -z "$dir" ] || write_record "$name"
+    else
+        [ $have_cmd = 1 ] || die "nothing is kept as $name; start it with: $PROG $name -- COMMAND"
+        local warm=0
+        [ $record = 1 ] && warm=$r_warm
+        r_dir=${dir:-$(pwd)} r_cmd=$given r_resume=$resume r_warm=$warm r_home=${HOME:-} r_path=${PATH:-}
+        write_record "$name"
+        rm -f "$STATE/$name.exit" 2>/dev/null
+    fi
+    # A session left from a program that ended (waiting for Enter) goes.
+    has_session "$name" && t kill-session -t "=$name" 2>/dev/null
+    if [ $how = resume ]; then start "$name" "$r_resume"; else start "$name" "$r_cmd"; fi
+    if [ -t 0 ] && [ -t 1 ]; then
+        attach "$name" hint
+    fi
+    printf 'Started %s. Attach with: %s %s\n' "$name" "$PROG" "$name"
+}
+
+# _run NAME SHELL-COMMAND: inside the session. Runs the program and records
+# how it ended, so that a later start knows it was not cut off.
+cmd_run() {
+    local name=$1
+    TERMIOS_KEEP=$name
+    export TERMIOS_KEEP
+    sh -c "$2"
+    local st=$?
+    [ -e "$STATE/$name.stopping" ] && exit "$st"
+    { printf '%s %s\n' "$st" "$(date +%s)" > "$STATE/$name.exit"; } 2>/dev/null
+    mark_seen "$name"
+    if [ "$st" != 0 ]; then
+        printf '\n[%s ended with status %s. Press Enter to close.]\n' "$name" "$st"
+        read -r _ || :
+    fi
+    exit "$st"
+}
+
+cmd_list() {
+    [ $# = 0 ] || usage_error "list takes no arguments"
+    local running=' ' f n state any=0
+    if command -v "$TMUX_BIN" >/dev/null 2>&1; then
+        running=" $(t list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')"
+    fi
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" || continue
+        if [ $any = 0 ]; then
+            printf '%-16s %-8s %-16s %-28s %s\n' NAME STATE 'LAST SEEN' DIRECTORY COMMAND
+            any=1
+        fi
+        case $running in
+            *" $n "*) if [ -e "$STATE/$n.exit" ]; then state=ended; else state=alive; mark_seen "$n"; fi ;;
+            *) if [ -e "$STATE/$n.exit" ]; then state=ended; else state=stopped; fi ;;
+        esac
+        if read_record "$n"; then
+            [ "$r_warm" = 1 ] && state="$state,warm"
+        else
+            r_dir='?' r_cmd='(unreadable record)'
+        fi
+        printf '%-16s %-8s %-16s %-28s %s\n' "$n" "$state" "$(seen "$n")" "$r_dir" "$r_cmd"
+    done
+    [ $any = 1 ] || echo "Nothing is kept."
+}
+
+cmd_status() {
+    [ $# = 1 ] || usage_error "status takes one name"
+    need_name "$1"
+    if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
+        mark_seen "$1"
+        exit 0
+    fi
+    [ -f "$STATE/$1.conf" ] && exit 1
+    exit 2
+}
+
+cmd_stop() {
+    [ $# = 1 ] || usage_error "stop takes one name"
+    need_name "$1"
+    have_tmux
+    has_session "$1" || die "$1 is not running"
+    touch_file "$STATE/$1.stopping"
+    mark_seen "$1"
+    t kill-session -t "=$1" || die "could not stop $1"
+    printf 'Stopped %s. Start it again with: %s %s\n' "$1" "$PROG" "$1"
+}
+
+cmd_forget() {
+    [ $# = 1 ] || usage_error "forget takes one name"
+    need_name "$1"
+    if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
+        die "$1 is running; stop it first: $PROG stop $1"
+    fi
+    [ -e "$STATE/$1.conf" ] || [ -e "$STATE/$1.seen" ] || die "nothing is kept as $1"
+    rm -f "$STATE/$1.conf" "$STATE/$1.seen" "$STATE/$1.exit" "$STATE/$1.stopping" || die "could not remove the record of $1"
+    any_warm || boot_line off
+    printf 'Forgot %s.\n' "$1"
+}
+
+any_warm() {
+    local f n
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        read_record "$n" && [ "$r_warm" = 1 ] && return 0
+    done
+    return 1
+}
+
+# boot_line on|off: the one line in /etc/inittab that starts warm programs
+# when the guest boots. Present only while some program is warm.
+boot_line() {
+    local line="::once:$SELF _boot $STATE" have=0
+    [ -f "$INITTAB" ] && grep -Fqx -- "$line" "$INITTAB" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    local tmp="$INITTAB.termios-keep.$$"
+    if [ "$1" = on ]; then
+        { [ -f "$INITTAB" ] && cat "$INITTAB"
+          printf '# termios keep: start the programs set to warm (termios keep warm NAME off removes it)\n%s\n' "$line"
+        } > "$tmp" 2>/dev/null
+    else
+        grep -Fvx -e "$line" \
+            -e '# termios keep: start the programs set to warm (termios keep warm NAME off removes it)' \
+            "$INITTAB" > "$tmp" 2>/dev/null
+        [ $? -le 1 ]
+    fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$INITTAB" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+cmd_warm() {
+    [ $# -ge 1 ] || usage_error "warm needs a name"
+    need_name "$1"
+    read_record "$1" || die "nothing is kept as $1 (or its record cannot be read)"
+    if [ $# = 1 ]; then
+        [ "$r_warm" = 1 ] && echo "$1: warm" || echo "$1: not warm"
+        return 0
+    fi
+    [ $# = 2 ] || usage_error "warm takes a name and on or off"
+    case $SELF$STATE in
+        *[!A-Za-z0-9/._-]*) die "warm start needs plain paths (letters, digits, '/', '.', '_', '-')" ;;
+    esac
+    case $2 in
+        on) r_warm=1
+            write_record "$1" || exit 1
+            boot_line on || { r_warm=0; write_record "$1"; die "cannot change $INITTAB (warm start needs root)"; }
+            printf '%s will start, detached, whenever the guest starts.\n' "$1" ;;
+        off) r_warm=0
+            write_record "$1" || exit 1
+            any_warm || boot_line off || die "cannot change $INITTAB"
+            printf '%s will no longer start with the guest.\n' "$1" ;;
+        *) usage_error "warm takes on or off" ;;
+    esac
+}
+
+# _boot: from /etc/inittab at guest start. Starts each warm program that is
+# not running, detached, as termios keep NAME would.
+cmd_boot() {
+    [ -n "${1:-}" ] && STATE=$1
+    command -v "$TMUX_BIN" >/dev/null 2>&1 || exit 0
+    local f n
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" && read_record "$n" && [ "$r_warm" = 1 ] || continue
+        alive "$n" && continue
+        (
+            [ -z "$r_home" ] || { HOME=$r_home; export HOME; }
+            [ -z "$r_path" ] || { PATH=$r_path; export PATH; }
+            cd "$r_dir" 2>/dev/null || exit 1
+            if [ ! -f "$STATE/$n.exit" ] && [ -n "$r_resume" ]; then
+                start "$n" "$r_resume"
+            else
+                start "$n" "$r_cmd"
+            fi
+        ) </dev/null >/dev/null 2>&1
+    done
+    exit 0
+}
+
+if [ $# = 0 ]; then
+    usage >&2
+    exit 2
+fi
+case $1 in
+    list|ls) shift; cmd_list "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    stop) shift; cmd_stop "$@" ;;
+    forget) shift; cmd_forget "$@" ;;
+    warm) shift; cmd_warm "$@" ;;
+    help|-h|--help) usage ;;
+    _run) shift; [ $# = 2 ] || exit 2; cmd_run "$@" ;;
+    _boot) shift; cmd_boot "$@" ;;
+    *) cmd_keep "$@" ;;
+esac
