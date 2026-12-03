@@ -917,6 +917,12 @@ else
     # the same app: the interrupted one ends at its next write.
     check rg-interrupted 130 60 sh -c '(while :; do echo needle; sleep 0.05; done) | timeout -s INT 1 rg --line-buffered needle'
     result INFO rg-interrupted-time "returned after ${elapsed}s"
+    # Four times more: the guest thread of a cancelled run logs and tears
+    # down while the run's own thread gives descriptors 0-2 back, in an order
+    # that differs from run to run.
+    for _ri in 1 2 3 4; do
+        check "rg-interrupted-$_ri" 130 60 sh -c '(while :; do echo needle; sleep 0.05; done) | timeout -s INT 1 rg --line-buffered needle'
+    done
     check rg-after-interrupt 0 90 rg --version
     if cmp -s "$LOGS/rg-after-interrupt.out" "$LOGS/rg-version.out"; then
         result PASS rg-after-interrupt-native "native rg runs again after Ctrl-C (waited ${elapsed}s)"
