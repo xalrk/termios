@@ -570,7 +570,9 @@ While it is off, for TCP and UDP sockets (`fs/net_policy.h`,
 `getsockname` reports the address bound. A TCP socket whose wildcard bind
 was narrowed and that then connects to another host gets a new host socket
 bound to the wildcard address and the same port, with the options it had,
-so outgoing connections work as before. Unix sockets, loopback and
+so outgoing connections work as before. A UDP socket bound to a fixed port
+on the wildcard address is taken for a server: it stays on loopback and
+cannot send to other hosts until the permission is on. Unix sockets, loopback and
 connections the guest makes are not affected. Each refusal is logged as
 `NETPOLICY` in `dmesg` and as one line in the activity list; each narrowing
 is logged in `dmesg` only. The command-line runtime has no policy and lets
