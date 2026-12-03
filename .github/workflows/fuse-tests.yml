@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/fuse
+      - merge/fuse
 
 permissions:
   contents: read
@@ -96,7 +97,7 @@ jobs:
       matrix:
         include:
           - side: baseline
-            ref: 27b2c02ada30592d0aa9349b327522db8c602d0f
+            ref: e265debe4f07016690ec744ce99703c45e00d040
           - side: branch
             ref: ''
     steps:
