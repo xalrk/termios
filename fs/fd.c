@@ -475,15 +475,22 @@ dup_out:
     struct flock_ flock;
     int err;
     switch (cmd) {
+        // The table lock: a descriptor installed by another thread may grow
+        // the table and free the old cloexec bits.
         case F_GETFD_:
             STRACE("fcntl(%d, F_GETFD)", f);
-            return bit_test(f, table->cloexec);
+            lock(&table->lock);
+            err = bit_test(f, table->cloexec);
+            unlock(&table->lock);
+            return err;
         case F_SETFD_:
             STRACE("fcntl(%d, F_SETFD, 0x%x)", f, arg);
+            lock(&table->lock);
             if (arg & 1)
                 bit_set(f, table->cloexec);
             else
                 bit_clear(f, table->cloexec);
+            unlock(&table->lock);
             return 0;
 
         case F_GETFL_:

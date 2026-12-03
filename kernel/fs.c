@@ -811,11 +811,16 @@ dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg) {
     switch (cmd) {
         case FIONBIO_:
             return set_nonblock(fd, arg);
+        // Under the table lock: growing the table frees the old cloexec bits.
         case FIOCLEX_:
+            lock(&current->files->lock);
             bit_set(f, current->files->cloexec);
+            unlock(&current->files->lock);
             return 0;
         case FIONCLEX_:
+            lock(&current->files->lock);
             bit_clear(f, current->files->cloexec);
+            unlock(&current->files->lock);
             return 0;
     }
     return fd_ioctl(fd, cmd, arg);
