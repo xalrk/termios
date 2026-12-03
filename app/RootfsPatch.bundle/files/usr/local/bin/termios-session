@@ -176,7 +176,12 @@ cmd_send() {
     shift
     have_tmux
     exists "$name" || die "no session named $name"
-    t send-keys -t "=$name:" -l -- "$*" && t send-keys -t "=$name:" Enter
+    # Pasted rather than sent as keys: tmux refuses send-keys while a
+    # read-only client (termios session watch) is attached. The paste turns
+    # the final newline into Enter.
+    local buf="termios-send-$$"
+    t set-buffer -b "$buf" -- "$*
+" && t paste-buffer -d -b "$buf" -t "=$name:"
 }
 
 cmd_log() {

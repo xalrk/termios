@@ -340,7 +340,8 @@ case_ 'session: new -d'; run termios-session new -d w2; expect_rc 0; expect_file
 case_ 'session: list with none'; run termios-session list; expect_rc 0
 case_ 'session: list'; STUB_TMUX_EXISTS=agent run termios-session list; expect_out 'agent                1         1        now'
 case_ 'session: send'; STUB_TMUX_EXISTS=agent run termios-session send agent echo hello
-expect_rc 0; expect_file "$STUB_LOG" 'send-keys -t =agent: -l -- echo hello'; expect_file "$STUB_LOG" 'send-keys -t =agent: Enter'
+expect_rc 0; expect_file "$STUB_LOG" 'set-buffer -b termios-send-'; expect_file "$STUB_LOG" ' -- echo hello'
+expect_file "$STUB_LOG" 'paste-buffer -d -b termios-send-'; expect_file "$STUB_LOG" ' -t =agent:'
 case_ 'session: send needs text'; run termios-session send agent; expect_rc 2
 case_ 'session: detach a named session'; STUB_TMUX_EXISTS=agent run termios-session detach agent
 expect_rc 0; expect_file "$STUB_LOG" 'detach-client -s =agent'
