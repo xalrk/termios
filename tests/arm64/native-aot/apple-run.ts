@@ -28,6 +28,8 @@ for (const opt of ['-O0', '-O2']) {
         if (name === 'apple-fault') {
             const chain = Bun.spawnSync([binary, 'basic'], { timeout: 30000 });
             if (chain.exitCode !== 74) throw Error('previous one-argument signal handler was not preserved');
+            if (!/unrecovered host fault: signal 11 addr 0x[0-9a-f]+ pc 0x[0-9a-f]+ thread 0x[0-9a-f]+\n/.test(chain.stderr.toString()))
+                throw Error('an unrecovered fault wrote no line to stderr');
         }
         console.log(JSON.stringify({ name, optimization: opt, platform, status: 'pass', evidence: binary + '.log' }));
     }

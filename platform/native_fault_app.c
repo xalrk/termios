@@ -2,6 +2,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include "platform/host_context_aarch64.h"
 #if defined(__APPLE__)
 #include <os/log.h>
 #endif
@@ -25,6 +28,48 @@ enum ish_fault_result ish_app_native_fault_recover(int sig,
 static struct sigaction previous_segv, previous_bus;
 static pthread_once_t install_once = PTHREAD_ONCE_INIT;
 static int install_error;
+
+// A copy of the app's stderr made at install, while descriptor 2 is still
+// the app's (a native program holds 0-2 during its run).
+static int fault_log_fd = -1;
+
+static char *put_hex(char *out, uint64_t value) {
+    *out++ = '0';
+    *out++ = 'x';
+    int shift = 60;
+    while (shift > 0 && ((value >> shift) & 0xf) == 0)
+        shift -= 4;
+    for (; shift >= 0; shift -= 4)
+        *out++ = "0123456789abcdef"[(value >> shift) & 0xf];
+    return out;
+}
+
+// One line on the app's stderr for a fault nothing here recovers, before the
+// previous handler or the default action: the signal, the faulting address,
+// the PC and the thread. Only async-signal-safe calls.
+static void note_fault(int sig, const siginfo_t *info, void *context) {
+    if (fault_log_fd < 0)
+        return;
+    char line[160], *p = line;
+    static const char head[] = "Termios: unrecovered host fault: signal ";
+    memcpy(p, head, sizeof(head) - 1);
+    p += sizeof(head) - 1;
+    *p++ = (char) ('0' + sig / 10);
+    *p++ = (char) ('0' + sig % 10);
+    memcpy(p, " addr ", 6);
+    p = put_hex(p + 6, info != NULL ? (uint64_t) (uintptr_t) info->si_addr : 0);
+    memcpy(p, " pc ", 4);
+    p = put_hex(p + 4, context != NULL ? host_ctx_aarch64_pc(context) : 0);
+    uint64_t thread = (uint64_t) (uintptr_t) pthread_self();
+#if defined(__APPLE__)
+    pthread_threadid_np(NULL, &thread);
+#endif
+    memcpy(p, " thread ", 8);
+    p = put_hex(p + 8, thread);
+    *p++ = '\n';
+    ssize_t ignored = write(fault_log_fd, line, (size_t) (p - line));
+    (void) ignored;
+}
 
 static void default_fault(int sig, const siginfo_t *info) {
     struct sigaction action;
@@ -53,6 +98,7 @@ static void app_fault_handler(int sig, siginfo_t *info, void *context) {
 #endif
     if (result == ISH_FAULT_REDIRECTED)
         return;
+    note_fault(sig, info, context);
     const struct sigaction *previous = sig == SIGBUS ? &previous_bus : &previous_segv;
     if (result == ISH_FAULT_FATAL || previous->sa_handler == SIG_DFL) {
         default_fault(sig, info);
@@ -98,6 +144,7 @@ static void log_fault_layout(void) {
 }
 
 static void install_handler(void) {
+    fault_log_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
     if (sigaction(SIGSEGV, NULL, &previous_segv) < 0 || sigaction(SIGBUS, NULL, &previous_bus) < 0) {
         install_error = errno;
         return;
