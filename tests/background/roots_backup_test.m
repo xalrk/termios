@@ -3,7 +3,6 @@
 // the setting "Include Linux Files in Device Backups" clears the mark.
 #import <Foundation/Foundation.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
 #include <sys/xattr.h>
 #import "RootsBackup.h"
@@ -12,18 +11,11 @@ static unsigned checks;
 #define CHECK(condition) do { checks++; if (!(condition)) { \
     fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
+// What the backup reads: the attribute on disk (resource values are cached
+// in the process and can lag behind it).
 static BOOL excluded(NSURL *url) {
-    NSNumber *value = nil;
-    // A fresh URL each time: resource values are cached per URL object.
-    NSURL *fresh = [NSURL fileURLWithPath:url.path];
-    CHECK([fresh getResourceValue:&value forKey:NSURLIsExcludedFromBackupKey error:nil]);
-    char names[1024] = {0};
-    ssize_t n = listxattr(url.fileSystemRepresentation, names, sizeof(names), 0);
-    printf("  %s excluded=%d xattrs:", url.lastPathComponent.UTF8String, value.boolValue);
-    for (ssize_t i = 0; i < n; i += (ssize_t) strlen(names + i) + 1)
-        printf(" %s", names + i);
-    printf("\n");
-    return value.boolValue;
+    return getxattr(url.fileSystemRepresentation, "com.apple.metadata:com_apple_backup_excludeItem", NULL, 0, 0,
+            0) >= 0;
 }
 
 int main(void) {
