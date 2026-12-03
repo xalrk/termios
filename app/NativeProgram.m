@@ -1240,6 +1240,11 @@ static int wait_for_turn(bool fallback) {
 static bool native_program_accept(void *context, const char *first_argument) {
     (void) first_argument;
     struct native_program *program = context;
+    pthread_mutex_lock(&run_lock);
+    bool busy = program_running;
+    pthread_mutex_unlock(&run_lock);
+    if (!busy)
+        return true;
     bool fallback = guest_has_own(program);
     pthread_mutex_lock(&run_lock);
     int result = program_running ? wait_for_turn(fallback) : 0;
