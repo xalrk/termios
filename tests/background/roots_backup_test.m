@@ -3,7 +3,9 @@
 // the setting "Include Linux Files in Device Backups" clears the mark.
 #import <Foundation/Foundation.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
+#include <sys/xattr.h>
 #import "RootsBackup.h"
 
 static unsigned checks;
@@ -15,7 +17,12 @@ static BOOL excluded(NSURL *url) {
     // A fresh URL each time: resource values are cached per URL object.
     NSURL *fresh = [NSURL fileURLWithPath:url.path];
     CHECK([fresh getResourceValue:&value forKey:NSURLIsExcludedFromBackupKey error:nil]);
-    printf("  %s excluded=%d\n", url.lastPathComponent.UTF8String, value.boolValue);
+    char names[1024] = {0};
+    ssize_t n = listxattr(url.fileSystemRepresentation, names, sizeof(names), 0);
+    printf("  %s excluded=%d xattrs:", url.lastPathComponent.UTF8String, value.boolValue);
+    for (ssize_t i = 0; i < n; i += (ssize_t) strlen(names + i) + 1)
+        printf(" %s", names + i);
+    printf("\n");
     return value.boolValue;
 }
 
