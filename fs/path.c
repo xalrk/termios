@@ -184,12 +184,19 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
     if (strcmp(path, "") == 0)
         return _ENOENT;
 
-    // start with root or cwd, depending on whether it starts with a slash
+    // start with root or cwd, depending on whether it starts with a slash;
+    // held while its path is read, as a chdir or chroot in another thread
+    // drops the table's reference
+    struct fd *held = NULL;
     lock(&current->fs->lock);
     if (path[0] == '/')
-        at = current->fs->root;
+        at = held = current->fs->root;
     else if (at == AT_PWD)
-        at = current->fs->pwd;
+        at = held = current->fs->pwd;
+    if (held != NULL && !IS_ERR(held))
+        fd_retain(held);
+    else
+        held = NULL;
     unlock(&current->fs->lock);
     if (at == NULL && path[0] != '/')
         return _EBADF;
@@ -199,6 +206,8 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
     char at_path[MAX_PATH];
     if (at != NULL) {
         int err = generic_getpath(at, at_path);
+        if (held != NULL)
+            fd_close(held);
         if (err < 0)
             return err;
         assert(path_is_normalized(at_path));
