@@ -848,19 +848,26 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to) {
     return allowed;
 }
 
-bool guest_policy_web_navigation_allowed(const char *text) {
-    struct guest_url *url = malloc(sizeof(*url));
-    if (url == NULL)
-        return false;
-    bool allowed = true;
-    if (text != NULL && guest_url_parse(text, url, NULL) && guest_scheme_is_web(url->scheme)) {
-        bool local = url->host_class == GUEST_HOST_LOOPBACK;
-        allowed = guest_policy_allowed_now(local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE, local ? "" : url->host);
-    } else if (text == NULL || strncmp(text, "about:", 6) != 0) {
-        allowed = false; // only http, https and about: in the main frame
+static bool navigation_allowed(const char *text, bool preview) {
+    enum guest_capability capability = GUEST_CAP_COUNT;
+    char key[GUEST_POLICY_KEY_MAX];
+    switch (guest_navigation_needs(text, preview, &capability, key, sizeof(key))) {
+        case GUEST_NAVIGATION_FREE:
+            return true;
+        case GUEST_NAVIGATION_CHECK:
+            return guest_policy_allowed_now(capability, key);
+        case GUEST_NAVIGATION_REFUSE:
+            break;
     }
-    free(url);
-    return allowed;
+    return false; // only http, https and about: in the main frame
+}
+
+bool guest_policy_web_navigation_allowed(const char *text) {
+    return navigation_allowed(text, false);
+}
+
+bool guest_policy_preview_navigation_allowed(const char *text) {
+    return navigation_allowed(text, true);
 }
 
 int guest_policy_check_shortcut(int fd, const char *name, NSString *shortcut, NSString *input) {

@@ -852,6 +852,54 @@ static void test_escape(void) {
     expect_escape("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", 3, "\xc3\xa9\xe2\x80\xa6\xc3\xa9");
 }
 
+// A page that moves itself (termios web, termios preview): the capability and
+// key the destination needs, and that a local page cannot reach a remote site
+// without the remote consent.
+static void test_navigation(void) {
+    enum guest_capability capability = GUEST_CAP_COUNT;
+    char key[GUEST_POLICY_KEY_MAX];
+    CHECK(guest_navigation_needs("https://Example.COM/a?b", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    CHECK(capability == GUEST_CAP_PREVIEW_REMOTE && strcmp(key, "example.com") == 0);
+    CHECK(guest_navigation_needs("http://127.0.0.1:8000/", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    CHECK(capability == GUEST_CAP_PREVIEW_LOOPBACK && strcmp(key, "") == 0);
+    CHECK(guest_navigation_needs("https://example.com/", false, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    CHECK(capability == GUEST_CAP_WEB_REMOTE && strcmp(key, "example.com") == 0);
+    CHECK(guest_navigation_needs("http://localhost/", false, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    CHECK(capability == GUEST_CAP_WEB_LOCAL);
+    CHECK(guest_navigation_needs("about:blank", true, &capability, key, sizeof(key)) == GUEST_NAVIGATION_FREE);
+    CHECK(guest_navigation_needs("javascript:alert(1)", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_REFUSE);
+    CHECK(guest_navigation_needs("data:text/html,x", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_REFUSE);
+    CHECK(guest_navigation_needs("file:///etc/passwd", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_REFUSE);
+    CHECK(guest_navigation_needs("https://user@example.com/", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_REFUSE);
+    CHECK(guest_navigation_needs(NULL, true, &capability, key, sizeof(key)) == GUEST_NAVIGATION_REFUSE);
+
+    // With the defaults, a local page (preview.local is always) moving to a
+    // remote site is not allowed now: preview.remote would ask, and a
+    // navigation never asks. After the user allowed that host for the
+    // session, it is.
+    reset();
+    CHECK(guest_navigation_needs("http://127.0.0.1:8000/", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    expect(capability, key, 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    CHECK(guest_navigation_needs("https://bank.example/api", true, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    expect(capability, key, 0, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    guest_session_record(&session, capability, key, true, true, GUEST_ANSWER_SESSION, 1);
+    expect(capability, key, 2, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    // The grant was for previews: termios web still needs its own.
+    CHECK(guest_navigation_needs("https://bank.example/api", false, &capability, key, sizeof(key)) ==
+          GUEST_NAVIGATION_CHECK);
+    expect(capability, key, 3, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+}
+
 int main(void) {
     test_table();
     test_defaults();
@@ -865,6 +913,7 @@ int main(void) {
     test_urls();
     test_escape();
     test_review_findings();
+    test_navigation();
     printf("policy-core-ok %u checks\n", checks);
     return 0;
 }

@@ -373,6 +373,20 @@ bool guest_scheme_hard_denied(const char *scheme);
 const char *const *guest_hard_denied_schemes(void);
 bool guest_scheme_is_web(const char *scheme);
 
+// A main-frame navigation a page starts by itself (a link, a redirect, a
+// script) in termios web or termios preview, away from the host the command
+// was approved for: about: pages are free, anything but http, https and
+// about: is refused, and a web URL needs a standing permission (never a
+// prompt) of the capability and key written to *capability and key:
+// web.local/web.remote, or with preview preview.local/preview.remote.
+enum guest_navigation {
+    GUEST_NAVIGATION_REFUSE,
+    GUEST_NAVIGATION_FREE,
+    GUEST_NAVIGATION_CHECK,
+};
+enum guest_navigation guest_navigation_needs(const char *text, bool preview, enum guest_capability *capability,
+        char *key, size_t key_size);
+
 // --- Display ---
 
 // Copies text for display in a prompt or log: valid UTF-8 is kept except

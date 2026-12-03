@@ -748,6 +748,30 @@ bool guest_scheme_is_web(const char *scheme) {
     return strcasecmp(scheme, "http") == 0 || strcasecmp(scheme, "https") == 0;
 }
 
+enum guest_navigation guest_navigation_needs(const char *text, bool preview, enum guest_capability *capability,
+        char *key, size_t key_size) {
+    if (text == NULL || key == NULL || key_size == 0)
+        return GUEST_NAVIGATION_REFUSE;
+    struct guest_url *url = malloc(sizeof(*url));
+    if (url == NULL)
+        return GUEST_NAVIGATION_REFUSE;
+    enum guest_navigation result = GUEST_NAVIGATION_REFUSE;
+    if (guest_url_parse(text, url, NULL) && guest_scheme_is_web(url->scheme)) {
+        bool local = url->host_class == GUEST_HOST_LOOPBACK;
+        *capability = preview ? (local ? GUEST_CAP_PREVIEW_LOOPBACK : GUEST_CAP_PREVIEW_REMOTE) :
+            (local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE);
+        const char *wanted = local ? "" : url->host;
+        if (strlen(wanted) < key_size) {
+            strcpy(key, wanted);
+            result = GUEST_NAVIGATION_CHECK;
+        }
+    } else if (strncmp(text, "about:", 6) == 0) {
+        result = GUEST_NAVIGATION_FREE;
+    }
+    free(url);
+    return result;
+}
+
 // --- UTF-8 ---
 
 // Decodes one code point; returns its length in bytes, or 0 for an invalid
