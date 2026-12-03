@@ -71,6 +71,9 @@ struct tty *tty_get(struct tty_driver *driver, int type, int num) {
             int err = driver->ops->init(tty);
             if (err < 0) {
                 unlock(&ttys_lock);
+                cond_destroy(&tty->produced);
+                cond_destroy(&tty->consumed);
+                free(tty);
                 return ERR_PTR(err);
             }
         }
