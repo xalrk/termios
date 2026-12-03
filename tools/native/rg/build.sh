@@ -11,7 +11,6 @@
 # binary is linked as a dynamic library that exports `main`; ripgrep's source
 # is not changed.
 #
-# Work in progress: not yet run in CI.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/pin.sh"

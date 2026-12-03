@@ -666,39 +666,194 @@ fi
 # ---------------------------------------------------------------------------
 stage rg "native rg (Rg.framework) against the guest's own rg"
 
+# rg_same LABEL ARG...: native rg and the guest's own rg (NO_OFFLOAD=1, the
+# placeholder runs /usr/bin/rg) give the same output and exit status.
+rg_same() {
+    _l=$1
+    shift
+    run "rg-n-$_l" 60 rg "$@"
+    _nrc=$rc _nt=$elapsed
+    run "rg-g-$_l" 600 env NO_OFFLOAD=1 rg "$@"
+    if [ "$_nrc" = "$rc" ] && cmp -s "$LOGS/rg-n-$_l.out" "$LOGS/rg-g-$_l.out"; then
+        result PASS "rg-same-$_l" "rg $*: same output and exit $rc (native ${_nt}s, guest ${elapsed}s)"
+    else
+        result FAIL "rg-same-$_l" "rg $*: native exit $_nrc, guest exit $rc"
+        diff "$LOGS/rg-n-$_l.out" "$LOGS/rg-g-$_l.out" | head -n 20 | sed 's/^/    | /'
+    fi
+}
+
+# pty_run COMMAND...: runs the command with a terminal as its stdin, stdout
+# and stderr, and prints what it wrote there.
+pty_run() {
+    python3 -c 'import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+out = b""
+while True:
+    try:
+        d = os.read(fd, 65536)
+    except OSError:
+        break
+    if not d:
+        break
+    out += d
+_, st = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(st))' "$@"
+}
+
 if [ ! -f /usr/local/bin/rg ]; then
     result SKIP rg "Rg.framework is not embedded in this build"
 else
     T=$WORK/rgtree
     mkdir -p "$T/src/deep" "$T/.git" "$T/.hidden" "$T/build"
-    printf 'one needle\ntwo\n' >"$T/src/a.txt"
+    printf 'one needle\ntwo\nthree Needle\n' >"$T/src/a.txt"
     printf 'needle again\n' >"$T/src/deep/b.txt"
     printf 'needle hidden\n' >"$T/.hidden/c.txt"
     printf 'needle ignored\n' >"$T/build/d.txt"
     printf 'build/\n' >"$T/.gitignore"
     printf 'needle\000binary\n' >"$T/src/e.bin"
+    printf 'fn main() { let needle = "/usr/bin"; }\n' >"$T/src/f.rs"
+    # Guest links: the walk skips them, as the guest's rg does without -L.
+    ln -s src/a.txt "$T/link.txt"
+    ln -s src "$T/srclink"
     cd "$T" || exit 1
     check rg-native 0 60 rg --sort path needle
     show rg-native
     check rg-native-nomatch 1 60 rg --sort path absent-text
+    check rg-version 0 30 rg --version
+    expect rg-is-native rg-version 'features:.*-pcre2' "the native build (no PCRE2) answers rg"
     [ -x /usr/bin/rg ] || timeout 300 apk add -q ripgrep >"$LOGS/rg-apk.out" 2>&1
     if [ -x /usr/bin/rg ]; then
-        for args in "--sort path needle" "--sort path --hidden needle" "--sort path -uuu needle" \
-                "--sort path --files" "--sort path -g *.txt needle"; do
-            n=$(printf '%s' "$args" | tr -c 'a-z0-9' '-')
-            run "rg-n$n" 60 rg $args
-            nrc=$rc
-            run "rg-g$n" 600 env NO_OFFLOAD=1 rg $args
-            if [ "$nrc" = "$rc" ] && cmp -s "$LOGS/rg-n$n.out" "$LOGS/rg-g$n.out"; then
-                result PASS "rg-same$n" "rg $args: same output and exit $rc"
-            else
-                result FAIL "rg-same$n" "rg $args: native exit $nrc, guest exit $rc"
-                diff "$LOGS/rg-n$n.out" "$LOGS/rg-g$n.out" | head -n 20 | sed 's/^/    | /'
-            fi
-        done
+        rg_same plain --sort path needle
+        rg_same hidden --sort path --hidden needle
+        rg_same uuu --sort path -uuu needle
+        rg_same files --sort path --files
+        rg_same glob --sort path -g '*.txt' needle
+        # Paths as typed: relative, with "./" and a trailing slash, absolute,
+        # a file and a directory, missing (the error names it as typed).
+        rg_same typed-rel --sort path needle src
+        rg_same typed-dot --sort path needle ./src/
+        rg_same typed-abs --sort path needle "$T/src"
+        rg_same typed-mixed --sort path needle src/a.txt src/deep .hidden
+        rg_same typed-missing --sort path needle nosuch
+        rg_same typed-missing-abs --sort path needle "$T/nosuch"
+        rg_same link-operand --sort path needle srclink
+        # The searches Claude Code's Grep and Glob tools make.
+        rg_same cc-content --sort path -n -i needle "$T"
+        rg_same cc-context --sort path -n -C 1 needle "$T"
+        rg_same cc-after --sort path -n -A 1 needle "$T"
+        rg_same cc-before --sort path -n -B 1 two "$T"
+        rg_same cc-list --sort path -l needle "$T"
+        rg_same cc-list-glob --sort path -l --glob '*.txt' needle "$T"
+        rg_same cc-type --sort path -l --type rust needle "$T"
+        rg_same cc-count --sort path -c needle "$T"
+        rg_same cc-columns --sort path -n --max-columns 500 needle "$T"
+        rg_same cc-files-glob --files --sort path --glob '**/*.txt' "$T"
+        rg_same cc-files-hidden --files --hidden --sort path "$T"
+        rg_same cc-dash-pattern --sort path -n -e -needle "$T"
+        rg_same abs-pattern --sort path -n /usr/bin "$T"
+        # JSON: the match lines (the summary holds elapsed times).
+        run rg-n-json 60 sh -c "rg --sort path --json needle src | grep '\"type\":\"match\"'"
+        _nrc=$rc
+        run rg-g-json 600 sh -c "NO_OFFLOAD=1 rg --sort path --json needle src | grep '\"type\":\"match\"'"
+        if [ "$_nrc" = 0 ] && [ "$rc" = 0 ] && cmp -s "$LOGS/rg-n-json.out" "$LOGS/rg-g-json.out"; then
+            result PASS rg-same-json "rg --json: same match objects"
+        else
+            result FAIL rg-same-json "rg --json: native exit $_nrc, guest exit $rc"
+            diff "$LOGS/rg-n-json.out" "$LOGS/rg-g-json.out" | head -n 10 | sed 's/^/    | /'
+        fi
+        # A shared folder in the searched tree: the mount point is a host
+        # link that the walk must enter, as the guest's rg does.
+        if [ -d /mnt/Termios ] && mkdir -p /mnt/Termios/rg-selftest 2>/dev/null; then
+            printf 'needle shared\n' >/mnt/Termios/rg-selftest/s.txt
+            ln -sf s.txt /mnt/Termios/rg-selftest/l.txt
+            rg_same shared --sort path needle /mnt
+            expect rg-shared-found rg-n-shared '^/mnt/Termios/rg-selftest/s.txt:needle shared$'
+            rm -rf /mnt/Termios/rg-selftest
+        else
+            result SKIP rg-same-shared "/mnt/Termios is not mounted"
+        fi
+        # Options the native build does not have: the guest's own rg runs.
+        rg_same follow --sort path -L needle
+        check rg-fallback-pcre2 0 60 rg --pcre2-version
+        expect rg-fallback-pcre2-guest rg-fallback-pcre2 'PCRE2 [0-9]' "rg --pcre2-version ran the guest's rg"
+        check rg-fallback-config 0 60 env RIPGREP_CONFIG_PATH=/dev/null rg --version
+        expect rg-fallback-config-guest rg-fallback-config 'features:.*\+pcre2' "RIPGREP_CONFIG_PATH set: the guest's rg ran"
     else
         result SKIP rg-compare "no guest rg (apk add ripgrep failed)"
     fi
+
+    # Colour and layout on a terminal, as the guest's rg gives them.
+    if command -v python3 >/dev/null 2>&1 && [ -x /usr/bin/rg ]; then
+        for t in xterm-256color dumb; do
+            run "rg-n-pty-$t" 60 pty_run env TERM=$t rg --sort path needle
+            _nrc=$rc
+            run "rg-g-pty-$t" 600 pty_run env TERM=$t NO_OFFLOAD=1 rg --sort path needle
+            if [ "$_nrc" = "$rc" ] && cmp -s "$LOGS/rg-n-pty-$t.out" "$LOGS/rg-g-pty-$t.out"; then
+                result PASS "rg-same-pty-$t" "on a terminal with TERM=$t: same output"
+            else
+                result FAIL "rg-same-pty-$t" "on a terminal with TERM=$t: native exit $_nrc, guest exit $rc"
+                diff "$LOGS/rg-n-pty-$t.out" "$LOGS/rg-g-pty-$t.out" | head -n 10 | cat -v | sed 's/^/    | /'
+            fi
+        done
+        esc=$(printf '\033')
+        if grep -q "$esc\[" "$LOGS/rg-n-pty-xterm-256color.out"; then
+            result PASS rg-colour "colour on a terminal"
+        else
+            result FAIL rg-colour "no colour on a terminal with TERM=xterm-256color"
+        fi
+        run rg-n-pty-nocolor 60 pty_run env TERM=xterm-256color NO_COLOR=1 rg --sort path needle
+        if [ "$rc" = 0 ] && ! grep -q "$esc\[" "$LOGS/rg-n-pty-nocolor.out"; then
+            result PASS rg-no-color "NO_COLOR=1: no colour"
+        else
+            result FAIL rg-no-color "NO_COLOR=1: exit $rc, colour codes present"
+        fi
+    else
+        result SKIP rg-colour "needs python3 and the guest's rg"
+    fi
+
+    # Two at once: the second waits for the first instead of failing.
+    rg --sort path needle >"$LOGS/rg-two-a.out" 2>&1 </dev/null &
+    p1=$!
+    rg --sort path needle >"$LOGS/rg-two-b.out" 2>&1 </dev/null &
+    p2=$!
+    rg --sort path needle >"$LOGS/rg-two-c.out" 2>&1 </dev/null
+    rc3=$?
+    wait $p1; rc1=$?
+    wait $p2; rc2=$?
+    if [ "$rc1$rc2$rc3" = 000 ] && cmp -s "$LOGS/rg-two-a.out" "$LOGS/rg-native.out" &&
+            cmp -s "$LOGS/rg-two-b.out" "$LOGS/rg-native.out" && cmp -s "$LOGS/rg-two-c.out" "$LOGS/rg-native.out"; then
+        result PASS rg-three-at-once "three at once: exit 0 and the same output"
+    else
+        result FAIL rg-three-at-once "three at once: exits $rc1 $rc2 $rc3"
+        show rg-two-a 5
+        show rg-two-b 5
+    fi
+    # A pipeline of two: neither waits for the other for good.
+    check rg-pipeline 0 60 sh -c 'rg --sort path needle | rg needle'
+    grep needle "$LOGS/rg-native.out" >"$LOGS/rg-native-lines.out"
+    if cmp -s "$LOGS/rg-pipeline.out" "$LOGS/rg-native-lines.out"; then
+        result PASS rg-pipeline-output "rg | rg: the first one's lines"
+    else
+        result FAIL rg-pipeline-output "rg | rg gave other output"
+        show rg-pipeline 5
+    fi
+
+    # Ctrl-C (SIGINT) during a long search, then rg again in the same app.
+    check rg-interrupted "130 124 0 1" 60 timeout -s INT 1 rg -uuu -c --no-messages . /
+    result INFO rg-interrupted-time "returned after ${elapsed}s"
+    check rg-after-interrupt 0 90 rg --version
+    expect rg-after-interrupt-native rg-after-interrupt 'features:.*-pcre2' "native rg runs again after Ctrl-C (waited ${elapsed}s)"
+    check rg-search-after-interrupt 0 60 rg --sort path needle
+    if cmp -s "$LOGS/rg-search-after-interrupt.out" "$LOGS/rg-native.out"; then
+        result PASS rg-search-after-interrupt-output "same output as before Ctrl-C"
+    else
+        result FAIL rg-search-after-interrupt-output "other output after Ctrl-C"
+    fi
+
+    # Fresh data: the program's state does not carry over between runs.
     ok=0
     i=0
     while [ $i -lt 20 ]; do
@@ -708,6 +863,15 @@ else
     done
     if [ $ok = 20 ]; then result PASS rg-repeat "20 runs in a row, same output"
     else result FAIL rg-repeat "$ok of 20 runs gave the first run's output"; show rg-repeat; fi
+
+    # Speed on a larger tree: the guest's /usr.
+    if [ -x /usr/bin/rg ]; then
+        run rg-n-usr 120 rg -c --no-messages zzqqxx-no-match /usr
+        _nt=$elapsed
+        run rg-g-usr 300 env NO_OFFLOAD=1 rg -c --no-messages zzqqxx-no-match /usr
+        [ $rc = 124 ] && elapsed="more than 300"
+        result INFO rg-speed "search of /usr: native ${_nt}s, guest ${elapsed}s"
+    fi
     cd "$WORK" || exit 1
 fi
 
@@ -748,7 +912,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-stage cancel "cancelling a native program (it is then refused until restart)"
+stage cancel "cancelling a native program (the next run waits for it to end)"
 
 if [ -f /usr/local/bin/native-probe ]; then
     # The doctor stage may already have cancelled the probe once.
@@ -762,7 +926,10 @@ if [ -f /usr/local/bin/native-probe ]; then
         esac
     fi
     show probe-sigterm 8
-    check probe-refused-after-cancel 125 30 native-probe --return
+    # The cancelled probe keeps sleeping (its output now goes nowhere); the
+    # next run waits for it to end, then runs.
+    check probe-after-cancel 3 40 native-probe --return
+    result INFO probe-after-cancel-wait "ran after ${elapsed}s"
 fi
 
 # ---------------------------------------------------------------------------
