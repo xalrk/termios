@@ -6948,7 +6948,10 @@ skip_three_different:
         // re-executes the instruction natively on the host (with emulated FP
         // reg operands). Zig probes scalar FP16 conversion through FCVT Sd,Hn,
         // so keep that one half-precision form explicit.
-        if (ftype <= 1 && opcode <= 15) {
+        // Allowed opcodes: FMOV, FABS, FNEG, FSQRT, FCVT to the other
+        // precision (4 = to single, 5 = to double, 7 = to half), FRINT*.
+        static const uint16_t dp1_valid[2] = {0xdfaf, 0xdf9f};
+        if (ftype <= 1 && opcode <= 15 && (dp1_valid[ftype] >> opcode & 1)) {
             gen(state, (unsigned long) gadget_fp_dp1);
             // Pack: rd | rn<<8 | ftype<<16 | opcode<<20
             gen(state, rd | (rn << 8) | (ftype << 16) | (opcode << 20));

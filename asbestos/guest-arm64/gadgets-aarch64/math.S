@@ -11986,14 +11986,12 @@ make_fcvt_to_int fcvtau, fcvtau, fcvtau, fcvtau, fcvtau
     fcvt d0, s0
 
 .Lfcvtzs_convert:
-    fcvtzs x14, d0
-
     cbz x12, .Lfcvtzs_32bit
+    fcvtzs x14, d0
     b .Lfcvtzs_store
 
 .Lfcvtzs_32bit:
-    // Truncate to 32-bit signed
-    sxtw x14, w14
+    fcvtzs w14, d0           // saturates to 32 bits; the W write zero-extends
 
 .Lfcvtzs_store:
     cmp x9, #31
@@ -12046,8 +12044,7 @@ make_fcvt_to_int fcvtau, fcvtau, fcvtau, fcvtau, fcvtau
     fcvtzs x14, d0
     b .Lfcvtzs_fg_store
 .Lfcvtzs_fg_32bit:
-    fcvtzs w14, d0
-    sxtw x14, w14
+    fcvtzs w14, d0           // saturates to 32 bits; the W write zero-extends
 
 .Lfcvtzs_fg_store:
     cmp x9, #31
@@ -13508,6 +13505,8 @@ make_fcvt_to_int fcvtau, fcvtau, fcvtau, fcvtau, fcvtau
     b.eq .Lfp_dp1_fcvt_to_d
     cmp x17, #4
     b.eq .Lfp_dp1_fcvt_to_s
+    cmp x17, #7
+    b.eq .Lfp_dp1_fcvt_to_h
     cmp x17, #8
     b.eq .Lfp_dp1_frintn
     cmp x17, #9
@@ -13557,6 +13556,15 @@ make_fcvt_to_int fcvtau, fcvtau, fcvtau, fcvtau, fcvtau
     fcvt s0, d0
     mov w12, #0              // result is single
     b .Lfp_dp1_store
+
+.Lfp_dp1_fcvt_to_h:
+    // FCVT Hd, Sn / FCVT Hd, Dn
+    cbz x12, 1f
+    fcvt h0, d0
+    b 2f
+1:  fcvt h0, s0
+2:  str q0, [x15]            // the scalar write zeroed bits 127:16 of v0
+    gret
 
 .Lfp_dp1_frintn:
     cbz x12, 1f
