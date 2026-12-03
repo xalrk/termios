@@ -16,6 +16,7 @@
 #define FUSE_MAX_PENDING 256
 #define FUSE_WAIT_SLICE_S 1
 #define FUSE_FORGET_BATCH_MAX 1024
+#define FUSE_MAX_PAGES_ 255
 
 // Negotiation offer. Everything else is left off: the kernel side has no page
 // cache, no locks forwarding, no splice and no READDIRPLUS.
@@ -796,8 +797,11 @@ static void init_end(struct fuse_conn *conn, struct fuse_req *req) {
             max_pages = out->max_pages;
             if (max_pages < 1)
                 max_pages = 1;
-            if (max_pages > 256)
-                max_pages = 256;
+            // 255, not Linux's 256: kernel/fs.c moves a read(2) or
+            // write(2) through a host buffer of at most RW_CHUNK_ (1 MiB),
+            // and a WRITE request or READ reply must fit in one call.
+            if (max_pages > FUSE_MAX_PAGES_)
+                max_pages = FUSE_MAX_PAGES_;
         }
         max_write = out->max_write;
         if (!(conn->flags & FUSE_BIG_WRITES) && conn->minor < 9)
