@@ -91,6 +91,9 @@ bool guest_policy_download_redirect_allowed(const char *from, const char *to);
 // Whether a request would be allowed now without a prompt; asks nothing,
 // records nothing. For state shown in status output.
 bool guest_policy_allowed_now(enum guest_capability capability, const char *target);
+// Whether the capability is allowed for target at "always" (by its level or
+// an allow-list entry), not merely by a session grant. Asks nothing.
+bool guest_policy_allowed_always(enum guest_capability capability, const char *target);
 
 // Device nodes: 0, or the kernel's _EACCES when denied. Call from open.
 int guest_policy_device_open(enum guest_capability capability);

@@ -44,7 +44,8 @@ The keep-alive lets go by itself at 20 percent battery or less while not
 charging, and when the phone gets hot (thermal state serious), to protect the
 battery and the phone; `termios keepalive set low-battery 10` and
 `termios keepalive set thermal critical` change the limits. `on` is forgotten
-when the app ends unless `termios keepalive set persist on` was given.
+when the app ends unless `termios keepalive set persist on` was given, which
+needs Settings > Permissions > Background keep-alive at **Always**.
 `termios wake-lock` and `termios wake-unlock` are other names for `on` and
 `off`.
 

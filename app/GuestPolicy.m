@@ -641,6 +641,18 @@ bool guest_policy_allowed_now(enum guest_capability capability, const char *targ
     return allowed;
 }
 
+bool guest_policy_allowed_always(enum guest_capability capability, const char *target) {
+    char key[GUEST_POLICY_KEY_MAX];
+    if (!guest_policy_canonical_key(capability, target != NULL ? target : "", key, sizeof(key)))
+        return false;
+    pthread_mutex_lock(&policy_lock);
+    ensure_loaded_locked();
+    struct guest_decision decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(),
+            now());
+    pthread_mutex_unlock(&policy_lock);
+    return decision.verdict == GUEST_VERDICT_ALLOW && decision.reason == GUEST_REASON_ALWAYS;
+}
+
 int guest_policy_request_web_page(const char *text) {
     struct guest_url *url = malloc(sizeof(*url));
     if (url == NULL)
