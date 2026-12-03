@@ -424,9 +424,16 @@ int fuse_conn_bind_dev(struct fuse_conn *conn, struct fd *dev) {
         conn->devs = n;
         conn->devs_cap = cap;
     }
+    // A descriptor joins one connection once. Callers check dev->data first,
+    // but two clones of one new descriptor (or a clone and a mount naming it)
+    // can both pass that check: only the first to set it here binds.
+    void *unbound = NULL;
+    if (!__atomic_compare_exchange_n(&dev->data, &unbound, conn, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        unlock(&conn->lock);
+        return _EINVAL;
+    }
     conn->devs[conn->ndevs++] = dev;
     conn->refs++;
-    dev->data = conn;
     unlock(&conn->lock);
     return 0;
 }
