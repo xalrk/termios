@@ -1083,10 +1083,16 @@ typedef void (*native_log_function)(const char *string, unsigned length, BOOL ba
 static native_log_function previous_log_function;
 static bool log_function_installed;
 static _Atomic int app_stderr = -1;
+// Held while app_stderr is written to, and while it is withdrawn before its
+// descriptor closes: NSLog on another thread (the guest thread of a cancelled
+// run logs while the run's own thread gives the descriptors back) must not
+// write to a closed descriptor, or to whatever file took its number.
+static pthread_mutex_t app_stderr_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void native_log(const char *string, unsigned length, BOOL banner) {
     (void) banner;
     os_log(OS_LOG_DEFAULT, "%{public}.*s", (int) length, string);
+    pthread_mutex_lock(&app_stderr_lock);
     int fd = atomic_load(&app_stderr);
     if (fd >= 0) {
         // The app's own stderr (often /dev/null), never the guest's pipe.
@@ -1094,6 +1100,7 @@ static void native_log(const char *string, unsigned length, BOOL banner) {
         ssize_t ignored = writev(fd, lines, length > 0 && string[length - 1] == '\n' ? 1 : 2);
         (void) ignored;
     }
+    pthread_mutex_unlock(&app_stderr_lock);
 }
 
 // Called with the run's saved descriptors in place (redirect_stdio).
@@ -1121,7 +1128,9 @@ static void restore_app_log(void) {
     if (set != NULL)
         set(previous_log_function);
     log_function_installed = false;
+    pthread_mutex_lock(&app_stderr_lock);
     atomic_store(&app_stderr, -1);
+    pthread_mutex_unlock(&app_stderr_lock);
 }
 
 // Descriptors 0, 1 and 2 are process-wide: while a program runs, anything else
