@@ -372,6 +372,21 @@ void fdtable_do_cloexec(struct fdtable *table) {
 
 #define F_DUPFD_CLOEXEC_ 1030
 
+#ifdef GUEST_ARM64
+// struct flock as AArch64 Linux lays it out for F_GETLK, F_SETLK and
+// F_SETLKW: l_start is 8-byte aligned, and the struct is padded to 32 bytes.
+struct flock_arm64_ {
+    word_t type;
+    word_t whence;
+    dword_t pad;
+    sqword_t start;
+    sqword_t len;
+    pid_t_ pid;
+    dword_t pad2;
+};
+_Static_assert(sizeof(struct flock_arm64_) == 32, "struct flock on AArch64");
+#endif
+
 dword_t sys_dup(fd_t f) {
     STRACE("dup(%d)", f);
     struct fd *fd = f_get_retained(f);
@@ -471,7 +486,9 @@ dup_out:
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
+#ifndef GUEST_ARM64
     struct flock32_ flock32;
+#endif
     struct flock_ flock;
     int err;
     switch (cmd) {
@@ -500,6 +517,34 @@ dup_out:
             STRACE("fcntl(%d, F_SETFL, %#x)", f, arg);
             return fd_setflags(fd, arg);
 
+#ifdef GUEST_ARM64
+        case F_GETLK_:
+        case F_SETLK_:
+        case F_SETLKW_: {
+            STRACE("fcntl(%d, %s, %#x)", f, cmd == F_GETLK_ ? "F_GETLK" : cmd == F_SETLK_ ? "F_SETLK" : "F_SETLKW", arg);
+            struct flock_arm64_ fl;
+            if (user_get(arg, fl))
+                return _EFAULT;
+            flock.type = fl.type;
+            flock.whence = fl.whence;
+            flock.start = fl.start;
+            flock.len = fl.len;
+            flock.pid = fl.pid;
+            if (cmd != F_GETLK_)
+                return fcntl_setlk(fd, &flock, cmd == F_SETLKW_);
+            err = fcntl_getlk(fd, &flock);
+            if (err >= 0) {
+                fl.type = flock.type;
+                fl.whence = flock.whence;
+                fl.start = flock.start;
+                fl.len = flock.len;
+                fl.pid = flock.pid;
+                if (user_put(arg, fl))
+                    return _EFAULT;
+            }
+            return err;
+        }
+#else
         case F_GETLK_:
             STRACE("fcntl(%d, F_GETLK, %#x)", f, arg);
             if (user_read(arg, &flock32, sizeof(flock32)))
@@ -521,16 +566,6 @@ dup_out:
             }
             return err;
 
-        case F_GETLK64_:
-            STRACE("fcntl(%d, F_GETLK64, %#x)", f, arg);
-            if (user_read(arg, &flock, sizeof(flock)))
-                return _EFAULT;
-            err = fcntl_getlk(fd, &flock);
-            if (err >= 0)
-                if (user_write(arg, &flock, sizeof(flock)))
-                    return _EFAULT;
-            return err;
-
         case F_SETLK_:
         case F_SETLKW_:
             STRACE("fcntl(%d, F_SETLK%*s, %#x)", f, cmd == F_SETLKW_, "W", arg);
@@ -542,6 +577,17 @@ dup_out:
             flock.len = flock32.len;
             flock.pid = flock32.pid;
             return fcntl_setlk(fd, &flock, cmd == F_SETLKW_);
+#endif
+
+        case F_GETLK64_:
+            STRACE("fcntl(%d, F_GETLK64, %#x)", f, arg);
+            if (user_read(arg, &flock, sizeof(flock)))
+                return _EFAULT;
+            err = fcntl_getlk(fd, &flock);
+            if (err >= 0)
+                if (user_write(arg, &flock, sizeof(flock)))
+                    return _EFAULT;
+            return err;
 
         case F_SETLK64_:
         case F_SETLKW64_:
