@@ -301,8 +301,10 @@ dword_t sys_umount2(addr_t target_addr, dword_t flags) {
         return _EINVAL;
     // A missing target is ENOENT, as on Linux; path_normalize accepts it.
     struct statbuf stat;
+    // A FUSE mount whose daemon is gone answers ENOTCONN for its root; Linux
+    // does not ask the mounted file system here, so that one still unmounts.
     int err = generic_statat(AT_PWD, target_raw, &stat, !(flags & UMOUNT_NOFOLLOW_));
-    if (err < 0)
+    if (err < 0 && err != _ENOTCONN)
         return err;
     char target[MAX_PATH];
     err = path_normalize(AT_PWD, target_raw, target,
