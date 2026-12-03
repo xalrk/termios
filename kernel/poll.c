@@ -184,11 +184,31 @@ static int poll_event_callback(void *context, int types, union poll_fd_info info
     }
     return res;
 }
+// Up to this many entries, the poll arrays live on the stack.
+#define POLL_STACK_FDS 256
+
+static dword_t poll_entries(addr_t fds, dword_t nfds, int_t timeout, struct pollfd_ *polls, struct fd **files);
+
 dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
     STRACE("poll(0x%x, %d, %d)", fds, nfds, timeout);
-    if (nfds > rlimit(RLIMIT_NOFILE_))
+    // As for select: RLIMIT_NOFILE may be raised without bound here, and
+    // Linux never lets it pass fs.nr_open.
+    if (nfds > rlimit(RLIMIT_NOFILE_) || nfds > SELECT_MAX_FDS)
         return _EINVAL;
-    struct pollfd_ polls[nfds];
+    if (nfds <= POLL_STACK_FDS) {
+        struct pollfd_ polls[POLL_STACK_FDS];
+        struct fd *files[POLL_STACK_FDS];
+        return poll_entries(fds, nfds, timeout, polls, files);
+    }
+    struct pollfd_ *polls = malloc(nfds * sizeof(*polls));
+    struct fd **files = malloc(nfds * sizeof(*files));
+    dword_t res = polls && files ? poll_entries(fds, nfds, timeout, polls, files) : (dword_t) _ENOMEM;
+    free(polls);
+    free(files);
+    return res;
+}
+
+static dword_t poll_entries(addr_t fds, dword_t nfds, int_t timeout, struct pollfd_ *polls, struct fd **files) {
     if (fds != 0 || nfds != 0)
         if (user_read(fds, polls, sizeof(struct pollfd_) * nfds))
             return _EFAULT;
@@ -200,7 +220,6 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
         STRACE(" {%d, %#x}", polls[i].fd, polls[i].events);
     STRACE("...\n");
 
-    struct fd *files[nfds];
     for (unsigned i = 0; i < nfds; i++) {
         files[i] = f_get_retained(polls[i].fd);
         // clear revents, which is reused to mark whether a pollfd has been added or not
