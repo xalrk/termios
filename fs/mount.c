@@ -10,11 +10,11 @@ static struct {
     const struct fs_ops *fs;
     unsigned flags;
 } filesystems[MAX_FILESYSTEMS] = {
-    {&realfs},
-    {&procfs},
-    {&devptsfs},
-    {&tmpfs},
-    {&fusefs},
+    {&realfs, 0},
+    {&procfs, 0},
+    {&devptsfs, 0},
+    {&tmpfs, 0},
+    {&fusefs, 0},
 };
 
 void fs_register_flags(const struct fs_ops *fs, unsigned flags) {
