@@ -848,6 +848,21 @@ static int sock_listen_unbound(struct fd *sock) {
     socklen_t len = sizeof(name);
     if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
         return 0; // listen reports the problem
+    struct net_policy_addr at;
+    uint16_t at_port;
+    if (sock_policy_dest(&name, len, &at, &at_port) && at_port != 0) {
+        // Bound with a port: to the wildcard address only when a connect
+        // failed after sock_listen_restore, or the bind came while net.listen
+        // was on. Listening there would reach every interface.
+        at = net_policy_normalize(at);
+        if (!net_policy_unspecified(&at))
+            return 0;
+        char text[INET6_ADDRSTRLEN + 8], what[INET6_ADDRSTRLEN + 16];
+        sock_format_addr(&name, text, sizeof(text));
+        snprintf(what, sizeof(what), "listen on %s", text);
+        sock_listen_refused(what);
+        return _EACCES;
+    }
     struct net_policy_addr asked = {.family = name.ss_family};
     if (name.ss_family == AF_INET) {
         if (((struct sockaddr_in *) &name)->sin_port != 0)

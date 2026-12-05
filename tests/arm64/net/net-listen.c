@@ -343,6 +343,22 @@ static void outgoing(void) {
     bound(s, &port);
     check_errno("  connect 127.0.0.1 to the listener", tcp_connect("127.0.0.1", port), 0);
     close(s);
+    // A blocking connect out that fails leaves the socket bound to the
+    // wildcard address and able to listen (on Linux): it does not then listen
+    // there while net.listen is off. The port, taken from loopback, has no
+    // listener.
+    int t = socket(AF_INET, SOCK_STREAM, 0);
+    unsigned closed_port = 0;
+    bind_to(t, "127.0.0.1", 0);
+    bound(t, &closed_port);
+    close(t);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    check_errno("TCP bind 0.0.0.0:0, connect out to a closed port", bind_to(s, "0.0.0.0", 0), 0);
+    snprintf(what, sizeof(what), "  connect %s:%u is refused", lan, closed_port);
+    to_len = make_addr(&to, lan, closed_port);
+    check_errno(what, connect(s, (struct sockaddr *) &to, to_len) < 0 ? errno : 0, ECONNREFUSED);
+    check_errno("  then listen", listen(s, 4) < 0 ? errno : 0, off ? EACCES : 0);
+    close(s);
     s = socket(AF_INET6, SOCK_STREAM, 0);
     char mapped[64];
     snprintf(mapped, sizeof(mapped), "::ffff:%s", lan);
