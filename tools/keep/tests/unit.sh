@@ -64,7 +64,7 @@ INITTAB=$TMP/inittab
 run() {
     : > "$STUB_LOG"
     env PATH="${RUN_PATH:-$PATH_UNDER_TEST}" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
-        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" \
+        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" \
         setsid $RUN_SHELL "$SCRIPT" "$@" < /dev/null > "$TMP/out" 2> "$TMP/err"
     RC=$?
     OUT=$(cat "$TMP/out")
@@ -82,7 +82,7 @@ run_tty() {
     local cmd="$RUN_SHELL '$SCRIPT'"
     for a; do cmd="$cmd '$a'"; done
     env PATH="$PATH_UNDER_TEST" HOME="$TMP/home" TERM=xterm TERMIOS_KEEP_INITTAB="$INITTAB" \
-        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" \
+        TMUX="${IN_TMUX:-}" TERMIOS_KEEP="${IN_KEEP:-}" SSH_CONNECTION="${IN_SSH:-}" \
         "$SCRIPT_BIN" -qec "$cmd" /dev/null < /dev/null > "$TMP/out" 2>&1
     RC=$?
     OUT=$(tr -d '\r' < "$TMP/out")
@@ -104,6 +104,8 @@ expect_file() { grep -Fq -- "$2" "$1" 2>/dev/null && ok || no; }
 expect_nofile() { grep -Fq -- "$2" "$1" 2>/dev/null && no || ok; }
 expect_exists() { [ -e "$1" ] && ok || no; }
 expect_gone() { [ -e "$1" ] && no || ok; }
+expect_quiet() { [ -z "$OUT$ERR" ] && ok || no; }
+expect_no_tmux() { [ -s "$STUB_LOG" ] && no || ok; }
 
 reset() {
     chmod -R u+w "$TMP/home" 2>/dev/null
@@ -293,6 +295,122 @@ if case $SCRIPT$STATE in *[!A-Za-z0-9/._-]*) false ;; esac; then
         expect_file "$STATE/demo.conf" 'warm=0'
     fi
     chmod 700 "$TMP"
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# status --brief, the login hint (_login) and auto resume.
+
+reset
+case_ 'brief with nothing kept: no output, no tmux'; run status --brief; expect_rc 0; expect_quiet; expect_no_tmux
+case_ '_login with nothing kept: no output, no tmux, no marker'; run _login; expect_rc 0; expect_quiet
+expect_no_tmux; expect_gone "$STATE/.hinted"
+mkdir -p "$STATE"
+case_ 'brief with an empty state folder'; run status --brief; expect_rc 0; expect_quiet; expect_no_tmux
+record demo "$TMP/home/proj" "'prog'" 'prog --continue'
+record two "$TMP/home/proj" "'prog2'" ''
+record done "$TMP" "'prog3'" ''
+printf '0 1700000000\n' > "$STATE/done.exit"
+: > "$STUB_SESS/two"
+case_ 'brief: one line per stopped program'; run status --brief; expect_rc 0
+expect_out "kept: demo was stopped ($TMP/home/proj). Resume with: termios keep demo"
+expect_no 'two'; expect_no 'done'
+[ "$(printf '%s\n' "$OUT" | wc -l)" = 1 ] && ok || no
+expect_nofile "$STUB_LOG" 'new-session'; expect_nofile "$STUB_LOG" 'start-server'
+case_ 'brief takes no name'; run status --brief demo; expect_rc 2
+case_ 'brief without tmux: none is running'; RUN_PATH="$TMP/notmux:$TMP/tools" run status --brief
+expect_rc 0; expect_out 'kept: demo was stopped'; expect_out 'kept: two was stopped'; expect_no 'done'
+case_ '_login prints the brief status'; run _login; expect_rc 0
+expect_out "kept: demo was stopped ($TMP/home/proj). Resume with: termios keep demo"
+expect_exists "$STATE/.hinted"; expect_nofile "$STUB_LOG" 'new-session'
+case_ '_login prints only once'; run _login; expect_rc 0; expect_quiet; expect_no_tmux
+case_ 'starting a kept program clears the marker'; run demo; expect_rc 0; expect_gone "$STATE/.hinted"
+case_ '_login with every program running: nothing, no marker'; run _login; expect_rc 0; expect_quiet
+expect_gone "$STATE/.hinted"
+case_ 'auto is off by default'; run auto; expect_rc 0; expect_out 'auto resume: off'
+case_ 'auto status'; run auto status; expect_out 'auto resume: off'
+case_ 'auto takes on, off or status'; run auto maybe; expect_rc 2
+case_ 'the name auto is refused'; run status auto; expect_rc 2
+case_ 'auto on'; run auto on; expect_rc 0; expect_exists "$STATE/auto-resume"
+run auto status; expect_out 'auto resume: on'
+rm -f "$STUB_SESS/demo"
+case_ 'auto on without a terminal: no resume'; run _login; expect_rc 0; expect_out 'kept: demo was stopped'
+expect_no 'resuming'; expect_nofile "$STUB_LOG" 'new-session'
+if [ $HAVE_SCRIPT = 1 ]; then
+    rm -f "$STATE/.hinted"
+    case_ 'auto on, on a terminal: resumes the only stopped program'; run_tty _login
+    expect_out 'kept: demo was stopped'; expect_out 'auto resume is on, so resuming demo'
+    expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'; expect_file "$STUB_LOG" '[attach-session] [-t] [=demo]'
+    rm -f "$STUB_SESS/demo" "$STATE/.hinted"
+    case_ 'auto on over SSH: no resume'; IN_SSH='192.0.2.1 50000 192.0.2.2 22' run_tty _login
+    expect_out 'kept: demo was stopped'; expect_no 'resuming'; expect_nofile "$STUB_LOG" 'new-session'
+    rm -f "$STUB_SESS/two" "$STATE/.hinted"
+    case_ 'auto on with two stopped: no resume'; run_tty _login
+    expect_out 'kept: demo was stopped'; expect_out 'kept: two was stopped'; expect_no 'resuming'
+    expect_nofile "$STUB_LOG" 'new-session'
+else
+    SKIP=$((SKIP + 1))
+fi
+case_ 'auto off'; run auto off; expect_rc 0; expect_gone "$STATE/auto-resume"; run auto; expect_out 'auto resume: off'
+
+# --snapshot, with a stand-in for termios-snapshot that logs its arguments
+# and exits with $STUB_SNAP_RC.
+
+mkdir -p "$TMP/snap"
+cat > "$TMP/snap/termios-snapshot" <<'EOF2'
+#!/bin/sh
+line=snapshot
+for a; do line="$line [$a]"; done
+echo "$line" >> "$STUB_LOG"
+[ "${STUB_SNAP_RC:-0}" = 0 ] || { echo "termios snapshot: store is full" >&2; exit "$STUB_SNAP_RC"; }
+echo "created x: 3 entries"
+EOF2
+chmod +x "$TMP/snap/termios-snapshot"
+export TERMIOS_KEEP_SNAPSHOT="$TMP/snap/termios-snapshot"
+reset
+case_ '--snapshot before the first start'; run demo --snapshot -- prog; expect_rc 0
+expect_file "$STUB_LOG" "snapshot [create] [--name=keep-demo-"
+expect_file "$STUB_LOG" "[--reason=termios keep demo: before its first start] [$TMP/home/proj]"
+expect_out 'taking snapshot keep-demo-'; expect_out 'termios snapshot restore keep-demo-'
+expect_file "$STATE/demo.conf" 'snapshot=keep-demo-'
+case_ 'the snapshot comes before the start'
+[ "$(grep -n '^snapshot' "$STUB_LOG" | cut -d: -f1)" -lt "$(grep -n 'new-session' "$STUB_LOG" | cut -d: -f1)" ] && ok || no
+case_ 'status names the snapshot'; run status demo; expect_rc 0; expect_out 'demo: snapshot keep-demo-'
+case_ '--snapshot=bogus'; run x --snapshot=maybe -- prog; expect_rc 2
+rm -f "$STUB_SESS/demo"
+case_ 'no snapshot on a restart'; run demo --snapshot; expect_rc 0; expect_out 'starting it again'
+expect_err 'applies only when a command first starts'; expect_nofile "$STUB_LOG" 'snapshot ['
+expect_file "$STATE/demo.conf" 'snapshot=keep-demo-'
+case_ 'no snapshot on re-attach'; run demo --snapshot; expect_nofile "$STUB_LOG" 'snapshot ['
+case_ 'a record without --snapshot has none'; reset; run demo -- prog; expect_nofile "$STATE/demo.conf" 'snapshot='
+run status demo; expect_no 'snapshot'
+reset
+case_ 'snapshot fails: starts anyway'; STUB_SNAP_RC=1 run demo --snapshot -- prog; expect_rc 0
+expect_err 'snapshot failed: termios snapshot: store is full; starting demo anyway'
+expect_file "$STUB_LOG" 'new-session'; expect_nofile "$STATE/demo.conf" 'snapshot='
+reset
+case_ 'snapshot fails with require: not started'; STUB_SNAP_RC=1 run demo --snapshot=require -- prog
+expect_rc 1; expect_err 'was not started'; expect_nofile "$STUB_LOG" 'new-session'; expect_gone "$STATE/demo.conf"
+reset
+export TERMIOS_KEEP_SNAPSHOT="$TMP/snap/missing"
+case_ 'snapshot command missing: starts anyway'; run demo --snapshot -- prog; expect_rc 0
+expect_err 'is not installed'; expect_file "$STUB_LOG" 'new-session'
+reset
+case_ 'snapshot command missing with require: not started'; run demo --snapshot=require -- prog
+expect_rc 1; expect_err 'is not installed'; expect_nofile "$STUB_LOG" 'new-session'
+unset TERMIOS_KEEP_SNAPSHOT
+
+# The profile line: nothing at all without termios-keep installed, and
+# nothing in a shell that is not interactive.
+PROFILE=$KIT/../setup/overlay/termios-setup.sh
+case_ 'profile, not interactive: nothing'
+OUT=$(env HOME="$TMP/home" PATH="$PATH_UNDER_TEST" $RUN_SHELL -c ". '$PROFILE'" < /dev/null 2>&1); RC=$?; ERR=
+expect_rc 0; expect_quiet
+if [ ! -e /usr/local/bin/termios-keep ]; then
+    case_ 'profile without termios-keep: nothing'
+    OUT=$(env HOME="$TMP/home" PATH="$PATH_UNDER_TEST" $RUN_SHELL -ic ". '$PROFILE'" < /dev/null 2>&1); RC=$?
+    expect_no 'kept:'
 else
     SKIP=$((SKIP + 1))
 fi

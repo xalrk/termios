@@ -20,6 +20,7 @@ on:
     paths:
       - 'tools/keep/**'
       - 'app/RootfsPatch.bundle/files/usr/local/bin/termios-keep'
+      - 'app/RootfsPatch.bundle/files/etc/profile.d/termios-setup.sh'
       - '.github/workflows/keep-tests.yml'
 
 permissions:

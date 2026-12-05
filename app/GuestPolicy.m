@@ -486,6 +486,8 @@ static int request(enum guest_capability capability, const char *target, const c
 
         enum guest_answer answer = GUEST_ANSWER_UNAVAILABLE;
         bool asked = false, queue_full = false;
+        // A refusal under "Deny for now" goes in the activity log once per hold.
+        bool hold_logged = false;
         struct guest_decision decision;
         for (;;) {
             pthread_mutex_lock(&policy_lock);
@@ -494,6 +496,8 @@ static int request(enum guest_capability capability, const char *target, const c
             if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
                 guest_session_record_for(&session, capability, key, requester_id(), true, false,
                         GUEST_ANSWER_ONCE, now());
+            if (decision.reason == GUEST_REASON_HELD)
+                hold_logged = !guest_session_hold_refused(&session, capability, key, now());
             pthread_mutex_unlock(&policy_lock);
             // Short rate-limit waits are waited out rather than refused.
             bool limited = decision.reason == GUEST_REASON_RATE_LIMITED || decision.reason == GUEST_REASON_PROMPT_LIMIT;
@@ -519,6 +523,8 @@ static int request(enum guest_capability capability, const char *target, const c
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
                     guest_session_record_for(&session, capability, key, requester_id(), true, false,
                         GUEST_ANSWER_ONCE, now());
+                if (decision.reason == GUEST_REASON_HELD)
+                    hold_logged = !guest_session_hold_refused(&session, capability, key, now());
                 pthread_mutex_unlock(&policy_lock);
                 if (decision.verdict == GUEST_VERDICT_PROMPT && guest_policy_requester_gone()) {
                     // The program stopped waiting (canceled, closed, exited)
@@ -532,6 +538,7 @@ static int request(enum guest_capability capability, const char *target, const c
                         .detail = detail,
                         .process = processText.UTF8String,
                         .offer_session = decision.offer_session && !test,
+                        .offer_hold = decision.offer_hold && !test,
                         .needs_auth = decision.needs_auth,
                         .idn = url_context.idn,
                         .insecure = url_context.insecure,
@@ -563,7 +570,10 @@ static int request(enum guest_capability capability, const char *target, const c
             bool allowed = decision.verdict == GUEST_VERDICT_ALLOW;
             NSString *text = allowed ? @(guest_reason_text(decision.reason)) :
                     [@"denied: " stringByAppendingString:@(guest_reason_text(decision.reason))];
-            record_activity(info, key, detail, text, process, allowed, test);
+            if (decision.reason == GUEST_REASON_HELD)
+                text = @"denied for now by the user; further requests are refused without a prompt or entry";
+            if (!hold_logged)
+                record_activity(info, key, detail, text, process, allowed, test);
             if (allowed)
                 return 0;
             deny_text(capability, key, guest_reason_text(decision.reason));

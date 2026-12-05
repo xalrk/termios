@@ -200,11 +200,17 @@ struct guest_bucket {
 // goes to the background (guest_session_end_grants) or when it has not been
 // used for GUEST_SESSION_IDLE_SECONDS, whichever comes first. A lasting grant
 // (self-test mode) ends only with guest_session_reset.
+// "Deny for now" (a hold) is kept in the same table and ends by the same
+// rule: at the background, or after GUEST_SESSION_IDLE_SECONDS without a
+// request for it. While it lasts every program is refused without a prompt,
+// unless the level is ALWAYS; an allowed use ends it.
 #define GUEST_SESSION_IDLE_SECONDS (15.0 * 60.0)
 
 struct guest_session_grant {
     uint8_t capability;
     bool lasting;
+    bool hold;        // "Deny for now" rather than a grant
+    bool hold_logged; // a refusal under this hold is already in the activity log
     char key[GUEST_POLICY_KEY_MAX];
     double last_used;
 };
@@ -263,8 +269,17 @@ bool guest_session_has_grant(const struct guest_session *session, enum guest_cap
         const char *key, double now);
 void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
         double now, bool lasting);
-// Ends every grant except lasting ones: the app went to the background.
+// Ends every grant and hold except lasting grants: the app went to the
+// background.
 void guest_session_end_grants(struct guest_session *session);
+// Whether a "Deny for now" hold for capability and key is in force at now.
+bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
+        const char *key, double now);
+// A request was refused under a hold: the hold's idle period starts again.
+// True for the first such refusal of the hold, which goes in the activity
+// log; later ones do not.
+bool guest_session_hold_refused(struct guest_session *session, enum guest_capability capability,
+        const char *key, double now);
 
 // --- Decisions ---
 
@@ -289,6 +304,7 @@ enum guest_reason {
     GUEST_REASON_DIALOG_BUSY,   // denied: another dialog is open
     GUEST_REASON_DIALOG_BACKOFF,// denied: too many cancelled dialogs
     GUEST_REASON_INVALID,       // denied: target is not valid for the capability
+    GUEST_REASON_HELD,          // denied: the user chose "Deny for now"
     GUEST_REASON_COUNT,
 };
 
@@ -298,6 +314,7 @@ struct guest_decision {
     enum guest_verdict verdict;
     enum guest_reason reason;
     bool offer_session; // with GUEST_VERDICT_PROMPT
+    bool offer_hold;    // with GUEST_VERDICT_PROMPT: "Deny for now" (not when the level is ALWAYS)
     bool needs_auth;    // allowing needs device owner authentication
     double retry_after; // with RATE_LIMITED, PROMPT_LIMIT or DIALOG_BACKOFF: seconds until it would pass
 };
@@ -321,14 +338,16 @@ enum guest_answer {
     GUEST_ANSWER_UNAVAILABLE, // the app was not in the foreground, or no prompt UI
     GUEST_ANSWER_CANCELLED,   // the requesting command was cancelled by a signal
     GUEST_ANSWER_AUTH_FAILED, // the user allowed but device owner authentication failed
+    GUEST_ANSWER_HOLD,        // "Deny for now": refused, and no prompt for it until the hold ends
 };
 
 const char *guest_answer_text(enum guest_answer answer);
 
 // Records the outcome: consumes a rate-limit token when allowed, adds a
 // session grant for GUEST_ANSWER_SESSION (an allowed use without a prompt
-// counts as a use of the grant in force), starts a cooldown when a prompt was
-// denied or timed out, and counts prompts. prompted is false for decisions
+// counts as a use of the grant in force), starts a hold for GUEST_ANSWER_HOLD
+// (any allowed use ends a hold), starts a cooldown when a prompt was denied
+// or timed out, and counts prompts. prompted is false for decisions
 // that needed no prompt (answer is ignored then).
 void guest_session_record(struct guest_session *session, enum guest_capability capability, const char *key,
         bool allowed, bool prompted, enum guest_answer answer, double now);

@@ -66,6 +66,35 @@ original command again, not the resume command, and says that it ended. A
 program that exits with an error leaves its last screen up until Enter is
 pressed, so the message stays readable.
 
+## The hint at login, and auto resume
+
+The first interactive shell after kept programs stopped prints one line for
+each of them, for example
+
+```text
+kept: agent was stopped (/root/project). Resume with: termios keep agent
+```
+
+and later shells print nothing, until a kept program starts again and then
+stops. A program that ended by itself gets no line. The same lines come from
+`termios keep status --brief`, which prints nothing when nothing was stopped.
+The line comes from `/etc/profile.d/termios-setup.sh`; with nothing kept, or
+without tmux or `termios-keep`, it runs only shell built-ins and prints
+nothing. A shell that is not interactive never runs it.
+
+The guest's `/run` is kept across app restarts, so the "already said" mark
+(`.hinted` in the records folder) is cleared when a kept program starts, not
+when the app starts: after a stop that was not followed by a start, the next
+app launch prints nothing.
+
+`termios keep auto on` (off by default) goes one step further: when exactly
+one program is stopped, that first shell says so and runs `termios keep NAME`
+itself, which resumes the program and attaches; detaching returns to the
+shell. It never does this in a shell that is not on a terminal or that came
+in over SSH (`SSH_CONNECTION` set), and never with two or more programs
+stopped. `termios keep auto off` turns it off, `termios keep auto status`
+prints the setting.
+
 "Last seen" is the last time `termios keep` saw the program running: when it
 started, when a terminal attached or detached (tmux hooks), and each
 `termios keep list` or `termios keep status`. Nothing polls. A program left
@@ -76,10 +105,12 @@ shown.
 
 | Command | Effect |
 |---|---|
-| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. |
+| `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see above). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
-| `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. |
+| `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
+| `termios keep status --brief` | One line per kept program that was stopped (not ended by itself); nothing when there is none. Starts no tmux server, and runs no tmux at all when nothing is kept. |
+| `termios keep auto on`, `off`, `status` | Auto resume at login, described above. Off by default. |
 | `termios keep stop NAME` | End the program; the record stays, and the next `termios keep NAME` continues it with the resume command. |
 | `termios keep forget NAME` | Remove the record of a program that is not running. |
 | `termios keep warm NAME on`, `off` | Start NAME, detached, whenever the guest starts (see below). `termios keep warm NAME` prints the setting. |
@@ -90,6 +121,29 @@ Names use letters, digits, `_` and `-`. Exit status: 0 success, 1 failure,
 Without a terminal (a script, or `ssh` without `-t`), `termios keep NAME --
 COMMAND` starts the program detached and prints how to attach; attaching
 needs a terminal (`ssh -t phone termios keep agent`).
+
+## A snapshot before a run
+
+`termios keep agent --snapshot -- my-agent` takes a [snapshot](SNAPSHOTS.md)
+of the program's directory before the program first starts, named
+`keep-agent-20261205T031500Z` (the record's name and the UTC time), prints
+its name and keeps it in the record, so `termios keep status agent` shows it.
+A bad run is then undone with `termios snapshot restore
+keep-agent-20261205T031500Z`. Re-attaching and restarting a recorded program
+(with or without its resume command) take no snapshot. When
+`termios-snapshot` is not installed, or the snapshot fails, `termios keep`
+says so and starts the program anyway; with `--snapshot=require` it does not
+start it.
+
+The snapshot covers the program's directory only, not the whole guest, and
+it is off by default because of what it costs. `termios-snapshot` is a
+Python program: on the test runner's guest, Python alone takes about 0.4
+seconds to start, and a snapshot of a tree of 32 entries and 10 MiB took 2.9
+seconds ([measurements](SNAPSHOTS.md#measurements)). The first snapshot of a
+larger project reads every file, so it takes longer with each file and byte;
+later ones read only changed files, but still look at every file. A snapshot of the
+whole guest would take far longer, so `--snapshot` never takes one. Without
+`--snapshot`, a start costs nothing more than before.
 
 ## Terminals and window size
 
@@ -152,9 +206,11 @@ in a directory only its user can read:
 
 | File | Contents |
 |---|---|
-| `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording |
+| `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording, and the snapshot taken before the first start |
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
+| `.hinted` | The login hint was printed; removed when a kept program starts |
+| `auto-resume` | Present while auto resume is on |
 
 The record is read as text and never run as a script. It is replaced in one
 step, so a full disk keeps the old record; when it cannot be written, the
@@ -170,5 +226,8 @@ real guest and tmux on the Linux command-line runtime, boots it with
 `/sbin/init` and stops it by killing the runtime, as iOS ends the app: a
 cold start, re-attaching (timed), input after re-attaching, two terminals,
 the restart with the resume command, `--fresh`, warm start on and off
-across guest restarts, and the exit codes. The `Keep tests` workflow
+across guest restarts, the login hint (none with nothing kept, once after
+a restart), `status --brief` and its time with nothing kept, auto resume in
+the console's login shell, `--snapshot` with a stand-in for
+`termios-snapshot`, and the exit codes. The `Keep tests` workflow
 (`.github/workflows/keep-tests.yml`) runs both on an AArch64 runner.

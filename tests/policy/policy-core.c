@@ -419,6 +419,95 @@ static void test_session_grant_end(void) {
     CHECK(!guest_session_has_grant(&session, GUEST_CAP_CLIPBOARD_READ, "", 9));
 }
 
+// "Deny for now" (a hold): every program is refused without a prompt until
+// the app goes to the background or GUEST_SESSION_IDLE_SECONDS pass without a
+// request for it. It never changes the stored level and never applies at
+// ALWAYS.
+static void test_deny_hold(void) {
+    const double idle = GUEST_SESSION_IDLE_SECONDS;
+    reset();
+    // Start: the prompt offers it below ALWAYS; the answer refuses at once and
+    // for every requester, guest commands and host-bus programs alike.
+    struct guest_decision first = decide(GUEST_CAP_CLIPBOARD_READ, "", 0);
+    CHECK(first.verdict == GUEST_VERDICT_PROMPT && first.offer_hold);
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, 0);
+    CHECK(guest_session_has_hold(&session, GUEST_CAP_CLIPBOARD_READ, "", 1));
+    CHECK(!guest_session_has_grant(&session, GUEST_CAP_CLIPBOARD_READ, "", 1));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_HELD);
+    CHECK(guest_policy_decide_for(&policy, &session, GUEST_CAP_CLIPBOARD_READ, "", "exe:/usr/bin/other", 1)
+            .reason == GUEST_REASON_HELD);
+    CHECK(policy.levels[GUEST_CAP_CLIPBOARD_READ] == GUEST_LEVEL_SESSION);
+    // Other capabilities and targets are untouched.
+    expect(GUEST_CAP_OPEN_WEB, "example.com", 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // Logged once per hold; each refused request moves the end.
+    CHECK(guest_session_hold_refused(&session, GUEST_CAP_CLIPBOARD_READ, "", 2));
+    CHECK(!guest_session_hold_refused(&session, GUEST_CAP_CLIPBOARD_READ, "", 3));
+    for (int i = 1; i <= 4; i++) {
+        double t = 3 + i * (idle - 10);
+        expect(GUEST_CAP_CLIPBOARD_READ, "", t, GUEST_VERDICT_DENY, GUEST_REASON_HELD);
+        CHECK(!guest_session_hold_refused(&session, GUEST_CAP_CLIPBOARD_READ, "", t));
+    }
+    // End by time: no request for the idle period, and it asks again.
+    double last = 3 + 4 * (idle - 10);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", last + idle - 1, GUEST_VERDICT_DENY, GUEST_REASON_HELD);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", last + idle, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    CHECK(!guest_session_hold_refused(&session, GUEST_CAP_CLIPBOARD_READ, "", last + idle));
+    // A new hold is logged again.
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, last + idle);
+    CHECK(guest_session_hold_refused(&session, GUEST_CAP_CLIPBOARD_READ, "", last + idle + 1));
+
+    // End by background, with session grants; lasting grants stay.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, 0);
+    guest_session_record_for(&session, GUEST_CAP_SSH_SIGN, "", "exe:/usr/bin/ssh", false, true,
+            GUEST_ANSWER_HOLD, 0);
+    guest_session_add_grant(&session, GUEST_CAP_SENSOR, "", 0, true);
+    CHECK(guest_session_has_hold(&session, GUEST_CAP_SSH_SIGN, "", 1));
+    guest_session_end_grants(&session);
+    CHECK(session.grant_count == 1);
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_CLIPBOARD_READ, "", 1));
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_SSH_SIGN, "", 1));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+
+    // A stored level of ALWAYS wins over a hold, is never offered one, and an
+    // allowed use ends the hold, so it cannot outlive the change.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, 0);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, false, GUEST_ANSWER_ONCE, 1);
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_CLIPBOARD_READ, "", 2));
+    CHECK(session.grant_count == 0);
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_SESSION));
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 2, GUEST_VERDICT_PROMPT, GUEST_REASON_ASK_SESSION);
+    // An ALWAYS that still authenticates every use prompts, without the offer.
+    reset();
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SENSOR, GUEST_LEVEL_ASK));
+    CHECK(decide(GUEST_CAP_SENSOR, "", 0).offer_hold);
+    for (int c = 0; c < GUEST_CAP_COUNT; c++) {
+        const struct guest_capability_info *info = guest_capability_get((enum guest_capability) c);
+        if (!info->auth_every_use || info->list_only || info->key_kind != GUEST_KEY_NONE ||
+                !guest_policy_set_level(&policy, (enum guest_capability) c, GUEST_LEVEL_ALWAYS))
+            continue;
+        struct guest_decision always = decide((enum guest_capability) c, "", 0);
+        CHECK(always.verdict != GUEST_VERDICT_PROMPT || !always.offer_hold);
+    }
+    // A plain Deny keeps the short cooldown and no hold.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_DENY, 0);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", GUEST_PROMPT_COOLDOWN_SECONDS + 1, GUEST_VERDICT_PROMPT,
+            GUEST_REASON_ASK_SESSION);
+    CHECK(session.grant_count == 0);
+    // "Allow all programs for now" after a hold ended replaces it.
+    reset();
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", false, true, GUEST_ANSWER_HOLD, 0);
+    guest_session_record(&session, GUEST_CAP_CLIPBOARD_READ, "", true, true, GUEST_ANSWER_SESSION, idle + 1);
+    expect(GUEST_CAP_CLIPBOARD_READ, "", idle + 2, GUEST_VERDICT_ALLOW, GUEST_REASON_SESSION);
+    CHECK(!guest_session_has_hold(&session, GUEST_CAP_CLIPBOARD_READ, "", idle + 2));
+    CHECK(strcmp(guest_answer_text(GUEST_ANSWER_HOLD), "denied for now by the user") == 0);
+}
+
 static void test_lists(void) {
     reset();
     CHECK(!guest_policy_set_entry(&policy, GUEST_CAP_OPEN_SCHEME, "shortcuts", GUEST_LEVEL_ALWAYS));
@@ -931,6 +1020,7 @@ int main(void) {
     test_defaults();
     test_session_grants();
     test_session_grant_end();
+    test_deny_hold();
     test_lists();
     test_safe_mode();
     test_rates();
