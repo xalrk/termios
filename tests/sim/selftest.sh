@@ -580,7 +580,11 @@ expect midi-list-loopback-destination midi-list-loopback '^destination [0-9]+: T
 # monitor runs in the foreground, so SIGINT (Ctrl-C) reaches it, from timeout.
 (
     sleep 4
+    # Three separate hex sends first, each its own command, so a first
+    # packet that is dropped shows.
     termios midi send "Termios Loopback" 90 3c 64
+    termios midi send "Termios Loopback" 90 3d 64
+    termios midi send "Termios Loopback" 90 3e 64
     termios midi send "termios loopback" --note 62 --velocity 90 --channel 2 --ms 100
     termios midi send "Termios Loopback" f0 7d 01 02 f7 f8
 ) >"$LOGS/midi-sends.out" 2>&1 &
@@ -594,7 +598,9 @@ else
     show midi-monitor
     show midi-sends
 fi
-expect midi-monitor-note-on midi-monitor '"bytes":"90 3c 64".*"type":"note-on"|"type":"note-on".*"bytes":"90 3c 64"' "the hex note arrived"
+expect midi-monitor-note-on midi-monitor '"bytes":"90 3c 64".*"type":"note-on"' "the first hex note arrived"
+expect midi-monitor-note-on-2 midi-monitor '"bytes":"90 3d 64".*"type":"note-on"' "the second hex note arrived"
+expect midi-monitor-note-on-3 midi-monitor '"bytes":"90 3e 64".*"type":"note-on"' "the third hex note arrived"
 expect midi-monitor-channel midi-monitor '"channel":2' "--channel 2 arrived as channel 2"
 expect midi-monitor-note-off midi-monitor '"bytes":"81 3e 00"' "--note ends with note off"
 expect midi-monitor-sysex midi-monitor '"bytes":"f0 7d 01 02 f7"' "the System Exclusive arrived whole"

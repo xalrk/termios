@@ -24,9 +24,13 @@
 // The argument the simulator workflow launches the app with (SelfTest.m).
 #define MIDI_SELF_TEST_ARGUMENT @"--termios-self-test"
 
-// Main thread: the app's one CoreMIDI client, and the loopback pair that
-// only a self-test launch creates, on request.
+// Main thread: the app's one CoreMIDI client and output port, created on
+// first use and kept for the life of the app, and the loopback pair that
+// only a self-test launch creates, on request. MIDISend only queues packets:
+// a port disposed right after it can take them along unsent, so commands
+// never create or dispose an output port of their own.
 static MIDIClientRef client;
+static MIDIPortRef output_port;
 static MIDIEndpointRef loopback_source, loopback_destination;
 
 static void usage(int fd, const char *name) {
@@ -41,8 +45,10 @@ static bool ensure_client(int stderr_fd, const char *name) {
     bool answered = guest_on_main(10, ^{
         if (client == 0)
             status = MIDIClientCreateWithBlock(CFSTR("Termios"), &client, ^(const MIDINotification *message) {});
+        if (client != 0 && output_port == 0)
+            status = MIDIOutputPortCreate(client, CFSTR("Termios send"), &output_port);
     });
-    if (!answered || client == 0) {
+    if (!answered || client == 0 || output_port == 0) {
         dprintf(stderr_fd, "%s: CoreMIDI is not available (%d)\n", name, answered ? (int) status : -1);
         return false;
     }
@@ -416,9 +422,8 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
             return denied;
         }
     }
-    MIDIPortRef port = 0;
-    OSStatus status = MIDIOutputPortCreate(client, CFSTR("Termios send"), &port);
-    bool sent = status == noErr && send_bytes(port, destination, bytes, (size_t) length);
+    MIDIPortRef port = output_port;
+    bool sent = send_bytes(port, destination, bytes, (size_t) length);
     if (sent && play_note) {
         // The note ends after the time given, or at once when the command is
         // cancelled, so no note is left sounding.
@@ -427,8 +432,6 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
         const uint8_t off[] = {(uint8_t) (0x80 | (channel - 1)), (uint8_t) note, 0};
         sent = send_bytes(port, destination, off, sizeof(off));
     }
-    if (port != 0)
-        MIDIPortDispose(port);
     free(bytes);
     if (!sent) {
         dprintf(stderr_fd, "%s: CoreMIDI did not send the message\n", name);
