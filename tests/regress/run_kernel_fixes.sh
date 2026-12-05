@@ -240,6 +240,10 @@ check regress_listen_twice 'listen-twice: 0 failure(s)'
 build regress_accept_shutdown
 LANES='native guest guest-sigusr1-blocked' check regress_accept_shutdown 'accept-shutdown: 0 failure(s)'
 
+# Paths of PATH_MAX bytes or more fail; long thread names are cut.
+build regress_long_strings
+LANES='native guest guest-fakefs' check regress_long_strings 'long-strings: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 

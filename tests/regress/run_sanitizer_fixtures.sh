@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Guest fixtures for bounds and lifetime fixes, run in a fakefs under an
 # emulator built with a sanitizer (sanitizer-tests.yml): out-of-range device
-# numbers, wrapping guest ranges, a socket listened on twice, and descriptors used by several threads
+# numbers, wrapping guest ranges, a socket listened on twice, unterminated guest strings, and descriptors used by several threads
 # while another closes them. Without the fixes these read or write past
 # tables or use freed memory, which only a sanitizer reliably reports; the
 # sanitizer's own log files (ASAN_OPTIONS=log_path=...) decide the job. Each
@@ -48,6 +48,7 @@ build "$HERE/regress_dev_numbers.c"
 build "$HERE/regress_user_range.c"
 build "$HERE/regress_fd_close_race.c"
 build "$HERE/regress_listen_twice.c"
+build "$HERE/regress_long_strings.c"
 build "$PROJECT/tests/arm64/fuse/fusetest.c"
 tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures && tar -xf - -C /tmp/sanitizer-fixtures'
 
@@ -56,6 +57,7 @@ check regress_user_range 'user-range: 0 failure(s)'
 check fusetest 'fusetest-summary: 4 passed, 0 failed' races /mnt/sanitizer-races /mnt/sanitizer-races-2
 check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 check regress_listen_twice 'listen-twice: 0 failure(s)'
+check regress_long_strings 'long-strings: 0 failure(s)'
 
 # Host-linked checks against the sanitizer build's own libraries.
 host() {

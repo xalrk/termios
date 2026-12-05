@@ -183,6 +183,13 @@ int user_read_string(addr_t addr, char *buf, size_t max) {
         i++;
     }
     read_wrunlock(&mem->lock);
+    // No terminator within max bytes: the buffer is cut and terminated, and
+    // the caller is told (callers that take whatever fits check for 2).
+    if (i == max) {
+        if (max != 0)
+            buf[max - 1] = '\0';
+        return 2;
+    }
     return 0;
 }
 
