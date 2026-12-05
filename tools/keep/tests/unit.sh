@@ -56,6 +56,8 @@ SCRIPT=$KIT/termios-keep
 export STUB_LOG="$TMP/stub.log" STUB_SESS="$TMP/sessions"
 STATE=$TMP/home/.local/state/termios/keep
 INITTAB=$TMP/inittab
+# The app's launch id: none (an older app) unless a case writes it.
+export TERMIOS_KEEP_LAUNCH="$TMP/launch-id"
 
 # ---------------------------------------------------------------------------
 # Harness.
@@ -353,6 +355,28 @@ else
     SKIP=$((SKIP + 1))
 fi
 case_ 'auto off'; run auto off; expect_rc 0; expect_gone "$STATE/auto-resume"; run auto; expect_out 'auto resume: off'
+
+# With a launch id, _login runs tmux at most once per app launch, whatever
+# it found, and a stopped program is named again at every launch.
+reset
+record demo "$TMP/home/proj" "'prog'" ''
+: > "$STUB_SESS/demo"
+echo 1700000000-41 > "$TMP/launch-id"
+case_ '_login, all running: nothing, tmux once, launch marked'; run _login; expect_rc 0; expect_quiet
+[ "$(grep -c '^tmux' "$STUB_LOG")" = 1 ] && ok || no; expect_file "$STATE/.hinted" '1700000000-41'
+case_ '_login again in the same launch: no tmux'; run _login; expect_rc 0; expect_quiet; expect_no_tmux
+rm -f "$STUB_SESS/demo"
+echo 1700000100-42 > "$TMP/launch-id"
+case_ '_login after a new launch: the hint'; run _login; expect_rc 0; expect_out 'kept: demo was stopped'
+expect_file "$STATE/.hinted" '1700000100-42'
+case_ '_login later in that launch: nothing, no tmux'; run _login; expect_quiet; expect_no_tmux
+echo 1700000200-43 > "$TMP/launch-id"
+case_ 'a hint left unanswered is given again at the next launch'; run _login; expect_out 'kept: demo was stopped'
+reset
+mkdir -p "$STATE"
+case_ '_login with nothing kept: launch marked, no tmux'; run _login; expect_rc 0; expect_quiet; expect_no_tmux
+expect_file "$STATE/.hinted" '1700000200-43'
+rm -f "$TMP/launch-id"
 
 # --snapshot, with a stand-in for termios-snapshot that logs its arguments
 # and exits with $STUB_SNAP_RC.

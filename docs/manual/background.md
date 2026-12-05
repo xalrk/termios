@@ -95,6 +95,7 @@ return to the foreground, a suspension ending or a question being answered.
 | `journal.json` | The current run's state, updated every minute. |
 | `memory.json`, `memory.log` | Memory budget (measured at open) and warnings. |
 | `metrickit.json`, `exit-counts.json` | The latest MetricKit payloads (a JSON array) and termination counts. |
+| `launch-id` | One line that changes at each app launch (the launch time and the app's process ID). |
 
 Each is a read-only snapshot taken when it is opened; writing fails, and
 `tail -f` does not follow them: use `termios keepalive wait-event`. Questions

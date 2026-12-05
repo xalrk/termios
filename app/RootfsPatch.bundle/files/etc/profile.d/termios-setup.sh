@@ -5,15 +5,24 @@ if [ ! -e /var/lib/termios-setup/applied/base ] && [ -x /usr/local/bin/termios-s
         *i*) echo 'New here? termios setup base sets up packages, a shell, Git and common tools (termios setup list for more).' ;;
     esac
 fi
-# termios keep (docs/KEEP.md): in the first interactive shell after kept
-# programs stopped, one line each on how to resume them. Only shell built-ins
-# run unless something is kept and tmux and termios-keep are installed.
+# termios keep (docs/KEEP.md): in the first interactive shell of an app
+# launch, one line for each kept program that was stopped, on how to resume
+# it. termios-keep runs at most once per launch (/run/termios/launch-id,
+# which .hinted then holds); later shells read two short files with
+# built-ins. Without a launch id, once until a kept program starts again.
 case $- in
     *i*)
         termios_keep_state=${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep
-        if [ -d "$termios_keep_state" ] && [ ! -e "$termios_keep_state/.hinted" ] &&
-                [ -x /usr/local/bin/termios-keep ] && command -v tmux >/dev/null 2>&1; then
-            /usr/local/bin/termios-keep _login
+        if [ -d "$termios_keep_state" ] && [ -x /usr/local/bin/termios-keep ]; then
+            termios_keep_launch= termios_keep_hinted=
+            { read -r termios_keep_launch < /run/termios/launch-id; } 2>/dev/null
+            if [ -n "$termios_keep_launch" ]; then
+                { read -r termios_keep_hinted < "$termios_keep_state/.hinted"; } 2>/dev/null
+                [ "$termios_keep_hinted" = "$termios_keep_launch" ]
+            else
+                [ -e "$termios_keep_state/.hinted" ]
+            fi || { command -v tmux >/dev/null 2>&1 && /usr/local/bin/termios-keep _login; }
+            unset termios_keep_launch termios_keep_hinted
         fi
         unset termios_keep_state ;;
 esac

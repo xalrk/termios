@@ -119,7 +119,7 @@ void journal_launch_guard_end(void) {
 
 static const char *const export_names[] = {
     "keepalive.json", "events.log", "gaps.log", "last-exit.json", "journal.json", "memory.json", "memory.log",
-    "exit-counts.json", "metrickit.json",
+    "exit-counts.json", "metrickit.json", "launch-id",
 };
 #define EXPORT_COUNT (sizeof(export_names) / sizeof(export_names[0]))
 
@@ -380,6 +380,10 @@ void journal_start(void) {
     }
     journal_write_json(@"last-exit.json", last_exit);
     launch_id = (long) NSDate.date.timeIntervalSince1970;
+    // One line that changes at each app launch, for guest scripts that do
+    // something once per launch (the termios keep login hint).
+    journal_export_set(@"launch-id", [[NSString stringWithFormat:@"%ld-%d\n", launch_id, (int) getpid()]
+            dataUsingEncoding:NSUTF8StringEncoding]);
     journal_event(@"launch", @"");
     if (problem != nil)
         journal_event(@"journal-reset", problem);

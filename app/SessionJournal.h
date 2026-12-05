@@ -17,6 +17,7 @@
 //   memory.log      one line per memory warning
 //   keepalive.json  the keep-alive status, as termios keepalive status --json
 //   exit-counts.json  MetricKit termination counts
+//   launch-id         one line that changes at each app launch
 //   metrickit.json  the latest MetricKit payloads, as a JSON array
 //
 // Questions and answers of termios notify --ask stay private; guest programs

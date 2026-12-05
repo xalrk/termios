@@ -68,24 +68,28 @@ pressed, so the message stays readable.
 
 ## The hint at login, and auto resume
 
-The first interactive shell after kept programs stopped prints one line for
-each of them, for example
+The first interactive shell of an app launch prints one line for each kept
+program that was stopped, for example
 
 ```text
 kept: agent was stopped (/root/project). Resume with: termios keep agent
 ```
 
-and later shells print nothing, until a kept program starts again and then
-stops. A program that ended by itself gets no line. The same lines come from
-`termios keep status --brief`, which prints nothing when nothing was stopped.
-The line comes from `/etc/profile.d/termios-setup.sh`; with nothing kept, or
-without tmux or `termios-keep`, it runs only shell built-ins and prints
-nothing. A shell that is not interactive never runs it.
+and later shells of that launch print nothing. A program that is still
+stopped is named again at the next launch. A program that ended by itself
+gets no line. The same lines come from `termios keep status --brief`, which
+prints nothing when nothing was stopped.
 
-The guest's `/run` is kept across app restarts, so the "already said" mark
-(`.hinted` in the records folder) is cleared when a kept program starts, not
-when the app starts: after a stop that was not followed by a start, the next
-app launch prints nothing.
+The line comes from `/etc/profile.d/termios-setup.sh`. It runs
+`termios-keep` (and through it one `tmux` call) at most once per app launch:
+the app writes an identifier of the launch to `/run/termios/launch-id`, and
+`.hinted` in the records folder holds the launch it was last worked out for.
+Every later shell reads those two short files with shell built-ins and runs
+nothing. With nothing kept, or without tmux or `termios-keep`, it prints
+nothing. A shell that is not interactive never runs it. With an app that
+has no `/run/termios/launch-id` (the Linux command-line runtime), the hint
+is printed once after kept programs stopped, and `.hinted` is cleared when a
+kept program starts.
 
 `termios keep auto on` (off by default) goes one step further: when exactly
 one program is stopped, that first shell says so and runs `termios keep NAME`
@@ -209,7 +213,7 @@ in a directory only its user can read:
 | `NAME.conf` | Directory, command, resume command, warm setting, `HOME` and `PATH` at the time of recording, and the snapshot taken before the first start |
 | `NAME.seen` | Its modification time is "last seen" |
 | `NAME.exit` | Present when the program ended by itself: its exit status and time |
-| `.hinted` | The login hint was printed; removed when a kept program starts |
+| `.hinted` | The app launch for which the login hint was worked out; removed when a kept program starts |
 | `auto-resume` | Present while auto resume is on |
 
 The record is read as text and never run as a script. It is replaced in one

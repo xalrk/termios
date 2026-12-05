@@ -13,11 +13,20 @@ SOCKET=${TERMIOS_KEEP_SOCKET:-termios-keep}
 STATE=${TERMIOS_KEEP_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep}
 INITTAB=${TERMIOS_KEEP_INITTAB:-/etc/inittab}
 SNAPSHOT_BIN=${TERMIOS_KEEP_SNAPSHOT:-termios-snapshot}
+# One line that changes at each app launch (made by the app), or nothing.
+LAUNCH_FILE=${TERMIOS_KEEP_LAUNCH:-/run/termios/launch-id}
 # With nothing kept, "status --brief" and the login hint (_login) end here,
-# before the rest of the script is read and without running tmux.
+# before the rest of the script is read and without running tmux. _login
+# then marks the launch as done, so later shells of this launch skip it.
 if [ "${1:-}" = _login ] || { [ "${1:-}" = status ] && [ "${2:-}" = --brief ] && [ $# = 2 ]; }; then
     for first in "$STATE"/*.conf; do break; done
-    [ -e "$first" ] || exit 0
+    if [ ! -e "$first" ]; then
+        if [ "$1" = _login ] && [ -d "$STATE" ] && { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null &&
+                [ -n "$launch" ]; then
+            { printf '%s\n' "$launch" > "$STATE/.hinted"; } 2>/dev/null
+        fi
+        exit 0
+    fi
 fi
 case $0 in
     /*) SELF=$0 ;;
@@ -492,15 +501,27 @@ cmd_auto() {
 }
 
 # _login: from the shell profile, in interactive login shells only. Prints
-# the brief status once after kept programs stopped (until one starts again).
+# the brief status at most once per app launch: a kept program stops without
+# ending only when the app does. .hinted holds the launch it was worked out
+# for, and the profile skips this while it matches. Without a launch id (an
+# older app), once after kept programs stopped, until one starts again.
 # With auto resume on and exactly one program stopped, resumes it, but only on
 # a terminal and not over SSH.
 cmd_login() {
-    [ -e "$STATE/.hinted" ] && exit 0
-    local lines n
-    lines=$(brief)
-    [ -n "$lines" ] || exit 0
-    touch_file "$STATE/.hinted"
+    local lines n launch='' hinted=''
+    { read -r launch < "$LAUNCH_FILE"; } 2>/dev/null
+    if [ -n "$launch" ]; then
+        { read -r hinted < "$STATE/.hinted"; } 2>/dev/null
+        [ "$hinted" = "$launch" ] && exit 0
+        lines=$(brief)
+        { printf '%s\n' "$launch" > "$STATE/.hinted"; } 2>/dev/null
+        [ -n "$lines" ] || exit 0
+    else
+        [ -e "$STATE/.hinted" ] && exit 0
+        lines=$(brief)
+        [ -n "$lines" ] || exit 0
+        touch_file "$STATE/.hinted"
+    fi
     printf '%s\n' "$lines"
     auto_on || exit 0
     case $lines in *"$NL"*) exit 0 ;; esac

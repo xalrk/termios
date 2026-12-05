@@ -491,6 +491,7 @@ run commands in Termios.
 | `journal.json` | The current run's state, updated every minute. |
 | `memory.json`, `memory.log` | Memory budget (measured at open) and warnings. |
 | `metrickit.json`, `exit-counts.json` | The latest MetricKit payloads (a JSON array) and termination counts. |
+| `launch-id` | One line that changes at each app launch (the launch time and the app's process ID). |
 
 Each of these is a read-only device node: opening it takes a snapshot of the
 app's own records, and reading returns that snapshot. They are not regular
