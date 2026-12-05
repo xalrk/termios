@@ -3,12 +3,14 @@
 // (and the tty drivers' tables) unchecked, so a node made with mknod could
 // make the emulator call through whatever pointer lay past them. Run as root
 // in the guest: the nodes are made on a tmpfs, or in /tmp when tmpfs cannot
-// be mounted there.
+// be mounted there. A node for a pty master opens with ENXIO too, whether or
+// not that pty is in use: masters come only from /dev/ptmx.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -95,6 +97,16 @@ int main(void) {
     node(dir, 4, 1000);   // console ttys: 64
     node(dir, 128, 5000); // pty masters
     node(dir, 136, 4096); // pty slaves, one past the table
+    int ptmx = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+    unsigned pty = 0;
+    if (ptmx >= 0 && ioctl(ptmx, TIOCGPTN, &pty) == 0) {
+        node(dir, 128, pty);     // the master of a pty in use
+        node(dir, 128, pty + 1); // a pty not in use
+    } else {
+        printf("  skip pty master nodes: no /dev/ptmx\n");
+    }
+    if (ptmx >= 0)
+        close(ptmx);
     node(dir, 5, 300);    // /dev/tty, /dev/console, /dev/ptmx only
     if (mounted)
         umount(dir);
