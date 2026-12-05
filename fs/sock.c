@@ -896,6 +896,12 @@ static const struct {
     {IPPROTO_IPV6, IPV6_V6ONLY}, {IPPROTO_IPV6, IPV6_TCLASS}, {IPPROTO_IPV6, IPV6_UNICAST_HOPS},
 };
 
+static bool sock_host_listening(int real_fd) {
+    int value = 0;
+    socklen_t len = sizeof(value);
+    return getsockopt(real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
+}
+
 // A TCP socket whose wildcard bind was narrowed to loopback and that now
 // connects to another host: an outgoing connection, which net.listen leaves
 // alone. A socket bound to loopback cannot reach other hosts, so a new host
@@ -924,8 +930,8 @@ static int sock_listen_restore(struct fd *sock) {
     }
     int status_flags = fcntl(sock->real_fd, F_GETFL);
     int fd_flags = fcntl(sock->real_fd, F_GETFD);
-    // The host descriptor keeps its number, which the guest's poll
-    // registrations name.
+    // The host descriptor keeps its number; the host drops poll and epoll
+    // registrations with the old open file, so they are made again.
     if (dup2(fresh, sock->real_fd) < 0) {
         int saved = errno;
         close(fresh);
@@ -937,6 +943,7 @@ static int sock_listen_restore(struct fd *sock) {
         fcntl(sock->real_fd, F_SETFL, status_flags);
     if (fd_flags >= 0)
         fcntl(sock->real_fd, F_SETFD, fd_flags);
+    poll_real_reattach(sock);
     if (name.ss_family == AF_INET) {
         ((struct sockaddr_in *) &name)->sin_addr.s_addr = htonl(INADDR_ANY);
     } else {
@@ -985,6 +992,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // A wildcard bind narrowed to loopback, then an outgoing connection.
     if (sock->socket.listen_narrowed && sock->socket.type == SOCK_STREAM_ &&
             !sock_dest_loopback(&sockaddr, sockaddr_len)) {
+        // A listener does not connect: Linux answers EISCONN (Darwin
+        // EOPNOTSUPP), and the listener and its queue stay.
+        if (sock_host_listening(sock->real_fd))
+            return _EISCONN;
         err = sock_listen_restore(sock);
         if (err < 0)
             return err;
@@ -1037,12 +1048,6 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
         return errno_map();
     sockrestart_begin_listen(sock);
     return err;
-}
-
-static bool sock_host_listening(int real_fd) {
-    int value = 0;
-    socklen_t len = sizeof(value);
-    return getsockopt(real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
 }
 
 int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
