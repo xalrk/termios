@@ -103,8 +103,11 @@ the command runs that program instead (through the placeholder) when waiting
 looks like a deadlock: the running program's output has waited 300 ms for its
 reader, or the running program has waited 300 ms for its standard input
 (the two commands may be joined by a pipe, as in `rg a | rg b`), or the wait
-has lasted 60 seconds. Without such a program the command waits until the
-running one ends.
+has lasted 60 seconds. Without such a program the command ends at that
+point with status 125 and a message that another native program is running.
+A command the app accepts keeps the turn from then until its program starts
+(at most 2 seconds), so the two commands of a pipeline such as `rg a | rg b`
+cannot both be accepted and then wait for each other.
 
 ## Interrupting a program
 
@@ -119,7 +122,9 @@ the app's descriptors 0 to 2 stay redirected and the next native program
 waits for it, so the program can run again in the same session, without
 restarting Termios. The next run starts only after the program's main
 thread has left the image (its thread-local destructors included), since
-that run puts the image's writable data back. Signals do not reach the
+that run puts the image's writable data back, or 2 seconds after the run
+ended when that thread does not end (a program that called `exit` on
+another thread while its main thread waits for good). Signals do not reach the
 program itself.
 
 ## Fresh data

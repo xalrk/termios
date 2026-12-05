@@ -25,6 +25,8 @@ if [[ $(uname) == Linux ]]; then FLAGS+=(-D_DEFAULT_SOURCE); fi
 "$TMP/fuzz" "${POLICY_FUZZ_ITERATIONS:-200000}"
 "$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/native-contain.c" -o "$TMP/native-contain"
 "$TMP/native-contain"
+"$CC" "${FLAGS[@]}" "${SANITIZE[@]}" "$HERE/native-turn.c" -o "$TMP/native-turn" -lpthread
+"$TMP/native-turn"
 if [[ $(uname) == Darwin ]]; then
     clang -fobjc-arc -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Werror "${SANITIZE[@]}" \
         -DGUEST_POLICY_STANDALONE=1 -I"$PROJECT/app" -I"$PROJECT" \

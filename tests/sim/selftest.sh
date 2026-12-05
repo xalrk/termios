@@ -779,6 +779,12 @@ else
     if grep -q 'exit(7) returned' "$LOGS/probe-default.out"; then
         result FAIL probe-exit-returned "exit(7) returned to the caller"
     fi
+    # exit on a secondary thread leaves the entry thread waiting inside the
+    # program: the next native runs still start within seconds (the turn
+    # passes 2 s after the run ended at the latest).
+    check probe-next-after-exit 2 15 native-probe --bogus
+    check rg-after-probe-exit 0 15 rg --version
+    expect rg-after-probe-exit-native rg-after-probe-exit 'features:.*-pcre2' "rg after exit on a secondary thread is the native build"
 
     check probe-return 3 180 native-probe --return
     expect probe-return-line probe-return '^return +returning 3 from main$'
@@ -1034,6 +1040,56 @@ else
     else
         result FAIL rg-pipeline-output "rg | rg gave other output"
         show rg-pipeline 5
+    fi
+    # Three at once, five times over, then rg is still the native build: no
+    # turn is lost when runs end close together.
+    ok=0
+    _ti=1
+    while [ $_ti -le 5 ]; do
+        timeout 60 rg --sort path needle >"$LOGS/rg-3x-a.out" 2>&1 </dev/null &
+        _pa=$!
+        timeout 60 rg --sort path needle >"$LOGS/rg-3x-b.out" 2>&1 </dev/null &
+        _pb=$!
+        timeout 60 rg --sort path needle >"$LOGS/rg-3x-c.out" 2>&1 </dev/null
+        _rc=$?
+        wait $_pa; _ra=$?
+        wait $_pb; _rb=$?
+        if [ "$_ra$_rb$_rc" = 000 ] && cmp -s "$LOGS/rg-3x-a.out" "$LOGS/rg-native.out" &&
+                cmp -s "$LOGS/rg-3x-b.out" "$LOGS/rg-native.out" && cmp -s "$LOGS/rg-3x-c.out" "$LOGS/rg-native.out"; then
+            ok=$((ok + 1))
+        else
+            result INFO "rg-three-at-once-$_ti" "exits $_ra $_rb $_rc"
+        fi
+        _ti=$((_ti + 1))
+    done
+    if [ $ok = 5 ]; then
+        result PASS rg-three-at-once-x5 "three at once, five times: exit 0 and the same output"
+    else
+        result FAIL rg-three-at-once-x5 "three at once: $ok of 5 rounds right"
+    fi
+    check rg-after-three 0 60 rg --version
+    if cmp -s "$LOGS/rg-after-three.out" "$LOGS/rg-version.out"; then
+        result PASS rg-after-three-native "native rg runs after three at once"
+    else
+        result FAIL rg-after-three-native "rg --version after three at once is not the native build's"
+    fi
+    # rg needle | rg needle, ten times (sorted, so the output can be compared):
+    # each returns, with the same output.
+    ok=0
+    _ti=1
+    while [ $_ti -le 10 ]; do
+        run "rg-pipe-$_ti" 60 sh -c 'rg --sort path needle . | rg needle'
+        if [ "$rc" = 0 ] && [ -s "$LOGS/rg-pipe-$_ti.out" ] && cmp -s "$LOGS/rg-pipe-$_ti.out" "$LOGS/rg-pipe-1.out"; then
+            ok=$((ok + 1))
+        else
+            result INFO "rg-pipe-$_ti" "exit $rc after ${elapsed}s"
+        fi
+        _ti=$((_ti + 1))
+    done
+    if [ $ok = 10 ]; then
+        result PASS rg-pipe-x10 "rg needle | rg needle: 10 of 10 returned with the same output"
+    else
+        result FAIL rg-pipe-x10 "rg needle | rg needle: $ok of 10 right"
     fi
 
     # Ctrl-C (SIGINT) while rg reads a pipe that never ends, then rg again in
