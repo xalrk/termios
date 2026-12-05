@@ -225,6 +225,13 @@ struct dialog_values {
     long minimum, maximum, start; // counter
 };
 
+// Dates given and printed are Gregorian whatever calendar the phone uses
+// (the picker still shows the phone's), in the phone's time zone. The printed
+// numbers are formatted with %ld, which no locale changes.
+static NSCalendar *dialog_calendar(void) {
+    return [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+}
+
 // The sheet kinds: checkbox, date, time, counter. answer receives the text to
 // print when OK is tapped.
 static UIViewController *sheet_for(enum dialog_kind kind, NSString *message, NSArray<NSString *> *options,
@@ -245,7 +252,7 @@ static UIViewController *sheet_for(enum dialog_kind kind, NSString *message, NSA
         picker = [UIDatePicker new];
         picker.datePickerMode = kind == KIND_DATE ? UIDatePickerModeDate : UIDatePickerModeTime;
         picker.preferredDatePickerStyle = kind == KIND_DATE ? UIDatePickerStyleInline : UIDatePickerStyleWheels;
-        NSDate *initial = initialParts != nil ? [NSCalendar.currentCalendar dateFromComponents:initialParts] : nil;
+        NSDate *initial = initialParts != nil ? [dialog_calendar() dateFromComponents:initialParts] : nil;
         if (initial != nil)
             picker.date = initial;
         sheet.control = picker;
@@ -267,7 +274,7 @@ static UIViewController *sheet_for(enum dialog_kind kind, NSString *message, NSA
             } else if (kind == KIND_COUNTER) {
                 text = [NSString stringWithFormat:@"%ld\n", (long) counter.stepper.value];
             } else {
-                NSDateComponents *parts = [NSCalendar.currentCalendar
+                NSDateComponents *parts = [dialog_calendar()
                         components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay |
                                 NSCalendarUnitHour | NSCalendarUnitMinute fromDate:picker.date];
                 text = kind == KIND_DATE ?
@@ -336,7 +343,7 @@ int guest_dialog_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
                 parts.day = c;
                 parts.hour = 12;
             } else {
-                NSDateComponents *today = [NSCalendar.currentCalendar
+                NSDateComponents *today = [dialog_calendar()
                         components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:[NSDate date]];
                 parts.year = today.year;
                 parts.month = today.month;
