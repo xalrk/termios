@@ -686,7 +686,49 @@ contact-list)
 call-log)
     impossible "apps cannot read the call history" ;;
 media-player)
-    impossible "no media player command exists yet" ;;
+    # Termux's messages, from termios media and its JSON state.
+    action=$1
+    [ $# -gt 0 ] && shift
+    media_time() {
+        awk -v t="$1" 'BEGIN { t = int(t); h = int(t / 3600); m = int(t % 3600 / 60); s = t % 60
+            if (h > 0) printf "%02d:", h; printf "%02d:%02d", m, s }'
+    }
+    info=$(termios media info) || exit $?
+    state=$(printf '%s\n' "$info" | value state)
+    track=$(printf '%s\n' "$info" | value file)
+    track=${track##*/}
+    position="$(media_time "$(printf '%s\n' "$info" | value position)") / $(media_time "$(printf '%s\n' "$info" | value duration)")"
+    case $action in
+    info)
+        case $state in
+        playing) printf 'Status: Playing\nTrack: %s\nCurrent Position: %s\n' "$track" "$position" ;;
+        paused) printf 'Status: Paused\nTrack: %s\nCurrent Position: %s\n' "$track" "$position" ;;
+        *) echo "No track currently!" ;;
+        esac ;;
+    play)
+        [ $# -ge 1 ] || { echo "No file was specified"; exit 1; }
+        termios media play "$1" > /dev/null || exit $?
+        echo "Now Playing: ${1##*/}" ;;
+    pause)
+        case $state in
+        playing) termios media pause || exit $?; echo "Paused playback" ;;
+        paused) echo "Playback already paused" ;;
+        *) echo "No track to pause" ;;
+        esac ;;
+    resume)
+        case $state in
+        playing) printf 'Already playing track!\nTrack: %s\nCurrent Position: %s\n' "$track" "$position" ;;
+        paused) termios media resume || exit $?
+            printf 'Resumed playback\nTrack: %s\nCurrent Position: %s\n' "$track" "$position" ;;
+        *) printf 'No previous track to resume!\nPlease supply a new media file\n' ;;
+        esac ;;
+    stop)
+        case $state in
+        playing|paused) termios media stop || exit $?; printf 'Stopped playback\nTrack cleared\n' ;;
+        *) echo "No track to stop" ;;
+        esac ;;
+    *) echo "Unknown command: $action"; exit 1 ;;
+    esac ;;
 infrared-frequencies|infrared-transmit|nfc|usb)
     impossible "there is no API for this hardware" ;;
 

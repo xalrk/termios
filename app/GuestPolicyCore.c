@@ -24,7 +24,7 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .safe_mode = true},
     [GUEST_CAP_HAPTIC] = {"haptic", "haptic", "Haptics", "Programs play haptic patterns, up to 10 per second.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS, .safe_mode = true, .rate = 10, .burst = 10},
-    [GUEST_CAP_SAY] = {"say", "say", "Speech", "Programs speak text aloud while Termios is in front.",
+    [GUEST_CAP_SAY] = {"say", "say", "Speech", "Programs speak text aloud and play audio files while Termios is in front.",
         GUEST_LEVEL_ALWAYS, OFF_ALWAYS},
     [GUEST_CAP_NOTIFY] = {"notify", "notify", "Notifications",
         "Programs post notifications marked as coming from Linux; 5 at once, 30 per hour.",

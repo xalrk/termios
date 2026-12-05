@@ -72,6 +72,11 @@ check "ocr of a missing file exits 2" 2 termios ocr no-such-image.png
 check "ocr of stdin that is not an image exits 2" 2 sh -c 'echo not an image | termios ocr -'
 check "ocr rejects an unknown option" 2 termios ocr --frobnicate x.png
 check "secret rejects a bad name" 2 termios secret get 'bad name'
+check "media needs an action" 2 termios media
+check "media play needs a file" 2 termios media play
+check "media play of a missing file exits 2" 2 termios media play no-such-file.mp3
+check "media info" 0 termios media info
+contains "media info has a state" '"state"'
 check "say rejects empty text" 2 termios say "   "
 check "preview needs a URL" 2 termios preview
 check "web without a session" 1 termios web --session no-such-session text

@@ -123,15 +123,33 @@ t info 0 'termios [info]' info
 t reload-settings 0 - reload-settings
 t change-repo 0 - change-repo
 for stub in wifi-connectioninfo wifi-scaninfo telephony-call telephony-cellinfo telephony-deviceinfo sms-list \
-        sms-send contact-list call-log media-player nfc usb; do
+        sms-send contact-list call-log nfc usb; do
     t "$stub" 1 - "$stub"
 done
+printf 'ID3' > "$HOME/song.mp3"
+t media-info-none 0 'termios [media] [info]' media-player info
+t media-pause-none 0 'termios [media] [info]' media-player pause
+t media-play 0 "termios [media] [play] [$HOME/song.mp3]" media-player play "$HOME/song.mp3"
+t media-info 0 'termios [media] [info]' media-player info
+t media-pause 0 'termios [media] [pause]' media-player pause
+t media-resume 0 'termios [media] [resume]' media-player resume
+t media-stop 0 'termios [media] [stop]' media-player stop
+t media-play-missing 2 'termios [media] [play] [no-such.mp3]' media-player play no-such.mp3
+t media-unknown 1 'termios [media] [info]' media-player shuffle
 t pkg-help 0 - pkg help
 t pkg-bad 1 - pkg frobnicate
 
 # storage-get moves the picked file into place.
 if [ -f "$HOME/picked.jpg" ]; then echo "PASS storage-get wrote the file"; passed=$((passed + 1))
 else echo "FAIL storage-get wrote the file"; failed=$((failed + 1)); fi
+# termux-media-player answers in Termux's words.
+for check in "media-info-none:No track currently!" "media-pause-none:No track to pause" \
+        "media-play:Now Playing: song.mp3" "media-info:Status: Playing" "media-info:Current Position: 01:05 / 03:20" \
+        "media-pause:Paused playback" "media-resume:Resumed playback" "media-stop:Stopped playback"; do
+    label=${check%%:*} text=${check#*:}
+    if grep -qF "$text" "$OUT/json/$label.out"; then echo "PASS $label says $text"; passed=$((passed + 1))
+    else echo "FAIL $label says $text: $(head -c 200 "$OUT/json/$label.out")"; failed=$((failed + 1)); fi
+done
 # Impossible commands explain themselves on stderr.
 if grep -q 'not possible on iOS' "$OUT/json/sms-send.err"; then echo "PASS stubs explain"; passed=$((passed + 1))
 else echo "FAIL stubs explain"; failed=$((failed + 1)); fi

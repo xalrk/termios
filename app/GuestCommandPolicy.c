@@ -44,6 +44,8 @@ static const struct guest_command_rule rules[] = {
     HANDLER("dialog", NULL),
     DISPATCH("say", GUEST_CAP_SAY),
     DISPATCH("voices", GUEST_CAP_SAY),
+    // Sound from the program's own file, like speech.
+    DISPATCH("media", GUEST_CAP_SAY),
     DISPATCH("haptic", GUEST_CAP_HAPTIC),
     HANDLER("shortcut", NULL),
     HANDLER("preview", NULL),

@@ -109,7 +109,7 @@ not count as a use. The prompt says this next to the button.
 |---|---|---|---|---|---|
 | `info` | `info` | always | off | | Stays on in safe mode. |
 | `haptic` | `haptic` | always | off | | 10 per second. Stays on in safe mode. |
-| `say` | `say` | always | off | | |
+| `say` | `say` | always | off | | `termios say`, `termios voices` and `termios media` (playing the program's own audio files). |
 | `notify` | `notify` | always | off | | 5 at once, 30 per hour. |
 | `dialog` | `dialog` | always | off | | One at a time (status 6 for a second); 5 at once, 10 per minute; after 3 cancelled dialogs within a minute, none for 60 seconds (status 7). |
 | `share` | `share` | always | off | | The system sheet is the consent. |

@@ -1,6 +1,6 @@
 // Guest commands for audio: recording from the microphone, speech recognition
-// of the microphone or an audio file, and the list of speech voices. They need
-// Termios in the foreground: the app does not declare the audio background mode.
+// of the microphone or an audio file, the list of speech voices, and playing
+// audio files. They need Termios in the foreground.
 
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
@@ -468,6 +468,261 @@ int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
     guest_print_json(stdout_fd, @{@"voices": voices});
     return 0;
+}
+
+// --- termios media ---
+
+// One player for the app, on the main thread. While it plays it holds an
+// audio claim (as speech does) and a use of the shared session; it lets both
+// go whenever it pauses, so a paused or stopped player never keeps the
+// session active. Termios going to the background pauses it: the player
+// never keeps the app running by itself.
+@interface TermiosMediaPlayer : NSObject <AVAudioPlayerDelegate>
+@property AVAudioPlayer *player;
+@property NSURL *temporaryCopy;
+@property NSString *file;
+@property BOOL playing;
+@property BOOL holding;
+@property NSString *pausedBy;
+@end
+
+static TermiosMediaPlayer *media;
+
+@implementation TermiosMediaPlayer
+
++ (TermiosMediaPlayer *)shared {
+    if (media == nil) {
+        media = [TermiosMediaPlayer new];
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:media selector:@selector(enteredBackground:)
+                       name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [center addObserver:media selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification
+                     object:nil];
+    }
+    return media;
+}
+
+- (NSString *)hold {
+    if (self.holding)
+        return nil;
+    if (!guest_audio_claim(false))
+        return @"the microphone is recording; try again when it stops";
+    NSString *failure = nil;
+    if (!keepalive_audio_session_begin_use(KeepAliveAudioUseSpeech, &failure)) {
+        guest_audio_release();
+        return [@"cannot start audio: " stringByAppendingString:failure ?: @"audio session refused"];
+    }
+    self.holding = YES;
+    return nil;
+}
+
+- (void)letGo {
+    if (!self.holding)
+        return;
+    self.holding = NO;
+    keepalive_audio_session_end_use();
+    guest_audio_release();
+}
+
+- (void)pauseBecause:(NSString *)reason {
+    if (!self.playing)
+        return;
+    [self.player pause];
+    self.playing = NO;
+    self.pausedBy = reason;
+    [self letGo];
+}
+
+- (void)clear {
+    [self.player stop];
+    self.player.delegate = nil;
+    self.player = nil;
+    self.playing = NO;
+    self.pausedBy = nil;
+    self.file = nil;
+    [self letGo];
+    if (self.temporaryCopy != nil)
+        guest_remove_temporary(self.temporaryCopy);
+    self.temporaryCopy = nil;
+}
+
+- (void)enteredBackground:(NSNotification *)notification {
+    [self pauseBecause:@"background"];
+}
+
+- (void)interrupted:(NSNotification *)notification {
+    NSNumber *type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan)
+        [self pauseBecause:@"interruption"];
+}
+
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
+    if (player == self.player)
+        [self clear];
+}
+
+- (void)audioPlayerDecodeErrorDidOccur:(AVAudioPlayer *)player error:(NSError *)error {
+    if (player == self.player)
+        [self clear];
+}
+
+- (NSDictionary *)info {
+    if (self.player == nil)
+        return @{@"state": @"stopped"};
+    return @{@"state": self.playing ? @"playing" : @"paused", @"file": self.file ?: @"",
+            @"position": @(self.player.currentTime), @"duration": @(self.player.duration),
+            @"paused_by": self.playing || self.pausedBy == nil ? [NSNull null] : self.pausedBy};
+}
+
+@end
+
+#define MEDIA_USAGE "usage: %s play FILE | pause | resume | stop | info\n"
+
+// Runs block on the main thread with the player; it returns an error message
+// or nil. The guest thread waits for it.
+static int media_on_main(int stderr_fd, const char *name, NSString *(^block)(TermiosMediaPlayer *player)) {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    if (!guest_on_main(10, ^{
+        NSString *failure = block([TermiosMediaPlayer shared]);
+        @synchronized (result) {
+            result[@"done"] = @YES;
+            if (failure != nil)
+                result[@"failure"] = failure;
+        }
+    })) {
+        if (guest_cancelled())
+            return 1;
+        dprintf(stderr_fd, "%s: the player did not respond\n", name);
+        return GUEST_EXIT_TIMEOUT;
+    }
+    @synchronized (result) {
+        NSString *failure = result[@"failure"];
+        if (failure != nil) {
+            dprintf(stderr_fd, "%s: %s\n", name, failure.UTF8String);
+            return [failure hasPrefix:@"the microphone"] ? GUEST_EXIT_BUSY : 1;
+        }
+    }
+    return 0;
+}
+
+int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
+    (void) stdin_fd;
+    const char *name = guest_command_name(argv);
+    if (guest_wants_help(argc, argv)) {
+        dprintf(stdout_fd, MEDIA_USAGE
+                "Plays an audio file from Linux (MP3, AAC, M4A, WAV, AIFF, CAF, FLAC) in Termios, one at a\n"
+                "time: play replaces what is playing and returns at once. info prints the state, file,\n"
+                "position and duration as JSON. Playback needs Termios in the foreground and pauses\n"
+                "when Termios goes to the background; resume continues it.\n", name);
+        return 0;
+    }
+    const char *action = argc >= 2 ? argv[1] : "";
+    bool play = strcmp(action, "play") == 0;
+    if ((play && argc != 3) || (!play && argc != 2) ||
+            !(play || strcmp(action, "pause") == 0 || strcmp(action, "resume") == 0 || strcmp(action, "stop") == 0 ||
+              strcmp(action, "info") == 0)) {
+        dprintf(stderr_fd, MEDIA_USAGE, name);
+        return GUEST_EXIT_USAGE;
+    }
+    @autoreleasepool {
+        if (strcmp(action, "info") == 0) {
+            __block NSDictionary *info = nil;
+            int status = media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
+                info = [player info];
+                return nil;
+            });
+            if (status == 0)
+                guest_print_json(stdout_fd, info);
+            return status;
+        }
+        if (strcmp(action, "pause") == 0) {
+            return media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
+                if (!player.playing)
+                    return @"nothing is playing";
+                [player pauseBecause:@"command"];
+                return nil;
+            });
+        }
+        if (strcmp(action, "stop") == 0) {
+            return media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
+                if (player.player == nil)
+                    return @"nothing is playing";
+                [player clear];
+                return nil;
+            });
+        }
+        // play and resume start sound, which needs the foreground.
+        if (!guest_foreground(3)) {
+            dprintf(stderr_fd, "%s: Termios is not in the foreground\n", name);
+            return GUEST_EXIT_BACKGROUND;
+        }
+        if (!play) {
+            return media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
+                if (player.player == nil || player.playing)
+                    return player.playing ? @"already playing" : @"nothing is paused";
+                if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground)
+                    return @"Termios is not in the foreground";
+                NSString *failure = [player hold];
+                if (failure != nil)
+                    return failure;
+                if (![player.player play]) {
+                    [player letGo];
+                    return @"playback did not resume";
+                }
+                player.playing = YES;
+                player.pausedBy = nil;
+                return nil;
+            });
+        }
+        NSString *error = nil;
+        NSURL *copy = guest_copy_to_temporary(argv[2], &error);
+        if (copy == nil) {
+            dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
+            return GUEST_EXIT_USAGE;
+        }
+        NSNumber *size = [[NSFileManager.defaultManager attributesOfItemAtPath:copy.path error:nil]
+                objectForKey:NSFileSize];
+        if (size.unsignedLongLongValue > AUDIO_FILE_LIMIT) {
+            guest_remove_temporary(copy);
+            dprintf(stderr_fd, "%s: the audio file is larger than 256 MiB\n", name);
+            return GUEST_EXIT_USAGE;
+        }
+        NSError *failure = nil;
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:copy error:&failure];
+        if (player == nil || ![player prepareToPlay]) {
+            guest_remove_temporary(copy);
+            dprintf(stderr_fd, "%s: %s: not an audio file Termios can play\n", name, argv[2]);
+            return GUEST_EXIT_USAGE;
+        }
+        NSString *file = guest_string(argv[2]);
+        __block NSDictionary *started = nil;
+        int status = media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *shared) {
+            [shared clear];
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+                guest_remove_temporary(copy);
+                return @"Termios is not in the foreground";
+            }
+            NSString *refusal = [shared hold];
+            if (refusal != nil) {
+                guest_remove_temporary(copy);
+                return refusal;
+            }
+            shared.player = player;
+            shared.temporaryCopy = copy;
+            shared.file = file;
+            player.delegate = shared;
+            if (![player play]) {
+                [shared clear];
+                return @"playback did not start";
+            }
+            shared.playing = YES;
+            started = [shared info];
+            return nil;
+        });
+        if (status == 0 && started != nil)
+            guest_print_json(stdout_fd, started);
+        return status;
+    }
 }
 
 #endif

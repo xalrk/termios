@@ -87,6 +87,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1, @"ssh-key": @1, @"jit-exec": @1,
+        @"media": @1,
     };
 }
 
@@ -128,6 +129,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"record": @[@"-d", @"--"],
         @"listen": @[@"-d", @"-l", @"-o", @"-n", @"--"],
         @"voices": @[@"-l", @"--"],
+        @"media": @[@"play", @"pause", @"resume", @"stop", @"info"],
         @"torch": @[@"on", @"off", @"status", @"LEVEL"],
         @"brightness": @[@"LEVEL"],
         @"audio": @[],
@@ -200,6 +202,7 @@ static const struct {
     {"record", guest_record_main, "record from the microphone to a file"},
     {"listen", guest_listen_main, "transcribe speech from the microphone or an audio file"},
     {"voices", guest_voices_main, "list the speech voices"},
+    {"media", guest_media_main, "play an audio file (play|pause|resume|stop|info)"},
     {"torch", guest_torch_main, "switch the torch on or off"},
     {"brightness", guest_brightness_main, "print or set the screen brightness"},
     {"audio", guest_audio_main, "print the output volume and audio route"},

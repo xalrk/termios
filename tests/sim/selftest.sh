@@ -527,6 +527,37 @@ check say-language 0 90 termios say -n -l en-US "Termios"
 check say-usage 2 90 termios say -l xx-NOTALANGUAGE "hello"
 check say-empty 2 30 termios say -n ""
 
+# termios media: ten seconds of silence as an 8 kHz WAV file.
+printf 'RIFF\244\070\001\000WAVEfmt \020\000\000\000\001\000\001\000\100\037\000\000\100\037\000\000\001\000\010\000data\200\070\001\000' \
+    >"$WORK/silence.wav"
+head -c 80000 /dev/zero | tr '\000' '\200' >>"$WORK/silence.wav"
+echo "not audio" >"$WORK/not-audio.wav"
+check media-usage 2 20 termios media frobnicate
+check media-play-missing 2 20 termios media play "$WORK/no-such.wav"
+check media-play-not-audio 2 30 termios media play "$WORK/not-audio.wav"
+check media-info-idle 0 20 termios media info
+expect media-info-idle-stopped media-info-idle '"state" *: *"stopped"' "nothing loaded"
+check media-pause-idle 1 20 termios media pause
+# Starting audio can take tens of seconds on a simulator without sound output.
+if soft media-play 0 60 termios media play "$WORK/silence.wav"; then
+    expect media-play-info media-play '"state" *: *"playing"' "play prints the playing state"
+    check media-info-playing 0 20 termios media info
+    expect media-info-file media-info-playing 'silence\.wav' "info names the file"
+    check media-pause 0 20 termios media pause
+    check media-info-paused 0 20 termios media info
+    expect media-paused-by-command media-info-paused '"paused_by" *: *"command"' "paused by the command"
+    check media-resume 0 30 termios media resume
+    check media-info-resumed 0 20 termios media info
+    expect media-resumed media-info-resumed '"state" *: *"playing"' "playing again"
+    check media-stop 0 20 termios media stop
+    check media-info-stopped 0 20 termios media info
+    expect media-stopped media-info-stopped '"state" *: *"stopped"' "stopped and cleared"
+    check media-stop-again 1 20 termios media stop
+    # A second play replaces the first; stop leaves nothing playing.
+    check media-play-twice 0 60 sh -c "termios media play '$WORK/silence.wav' && termios media play '$WORK/silence.wav'"
+    check media-stop-after-twice 0 20 termios media stop
+fi
+
 check shortcut-usage 2 20 termios shortcut
 check share-missing 2 20 termios share "$WORK/does-not-exist"
 check open-in-missing 2 20 termios open-in "$WORK/does-not-exist"

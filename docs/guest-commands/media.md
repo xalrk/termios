@@ -194,6 +194,39 @@ decoded scaled down to about that size. Reading, decoding and recognition
 take the programs' image turn described under `termios convert-image` (status
 6 when too many are waiting).
 
+## termios media
+
+```sh
+termios media play FILE
+termios media pause | resume | stop | info
+```
+
+Plays an audio file from the guest (MP3, AAC and M4A, WAV, AIFF, CAF, FLAC
+and the other formats AVFoundation reads; at most 256 MiB) in Termios, the
+equivalent of `termux-media-player`. One file plays at a time: `play`
+replaces whatever is playing, prints the `info` object and returns at once.
+`pause` and `resume` hold and continue it, `stop` ends it, and `info` prints
+`state` (`playing`, `paused` or `stopped`), and for a track also `file` (as
+given to `play`), `position` and `duration` in seconds, and `paused_by`
+(`command`, `background` or `interruption` while paused, otherwise null).
+`pause`, `resume` and `stop` exit 1 when there is nothing to act on.
+
+It uses the Speech permission (`say`), as `termios say` does, and the same
+audio session: playback mixes with the keep-alive's silent audio, is refused
+with status 6 while `termios record` or `termios listen` holds the
+microphone, and plays even with the silent switch on. `play` and `resume`
+need Termios in the foreground (status 3 otherwise).
+
+When Termios goes to the background, playback pauses (`paused_by` is
+`background`); `termios media resume` continues it once Termios is in front
+again. A call, an alarm or Siri pauses it too (`interruption`). The player
+never starts or extends the background keep-alive: Termios declares the
+audio background mode for the keep-alive, and a player that kept playing
+would keep the app running, so it holds the audio session only while it
+plays. With the keep-alive on, the app keeps running in the background as the
+keep-alive decides, and the track stays paused. A track that ends, and the
+copy Termios played it from, are gone; `info` then reports `stopped`.
+
 ## termios record, termios listen, termios voices
 
 ```sh
