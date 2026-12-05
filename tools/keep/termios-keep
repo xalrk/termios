@@ -209,7 +209,7 @@ take_snapshot() {
         return 0
     fi
     printf '%s: taking snapshot %s of %s\n' "$PROG" "$id" "$r_dir"
-    if out=$("$SNAPSHOT_BIN" create --name="$id" --reason="termios keep $1: before its first start" "$r_dir" 2>&1); then
+    if out=$("$SNAPSHOT_BIN" create --name="$id" --reason="termios keep $1: before its first start" -- "$r_dir" 2>&1); then
         r_snapshot=$id
         printf '%s: snapshot %s taken (undo the run with: termios snapshot restore %s)\n' "$PROG" "$id" "$id"
         return 0
@@ -379,7 +379,9 @@ brief() {
         fi
         asked=1
         case $running in *" $n "*) continue ;; esac
-        printf 'kept: %s was stopped (%s). Resume with: %s %s\n' "$n" "$r_dir" "$PROG" "$n"
+        # The directory is printed at login: no control characters.
+        printf 'kept: %s was stopped (%s). Resume with: %s %s\n' "$n" \
+            "$(printf '%s' "$r_dir" | tr -d '\000-\037\177')" "$PROG" "$n"
     done
 }
 

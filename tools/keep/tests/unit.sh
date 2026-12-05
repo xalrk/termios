@@ -356,6 +356,13 @@ else
 fi
 case_ 'auto off'; run auto off; expect_rc 0; expect_gone "$STATE/auto-resume"; run auto; expect_out 'auto resume: off'
 
+# A recorded directory reaches the terminal without control characters.
+reset
+esc=$(printf '\033')
+record demo "$TMP/home/p${esc}]0;x" "'prog'" ''
+case_ 'brief: control characters in the directory are dropped'; run status --brief; expect_rc 0
+expect_out "kept: demo was stopped ($TMP/home/p]0;x)"; expect_no "$esc"
+
 # With a launch id, _login runs tmux at most once per app launch, whatever
 # it found, and a stopped program is named again at every launch.
 reset
@@ -395,7 +402,7 @@ export TERMIOS_KEEP_SNAPSHOT="$TMP/snap/termios-snapshot"
 reset
 case_ '--snapshot before the first start'; run demo --snapshot -- prog; expect_rc 0
 expect_file "$STUB_LOG" "snapshot [create] [--name=keep-demo-"
-expect_file "$STUB_LOG" "[--reason=termios keep demo: before its first start] [$TMP/home/proj]"
+expect_file "$STUB_LOG" "[--reason=termios keep demo: before its first start] [--] [$TMP/home/proj]"
 expect_out 'taking snapshot keep-demo-'; expect_out 'termios snapshot restore keep-demo-'
 expect_file "$STATE/demo.conf" 'snapshot=keep-demo-'
 case_ 'the snapshot comes before the start'
