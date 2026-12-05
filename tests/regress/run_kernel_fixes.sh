@@ -144,6 +144,10 @@ check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 build regress_lock_wait
 LANES='native guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)'
 
+# A lock granted after another thread closed the descriptor is taken back.
+build regress_lock_close
+LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
+
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 

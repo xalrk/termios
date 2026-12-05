@@ -284,6 +284,30 @@ fd_t f_install_owned(struct fd *fd, int flags, struct fd_install_token *token) {
     return f_install_common(fd, flags, token);
 }
 
+// fcntl_setlk for descriptor f. A record lock is owned by the descriptor
+// table, and closing any descriptor of the file removes the table's locks:
+// one granted after another thread closed f would outlive every close and
+// exit. Linux takes such a lock back and fails with EBADF, and so does this.
+// The check runs under the table lock, which fdtable_close holds while it
+// removes locks, so a close either comes first and is seen, or comes after
+// and removes the lock itself.
+static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking) {
+    int err = fcntl_setlk(fd, flock, blocking);
+    if (err < 0 || flock->type == F_UNLCK_)
+        return err;
+    struct fdtable *table = current->files;
+    lock(&table->lock);
+    bool closed = fdtable_get(table, f) != fd;
+    unlock(&table->lock);
+    if (closed) {
+        struct flock_ undo = *flock;
+        undo.type = F_UNLCK_;
+        fcntl_setlk(fd, &undo, false);
+        return _EBADF;
+    }
+    return err;
+}
+
 static int fdtable_close(struct fdtable *table, fd_t f) {
     struct fd *fd = fdtable_get(table, f);
     if (fd == NULL)
@@ -531,7 +555,7 @@ dup_out:
             flock.len = fl.len;
             flock.pid = fl.pid;
             if (cmd != F_GETLK_)
-                return fcntl_setlk(fd, &flock, cmd == F_SETLKW_);
+                return fd_setlk(f, fd, &flock, cmd == F_SETLKW_);
             err = fcntl_getlk(fd, &flock);
             if (err >= 0) {
                 fl.type = flock.type;
@@ -576,7 +600,7 @@ dup_out:
             flock.start = flock32.start;
             flock.len = flock32.len;
             flock.pid = flock32.pid;
-            return fcntl_setlk(fd, &flock, cmd == F_SETLKW_);
+            return fd_setlk(f, fd, &flock, cmd == F_SETLKW_);
 #endif
 
         case F_GETLK64_:
@@ -594,7 +618,7 @@ dup_out:
             STRACE("fcntl(%d, F_SETLK%*s64, %#x)", f, cmd == F_SETLKW64_, "W", arg);
             if (user_read(arg, &flock, sizeof(flock)))
                 return _EFAULT;
-            return fcntl_setlk(fd, &flock, cmd == F_SETLKW64_);
+            return fd_setlk(f, fd, &flock, cmd == F_SETLKW64_);
 
         default:
             STRACE("fcntl(%d, %d)", f, cmd);
