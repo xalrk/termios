@@ -22,6 +22,10 @@ static long long now_ms(void) {
     return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+static unsigned long gen;
+static bool overdue;
+#define START(turn, task, now) native_turn_start(turn, task, now, &gen, &overdue)
+
 static void test_states(void) {
     struct native_turn turn = {0};
     int a = 0, b = 0;
@@ -30,26 +34,46 @@ static void test_states(void) {
     // Reserved for a: free for a, not for b, until the lease ends.
     CHECK(native_turn_free_for(&turn, &a, 1) && !native_turn_free_for(&turn, &b, 1));
     CHECK(!native_turn_reserve(&turn, &b, NATIVE_TURN_LEASE_MS - 1));
-    CHECK(!native_turn_start(&turn, &b, 1));
-    CHECK(native_turn_start(&turn, &a, 1) && turn.running && turn.reserved_by == NULL);
+    CHECK(!START(&turn, &b, 1));
+    CHECK(START(&turn, &a, 1) && turn.running && turn.reserved_by == NULL);
     CHECK(!native_turn_free_for(&turn, &a, 2) && !native_turn_free_for(&turn, &b, 2));
-    CHECK(!native_turn_reserve(&turn, &b, 2) && !native_turn_start(&turn, &a, 2));
-    native_turn_end(&turn);
+    CHECK(!native_turn_reserve(&turn, &b, 2) && !START(&turn, &a, 2));
+    native_turn_end(&turn, gen);
     CHECK(native_turn_free_for(&turn, &b, 3));
     // A reservation whose exec failed after accepting lapses.
     CHECK(native_turn_reserve(&turn, &a, 10));
     CHECK(!native_turn_free_for(&turn, &b, 10 + NATIVE_TURN_LEASE_MS - 1));
     CHECK(native_turn_free_for(&turn, &b, 10 + NATIVE_TURN_LEASE_MS));
-    CHECK(native_turn_start(&turn, &b, 10 + NATIVE_TURN_LEASE_MS));
+    CHECK(START(&turn, &b, 10 + NATIVE_TURN_LEASE_MS));
     // a's late start after the lapse finds the turn taken.
-    CHECK(!native_turn_start(&turn, &a, 11 + NATIVE_TURN_LEASE_MS));
-    native_turn_end(&turn);
+    CHECK(!START(&turn, &a, 11 + NATIVE_TURN_LEASE_MS));
+    native_turn_end(&turn, gen);
     // Giving back a reservation; only one's own.
     CHECK(native_turn_reserve(&turn, &a, 20));
     native_turn_unreserve(&turn, &b);
     CHECK(!native_turn_free_for(&turn, &b, 21));
     native_turn_unreserve(&turn, &a);
     CHECK(native_turn_free_for(&turn, &b, 21));
+    // An ended run whose entry thread is being joined holds the turn until
+    // the join, or until the limit when the thread never ends; the late join
+    // then leaves the next run's turn alone.
+    CHECK(START(&turn, &a, 100) && !overdue);
+    unsigned long first = gen;
+    native_turn_ending(&turn, first, 200, 50);
+    CHECK(!native_turn_free_for(&turn, &b, 249));
+    CHECK(native_turn_free_for(&turn, &b, 250));
+    CHECK(START(&turn, &b, 250) && overdue && gen != first);
+    native_turn_end(&turn, first);
+    CHECK(turn.running && !native_turn_free_for(&turn, &a, 251));
+    native_turn_ending(&turn, first, 260, 0); // a stale generation changes nothing
+    CHECK(!native_turn_free_for(&turn, &a, 261));
+    native_turn_end(&turn, gen);
+    CHECK(native_turn_free_for(&turn, &a, 262));
+    // Joined in time: the turn passes at once.
+    CHECK(START(&turn, &a, 300) && !overdue);
+    native_turn_ending(&turn, gen, 300, 2000);
+    native_turn_end(&turn, gen);
+    CHECK(native_turn_free_for(&turn, &b, 301));
 }
 
 // --- The model: run_lock, run_cond and wait_for_turn as in the app ---
@@ -92,12 +116,13 @@ static bool accept(const void *task) {
     return ok;
 }
 
-// native_program_main: true when the run started.
+// native_program_main: true when the run started, with its generation.
+static __thread unsigned long my_generation;
 static bool start(const void *task) {
     pthread_mutex_lock(&run_lock);
     bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task) == 0;
     if (ok)
-        CHECK(native_turn_start(&turn, task, now_ms()));
+        CHECK(native_turn_start(&turn, task, now_ms(), &my_generation, &(bool) {false}));
     else
         native_turn_unreserve(&turn, task);
     pthread_cond_broadcast(&run_cond);
@@ -115,7 +140,7 @@ static bool start(const void *task) {
 static void end(void) {
     atomic_fetch_sub(&running_now, 1);
     pthread_mutex_lock(&run_lock);
-    native_turn_end(&turn);
+    native_turn_end(&turn, my_generation);
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
 }
@@ -216,11 +241,57 @@ static void test_pipelines(void) {
     printf("native-turn: pipelines with both native: %u of 30\n", both);
 }
 
+// A run ended by exit on another thread: its entry thread never returns, so
+// the joiner waits for good, and the next command still gets the turn after
+// the limit.
+static pthread_mutex_t never_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t never_cond = PTHREAD_COND_INITIALIZER;
+
+static void *stuck_entry(void *arg) {
+    (void) arg;
+    pthread_mutex_lock(&never_lock);
+    for (;;)
+        pthread_cond_wait(&never_cond, &never_lock);
+    return NULL;
+}
+
+struct joiner { pthread_t entry; unsigned long generation; };
+
+static void *joiner(void *arg) {
+    struct joiner *j = arg;
+    pthread_join(j->entry, NULL); // never returns here
+    pthread_mutex_lock(&run_lock);
+    native_turn_end(&turn, j->generation);
+    pthread_mutex_unlock(&run_lock);
+    return NULL;
+}
+
+static void test_entry_never_returns(void) {
+    int first = 0, next = 0;
+    CHECK(accept(&first) && start(&first));
+    static struct joiner j;
+    j.generation = my_generation;
+    CHECK(pthread_create(&j.entry, NULL, stuck_entry, NULL) == 0);
+    pthread_t reaper;
+    pthread_mutex_lock(&run_lock);
+    native_turn_ending(&turn, j.generation, now_ms(), 200);
+    pthread_mutex_unlock(&run_lock);
+    CHECK(pthread_create(&reaper, NULL, joiner, &j) == 0 && pthread_detach(reaper) == 0);
+    atomic_fetch_sub(&running_now, 1);
+    long long begun = now_ms();
+    CHECK(accept(&next) && start(&next));
+    long long waited = now_ms() - begun;
+    CHECK(waited >= 150 && waited < 2000);
+    end();
+    CHECK(!turn.running);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
     test_many_threads();
     test_pipelines();
+    test_entry_never_returns();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;

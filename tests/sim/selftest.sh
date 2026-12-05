@@ -779,6 +779,12 @@ else
     if grep -q 'exit(7) returned' "$LOGS/probe-default.out"; then
         result FAIL probe-exit-returned "exit(7) returned to the caller"
     fi
+    # exit on a secondary thread leaves the entry thread waiting inside the
+    # program: the next native runs still start within seconds (the turn
+    # passes 2 s after the run ended at the latest).
+    check probe-next-after-exit 2 15 native-probe --bogus
+    check rg-after-probe-exit 0 15 rg --version
+    expect rg-after-probe-exit-native rg-after-probe-exit 'features:.*-pcre2' "rg after exit on a secondary thread is the native build"
 
     check probe-return 3 180 native-probe --return
     expect probe-return-line probe-return '^return +returning 3 from main$'

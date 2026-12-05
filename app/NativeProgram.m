@@ -65,6 +65,10 @@
 // Then a command the guest also has as its own program runs that instead,
 // and any other ends with NATIVE_EXIT_BUSY and a message.
 #define NATIVE_STALL_MS 300
+// An ended run's entry thread is joined before the turn passes, for at most
+// this long (NativeTurn.h): after exit on another thread the entry thread
+// may wait for good.
+#define NATIVE_JOIN_LIMIT_MS 2000
 #define NATIVE_WAIT_LIMIT_MS 60000
 
 typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
@@ -144,6 +148,7 @@ struct native_run {
     int saved[3];        // the app's descriptors 0-2 while the run has them
     int null_fd;
     int status;
+    unsigned long generation; // its turn (NativeTurn.h)
 };
 
 static struct native_program programs[NATIVE_OFFLOAD_MAX];
@@ -194,30 +199,45 @@ static void restore_stdio(int saved[3], enum stream_end end);
 // next native run. The thread still executes the program's image after its
 // run has ended (its return or pthread_exit, the program's thread-local
 // destructors), and the next run puts the image's writable data back
-// (keep_data_fresh): the turn must not pass before it has gone. Waiting
-// guests keep polling their signals (wait_for_turn), and a thread that never
-// ends keeps the turn, so later runs fall back to the guest's own program.
+// (keep_data_fresh), so the turn waits for the join, but for at most
+// NATIVE_JOIN_LIMIT_MS: after exit on another thread, the entry thread may
+// be waiting inside the program for good (for a thread that exit parked).
+// Such a thread, and any thread the program left running, stays behind as
+// it did before the join existed: if it ever wakes up, it runs on data that
+// a later run may have put back, a risk this limit accepts so that a program
+// that ends that way cannot keep every later run waiting. A join that ends
+// after the limit gives back nothing (the generation has moved on).
 static void *reap_entry_thread(void *arg) {
     struct native_run *run = arg;
     pthread_join(run->thread, NULL);
     pthread_mutex_lock(&run_lock);
-    native_turn_end(&turn);
+    native_turn_end(&turn, run->generation);
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
-    NSLog(@"native program %s: the run's thread has ended; the next run may start", run->program->name);
+    NSLog(@"native program %s: the run's thread has ended", run->program->name);
     return NULL;
 }
 
-// Starts the joiner of run's entry thread, which must still be joinable.
-// false when no thread could be started.
-static bool pass_turn_after_entry(struct native_run *run) {
+// The run has ended: the turn passes once its entry thread, which must still
+// be joinable, has been joined, or after NATIVE_JOIN_LIMIT_MS. Without a
+// joiner thread the entry thread is detached and the turn passes at once.
+static void pass_turn_after_entry(struct native_run *run) {
+    pthread_mutex_lock(&run_lock);
+    native_turn_ending(&turn, run->generation, now_ms(), NATIVE_JOIN_LIMIT_MS);
+    pthread_mutex_unlock(&run_lock);
     pthread_t reaper;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     int err = pthread_create(&reaper, &attr, reap_entry_thread, run);
     pthread_attr_destroy(&attr);
-    return err == 0;
+    if (err != 0) {
+        pthread_detach(run->thread);
+        pthread_mutex_lock(&run_lock);
+        native_turn_end(&turn, run->generation);
+        pthread_cond_broadcast(&run_cond);
+        pthread_mutex_unlock(&run_lock);
+    }
 }
 
 // A cancelled run has ended, on its entry thread: the app gets descriptors
@@ -229,15 +249,10 @@ static void release_abandoned(struct native_run *run) {
         close(run->null_fd);
     run->null_fd = -1;
     NSLog(@"native program %s: the cancelled run has ended", run->program->name);
-    bool reaped = pass_turn_after_entry(run);
     pthread_mutex_lock(&run_lock);
     run->program->abandoned = false;
-    if (!reaped)
-        native_turn_end(&turn); // no joiner: pass the turn as the thread leaves
-    pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
-    if (!reaped)
-        pthread_detach(pthread_self());
+    pass_turn_after_entry(run);
 }
 
 static void finish_run(struct native_run *run, int status, bool from_entry) {
@@ -1284,6 +1299,9 @@ static int run_program(struct native_program *program, const char *command,
     }
     run->program = program;
     run->null_fd = -1;
+    pthread_mutex_lock(&run_lock);
+    run->generation = turn.generation; // this task holds the turn
+    pthread_mutex_unlock(&run_lock);
     for (int i = 0; i < 3; i++)
         run->tty[i] = native_offload_handler_isatty(i);
     if (!find_image(program->path, &run->header, &run->slide)) {
@@ -1529,15 +1547,19 @@ static int run_program(struct native_program *program, const char *command,
     pthread_mutex_unlock(&run_lock);
     if (cancellable)
         signo = native_cancel_finish(current, &cancel);
-    // An abandoned run's thread stays joinable: release_abandoned starts its
-    // joiner. A run ended by exit on another thread leaves its entry thread
-    // in the image, so the turn waits for that thread too.
-    if (joinable)
+    // An entry thread that has finished is past the program's code but its
+    // exit: joined here. An abandoned run's thread stays joinable, and
+    // release_abandoned passes the turn on when it ends. A run ended by exit
+    // on another thread leaves its entry thread in the image, maybe for good:
+    // the turn waits for it within a limit (pass_turn_after_entry). exit on
+    // the entry thread itself is joinable; other threads of the program stay
+    // behind, as they always did.
+    if (joinable) {
         pthread_join(thread, NULL);
-    else if (!abandoned && pass_turn_after_entry(run))
+    } else if (!abandoned) {
+        pass_turn_after_entry(run);
         *still_running = true;
-    else if (!abandoned)
-        pthread_detach(thread);
+    }
     if (abandoned) {
         *still_running = true;
         NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
@@ -1739,12 +1761,17 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     const char *refusal = NULL;
     if (waited == 0 && program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";
+    unsigned long generation = 0;
+    bool overdue = false;
     if (waited == 0 && refusal == NULL)
-        native_turn_start(&turn, current, now_ms());
+        native_turn_start(&turn, current, now_ms(), &generation, &overdue);
     else
         native_turn_unreserve(&turn, current);
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
+    if (overdue)
+        NSLog(@"native program %s: the previous run's thread was not joined within %d ms; starting anyway",
+                program->name, NATIVE_JOIN_LIMIT_MS);
     if (waited < 0) {
         dprintf(stderr_fd, "%s: another native program is running and is not finishing; "
                 "try again when it has ended\n", command);
@@ -1764,7 +1791,7 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     // still going, keeps the turn until that thread has been joined.
     if (!still_running) {
         pthread_mutex_lock(&run_lock);
-        native_turn_end(&turn);
+        native_turn_end(&turn, generation);
         pthread_cond_broadcast(&run_cond);
         pthread_mutex_unlock(&run_lock);
     }

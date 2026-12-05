@@ -122,7 +122,9 @@ the app's descriptors 0 to 2 stay redirected and the next native program
 waits for it, so the program can run again in the same session, without
 restarting Termios. The next run starts only after the program's main
 thread has left the image (its thread-local destructors included), since
-that run puts the image's writable data back. Signals do not reach the
+that run puts the image's writable data back, or 2 seconds after the run
+ended when that thread does not end (a program that called `exit` on
+another thread while its main thread waits for good). Signals do not reach the
 program itself.
 
 ## Fresh data
