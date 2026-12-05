@@ -246,6 +246,11 @@ are all judged this way. A name that cannot be opened is judged by its
 directory, and a last component that is a host link is reported as missing.
 Writes are opened in the checked directory without following a final link.
 `access` and `faccessat` answer only for names the program could `stat`.
+Errors that say nothing about where a name leads (`EMFILE`, `ENFILE`,
+`ENOMEM`, `EAGAIN`, `EINTR`, `ENOBUFS`, and `EIO` from the file or its
+directory) are reported as themselves, so a program short of descriptors
+does not take its ignore files for missing ones. The app raises its
+open-file soft limit to 10240 (Darwin's `OPEN_MAX`) at launch.
 
 Other functions that take a path, or that walk or open paths inside the
 system library where the rebinding does not reach (`fopen`, `scandir`,

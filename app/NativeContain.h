@@ -4,7 +4,9 @@
 // loader rebinds the program's path-taking imports to the functions below,
 // which refuse any path that resolves outside the trees the app allows (the
 // guest's root file system and its mounted folders): the program sees such a
-// path as missing (ENOENT), whether or not it exists. The decision is made on
+// path as missing (ENOENT), whether or not it exists. Errors that say nothing
+// about where a name leads (out of descriptors or memory, an interrupted call,
+// an I/O error) are passed through as themselves. The decision is made on
 // the file actually reached: a file is opened (non-blocking, never as a
 // controlling terminal) and its descriptor's path is checked, so a host link,
 // "..", a relative name or another thread's rename cannot lead elsewhere. A
@@ -78,6 +80,18 @@ static bool native_contain_fd_allowed(int fd) {
     return fd >= 0 && native_contain_fd_path(fd, path) && native_contain_path_allowed(path);
 }
 
+// Errors of the process or the system, not of the name: passed through at
+// once, as they tell nothing about where the name leads.
+static bool native_contain_resource_error(int error) {
+    return error == EMFILE || error == ENFILE || error == ENOMEM || error == EAGAIN || error == EINTR ||
+        error == ENOBUFS;
+}
+
+// Errors of the directory open that are kept rather than reported as ENOENT.
+static bool native_contain_kept_error(int error) {
+    return native_contain_resource_error(error) || error == EIO || error == ENAMETOOLONG;
+}
+
 static void native_contain_close(int fd) {
     int error = errno;
     close(fd);
@@ -88,7 +102,8 @@ static void native_contain_close(int fd) {
 // and returns it when it is allowed, with the component in leaf ("." when
 // the path ends in "." or ".." or names "/", so the path itself is opened).
 // Otherwise -1 with errno ENOENT (ENAMETOOLONG for an overlong path, ENOTDIR
-// when the directory named is an allowed file).
+// when the directory named is an allowed file, and a resource or I/O error as
+// itself).
 static int native_contain_parent(int dirfd, const char *path, char *leaf, size_t leaf_size) {
     char dir[NATIVE_CONTAIN_PATH_MAX];
     size_t n = strlen(path);
@@ -127,13 +142,15 @@ static int native_contain_parent(int dirfd, const char *path, char *leaf, size_t
     } else if (fd < 0 && errno == ENOTDIR) {
         // An allowed file where a directory was named is reported as such.
         int file = openat(dirfd, dir, NATIVE_CONTAIN_O_LOOK);
+        if (file < 0 && native_contain_resource_error(errno))
+            return -1;
         bool inside = native_contain_fd_allowed(file);
         if (file >= 0)
             close(file);
         errno = inside ? ENOTDIR : ENOENT;
         return -1;
     }
-    if (fd < 0)
+    if (fd < 0 && !native_contain_kept_error(errno))
         errno = ENOENT;
     return fd;
 }
@@ -141,10 +158,15 @@ static int native_contain_parent(int dirfd, const char *path, char *leaf, size_t
 // The errno to report for a name that could not be opened: the system's
 // when its directory is allowed and the name is no host link, else ENOENT.
 static int native_contain_failure(int dirfd, const char *path, int error) {
+    if (native_contain_resource_error(error)) {
+        errno = error;
+        return -1;
+    }
     char leaf[NAME_MAX + 1];
     int parent = native_contain_parent(dirfd, path, leaf, sizeof(leaf));
     if (parent < 0) {
-        errno = error == ENAMETOOLONG || (error == ENOTDIR && errno == ENOTDIR) ? error : ENOENT;
+        if (!native_contain_kept_error(errno) || errno == ENAMETOOLONG)
+            errno = error == ENAMETOOLONG || (error == ENOTDIR && errno == ENOTDIR) ? error : ENOENT;
         return -1;
     }
     struct stat st;
@@ -213,7 +235,8 @@ static int native_contain_fstatat(int dirfd, const char *path, struct stat *st, 
         return result;
     }
     int error = errno;
-    if (error == ENOENT || error == ENOTDIR || error == ELOOP || error == ENAMETOOLONG)
+    if (error == ENOENT || error == ENOTDIR || error == ELOOP || error == ENAMETOOLONG ||
+        native_contain_resource_error(error))
         return native_contain_failure(dirfd, path, error);
     // Present but not openable (no read permission, a socket, a protected
     // file while the phone is locked): stat the name in its checked

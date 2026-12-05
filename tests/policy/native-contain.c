@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -166,6 +167,49 @@ static void test_through_links(void) {
     expect_missing_open(at("mount/dangling"));
 }
 
+// Out of descriptors, a name is not "missing": rg's ignore files would
+// silently drop out. Allowed missing and existing names, reads, writes and
+// stats all fail with EMFILE; with one descriptor free the answers are the
+// usual ones again.
+static void test_descriptor_pressure(void) {
+    struct rlimit saved, low;
+    CHECK(getrlimit(RLIMIT_NOFILE, &saved) == 0);
+    low = saved;
+    low.rlim_cur = 64;
+    CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    int fillers[64], count = 0;
+    for (int fd; count < 64 && (fd = dup(0)) >= 0;)
+        fillers[count++] = fd;
+    CHECK(count > 0 && count < 64 && dup(0) < 0 && errno == EMFILE);
+    const char *names[] = {at("root/home/nosuch"), at("root/home/a.txt"), at("mount/m.txt"), at("root/home")};
+    struct stat st;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        errno = 0;
+        CHECK(open_read(names[i]) < 0 && errno == EMFILE);
+        errno = 0;
+        CHECK(native_contain_fstatat(AT_FDCWD, names[i], &st, 0) < 0 && errno == EMFILE);
+        errno = 0;
+        CHECK(native_contain_fstatat(AT_FDCWD, names[i], &st, AT_SYMLINK_NOFOLLOW) < 0 && errno == EMFILE);
+    }
+    errno = 0;
+    CHECK(native_contain_openat(AT_FDCWD, at("root/home/new.txt"), O_WRONLY | O_CREAT, 0644) < 0 && errno == EMFILE);
+    CHECK(access(at("root/home/new.txt"), F_OK) != 0);
+    errno = 0;
+    CHECK(native_contain_unlinkat(AT_FDCWD, at("root/home/a.txt"), 0) < 0 && errno == EMFILE);
+    CHECK(access(at("root/home/a.txt"), F_OK) == 0);
+    // One free descriptor: enough for the directory of a missing name.
+    close(fillers[--count]);
+    errno = 0;
+    CHECK(open_read(at("root/home/nosuch")) < 0 && errno == ENOENT);
+    errno = 0;
+    CHECK(native_contain_fstatat(AT_FDCWD, at("root/home/nosuch"), &st, 0) < 0 && errno == ENOENT);
+    expect_missing_open(at("mount/L"));
+    while (count > 0)
+        close(fillers[--count]);
+    CHECK(setrlimit(RLIMIT_NOFILE, &saved) == 0);
+    read_back(open_read(at("root/home/a.txt")), "inside\n");
+}
+
 static long fake_reader(void *context, const char *path, char *buffer, size_t size) {
     const char *const *files = context;
     for (; files[0] != NULL; files += 2) {
@@ -270,6 +314,7 @@ int main(void) {
     test_reported_route();
     test_relative_dotdot();
     test_through_links();
+    test_descriptor_pressure();
     test_git_excludes();
 
     chmod(at("outside/locked"), 0600);
