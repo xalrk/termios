@@ -3,7 +3,8 @@
 // descriptor of the process names the file any more, so no later close or
 // exit would remove it, and other processes would wait on it for as long as
 // anything held the file open. Linux takes the lock back and the waiter gets
-// EBADF.
+// EBADF. Also: F_GETLK names the process that holds a lock, not the thread
+// that took it.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -67,6 +68,47 @@ static int other_process_locks(void) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static void *lock_thread(void *arg) {
+    int *fds = arg;
+    fds[1] = lk(fds[0], F_SETLK, F_WRLCK);
+    return NULL;
+}
+
+// A thread other than the leader takes the lock; another process asks who
+// holds it.
+static void getlk_pid(void) {
+    int fds[2] = {open(path, O_RDWR), -1};
+    pthread_t t;
+    pthread_create(&t, NULL, lock_thread, fds);
+    pthread_join(t, NULL);
+    check(fds[1] == 0, "a second thread takes a lock");
+    int p[2];
+    if (pipe(p) != 0)
+        exit(1);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int cfd = open(path, O_RDWR);
+        struct flock fl;
+        memset(&fl, 0, sizeof(fl));
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_len = 1;
+        int got[2] = {fcntl(cfd, F_GETLK, &fl) == 0 && fl.l_type == F_WRLCK, (int) fl.l_pid};
+        _exit(write(p[1], got, sizeof(got)) == sizeof(got) ? 0 : 1);
+    }
+    int got[2] = {0, 0};
+    if (read(p[0], got, sizeof(got)) != sizeof(got))
+        got[0] = 0;
+    waitpid(pid, NULL, 0);
+    char what[160];
+    snprintf(what, sizeof(what), "F_GETLK in another process gives the holder's process id (got %d, want %d)",
+        got[1], (int) getpid());
+    check(got[0] && got[1] == getpid(), what);
+    close(p[0]);
+    close(p[1]);
+    close(fds[0]);
+}
+
 int main(void) {
     snprintf(path, sizeof(path), "/tmp/regress_lock_close.%d", (int) getpid());
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
@@ -108,6 +150,7 @@ int main(void) {
     check(w.result == -1 && w.err == EBADF, what);
     waitpid(holder, NULL, 0);
     check(other_process_locks(), "no lock is left: another process takes it at once");
+    getlk_pid();
 
     unlink(path);
     printf("lock-close: %d failure(s)\n", failures);

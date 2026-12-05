@@ -177,7 +177,7 @@ static int file_lock_from_flock(struct fd *fd, struct flock_ *flock, struct file
     }
     lock->type = flock->type;
     lock->owner = current->files;
-    lock->pid = current->pid;
+    lock->pid = current->tgid; // F_GETLK reports the process, not the thread
     return 0;
 }
 
