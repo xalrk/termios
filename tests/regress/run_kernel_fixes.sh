@@ -231,6 +231,10 @@ build regress_fd_close_race
 LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 
 # setfsuid and setfsgid return the previous id, quietly (tmux calls them).
+# listen() again on a listening socket, then close it and listen anew.
+build regress_listen_twice
+check regress_listen_twice 'listen-twice: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 
@@ -286,6 +290,7 @@ host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
+host_check host_listen_twice listen-twice-ok
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
