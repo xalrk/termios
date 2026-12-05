@@ -62,6 +62,11 @@ check "open refuses shortcuts even with -a" 2 termios open -a 'shortcuts://run-s
 check "open refuses file URLs" 2 termios open -a 'file:///etc/passwd'
 check "open refuses other schemes without -a" 2 termios open 'mailto:someone@example.com'
 check "dialog rejects -T 0" 2 termios dialog confirm -T 0 hello
+check "dialog date rejects a bad date" 2 termios dialog date -d 2026-13-01 when
+check "dialog time rejects a bad time" 2 termios dialog time -d 7:30 when
+check "dialog counter rejects a start outside the range" 2 termios dialog counter -r 0,5 -d 9 how many
+check "dialog -r is for counter only" 2 termios dialog checkbox -r 0,5 pick a b
+check "dialog -d is not for checkbox" 2 termios dialog checkbox -d a pick a b
 check "share of a missing file exits 2" 2 termios share no-such-file
 check "ocr of a missing file exits 2" 2 termios ocr no-such-image.png
 check "ocr of stdin that is not an image exits 2" 2 sh -c 'echo not an image | termios ocr -'

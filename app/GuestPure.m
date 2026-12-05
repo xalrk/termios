@@ -6,9 +6,11 @@
 #import <Foundation/Foundation.h>
 #import <Security/SecBase.h>
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1038,4 +1040,68 @@ int guest_secret_exit_status(int32_t status) {
             return GUEST_SECRET_EXIT_UNAVAILABLE;
     }
     return 1;
+}
+
+// --- termios dialog: date, time and counter values ---
+
+static bool digits(const char *text, size_t count, int *value) {
+    int result = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (text[i] < '0' || text[i] > '9')
+            return false;
+        result = result * 10 + (text[i] - '0');
+    }
+    *value = result;
+    return true;
+}
+
+bool guest_dialog_parse_date(const char *text, int *year, int *month, int *day) {
+    static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int y, m, d;
+    if (text == NULL || strlen(text) != 10 || text[4] != '-' || text[7] != '-' || !digits(text, 4, &y) ||
+            !digits(text + 5, 2, &m) || !digits(text + 8, 2, &d) || y < 1 || m < 1 || m > 12 || d < 1)
+        return false;
+    bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (d > days[m - 1] + (m == 2 && leap ? 1 : 0))
+        return false;
+    *year = y;
+    *month = m;
+    *day = d;
+    return true;
+}
+
+bool guest_dialog_parse_time(const char *text, int *hour, int *minute) {
+    int h, m;
+    if (text == NULL || strlen(text) != 5 || text[2] != ':' || !digits(text, 2, &h) || !digits(text + 3, 2, &m) ||
+            h > 23 || m > 59)
+        return false;
+    *hour = h;
+    *minute = m;
+    return true;
+}
+
+bool guest_dialog_parse_integer(const char *text, long *value) {
+    if (text == NULL || *text == '\0' || isspace((unsigned char) *text))
+        return false;
+    char *end = NULL;
+    errno = 0;
+    long result = strtol(text, &end, 10);
+    if (errno != 0 || *end != '\0' || result < -GUEST_DIALOG_COUNTER_LIMIT || result > GUEST_DIALOG_COUNTER_LIMIT)
+        return false;
+    *value = result;
+    return true;
+}
+
+bool guest_dialog_parse_range(const char *text, long *minimum, long *maximum) {
+    const char *comma = text != NULL ? strchr(text, ',') : NULL;
+    if (comma == NULL || strchr(comma + 1, ',') != NULL || comma - text >= 32)
+        return false;
+    char first[32];
+    snprintf(first, sizeof(first), "%.*s", (int) (comma - text), text);
+    long a, b;
+    if (!guest_dialog_parse_integer(first, &a) || !guest_dialog_parse_integer(comma + 1, &b))
+        return false;
+    *minimum = a < b ? a : b;
+    *maximum = a < b ? b : a;
+    return true;
 }

@@ -35,10 +35,22 @@ if battery != {"status": "CHARGING", "percentage": 85}:
     problems.append("battery-status: %r" % battery)
 
 for name, wanted in [("dialog-confirm", {"code": -1, "text": "yes"}), ("dialog-text", {"code": -1, "text": "typed text"}),
-                     ("dialog-radio", {"code": -1, "text": "b", "index": 1})]:
+                     ("dialog-radio", {"code": -1, "text": "b", "index": 1}),
+                     ("dialog-date-format", {"code": -1, "text": "04/12/2026 Friday"}),
+                     ("dialog-time", {"code": -1, "text": "07:05"}),
+                     ("dialog-counter", {"code": -1, "text": "3"}),
+                     ("dialog-counter-default", {"code": -1, "text": "50"}),
+                     ("dialog-checkbox", {"code": -1, "text": "[a, c]",
+                                          "values": [{"index": 0, "text": "a"}, {"index": 2, "text": "c"}]}),
+                     ("dialog-checkbox-none", {"code": -1, "text": "[]"})]:
     value = load(name)
     if value != wanted:
         problems.append("%s: %r, expected %r" % (name, value, wanted))
+
+date = load("dialog-date")
+if not (isinstance(date, dict) and date.get("code") == -1 and date.get("text", "").startswith("Fri Dec 04 00:00:00 ")
+        and date["text"].endswith(" 2026")):
+    problems.append("dialog-date in Java's Date.toString() form: %r" % date)
 
 with open(out + "dialog-list.out", encoding="utf-8") as f:
     if not f.read().startswith("confirm - "):

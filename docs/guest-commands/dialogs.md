@@ -9,26 +9,48 @@ exit statuses and cancellation rules are described.
 termios dialog confirm [-T SECONDS] MESSAGE...
 termios dialog input [-T SECONDS] [-d DEFAULT] MESSAGE...
 termios dialog choose [-T SECONDS] MESSAGE OPTION...
+termios dialog checkbox [-T SECONDS] MESSAGE OPTION...
+termios dialog date [-T SECONDS] [-d YYYY-MM-DD] MESSAGE...
+termios dialog time [-T SECONDS] [-d HH:MM] MESSAGE...
+termios dialog counter [-T SECONDS] [-r MIN,MAX] [-d START] MESSAGE...
 ```
 
-Shows a native alert and waits for the answer. The alert's title is always
-"A Linux program asks"; the message appears in its body, shortened to 500
-characters and without control or bidirectional formatting characters, and
-choices are shortened to 100 characters. Return does not answer Yes. Termios
-itself never asks for permissions in an alert with that title.
+Shows a native alert, or for the last four forms a sheet, and waits for the
+answer. The title is always "A Linux program asks"; the message appears in
+the body, shortened to 500 characters and without control or bidirectional
+formatting characters, and choices are shortened to 100 characters. Return
+does not answer Yes. Termios itself never asks for permissions under that
+title.
 
 | Form | Result |
 |---|---|
 | `confirm` | Exit 0 for Yes, 1 for No. |
 | `input` | Prints the entered text and exits 0; exits 1 on Cancel. `-d` fills in a default. |
 | `choose` | Prints the chosen option and exits 0; exits 1 on Cancel. |
+| `checkbox` | A switch for each option (at most 100). Prints the options switched on, one per line in the order given, and exits 0; nothing when none is on. Exits 1 on Cancel. |
+| `date` | A calendar. Prints the date as `YYYY-MM-DD` and exits 0; exits 1 on Cancel. `-d` sets the date shown first (default today). |
+| `time` | A time wheel. Prints the time as `HH:MM` on the 24-hour clock and exits 0; exits 1 on Cancel. `-d` sets the time shown first (default now). |
+| `counter` | A number with minus and plus buttons that repeat while held. Prints the number and exits 0; exits 1 on Cancel. `-r` sets the range (default 0 to 100; either order; at most a million either side of zero) and `-d` the start (default the middle of the range). |
+
+The sheets cannot be swiped away: Cancel or OK closes them, and OK becomes
+enabled a moment after the sheet appears, so a tap meant for something that
+was on the screen before does not answer it. The same rules as for alerts
+apply to the sheets: one dialog at a time (status 6 while another command
+shows a sheet or alert), the Dialogs permission (`dialog`) with its rate of
+10 a minute, and a pause of a minute after three dialogs within a minute were
+cancelled or left unanswered.
 
 The command exits 3 when Termios is not in the foreground. It dismisses the
-alert and exits 4 when no answer arrives within `-T SECONDS` (default 600).
+alert or sheet and exits 4 when no answer arrives within `-T SECONDS`
+(default 600). A value given to `-d` or `-r` that is not valid for the form,
+or `-r` with another form, is a usage error (status 2).
 
 ```sh
 if termios dialog confirm "Delete build output?"; then rm -rf build; fi
 name=$(termios dialog input -d world "Name to greet") && echo "hello $name"
+day=$(termios dialog date -d 2027-01-15 "Start date") || exit 1
+termios dialog checkbox "Run which checks?" lint unit e2e | while read -r check; do make "$check"; done
+copies=$(termios dialog counter -r 1,20 -d 2 "How many copies?")
 ```
 
 ## termios say

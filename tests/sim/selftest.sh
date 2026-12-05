@@ -498,6 +498,28 @@ rc=$?
 status_in $rc "143 124" && result PASS dialog-cancel "SIGTERM after 3 s gave $rc" ||
     { result FAIL dialog-cancel "exit $rc, expected 143 (128 + SIGTERM)"; show dialog-cancel; }
 shot after-dialog 1
+# The sheet kinds: refused arguments, then one checkbox sheet that times out
+# (one more unanswered dialog; three within a minute would pause dialogs).
+check dialog-date-bad 2 20 termios dialog date -d 2026-02-30 "Pick a day"
+check dialog-time-bad 2 20 termios dialog time -d 24:00 "Pick a time"
+check dialog-counter-bad-range 2 20 termios dialog counter -r 1,2,3 "How many"
+check dialog-counter-start-outside 2 20 termios dialog counter -r 1,10 -d 11 "How many"
+check dialog-range-only-counter 2 20 termios dialog date -r 1,2 "Pick a day"
+check dialog-checkbox-no-options 2 20 termios dialog checkbox "Which?"
+timeout 30 termios dialog checkbox -T 6 "Termios self-test: this sheet closes itself" lint unit e2e \
+    </dev/null >"$LOGS/dialog-checkbox-timeout.out" 2>&1 &
+dialog=$!
+sleep 3
+shot dialog-checkbox 2
+wait $dialog
+rc=$?
+if [ $rc = 4 ]; then
+    result PASS dialog-checkbox-timeout "checkbox sheet -T 6 exited 4"
+else
+    result FAIL dialog-checkbox-timeout "checkbox sheet -T 6 exited $rc, expected 4"
+    show dialog-checkbox-timeout
+fi
+shot after-dialog-checkbox 1
 
 # Starting audio can take tens of seconds on a simulator without sound output.
 soft say 0 60 termios say -n "Termios self-test"

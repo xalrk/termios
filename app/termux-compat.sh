@@ -35,6 +35,50 @@ text_or_stdin() {
     if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi
 }
 
+# A date (YYYY-MM-DD, at midnight) in the format Termux gives: Java's
+# Date.toString(), or a SimpleDateFormat PATTERN with y, M, d, E, H, h, m, s,
+# S, a, z and Z letters and 'quoted' text; other letters are kept as they are.
+java_date() {
+    zone=$(date +%Z) offset=$(date +%z)
+    [ -n "$2" ] || set -- "$1" "EEE MMM dd HH:mm:ss zzz yyyy"
+    printf '%s\n' "$2" | awk -v ymd="$1" -v zone="$zone" -v offset="$offset" '
+    function pad(n, w) { return sprintf("%0" w "d", n) }
+    {
+        split(ymd, part, "-"); y = part[1] + 0; m = part[2] + 0; d = part[3] + 0
+        split("January February March April May June July August September October November December", months, " ")
+        split("Sunday Monday Tuesday Wednesday Thursday Friday Saturday", days, " ")
+        # Day of the week (Sakamoto), 0 = Sunday.
+        split("0 3 2 5 0 3 5 1 4 6 2 4", t, " ")
+        yy = m < 3 ? y - 1 : y
+        wd = (yy + int(yy / 4) - int(yy / 100) + int(yy / 400) + t[m] + d) % 7
+        p = $0; out = ""; i = 1; n = length(p)
+        while (i <= n) {
+            c = substr(p, i, 1)
+            if (c == "\047") {
+                if (substr(p, i + 1, 1) == "\047") { out = out "\047"; i += 2; continue }
+                j = index(substr(p, i + 1), "\047")
+                if (j == 0) { out = out substr(p, i + 1); break }
+                out = out substr(p, i + 1, j - 1); i += j + 1; continue
+            }
+            k = i
+            while (k <= n && substr(p, k, 1) == c) k++
+            w = k - i
+            if (c == "y") out = out (w == 2 ? pad(y % 100, 2) : pad(y, w))
+            else if (c == "M") out = out (w >= 4 ? months[m] : w == 3 ? substr(months[m], 1, 3) : pad(m, w))
+            else if (c == "d") out = out pad(d, w)
+            else if (c == "E") out = out (w >= 4 ? days[wd + 1] : substr(days[wd + 1], 1, 3))
+            else if (c == "H" || c == "m" || c == "s" || c == "S") out = out pad(0, w)
+            else if (c == "h") out = out pad(12, w)
+            else if (c == "a") out = out "AM"
+            else if (c == "z") out = out zone
+            else if (c == "Z") out = out offset
+            else out = out substr(p, i, w)
+            i = k
+        }
+        print out
+    }'
+}
+
 # termios notify takes ids of letters, digits, '.', '_' and '-'; Termux takes
 # any text, so other characters become '_' (the same way for posting and
 # removing).
@@ -194,16 +238,20 @@ share)
     exec termios share -- "$@" ;;
 
 dialog)
-    widget=text title='' hint='' values='' multiline=''
+    widget=text title='' hint='' values='' multiline='' range='' date_format=''
     case $1 in
     -l)
         cat <<'EOF'
 confirm - Show confirmation dialog
+checkbox - Select multiple values using checkboxes
+counter - Pick a number in specified range
+date - Pick a date
 radio - Pick a single value from radio buttons
 sheet - Pick a value from sliding bottom sheet
 spinner - Pick a single value from a dropdown spinner
 text - Input text (default)
-Not available in Termios: checkbox, counter, date, speech, time
+time - Pick a time value
+Not available in Termios: speech
 EOF
         exit 0 ;;
     confirm|checkbox|counter|date|radio|sheet|spinner|speech|text|time) widget=$1; shift ;;
@@ -215,8 +263,8 @@ EOF
         -v) values=$2; shift ;;
         -m) multiline=1 ;;
         -n|-p) ignored "$1" ;;
-        -r) shift ;;
-        -d) shift ;;
+        -r) range=$2; shift ;;
+        -d) date_format=$2; shift ;;
         *) die "unknown option $1" ;;
         esac
         shift
@@ -224,6 +272,12 @@ EOF
     : "$multiline"
     question=${title:-$hint}
     [ -n "$question" ] || question="Input"
+    # The result of a dialog that was not answered with OK; Cancel (status 1)
+    # is an answer, as in Termux, other statuses are passed on.
+    cancelled() {
+        echo '{"code":-2,"text":""}'
+        [ "$1" -eq 1 ] || exit "$1"
+    }
     case $widget in
     confirm)
         termios dialog confirm -- "$question${hint:+ ($hint)}"
@@ -237,9 +291,7 @@ EOF
         if answer=$(termios dialog input -- "$question"); then
             printf '{"code":-1,"text":%s}\n' "$(json "$answer")"
         else
-            status=$?
-            echo '{"code":-2,"text":""}'
-            [ "$status" -eq 1 ] || exit "$status"
+            cancelled $?
         fi ;;
     radio|sheet|spinner)
         [ -n "$values" ] || usage "$widget -v VALUE,VALUE..."
@@ -256,12 +308,67 @@ EOF
             done
             printf '{"code":-1,"text":%s,"index":%d}\n' "$(json "$answer")" "$index"
         else
-            status=$?
-            echo '{"code":-2,"text":""}'
-            [ "$status" -eq 1 ] || exit "$status"
+            cancelled $?
+        fi ;;
+    checkbox)
+        [ -n "$values" ] || usage "$widget -v VALUE,VALUE..."
+        old_ifs=$IFS
+        IFS=,
+        # shellcheck disable=SC2086
+        set -- $values
+        IFS=$old_ifs
+        if answer=$(termios dialog checkbox -- "$question" "$@"); then
+            # The chosen options arrive in order, one per line: each is
+            # matched to the next option with that text.
+            text='' list='' index=0
+            for option in "$@"; do
+                first=$(printf '%s\n' "$answer" | head -n 1)
+                if [ -n "$answer" ] && [ "$option" = "$first" ]; then
+                    text="$text${text:+, }$option"
+                    list="$list${list:+,}{\"index\":$index,\"text\":$(json "$option")}"
+                    answer=$(printf '%s\n' "$answer" | sed 1d)
+                fi
+                index=$((index + 1))
+            done
+            if [ -n "$list" ]; then
+                printf '{"code":-1,"text":%s,"values":[%s]}\n' "$(json "[$text]")" "$list"
+            else
+                echo '{"code":-1,"text":"[]"}'
+            fi
+        else
+            cancelled $?
+        fi ;;
+    counter)
+        # Termux: -r MIN,MAX,START (default 0,100,50).
+        set --
+        if [ -n "$range" ]; then
+            old_ifs=$IFS
+            IFS=,
+            # shellcheck disable=SC2086
+            set -- $range
+            IFS=$old_ifs
+            [ $# -eq 3 ] || usage "counter [-r MIN,MAX,START]"
+            set -- -r "$1,$2" -d "$3"
+        fi
+        if answer=$(termios dialog counter "$@" -- "$question"); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$answer")"
+        else
+            cancelled $?
+        fi ;;
+    time)
+        if answer=$(termios dialog time -- "$question"); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$answer")"
+        else
+            cancelled $?
+        fi ;;
+    date)
+        if answer=$(termios dialog date -- "$question"); then
+            printf '{"code":-1,"text":%s}\n' "$(json "$(java_date "$answer" "$date_format")")"
+        else
+            cancelled $?
         fi ;;
     *)
-        echo "$me: the $widget widget is not available in Termios (confirm, radio, sheet, spinner and text are)" >&2
+        echo "$me: the $widget widget is not available in Termios" >&2
         exit 1 ;;
     esac ;;
 

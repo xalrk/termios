@@ -86,7 +86,16 @@ t dialog-list 0 - dialog -l
 t dialog-confirm 0 'termios [dialog] [confirm] [--] [Proceed?]' dialog confirm -t Proceed?
 t dialog-text 0 'termios [dialog] [input] [--] [Name]' dialog -t Name
 STUB_ANSWER=b t dialog-radio 0 'termios [dialog] [choose] [--] [Pick] [a] [b] [c]' dialog radio -t Pick -v a,b,c
-t dialog-date 1 - dialog date
+t dialog-date 0 'termios [dialog] [date] [--] [When]' dialog date -t When
+t dialog-date-format 0 'termios [dialog] [date] [--] [When]' dialog date -t When -d "dd/MM/yyyy EEEE"
+t dialog-time 0 'termios [dialog] [time] [--] [Alarm]' dialog time -t Alarm
+t dialog-counter 0 'termios [dialog] [counter] [-r] [1,10] [-d] [3] [--] [How many]' dialog counter -t 'How many' -r 1,10,3
+t dialog-counter-default 0 'termios [dialog] [counter] [--] [Input]' dialog counter
+t dialog-counter-bad 1 - dialog counter -r 1,2
+STUB_ANSWER="$(printf 'a\nc')" t dialog-checkbox 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b] [c]' \
+    dialog checkbox -t Pick -v a,b,c
+STUB_ANSWER='' t dialog-checkbox-none 0 'termios [dialog] [checkbox] [--] [Pick] [a] [b]' dialog checkbox -t Pick -v a,b
+t dialog-speech 1 - dialog speech
 t battery-status 0 'termios [info]' battery-status
 t brightness 0 'termios [brightness] [0.502]' brightness 128
 t brightness-auto 1 - brightness auto

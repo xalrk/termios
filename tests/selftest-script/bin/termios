@@ -82,6 +82,14 @@ dialog)
     confirm) case " $* " in *' -T 0 '*) exit 2 ;; esac; exit 0 ;;
     choose) echo "${STUB_ANSWER:-Yes}" ;;
     input) echo "typed text" ;;
+    checkbox) [ -z "${STUB_ANSWER-b}" ] || printf '%s\n' "${STUB_ANSWER-b}" ;;
+    date) echo 2026-12-04 ;;
+    time) echo 07:05 ;;
+    counter)
+        # -r MIN,MAX and -d START as the real command takes them.
+        start=50
+        while [ $# -gt 0 ]; do [ "$1" = -d ] && start=$2; shift; done
+        echo "$start" ;;
     *) exit 2 ;;
     esac ;;
 share|open-in|ocr|preview|say|secret)

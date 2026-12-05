@@ -922,6 +922,30 @@ static void test_long_options(void) {
     check(left == 0 && seen == 2, "mapped options parse");
 }
 
+static void test_dialog_values(void) {
+    int y, m, d, h, min;
+    check(guest_dialog_parse_date("2026-12-04", &y, &m, &d) && y == 2026 && m == 12 && d == 4, "date parses");
+    check(guest_dialog_parse_date("2024-02-29", &y, &m, &d) && !guest_dialog_parse_date("2026-02-29", &y, &m, &d) &&
+            !guest_dialog_parse_date("1900-02-29", &y, &m, &d) && guest_dialog_parse_date("2000-02-29", &y, &m, &d),
+            "leap days");
+    check(!guest_dialog_parse_date("2026-13-01", &y, &m, &d) && !guest_dialog_parse_date("2026-04-31", &y, &m, &d) &&
+            !guest_dialog_parse_date("26-12-04", &y, &m, &d) && !guest_dialog_parse_date("2026-12-4", &y, &m, &d) &&
+            !guest_dialog_parse_date("0000-01-01", &y, &m, &d) && !guest_dialog_parse_date("", &y, &m, &d),
+            "bad dates are refused");
+    check(guest_dialog_parse_time("07:30", &h, &min) && h == 7 && min == 30 && guest_dialog_parse_time("23:59", &h, &min),
+            "time parses");
+    check(!guest_dialog_parse_time("24:00", &h, &min) && !guest_dialog_parse_time("7:30", &h, &min) &&
+            !guest_dialog_parse_time("07:60", &h, &min) && !guest_dialog_parse_time("07-30", &h, &min),
+            "bad times are refused");
+    long a, b;
+    check(guest_dialog_parse_range("10,-5", &a, &b) && a == -5 && b == 10, "range in either order");
+    check(!guest_dialog_parse_range("1,2,3", &a, &b) && !guest_dialog_parse_range("1", &a, &b) &&
+            !guest_dialog_parse_range("x,2", &a, &b) && !guest_dialog_parse_range("1,2000000", &a, &b) &&
+            !guest_dialog_parse_range(",2", &a, &b), "bad ranges are refused");
+    check(guest_dialog_parse_integer("-7", &a) && a == -7 && !guest_dialog_parse_integer(" 7", &a) &&
+            !guest_dialog_parse_integer("7.5", &a) && !guest_dialog_parse_integer("", &a), "integers");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -930,6 +954,7 @@ int main(void) {
         test_output_collector();
         test_options();
         test_long_options();
+        test_dialog_values();
         test_url_policy();
         test_text();
         test_json();

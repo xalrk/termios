@@ -177,6 +177,18 @@ NSString *guest_image_output_name(NSString *name, enum guest_image_format format
 // out. The keys are ImageIO's documented property names.
 NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location);
 
+// --- termios dialog: date, time and counter values ---
+
+// "YYYY-MM-DD", a real date of the Gregorian calendar from year 1 to 9999.
+bool guest_dialog_parse_date(const char *text, int *year, int *month, int *day);
+// "HH:MM" on the 24-hour clock.
+bool guest_dialog_parse_time(const char *text, int *hour, int *minute);
+// A whole number from -GUEST_DIALOG_COUNTER_LIMIT to the limit.
+#define GUEST_DIALOG_COUNTER_LIMIT 1000000
+bool guest_dialog_parse_integer(const char *text, long *value);
+// "MIN,MAX" of such numbers, in either order (the smaller is the minimum).
+bool guest_dialog_parse_range(const char *text, long *minimum, long *maximum);
+
 // --- termios clipboard: types ---
 
 // What a clipboard type names. Text: the generic "text", text/plain with or
