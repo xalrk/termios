@@ -66,6 +66,8 @@ NSNotificationName const GuestPolicyChangedNotification = @"GuestPolicyChangedNo
 static pthread_mutex_t policy_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct guest_policy policy;
 static struct guest_session session;
+// Counts the times session grants and holds were ended; under policy_lock.
+static unsigned long grant_epoch;
 static bool loaded;
 static enum guest_policy_storage storage = GUEST_POLICY_DEFAULTS;
 static OSStatus storage_status;
@@ -519,6 +521,7 @@ static int request(enum guest_capability capability, const char *target, const c
                 // Another prompt may have decided this target meanwhile.
                 pthread_mutex_lock(&policy_lock);
                 ensure_loaded_locked();
+                unsigned long epoch = grant_epoch;
                 decision = guest_policy_decide_for(&policy, &session, capability, key, requester_id(), now());
                 if (decision.verdict == GUEST_VERDICT_ALLOW && !test)
                     guest_session_record_for(&session, capability, key, requester_id(), true, false,
@@ -552,8 +555,16 @@ static int request(enum guest_capability capability, const char *target, const c
                     // takes a prompt token and starts a cooldown like a real
                     // request, but is never granted anything.
                     pthread_mutex_lock(&policy_lock);
+                    // Grants and holds ended while the prompt was up (the
+                    // app went to the background): the answer counts for
+                    // this request only.
+                    enum guest_answer kept = answer;
+                    if (grant_epoch != epoch && answer == GUEST_ANSWER_SESSION)
+                        kept = GUEST_ANSWER_ONCE;
+                    else if (grant_epoch != epoch && answer == GUEST_ANSWER_HOLD)
+                        kept = GUEST_ANSWER_DENY;
                     if (!test)
-                        guest_session_record_for(&session, capability, key, requester_id(), allowed, shown, answer,
+                        guest_session_record_for(&session, capability, key, requester_id(), allowed, shown, kept,
                                 now());
                     else
                         guest_session_record_for(&session, capability, key, requester_id(), false, shown,
@@ -988,12 +999,14 @@ const char *guest_policy_storage_description(void) {
 
 void guest_policy_clear_session(void) {
     pthread_mutex_lock(&policy_lock);
+    grant_epoch++;
     guest_session_reset(&session);
     pthread_mutex_unlock(&policy_lock);
 }
 
 void guest_policy_end_session_grants(void) {
     pthread_mutex_lock(&policy_lock);
+    grant_epoch++;
     guest_session_end_grants(&session);
     pthread_mutex_unlock(&policy_lock);
     dispatch_async(dispatch_get_main_queue(), ^{

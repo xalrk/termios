@@ -26,6 +26,8 @@ static unsigned checks;
 static int prompts;
 static int prompt_delay_ms;
 static enum guest_answer next_answer = GUEST_ANSWER_DENY;
+// The app goes to the background while the prompt is up.
+static bool end_grants_in_prompt;
 static struct {
     char target[512], detail[1024], process[256];
     bool offer_session, needs_auth, idn, insecure, test, rows;
@@ -35,6 +37,8 @@ static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
     prompts++;
     if (prompt_delay_ms > 0)
         usleep((useconds_t) prompt_delay_ms * 1000);
+    if (end_grants_in_prompt)
+        guest_policy_end_session_grants();
     snprintf(seen.target, sizeof(seen.target), "%s", prompt->target);
     snprintf(seen.detail, sizeof(seen.detail), "%s", prompt->detail != NULL ? prompt->detail : "");
     seen.offer_session = prompt->offer_session;
@@ -710,12 +714,20 @@ static void test_host_bus_requests(void) {
     CHECK(prompts == 2 && guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
     // The same grant covers the command, without another prompt.
     CHECK(ask(GUEST_CAP_CLIPBOARD_READ, "") == 0 && prompts == 2);
+    // "Allow for now" tapped as the app leaves the foreground: this request
+    // is allowed, and no grant outlives the background.
+    guest_policy_clear_session();
+    end_grants_in_prompt = true;
+    CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_CLIPBOARD_READ, "", "Method: changes",
+            &one); }) == 0);
+    end_grants_in_prompt = false;
+    CHECK(prompts == 3 && !guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
     guest_policy_clear_session();
     CHECK(!guest_policy_allowed_now(GUEST_CAP_CLIPBOARD_READ, ""));
     CHECK(guest_policy_set_level(policy, GUEST_CAP_CLIPBOARD_READ, GUEST_LEVEL_OFF));
     guest_policy_apply(policy);
     CHECK(on_thread(^int { return guest_policy_request_for(GUEST_CAP_CLIPBOARD_READ, "", "Method: changes",
-            &one); }) == GUEST_EXIT_DENIED && prompts == 2);
+            &one); }) == GUEST_EXIT_DENIED && prompts == 3);
     guest_policy_defaults(policy);
     guest_policy_apply(policy);
     guest_policy_clear_session();
