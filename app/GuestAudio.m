@@ -579,21 +579,46 @@ static TermiosMediaPlayer *media;
 #define MEDIA_USAGE "usage: %s play FILE | pause | resume | stop | info\n"
 
 // Runs block on the main thread with the player; it returns an error message
-// or nil. The guest thread waits for it.
-static int media_on_main(int stderr_fd, const char *name, NSString *(^block)(TermiosMediaPlayer *player)) {
+// or nil. The guest thread waits for it. When the command gives up (timeout
+// or a signal) before the block has started, the block never runs: abandoned
+// runs in its place, on the main thread whenever it gets there. A block
+// that has started is waited for, so its result is the command's.
+static int media_on_main(int stderr_fd, const char *name, NSString *(^block)(TermiosMediaPlayer *player),
+        void (^abandoned)(void)) {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
     if (!guest_on_main(10, ^{
+        BOOL skip;
+        @synchronized (result) {
+            skip = result[@"abandoned"] != nil;
+            result[@"started"] = @YES;
+        }
+        if (skip) {
+            if (abandoned != nil)
+                abandoned();
+            return;
+        }
         NSString *failure = block([TermiosMediaPlayer shared]);
         @synchronized (result) {
             result[@"done"] = @YES;
             if (failure != nil)
                 result[@"failure"] = failure;
         }
+        dispatch_semaphore_signal(done);
     })) {
-        if (guest_cancelled())
-            return 1;
-        dprintf(stderr_fd, "%s: the player did not respond\n", name);
-        return GUEST_EXIT_TIMEOUT;
+        BOOL started;
+        @synchronized (result) {
+            started = result[@"started"] != nil;
+            if (!started)
+                result[@"abandoned"] = @YES;
+        }
+        if (!started) {
+            if (guest_cancelled())
+                return 1;
+            dprintf(stderr_fd, "%s: the player did not respond\n", name);
+            return GUEST_EXIT_TIMEOUT;
+        }
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     }
     @synchronized (result) {
         NSString *failure = result[@"failure"];
@@ -630,7 +655,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             int status = media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
                 info = [player info];
                 return nil;
-            });
+            }, nil);
             if (status == 0)
                 guest_print_json(stdout_fd, info);
             return status;
@@ -641,7 +666,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                     return @"nothing is playing";
                 [player pauseBecause:@"command"];
                 return nil;
-            });
+            }, nil);
         }
         if (strcmp(action, "stop") == 0) {
             return media_on_main(stderr_fd, name, ^NSString *(TermiosMediaPlayer *player) {
@@ -649,7 +674,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                     return @"nothing is playing";
                 [player clear];
                 return nil;
-            });
+            }, nil);
         }
         // play and resume start sound, which needs the foreground.
         if (!guest_foreground(3)) {
@@ -672,7 +697,7 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
                 player.playing = YES;
                 player.pausedBy = nil;
                 return nil;
-            });
+            }, nil);
         }
         NSString *error = nil;
         NSURL *copy = guest_copy_to_temporary(argv[2], &error);
@@ -718,6 +743,8 @@ int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
             shared.playing = YES;
             started = [shared info];
             return nil;
+        }, ^{
+            guest_remove_temporary(copy);
         });
         if (status == 0 && started != nil)
             guest_print_json(stdout_fd, started);
