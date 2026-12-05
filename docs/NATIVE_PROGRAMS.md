@@ -117,7 +117,10 @@ program that ends on a failed write, as ripgrep does, ends at its next
 write; one that does not write runs until it is done. Until it has ended
 the app's descriptors 0 to 2 stay redirected and the next native program
 waits for it, so the program can run again in the same session, without
-restarting Termios. Signals do not reach the program itself.
+restarting Termios. The next run starts only after the program's main
+thread has left the image (its thread-local destructors included), since
+that run puts the image's writable data back. Signals do not reach the
+program itself.
 
 ## Fresh data
 

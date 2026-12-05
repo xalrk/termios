@@ -1046,6 +1046,25 @@ else
     for _ri in 1 2 3 4 5 6 7 8 9; do
         check "rg-interrupted-$_ri" 130 60 sh -c '(while :; do echo needle; sleep 0.05; done) | timeout -s INT 1 rg --line-buffered needle'
     done
+    # Twenty times a second native run at once after the interrupt: it gets
+    # the turn only after the cancelled run's thread has left the image, so
+    # the image's data is never put back under that thread.
+    ok=0
+    _ri=1
+    while [ $_ri -le 20 ]; do
+        run "rg-next-after-interrupt-$_ri" 90 sh -c '(while :; do echo needle; sleep 0.05; done) | timeout -s INT 1 rg --line-buffered needle >/dev/null; rg --version'
+        if [ "$rc" = 0 ] && cmp -s "$LOGS/rg-next-after-interrupt-$_ri.out" "$LOGS/rg-version.out"; then
+            ok=$((ok + 1))
+        else
+            show "rg-next-after-interrupt-$_ri" 5
+        fi
+        _ri=$((_ri + 1))
+    done
+    if [ $ok = 20 ]; then
+        result PASS rg-next-after-interrupt "native rg --version right after Ctrl-C, 20 of 20"
+    else
+        result FAIL rg-next-after-interrupt "native rg --version right after Ctrl-C, $ok of 20"
+    fi
     check rg-after-interrupt 0 90 rg --version
     if cmp -s "$LOGS/rg-after-interrupt.out" "$LOGS/rg-version.out"; then
         result PASS rg-after-interrupt-native "native rg runs again after Ctrl-C (waited ${elapsed}s)"

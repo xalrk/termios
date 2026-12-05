@@ -188,19 +188,54 @@ static struct native_run *run_for_caller(const void *caller) {
 enum stream_end { STREAMS_FLUSH, STREAMS_DISCARD, STREAMS_LEAVE };
 static void restore_stdio(int saved[3], enum stream_end end);
 
-// A cancelled run has ended: the app gets descriptors 0-2 back and the next
-// native program may start.
+// Joins the entry thread of a run that has ended, then gives the turn to the
+// next native run. The thread still executes the program's image after its
+// run has ended (its return or pthread_exit, the program's thread-local
+// destructors), and the next run puts the image's writable data back
+// (keep_data_fresh): the turn must not pass before it has gone. Waiting
+// guests keep polling their signals (wait_for_turn), and a thread that never
+// ends keeps the turn, so later runs fall back to the guest's own program.
+static void *reap_entry_thread(void *arg) {
+    struct native_run *run = arg;
+    pthread_join(run->thread, NULL);
+    pthread_mutex_lock(&run_lock);
+    program_running = false;
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+    NSLog(@"native program %s: the run's thread has ended; the next run may start", run->program->name);
+    return NULL;
+}
+
+// Starts the joiner of run's entry thread, which must still be joinable.
+// false when no thread could be started.
+static bool pass_turn_after_entry(struct native_run *run) {
+    pthread_t reaper;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int err = pthread_create(&reaper, &attr, reap_entry_thread, run);
+    pthread_attr_destroy(&attr);
+    return err == 0;
+}
+
+// A cancelled run has ended, on its entry thread: the app gets descriptors
+// 0-2 back, and the next native program may start once this thread has
+// gone (reap_entry_thread).
 static void release_abandoned(struct native_run *run) {
     restore_stdio(run->saved, STREAMS_DISCARD);
     if (run->null_fd >= 0)
         close(run->null_fd);
     run->null_fd = -1;
+    NSLog(@"native program %s: the cancelled run has ended", run->program->name);
+    bool reaped = pass_turn_after_entry(run);
     pthread_mutex_lock(&run_lock);
     run->program->abandoned = false;
-    program_running = false;
+    if (!reaped)
+        program_running = false; // no joiner: pass the turn as the thread leaves
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
-    NSLog(@"native program %s: the cancelled run has ended", run->program->name);
+    if (!reaped)
+        pthread_detach(pthread_self());
 }
 
 static void finish_run(struct native_run *run, int status, bool from_entry) {
@@ -1446,7 +1481,7 @@ static int run_program(struct native_program *program, const char *command,
     // gone (a pipe with no reader) and their input at its end, so a program
     // that ends on a failed write stops at its next one. Until it has ended
     // the app's descriptors 0-2 stay redirected, and the next native program
-    // waits for it (release_abandoned).
+    // waits until its entry thread has been joined (release_abandoned).
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     int signo = 0;
@@ -1492,9 +1527,14 @@ static int run_program(struct native_program *program, const char *command,
     pthread_mutex_unlock(&run_lock);
     if (cancellable)
         signo = native_cancel_finish(current, &cancel);
+    // An abandoned run's thread stays joinable: release_abandoned starts its
+    // joiner. A run ended by exit on another thread leaves its entry thread
+    // in the image, so the turn waits for that thread too.
     if (joinable)
         pthread_join(thread, NULL);
-    else
+    else if (!abandoned && pass_turn_after_entry(run))
+        *still_running = true;
+    else if (!abandoned)
         pthread_detach(thread);
     if (abandoned) {
         *still_running = true;
@@ -1704,7 +1744,8 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     bool still_running = false;
     int status = environment == NULL ? NATIVE_EXIT_CANNOT_RUN :
         run_program(program, command, argc, argv, environment, stdin_fd, stdout_fd, stderr_fd, &still_running);
-    // A cancelled run that has not ended keeps the turn until it does.
+    // A cancelled run that has not ended, or a run whose entry thread is
+    // still going, keeps the turn until that thread has been joined.
     if (!still_running) {
         pthread_mutex_lock(&run_lock);
         program_running = false;
