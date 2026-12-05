@@ -1729,22 +1729,30 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     // compatibility opt-in with netlink; honour the binding rather than silently
     // ignoring it. Darwin takes an interface index instead of a Linux name.
     if (level == SOL_SOCKET_ && option == 25 && ish_netlink_stub_enabled()) {
-        if (value_len > IF_NAMESIZE) return _EINVAL;
+        ret = _EINVAL;
+        if (value_len > IF_NAMESIZE)
+            goto out;
         char name[IF_NAMESIZE + 1] = {0};
-        memcpy(name, value, value_len);
+        if (value_len != 0)
+            memcpy(name, value, value_len);
 #ifdef __APPLE__
         unsigned index = name[0] ? if_nametoindex(name) : 0;
-        if (name[0] && !index) return _ENODEV;
+        ret = _ENODEV;
+        if (name[0] && !index)
+            goto out;
         int result;
+        ret = _EOPNOTSUPP;
         if (sock->socket.domain == AF_INET_)
             result = setsockopt(sock->real_fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index));
         else if (sock->socket.domain == AF_INET6_)
             result = setsockopt(sock->real_fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, sizeof(index));
-        else return _EOPNOTSUPP;
+        else
+            goto out;
 #else
         int result = setsockopt(sock->real_fd, SOL_SOCKET, SO_BINDTODEVICE, name, strlen(name) + 1);
 #endif
-        return result < 0 ? errno_map() : 0;
+        ret = result < 0 ? errno_map() : 0;
+        goto out;
     }
 
     // ICMP6_FILTER can only be set on real SOCK_RAW

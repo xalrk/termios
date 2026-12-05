@@ -300,6 +300,7 @@ host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
+host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
