@@ -251,14 +251,19 @@ NSString *inbound_copy_into_guest(NSURL *source, NSString *guest_dir, NSString *
 
 // --- Destination: the default user's ~/Inbox ---
 
-// Called on the main thread (a new session, a Shortcuts run): opened without
-// waiting and read only when it is a regular file, so a FIFO or device the
-// guest put at the path cannot hold the app.
+// Called on the main thread (a new session, a Shortcuts run): opened only
+// when the name is a regular file and no link (a link could lead to a device
+// or into a mounted Files folder, whose open has side effects), without
+// following a final link and without waiting, and read only when what was
+// opened is a regular file, so a FIFO or device the guest put at the path
+// cannot hold the app.
 static NSData *read_guest_file(const char *path, size_t limit) {
-    struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_, 0);
+    struct statbuf st;
+    if (generic_statat(AT_PWD, path, &st, false) < 0 || (st.mode & S_IFMT) != S_IFREG)
+        return nil;
+    struct fd *fd = generic_open(path, O_RDONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
     if (IS_ERR(fd))
         return nil;
-    struct statbuf st;
     if (fd->mount->fs->fstat(fd, &st) < 0 || (st.mode & S_IFMT) != S_IFREG) {
         fd_close(fd);
         return nil;
