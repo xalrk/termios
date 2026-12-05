@@ -178,6 +178,13 @@ void handle_interrupt(int interrupt) {
                         case 98:  // futex: only an untimed wait
                             current->syscall_restartable = cpu->regs[3] == 0;
                             break;
+                        case 25:  // fcntl: only a waiting lock (F_SETLKW, F_SETLKW64, F_OFD_SETLKW)
+                            current->syscall_restartable = cpu->regs[1] == 7 ||
+                                cpu->regs[1] == 14 || cpu->regs[1] == 38;
+                            break;
+                        case 32:  // flock: only without LOCK_NB
+                            current->syscall_restartable = !(cpu->regs[1] & 4);
+                            break;
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
