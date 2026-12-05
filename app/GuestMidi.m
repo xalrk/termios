@@ -242,6 +242,8 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         if (denied)
             return denied;
     }
+    // Allowed only "for now": the monitor ends when that permission does.
+    bool for_now = outside && !guest_policy_allowed_always(GUEST_CAP_MIDI, "");
 
     // The read block runs on a CoreMIDI thread: it parses into the readers
     // and queues lines; this thread writes them. Both hold the queue's lock.
@@ -315,6 +317,11 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
             break;
         if (guest_stdout_reader_gone()) {
             result = 128 + SIGPIPE;
+            break;
+        }
+        if (for_now && !guest_policy_allowed_now(GUEST_CAP_MIDI, "")) {
+            dprintf(stderr_fd, "%s: the permission to receive MIDI has ended\n", name);
+            result = GUEST_EXIT_DENIED;
             break;
         }
     }
