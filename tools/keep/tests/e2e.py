@@ -495,6 +495,29 @@ def phase_records():
                                                         'status=2', 'Nothing is kept.', 'again=1', 'usage=2')), out)
     rc, out = G.x('ls -la /root/.local/state/termios /root/.local/state/termios/keep')
     record('records.private', re.search(r'drwx------.* keep\n', out) is not None, out)
+    # --snapshot with a stand-in for termios-snapshot: taken before the first
+    # start only, recorded, and shown by status; a failure stops the start
+    # only with =require.
+    with open(os.path.join(CTL, 'snapstub'), 'w') as f:
+        f.write('#!/bin/sh\necho "$*" >> /mnt/ctl/snapstub.log\n[ -e /mnt/ctl/snapstub.fail ] && exit 1\n'
+                'echo "created x"\n')
+    stub = 'TERMIOS_KEEP_SNAPSHOT=/mnt/ctl/snapstub'
+    rc, out = G.x(f'chmod 755 /mnt/ctl/snapstub; rm -f /mnt/ctl/snapstub.log; cd /root/proj && '
+                  f'{stub} termios keep snap1 --snapshot -- sleep 600; echo start=$?; '
+                  f'{stub} termios keep status snap1; echo status=$?; cat /mnt/ctl/snapstub.log; '
+                  f'termios keep stop snap1; {stub} termios keep snap1 --snapshot; echo restart=$?; '
+                  f'wc -l < /mnt/ctl/snapstub.log; termios keep stop snap1; termios keep forget snap1')
+    record('snapshot.before-first-start',
+           'start=0' in out and 'status=0' in out and re.search(r'snap1: snapshot keep-snap1-\d{8}T\d{6}Z was taken', out)
+           is not None and 'create --name=keep-snap1-' in out and 'restart=0' in out and
+           re.search(r'^\s*1$', out, re.M) is not None, out)
+    rc, out = G.x(f'touch /mnt/ctl/snapstub.fail; cd /root/proj && '
+                  f'{stub} termios keep snap2 --snapshot=require -- sleep 600; echo require=$?; '
+                  f'termios keep status snap2; echo status=$?; '
+                  f'{stub} termios keep snap2 --snapshot -- sleep 600; echo try=$?; termios keep status snap2; '
+                  f'echo status2=$?; termios keep stop snap2; termios keep forget snap2; rm -f /mnt/ctl/snapstub.fail')
+    record('snapshot.failure', all(s in out for s in ('require=1', 'status=2', 'try=0', 'status2=0',
+                                                      'was not started', 'starting snap2 anyway')), out)
     rc, out = G.x('tmux -L termios-keep kill-server 2>/dev/null; termios help | grep -E "^  keep "')
     record('termios-help-lists-keep', 'termios-keep' in out, out)
 

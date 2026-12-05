@@ -354,6 +354,53 @@ else
 fi
 case_ 'auto off'; run auto off; expect_rc 0; expect_gone "$STATE/auto-resume"; run auto; expect_out 'auto resume: off'
 
+# --snapshot, with a stand-in for termios-snapshot that logs its arguments
+# and exits with $STUB_SNAP_RC.
+
+mkdir -p "$TMP/snap"
+cat > "$TMP/snap/termios-snapshot" <<'EOF2'
+#!/bin/sh
+line=snapshot
+for a; do line="$line [$a]"; done
+echo "$line" >> "$STUB_LOG"
+[ "${STUB_SNAP_RC:-0}" = 0 ] || { echo "termios snapshot: store is full" >&2; exit "$STUB_SNAP_RC"; }
+echo "created x: 3 entries"
+EOF2
+chmod +x "$TMP/snap/termios-snapshot"
+export TERMIOS_KEEP_SNAPSHOT="$TMP/snap/termios-snapshot"
+reset
+case_ '--snapshot before the first start'; run demo --snapshot -- prog; expect_rc 0
+expect_file "$STUB_LOG" "snapshot [create] [--name=keep-demo-"
+expect_file "$STUB_LOG" "[--reason=termios keep demo: before its first start] [$TMP/home/proj]"
+expect_out 'taking snapshot keep-demo-'; expect_out 'termios snapshot restore keep-demo-'
+expect_file "$STATE/demo.conf" 'snapshot=keep-demo-'
+case_ 'the snapshot comes before the start'
+[ "$(grep -n '^snapshot' "$STUB_LOG" | cut -d: -f1)" -lt "$(grep -n 'new-session' "$STUB_LOG" | cut -d: -f1)" ] && ok || no
+case_ 'status names the snapshot'; run status demo; expect_rc 0; expect_out 'demo: snapshot keep-demo-'
+case_ '--snapshot=bogus'; run x --snapshot=maybe -- prog; expect_rc 2
+rm -f "$STUB_SESS/demo"
+case_ 'no snapshot on a restart'; run demo --snapshot; expect_rc 0; expect_out 'starting it again'
+expect_err 'applies only when a command first starts'; expect_nofile "$STUB_LOG" 'snapshot ['
+expect_file "$STATE/demo.conf" 'snapshot=keep-demo-'
+case_ 'no snapshot on re-attach'; run demo --snapshot; expect_nofile "$STUB_LOG" 'snapshot ['
+case_ 'a record without --snapshot has none'; reset; run demo -- prog; expect_nofile "$STATE/demo.conf" 'snapshot='
+run status demo; expect_no 'snapshot'
+reset
+case_ 'snapshot fails: starts anyway'; STUB_SNAP_RC=1 run demo --snapshot -- prog; expect_rc 0
+expect_err 'snapshot failed: termios snapshot: store is full; starting demo anyway'
+expect_file "$STUB_LOG" 'new-session'; expect_nofile "$STATE/demo.conf" 'snapshot='
+reset
+case_ 'snapshot fails with require: not started'; STUB_SNAP_RC=1 run demo --snapshot=require -- prog
+expect_rc 1; expect_err 'was not started'; expect_nofile "$STUB_LOG" 'new-session'; expect_gone "$STATE/demo.conf"
+reset
+export TERMIOS_KEEP_SNAPSHOT="$TMP/snap/missing"
+case_ 'snapshot command missing: starts anyway'; run demo --snapshot -- prog; expect_rc 0
+expect_err 'is not installed'; expect_file "$STUB_LOG" 'new-session'
+reset
+case_ 'snapshot command missing with require: not started'; run demo --snapshot=require -- prog
+expect_rc 1; expect_err 'is not installed'; expect_nofile "$STUB_LOG" 'new-session'
+unset TERMIOS_KEEP_SNAPSHOT
+
 # The profile line: nothing at all without termios-keep installed, and
 # nothing in a shell that is not interactive.
 PROFILE=$KIT/../setup/overlay/termios-setup.sh

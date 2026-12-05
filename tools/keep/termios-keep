@@ -12,6 +12,7 @@ TMUX_BIN=${TERMIOS_KEEP_TMUX:-tmux}
 SOCKET=${TERMIOS_KEEP_SOCKET:-termios-keep}
 STATE=${TERMIOS_KEEP_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep}
 INITTAB=${TERMIOS_KEEP_INITTAB:-/etc/inittab}
+SNAPSHOT_BIN=${TERMIOS_KEEP_SNAPSHOT:-termios-snapshot}
 # With nothing kept, "status --brief" and the login hint (_login) end here,
 # before the rest of the script is read and without running tmux.
 if [ "${1:-}" = _login ] || { [ "${1:-}" = status ] && [ "${2:-}" = --brief ] && [ $# = 2 ]; }; then
@@ -28,15 +29,18 @@ NL='
 
 usage() {
     cat <<EOF
-Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [-- COMMAND...]
+Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] [-- COMMAND...]
                             attach to the kept program NAME; when it is not
                             running, start COMMAND (or the recorded one) in
                             DIR (default: here) and attach. After the app was
                             stopped, the recorded program starts again in its
                             directory, with the --resume command if one was
-                            given; --fresh ignores the record
+                            given; --fresh ignores the record; --snapshot
+                            takes a snapshot of DIR before COMMAND first
+                            starts (=require: not without one)
        $PROG list           kept programs: state, directory, last seen
-       $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown
+       $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown;
+                            names the snapshot taken before its first start
        $PROG status --brief one line per kept program that was stopped
        $PROG stop NAME      end NAME; the record stays
        $PROG forget NAME    remove the record of a program that is not running
@@ -105,10 +109,11 @@ touch_file() { { printf '' > "$1"; } 2>/dev/null; }
 
 mark_seen() { touch_file "$STATE/$1.seen"; }
 
-# read_record NAME: sets r_dir, r_cmd, r_resume, r_warm, r_home, r_path;
-# fails when there is no usable record. The file is read, never run.
+# read_record NAME: sets r_dir, r_cmd, r_resume, r_warm, r_home, r_path,
+# r_snapshot; fails when there is no usable record. The file is read, never
+# run.
 read_record() {
-    r_dir='' r_cmd='' r_resume='' r_warm=0 r_home='' r_path='' r_version=''
+    r_dir='' r_cmd='' r_resume='' r_warm=0 r_home='' r_path='' r_version='' r_snapshot=''
     [ -f "$STATE/$1.conf" ] || return 1
     local line
     while IFS= read -r line || [ -n "$line" ]; do
@@ -120,6 +125,7 @@ read_record() {
             warm=*) r_warm=${line#warm=} ;;
             home=*) r_home=${line#home=} ;;
             path=*) r_path=${line#path=} ;;
+            snapshot=*) r_snapshot=${line#snapshot=} ;;
         esac
     done < "$STATE/$1.conf" 2>/dev/null
     [ "$r_version" = 1 ] && [ -n "$r_dir" ] && [ -n "$r_cmd" ]
@@ -129,8 +135,9 @@ read_record() {
 write_record() {
     ensure_state || { warn "cannot create $STATE; $1 runs, but is not recorded"; return 1; }
     local tmp="$STATE/.$1.conf.$$"
-    if (umask 077 && printf 'version=1\ndir=%s\ncommand=%s\nresume=%s\nwarm=%s\nhome=%s\npath=%s\n' \
-            "$r_dir" "$r_cmd" "$r_resume" "$r_warm" "$r_home" "$r_path" > "$tmp") 2>/dev/null &&
+    if (umask 077 && { printf 'version=1\ndir=%s\ncommand=%s\nresume=%s\nwarm=%s\nhome=%s\npath=%s\n' \
+            "$r_dir" "$r_cmd" "$r_resume" "$r_warm" "$r_home" "$r_path" &&
+            { [ -z "$r_snapshot" ] || printf 'snapshot=%s\n' "$r_snapshot"; }; } > "$tmp") 2>/dev/null &&
        mv -f "$tmp" "$STATE/$1.conf" 2>/dev/null; then
         return 0
     fi
@@ -181,11 +188,36 @@ start() {
     esac
 }
 
+# take_snapshot NAME try|require: a snapshot of r_dir before the first start,
+# named after NAME and the time; sets r_snapshot. A failure ends the command
+# only with require.
+take_snapshot() {
+    local id out
+    id="keep-$1-$(date -u +%Y%m%dT%H%M%SZ)"
+    if ! command -v "$SNAPSHOT_BIN" >/dev/null 2>&1; then
+        [ "$2" = require ] && die "no snapshot: $SNAPSHOT_BIN is not installed (see docs/SNAPSHOTS.md); $1 was not started"
+        warn "no snapshot: $SNAPSHOT_BIN is not installed (see docs/SNAPSHOTS.md); starting $1 anyway"
+        return 0
+    fi
+    printf '%s: taking snapshot %s of %s\n' "$PROG" "$id" "$r_dir"
+    if out=$("$SNAPSHOT_BIN" create --name="$id" --reason="termios keep $1: before its first start" "$r_dir" 2>&1); then
+        r_snapshot=$id
+        printf '%s: snapshot %s taken (undo the run with: termios snapshot restore %s)\n' "$PROG" "$id" "$id"
+        return 0
+    fi
+    out=$(printf '%s\n' "$out" | tail -n 1)
+    [ "$2" = require ] && die "snapshot failed: ${out:-no message}; $1 was not started"
+    warn "snapshot failed: ${out:-no message}; starting $1 anyway"
+}
+
 # The keep command itself.
 cmd_keep() {
-    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0
+    local name='' dir='' resume='' fresh=0 have_resume=0 have_cmd=0 snapshot=''
     while [ $# -gt 0 ]; do
         case $1 in
+            --snapshot) snapshot=try ;;
+            --snapshot=require) snapshot=require ;;
+            --snapshot=*) usage_error "--snapshot takes no value but require" ;;
             --dir) [ $# -ge 2 ] || usage_error "--dir needs a directory"; dir=$2; shift ;;
             --dir=*) dir=${1#--dir=} ;;
             --resume) [ $# -ge 2 ] || usage_error "--resume needs a command"; resume=$2; have_resume=1; shift ;;
@@ -255,12 +287,15 @@ cmd_keep() {
             printf '%s: %s was running %s in %s, last seen %s; starting it again\n' \
                 "$PROG" "$name" "$r_cmd" "$r_dir" "$when"
         fi
+        [ -z "$snapshot" ] || warn "no snapshot: --snapshot applies only when a command first starts"
         [ $have_resume = 0 ] && [ -z "$dir" ] || write_record "$name"
     else
         [ $have_cmd = 1 ] || die "nothing is kept as $name; start it with: $PROG $name -- COMMAND"
         local warm=0
         [ $record = 1 ] && warm=$r_warm
         r_dir=${dir:-$(pwd)} r_cmd=$given r_resume=$resume r_warm=$warm r_home=${HOME:-} r_path=${PATH:-}
+        r_snapshot=
+        [ -z "$snapshot" ] || take_snapshot "$name" "$snapshot"
         write_record "$name"
         rm -f "$STATE/$name.exit" 2>/dev/null
     fi
@@ -347,6 +382,8 @@ cmd_status() {
     fi
     [ $# = 1 ] || usage_error "status takes one name"
     need_name "$1"
+    read_record "$1" && [ -n "$r_snapshot" ] &&
+        printf '%s: snapshot %s was taken before its first start\n' "$1" "$r_snapshot"
     if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
         mark_seen "$1"
         exit 0
