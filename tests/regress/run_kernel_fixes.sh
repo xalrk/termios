@@ -144,6 +144,10 @@ check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 build regress_lock_wait
 LANES='native guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)'
 
+# A lock granted after another thread closed the descriptor is taken back.
+build regress_lock_close
+LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
+
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 
@@ -231,6 +235,19 @@ build regress_fd_close_race
 LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 
 # setfsuid and setfsgid return the previous id, quietly (tmux calls them).
+# listen() again on a listening socket, then close it and listen anew.
+build regress_listen_twice
+check regress_listen_twice 'listen-twice: 0 failure(s)'
+
+# shutdown() on a listener ends a blocked accept(), as on Linux; Darwin
+# leaves that to the emulator.
+build regress_accept_shutdown
+LANES='native guest guest-sigusr1-blocked' check regress_accept_shutdown 'accept-shutdown: 0 failure(s)'
+
+# Paths of PATH_MAX bytes or more fail; long thread names are cut.
+build regress_long_strings
+LANES='native guest guest-fakefs' check regress_long_strings 'long-strings: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 
@@ -286,6 +303,8 @@ host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
+host_check host_listen_twice listen-twice-ok
+host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'

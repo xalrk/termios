@@ -1,7 +1,8 @@
 // Waiting file locks: F_SETLKW (and flock without LOCK_NB) waits while
 // another process holds a conflicting lock, returns once it is released
 // (unlocked, or the holder exits), and fails with EINTR when a signal
-// arrives first. On AArch64 the emulator passed F_SETLKW as a non-blocking
+// arrives first. A signal whose handler has SA_RESTART, or a stop and
+// continue, does not end the wait: Linux restarts it. On AArch64 the emulator passed F_SETLKW as a non-blocking
 // request, so the wait failed at once with EAGAIN. Byte ranges away from
 // offset 0 check that struct flock is read with the AArch64 layout. OFD
 // locks are checked only where F_OFD_SETLK is supported.
@@ -206,6 +207,52 @@ static void wait_interrupted(const char *kind) {
     close(fd);
 }
 
+static volatile sig_atomic_t restart_handled;
+static void on_restart_alarm(int sig) { (void) sig; restart_handled++; }
+
+// A SA_RESTART handler runs during the wait, and the waiter is stopped and
+// continued: the wait goes on and succeeds once the lock is released.
+static void wait_restarted(const char *kind) {
+    char what[160];
+    int fd = open_file();
+    check(take(kind, fd, 0) == 0, "parent takes the lock");
+    int p[2];
+    if (pipe(p) != 0)
+        exit(1);
+    pid_t pid = fork();
+    if (pid == 0) {
+        failures = 0;
+        close(p[0]);
+        int cfd = open_file();
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_restart_alarm;
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGALRM, &sa, NULL);
+        struct itimerval it = {{0, 0}, {0, 150 * 1000}};
+        setitimer(ITIMER_REAL, &it, NULL);
+        ready(p[1]);
+        errno = 0;
+        int r = take(kind, cfd, 1);
+        int err = errno;
+        snprintf(what, sizeof(what), "%s: the wait restarts after a SA_RESTART handler and a stop (got %d, %s, %d handled)",
+            kind, r, r == 0 ? "ok" : strerror(err), (int) restart_handled);
+        check(r == 0 && restart_handled == 1, what);
+        _exit(failures);
+    }
+    close(p[1]);
+    await(p[0]);
+    sleep_ms(50);
+    kill(pid, SIGSTOP);
+    sleep_ms(50);
+    kill(pid, SIGCONT);
+    sleep_ms(HOLD_MS);
+    check(drop(kind, fd) == 0, "parent releases the lock");
+    finish(pid);
+    close(p[0]);
+    close(fd);
+}
+
 // A child holds the lock and exits without unlocking; the parent waits.
 static void wait_for_exit(const char *kind) {
     char what[160];
@@ -261,6 +308,7 @@ int main(void) {
         }
         wait_until_unlocked(kinds[i]);
         wait_interrupted(kinds[i]);
+        wait_restarted(kinds[i]);
         wait_for_exit(kinds[i]);
     }
     unlink(path);

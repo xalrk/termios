@@ -118,5 +118,9 @@ void poll_destroy(struct poll *poll);
 
 // for fd_close
 void poll_cleanup_fd(struct fd *fd);
+// The host descriptor behind fd was replaced by dup2 onto the same number:
+// the host dropped the registrations of the old open file, so make them again
+// on the new one, in every poll that holds fd.
+void poll_real_reattach(struct fd *fd);
 
 #endif

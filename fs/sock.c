@@ -12,6 +12,7 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/path.h"
+#include "fs/poll.h"
 #include "fs/real.h"
 #include "fs/sock.h"
 #include "debug.h"
@@ -847,6 +848,21 @@ static int sock_listen_unbound(struct fd *sock) {
     socklen_t len = sizeof(name);
     if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0)
         return 0; // listen reports the problem
+    struct net_policy_addr at;
+    uint16_t at_port;
+    if (sock_policy_dest(&name, len, &at, &at_port) && at_port != 0) {
+        // Bound with a port: to the wildcard address only when a connect
+        // failed after sock_listen_restore, or the bind came while net.listen
+        // was on. Listening there would reach every interface.
+        at = net_policy_normalize(at);
+        if (!net_policy_unspecified(&at))
+            return 0;
+        char text[INET6_ADDRSTRLEN + 8], what[INET6_ADDRSTRLEN + 16];
+        sock_format_addr(&name, text, sizeof(text));
+        snprintf(what, sizeof(what), "listen on %s", text);
+        sock_listen_refused(what);
+        return _EACCES;
+    }
     struct net_policy_addr asked = {.family = name.ss_family};
     if (name.ss_family == AF_INET) {
         if (((struct sockaddr_in *) &name)->sin_port != 0)
@@ -895,6 +911,12 @@ static const struct {
     {IPPROTO_IPV6, IPV6_V6ONLY}, {IPPROTO_IPV6, IPV6_TCLASS}, {IPPROTO_IPV6, IPV6_UNICAST_HOPS},
 };
 
+static bool sock_host_listening(int real_fd) {
+    int value = 0;
+    socklen_t len = sizeof(value);
+    return getsockopt(real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
+}
+
 // A TCP socket whose wildcard bind was narrowed to loopback and that now
 // connects to another host: an outgoing connection, which net.listen leaves
 // alone. A socket bound to loopback cannot reach other hosts, so a new host
@@ -923,8 +945,8 @@ static int sock_listen_restore(struct fd *sock) {
     }
     int status_flags = fcntl(sock->real_fd, F_GETFL);
     int fd_flags = fcntl(sock->real_fd, F_GETFD);
-    // The host descriptor keeps its number, which the guest's poll
-    // registrations name.
+    // The host descriptor keeps its number; the host drops poll and epoll
+    // registrations with the old open file, so they are made again.
     if (dup2(fresh, sock->real_fd) < 0) {
         int saved = errno;
         close(fresh);
@@ -936,6 +958,7 @@ static int sock_listen_restore(struct fd *sock) {
         fcntl(sock->real_fd, F_SETFL, status_flags);
     if (fd_flags >= 0)
         fcntl(sock->real_fd, F_SETFD, fd_flags);
+    poll_real_reattach(sock);
     if (name.ss_family == AF_INET) {
         ((struct sockaddr_in *) &name)->sin_addr.s_addr = htonl(INADDR_ANY);
     } else {
@@ -984,6 +1007,10 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     // A wildcard bind narrowed to loopback, then an outgoing connection.
     if (sock->socket.listen_narrowed && sock->socket.type == SOCK_STREAM_ &&
             !sock_dest_loopback(&sockaddr, sockaddr_len)) {
+        // A listener does not connect: Linux answers EISCONN (Darwin
+        // EOPNOTSUPP), and the listener and its queue stay.
+        if (sock_host_listening(sock->real_fd))
+            return _EISCONN;
         err = sock_listen_restore(sock);
         if (err < 0)
             return err;
@@ -1063,8 +1090,16 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
                 sockaddr_addr != 0 ? &sockaddr_len : NULL);
         sockrestart_end_listen_wait(sock);
     } while (sockrestart_should_restart_listen_wait() && errno == EINTR);
-    if (client < 0)
+    if (client < 0) {
+        // shutdown() took the listener away under this wait (sys_shutdown).
+        // Darwin may end the wait with an error of its own; Linux reports
+        // EINVAL.
+        int saved = errno;
+        if (saved != EINTR && saved != EAGAIN && saved != EWOULDBLOCK && !sock_host_listening(sock->real_fd))
+            return _EINVAL;
+        errno = saved;
         return errno_map();
+    }
 
     if (sockaddr_addr != 0) {
         int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
@@ -1611,11 +1646,58 @@ int_t sys_recv(fd_t sock_fd, addr_t buf, dword_t len, int_t flags) {
     return sys_recvfrom(sock_fd, buf, len, flags, 0, 0);
 }
 
+// shutdown(SHUT_RD or SHUT_RDWR) on a listening socket. Linux stops
+// listening, refuses new connections and ends every accept() waiting on it
+// with EINVAL; Darwin answers ENOTCONN and wakes nothing. So the listener is
+// replaced by a fresh socket of the same kind that does not listen (the
+// descriptor keeps its number), and the threads waiting in accept() or poll
+// are interrupted: they wait again on the fresh socket, which accept()
+// refuses with EINVAL. A later listen() needs a new bind, where Linux keeps
+// the old one.
+static int sock_shutdown_listener(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    int type = 0;
+    socklen_t type_len = sizeof(type);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0 ||
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0)
+        return errno_map();
+    int fresh = socket(name.ss_family, type, 0);
+    if (fresh < 0)
+        return errno_map();
+    int status_flags = fcntl(sock->real_fd, F_GETFL);
+    int fd_flags = fcntl(sock->real_fd, F_GETFD);
+    if (dup2(fresh, sock->real_fd) < 0) {
+        int saved = errno;
+        close(fresh);
+        errno = saved;
+        return errno_map();
+    }
+    close(fresh);
+    if (status_flags >= 0)
+        fcntl(sock->real_fd, F_SETFL, status_flags);
+    if (fd_flags >= 0)
+        fcntl(sock->real_fd, F_SETFD, fd_flags);
+    sock->socket.listen_narrowed = 0;
+    sockrestart_end_listen(sock);
+    poll_real_reattach(sock);
+    sockrestart_wake_listen_waiters();
+    return 0;
+}
+
 int_t sys_shutdown(fd_t sock_fd, dword_t how) {
     STRACE("shutdown(%d, %d)", sock_fd, how);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (how > 2)
+        return _EINVAL;
+    if (sock_host_listening(sock->real_fd)) {
+        // SHUT_WR alone leaves a listener as it is on Linux.
+        if (how == 1)
+            return 0;
+        return sock_shutdown_listener(sock);
+    }
     int err = shutdown(sock->real_fd, how);
     if (err < 0)
         return errno_map();
@@ -1647,22 +1729,30 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     // compatibility opt-in with netlink; honour the binding rather than silently
     // ignoring it. Darwin takes an interface index instead of a Linux name.
     if (level == SOL_SOCKET_ && option == 25 && ish_netlink_stub_enabled()) {
-        if (value_len > IF_NAMESIZE) return _EINVAL;
+        ret = _EINVAL;
+        if (value_len > IF_NAMESIZE)
+            goto out;
         char name[IF_NAMESIZE + 1] = {0};
-        memcpy(name, value, value_len);
+        if (value_len != 0)
+            memcpy(name, value, value_len);
 #ifdef __APPLE__
         unsigned index = name[0] ? if_nametoindex(name) : 0;
-        if (name[0] && !index) return _ENODEV;
+        ret = _ENODEV;
+        if (name[0] && !index)
+            goto out;
         int result;
+        ret = _EOPNOTSUPP;
         if (sock->socket.domain == AF_INET_)
             result = setsockopt(sock->real_fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index));
         else if (sock->socket.domain == AF_INET6_)
             result = setsockopt(sock->real_fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, sizeof(index));
-        else return _EOPNOTSUPP;
+        else
+            goto out;
 #else
         int result = setsockopt(sock->real_fd, SOL_SOCKET, SO_BINDTODEVICE, name, strlen(name) + 1);
 #endif
-        return result < 0 ? errno_map() : 0;
+        ret = result < 0 ? errno_map() : 0;
+        goto out;
     }
 
     // ICMP6_FILTER can only be set on real SOCK_RAW

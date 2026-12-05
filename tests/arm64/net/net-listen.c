@@ -4,7 +4,8 @@
 // listens without a bind end up on loopback and are reachable there and not
 // at the host's network address; binds to that address, a link-local address
 // or a multicast address fail with EACCES; a TCP socket bound to the wildcard
-// address still connects out; group joins are refused. "on" is the
+// address still connects out, keeping its epoll registrations, while one
+// that listens refuses to connect; group joins are refused. "on" is the
 // command-line runtime's default, where everything listens as before.
 // LAN-ADDRESS is one of the host's IPv4 addresses that is not loopback ("-"
 // when it has none); REMOTE-PORT a port the test script listens on there.
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -308,6 +310,54 @@ static void outgoing(void) {
     unsigned port = 0;
     const char *at = bound(s, &port);
     check("  local address is the LAN address", strcmp(at, lan) == 0, at);
+    close(s);
+    // Registered in epoll before connecting out: the registration stays when
+    // the narrowed socket is replaced.
+    s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLOUT, .data.fd = s};
+    check_errno("TCP bind 0.0.0.0:0, add to epoll, then connect out", bind_to(s, "0.0.0.0", 0), 0);
+    check("  epoll_ctl ADD", epoll_ctl(ep, EPOLL_CTL_ADD, s, &ev) == 0, NULL);
+    struct sockaddr_storage to;
+    socklen_t to_len = make_addr(&to, lan, remote_port);
+    int err = connect(s, (struct sockaddr *) &to, to_len) < 0 ? errno : 0;
+    check("  connect starts", err == 0 || err == EINPROGRESS, err ? strerror(err) : "success");
+    struct epoll_event got = {0};
+    int n = epoll_wait(ep, &got, 1, 2000);
+    snprintf(what, sizeof(what), "%d event(s), events %#x", n, n == 1 ? got.events : 0);
+    check("  epoll reports it writable", n == 1 && (got.events & EPOLLOUT) && got.data.fd == s, what);
+    err = 0;
+    len = sizeof(err);
+    getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len);
+    check_errno("  connected", err, 0);
+    close(ep);
+    close(s);
+    // A listener bound to the wildcard address does not connect out, and
+    // keeps listening.
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    check_errno("TCP bind 0.0.0.0:0, listen, then connect out", bind_to(s, "0.0.0.0", 0), 0);
+    check("  listen", listen(s, 4) == 0, NULL);
+    err = connect(s, (struct sockaddr *) &to, to_len) < 0 ? errno : 0;
+    check_errno("  connect fails with EISCONN", err, EISCONN);
+    port = 0;
+    bound(s, &port);
+    check_errno("  connect 127.0.0.1 to the listener", tcp_connect("127.0.0.1", port), 0);
+    close(s);
+    // A blocking connect out that fails leaves the socket bound to the
+    // wildcard address and able to listen (on Linux): it does not then listen
+    // there while net.listen is off. The port, taken from loopback, has no
+    // listener.
+    int t = socket(AF_INET, SOCK_STREAM, 0);
+    unsigned closed_port = 0;
+    bind_to(t, "127.0.0.1", 0);
+    bound(t, &closed_port);
+    close(t);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    check_errno("TCP bind 0.0.0.0:0, connect out to a closed port", bind_to(s, "0.0.0.0", 0), 0);
+    snprintf(what, sizeof(what), "  connect %s:%u is refused", lan, closed_port);
+    to_len = make_addr(&to, lan, closed_port);
+    check_errno(what, connect(s, (struct sockaddr *) &to, to_len) < 0 ? errno : 0, ECONNREFUSED);
+    check_errno("  then listen", listen(s, 4) < 0 ? errno : 0, off ? EACCES : 0);
     close(s);
     s = socket(AF_INET6, SOCK_STREAM, 0);
     char mapped[64];

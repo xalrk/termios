@@ -15,7 +15,10 @@ void sockrestart_begin_listen(struct fd *sock) {
     if (sock->ops != &socket_fdops)
         return;
     lock(&sockrestart_lock);
-    list_add(&listen_fds, &sock->sockrestart.listen);
+    // listen() may be called again on a socket that already listens: link
+    // it only once, or the list keeps pointing at it after it is freed.
+    if (list_null(&sock->sockrestart.listen))
+        list_add(&listen_fds, &sock->sockrestart.listen);
     unlock(&sockrestart_lock);
 }
 
@@ -60,6 +63,16 @@ bool sockrestart_should_restart_listen_wait() {
     current->sockrestart.punt = false;
     unlock(&sockrestart_lock);
     return punt;
+}
+
+void sockrestart_wake_listen_waiters() {
+    lock(&sockrestart_lock);
+    struct task *task;
+    list_for_each_entry(&listen_tasks, task, sockrestart.listen) {
+        task->sockrestart.punt = true;
+        pthread_kill(task->thread, SIGUSR1);
+    }
+    unlock(&sockrestart_lock);
 }
 
 struct saved_socket {

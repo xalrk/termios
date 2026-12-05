@@ -112,7 +112,8 @@ void tty_release(struct tty *tty) {
         struct tty_driver *driver = tty->driver;
         if (driver->ops->cleanup)
             driver->ops->cleanup(tty);
-        driver->ttys[tty->num] = NULL;
+        if (driver->ttys[tty->num] == tty)
+            driver->ttys[tty->num] = NULL;
         unlock(&tty->lock);
         cond_destroy(&tty->produced);
         free(tty);
@@ -188,8 +189,10 @@ static int tty_device_open(int major, int minor, struct fd *fd) {
         }
     } else {
         struct tty_driver *driver = tty_drivers[major];
-        // The console driver is not there until create_stdio runs.
-        if (driver == NULL)
+        // The console driver is not there until create_stdio runs. A pty
+        // master comes only from /dev/ptmx: a node made for one would take
+        // over the slot of a pty that is in use.
+        if (driver == NULL || major == TTY_PSEUDO_MASTER_MAJOR)
             return _ENXIO;
         tty = tty_get(driver, major, minor);
         if (IS_ERR(tty))

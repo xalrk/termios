@@ -339,6 +339,19 @@ void poll_cleanup_fd(struct fd *fd) {
     unlock(&fd->poll_lock);
 }
 
+void poll_real_reattach(struct fd *fd) {
+    lock(&fd->poll_lock);
+    struct poll_fd *poll_fd;
+    list_for_each_entry(&fd->poll_fds, poll_fd, polls) {
+        if (!poll_fd_is_real(poll_fd))
+            continue;
+        lock(&poll_fd->poll->lock);
+        poll_real_refresh(poll_fd->poll, fd);
+        unlock(&poll_fd->poll->lock);
+    }
+    unlock(&fd->poll_lock);
+}
+
 void poll_wakeup(struct fd *fd, int events) {
     struct poll_fd *poll_fd;
     lock(&fd->poll_lock);

@@ -27,10 +27,10 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
         case PR_GET_KEEPCAPS_:
             return 0;
         case PR_SET_NAME_: {
+            // Linux keeps the first 15 bytes of a longer name.
             char name[16];
-            if (user_read_string(arg2, name, sizeof(name) - 1))
+            if (user_read_string(arg2, name, sizeof(name)) == 1)
                 return _EFAULT;
-            name[sizeof(name) - 1] = '\0';
             STRACE("prctl(PR_SET_NAME, \"%s\")", name);
             lock(&current->general_lock);
             strcpy(current->comm, name);
