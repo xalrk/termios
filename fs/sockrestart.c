@@ -65,6 +65,16 @@ bool sockrestart_should_restart_listen_wait() {
     return punt;
 }
 
+void sockrestart_wake_listen_waiters() {
+    lock(&sockrestart_lock);
+    struct task *task;
+    list_for_each_entry(&listen_tasks, task, sockrestart.listen) {
+        task->sockrestart.punt = true;
+        pthread_kill(task->thread, SIGUSR1);
+    }
+    unlock(&sockrestart_lock);
+}
+
 struct saved_socket {
     struct fd *sock;
     int type;

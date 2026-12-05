@@ -23,6 +23,9 @@ void sockrestart_end_listen_wait(struct fd *sock);
 // Balance a snapshot even if poll members were removed during the host wait.
 void sockrestart_end_listen_wait_count(unsigned count);
 bool sockrestart_should_restart_listen_wait(void);
+// Interrupt every thread waiting on a listening socket so that it starts its
+// wait again (on whatever host socket the descriptor now names).
+void sockrestart_wake_listen_waiters(void);
 void sockrestart_on_suspend(void);
 void sockrestart_on_resume(void);
 

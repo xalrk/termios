@@ -235,6 +235,11 @@ LANES='native guest' check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 build regress_listen_twice
 check regress_listen_twice 'listen-twice: 0 failure(s)'
 
+# shutdown() on a listener ends a blocked accept(), as on Linux; Darwin
+# leaves that to the emulator.
+build regress_accept_shutdown
+LANES='native guest guest-sigusr1-blocked' check regress_accept_shutdown 'accept-shutdown: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 

@@ -12,6 +12,7 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/path.h"
+#include "fs/poll.h"
 #include "fs/real.h"
 #include "fs/sock.h"
 #include "debug.h"
@@ -1038,6 +1039,12 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     return err;
 }
 
+static bool sock_host_listening(int real_fd) {
+    int value = 0;
+    socklen_t len = sizeof(value);
+    return getsockopt(real_fd, SOL_SOCKET, SO_ACCEPTCONN, &value, &len) == 0 && value != 0;
+}
+
 int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
@@ -1063,8 +1070,16 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
                 sockaddr_addr != 0 ? &sockaddr_len : NULL);
         sockrestart_end_listen_wait(sock);
     } while (sockrestart_should_restart_listen_wait() && errno == EINTR);
-    if (client < 0)
+    if (client < 0) {
+        // shutdown() took the listener away under this wait (sys_shutdown).
+        // Darwin may end the wait with an error of its own; Linux reports
+        // EINVAL.
+        int saved = errno;
+        if (saved != EINTR && saved != EAGAIN && saved != EWOULDBLOCK && !sock_host_listening(sock->real_fd))
+            return _EINVAL;
+        errno = saved;
         return errno_map();
+    }
 
     if (sockaddr_addr != 0) {
         int err = sockaddr_write(sockaddr_addr, &sockaddr, sockaddr_buffer_len, &sockaddr_len);
@@ -1611,11 +1626,58 @@ int_t sys_recv(fd_t sock_fd, addr_t buf, dword_t len, int_t flags) {
     return sys_recvfrom(sock_fd, buf, len, flags, 0, 0);
 }
 
+// shutdown(SHUT_RD or SHUT_RDWR) on a listening socket. Linux stops
+// listening, refuses new connections and ends every accept() waiting on it
+// with EINVAL; Darwin answers ENOTCONN and wakes nothing. So the listener is
+// replaced by a fresh socket of the same kind that does not listen (the
+// descriptor keeps its number), and the threads waiting in accept() or poll
+// are interrupted: they wait again on the fresh socket, which accept()
+// refuses with EINVAL. A later listen() needs a new bind, where Linux keeps
+// the old one.
+static int sock_shutdown_listener(struct fd *sock) {
+    struct sockaddr_storage name;
+    socklen_t len = sizeof(name);
+    int type = 0;
+    socklen_t type_len = sizeof(type);
+    if (getsockname(sock->real_fd, (struct sockaddr *) &name, &len) < 0 ||
+            getsockopt(sock->real_fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0)
+        return errno_map();
+    int fresh = socket(name.ss_family, type, 0);
+    if (fresh < 0)
+        return errno_map();
+    int status_flags = fcntl(sock->real_fd, F_GETFL);
+    int fd_flags = fcntl(sock->real_fd, F_GETFD);
+    if (dup2(fresh, sock->real_fd) < 0) {
+        int saved = errno;
+        close(fresh);
+        errno = saved;
+        return errno_map();
+    }
+    close(fresh);
+    if (status_flags >= 0)
+        fcntl(sock->real_fd, F_SETFL, status_flags);
+    if (fd_flags >= 0)
+        fcntl(sock->real_fd, F_SETFD, fd_flags);
+    sock->socket.listen_narrowed = 0;
+    sockrestart_end_listen(sock);
+    poll_real_reattach(sock);
+    sockrestart_wake_listen_waiters();
+    return 0;
+}
+
 int_t sys_shutdown(fd_t sock_fd, dword_t how) {
     STRACE("shutdown(%d, %d)", sock_fd, how);
     struct fd *sock FD_REF = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (how > 2)
+        return _EINVAL;
+    if (sock_host_listening(sock->real_fd)) {
+        // SHUT_WR alone leaves a listener as it is on Linux.
+        if (how == 1)
+            return 0;
+        return sock_shutdown_listener(sock);
+    }
     int err = shutdown(sock->real_fd, how);
     if (err < 0)
         return errno_map();
