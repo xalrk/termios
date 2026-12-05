@@ -194,7 +194,9 @@ class Guest:
                            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return p.returncode, p.stdout.decode('utf-8', 'replace')
 
-    def boot(self):
+    def boot(self, attached=None):
+        """attached: a pattern the console shows when its login shell resumed
+        a kept program by itself (auto resume); it is detached first."""
         for f in os.listdir(CTL):
             if f.startswith(('req.', 'res.')):
                 os.unlink(os.path.join(CTL, f))
@@ -205,6 +207,12 @@ class Guest:
                             env={'ISH_BIND_MOUNTS': self.binds()})
         rc, out = self.x('echo agent-ready', 120)
         ok = 'agent-ready' in out
+        if ok and attached:
+            ok = self.console.expect(attached, STEP) is not None
+            if ok:
+                since = self.console.mark()
+                self.console.send(b'\x02d')
+                ok = self.console.expect(r'\[detached', 60, since) is not None
         if ok:
             # The login shell on the console, standing in for the app's terminal.
             self.console.send(f'export PATH={GUEST_PATH} HOME=/root TERM=xterm-256color PS1="con$ "\r')
@@ -284,16 +292,20 @@ def setup():
     with open(os.path.join(CTL, 'termios'), 'wb') as f:
         f.write(subprocess.run([exe], check=True, stdout=subprocess.PIPE).stdout)
     overlay = '/mnt/repo/app/RootfsPatch.bundle/files/usr/local/bin/termios-keep'
+    profile = '/mnt/repo/app/RootfsPatch.bundle/files/etc/profile.d/termios-setup.sh'
     script = (
         "command -v tmux >/dev/null || { "
         f"echo 'nameserver {ns}' > /etc/resolv.conf && apk update >/dev/null && apk add --no-progress tmux; }} && "
         f"install -m 755 {overlay} /usr/local/bin/termios-keep && "
+        f"install -m 644 {profile} /etc/profile.d/termios-setup.sh && "
         "install -m 755 /mnt/ctl/termios /usr/local/bin/termios && "
         "install -m 755 /mnt/ctl/slowprog /usr/local/bin/slowprog && "
         # Alpine's inittab without the gettys (no /dev/ttyN here), plus the
-        # test agent and a login shell on the console.
+        # test agent and a login shell on the console, with HOME set as the
+        # app's login sets it.
         "grep -v getty /etc/inittab > /tmp/inittab && "
-        "printf '%s\\n' '::once:/usr/bin/setsid /bin/sh /mnt/ctl/agent.sh' '::respawn:-/bin/sh' >> /tmp/inittab && "
+        "printf '%s\\n' '::once:/usr/bin/setsid /bin/sh /mnt/ctl/agent.sh' "
+        "'::respawn:/usr/bin/env HOME=/root /bin/sh -l' >> /tmp/inittab && "
         "cp /tmp/inittab /etc/inittab && mkdir -p /root/proj && "
         "rm -rf /root/.local/state/termios/keep && tmux -V && cat /etc/inittab")
     rc, out = G.once(script)
@@ -308,6 +320,17 @@ def phase_first_run():
         return False
     rc, out = G.x('termios keep status demo; echo rc=$?')
     record('status.unknown', 'rc=2' in out, out)
+    # Nothing kept: no hint, no output, no tmux server, and fast.
+    record('hint.none-without-records', 'kept:' not in G.console.text(), G.console.text()[-300:])
+    rc, out = G.x('termios keep status --brief; echo rc=$?; tmux -L termios-keep ls 2>&1; '
+                  'time sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do termios keep status --brief; done" 2>&1; '
+                  'time sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do termios-keep status --brief; done" 2>&1')
+    times = [int(m) * 60 + float(sec) for m, sec in re.findall(r'real\s+(\d+)m\s*([\d.]+)s', out)]
+    record('brief.none', out.startswith('rc=0') and 'no server running' in out, out)
+    record('brief.none-time', 'info' if len(times) == 2 else 'fails',
+           f'{times[0] / 10:.3f} s per termios keep status --brief, {times[1] / 10:.3f} s per termios-keep '
+           'status --brief, with nothing kept' if len(times) == 2 else out)
+    record('brief.none-under-0.1s', len(times) == 2 and times[0] / 10 < 0.1, out)
     G.console.send('cd /root/proj\r')
     cold = con_run("termios keep demo --resume 'slowprog --continue' -- slowprog", r'ready>')
     record('cold-start', 'info' if cold else 'fails',
@@ -382,6 +405,13 @@ def phase_restart():
         return False
     rc, out = G.x('termios keep status demo; echo rc=$?; termios keep list')
     record('after-restart.stopped', 'rc=1' in out and re.search(r'demo\s+stopped\s', out) is not None, out)
+    hint = 'kept: demo was stopped (/root/proj). Resume with: termios keep demo'
+    console = G.console.text()
+    record('hint.first-shell', console.count(hint) == 1, console[-400:])
+    rc, out = G.x('termios keep status --brief; echo rc=$?')
+    record('brief.stopped', out == hint + '\nrc=0\n', out)
+    rc, out = G.x('env HOME=/root sh -il -c "echo second-shell" < /dev/null 2>&1')
+    record('hint.only-once', 'second-shell' in out and 'kept:' not in out, out)
     G.console.send('cd /\r')
     since = G.console.mark()
     secs = con_run('termios keep demo', r'ready>')
@@ -395,6 +425,8 @@ def phase_restart():
     G.console.send('after-restart\r')
     record('after-restart.input', G.console.expect(r'got: after-restart', 60, since) is not None, '')
     detach()
+    rc, out = G.x('termios keep status --brief; echo rc=$?')
+    record('brief.running', out == 'rc=0\n', out)
 
     rc, out = G.x('termios keep demo --fresh -- slowprog; echo rc=$?')
     record('fresh.refused-while-running', 'rc=1' in out and 'stop it first' in out, out)
@@ -408,6 +440,23 @@ def phase_restart():
            text[-300:])
     detach()
     return True
+
+
+def phase_auto():
+    """Auto resume: the console's login shell resumes the only stopped program."""
+    rc, out = G.x('termios keep auto on; termios keep auto status')
+    record('auto.on', 'auto resume: on' in out, out)
+    G.kill()
+    ok, secs = G.boot(attached=r'CONTINUED-LAST-SESSION')
+    text = G.console.text()
+    record('auto.resumed-in-first-shell', ok and 'auto resume is on, so resuming demo' in text and
+           text.count('kept: demo was stopped') == 1, text[-500:])
+    rc, out = G.x('termios keep status demo; echo rc=$?; env HOME=/root sh -il -c "echo second-shell" '
+                  '< /dev/null 2>&1')
+    record('auto.only-first-shell', 'rc=0' in out and 'resuming' not in out and 'kept:' not in out, out)
+    rc, out = G.x('termios keep auto off; termios keep auto')
+    record('auto.off', 'auto resume: off' in out, out)
+    return ok
 
 
 def phase_warm():
@@ -458,7 +507,7 @@ def main():
     if not setup():
         return 1
     try:
-        for phase in (phase_first_run, phase_restart, phase_warm, phase_records):
+        for phase in (phase_first_run, phase_restart, phase_auto, phase_warm, phase_records):
             log(f'phase {phase.__name__}')
             try:
                 if phase() is False:

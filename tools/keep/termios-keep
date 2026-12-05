@@ -12,6 +12,12 @@ TMUX_BIN=${TERMIOS_KEEP_TMUX:-tmux}
 SOCKET=${TERMIOS_KEEP_SOCKET:-termios-keep}
 STATE=${TERMIOS_KEEP_DIR:-${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep}
 INITTAB=${TERMIOS_KEEP_INITTAB:-/etc/inittab}
+# With nothing kept, "status --brief" and the login hint (_login) end here,
+# before the rest of the script is read and without running tmux.
+if [ "${1:-}" = _login ] || { [ "${1:-}" = status ] && [ "${2:-}" = --brief ] && [ $# = 2 ]; }; then
+    for first in "$STATE"/*.conf; do break; done
+    [ -e "$first" ] || exit 0
+fi
 case $0 in
     /*) SELF=$0 ;;
     */*) SELF=$(pwd)/$0 ;;
@@ -31,10 +37,14 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [-- COMMAND...]
                             given; --fresh ignores the record
        $PROG list           kept programs: state, directory, last seen
        $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown
+       $PROG status --brief one line per kept program that was stopped
        $PROG stop NAME      end NAME; the record stays
        $PROG forget NAME    remove the record of a program that is not running
        $PROG warm NAME on|off
                             start NAME, detached, whenever the guest starts
+       $PROG auto on|off|status
+                            resume the only stopped program in the first
+                            terminal after it stopped (default: off)
        $PROG help
 
 Detach with Ctrl-B then D; the program keeps running. Names use letters,
@@ -48,7 +58,7 @@ usage_error() { warn "$*"; printf 'Run "%s help" for usage.\n' "$PROG" >&2; exit
 
 valid_name() {
     case $1 in
-        ''|-*|_*|*[!A-Za-z0-9_-]*|list|ls|status|stop|forget|warm|help) return 1 ;;
+        ''|-*|_*|*[!A-Za-z0-9_-]*|list|ls|status|stop|forget|warm|auto|help) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
 }
@@ -156,7 +166,8 @@ attach() {
 # start NAME SHELL-COMMAND: a detached session in r_dir running the command
 # through this script (_run), which records how the program ends.
 start() {
-    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" 2>/dev/null
+    # Started again: the next stop is worth a new login hint.
+    rm -f "$STATE/$1.exit" "$STATE/$1.stopping" "$STATE/.hinted" 2>/dev/null
     [ -d "$r_dir" ] || die "directory $r_dir does not exist"
     # A trailing space: tmux takes an argument ending in ';' as a separator.
     t new-session -d -s "$1" -c "$r_dir" -- "$SELF" _run "$1" "$2 " ||
@@ -309,7 +320,31 @@ cmd_list() {
     [ $any = 1 ] || echo "Nothing is kept."
 }
 
+# brief: "kept: NAME was stopped (DIR). Resume with: termios keep NAME" for
+# each record whose program is not running and did not end by itself. Starts
+# no tmux server; runs tmux only when there is a record.
+brief() {
+    local f n running=' ' asked=0
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" && [ ! -e "$STATE/$n.exit" ] && read_record "$n" || continue
+        if [ $asked = 0 ] && command -v "$TMUX_BIN" >/dev/null 2>&1; then
+            running=" $(t list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')"
+        fi
+        asked=1
+        case $running in *" $n "*) continue ;; esac
+        printf 'kept: %s was stopped (%s). Resume with: %s %s\n' "$n" "$r_dir" "$PROG" "$n"
+    done
+}
+
 cmd_status() {
+    if [ "${1:-}" = --brief ]; then
+        [ $# = 1 ] || usage_error "status --brief takes no name"
+        brief
+        exit 0
+    fi
     [ $# = 1 ] || usage_error "status takes one name"
     need_name "$1"
     if command -v "$TMUX_BIN" >/dev/null 2>&1 && alive "$1"; then
@@ -401,6 +436,44 @@ cmd_warm() {
     esac
 }
 
+auto_on() { [ -e "$STATE/auto-resume" ]; }
+
+cmd_auto() {
+    case ${1:-status} in
+        on) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            ensure_state && touch_file "$STATE/auto-resume" && [ -e "$STATE/auto-resume" ] ||
+                die "cannot write to $STATE"
+            echo "Auto resume is on: the first terminal after a stop resumes the only stopped program." ;;
+        off) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            rm -f "$STATE/auto-resume" 2>/dev/null
+            ! auto_on || die "cannot remove $STATE/auto-resume"
+            echo "Auto resume is off." ;;
+        status) [ $# -le 1 ] || usage_error "auto takes on, off or status"
+            auto_on && echo "auto resume: on" || echo "auto resume: off" ;;
+        *) usage_error "auto takes on, off or status" ;;
+    esac
+}
+
+# _login: from the shell profile, in interactive login shells only. Prints
+# the brief status once after kept programs stopped (until one starts again).
+# With auto resume on and exactly one program stopped, resumes it, but only on
+# a terminal and not over SSH.
+cmd_login() {
+    [ -e "$STATE/.hinted" ] && exit 0
+    local lines n
+    lines=$(brief)
+    [ -n "$lines" ] || exit 0
+    touch_file "$STATE/.hinted"
+    printf '%s\n' "$lines"
+    auto_on || exit 0
+    case $lines in *"$NL"*) exit 0 ;; esac
+    [ -t 0 ] && [ -t 1 ] && [ -z "${SSH_CONNECTION:-}" ] || exit 0
+    n=${lines#kept: }
+    n=${n%% *}
+    printf '%s: auto resume is on, so resuming %s (turn it off with: %s auto off)\n' "$PROG" "$n" "$PROG"
+    cmd_keep "$n"
+}
+
 # _boot: from /etc/inittab at guest start. Starts each warm program that is
 # not running, detached, as termios keep NAME would.
 cmd_boot() {
@@ -437,8 +510,10 @@ case $1 in
     stop) shift; cmd_stop "$@" ;;
     forget) shift; cmd_forget "$@" ;;
     warm) shift; cmd_warm "$@" ;;
+    auto) shift; cmd_auto "$@" ;;
     help|-h|--help) usage ;;
     _run) shift; [ $# = 2 ] || exit 2; cmd_run "$@" ;;
     _boot) shift; cmd_boot "$@" ;;
+    _login) shift; [ $# = 0 ] || exit 2; cmd_login ;;
     *) cmd_keep "$@" ;;
 esac
