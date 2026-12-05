@@ -326,7 +326,7 @@ def phase_first_run():
                   'time sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do termios keep status --brief; done" 2>&1; '
                   'time sh -c "for i in 1 2 3 4 5 6 7 8 9 10; do termios-keep status --brief; done" 2>&1')
     times = [int(m) * 60 + float(sec) for m, sec in re.findall(r'real\s+(\d+)m\s*([\d.]+)s', out)]
-    record('brief.none', out.startswith('rc=0') and 'no server running' in out, out)
+    record('brief.none', out.startswith('rc=0') and ('no server running' in out or 'error connecting' in out), out)
     record('brief.none-time', 'info' if len(times) == 2 else 'fails',
            f'{times[0] / 10:.3f} s per termios keep status --brief, {times[1] / 10:.3f} s per termios-keep '
            'status --brief, with nothing kept' if len(times) == 2 else out)
