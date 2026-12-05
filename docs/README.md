@@ -24,6 +24,8 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [FILES.md](FILES.md) | The shared folder, mounting folders from the Files app, `termios files`, `mounts`, `export` and `quicklook`, and the Inbox. |
 | [SHORTCUTS.md](SHORTCUTS.md) | Shortcuts in both directions: `termios shortcut`, and the Run Command, Run Script File and Open Terminal with Command actions. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, the event log, notifications that ask, memory and scheduled launches. |
+| [KEEP.md](KEEP.md) | Kept programs: `termios keep` returns to a running program at once and resumes it after the app was stopped. |
+| [INBOUND_ACCESS.md](INBOUND_ACCESS.md) | Logging in from another computer: `termios sshd`, shared sessions with `termios session`, tmux, screen and mosh. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | The permission policy for Linux programs: capabilities, prompts, Keychain storage, safe mode and `termios permissions`. |
 | [TERMUX_COMPAT.md](TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux: what works, what differs, what iOS does not allow. |
 | [SELFTEST.md](SELFTEST.md) | `termios selftest`: the on-device self-test, its guided checks and its report format. |
@@ -53,6 +55,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [ARCHITECTURE.md](ARCHITECTURE.md) | ARM64 decoder, gadget interpreter, memory model, userspace kernel and host boundaries. |
 | [NATIVE_OFFLOAD.md](NATIVE_OFFLOAD.md) | Startup registration, legacy/cooperative ownership, guest VFS, cancellation, restricted TCP and test-only local-copy contracts. |
 | [FSNOTIFY.md](FSNOTIFY.md) | File-change notification: the guest inotify implementation, its watch model, limits and host-watch backend. |
+| [FUSE.md](FUSE.md) | FUSE in the emulated kernel: `/dev/fuse`, the `fuse` filesystem type, and running `sshfs` and `rclone mount`. |
 | [HOST_BUS.md](HOST_BUS.md) | The host bus: a guest-to-app message channel at `/dev/termios-bus`, its protocol, policy and client tool. |
 | [MEMORY_ADMISSION.md](MEMORY_ADMISSION.md) | Portable default-off admission, conservative backing debt, Linux sampling and deferred Darwin contract. |
 | [NETLINK_TAILSCALE.md](NETLINK_TAILSCALE.md) | Opt-in read-only interface discovery in the Linux command-line build, an isolated Tailscale probe and networking limits. |
