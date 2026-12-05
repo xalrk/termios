@@ -105,6 +105,20 @@ background (including when the phone locks) or when it has not been used for
 standing use is still allowed, such as the host bus clipboard notices, does
 not count as a use. The prompt says this next to the button.
 
+"Deny for Now" on the prompt refuses that capability and target for every
+guest program without a prompt, by the same rule: until Termios goes to the
+background or 15 minutes pass with no request for it (each refused request
+starts the 15 minutes again, so a program that keeps asking keeps the hold).
+A refused request gets the usual denial status (2) at once. The activity list
+shows the answer and the first refused request of each hold, not every one.
+The hold changes no stored level, is never offered or applied at `always`,
+ends at the first allowed use (after the level was raised to `always`, for
+example), and ends with **Forget Session Permissions**. No guest command sets
+or clears it. Plain "Deny" keeps the 30-second cooldown described below. Host
+bus requests, the SSH agent's signing prompt included, get the same choice,
+and the hold covers every program behind the bus (`GUEST_REASON_HELD` in
+`app/GuestPolicyCore.h`).
+
 | Capability | Coarse name | Default | Other levels | Allow-list | Notes |
 |---|---|---|---|---|---|
 | `info` | `info` | always | off | | Stays on in safe mode. |
@@ -279,8 +293,9 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   `\u{202E}`; runs of spaces show as one) and long text is cut in the middle.
 - **Opaque.** The backdrop hides the terminal, so nothing a program prints can
   sit next to the card and read as part of it.
-- **Buttons.** Deny, Allow Once and, where offered, Allow All Programs for Now
-  (with a note that it covers every program and how long it lasts);
+- **Buttons.** Deny, Deny for Now (below `always`), Allow Once and, where
+  offered, Allow All Programs for Now (each "for Now" button with a note that
+  it covers every program and how long it lasts);
   side by side in compact height, so they never push the target out of view.
   Return and Escape mean Deny, from 600 ms after the prompt appears, so typing
   that was under way does not deny by accident; Return never means Allow.

@@ -40,7 +40,7 @@ static NSString *escaped(const char *text, size_t limit) {
 @interface GuestConsentRequest : NSObject
 @property (nonatomic) enum guest_capability capability;
 @property (nonatomic) NSString *target, *detail, *process;
-@property (nonatomic) BOOL offerSession, needsAuth, idn, insecure, test;
+@property (nonatomic) BOOL offerSession, offerHold, needsAuth, idn, insecure, test;
 // Set while the user authenticates after Allow, so the timeout waits.
 @property (atomic) BOOL authenticating;
 @end
@@ -89,6 +89,7 @@ static NSString *escaped(const char *text, size_t limit) {
     void (^_completion)(enum guest_answer);
     NSArray<UIButton *> *_allowButtons;
     UIButton *_denyButton;
+    UIButton *_holdButton; // "Deny for Now", or nil
     UIView *_card;
     UIScrollView *_scroll;
     UIStackView *_buttons;
@@ -198,6 +199,10 @@ static NSString *target_kind(enum guest_capability capability) {
         [notes addObject:[NSString stringWithFormat:@"\u201CAllow All Programs for Now\u201D lets every Linux "
                 "program do this without asking, not only this one, until Termios goes to the background or "
                 "%d minutes pass without it being used.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
+    if (_request.offerHold)
+        [notes addObject:[NSString stringWithFormat:@"\u201CDeny for Now\u201D refuses this for every Linux "
+                "program without asking until Termios goes to the background or %d minutes pass without a "
+                "request for it. Settings stay as they are.", (int) (GUEST_SESSION_IDLE_SECONDS / 60)]];
     for (NSString *note in notes)
         [content addArrangedSubview:make_label([@"\u26A0\uFE0E " stringByAppendingString:note],
                 bold_font(UIFontTextStyleFootnote), UIColor.labelColor)];
@@ -232,7 +237,13 @@ static NSString *target_kind(enum guest_capability capability) {
     if (_request.offerSession)
         [allow addObject:[self buttonWithTitle:@"Allow All Programs for Now" action:@selector(allowSessionTapped) bold:NO]];
     _allowButtons = allow;
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:[@[_denyButton] arrayByAddingObjectsFromArray:allow]];
+    NSMutableArray<UIButton *> *all = [NSMutableArray arrayWithObject:_denyButton];
+    if (_request.offerHold) {
+        _holdButton = [self buttonWithTitle:@"Deny for Now" action:@selector(holdTapped) bold:NO];
+        [all addObject:_holdButton];
+    }
+    [all addObjectsFromArray:allow];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:all];
     buttons.spacing = 4;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
@@ -377,6 +388,7 @@ static NSString *target_kind(enum guest_capability capability) {
     _done = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
+    _holdButton.enabled = NO;
     void (^completion)(enum guest_answer) = _completion;
     _completion = nil;
     if (completion != nil)
@@ -394,6 +406,11 @@ static NSString *target_kind(enum guest_capability capability) {
         [self finish:GUEST_ANSWER_DENY];
 }
 
+- (void)holdTapped {
+    if (!_request.authenticating)
+        [self finish:GUEST_ANSWER_HOLD];
+}
+
 - (void)allow:(enum guest_answer)answer {
     if (_done || _request.authenticating)
         return;
@@ -406,6 +423,7 @@ static NSString *target_kind(enum guest_capability capability) {
     _request.authenticating = YES;
     [self setAllowEnabled:NO];
     _denyButton.enabled = NO;
+    _holdButton.enabled = NO;
     NSString *what = @(guest_capability_get(_request.capability)->title);
     if (_request.target.length > 0)
         what = [what stringByAppendingFormat:@": %@", _request.target];
@@ -536,6 +554,7 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     request.detail = detail_text(prompt);
     request.process = escaped(prompt->process, CONSENT_PROCESS_CHARS);
     request.offerSession = prompt->offer_session;
+    request.offerHold = prompt->offer_hold;
     request.needsAuth = prompt->needs_auth;
     request.idn = prompt->idn;
     request.insecure = prompt->insecure;

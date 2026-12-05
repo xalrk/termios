@@ -227,6 +227,7 @@ static const char *const reason_texts[GUEST_REASON_COUNT] = {
     [GUEST_REASON_DIALOG_BUSY] = "another dialog is open",
     [GUEST_REASON_DIALOG_BACKOFF] = "too many dialogs were cancelled",
     [GUEST_REASON_INVALID] = "not a valid target",
+    [GUEST_REASON_HELD] = "denied for now by the user",
 };
 
 static const char *const answer_texts[] = {
@@ -237,6 +238,7 @@ static const char *const answer_texts[] = {
     [GUEST_ANSWER_UNAVAILABLE] = "Termios is not in the foreground",
     [GUEST_ANSWER_CANCELLED] = "the command was cancelled",
     [GUEST_ANSWER_AUTH_FAILED] = "authentication failed",
+    [GUEST_ANSWER_HOLD] = "denied for now by the user",
 };
 
 #define PROMPT_RATE (1.0 / 10.0)
@@ -277,7 +279,7 @@ const char *guest_reason_text(enum guest_reason reason) {
 }
 
 const char *guest_answer_text(enum guest_answer answer) {
-    return (unsigned) answer <= GUEST_ANSWER_AUTH_FAILED ? answer_texts[answer] : "denied";
+    return (unsigned) answer <= GUEST_ANSWER_HOLD ? answer_texts[answer] : "denied";
 }
 
 // --- Policy ---
@@ -508,23 +510,68 @@ static bool grant_live(const struct guest_session_grant *grant, double now) {
 
 bool guest_session_has_grant(const struct guest_session *session, enum guest_capability capability,
         const char *key, double now) {
-    return grant_live(grant_find(session, capability, key), now);
+    const struct guest_session_grant *grant = grant_find(session, capability, key);
+    return grant_live(grant, now) && !grant->hold;
 }
 
-void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
-        double now, bool lasting) {
-    if (strlen(key) >= GUEST_POLICY_KEY_MAX)
-        return;
+bool guest_session_has_hold(const struct guest_session *session, enum guest_capability capability,
+        const char *key, double now) {
+    const struct guest_session_grant *grant = grant_find(session, capability, key);
+    return grant_live(grant, now) && grant->hold;
+}
+
+bool guest_session_hold_refused(struct guest_session *session, enum guest_capability capability,
+        const char *key, double now) {
+    struct guest_session_grant *grant = grant_find(session, capability, key);
+    if (!grant_live(grant, now) || !grant->hold)
+        return false;
+    grant->last_used = now;
+    bool first = !grant->hold_logged;
+    grant->hold_logged = true;
+    return first;
+}
+
+static void grant_remove(struct guest_session *session, struct guest_session_grant *grant) {
+    unsigned index = (unsigned) (grant - session->grants);
+    session->grant_count--;
+    memmove(grant, grant + 1, (session->grant_count - index) * sizeof(*grant));
+    memset(&session->grants[session->grant_count], 0, sizeof(*grant));
+    session->grant_next = 0;
+}
+
+static struct guest_session_grant *grant_slot(struct guest_session *session, enum guest_capability capability,
+        const char *key) {
     struct guest_session_grant *grant = grant_find(session, capability, key);
     if (grant == NULL && session->grant_count < GUEST_SESSION_GRANTS) {
         grant = &session->grants[session->grant_count++];
     } else if (grant == NULL) {
         grant = &session->grants[session->grant_next];
         session->grant_next = (session->grant_next + 1) % GUEST_SESSION_GRANTS;
+        memset(grant, 0, sizeof(*grant));
     }
     grant->capability = (uint8_t) capability;
-    grant->lasting = grant->lasting || lasting;
     strcpy(grant->key, key);
+    return grant;
+}
+
+void guest_session_add_grant(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now, bool lasting) {
+    if (strlen(key) >= GUEST_POLICY_KEY_MAX)
+        return;
+    struct guest_session_grant *grant = grant_slot(session, capability, key);
+    grant->lasting = (grant->lasting && !grant->hold) || lasting;
+    grant->hold = grant->hold_logged = false;
+    grant->last_used = now;
+}
+
+static void hold_add(struct guest_session *session, enum guest_capability capability, const char *key,
+        double now) {
+    if (strlen(key) >= GUEST_POLICY_KEY_MAX)
+        return;
+    struct guest_session_grant *grant = grant_slot(session, capability, key);
+    grant->lasting = false;
+    grant->hold = true;
+    grant->hold_logged = false;
     grant->last_used = now;
 }
 
@@ -664,6 +711,9 @@ struct guest_decision guest_policy_decide_for(const struct guest_policy *policy,
         decision.needs_auth = false;
         return decision;
     }
+    // A hold refuses every program, whatever its requester; never at ALWAYS.
+    if (level != GUEST_LEVEL_ALWAYS && guest_session_has_hold(session, capability, key, now))
+        return verdict(GUEST_VERDICT_DENY, GUEST_REASON_HELD);
     if (cooling_down(session, capability, key, requester, now))
         return verdict(GUEST_VERDICT_DENY, GUEST_REASON_COOLDOWN);
     double prompt_rate;
@@ -678,6 +728,7 @@ struct guest_decision guest_policy_decide_for(const struct guest_policy *policy,
     // A session grant is only honoured at the session level, so only then
     // is it offered.
     decision.offer_session = info->offer_session && level == GUEST_LEVEL_SESSION;
+    decision.offer_hold = level != GUEST_LEVEL_ALWAYS;
     return decision;
 }
 
@@ -707,6 +758,9 @@ void guest_session_record_for(struct guest_session *session, enum guest_capabili
         bucket_take(&session->backstop, GUEST_BACKSTOP_PROMPT_RATE, GUEST_BACKSTOP_PROMPT_BURST, now);
     }
     if (allowed) {
+        struct guest_session_grant *held = grant_find(session, capability, key);
+        if (held != NULL && held->hold)
+            grant_remove(session, held);
         if (info->rate > 0)
             bucket_take(&session->buckets[capability], info->rate, info->burst, now);
         if (prompted && answer == GUEST_ANSWER_SESSION && info->offer_session) {
@@ -716,6 +770,10 @@ void guest_session_record_for(struct guest_session *session, enum guest_capabili
             if (grant_live(grant, now))
                 grant->last_used = now;
         }
+        return;
+    }
+    if (prompted && answer == GUEST_ANSWER_HOLD) {
+        hold_add(session, capability, key, now);
         return;
     }
     if (prompted && (answer == GUEST_ANSWER_DENY || answer == GUEST_ANSWER_TIMEOUT ||
