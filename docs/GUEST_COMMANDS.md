@@ -127,7 +127,7 @@ Offer a file to another app. See [the termios open-in section](guest-commands/li
 
 ## termios dialog
 
-Ask with an alert (confirm|input|choose). See [the termios dialog section](guest-commands/dialogs.md#termios-dialog).
+Ask with an alert (confirm|input|choose) or a sheet (checkbox|date|time|counter). See [the termios dialog section](guest-commands/dialogs.md#termios-dialog).
 
 ## termios say
 
@@ -180,6 +180,14 @@ Scan a document with the camera into a PDF. See [the termios scan section](guest
 ## termios record, termios listen, termios voices
 
 `record`: record from the microphone to a file; `listen`: transcribe speech from the microphone or an audio file; `voices`: list the speech voices. See [the termios record section](guest-commands/media.md#termios-record-termios-listen-termios-voices).
+
+## termios media
+
+Play an audio file from the guest: `play`, `pause`, `resume`, `stop`, `info`. See [the termios media section](guest-commands/media.md#termios-media).
+
+## termios midi
+
+List MIDI instruments, watch incoming messages and send notes or raw bytes. See [the termios midi section](guest-commands/media.md#termios-midi).
 
 ## termios torch, termios brightness, termios audio
 
