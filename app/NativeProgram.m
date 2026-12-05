@@ -43,6 +43,7 @@
 #include "NativeProgram.h"
 #include "NativeRebind.h"
 #include "NativeContain.h"
+#include "NativeTurn.h"
 #import "GuestPure.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
@@ -57,12 +58,12 @@
 #define NATIVE_EXIT_BUSY 125
 #define NATIVE_EXIT_CANNOT_RUN 126
 #define NATIVE_CANCEL_POLL_NS 100000000L
-// A command started while another native program runs waits for it. When
-// the guest has its own program of the same name, the command runs that
-// instead once the running program's output has waited this long for its
-// reader, or it has waited this long for its input (the two may be joined
-// by a pipe, each waiting for the other), or the wait has taken
-// NATIVE_WAIT_LIMIT_MS in all.
+// A command started while another native program runs waits for it, until
+// the running program's output has waited this long for its reader, or it
+// has waited this long for its input (the two may be joined by a pipe, each
+// waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all.
+// Then a command the guest also has as its own program runs that instead,
+// and any other ends with NATIVE_EXIT_BUSY and a message.
 #define NATIVE_STALL_MS 300
 #define NATIVE_WAIT_LIMIT_MS 60000
 
@@ -152,7 +153,8 @@ static unsigned command_count;
 
 static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
-static bool program_running;
+// Under run_lock. Tasks are told apart by their guest task (current).
+static struct native_turn turn;
 static struct native_run *latest_run;
 static __thread struct native_run *entry_thread_run;
 // Since when (monotonic ms) the running program waits in a read of its
@@ -199,7 +201,7 @@ static void *reap_entry_thread(void *arg) {
     struct native_run *run = arg;
     pthread_join(run->thread, NULL);
     pthread_mutex_lock(&run_lock);
-    program_running = false;
+    native_turn_end(&turn);
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
     NSLog(@"native program %s: the run's thread has ended; the next run may start", run->program->name);
@@ -231,7 +233,7 @@ static void release_abandoned(struct native_run *run) {
     pthread_mutex_lock(&run_lock);
     run->program->abandoned = false;
     if (!reaped)
-        program_running = false; // no joiner: pass the turn as the thread leaves
+        native_turn_end(&turn); // no joiner: pass the turn as the thread leaves
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
     if (!reaped)
@@ -1569,25 +1571,26 @@ static bool guest_has_own(const struct native_program *program) {
     return false;
 }
 
-// Waits, with run_lock held, until no native program runs. Returns 0, or the
-// guest signal that cancelled the wait, or -1 when the guest's own program
-// should run instead (only with fallback: see NATIVE_STALL_MS).
-static int wait_for_turn(bool fallback) {
+// Waits, with run_lock held, until the turn is free for this task (no run,
+// and no other command's reservation in force). Returns 0, or the guest
+// signal that cancelled the wait, or -1 when waiting looks like a deadlock
+// or has lasted too long (see NATIVE_STALL_MS). The predicate is checked
+// again after every wake-up; nothing is handed to a waiter, so one that
+// gives up takes nothing with it.
+static int wait_for_turn(void) {
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     long long start = now_ms();
     int result = 0;
-    while (program_running) {
+    while (!native_turn_free_for(&turn, current, now_ms())) {
         if (cancellable && (result = native_cancel_signal(&cancel)) != 0)
             break;
-        if (fallback) {
-            long long reading = atomic_load(&stdin_wait_since);
-            if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
-                    (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
-                    now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
-                result = -1;
-                break;
-            }
+        long long reading = atomic_load(&stdin_wait_since);
+        if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
+                (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
+                now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
+            result = -1;
+            break;
         }
         struct timespec deadline;
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -1608,21 +1611,26 @@ static int wait_for_turn(bool fallback) {
     return result;
 }
 
-// Before exec commits: a command that would wait for another native program
-// runs the guest's own program instead when waiting looks like a deadlock
-// (wait_for_turn). Declining on a signal lets the signal end the guest
-// program at once.
+// Before exec commits. An accepted command reserves the turn for its task
+// until its run starts (NativeTurn.h), so no other command takes it in
+// between. When another native program has the turn, a command that the
+// guest also has as its own program waits for it, and runs the guest's own
+// program instead when waiting looks like a deadlock (wait_for_turn). A
+// command without one is accepted without waiting: it waits after the
+// commit, and says why when the turn does not come. Declining on a signal
+// lets the signal end the guest program at once.
 static bool native_program_accept(void *context, const char *first_argument) {
     (void) first_argument;
     struct native_program *program = context;
     pthread_mutex_lock(&run_lock);
-    bool busy = program_running;
+    bool reserved = native_turn_reserve(&turn, current, now_ms());
     pthread_mutex_unlock(&run_lock);
-    if (!busy)
+    if (reserved || !guest_has_own(program))
         return true;
-    bool fallback = guest_has_own(program);
     pthread_mutex_lock(&run_lock);
-    int result = program_running ? wait_for_turn(fallback) : 0;
+    int result = wait_for_turn();
+    if (result == 0)
+        native_turn_reserve(&turn, current, now_ms());
     pthread_mutex_unlock(&run_lock);
     return result == 0;
 }
@@ -1722,18 +1730,26 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     struct native_program *program = context;
     const char *command = strrchr(guest_file, '/');
     command = command != NULL ? command + 1 : guest_file;
-    // Another native program may have started since the command was
-    // accepted: wait for it (descriptors 0-2 are the process's).
+    // The command's reservation becomes the turn. Without one (a program
+    // the guest does not have, or a reservation that lapsed) the command
+    // waits for the turn; it cannot run the guest's program any more, so it
+    // ends with an error when waiting looks like a deadlock or lasts too long.
     pthread_mutex_lock(&run_lock);
-    int waited = program_running ? wait_for_turn(false) : 0;
+    int waited = native_turn_free_for(&turn, current, now_ms()) ? 0 : wait_for_turn();
     const char *refusal = NULL;
-    if (waited == 0) {
-        if (program->started && !program->repeatable)
-            refusal = "this native program already ran; restart the app to run it again";
-        else
-            program_running = true;
-    }
+    if (waited == 0 && program->started && !program->repeatable)
+        refusal = "this native program already ran; restart the app to run it again";
+    if (waited == 0 && refusal == NULL)
+        native_turn_start(&turn, current, now_ms());
+    else
+        native_turn_unreserve(&turn, current);
+    pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
+    if (waited < 0) {
+        dprintf(stderr_fd, "%s: another native program is running and is not finishing; "
+                "try again when it has ended\n", command);
+        return NATIVE_EXIT_BUSY;
+    }
     if (waited != 0)
         return 128 + waited;
     if (refusal != NULL) {
@@ -1748,7 +1764,7 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     // still going, keeps the turn until that thread has been joined.
     if (!still_running) {
         pthread_mutex_lock(&run_lock);
-        program_running = false;
+        native_turn_end(&turn);
         pthread_cond_broadcast(&run_cond);
         pthread_mutex_unlock(&run_lock);
     }

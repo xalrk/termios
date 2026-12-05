@@ -1,0 +1,227 @@
+// Tests the turn of native programs (app/NativeTurn.h) with the waiting
+// rules of app/NativeProgram.m modelled around it: the state changes, many
+// threads taking turns (never two runs at once, no lost wake-up), and the
+// pipeline "rg | rg", whose two commands are accepted together and must
+// never wait for each other for good. Runs on Linux and macOS.
+#include "app/NativeTurn.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+static unsigned checks;
+#define CHECK(condition) do { checks++; if (!(condition)) { \
+    fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
+
+static long long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void test_states(void) {
+    struct native_turn turn = {0};
+    int a, b;
+    CHECK(native_turn_free_for(&turn, &a, 0));
+    CHECK(native_turn_reserve(&turn, &a, 0));
+    // Reserved for a: free for a, not for b, until the lease ends.
+    CHECK(native_turn_free_for(&turn, &a, 1) && !native_turn_free_for(&turn, &b, 1));
+    CHECK(!native_turn_reserve(&turn, &b, NATIVE_TURN_LEASE_MS - 1));
+    CHECK(!native_turn_start(&turn, &b, 1));
+    CHECK(native_turn_start(&turn, &a, 1) && turn.running && turn.reserved_by == NULL);
+    CHECK(!native_turn_free_for(&turn, &a, 2) && !native_turn_free_for(&turn, &b, 2));
+    CHECK(!native_turn_reserve(&turn, &b, 2) && !native_turn_start(&turn, &a, 2));
+    native_turn_end(&turn);
+    CHECK(native_turn_free_for(&turn, &b, 3));
+    // A reservation whose exec failed after accepting lapses.
+    CHECK(native_turn_reserve(&turn, &a, 10));
+    CHECK(!native_turn_free_for(&turn, &b, 10 + NATIVE_TURN_LEASE_MS - 1));
+    CHECK(native_turn_free_for(&turn, &b, 10 + NATIVE_TURN_LEASE_MS));
+    CHECK(native_turn_start(&turn, &b, 10 + NATIVE_TURN_LEASE_MS));
+    // a's late start after the lapse finds the turn taken.
+    CHECK(!native_turn_start(&turn, &a, 11 + NATIVE_TURN_LEASE_MS));
+    native_turn_end(&turn);
+    // Giving back a reservation; only one's own.
+    CHECK(native_turn_reserve(&turn, &a, 20));
+    native_turn_unreserve(&turn, &b);
+    CHECK(!native_turn_free_for(&turn, &b, 21));
+    native_turn_unreserve(&turn, &a);
+    CHECK(native_turn_free_for(&turn, &b, 21));
+}
+
+// --- The model: run_lock, run_cond and wait_for_turn as in the app ---
+
+#define STALL_MS 300
+#define WAIT_LIMIT_MS 60000
+
+static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
+static struct native_turn turn;
+static atomic_int running_now, most_at_once;
+static _Atomic long long stdin_wait_since;
+
+// 0 with the turn free for task, or -1 when waiting looks like a deadlock.
+static int wait_for_turn(const void *task) {
+    long long start = now_ms();
+    while (!native_turn_free_for(&turn, task, now_ms())) {
+        long long reading = atomic_load(&stdin_wait_since);
+        if ((reading != 0 && now_ms() - reading >= STALL_MS) || now_ms() - start >= WAIT_LIMIT_MS)
+            return -1;
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_nsec += 2000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+    }
+    return 0;
+}
+
+// native_program_accept for a command the guest also has: true with the turn
+// reserved, false to run the guest's own program.
+static bool accept(const void *task) {
+    pthread_mutex_lock(&run_lock);
+    bool ok = native_turn_reserve(&turn, task, now_ms()) || (wait_for_turn(task) == 0 &&
+            native_turn_reserve(&turn, task, now_ms()));
+    pthread_mutex_unlock(&run_lock);
+    return ok;
+}
+
+// native_program_main: true when the run started.
+static bool start(const void *task) {
+    pthread_mutex_lock(&run_lock);
+    bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task) == 0;
+    if (ok)
+        CHECK(native_turn_start(&turn, task, now_ms()));
+    else
+        native_turn_unreserve(&turn, task);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+    if (ok) {
+        int n = atomic_fetch_add(&running_now, 1) + 1;
+        int most = atomic_load(&most_at_once);
+        while (n > most && !atomic_compare_exchange_weak(&most_at_once, &most, n)) {
+        }
+    }
+    return ok;
+}
+
+// The run has ended and its thread has been joined (reap_entry_thread).
+static void end(void) {
+    atomic_fetch_sub(&running_now, 1);
+    pthread_mutex_lock(&run_lock);
+    native_turn_end(&turn);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+}
+
+#define THREADS 12
+#define ROUNDS 400
+static atomic_int native_runs, guest_runs;
+
+static void *taker(void *arg) {
+    (void) arg;
+    unsigned seed = (unsigned) (uintptr_t) &seed;
+    for (int i = 0; i < ROUNDS; i++) {
+        int task;
+        if (!accept(&task)) {
+            atomic_fetch_add(&guest_runs, 1);
+            continue;
+        }
+        if (rand_r(&seed) % 4 == 0)
+            usleep(rand_r(&seed) % 200); // the exec's work between the two steps
+        if (start(&task)) {
+            if (rand_r(&seed) % 2)
+                usleep(rand_r(&seed) % 300);
+            atomic_fetch_add(&native_runs, 1);
+            end();
+        }
+    }
+    return NULL;
+}
+
+static void test_many_threads(void) {
+    pthread_t threads[THREADS];
+    for (int i = 0; i < THREADS; i++)
+        CHECK(pthread_create(&threads[i], NULL, taker, NULL) == 0);
+    for (int i = 0; i < THREADS; i++)
+        pthread_join(threads[i], NULL);
+    CHECK(atomic_load(&most_at_once) == 1);
+    CHECK(atomic_load(&native_runs) + atomic_load(&guest_runs) == THREADS * ROUNDS);
+    CHECK(atomic_load(&native_runs) > 0);
+    CHECK(!turn.running);
+}
+
+// "rg | rg": the writer's output is the reader's input. Accepted at the same
+// moment, in either order; the reader reads (waits for input) when it runs.
+struct pipeline {
+    atomic_int ready; // both threads start together (macOS has no barriers)
+    atomic_bool written;
+    bool writer_native, reader_native;
+};
+
+static void together(struct pipeline *p) {
+    atomic_fetch_add(&p->ready, 1);
+    while (atomic_load(&p->ready) < 2) {
+    }
+}
+
+static void *writer(void *arg) {
+    struct pipeline *p = arg;
+    int task;
+    together(p);
+    p->writer_native = accept(&task) && start(&task);
+    atomic_store(&p->written, true); // writes and ends, natively or as the guest's program
+    if (p->writer_native)
+        end();
+    return NULL;
+}
+
+static void *reader(void *arg) {
+    struct pipeline *p = arg;
+    int task;
+    together(p);
+    p->reader_native = accept(&task) && start(&task);
+    if (p->reader_native)
+        atomic_store(&stdin_wait_since, now_ms());
+    while (!atomic_load(&p->written))
+        usleep(500);
+    if (p->reader_native) {
+        atomic_store(&stdin_wait_since, 0);
+        end();
+    }
+    return NULL;
+}
+
+static void test_pipelines(void) {
+    unsigned both = 0;
+    for (int i = 0; i < 30; i++) {
+        struct pipeline p = {.written = false};
+        pthread_t w, r;
+        long long begun = now_ms();
+        CHECK(pthread_create(&w, NULL, writer, &p) == 0 && pthread_create(&r, NULL, reader, &p) == 0);
+        pthread_join(w, NULL);
+        pthread_join(r, NULL);
+        // Never waits for good: at most the stall time and a little more.
+        CHECK(now_ms() - begun < 5000);
+        CHECK(p.writer_native || p.reader_native);
+        both += p.writer_native && p.reader_native;
+    }
+    CHECK(!turn.running);
+    printf("native-turn: pipelines with both native: %u of 30\n", both);
+}
+
+int main(void) {
+    alarm(120); // a deadlock fails the test instead of hanging it
+    test_states();
+    test_many_threads();
+    test_pipelines();
+    printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
+            atomic_load(&native_runs), atomic_load(&guest_runs));
+    return 0;
+}

@@ -103,8 +103,11 @@ the command runs that program instead (through the placeholder) when waiting
 looks like a deadlock: the running program's output has waited 300 ms for its
 reader, or the running program has waited 300 ms for its standard input
 (the two commands may be joined by a pipe, as in `rg a | rg b`), or the wait
-has lasted 60 seconds. Without such a program the command waits until the
-running one ends.
+has lasted 60 seconds. Without such a program the command ends at that
+point with status 125 and a message that another native program is running.
+A command the app accepts keeps the turn from then until its program starts
+(at most 2 seconds), so the two commands of a pipeline such as `rg a | rg b`
+cannot both be accepted and then wait for each other.
 
 ## Interrupting a program
 
