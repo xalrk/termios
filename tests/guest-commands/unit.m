@@ -881,6 +881,47 @@ static void test_read_stream(void) {
     close(p[1]);
 }
 
+static bool mapped_is(int argc, const char **argv, const char **want, int want_count) {
+    static const struct guest_long_option table[] = {
+        {"json", "-j", false}, {"lang", "-l", true}, {"fast", "-f", false}, {NULL, NULL, false},
+    };
+    char *out[2 * 16 + 1];
+    int count = guest_map_long_options(argc, (char **) argv, "l:d:", table, out);
+    if (count != want_count || out[count] != NULL)
+        return false;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(out[i], want[i]) != 0)
+            return false;
+    }
+    return true;
+}
+
+static void test_long_options(void) {
+    const char *a[] = {"ocr", "--json", "--lang", "en-US", "--fast", "x.png"};
+    const char *a_want[] = {"ocr", "-j", "-l", "en-US", "-f", "x.png"};
+    check(mapped_is(6, a, a_want, 6), "long options become short ones");
+    const char *b[] = {"ocr", "--lang=de-DE,en-US", "-"};
+    const char *b_want[] = {"ocr", "-l", "de-DE,en-US", "-"};
+    check(mapped_is(3, b, b_want, 4), "--NAME=VALUE splits");
+    const char *c[] = {"ocr", "-d", "--json", "--", "--fast"};
+    const char *c_want[] = {"ocr", "-d", "--json", "--", "--fast"};
+    check(mapped_is(5, c, c_want, 5), "values and arguments after -- stay");
+    const char *d[] = {"ocr", "--json=1", "--jsonx", "--lang", "--json"};
+    const char *d_want[] = {"ocr", "--json=1", "--jsonx", "-l", "--json"};
+    check(mapped_is(5, d, d_want, 5), "malformed long options stay, a value is never mapped");
+    char *e_out[2 * 3 + 1];
+    const char *e[] = {"ocr", "--fast", "--json"};
+    static const struct guest_long_option table[] = {{"fast", "-f", false}, {"json", "-j", false}, {NULL, NULL, false}};
+    int count = guest_map_long_options(3, (char **) e, "", table, e_out);
+    __block int seen = 0;
+    char *positional[4];
+    int left = guest_parse_options(count, e_out, "fj", ^bool(char option, const char *value) {
+        seen++;
+        return true;
+    }, positional);
+    check(left == 0 && seen == 2, "mapped options parse");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -888,6 +929,7 @@ int main(void) {
         test_run_requests();
         test_output_collector();
         test_options();
+        test_long_options();
         test_url_policy();
         test_text();
         test_json();

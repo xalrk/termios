@@ -14,9 +14,11 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #import "GuestCommandsSupport.h"
 #import "GuestImage.h"
 
@@ -562,18 +564,27 @@ static int scan_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
 
 // --- termios ocr, termios barcode ---
 
-// A guest image file for Vision: only the formats GuestImage.h opens for
-// guest bytes, no more than GUEST_IMAGE_DECODE_PIXEL_LIMIT pixels, decoded
-// upright and scaled to at most MEDIA_PIXEL_LIMIT. The caller holds the
-// decode limiter.
-static UIImage *guest_image(const char *path, NSString **error) {
-    NSData *data = guest_read_file(path, GUEST_IMAGE_INPUT_LIMIT, error);
+// A guest image file, or stdin for "-", for Vision: only the formats
+// GuestImage.h opens for guest bytes, at most GUEST_IMAGE_INPUT_LIMIT bytes
+// and GUEST_IMAGE_DECODE_PIXEL_LIMIT pixels, decoded upright and scaled to
+// at most MEDIA_PIXEL_LIMIT. The caller holds the decode limiter.
+static UIImage *guest_image(const char *path, int stdin_fd, NSString **error) {
+    bool from_stdin = strcmp(path, "-") == 0;
+    NSString *label = from_stdin ? @"standard input" : guest_string(path);
+    NSData *data;
+    if (from_stdin) {
+        data = stdin_fd >= 0 ? guest_read_fd(stdin_fd, GUEST_IMAGE_INPUT_LIMIT) : nil;
+        if (data == nil)
+            *error = @"standard input is unreadable or larger than 32 MiB";
+    } else {
+        data = guest_read_file(path, GUEST_IMAGE_INPUT_LIMIT, error);
+    }
     if (data == nil)
         return nil;
     NSString *failure = nil;
     CGImageSourceRef source = guest_image_open_data(data, GUEST_IMAGE_FROM_GUEST, &failure);
     if (source == NULL) {
-        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), failure];
+        *error = [NSString stringWithFormat:@"%@: %@", label, failure];
         return nil;
     }
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
@@ -581,7 +592,7 @@ static UIImage *guest_image(const char *path, NSString **error) {
     double height = [properties[(__bridge id) kCGImagePropertyPixelHeight] doubleValue];
     if (!(width > 0 && height > 0) || width * height > GUEST_IMAGE_DECODE_PIXEL_LIMIT) {
         CFRelease(source);
-        *error = [NSString stringWithFormat:@"%@: %@", guest_string(path), width > 0 && height > 0 ?
+        *error = [NSString stringWithFormat:@"%@: %@", label, width > 0 && height > 0 ?
                 @"too many pixels to decode" : @"the image has no size"];
         return nil;
     }
@@ -595,7 +606,7 @@ static UIImage *guest_image(const char *path, NSString **error) {
     });
     CFRelease(source);
     if (image == NULL) {
-        *error = [NSString stringWithFormat:@"%@: the image cannot be decoded", guest_string(path)];
+        *error = [NSString stringWithFormat:@"%@: the image cannot be decoded", label];
         return nil;
     }
     UIImage *result = [UIImage imageWithCGImage:image];
@@ -626,22 +637,44 @@ static NSArray *barcodes_in(CGImageRef image, CGImagePropertyOrientation orienta
     return codes;
 }
 
-static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
-        const char *name);
+#define OCR_USAGE "usage: %s [--json] [--fast] [--lang LANGUAGE[,LANGUAGE...]] IMAGE | -\n"
+#define OCR_LANGUAGES_MAX 16
 
-static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const char *name, bool barcode) {
-    __block bool fast = false;
-    __block NSString *language = nil;
+struct ocr_options {
+    bool fast, json, barcode;
+};
+
+static int ocr_run(const char *path, struct ocr_options options, NSArray<NSString *> *languages, int stdin_fd,
+        int stdout_fd, int stderr_fd, const char *name);
+
+static int ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd, const char *name,
+        bool barcode) {
+    static const struct guest_long_option long_options[] = {
+        {"json", "-j", false}, {"fast", "-f", false}, {"lang", "-l", true}, {NULL, NULL, false},
+    };
+    char *mapped[2 * (argc > 0 ? argc : 1) + 1];
+    argc = guest_map_long_options(argc, argv, barcode ? "" : "l:", barcode ? long_options + 3 : long_options,
+            mapped);
+    __block struct ocr_options options = {.barcode = barcode};
+    NSMutableArray<NSString *> *languages = [NSMutableArray array];
     char *positional[argc > 0 ? argc : 1];
-    int count = guest_parse_options(argc, argv, barcode ? "" : "fl:", ^bool(char option, const char *value) {
-        if (option == 'f')
-            fast = true;
-        else
-            language = guest_string(value);
+    int count = guest_parse_options(argc, mapped, barcode ? "" : "fjl:", ^bool(char option, const char *value) {
+        if (option == 'f') {
+            options.fast = true;
+        } else if (option == 'j') {
+            options.json = true;
+        } else {
+            for (NSString *language in [guest_string(value) componentsSeparatedByString:@","]) {
+                NSString *trimmed = [language stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                if (trimmed.length == 0 || languages.count >= OCR_LANGUAGES_MAX)
+                    return false;
+                [languages addObject:trimmed];
+            }
+        }
         return true;
     }, positional);
     if (count != 1) {
-        dprintf(stderr_fd, barcode ? "usage: %s IMAGE\n" : "usage: %s [-f] [-l LANGUAGE] IMAGE\n", name);
+        dprintf(stderr_fd, barcode ? "usage: %s IMAGE | -\n" : OCR_USAGE, name);
         return GUEST_EXIT_USAGE;
     }
     // Reading, decoding and recognition hold the guest image slot: the
@@ -653,22 +686,39 @@ static int ocr_main(int argc, char **argv, int stdout_fd, int stderr_fd, const c
         dprintf(stderr_fd, "%s: %s\n", name, guest_image_slot_failure(slot));
         return slot == GUEST_IMAGE_SLOT_BUSY ? GUEST_EXIT_BUSY : 1;
     }
-    int status = ocr_run(positional[0], fast, language, barcode, stdout_fd, stderr_fd, name);
+    int status = ocr_run(positional[0], options, languages, stdin_fd, stdout_fd, stderr_fd, name);
     guest_image_slot_release(GUEST_IMAGE_WORK_GUEST);
     return status;
 }
 
-static int ocr_run(const char *path, bool fast, NSString *language, bool barcode, int stdout_fd, int stderr_fd,
-        const char *name) {
+static int ocr_run(const char *path, struct ocr_options options, NSArray<NSString *> *languages, int stdin_fd,
+        int stdout_fd, int stderr_fd, const char *name) {
     @autoreleasepool {
+        // The languages are checked before any input is read.
+        VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
+        request.recognitionLevel = options.fast ? VNRequestTextRecognitionLevelFast :
+                VNRequestTextRecognitionLevelAccurate;
+        request.usesLanguageCorrection = !options.fast;
+        if (!options.barcode && languages.count > 0) {
+            NSArray<NSString *> *supported = [request supportedRecognitionLanguagesAndReturnError:nil] ?: @[];
+            for (NSString *language in languages) {
+                if (![supported containsObject:language]) {
+                    dprintf(stderr_fd, "%s: %s is not a recognition language%s; these are: %s\n", name,
+                            guest_clean_line(language, 40).UTF8String, options.fast ? " with --fast" : "",
+                            [supported componentsJoinedByString:@", "].UTF8String);
+                    return GUEST_EXIT_USAGE;
+                }
+            }
+            request.recognitionLanguages = languages;
+        }
         NSString *error = nil;
-        UIImage *image = guest_image(path, &error);
+        UIImage *image = guest_image(path, stdin_fd, &error);
         if (image == nil) {
             dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
             return GUEST_EXIT_USAGE;
         }
         CGImagePropertyOrientation orientation = image_orientation(image.imageOrientation);
-        if (barcode) {
+        if (options.barcode) {
             NSArray *codes = barcodes_in(image.CGImage, orientation, &error);
             if (codes == nil) {
                 dprintf(stderr_fd, "%s: %s\n", name, error.UTF8String);
@@ -678,11 +728,6 @@ static int ocr_run(const char *path, bool fast, NSString *language, bool barcode
             return 0;
         }
         // On-device text recognition.
-        VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
-        request.recognitionLevel = fast ? VNRequestTextRecognitionLevelFast : VNRequestTextRecognitionLevelAccurate;
-        request.usesLanguageCorrection = !fast;
-        if (language != nil)
-            request.recognitionLanguages = @[language];
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image.CGImage
                                                                             orientation:orientation options:@{}];
         NSError *failure = nil;
@@ -700,8 +745,26 @@ static int ocr_run(const char *path, bool fast, NSString *language, bool barcode
             [lines addObject:@{@"text": best.string, @"confidence": @(best.confidence),
                     @"box": box_json(observation.boundingBox)}];
         }
-        guest_print_json(stdout_fd, @{@"text": [texts componentsJoinedByString:@"\n"], @"lines": lines,
-                @"width": @(image.size.width), @"height": @(image.size.height)});
+        if (options.json) {
+            guest_print_json(stdout_fd, @{@"text": [texts componentsJoinedByString:@"\n"], @"lines": lines,
+                    @"width": @(image.size.width), @"height": @(image.size.height)});
+            return 0;
+        }
+        // Plain text: one recognised line per line, nothing for no text.
+        NSData *text = [[texts componentsJoinedByString:@""] length] == 0 ? [NSData data] :
+                [[[texts componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"]
+                        dataUsingEncoding:NSUTF8StringEncoding];
+        const char *bytes = text.bytes;
+        size_t remaining = text.length;
+        while (remaining > 0) {
+            ssize_t written = write(stdout_fd, bytes, remaining);
+            if (written < 0 && errno == EINTR)
+                continue;
+            if (written <= 0)
+                return 1;
+            bytes += written;
+            remaining -= (size_t) written;
+        }
         return 0;
     }
 }
@@ -840,13 +903,18 @@ int guest_scan_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stde
 }
 
 int guest_ocr_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s [-f] [-l LANGUAGE] IMAGE\nRecognises text in an image, on the device.\n", name);
+        dprintf(stdout_fd, OCR_USAGE
+                "Recognises text in an image (JPEG, PNG, HEIC, GIF or WebP; - reads stdin), on the device,\n"
+                "and prints it one line per recognised line.\n"
+                "  --json             print each line with its confidence and bounding box as JSON\n"
+                "  --fast             the fast recognition level instead of the accurate one\n"
+                "  --lang LANGUAGES   recognition languages in order, such as en-US,de-DE\n"
+                "-f and -l are the short forms of --fast and --lang.\n", name);
         return 0;
     }
-    return ocr_main(argc, argv, stdout_fd, stderr_fd, name, false);
+    return ocr_main(argc, argv, stdin_fd, stdout_fd, stderr_fd, name, false);
 }
 
 int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -866,13 +934,12 @@ int guest_convert_image_main(int argc, char **argv, int stdin_fd, int stdout_fd,
 }
 
 int guest_barcode_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
-    (void) stdin_fd;
     const char *name = guest_command_name(argv);
     if (guest_wants_help(argc, argv)) {
-        dprintf(stdout_fd, "usage: %s IMAGE\nReports barcodes and QR codes in an image.\n", name);
+        dprintf(stdout_fd, "usage: %s IMAGE | -\nReports barcodes and QR codes in an image (- reads stdin).\n", name);
         return 0;
     }
-    return ocr_main(argc, argv, stdout_fd, stderr_fd, name, true);
+    return ocr_main(argc, argv, stdin_fd, stdout_fd, stderr_fd, name, true);
 }
 
 #endif

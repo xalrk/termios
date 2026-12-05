@@ -64,6 +64,8 @@ check "open refuses other schemes without -a" 2 termios open 'mailto:someone@exa
 check "dialog rejects -T 0" 2 termios dialog confirm -T 0 hello
 check "share of a missing file exits 2" 2 termios share no-such-file
 check "ocr of a missing file exits 2" 2 termios ocr no-such-image.png
+check "ocr of stdin that is not an image exits 2" 2 sh -c 'echo not an image | termios ocr -'
+check "ocr rejects an unknown option" 2 termios ocr --frobnicate x.png
 check "secret rejects a bad name" 2 termios secret get 'bad name'
 check "say rejects empty text" 2 termios say "   "
 check "preview needs a URL" 2 termios preview
@@ -221,6 +223,17 @@ else
     elif [ "$status" -eq 0 ]; then
         pass "termios ocr on the snapshot"
         contains "ocr reads the heading" 'Test page'
+        if grep -q '^{' "$WORK/out"; then fail "ocr prints plain text by default"; else pass "ocr prints plain text by default"; fi
+        check "ocr --json" 0 termios ocr --json page.png
+        contains "ocr --json has lines with boxes" '"box"'
+        contains "ocr --json has confidence" '"confidence"'
+        termios ocr - < page.png > "$WORK/out" 2> "$WORK/err"
+        status=$?
+        if [ "$status" -eq 0 ]; then pass "ocr reads stdin"; else fail "ocr reads stdin" "status $status"; fi
+        contains "ocr from stdin reads the heading" 'Test page'
+        check "ocr --fast --lang en-US" 0 termios ocr --fast --lang en-US page.png
+        contains "ocr --fast reads the heading" 'Test'
+        check "ocr refuses an unknown language" 2 termios ocr --lang xx-NOTALANGUAGE page.png
     else
         fail "termios ocr on the snapshot" "status $status"
     fi

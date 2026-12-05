@@ -98,7 +98,7 @@ See [Files in and out](files.md).
 | Take a photo | `termios camera shelf.jpg` |
 | Read a QR code with the camera | `termios camera -c | jq -r '.codes[0].payload'` |
 | Scan a paper document to PDF | `termios scan receipt.pdf` |
-| Recognise text in an image | `termios ocr screenshot.png | jq -r .text` |
+| Recognise text in an image | `termios ocr screenshot.png` |
 | Pick a photo as a JPEG without its location | `termios pick --jpeg --max-edge 2048 --strip-location ~/shots` |
 | Convert a HEIC already in Linux | `termios convert-image IMG_0001.HEIC IMG_0001.jpg` |
 | Read codes in an image file | `termios barcode label.png` |

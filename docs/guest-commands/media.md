@@ -157,21 +157,42 @@ inches) wide, one page in memory at a time after the scanner closes.
 ## termios ocr, termios barcode
 
 ```sh
-termios ocr [-f] [-l LANGUAGE] IMAGE
-termios barcode IMAGE
+termios ocr [--json] [--fast] [--lang LANGUAGE[,LANGUAGE...]] IMAGE | -
+termios barcode IMAGE | -
 ```
 
 Recognise text, or barcodes and QR codes, in an image file from the guest,
-on the device. `ocr` prints the whole text and each line with its confidence
-and bounding box; `-f` trades accuracy for speed and `-l` names a recognition
-language such as `en-US`. `barcode` prints each code's symbology and content.
-Boxes are fractions of the image, measured from the top left. This lets a
-program read a screenshot, for example one saved by `termios web snapshot`.
+or in an image read from stdin when the name is `-`, on the device. Nothing
+leaves the phone and iOS asks no permission; the `vision` capability covers
+both commands, on by default since they only read a file the program names.
+
+`ocr` prints the recognised text, one line for each line found in the image,
+in reading order, and nothing for an image without text. `--json` prints one
+object instead: `text` (the lines joined with newlines), `lines` with each
+line's `text`, `confidence` (0 to 1) and `box`, and the decoded `width` and
+`height`. `--fast` uses Vision's fast recognition level, which skips language
+correction; the default is the accurate level. `--lang` names the recognition
+languages in order of preference, such as `en-US` or `de-DE,en-US`; a
+language Vision does not offer at that level is a usage error (status 2) that
+lists the ones it does. `-f` and `-l` are the short forms of `--fast` and
+`--lang`. Interface version 2 of `ocr` prints plain text; version 1 printed
+the JSON object without `--json`.
+
+`barcode` prints each code's symbology and content as JSON. Boxes are
+fractions of the image, measured from the top left. This lets a program read
+a screenshot, for example one saved by `termios web snapshot`:
+
+```sh
+termios ocr screenshot.png
+termios ocr --json --lang en-US scan.heic | jq -r '.lines[] | select(.confidence > 0.8) | .text'
+curl -s https://example.com/sign.jpg | termios ocr -
+```
+
 Only JPEG, PNG, HEIC/HEIF, GIF and WebP files are opened, of at most 32 MiB
-and 64 megapixels; an image of more than 50 megapixels is decoded scaled down
-to about that size. Reading, decoding and recognition take the programs'
-image turn described under `termios convert-image` (status 6 when too many
-are waiting).
+(stdin included) and 64 megapixels; an image of more than 50 megapixels is
+decoded scaled down to about that size. Reading, decoding and recognition
+take the programs' image turn described under `termios convert-image` (status
+6 when too many are waiting).
 
 ## termios record, termios listen, termios voices
 

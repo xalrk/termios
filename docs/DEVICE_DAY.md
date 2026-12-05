@@ -346,7 +346,7 @@ meta() { for f in "$@"; do echo "== $f"; exiftool -a -G1 -s "$f" | grep -iE 'gps
 | M6 | Settings > Shared Photos: **Convert Shared Photos to JPEG** on; share the HEIC and the WebP again | JPEG files without location; the video, if shared again, is never converted. |
 | M7 | Convert off, **Remove Location from Shared Photos** off; share the HEIC again; then turn Remove Location back on | The HEIC arrives with its location. |
 | M8 | Drag a photo and the Live Photo from Photos onto the terminal (touch and hold the photo, move it a little, switch to Termios with another finger, drop) | The same as M5 for each file; note what the Live Photo became. |
-| M9 | `termios convert-image ~/picks/IMG.HEIC ~/x.jpg` with one of M1's files; `termios ocr ~/x.jpg` | A JPEG; OCR prints JSON (empty text is fine for a photo without text). |
+| M9 | `termios convert-image ~/picks/IMG.HEIC ~/x.jpg` with one of M1's files; `termios ocr ~/x.jpg` | A JPEG; OCR prints the text it finds (nothing is fine for a photo without text). |
 | M10 | The ProRAW DNG, if there is one: share it to Termios with the default settings | It arrives unchanged, named in the notice. |
 
 ## 9. Clipboard and diff

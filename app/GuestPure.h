@@ -19,6 +19,21 @@ NSString *guest_string(const char *argument);
 // which must hold argc entries. Returns their number, or -1 for a usage error.
 typedef bool (^guest_option_handler)(char option, const char *value);
 int guest_parse_options(int argc, char **argv, const char *spec, guest_option_handler handler, char **positional);
+// Long options for a command parsed with guest_parse_options: "--NAME"
+// becomes the table entry's short flag ("-j"), and "--NAME=VALUE" the flag
+// and VALUE when the entry takes a value. The value of an option that takes
+// one (a letter followed by ':' in spec, or a table entry with value) is
+// copied unchanged, and so is everything after "--" and every other
+// argument; an unknown or malformed long option stays, for
+// guest_parse_options to refuse. out must hold 2 * argc + 1 entries (a NULL
+// ends it); returns the new argc. The table ends with a NULL name.
+struct guest_long_option {
+    const char *name;
+    const char *flag;
+    bool value;
+};
+int guest_map_long_options(int argc, char **argv, const char *spec, const struct guest_long_option *table,
+        char **out);
 // Parses a positive number of seconds for -T style options.
 bool guest_parse_timeout(const char *text, double *seconds);
 // Parses a non-negative number of seconds; false if the text is not one.

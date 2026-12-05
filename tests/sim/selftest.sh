@@ -591,6 +591,16 @@ else
             result FAIL preview-png "$WORK/page.png missing or not a PNG"
             ls -la "$WORK" | sed 's/^/    | /'
         fi
+        # termios ocr reads the heading the web view drew into the snapshot.
+        if [ -f "$WORK/page.png" ]; then
+            check ocr-text 0 60 termios ocr "$WORK/page.png"
+            expect ocr-words ocr-text 'Served from the guest' "the heading is recognised as plain text"
+            check ocr-json 0 60 termios ocr --json --lang en-US "$WORK/page.png"
+            expect ocr-json-lines ocr-json '"confidence"' "--json gives lines with confidence"
+            check ocr-stdin 0 60 sh -c "termios ocr --fast - < '$WORK/page.png'"
+            expect ocr-stdin-words ocr-stdin 'Served' "stdin with --fast"
+        fi
+        check ocr-not-image 2 30 sh -c 'echo not an image | termios ocr -'
         check preview-relative 0 90 termios preview http://127.0.0.1:8000/ -s rel.png -e '6 * 7' -T 30
         expect preview-relative-result preview-relative '"result" *: *42' "-e result is 42"
         if [ -f "$WORK/rel.png" ] && is_png "$WORK/rel.png"; then

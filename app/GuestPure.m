@@ -61,6 +61,54 @@ int guest_parse_options(int argc, char **argv, const char *spec, guest_option_ha
     return count;
 }
 
+int guest_map_long_options(int argc, char **argv, const char *spec, const struct guest_long_option *table,
+        char **out) {
+    int count = 0;
+    if (argc > 0)
+        out[count++] = argv[0];
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--") == 0) {
+            while (i < argc)
+                out[count++] = argv[i++];
+            break;
+        }
+        if (arg[0] == '-' && arg[1] != '-' && arg[1] != '\0' && arg[2] == '\0') {
+            const char *letter = strchr(spec, arg[1]);
+            out[count++] = argv[i];
+            if (letter != NULL && arg[1] != ':' && letter[1] == ':' && i + 1 < argc)
+                out[count++] = argv[++i];
+            continue;
+        }
+        const struct guest_long_option *found = NULL;
+        const char *value = NULL;
+        if (arg[0] == '-' && arg[1] == '-') {
+            for (const struct guest_long_option *option = table; option->name != NULL && found == NULL; option++) {
+                size_t length = strlen(option->name);
+                if (strncmp(arg + 2, option->name, length) != 0)
+                    continue;
+                if (arg[2 + length] == '\0')
+                    found = option;
+                else if (arg[2 + length] == '=' && option->value) {
+                    found = option;
+                    value = arg + 3 + length;
+                }
+            }
+        }
+        if (found == NULL) {
+            out[count++] = argv[i];
+            continue;
+        }
+        out[count++] = (char *) found->flag;
+        if (value != NULL)
+            out[count++] = (char *) value;
+        else if (found->value && i + 1 < argc)
+            out[count++] = argv[++i];
+    }
+    out[count] = NULL;
+    return count;
+}
+
 bool guest_parse_timeout(const char *text, double *seconds) {
     return guest_parse_seconds(text, seconds) && *seconds > 0;
 }
