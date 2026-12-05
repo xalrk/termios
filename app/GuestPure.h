@@ -189,6 +189,48 @@ bool guest_dialog_parse_integer(const char *text, long *value);
 // "MIN,MAX" of such numbers, in either order (the smaller is the minimum).
 bool guest_dialog_parse_range(const char *text, long *minimum, long *maximum);
 
+// --- termios midi: MIDI 1.0 byte streams ---
+
+// Bytes one command sends at most, and the longest message (a System
+// Exclusive) the reader reports whole; a longer one is reported in parts.
+#define GUEST_MIDI_SEND_MAX 32768
+#define GUEST_MIDI_MESSAGE_MAX 4096
+// The length of the message a status byte starts: 1 to 3, 0 for System
+// Exclusive (F0, ended by F7), -1 for a byte that starts no message (a data
+// byte, F7 alone, or the undefined F4, F5, F9 and FD).
+int guest_midi_message_length(uint8_t status);
+// Whether bytes are complete MIDI messages one after another: each starts
+// with a status byte (no running status) and has its data bytes, and a
+// System Exclusive ends with F7 and holds only data bytes. False with *error.
+bool guest_midi_validate(const uint8_t *bytes, size_t length, const char **error);
+// Hex bytes from arguments such as "90 3c 64", "903C64" or "0x90": spaces,
+// commas and a 0x prefix on each byte group are allowed. Returns the number
+// of bytes written to out, or -1 for text that is not whole hex bytes or
+// more than capacity bytes.
+int guest_midi_parse_hex(int count, char **arguments, uint8_t *out, size_t capacity);
+// Reads a stream of incoming bytes as CoreMIDI delivers them and calls emit
+// with each complete message: it follows running status, passes real-time
+// bytes (F8 to FF) through where they appear, even inside another message,
+// and drops stray data bytes. A System Exclusive longer than
+// GUEST_MIDI_MESSAGE_MAX is emitted in parts, with partial set on all but
+// the last.
+struct guest_midi_reader {
+    uint8_t running;
+    uint8_t message[GUEST_MIDI_MESSAGE_MAX];
+    size_t have, need;
+    bool sysex;
+};
+void guest_midi_read(struct guest_midi_reader *reader, const uint8_t *bytes, size_t length,
+        void (^emit)(const uint8_t *message, size_t length, bool partial));
+// The message as JSON fields: type (note-on, note-off, poly-pressure,
+// control-change, program-change, channel-pressure, pitch-bend, sysex,
+// time-code, song-position, song-select, tune-request, clock, start,
+// continue, stop, active-sensing, reset) with channel (1 to 16) and the
+// values that type has, and bytes as lowercase hex separated by spaces.
+NSDictionary *guest_midi_describe(const uint8_t *message, size_t length);
+// The same as one line of text: "90 3c 64  note-on channel=1 note=60 velocity=100".
+NSString *guest_midi_line(NSDictionary *description);
+
 // --- termios clipboard: types ---
 
 // What a clipboard type names. Text: the generic "text", text/plain with or

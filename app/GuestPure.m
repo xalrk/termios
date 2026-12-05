@@ -1105,3 +1105,207 @@ bool guest_dialog_parse_range(const char *text, long *minimum, long *maximum) {
     *maximum = a < b ? b : a;
     return true;
 }
+
+// --- termios midi: MIDI 1.0 byte streams ---
+
+int guest_midi_message_length(uint8_t status) {
+    if (status < 0x80)
+        return -1;
+    if (status < 0xf0) {
+        uint8_t kind = status & 0xf0;
+        return kind == 0xc0 || kind == 0xd0 ? 2 : 3;
+    }
+    switch (status) {
+        case 0xf0: return 0;
+        case 0xf1: case 0xf3: return 2;
+        case 0xf2: return 3;
+        case 0xf6: case 0xf8: case 0xfa: case 0xfb: case 0xfc: case 0xfe: case 0xff: return 1;
+        default: return -1; // f4, f5, f7, f9, fd
+    }
+}
+
+bool guest_midi_validate(const uint8_t *bytes, size_t length, const char **error) {
+    if (length == 0) {
+        *error = "no bytes to send";
+        return false;
+    }
+    size_t i = 0;
+    while (i < length) {
+        int need = guest_midi_message_length(bytes[i]);
+        if (need < 0) {
+            *error = bytes[i] < 0x80 ? "a data byte where a status byte must start a message" :
+                    "a status byte that starts no message";
+            return false;
+        }
+        if (need == 0) {
+            size_t end = i + 1;
+            while (end < length && bytes[end] < 0x80)
+                end++;
+            if (end >= length || bytes[end] != 0xf7) {
+                *error = "a System Exclusive message that does not end with f7";
+                return false;
+            }
+            i = end + 1;
+            continue;
+        }
+        if (i + (size_t) need > length) {
+            *error = "a message without all of its data bytes";
+            return false;
+        }
+        for (int k = 1; k < need; k++) {
+            if (bytes[i + (size_t) k] >= 0x80) {
+                *error = "a message without all of its data bytes";
+                return false;
+            }
+        }
+        i += (size_t) need;
+    }
+    return true;
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+int guest_midi_parse_hex(int count, char **arguments, uint8_t *out, size_t capacity) {
+    size_t written = 0;
+    for (int a = 0; a < count; a++) {
+        const char *p = arguments[a];
+        while (*p != '\0') {
+            if (*p == ' ' || *p == ',' || *p == '\t') {
+                p++;
+                continue;
+            }
+            if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+                p += 2;
+            bool any = false;
+            while (hex_digit(*p) >= 0) {
+                int high = hex_digit(p[0]), low = hex_digit(p[1]);
+                if (low < 0 || written >= capacity)
+                    return -1;
+                out[written++] = (uint8_t) (high << 4 | low);
+                p += 2;
+                any = true;
+            }
+            if (!any || (*p != '\0' && *p != ' ' && *p != ',' && *p != '\t'))
+                return -1;
+        }
+    }
+    return (int) written;
+}
+
+void guest_midi_read(struct guest_midi_reader *reader, const uint8_t *bytes, size_t length,
+        void (^emit)(const uint8_t *message, size_t length, bool partial)) {
+    for (size_t i = 0; i < length; i++) {
+        uint8_t byte = bytes[i];
+        if (byte >= 0xf8) {
+            if (guest_midi_message_length(byte) == 1)
+                emit(&byte, 1, false);
+            continue;
+        }
+        if (reader->sysex) {
+            if (byte < 0x80) {
+                if (reader->have == sizeof(reader->message)) {
+                    emit(reader->message, reader->have, true);
+                    reader->have = 0;
+                }
+                reader->message[reader->have++] = byte;
+                continue;
+            }
+            // F7, or any other status byte, ends it.
+            if (byte == 0xf7) {
+                if (reader->have == sizeof(reader->message)) {
+                    emit(reader->message, reader->have, true);
+                    reader->have = 0;
+                }
+                reader->message[reader->have++] = byte;
+            }
+            emit(reader->message, reader->have, false);
+            reader->sysex = false;
+            reader->have = reader->need = 0;
+            if (byte == 0xf7)
+                continue;
+        }
+        if (byte >= 0x80) {
+            int need = guest_midi_message_length(byte);
+            reader->have = reader->need = 0;
+            // System common messages cancel running status.
+            reader->running = byte < 0xf0 ? byte : 0;
+            if (need < 0)
+                continue;
+            reader->message[0] = byte;
+            reader->have = 1;
+            if (need == 0) {
+                reader->sysex = true;
+                continue;
+            }
+            reader->need = (size_t) need;
+        } else {
+            if (reader->have == 0) {
+                if (reader->running == 0)
+                    continue; // a stray data byte
+                reader->message[0] = reader->running;
+                reader->have = 1;
+                reader->need = (size_t) guest_midi_message_length(reader->running);
+            }
+            reader->message[reader->have++] = byte;
+        }
+        if (reader->need > 0 && reader->have == reader->need) {
+            emit(reader->message, reader->have, false);
+            reader->have = reader->need = 0;
+        }
+    }
+}
+
+NSDictionary *guest_midi_describe(const uint8_t *message, size_t length) {
+    NSMutableString *hex = [NSMutableString string];
+    for (size_t i = 0; i < length; i++)
+        [hex appendFormat:i == 0 ? @"%02x" : @" %02x", message[i]];
+    NSMutableDictionary *fields = [NSMutableDictionary dictionaryWithObject:hex forKey:@"bytes"];
+    uint8_t status = length > 0 ? message[0] : 0;
+    int a = length > 1 ? message[1] : 0, b = length > 2 ? message[2] : 0;
+    if (status >= 0x80 && status < 0xf0) {
+        fields[@"channel"] = @((status & 0x0f) + 1);
+        switch (status & 0xf0) {
+            case 0x80: fields[@"type"] = @"note-off"; fields[@"note"] = @(a); fields[@"velocity"] = @(b); break;
+            case 0x90: fields[@"type"] = @"note-on"; fields[@"note"] = @(a); fields[@"velocity"] = @(b); break;
+            case 0xa0: fields[@"type"] = @"poly-pressure"; fields[@"note"] = @(a); fields[@"pressure"] = @(b); break;
+            case 0xb0: fields[@"type"] = @"control-change"; fields[@"controller"] = @(a); fields[@"value"] = @(b); break;
+            case 0xc0: fields[@"type"] = @"program-change"; fields[@"program"] = @(a); break;
+            case 0xd0: fields[@"type"] = @"channel-pressure"; fields[@"pressure"] = @(a); break;
+            default: fields[@"type"] = @"pitch-bend"; fields[@"value"] = @((a | b << 7) - 8192); break;
+        }
+        return fields;
+    }
+    switch (status) {
+        case 0xf0: fields[@"type"] = @"sysex"; fields[@"length"] = @(length); break;
+        case 0xf1: fields[@"type"] = @"time-code"; fields[@"value"] = @(a); break;
+        case 0xf2: fields[@"type"] = @"song-position"; fields[@"value"] = @(a | b << 7); break;
+        case 0xf3: fields[@"type"] = @"song-select"; fields[@"song"] = @(a); break;
+        case 0xf6: fields[@"type"] = @"tune-request"; break;
+        case 0xf8: fields[@"type"] = @"clock"; break;
+        case 0xfa: fields[@"type"] = @"start"; break;
+        case 0xfb: fields[@"type"] = @"continue"; break;
+        case 0xfc: fields[@"type"] = @"stop"; break;
+        case 0xfe: fields[@"type"] = @"active-sensing"; break;
+        case 0xff: fields[@"type"] = @"reset"; break;
+        default: fields[@"type"] = @"sysex"; fields[@"length"] = @(length); break; // the rest of a long one
+    }
+    return fields;
+}
+
+NSString *guest_midi_line(NSDictionary *description) {
+    NSMutableString *line = [NSMutableString stringWithFormat:@"%@  %@", description[@"bytes"], description[@"type"]];
+    for (NSString *key in @[@"channel", @"note", @"velocity", @"pressure", @"controller", @"program", @"value",
+            @"song", @"length"]) {
+        if (description[key] != nil)
+            [line appendFormat:@" %@=%@", key, description[key]];
+    }
+    return line;
+}

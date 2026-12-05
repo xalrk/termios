@@ -62,7 +62,7 @@ static void test_table(void) {
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
         {"net.listen", "net.listen", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
-        {"jit", "jit", GUEST_LEVEL_OFF},
+        {"jit", "jit", GUEST_LEVEL_OFF}, {"midi", "midi", GUEST_LEVEL_ASK},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -191,6 +191,24 @@ static void test_defaults(void) {
         policy.safe_mode = true;
         expect(GUEST_CAP_JIT, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
         CHECK(guest_policy_effective_level(&policy, GUEST_CAP_JIT) == GUEST_LEVEL_OFF);
+        reset();
+    }
+    // MIDI: asks every time by default, without a session grant until the
+    // user chooses the session level; always needs authentication; safe
+    // mode turns it off.
+    {
+        const struct guest_capability_info *info = guest_capability_get(GUEST_CAP_MIDI);
+        CHECK(info->default_level == GUEST_LEVEL_ASK && !info->safe_mode && info->flash && info->key_kind == GUEST_KEY_NONE);
+        struct guest_decision asked = decide(GUEST_CAP_MIDI, "", 0);
+        CHECK(asked.verdict == GUEST_VERDICT_PROMPT && asked.reason == GUEST_REASON_ASK && !asked.offer_session);
+        guest_session_add_grant(&session, GUEST_CAP_MIDI, "", 0, true);
+        CHECK(decide(GUEST_CAP_MIDI, "", 1).verdict == GUEST_VERDICT_PROMPT);
+        struct guest_policy before = policy;
+        CHECK(guest_policy_set_level(&policy, GUEST_CAP_MIDI, GUEST_LEVEL_ALWAYS));
+        CHECK(guest_policy_change_needs_auth(&before, &policy));
+        expect(GUEST_CAP_MIDI, "", 1, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+        policy.safe_mode = true;
+        expect(GUEST_CAP_MIDI, "", 1, GUEST_VERDICT_DENY, GUEST_REASON_SAFE_MODE);
         reset();
     }
     // Requests made for one program (the host bus) cool down and rate-limit

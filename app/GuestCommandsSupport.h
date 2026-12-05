@@ -48,6 +48,7 @@ int guest_record_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 int guest_listen_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_voices_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_media_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
+int guest_midi_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd); // GuestMidi.m
 int guest_download_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
 int guest_facts_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd);
@@ -84,6 +85,11 @@ int guest_run_cancellable(int (*handler)(int, char **, int, int, int), int argc,
 int guest_open_url(NSURL *url, double seconds);
 // True when the guest's own stdout is a terminal (a character device).
 bool guest_stdout_is_terminal(void);
+// True when the guest's own stdout is a pipe whose reader is gone, such as
+// after "| head -n 1" has read its line. Output the command still writes is
+// discarded, so a command that streams until interrupted asks this as it
+// goes and ends, as a program ended by SIGPIPE would.
+bool guest_stdout_reader_gone(void);
 // Writes one JSON object followed by a newline.
 void guest_print_json(int fd, NSDictionary *object);
 // The app's audio session has one kind of user at a time: speech (any number

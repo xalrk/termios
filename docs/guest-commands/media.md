@@ -227,6 +227,78 @@ plays. With the keep-alive on, the app keeps running in the background as the
 keep-alive decides, and the track stays paused. A track that ends, and the
 copy Termios played it from, are gone; `info` then reports `stopped`.
 
+## termios midi
+
+```sh
+termios midi list [--json]
+termios midi monitor [--json] [SOURCE]
+termios midi send DESTINATION HEX...
+termios midi send DESTINATION --note N [--velocity V] [--channel C] [--ms D]
+```
+
+Reaches MIDI 1.0 instruments connected to the phone (USB, or a Bluetooth
+instrument already connected in another app) through CoreMIDI, which needs no
+entitlement and shows no iOS prompt. Each use asks for the `midi`
+permission first, every time by default, because the instruments are outside
+the guest; the permission can be set to once per session, always or off in
+Settings, Permissions.
+
+`list` prints a line for each source (an instrument that sends) and
+destination (one that receives): its index, name, maker and `[offline]` when
+it is gone for now. `--json` prints `sources` and `destinations`, each entry
+with `index`, `name`, `manufacturer`, `model`, `id` (CoreMIDI's unique id),
+`offline` and `termios_loopback`. With no instrument connected it prints
+nothing (`--json`: two empty lists), says so on stderr, exits 0 and asks
+nothing.
+
+`monitor` prints each message one source sends, or every source when none is
+named, one per line until it is interrupted (Ctrl-C or another signal), or
+until the reader of its output is gone (for example after `| head -n 1`;
+then it exits 141, as a program ended by SIGPIPE does). A line is the source's
+index, a tab, the bytes in hex and a description:
+
+```text
+0	90 3c 64  note-on channel=1 note=60 velocity=100
+0	b0 07 7f  control-change channel=1 controller=7 value=127
+0	f8  clock
+```
+
+`--json` prints one object per line instead, with `source`, `name`, `time`
+(seconds since the monitor started), `bytes`, `type` and the values of that
+type: `channel` (1 to 16), `note`, `velocity`, `pressure`, `controller`,
+`program`, `value` (pitch bend from -8192 to 8191) or `length` (System
+Exclusive). Running status is followed, real-time messages are reported where
+they arrive, and a System Exclusive message longer than 4096 bytes is printed
+in parts marked `partial`. Messages wait for a slow reader up to 10,000
+lines; beyond that new ones are dropped and counted on stderr. Sources
+connected after the monitor started need a new monitor.
+
+`send` sends raw bytes, given as hex (`90 3c 64`, `903c64` or `0x90`, at
+most 32,768 bytes), which must be complete MIDI messages: each starts with a
+status byte (no running status), has all of its data bytes, and a System
+Exclusive ends with `f7`; anything else is a usage error (status 2) before
+anything is sent. `--note` plays one note instead: note on with `--velocity`
+(default 100) on `--channel` (1 to 16, default 1), then note off after
+`--ms` milliseconds (default 500, at most 10,000), or at once when the
+command is interrupted, so no note is left sounding. `SOURCE` and
+`DESTINATION` are an index or a name (any case) from `list`.
+
+```sh
+termios midi list
+termios midi send 0 --note 60 --velocity 80 --ms 250
+termios midi send "Launchkey Mini" b0 07 64
+termios midi monitor --json | jq -r 'select(.type == "note-on") | .note'
+```
+
+Not provided: pairing Bluetooth LE MIDI instruments (pair them in an app that
+offers it, such as GarageBand; once connected they are listed here), MIDI
+network sessions, MIDI 2.0 messages, and virtual endpoints for other apps.
+The self-test (a launch with `--termios-self-test`, as the simulator workflow
+makes) can create one loopback pair, "Termios Loopback", with
+`termios midi loopback`: what is sent to its destination arrives from its
+source, and using only it asks nothing. In any other launch that action exits
+5.
+
 ## termios record, termios listen, termios voices
 
 ```sh

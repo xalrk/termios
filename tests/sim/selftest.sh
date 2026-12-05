@@ -558,6 +558,60 @@ if soft media-play 0 60 termios media play "$WORK/silence.wav"; then
     check media-stop-after-twice 0 20 termios media stop
 fi
 
+# termios midi: no instrument here, then the self-test's loopback pair.
+check midi-usage 2 20 termios midi frobnicate
+check midi-send-bad-hex 2 20 termios midi send 0 9
+check midi-send-incomplete 2 20 termios midi send 0 90 3c
+check midi-send-running-status 2 20 termios midi send 0 90 3c 64 3e 64
+check midi-send-bad-channel 2 20 termios midi send 0 --note 60 --channel 17
+check midi-list 0 60 termios midi list --json
+expect midi-list-json midi-list '"destinations"' "list --json works"
+if grep -q '"sources":\[\]' "$LOGS/midi-list.out"; then
+    result PASS midi-list-none "no MIDI source in the simulator, listed without a prompt"
+else
+    result WARN midi-list-none "the simulator lists MIDI sources: $(head -c 200 "$LOGS/midi-list.out")"
+fi
+check midi-loopback 0 30 termios midi loopback
+expect midi-loopback-made midi-loopback '"source" *: *[0-9]' "the loopback source exists"
+check midi-list-loopback 0 30 termios midi list
+expect midi-list-loopback-source midi-list-loopback '^source [0-9]+: Termios Loopback' "listed as a source"
+expect midi-list-loopback-destination midi-list-loopback '^destination [0-9]+: Termios Loopback' "and a destination"
+# Messages sent to the loopback's destination arrive from its source. The
+# monitor runs in the foreground, so SIGINT (Ctrl-C) reaches it, from timeout.
+(
+    sleep 4
+    termios midi send "Termios Loopback" 90 3c 64
+    termios midi send "termios loopback" --note 62 --velocity 90 --channel 2 --ms 100
+    termios midi send "Termios Loopback" f0 7d 01 02 f7 f8
+) >"$LOGS/midi-sends.out" 2>&1 &
+sender=$!
+run midi-monitor 20 timeout -s INT 10 termios midi monitor --json "Termios Loopback"
+wait $sender
+if status_in "$rc" "124 130" && awk -v e="$elapsed" 'BEGIN { exit !(e < 15) }'; then
+    result PASS midi-monitor-interrupt "SIGINT ended the monitor: exit $rc after ${elapsed}s"
+else
+    result FAIL midi-monitor-interrupt "exit $rc after ${elapsed}s, expected 130 (or 124 from timeout) within 15 s"
+    show midi-monitor
+    show midi-sends
+fi
+expect midi-monitor-note-on midi-monitor '"bytes":"90 3c 64".*"type":"note-on"|"type":"note-on".*"bytes":"90 3c 64"' "the hex note arrived"
+expect midi-monitor-channel midi-monitor '"channel":2' "--channel 2 arrived as channel 2"
+expect midi-monitor-note-off midi-monitor '"bytes":"81 3e 00"' "--note ends with note off"
+expect midi-monitor-sysex midi-monitor '"bytes":"f0 7d 01 02 f7"' "the System Exclusive arrived whole"
+expect midi-monitor-clock midi-monitor '"type":"clock"' "the clock byte arrived"
+# The monitor ends when the reader of its pipe is gone.
+(
+    sleep 4
+    termios midi send "Termios Loopback" 90 40 7f
+    sleep 2
+    termios midi send "Termios Loopback" 90 41 7f
+) >"$LOGS/midi-sends-pipe.out" 2>&1 &
+sender=$!
+check midi-monitor-pipe 0 30 sh -c 'termios midi monitor "Termios Loopback" | head -n 1'
+wait $sender
+expect midi-monitor-pipe-line midi-monitor-pipe '^[0-9]+	90 40 7f  note-on channel=1 note=64 velocity=127$' \
+    "one text line, then the monitor ended with its reader"
+
 check shortcut-usage 2 20 termios shortcut
 check share-missing 2 20 termios share "$WORK/does-not-exist"
 check open-in-missing 2 20 termios open-in "$WORK/does-not-exist"

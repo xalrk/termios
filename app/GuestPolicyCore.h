@@ -79,6 +79,8 @@ enum guest_capability {
     GUEST_CAP_SSH_KEY,
     // termios jit-exec (docs/JIT_LANE.md): guest-supplied code in a web view.
     GUEST_CAP_JIT,
+    // termios midi: instruments connected to the phone, both directions.
+    GUEST_CAP_MIDI,
     GUEST_CAP_COUNT,
 };
 

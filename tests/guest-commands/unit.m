@@ -946,6 +946,93 @@ static void test_dialog_values(void) {
             !guest_dialog_parse_integer("7.5", &a) && !guest_dialog_parse_integer("", &a), "integers");
 }
 
+static NSString *read_all(const uint8_t *bytes, size_t length) {
+    struct guest_midi_reader *reader = calloc(1, sizeof(*reader));
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    guest_midi_read(reader, bytes, length, ^(const uint8_t *message, size_t count, bool partial) {
+        NSString *line = guest_midi_line(guest_midi_describe(message, count));
+        [lines addObject:partial ? [line stringByAppendingString:@" (part)"] : line];
+    });
+    free(reader);
+    return [lines componentsJoinedByString:@"|"];
+}
+
+static void test_midi(void) {
+    const char *error = NULL;
+    const uint8_t note[] = {0x90, 0x3c, 0x64, 0x80, 0x3c, 0x00};
+    check(guest_midi_validate(note, sizeof(note), &error), "note on and off are complete messages");
+    const uint8_t sysex[] = {0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7, 0xf8};
+    check(guest_midi_validate(sysex, sizeof(sysex), &error), "sysex and clock");
+    const uint8_t running[] = {0x90, 0x3c, 0x64, 0x3e, 0x64};
+    check(!guest_midi_validate(running, sizeof(running), &error), "running status is refused when sending");
+    const uint8_t short_message[] = {0x90, 0x3c};
+    check(!guest_midi_validate(short_message, sizeof(short_message), &error), "a short message is refused");
+    const uint8_t open_sysex[] = {0xf0, 0x01, 0x02};
+    check(!guest_midi_validate(open_sysex, sizeof(open_sysex), &error), "an unended sysex is refused");
+    const uint8_t undefined[] = {0xf4};
+    check(!guest_midi_validate(undefined, sizeof(undefined), &error) && !guest_midi_validate(note, 0, &error),
+            "undefined status and nothing are refused");
+    const uint8_t interrupted[] = {0x90, 0x3c, 0xf8, 0x64};
+    check(!guest_midi_validate(interrupted, sizeof(interrupted), &error), "a status byte inside a message is refused");
+
+    uint8_t out[16];
+    const char *a[] = {"90", "3C", "64"};
+    check(guest_midi_parse_hex(3, (char **) a, out, sizeof(out)) == 3 && out[0] == 0x90 && out[1] == 0x3c &&
+            out[2] == 0x64, "hex bytes as arguments");
+    const char *b[] = {"0x903c64, 80 3c 00"};
+    check(guest_midi_parse_hex(1, (char **) b, out, sizeof(out)) == 6 && out[3] == 0x80, "hex in one argument");
+    const char *c[] = {"9"}, *d[] = {"zz"}, *e[] = {"90", "3g"};
+    check(guest_midi_parse_hex(1, (char **) c, out, sizeof(out)) == -1 &&
+            guest_midi_parse_hex(1, (char **) d, out, sizeof(out)) == -1 &&
+            guest_midi_parse_hex(2, (char **) e, out, sizeof(out)) == -1, "bad hex is refused");
+    const char *f[] = {"9090909090"};
+    check(guest_midi_parse_hex(1, (char **) f, out, 4) == -1, "too many bytes are refused");
+
+    check([read_all(note, sizeof(note)) isEqualToString:
+            @"90 3c 64  note-on channel=1 note=60 velocity=100|80 3c 00  note-off channel=1 note=60 velocity=0"],
+            "notes are read");
+    check([read_all(running, sizeof(running)) isEqualToString:
+            @"90 3c 64  note-on channel=1 note=60 velocity=100|90 3e 64  note-on channel=1 note=62 velocity=100"],
+            "running status is followed when reading");
+    check([read_all(interrupted, sizeof(interrupted)) isEqualToString:
+            @"f8  clock|90 3c 64  note-on channel=1 note=60 velocity=100"], "real-time bytes inside a message");
+    const uint8_t bend[] = {0xe1, 0x00, 0x40, 0xb0, 0x07, 0x7f, 0xc9, 0x05};
+    check([read_all(bend, sizeof(bend)) isEqualToString:@"e1 00 40  pitch-bend channel=2 value=0|"
+            "b0 07 7f  control-change channel=1 controller=7 value=127|c9 05  program-change channel=10 program=5"],
+            "pitch bend, control and program change");
+    check([read_all(sysex, sizeof(sysex)) isEqualToString:@"f0 7e 7f 06 01 f7  sysex length=6|f8  clock"],
+            "sysex is read whole");
+    const uint8_t stray[] = {0x40, 0x41, 0xf2, 0x10, 0x20};
+    check([read_all(stray, sizeof(stray)) isEqualToString:@"f2 10 20  song-position value=4112"],
+            "stray data bytes are dropped");
+
+    // A sysex split across two deliveries and one longer than the buffer.
+    struct guest_midi_reader *reader = calloc(1, sizeof(*reader));
+    __block int whole = 0, parts = 0;
+    __block size_t total = 0;
+    void (^count)(const uint8_t *, size_t, bool) = ^(const uint8_t *message, size_t length, bool partial) {
+        if (partial)
+            parts++;
+        else
+            whole++;
+        total += length;
+    };
+    uint8_t first[] = {0xf0, 0x01}, second[] = {0x02, 0xf7};
+    guest_midi_read(reader, first, sizeof(first), count);
+    guest_midi_read(reader, second, sizeof(second), count);
+    check(whole == 1 && parts == 0 && total == 4, "a sysex across deliveries");
+    whole = parts = 0;
+    total = 0;
+    size_t big = GUEST_MIDI_MESSAGE_MAX + 100;
+    uint8_t *long_sysex = calloc(big, 1);
+    long_sysex[0] = 0xf0;
+    long_sysex[big - 1] = 0xf7;
+    guest_midi_read(reader, long_sysex, big, count);
+    check(whole == 1 && parts == 1 && total == big, "a long sysex is read in parts");
+    free(long_sysex);
+    free(reader);
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -955,6 +1042,7 @@ int main(void) {
         test_options();
         test_long_options();
         test_dialog_values();
+        test_midi();
         test_url_policy();
         test_text();
         test_json();

@@ -72,6 +72,12 @@ check "ocr of a missing file exits 2" 2 termios ocr no-such-image.png
 check "ocr of stdin that is not an image exits 2" 2 sh -c 'echo not an image | termios ocr -'
 check "ocr rejects an unknown option" 2 termios ocr --frobnicate x.png
 check "secret rejects a bad name" 2 termios secret get 'bad name'
+check "midi needs an action" 2 termios midi
+check "midi send refuses half a byte" 2 termios midi send 0 9
+check "midi send refuses an incomplete message" 2 termios midi send 0 90 3c
+check "midi send refuses a sysex without f7" 2 termios midi send 0 f0 01 02
+check "midi send --note refuses note 128" 2 termios midi send 0 --note 128
+check "midi monitor refuses two sources" 2 termios midi monitor a b
 check "media needs an action" 2 termios media
 check "media play needs a file" 2 termios media play
 check "media play of a missing file exits 2" 2 termios media play no-such-file.mp3

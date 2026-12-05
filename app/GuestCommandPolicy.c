@@ -25,6 +25,9 @@ static const char *const clipboard_actions[] = {"get", "set", "types", NULL};
 static const char *const download_actions[] = {"--list", "--collect", "--forget", NULL};
 // create, policy, delete and forget-host ask for ssh.key; list and public
 // print public keys.
+// Each asks for midi unless only the self-test's loopback is involved;
+// loopback works only in a self-test launch.
+static const char *const midi_actions[] = {"list", "monitor", "send", "loopback", NULL};
 static const char *const ssh_key_actions[] = {"create", "list", "public", "policy", "delete", "forget-host", NULL};
 
 static const struct guest_command_rule rules[] = {
@@ -46,6 +49,7 @@ static const struct guest_command_rule rules[] = {
     DISPATCH("voices", GUEST_CAP_SAY),
     // Sound from the program's own file, like speech.
     DISPATCH("media", GUEST_CAP_SAY),
+    ACTIONS("midi", midi_actions),
     DISPATCH("haptic", GUEST_CAP_HAPTIC),
     HANDLER("shortcut", NULL),
     HANDLER("preview", NULL),

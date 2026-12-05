@@ -155,6 +155,7 @@ subcommand's review settles them:
 | `network` | `network` | always | off | `termios network` |
 | `ssh.sign` | `ssh` | off | ask | the host bus `ssh-agent` service: listing keys, naming the server, and each signature ([host bus](HOST_BUS.md#ssh-key-agent)) |
 | `ssh.key` | `ssh` | off | ask | `termios ssh-key create`, `policy`, `delete`, `forget-host` |
+| `midi` | `midi` | ask | session, always, off | `termios midi list`, `monitor` and `send`, for instruments connected to the phone; none of them asks when only the self-test's loopback is involved, and `list` does not ask when no instrument is connected |
 | `jit` | `jit` | off | ask, session, always | `termios jit-exec`, which `termios jit` uses: JavaScript and WebAssembly the program supplies run in a hidden web view with no network ([JIT lane](JIT_LANE.md#security)) |
 
 For these, `always` on a capability whose default is not `always` needs

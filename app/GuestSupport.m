@@ -3,6 +3,7 @@
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 
 #include <pthread.h>
+#include <poll.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 #include "fs/fd.h"
 #include "fs/stat.h"
 #include "fs/path.h"
+#include "fs/real.h"
 #include "kernel/native_offload.h"
 
 #define GUEST_IO_CHUNK 65536
@@ -88,6 +90,26 @@ bool guest_stdout_is_terminal(void) {
     return terminal;
 }
 
+
+bool guest_stdout_reader_gone(void) {
+    lock(&current->files->lock);
+    struct fd *fd = fdtable_get(current->files, 1);
+    if (fd != NULL)
+        fd_retain(fd);
+    unlock(&current->files->lock);
+    if (fd == NULL)
+        return false;
+    bool gone = false;
+    struct stat info;
+    // Guest pipes are host pipes (fs/pipe.c); with no reader left, polling
+    // the write end reports POLLHUP on Darwin (POLLERR on Linux).
+    if (fd->ops == &realfs_fdops && fd->real_fd >= 0 && fstat(fd->real_fd, &info) == 0 && S_ISFIFO(info.st_mode)) {
+        struct pollfd ready = {.fd = fd->real_fd, .events = POLLOUT};
+        gone = poll(&ready, 1, 0) == 1 && (ready.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+    }
+    fd_close(fd);
+    return gone;
+}
 
 void guest_print_json(int fd, NSDictionary *object) {
     // One write per line, so lines from different threads do not interleave.
