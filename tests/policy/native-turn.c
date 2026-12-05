@@ -24,7 +24,7 @@ static long long now_ms(void) {
 
 static void test_states(void) {
     struct native_turn turn = {0};
-    int a, b;
+    int a = 0, b = 0;
     CHECK(native_turn_free_for(&turn, &a, 0));
     CHECK(native_turn_reserve(&turn, &a, 0));
     // Reserved for a: free for a, not for b, until the lease ends.
@@ -128,7 +128,7 @@ static void *taker(void *arg) {
     (void) arg;
     unsigned seed = (unsigned) (uintptr_t) &seed;
     for (int i = 0; i < ROUNDS; i++) {
-        int task;
+        int task = 0;
         if (!accept(&task)) {
             atomic_fetch_add(&guest_runs, 1);
             continue;
@@ -173,7 +173,7 @@ static void together(struct pipeline *p) {
 
 static void *writer(void *arg) {
     struct pipeline *p = arg;
-    int task;
+    int task = 0;
     together(p);
     p->writer_native = accept(&task) && start(&task);
     atomic_store(&p->written, true); // writes and ends, natively or as the guest's program
@@ -184,7 +184,7 @@ static void *writer(void *arg) {
 
 static void *reader(void *arg) {
     struct pipeline *p = arg;
-    int task;
+    int task = 0;
     together(p);
     p->reader_native = accept(&task) && start(&task);
     if (p->reader_native)
