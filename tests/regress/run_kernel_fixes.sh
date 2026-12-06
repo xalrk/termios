@@ -376,6 +376,10 @@ check regress_sock_timeout_eintr 'sock-timeout-eintr: 0 failure(s)'
 # stat vsize and statm agree with status; NoNewPrivs follows prctl.
 build regress_proc_vm_fields
 check regress_proc_vm_fields 'proc-vm-fields: 0 failure(s)'
+# statm follows mmap, mprotect, a no-reserve arena and munmap, also when
+# the counts of an unchanged address space are reused.
+build regress_proc_vm_follow
+check regress_proc_vm_follow 'proc-vm-follow: 0 failure(s)'
 
 # pidfd_send_signal signals the process the pidfd names.
 build regress_pidfd_signal
@@ -404,9 +408,14 @@ host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# With no folder mounted, fakefs operations skip the mounted-folder table.
+host_check host_fakefs_nobind fakefs-nobind-ok pthread_rwlock_rdlock
 # Guest writes to the vDSO never reach the app's copy, and its host pages
 # keep their protection.
 host_check host_vdso_private vdso-private-ok
+# A reader behind a retrying writer waits about a millisecond of time, not a
+# number of pauses that timer coalescing stretches.
+host_check host_reader_pause reader-pause-ok
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then
