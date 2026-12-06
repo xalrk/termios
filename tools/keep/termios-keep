@@ -336,9 +336,36 @@ cmd_run() {
 }
 
 # json_lines TEXT...: each argument as a JSON string on a line of its own,
-# without control characters. One sed for all of them.
+# without control characters, and with every byte that is not part of valid
+# UTF-8 as '?', so that a reader that decodes strictly still gets the array.
+# One awk for all of them, byte by byte (LC_ALL=C).
 json_lines() {
-    printf '%s\n' "$@" | tr -d '\000-\011\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&"/'
+    printf '%s\n' "$@" | tr -d '\000-\011\013-\037\177' | LC_ALL=C awk '
+BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i }
+{
+    out = "\""; n = length($0); i = 1
+    while (i <= n) {
+        ch = substr($0, i, 1); c = ord[ch]
+        if (c < 128) {
+            if (ch == "\\") out = out "\\\\"
+            else if (ch == "\"") out = out "\\\""
+            else out = out ch
+            i++; continue
+        }
+        need = 0; lo = 128; hi = 191
+        if (c >= 194 && c <= 223) need = 1
+        else if (c >= 224 && c <= 239) { need = 2; if (c == 224) lo = 160; if (c == 237) hi = 159 }
+        else if (c >= 240 && c <= 244) { need = 3; if (c == 240) lo = 144; if (c == 244) hi = 143 }
+        ok = need > 0 && i + need <= n
+        for (k = 1; ok && k <= need; k++) {
+            b = ord[substr($0, i + k, 1)]
+            if (b < (k == 1 ? lo : 128) || b > (k == 1 ? hi : 191)) ok = 0
+        }
+        if (ok) { out = out substr($0, i, need + 1); i += need + 1 }
+        else { out = out "?"; i++ }
+    }
+    print out "\""
+}'
 }
 
 # list --json: the same records for programs (termios sessions, the app's

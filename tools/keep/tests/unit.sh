@@ -262,6 +262,10 @@ mkdir -p "$TMP/home/pro\"j"
 : > "$STUB_SESS/demo"
 printf 'version=1\ndir=%s\ncommand=a\tb\033[2Jc\nresume=\nwarm=1\n' "$TMP" > "$STATE/odd.conf"
 printf 'garbage\n' > "$STATE/bad.conf"
+# Valid UTF-8 (e acute, a euro sign), then bytes that are not: a lone 0xff,
+# a cut sequence and an encoded surrogate.
+printf 'version=1\ndir=%s\ncommand=caf\303\251 \342\202\254 \377 \342\202 \355\240\200\nresume=\nwarm=0\n' "$TMP" \
+    > "$STATE/bytes.conf"
 printf '0 1700000000\n' > "$STATE/done.exit"
 record done "$TMP" "'true'" ''
 case_ 'list --json'; run list --json; expect_rc 0
@@ -277,8 +281,9 @@ if command -v python3 >/dev/null 2>&1; then
     run list --json
     cat > "$TMP/check.py" <<'PY'
 import json, sys
-rows = {row["name"]: row for row in json.load(sys.stdin)}
-assert set(rows) == {"demo", "odd", "bad", "done"}, rows
+rows = {row["name"]: row for row in json.loads(sys.stdin.buffer.read().decode("utf-8"))}
+assert set(rows) == {"demo", "odd", "bad", "done", "bytes"}, rows
+assert rows["bytes"]["command"] == "caf\u00e9 \u20ac ? ?? ???", rows["bytes"]
 assert rows["demo"]["command"] == "'prog' \"q\" \\x", rows["demo"]
 assert rows["demo"]["resume"] == "prog --continue", rows["demo"]
 assert rows["odd"]["command"] == "ab[2Jc", rows["odd"]
