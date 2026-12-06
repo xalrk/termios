@@ -16,8 +16,8 @@
 # actions/cache. Every archive the lock file lists, kept or freshly
 # downloaded from static.crates.io, is checked against the lock file's
 # SHA-256 before it is unpacked into a vendored source directory; a kept
-# archive that does not match is downloaded again. Only checked archives are
-# left in RG_CRATES.
+# archive that does not match, or is not a regular file, is downloaded again.
+# RG_CRATES is rebuilt on every run, so only checked archives are left in it.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/pin.sh"
@@ -62,25 +62,35 @@ export GIT_CEILING_DIRECTORIES=$work
 
 crates=${RG_CRATES:-${RUNNER_TEMP:-/tmp}/termios-rg-crates}
 vendor="$work/vendor"
+# What the cache restored is moved aside, and only archives that pass the
+# check come back: a directory, a link or any other file left there is not
+# used and not kept.
+restored="$work/restored"
+if [ -e "$crates" ] || [ -L "$crates" ]; then mv "$crates" "$restored"; else mkdir "$restored"; fi
 mkdir -p "$crates" "$vendor"
 python3 -I "$HERE/lock.py" "$src/Cargo.lock" >"$work/crates.txt"
 kept=0 fetched=0
 while read -r name version sum; do
     file="$crates/$name-$version.crate"
-    if [ -f "$file" ]; then
-        if echo "$sum  $file" | shasum -a 256 -c - >/dev/null; then
+    old="$restored/$name-$version.crate"
+    if [ -f "$old" ] && [ ! -L "$old" ] && [ ! -L "$restored" ]; then
+        if echo "$sum  $old" | shasum -a 256 -c - >/dev/null; then
+            mv "$old" "$file"
             kept=$((kept + 1))
         else
             echo "kept $name-$version.crate does not match Cargo.lock, downloading it again" >&2
-            rm -f "$file"
         fi
+    elif [ -e "$old" ] || [ -L "$old" ]; then
+        echo "kept $name-$version.crate is not a regular file, downloading it again" >&2
     fi
     if [ ! -f "$file" ]; then
-        curl -sSfL --proto '=https' --retry 3 -o "$file.part" \
+        part="$work/download/crate.part"
+        rm -f "$part"
+        curl -sSfL --proto '=https' --retry 3 -o "$part" \
             "https://static.crates.io/crates/$name/$name-$version.crate"
-        echo "$sum  $file.part" | shasum -a 256 -c - >/dev/null ||
-            { echo "$name-$version.crate does not match Cargo.lock" >&2; rm -f "$file.part"; exit 1; }
-        mv "$file.part" "$file"
+        echo "$sum  $part" | shasum -a 256 -c - >/dev/null ||
+            { echo "$name-$version.crate does not match Cargo.lock" >&2; rm -f "$part"; exit 1; }
+        mv "$part" "$file"
         fetched=$((fetched + 1))
     fi
     tar -xzf "$file" -C "$vendor"
