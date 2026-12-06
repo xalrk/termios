@@ -393,8 +393,9 @@ validates the file.
 
 This section specifies what the Termios app writes when an iOS trigger (a
 Shortcuts automation, an App Intent, a notification action, a background task)
-asks for guest work, and what the daemon then guarantees. The app side is
-separate work; it should sit behind the app's own permission settings.
+asks for guest work, and what the daemon then guarantees. The Shortcuts action
+Queue Job implements it ([Queue Job from Shortcuts](#queue-job-from-shortcuts)),
+behind the permission "Allow Shortcuts to queue jobs".
 
 ### Finding the spool
 
@@ -484,6 +485,31 @@ To cancel, the app creates `running/ID.cancel` for a running job, or runs
 - No timing is guaranteed: a job runs while the guest runs. A job the app
   wants finished in the background needs the app to stay awake, which the
   daemon requests through `termios-busy` when that command exists.
+
+### Queue Job from Shortcuts
+
+The Shortcuts action Queue Job ([Shortcuts](SHORTCUTS.md#queue-job)) is the
+app's writer. Its parameters are the template name, optional input text, an
+optional idempotency key, and Notify (never, on failure or always). It:
+
+1. refuses the request unless Settings > Permissions > Allow Shortcuts to queue
+   jobs (`shortcuts.jobs`) is Always, which is off by default, needs Face ID,
+   Touch ID or the passcode to raise, and is refused in safe mode; on a locked
+   phone it also needs Allow Shortcuts to run commands while the phone is
+   locked (`shortcuts.locked`). The message names the setting;
+2. waits up to 15 seconds for Linux when iOS launched Termios in the background
+   for the action;
+3. finds the spool as above, for the user the terminal logs in as, creating
+   `~/.termios/spool/incoming` when it is missing;
+4. writes `incoming/.app-ID.tmp` with mode 0600, owned by the spool's user,
+   renames it to `incoming/ID.job`, and writes one byte to `wake`;
+5. returns the job ID, and says whether the job waits because no daemon runs.
+
+The job has `"source": "app"` and `"origin": "intent:Queue Job"`; it never has
+`argv`, `script` or `cwd`. Under the default `app_jobs = templates` the daemon
+runs it only when `~/.termios/jobs.d/NAME.json` exists, and otherwise records
+it as `rejected`. The action does not wait for the job: `termios job status ID`
+in the guest, or a notification when Notify asks for one, gives the outcome.
 
 ### Marking the origin
 

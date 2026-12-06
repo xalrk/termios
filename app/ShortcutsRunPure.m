@@ -290,6 +290,156 @@ NSString *termios_run_event(TermiosRunAction action, NSInteger status, BOOL time
     return [NSString stringWithFormat:@"%@ %@ after %.1f s", termios_run_action_name(action), result, seconds];
 }
 
+// --- Queue Job ---
+
+@implementation TermiosJobRequest
+@end
+
+@implementation TermiosJobQueued
+- (instancetype)init {
+    if (self = [super init]) {
+        _jobID = @"";
+        _message = @"";
+    }
+    return self;
+}
+@end
+
+static BOOL matches(NSString *text, NSString *pattern) {
+    if (text == nil)
+        return NO;
+    NSRegularExpression *expression = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    return [expression firstMatchInString:text options:NSMatchingAnchored range:NSMakeRange(0, text.length)].range.length ==
+            text.length;
+}
+
+// The names and keys termios jobd accepts (NAME_RE and KEY_RE there).
+static NSString *const kTemplatePattern = @"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$";
+static NSString *const kKeyPattern = @"^[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}$";
+
+BOOL termios_job_check(TermiosJobRequest *request, NSError **error) {
+    NSString *name = request.templateName;
+    if (name.length == 0)
+        return fail(error, @"Give the name of a job template defined in Linux (termios job template list shows them).");
+    if (!matches(name, kTemplatePattern))
+        return fail(error, @"A template name has up to 40 letters, digits, - and _, and starts with a letter or digit.");
+    if (request.idempotencyKey.length > 0 && !matches(request.idempotencyKey, kKeyPattern))
+        return fail(error, @"The idempotency key has up to 128 letters, digits and . _ : @ + = , -, and starts with "
+                "a letter or digit.");
+    if (request.input != nil) {
+        if (has_nul(request.input))
+            return fail(error, @"The input contains a NUL character.");
+        if (utf8_length(request.input) > TERMIOS_JOB_INPUT_LIMIT)
+            return fail(error, @"The input is longer than 60 KiB.");
+    }
+    if (request.notify < TermiosJobNotifyNever || request.notify > TermiosJobNotifyAlways)
+        return fail(error, @"Notify is never, on failure or always.");
+    return YES;
+}
+
+static NSString *utc(NSDate *date, NSString *format) {
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    formatter.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    formatter.dateFormat = format;
+    return [formatter stringFromDate:date];
+}
+
+NSString *termios_job_id(NSDate *date, uint32_t random) {
+    return [NSString stringWithFormat:@"app-%@-%08x", utc(date, @"yyyyMMdd'T'HHmmss'Z'"), random];
+}
+
+NSString *termios_job_notify_name(TermiosJobNotify notify) {
+    switch (notify) {
+        case TermiosJobNotifyNever: return @"never";
+        case TermiosJobNotifyFailure: return @"failure";
+        case TermiosJobNotifyAlways: return @"always";
+    }
+    return @"never";
+}
+
+// Control and bidirectional formatting characters are refused by the daemon
+// in origin; they become "?", and the text is cut to 200 bytes.
+static NSString *clean_origin(NSString *origin) {
+    if (origin.length == 0)
+        return @"intent:Queue Job";
+    NSMutableString *clean = [NSMutableString string];
+    [origin enumerateSubstringsInRange:NSMakeRange(0, origin.length) options:NSStringEnumerationByComposedCharacterSequences
+            usingBlock:^(NSString *piece, NSRange range, NSRange enclosing, BOOL *stop) {
+        unichar c = [piece characterAtIndex:0];
+        BOOL unsafe = c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x200e || c == 0x200f ||
+                (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+        NSString *next = unsafe ? @"?" : piece;
+        if (utf8_length(clean) + utf8_length(next) > 200) {
+            *stop = YES;
+            return;
+        }
+        [clean appendString:next];
+    }];
+    return clean;
+}
+
+NSData *termios_job_content(TermiosJobRequest *request, NSString *jobID, NSDate *date) {
+    NSMutableDictionary *job = [@{
+        @"format": @"termios-job/1",
+        @"id": jobID,
+        @"source": @"app",
+        @"template": request.templateName ?: @"",
+        @"origin": clean_origin(request.origin),
+        @"notify": termios_job_notify_name(request.notify),
+        @"created": utc(date, @"yyyy-MM-dd'T'HH:mm:ss'Z'"),
+    } mutableCopy];
+    if (request.input.length > 0)
+        job[@"input"] = request.input;
+    if (request.idempotencyKey.length > 0)
+        job[@"idempotency_key"] = request.idempotencyKey;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:job options:NSJSONWritingSortedKeys error:nil];
+    if (data == nil || data.length > TERMIOS_JOB_FILE_LIMIT)
+        return nil;
+    return data;
+}
+
+NSDictionary *termios_job_pointer(NSData *data) {
+    if (data.length == 0 || data.length > TERMIOS_JOB_FILE_LIMIT)
+        return nil;
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![object isKindOfClass:NSDictionary.class])
+        return nil;
+    NSDictionary *record = object;
+    id format = record[@"format"], pid = record[@"pid"], uid = record[@"uid"];
+    id spool = record[@"spool"], wake = record[@"wake"];
+    if (![format isEqual:@"termios-jobd-status/1"] || ![pid isKindOfClass:NSNumber.class] ||
+            ![uid isKindOfClass:NSNumber.class] || ![spool isKindOfClass:NSString.class] ||
+            ![wake isKindOfClass:NSString.class])
+        return nil;
+    if (CFGetTypeID((__bridge CFTypeRef) pid) == CFBooleanGetTypeID() ||
+            CFGetTypeID((__bridge CFTypeRef) uid) == CFBooleanGetTypeID())
+        return nil;
+    long long pid_value = [pid longLongValue], uid_value = [uid longLongValue];
+    if (pid_value <= 1 || pid_value > INT32_MAX || uid_value < 0 || uid_value > INT32_MAX ||
+            [pid doubleValue] != (double) pid_value || [uid doubleValue] != (double) uid_value)
+        return nil;
+    if (!usable_guest_path(spool) || !usable_guest_path(wake) || [spool isEqualToString:@"/"])
+        return nil;
+    return @{@"pid": @(pid_value), @"uid": @(uid_value), @"spool": spool, @"wake": wake};
+}
+
+NSString *termios_job_queued_message(NSString *jobID, BOOL daemon_running) {
+    if (daemon_running)
+        return [NSString stringWithFormat:@"Queued as %@.", jobID];
+    return [NSString stringWithFormat:@"Queued as %@. termios jobd is not running, so the job waits until it starts "
+            "(termios service start jobd, or termios service enable jobd to start it with Linux).", jobID];
+}
+
+NSError *termios_job_denied_error(BOOL safe_mode) {
+    if (safe_mode)
+        return termios_run_error(TermiosRunErrorNotAllowed, @"Termios is in safe mode, so Shortcuts cannot queue "
+                "jobs. Safe mode is turned off in Termios: Settings > Permissions.");
+    return termios_run_error(TermiosRunErrorNotAllowed, @"Termios does not allow Shortcuts to queue jobs. Turn on "
+            "\"Allow Shortcuts to queue jobs\" in Termios: Settings > Permissions.");
+}
+
 // --- Output ---
 
 #define COLLECTOR_CHUNK 16384

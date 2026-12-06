@@ -294,17 +294,21 @@ static NSError *check_allowed(TermiosRunAction action) {
 // note on authenticationPolicy in app/ShortcutsIntents.swift). Locked means
 // that the app's protected data is unavailable, which iOS makes so a few
 // seconds after the phone locks.
-static NSError *check_unlocked(TermiosRunAction action) {
+static NSError *check_unlocked_named(NSString *action) {
     __block BOOL unlocked = YES;
     on_main(^{
         unlocked = UIApplication.sharedApplication.protectedDataAvailable;
     });
     if (unlocked)
         return nil;
-    NSString *detail = [termios_run_action_name(action) stringByAppendingString:@" from Shortcuts, phone locked"];
+    NSString *detail = [action stringByAppendingString:@" from Shortcuts, phone locked"];
     if (guest_policy_request(GUEST_CAP_SHORTCUTS_LOCKED, "", detail.UTF8String) == 0)
         return nil;
     return guest_policy_safe_mode() ? termios_run_denied_error(YES) : termios_run_locked_error();
+}
+
+static NSError *check_unlocked(TermiosRunAction action) {
+    return check_unlocked_named(termios_run_action_name(action));
 }
 
 static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
@@ -443,6 +447,255 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
     });
 }
 
+// --- Queue Job ---
+//
+// The steps of the app-side contract in docs/JOB_SPOOL.md: find the spool,
+// write incoming/.app-ID.tmp through the guest filesystem, owned by the
+// spool's user with mode 0600, rename it to incoming/ID.job, and wake the
+// daemon through its FIFO without blocking.
+
+#define JOB_POINTER_LIMIT ((size_t) 64 << 10)
+
+// The text of a guest file of at most limit bytes, or nil. current must be a
+// guest task.
+static NSData *read_guest(NSString *path, size_t limit) {
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_RDONLY_ | O_NONBLOCK_, 0);
+    if (IS_ERR(fd))
+        return nil;
+    NSMutableData *data = [NSMutableData data];
+    char buffer[4096];
+    ssize_t n = 0;
+    while (fd->ops->read != NULL && (n = fd->ops->read(fd, buffer, sizeof(buffer))) > 0 && data.length <= limit)
+        [data appendBytes:buffer length:(NSUInteger) n];
+    fd_close(fd);
+    return n < 0 || data.length > limit ? nil : data;
+}
+
+// A live guest process running termios-jobd: the contract's check, since the
+// status file outlives a daemon that was killed, and process IDs are reused
+// after the app restarts.
+static BOOL jobd_alive(int pid) {
+    NSData *cmdline = read_guest([NSString stringWithFormat:@"/proc/%d/cmdline", pid], 64 << 10);
+    if (cmdline.length == 0)
+        return NO;
+    static const char needle[] = "termios-jobd";
+    return memmem(cmdline.bytes, cmdline.length, needle, sizeof(needle) - 1) != NULL;
+}
+
+static int make_owned_dir(NSString *path, int uid, int gid) {
+    struct statbuf info;
+    if (generic_statat(AT_PWD, path.fileSystemRepresentation, &info, false) == 0)
+        return (info.mode & S_IFMT) == S_IFDIR ? 0 : _ENOTDIR;
+    int err = generic_mkdirat(AT_PWD, path.fileSystemRepresentation, 0700);
+    if (err < 0 && err != _EEXIST)
+        return err;
+    if (err == 0 && uid != 0) {
+        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
+        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+    }
+    return 0;
+}
+
+// Writes data to path, a new file of mode 0600 owned by uid and gid.
+static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
+    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
+    if (IS_ERR(fd))
+        return (int) PTR_ERR(fd);
+    const char *bytes = data.bytes;
+    size_t left = data.length;
+    int err = 0;
+    while (left > 0) {
+        ssize_t n = fd->ops->write != NULL ? fd->ops->write(fd, bytes, left) : _EIO;
+        if (n <= 0) {
+            err = n < 0 ? (int) n : _EIO;
+            break;
+        }
+        bytes += n;
+        left -= (size_t) n;
+    }
+    fd_close(fd);
+    if (err == 0 && uid != 0) {
+        err = generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
+        if (err == 0)
+            generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+    }
+    if (err != 0)
+        generic_unlinkat(AT_PWD, path.fileSystemRepresentation);
+    return err;
+}
+
+// One byte into the wake FIFO, never blocking: ENXIO (no daemon) and EAGAIN
+// (already woken) are not errors, and anything but a FIFO is left alone.
+static void wake_daemon(NSString *wake) {
+    struct statbuf info;
+    if (generic_statat(AT_PWD, wake.fileSystemRepresentation, &info, false) != 0 || (info.mode & S_IFMT) != S_IFIFO)
+        return;
+    struct fd *fd = generic_open(wake.fileSystemRepresentation, O_WRONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
+    if (IS_ERR(fd))
+        return;
+    if (fd->ops->write != NULL)
+        fd->ops->write(fd, "w", 1);
+    fd_close(fd);
+}
+
+static NSString *job_errno_text(int err) {
+    switch (-err) {
+        case 2: return @"no such file or directory";
+        case 13: return @"permission denied";
+        case 17: return @"file exists";
+        case 20: return @"not a directory";
+        case 28: return @"no space left";
+        case 30: return @"read-only file system";
+    }
+    return [NSString stringWithFormat:@"error %d", err];
+}
+
+// Writes the job; current must be a guest task with root's credentials.
+static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) {
+    int uid, gid;
+    NSString *home, *user;
+    inbound_default_user(&uid, &gid, &home, &user);
+    if (home.length == 0 || ![home hasPrefix:@"/"])
+        home = @"/root";
+    NSString *base = [home stringByAppendingPathComponent:@".termios"];
+    NSString *spool = [base stringByAppendingPathComponent:@"spool"];
+    NSString *wake = [spool stringByAppendingPathComponent:@"wake"];
+    BOOL running = NO;
+    NSDictionary *pointer = termios_job_pointer(read_guest([base stringByAppendingPathComponent:@"jobd.json"],
+            JOB_POINTER_LIMIT));
+    if (pointer != nil && jobd_alive([pointer[@"pid"] intValue])) {
+        spool = pointer[@"spool"];
+        wake = pointer[@"wake"];
+        uid = [pointer[@"uid"] intValue];
+        running = YES;
+    }
+    // The spool and its incoming directory may not exist before the daemon
+    // first starts; the job then waits for it.
+    struct statbuf info;
+    int err = 0;
+    if (!running) {
+        err = make_owned_dir(base, uid, gid);
+        if (err == 0)
+            err = make_owned_dir(spool, uid, gid);
+    }
+    if (err == 0)
+        err = generic_statat(AT_PWD, spool.fileSystemRepresentation, &info, false);
+    if (err == 0 && ((info.mode & S_IFMT) != S_IFDIR || (int) info.uid != uid))
+        err = _EACCES;
+    if (err == 0) {
+        gid = (int) info.gid;
+        err = make_owned_dir([spool stringByAppendingPathComponent:@"incoming"], uid, gid);
+    }
+    if (err != 0) {
+        *error = termios_run_error(TermiosRunErrorFailed, [NSString stringWithFormat:@"The job spool %@ cannot be "
+                "used (%@).", spool, job_errno_text(err)]);
+        return nil;
+    }
+
+    NSDate *now = NSDate.date;
+    NSString *jobID = termios_job_id(now, arc4random());
+    NSData *content = termios_job_content(request, jobID, now);
+    if (content == nil) {
+        *error = termios_run_error(TermiosRunErrorInvalid, @"The job would be larger than 64 KiB; shorten the input.");
+        return nil;
+    }
+    NSString *incoming = [spool stringByAppendingPathComponent:@"incoming"];
+    NSString *temporary = [incoming stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.tmp", jobID]];
+    NSString *final = [incoming stringByAppendingPathComponent:[jobID stringByAppendingString:@".job"]];
+    err = write_owned_file(temporary, content, uid, gid);
+    if (err == 0) {
+        err = generic_renameat(AT_PWD, temporary.fileSystemRepresentation, AT_PWD, final.fileSystemRepresentation);
+        if (err != 0)
+            generic_unlinkat(AT_PWD, temporary.fileSystemRepresentation);
+    }
+    if (err != 0) {
+        *error = termios_run_error(TermiosRunErrorFailed, [NSString stringWithFormat:@"The job could not be written "
+                "to %@ (%@).", incoming, job_errno_text(err)]);
+        return nil;
+    }
+    wake_daemon(wake);
+    TermiosJobQueued *queued = [TermiosJobQueued new];
+    queued.jobID = jobID;
+    queued.daemonRunning = running;
+    queued.message = termios_job_queued_message(jobID, running);
+    return queued;
+}
+
+// The guest's filesystem context for write_job: an unstarted child of init,
+// as file imports use (app/InboundFiles.m), discarded afterwards.
+static TermiosJobQueued *write_job_as_guest(TermiosJobRequest *request, NSError **error) {
+    struct task *saved = current;
+    int err = linux_running() ? become_new_init_child() : _ESRCH;
+    if (err < 0) {
+        current = saved;
+        *error = termios_run_error(TermiosRunErrorNotRunning, @"Linux is not running in Termios.");
+        return nil;
+    }
+    struct task *task = current;
+    TermiosJobQueued *queued = write_job(request, error);
+    task_discard_unstarted(task);
+    current = saved;
+    return queued;
+}
+
+static NSError *check_jobs_allowed(void) {
+    if (guest_policy_request(GUEST_CAP_SHORTCUTS_JOBS, "", "Queue Job from Shortcuts") == 0)
+        return nil;
+    return termios_job_denied_error(guest_policy_safe_mode());
+}
+
+// After a launch in the background for the action, Linux starts during the
+// launch; wait for it within the action's time.
+static BOOL wait_for_linux(double start) {
+    while (!linux_running()) {
+        if (NSProcessInfo.processInfo.systemUptime - start > TERMIOS_JOB_BOOT_WAIT)
+            return NO;
+        usleep(100000);
+    }
+    return YES;
+}
+
+// Every Queue Job runs on this queue, so two jobs never interleave their
+// steps.
+static dispatch_queue_t job_queue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("app.termios.queue-job", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static TermiosJobQueued *queue_job(TermiosJobRequest *request, BOOL checked, NSError **error) {
+    if (request.startTime <= 0)
+        request.startTime = NSProcessInfo.processInfo.systemUptime;
+    if (!termios_job_check(request, error))
+        return nil;
+    if (checked && ((*error = check_jobs_allowed()) != nil || (*error = check_unlocked_named(@"Queue Job")) != nil))
+        return nil;
+    if (!wait_for_linux(request.startTime)) {
+        *error = termios_run_error(TermiosRunErrorNotRunning, @"Linux is not running in Termios.");
+        return nil;
+    }
+    TermiosJobQueued *queued = write_job_as_guest(request, error);
+    journal_event(@"shortcuts", queued != nil ?
+            [NSString stringWithFormat:@"queue-job %@, %@", queued.jobID, queued.daemonRunning ? @"daemon running" :
+                    @"waiting for the daemon"] :
+            @"queue-job failed");
+    return queued;
+}
+
+#if TARGET_OS_SIMULATOR || defined(TERMIOS_DEVICE_SELF_TEST)
+void termios_self_test_queue_job(TermiosJobRequest *request, BOOL checked,
+        void (^handler)(TermiosJobQueued *queued, NSError *error)) {
+    dispatch_async(job_queue(), ^{
+        NSError *error = nil;
+        TermiosJobQueued *queued = queue_job(request, checked, &error);
+        handler(queued, queued != nil ? nil : error);
+    });
+}
+#endif
+
 @implementation TermiosShortcutRunner
 
 + (void)runRequest:(TermiosRunRequest *)request
@@ -484,7 +737,31 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 
 @end
 
+@implementation TermiosShortcutRunner (QueueJob)
+
++ (void)queueJob:(TermiosJobRequest *)request
+        completionHandler:(void (^)(TermiosJobQueued *queued, NSError *error))completionHandler {
+    if (request.startTime <= 0)
+        request.startTime = NSProcessInfo.processInfo.systemUptime;
+    dispatch_async(job_queue(), ^{
+        NSError *error = nil;
+        TermiosJobQueued *queued = queue_job(request, YES, &error);
+        completionHandler(queued, queued != nil ? nil : error);
+    });
+}
+
+@end
+
 #else
+
+@implementation TermiosShortcutRunner (QueueJob)
+
++ (void)queueJob:(TermiosJobRequest *)request
+        completionHandler:(void (^)(TermiosJobQueued *queued, NSError *error))completionHandler {
+    completionHandler(nil, termios_run_error(TermiosRunErrorFailed, @"This build of Termios cannot queue jobs."));
+}
+
+@end
 
 @implementation TermiosShortcutRunner
 
