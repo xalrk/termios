@@ -191,6 +191,7 @@ static void deliver_signal_unlocked(struct task *task, struct sighand *sighand, 
     struct sigqueue *sigqueue = malloc(sizeof(struct sigqueue));
     sigqueue->info = info;
     sigqueue->info.sig = sig;
+    sigqueue->cont_gen = __atomic_load_n(&task->group->cont_gen, __ATOMIC_ACQUIRE);
     list_add_tail(&task->queue, &sigqueue->queue);
 
     if (sigset_has(task->blocked & ~task->waiting, sig) && signal_is_blockable(sig)) {
@@ -277,6 +278,11 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
     // Native offload: forward signal to the host native process
     if (native_offload_forward_signal(task, sig))
         return;
+
+    // Counted before the signal is queued: a stop signal queued after this
+    // is applied, one queued before it is dropped when it is taken.
+    if (sig == SIGCONT_ || sig == SIGKILL_)
+        __atomic_fetch_add(&task->group->cont_gen, 1, __ATOMIC_ACQ_REL);
 
     struct sighand *sighand = task_sighand_retain(task);
     if (sighand == NULL)
@@ -560,10 +566,12 @@ static void setup_rt_sigframe(struct siginfo_ *info, struct rt_sigframe_ *frame)
 }
 
 // A stop signal taken by receive_signal, applied by receive_signals after it
-// drops sighand->lock (lock order: group->lock before sighand->lock).
+// drops sighand->lock (lock order: group->lock before sighand->lock), unless
+// a SIGCONT or SIGKILL was sent after it (the group's cont_gen moved on).
 static __thread int deferred_stop_sig;
+static __thread unsigned deferred_stop_gen;
 
-static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
+static void receive_signal(struct sighand *sighand, struct siginfo_ *info, unsigned cont_gen) {
     int sig = info->sig;
     STRACE("%d receiving signal %d\n", current->pid, sig);
 
@@ -578,6 +586,7 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
             // take group->lock here. receive_signals records the stop once it
             // has dropped sighand->lock.
             deferred_stop_sig = sig;
+            deferred_stop_gen = cont_gen;
             return;
 
         case SIGNAL_KILL:
@@ -797,7 +806,7 @@ void receive_signals() {
             // for SIGKILL_, which causes an immediate exit.
             signal_delivery_stop(sig, &sigqueue->info);
         } else {
-            receive_signal(sighand, &sigqueue->info);
+            receive_signal(sighand, &sigqueue->info, sigqueue->cont_gen);
         }
         free(sigqueue);
     }
@@ -820,8 +829,13 @@ void receive_signals() {
 
     if (deferred_stop_sig != 0) {
         lock(&current->group->lock);
-        current->group->stopped = true;
-        current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
+        // A continue sent since the stop was sent: Linux would have
+        // discarded the pending stop. Checked under group->lock, which the
+        // sender of that continue takes after counting it, to clear stopped.
+        if (__atomic_load_n(&current->group->cont_gen, __ATOMIC_ACQUIRE) == deferred_stop_gen) {
+            current->group->stopped = true;
+            current->group->group_exit_code = deferred_stop_sig << 8 | 0x7f;
+        }
         unlock(&current->group->lock);
         deferred_stop_sig = 0;
     }

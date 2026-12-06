@@ -128,6 +128,9 @@ static const struct siginfo_ SIGINFO_NIL = {
 struct sigqueue {
     struct list queue;
     struct siginfo_ info;
+    // The group's continue count when the signal was sent: a stop signal
+    // sent before a later SIGCONT or SIGKILL is not applied (send_signal).
+    unsigned cont_gen;
 };
 
 struct sigevent_ {

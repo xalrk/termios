@@ -207,6 +207,10 @@ struct tgroup {
 
     bool stopped;
     cond_t stopped_cond;
+    // SIGCONT and SIGKILL sent to the group so far (atomic). A stop signal
+    // taken after a later continue was sent is dropped, as Linux discards a
+    // pending stop when SIGCONT is sent (kernel/signal.c).
+    unsigned cont_gen;
 
     struct tty *tty;
     // itimer and posix_timers[] are guarded by timers_lock. Lock order:

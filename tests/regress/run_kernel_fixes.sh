@@ -346,6 +346,10 @@ TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 build regress_leader_exit_kill
 check regress_leader_exit_kill 'leader-exit-kill: 0 failure(s)'
 
+# SIGCONT sent right after SIGSTOP leaves the process running.
+build regress_stop_cont_race
+check regress_stop_cont_race 'stop-cont-race: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
