@@ -3,6 +3,7 @@
 #include <string.h>
 #include "kernel/elf.h"
 #include "kernel/vdso.h"
+#include "kernel/memory.h"
 
 // The VDSO binary is included at compile time
 // The include path is set by meson to point to the correct arch-specific directory
@@ -11,6 +12,19 @@ __asm__(".data\n"
         "vdso_data:\n"
         ".incbin \"libvdso.so.elf\"\n"
         ".skip "str(VDSO_PAGES)" * (1 << 12) - (. - vdso_data)\n");
+
+// Read and execute, as on Linux: system calls may read it like any code.
+// Copy-on-write: one copy in the app serves every process, so a guest write
+// (after mprotect adds PROT_WRITE, or through ptrace) gets a private copy of
+// the page, as Linux gives one, and never reaches the app's copy.
+int vdso_map(struct mem *mem, page_t page) {
+    int err = pt_map(mem, page, sizeof(vdso_data) >> PAGE_BITS, (void *) vdso_data, 0,
+        P_READ | P_EXEC | P_COW);
+    if (err < 0)
+        return err;
+    mem_pt(mem, page)->data->name = "[vdso]";
+    return 0;
+}
 
 int vdso_symbol(const char *name) {
     struct elf_header64 *header = (void *) vdso_data;
