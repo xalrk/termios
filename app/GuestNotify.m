@@ -772,7 +772,7 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 
 // --- The sessions screen ---
 
-void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
+static void pending_questions(void (^completion)(NSArray<NSDictionary *> *questions)) {
     NSArray<NSDictionary *> *questions = [store() unansweredQuestions:20];
     if (questions.count == 0) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -802,6 +802,20 @@ void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)
             completion(list);
         });
     }];
+}
+
+void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
+    // The question files are read off the main thread, one read at a time,
+    // so the lists arrive in the order asked for.
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("termios.notify.pending",
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    });
+    dispatch_async(queue, ^{
+        pending_questions(completion);
+    });
 }
 
 bool guest_notify_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
