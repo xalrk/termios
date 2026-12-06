@@ -715,10 +715,14 @@ static TermiosJobQueued *queue_job(TermiosJobRequest *request, BOOL checked, NSE
         return nil;
     }
     TermiosJobQueued *queued = write_job_as_guest(request, error);
+    // The app's own record of what was asked: the guest's audit log can be
+    // changed by any guest program. The template name was checked above.
+    NSString *what = [NSString stringWithFormat:@"template %@, input %lu bytes", request.templateName ?: @"none",
+            (unsigned long) [request.input lengthOfBytesUsingEncoding:NSUTF8StringEncoding]];
     journal_event(@"shortcuts", queued != nil ?
-            [NSString stringWithFormat:@"queue-job %@, %@", queued.jobID, queued.daemonRunning ? @"daemon running" :
-                    @"waiting for the daemon"] :
-            @"queue-job failed");
+            [NSString stringWithFormat:@"queue-job %@ (%@), %@", queued.jobID, what,
+                    queued.daemonRunning ? @"daemon running" : @"waiting for the daemon"] :
+            [NSString stringWithFormat:@"queue-job failed (%@)", what]);
     return queued;
 }
 

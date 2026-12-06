@@ -542,7 +542,10 @@ optional idempotency key, and Notify (never, on failure or always). It:
    `~/.termios/spool/incoming` when it is missing;
 4. writes `incoming/.app-ID.tmp` with mode 0600, owned by the spool's user,
    renames it to `incoming/ID.job`, and writes one byte to `wake`;
-5. returns the job ID, and says whether the job waits because no daemon runs.
+5. returns the job ID, and says whether the job waits because no daemon runs;
+6. records the job ID, the template name and the input's length in the app's
+   own event log (`events.log` under `/run/termios`), which guest programs can
+   read and cannot change, unlike the spool's `audit.log`.
 
 The job has `"source": "app"` and `"origin": "intent:Queue Job"`; it never has
 `argv`, `script` or `cwd`. Under the default `app_jobs = templates` the daemon
