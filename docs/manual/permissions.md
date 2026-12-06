@@ -114,9 +114,9 @@ the prompt is withdrawn if Termios leaves the screen or nobody answers within
 60 seconds. Termios asks for permission only in this window: never in the
 terminal, and never in an alert titled by a Linux program.
 
-**Deny for Now** appears below `always`, and **Allow All Programs for Now**
-only where the level is `session`; at `ask` the only way to allow is
-**Allow Once**. Both "for Now" answers end together: when Termios goes to the
+A prompt appears only at the levels `ask` and `session`. Both offer **Deny
+for Now**; **Allow All Programs for Now** appears only at `session`, so at
+`ask` the only way to allow is **Allow Once**. Both "for Now" answers end together: when Termios goes to the
 background (the phone locking included), after 15 minutes without such a
 request, or with **Forget Session Permissions**. A prompt that keeps coming
 back is therefore expected after each return to Termios; a level of `always`
