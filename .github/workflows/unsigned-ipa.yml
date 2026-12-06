@@ -9,9 +9,8 @@ on:
         default: true
   push:
     branches:
-      - dev
       - integration
-      - 'feature/**'
+      - master
     # Everything the iSH-ARM64 scheme and the two IPAs are built from.
     paths:
       - app/**

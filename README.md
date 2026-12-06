@@ -54,7 +54,7 @@ The interpreter works within iOS's restrictions on executable memory, which make
 
 ### On GitHub Actions
 
-The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device. It runs on pushes to the `dev`, `integration` and `feature/` branches, or from the Actions tab with **Run workflow**, and uploads two artifacts:
+The `IPA build` workflow in `.github/workflows/unsigned-ipa.yml` builds the `iSH-ARM64` scheme for a device. It runs on pushes to `integration` and `master` that change the app, the Xcode project, the kernel and emulator sources, `tools/native/` or the workflow, or from the Actions tab with **Run workflow**, and uploads two artifacts:
 
 | Artifact | Contents |
 |---|---|
