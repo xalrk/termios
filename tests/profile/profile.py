@@ -104,6 +104,13 @@ OPTIONAL_WORKLOADS = [
                                ("parse", "bun load.mjs /bench/bundle.mjs", 900),
                                ("threads", "bun workers.js 4 600", 600))
     for name, env in JSC_VARIANTS
+] + [
+    # File metadata walks (the fakefs metadata cache), and a shell loop that
+    # touches no files, run only when named.
+    ("meta-rg-files", "meta", "rg --files /usr </dev/null >/tmp/rgf.out 2>&1; wc -l < /tmp/rgf.out", None, 300),
+    ("meta-find", "meta", "find /usr -type f | wc -l", None, 300),
+    ("meta-ls-lR", "meta", "ls -lR /usr/lib > /dev/null; echo done", None, 300),
+    ("meta-compute", "meta", "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i", None, 300),
 ]
 ALL_WORKLOADS = WORKLOADS + OPTIONAL_WORKLOADS
 
