@@ -87,7 +87,7 @@ static __thread char last_status_text[160];
 static __thread unsigned thread_requests;
 // Set by the URL helpers for the prompt they lead to.
 static __thread struct {
-    bool idn, insecure, rows;
+    bool idn, insecure, rows, saved_signins;
 } url_context;
 // Set by guest_policy_request_for: the program a request is made for when
 // the calling thread is not that program's own.
@@ -547,6 +547,7 @@ static int request(enum guest_capability capability, const char *target, const c
                         .insecure = url_context.insecure,
                         .test = test,
                         .rows = url_context.rows,
+                        .saved_signins = url_context.saved_signins,
                     };
                     answer = prompt_handler(&prompt);
                     bool shown = answer != GUEST_ANSWER_UNAVAILABLE;
@@ -624,7 +625,7 @@ static int request(enum guest_capability capability, const char *target, const c
 
 int guest_policy_request(enum guest_capability capability, const char *target, const char *detail) {
     int status = request(capability, target, detail, false, NULL);
-    url_context.idn = url_context.insecure = url_context.rows = false;
+    url_context.idn = url_context.insecure = url_context.rows = url_context.saved_signins = false;
     return status;
 }
 
@@ -682,7 +683,16 @@ bool guest_policy_allowed_always(enum guest_capability capability, const char *t
     return decision.verdict == GUEST_VERDICT_ALLOW && decision.reason == GUEST_REASON_ALWAYS;
 }
 
-int guest_policy_request_web_page(const char *text) {
+int guest_policy_request_web_page(const char *text, bool persistent) {
+    // Checked for every action, so turning it off ends what open sessions
+    // with saved sign-ins can do; a switch, so it never prompts.
+    // Only a refusal goes in the activity log: the host request below logs
+    // each action.
+    if (persistent && !guest_policy_allowed_now(GUEST_CAP_WEB_PERSISTENT, "")) {
+        int status = guest_policy_request(GUEST_CAP_WEB_PERSISTENT, "", NULL);
+        if (status != 0)
+            return status;
+    }
     struct guest_url *url = malloc(sizeof(*url));
     if (url == NULL)
         return GUEST_EXIT_DENIED;
@@ -691,11 +701,30 @@ int guest_policy_request_web_page(const char *text) {
         bool local = url->host_class == GUEST_HOST_LOOPBACK;
         url_context.idn = url->idn;
         url_context.insecure = strcmp(url->scheme, "http") == 0 && !local;
+        url_context.saved_signins = persistent;
         status = guest_policy_request(local ? GUEST_CAP_WEB_LOCAL : GUEST_CAP_WEB_REMOTE, local ? "" : url->host,
                 url->canonical);
     }
     free(url);
     return status;
+}
+
+bool guest_policy_web_page_device_allowed(bool camera, bool microphone, bool motion, const char *origin) {
+    const enum guest_capability wanted[] = {GUEST_CAP_CAMERA, GUEST_CAP_RECORD, GUEST_CAP_SENSOR};
+    const bool asked[] = {camera, microphone, motion};
+    bool allowed = camera || microphone || motion;
+    for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
+        if (!asked[i] || guest_policy_allowed_now(wanted[i], ""))
+            continue;
+        allowed = false;
+        @autoreleasepool {
+            NSString *page = [@"web page " stringByAppendingString:display(origin != NULL ? origin : "", 120)];
+            record_activity(guest_capability_get(wanted[i]), "", page.UTF8String,
+                    @"denied: a web page asked; allowed only while this is allowed without a prompt",
+                    @"web page", false, false);
+        }
+    }
+    return allowed;
 }
 
 #define COMMAND_DETAIL_LIMIT 400
@@ -833,7 +862,12 @@ int guest_policy_check_open_url(int fd, const char *name, const char *text, bool
 // hosts (with no target when local_keyed is false), remote for the rest,
 // keyed by host. On 0, *url is the canonical URL the prompt showed.
 static int check_web_url(int fd, const char *name, const char *text, enum guest_capability local,
-        bool local_keyed, enum guest_capability remote, const char *what, NSURL **url) {
+        bool local_keyed, enum guest_capability remote, const char *what, bool persistent, NSURL **url) {
+    if (persistent) {
+        int status = guest_policy_check(fd, name, GUEST_CAP_WEB_PERSISTENT, "", NULL);
+        if (status != 0)
+            return status;
+    }
     struct guest_url *parsed = malloc(sizeof(*parsed));
     if (parsed == NULL)
         return 1;
@@ -851,6 +885,7 @@ static int check_web_url(int fd, const char *name, const char *text, enum guest_
             bool is_local = parsed->host_class == GUEST_HOST_LOOPBACK;
             url_context.idn = parsed->idn;
             url_context.insecure = strcmp(parsed->scheme, "http") == 0 && !is_local;
+            url_context.saved_signins = persistent;
             status = guest_policy_check(fd, name, is_local ? local : remote,
                     is_local && !local_keyed ? "" : parsed->host, parsed->canonical);
             if (status == 0)
@@ -863,16 +898,18 @@ static int check_web_url(int fd, const char *name, const char *text, enum guest_
     return status;
 }
 
-int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url) {
-    return check_web_url(fd, name, text, GUEST_CAP_PREVIEW_LOOPBACK, false, GUEST_CAP_PREVIEW_REMOTE, "previewed", url);
+int guest_policy_check_preview_url(int fd, const char *name, const char *text, bool persistent, NSURL **url) {
+    return check_web_url(fd, name, text, GUEST_CAP_PREVIEW_LOOPBACK, false, GUEST_CAP_PREVIEW_REMOTE, "previewed",
+            persistent, url);
 }
 
-int guest_policy_check_web_url(int fd, const char *name, const char *text, NSURL **url) {
-    return check_web_url(fd, name, text, GUEST_CAP_WEB_LOCAL, false, GUEST_CAP_WEB_REMOTE, "loaded", url);
+int guest_policy_check_web_url(int fd, const char *name, const char *text, bool persistent, NSURL **url) {
+    return check_web_url(fd, name, text, GUEST_CAP_WEB_LOCAL, false, GUEST_CAP_WEB_REMOTE, "loaded", persistent,
+            url);
 }
 
 int guest_policy_check_download_url(int fd, const char *name, const char *text, NSURL **url) {
-    return check_web_url(fd, name, text, GUEST_CAP_DOWNLOAD, true, GUEST_CAP_DOWNLOAD, "downloaded", url);
+    return check_web_url(fd, name, text, GUEST_CAP_DOWNLOAD, true, GUEST_CAP_DOWNLOAD, "downloaded", false, url);
 }
 
 bool guest_policy_download_redirect_allowed(const char *from, const char *to) {

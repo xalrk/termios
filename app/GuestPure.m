@@ -1309,3 +1309,49 @@ NSString *guest_midi_line(NSDictionary *description) {
     }
     return line;
 }
+
+bool guest_midi_server_gone(int32_t status) {
+    switch (status) {
+        case -10830: // kMIDIInvalidClient
+        case -10831: // kMIDIInvalidPort
+        case -10837: // kMIDINoCurrentSetup
+        case -10838: // kMIDIMessageSendErr
+        case -10839: // kMIDIServerStartErr
+            return true;
+    }
+    return false;
+}
+
+// --- The host fault log ---
+
+#define FAULT_LINE_LIMIT 300
+
+NSString *guest_fault_log_last(NSData *data, NSDate **date) {
+    if (date != NULL)
+        *date = nil;
+    const uint8_t *bytes = data.bytes;
+    NSUInteger end = data.length;
+    while (end > 0 && (bytes[end - 1] == '\n' || bytes[end - 1] == '\r' || bytes[end - 1] == '\0'))
+        end--;
+    if (end == 0)
+        return nil;
+    NSUInteger start = end;
+    while (start > 0 && bytes[start - 1] != '\n')
+        start--;
+    NSUInteger digits = start;
+    while (digits < end && digits - start < 20 && bytes[digits] >= '0' && bytes[digits] <= '9')
+        digits++;
+    NSUInteger text = start;
+    if (digits > start && digits < end && bytes[digits] == ' ') {
+        unsigned long long seconds = 0;
+        for (NSUInteger i = start; i < digits; i++)
+            seconds = seconds * 10 + (bytes[i] - '0');
+        if (date != NULL)
+            *date = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval) seconds];
+        text = digits + 1;
+    }
+    NSMutableString *line = [NSMutableString string];
+    for (NSUInteger i = text; i < end && line.length < FAULT_LINE_LIMIT; i++)
+        [line appendFormat:@"%c", bytes[i] >= 0x20 && bytes[i] < 0x7f ? bytes[i] : '?'];
+    return line;
+}

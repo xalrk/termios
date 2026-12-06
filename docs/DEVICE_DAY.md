@@ -705,9 +705,11 @@ other than nominal.
 
 ## 14. Guest tools installed by hand
 
-[Snapshots](SNAPSHOTS.md), the [session journal](SESSION_JOURNAL.md) and the
-[job spool](JOB_SPOOL.md) are guest tools that are not installed with the app.
-If there is time, install them from the same commit:
+[Snapshots](SNAPSHOTS.md) and the [session journal](SESSION_JOURNAL.md) are
+guest tools that are not installed with the app. If there is time, install
+them from the same commit. The [job spool](JOB_SPOOL.md) tools (`termios
+job`, `termios jobd` and `termios service`) are installed with the app and
+need nothing here; G3 checks them.
 
 ```sh
 apk add git python3
@@ -716,7 +718,6 @@ cd ~/termios-src
 install -m 755 tools/snapshot/termios-snapshot /usr/local/bin/termios-snapshot
 install -m 755 tools/session-journal/termios-journal /usr/local/bin/termios-journal
 install -d /usr/local/share/termios && install -m 644 tools/session-journal/journal.sh /usr/local/share/termios/journal.sh
-install -m 755 tools/guest/termios-jobd tools/guest/termios-job tools/guest/termios-service /usr/local/bin/
 ```
 
 | Id | Do | Expected |

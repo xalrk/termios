@@ -35,6 +35,8 @@ static const struct guest_command_rule rules[] = {
     NONE("version"),
     NONE("help"),
     NONE("permissions"),
+    // Developer mode is the gate: with it off every action answers "off".
+    NONE("dev"),
     DISPATCH("info", GUEST_CAP_INFO),
     DISPATCH("facts", GUEST_CAP_INFO),
     HANDLER("clipboard", clipboard_actions),

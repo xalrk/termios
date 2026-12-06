@@ -1,7 +1,9 @@
 // The guest file /usr/local/bin/termios. The app runs its own subcommands
 // natively (termios_accept in GuestCommands.m); every other invocation runs
 // this script as an ordinary guest process: help, the self-test, termios diff
-// (which runs git, then the app's viewer termios-diff), and,
+// (which runs git, then the app's viewer termios-diff), termios dev (the
+// app's termios-dev, but for termios dev diff, which runs the guest's diff on
+// the bundled copy termios-dev prints), and,
 // git-style, "termios SUB ARGS..." as the program termios-SUB from PATH.
 // That program gets no native privilege: it is the same exec a user typing
 // termios-SUB would make.
@@ -96,11 +98,36 @@ static const char termios_dispatch_body[] =
     "    exit \"$git_status\"\n"
     "}\n"
     "\n"
+    "# termios dev (developer mode) is the app's termios-dev, except termios dev\n"
+    "# diff FILE: the guest's diff between the bundled copy and the file.\n"
+    "dev_command() {\n"
+    "    if [ \"${1-}\" != diff ]; then\n"
+    "        exec termios-dev \"$@\"\n"
+    "    fi\n"
+    "    shift\n"
+    "    if [ $# -ne 1 ]; then\n"
+    "        echo 'usage: termios dev diff FILE' >&2\n"
+    "        exit 2\n"
+    "    fi\n"
+    "    target=$(termios-dev path \"$1\") || exit\n"
+    "    bundled=$(mktemp \"${TMPDIR:-/tmp}/termios-dev.XXXXXX\") || exit 1\n"
+    "    trap 'rm -f \"$bundled\"' EXIT\n"
+    "    trap 'exit 130' INT\n"
+    "    trap 'exit 143' TERM\n"
+    "    trap 'exit 129' HUP\n"
+    "    termios-dev bundled \"$1\" > \"$bundled\" || exit\n"
+    "    current=$target\n"
+    "    [ -e \"$current\" ] || current=/dev/null\n"
+    "    diff -u -L \"$target (bundled)\" -L \"$target\" \"$bundled\" \"$current\"\n"
+    "    exit\n"
+    "}\n"
+    "\n"
     "case ${1-} in\n"
     "'') usage >&2; exit 2 ;;\n"
     "help|-h|--help) usage; exit 0 ;;\n"
     "selftest|doctor) shift; exec /bin/sh /usr/local/share/termios/selftest.sh \"$@\" ;;\n"
     "diff) shift; diff_view \"$@\" ;;\n"
+    "dev) shift; dev_command \"$@\" ;;\n"
     "-*|*/*) printf \"termios: '%s' is not a subcommand name\\n\" \"$1\" >&2; exit 2 ;;\n"
     "esac\n"
     "# An app subcommand reaches this script only when the app cannot run it.\n"

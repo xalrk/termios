@@ -230,6 +230,12 @@ void guest_midi_read(struct guest_midi_reader *reader, const uint8_t *bytes, siz
 NSDictionary *guest_midi_describe(const uint8_t *message, size_t length);
 // The same as one line of text: "90 3c 64  note-on channel=1 note=60 velocity=100".
 NSString *guest_midi_line(NSDictionary *description);
+// Whether a CoreMIDI status says the app's client or port no longer reaches
+// the MIDI server, as after the server restarted: kMIDIInvalidClient,
+// kMIDIInvalidPort, kMIDINoCurrentSetup, kMIDIMessageSendErr (no
+// communication with the server) or kMIDIServerStartErr. The client and port
+// are then made again. Other errors (an unplugged instrument) are not.
+bool guest_midi_server_gone(int32_t status);
 
 // --- termios clipboard: types ---
 
@@ -293,5 +299,15 @@ bool guest_image_queue_join(struct guest_image_queue *queue, int limit, unsigned
 bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_release(struct guest_image_queue *queue);
+
+// --- The host fault log, for the About screen (AboutViewController.m) ---
+
+// The last line of host-faults.log (platform/native_fault_app.c: seconds
+// since 1970, a space, the fault's line), without the time, with control
+// characters shown as "?" and cut to 300 characters; *date is the time, or
+// nil when the line does not start with one. nil when the text holds no line.
+// Only the app's own interface shows it: the line holds addresses of the
+// app's code, which guest programs must not read.
+NSString *guest_fault_log_last(NSData *data, NSDate **date);
 
 #endif

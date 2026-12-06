@@ -21,6 +21,7 @@
 #import "TerminalSessions.h"
 #import "TerminalBarLayout.h"
 #import "InboundFiles.h"
+#import "DevMode.h"
 #include "kernel/init.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -132,6 +133,9 @@
     [self installSessionStrip];
     [self startPeriodicSaves];
     [self showRestoreHintIfNeeded];
+#if TERMIOS_DEV_MODE
+    dev_mode_attach(self, self.termView);
+#endif
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalDidChange:)
                                                name:TerminalDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(terminalRequestedNotification:)

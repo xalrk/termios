@@ -176,6 +176,89 @@ NSData *guest_read_fd(int fd, size_t limit) {
 #define GUEST_UI_POLL 0.1
 #define GUEST_UI_VERIFY 1.0
 #define GUEST_UI_DISMISS_LIMIT 10.0
+// As the consent prompt's inert period (GuestConsent.m): sheets and alerts a
+// guest command raises take no touch until this long after they finished
+// appearing with no new touch begun, so a tap meant for the keyboard or the
+// terminal cannot land on an item (an AirDrop target in the share sheet).
+#define GUEST_UI_INERT 0.6
+// When the presentation gives no transition to wait for (the open-in menu).
+#define GUEST_UI_APPEAR 0.4
+
+// --- Inert period of guest sheets ---
+
+// A clear window above the app's windows and below the consent prompt that
+// takes every touch while it is up. It covers sheets the system draws as
+// well (share sheet, pickers), which the app cannot make inert itself. It
+// never becomes key, so the keyboard and the focus stay where they are, and
+// the keyboard's own window stays above it.
+@interface GuestInertWindow : UIWindow
+@end
+
+static GuestInertWindow *inert_window;
+// Each shield and each arming; a timer acts only while its arming is current.
+static NSUInteger inert_shield, inert_arming;
+
+static void inert_hide(void) {
+    inert_arming++;
+    inert_window.hidden = YES;
+    inert_window = nil;
+}
+
+// Main thread: the shield goes away after GUEST_UI_INERT seconds plus delay
+// unless a touch begins meanwhile.
+static void inert_arm(double delay) {
+    if (inert_window == nil)
+        return;
+    NSUInteger arming = ++inert_arming;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) ((delay + GUEST_UI_INERT) * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+        if (arming == inert_arming)
+            inert_hide();
+    });
+}
+
+@implementation GuestInertWindow
+
+- (void)sendEvent:(UIEvent *)event {
+    if (event.type == UIEventTypeTouches) {
+        for (UITouch *touch in [event touchesForWindow:self]) {
+            if (touch.phase == UITouchPhaseBegan) {
+                inert_arm(0);
+                break;
+            }
+        }
+    }
+    [super sendEvent:event];
+}
+
+@end
+
+// Main thread: covers the scene until the presentation has appeared and
+// GUEST_UI_INERT seconds passed. Returns the shield's number for
+// inert_appeared.
+static NSUInteger inert_show(UIWindowScene *scene) {
+    inert_hide();
+    if (scene == nil)
+        return ++inert_shield;
+    inert_window = [[GuestInertWindow alloc] initWithWindowScene:scene];
+    inert_window.windowLevel = UIWindowLevelAlert + 50;
+    inert_window.backgroundColor = UIColor.clearColor;
+    inert_window.accessibilityElementsHidden = YES;
+    inert_window.hidden = NO;
+    return ++inert_shield;
+}
+
+// Starts the inert period once presented has appeared.
+static void inert_appeared(NSUInteger shield, UIViewController *presented) {
+    id<UIViewControllerTransitionCoordinator> coordinator = presented.transitionCoordinator;
+    if (coordinator != nil && [coordinator animateAlongsideTransition:nil
+            completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        if (shield == inert_shield)
+            inert_arm(0);
+    }])
+        return;
+    inert_arm(GUEST_UI_APPEAR);
+}
 
 bool guest_on_main(double seconds, void (^block)(void)) {
     if ([NSThread isMainThread]) {
@@ -205,7 +288,8 @@ static UIWindow *foreground_window(bool *inactive) {
         // Windows below the normal level (the headless web sessions) never
         // present anything.
         for (UIWindow *candidate in ((UIWindowScene *) scene).windows) {
-            if (candidate.windowLevel < UIWindowLevelNormal || guest_policy_owns_window(candidate))
+            if (candidate.windowLevel < UIWindowLevelNormal || guest_policy_owns_window(candidate) ||
+                    [candidate isKindOfClass:GuestInertWindow.class])
                 continue;
             if (candidate.isKeyWindow || window == nil)
                 window = candidate;
@@ -285,9 +369,16 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
             return;
         finished = YES;
         status = result;
+        // A sheet that stays up after its command ends (a web session)
+        // keeps the shield until its inert period is over; anything closed
+        // drops it at once, so the terminal takes the next touch.
+        UIViewController *was = shown;
         shown = nil;
-        if (owner)
+        if (owner) {
             ui_in_use = ui_busy = NO;
+            if (was == nil || was.presentingViewController == nil || was.isBeingDismissed)
+                inert_hide();
+        }
         dispatch_semaphore_signal(done);
     };
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -304,8 +395,15 @@ int guest_run_ui(double seconds, int stderr_fd, const char *name, guest_ui_start
                 finish(GUEST_EXIT_BACKGROUND);
                 return;
             }
+            NSUInteger shield = inert_show(presenter.view.window.windowScene);
             UIViewController *presented = start(presenter, finish);
-            if (finished || presented == nil)
+            if (finished) {
+                if (shield == inert_shield && presented.presentingViewController == nil)
+                    inert_hide();
+                return;
+            }
+            inert_appeared(shield, presented);
+            if (presented == nil)
                 return;
             shown = presented;
             // UIKit refuses a presentation silently (no completion, no

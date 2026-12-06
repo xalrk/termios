@@ -958,6 +958,12 @@ static NSString *read_all(const uint8_t *bytes, size_t length) {
 }
 
 static void test_midi(void) {
+    check(guest_midi_server_gone(-10830) && guest_midi_server_gone(-10831) && guest_midi_server_gone(-10837) &&
+            guest_midi_server_gone(-10838) && guest_midi_server_gone(-10839),
+            "a lost MIDI server rebuilds the client and port");
+    check(!guest_midi_server_gone(0) && !guest_midi_server_gone(-10834) && !guest_midi_server_gone(-10842) &&
+            !guest_midi_server_gone(-10844) && !guest_midi_server_gone(-50),
+            "an unknown endpoint, a refusal or a bad argument does not");
     const char *error = NULL;
     const uint8_t note[] = {0x90, 0x3c, 0x64, 0x80, 0x3c, 0x00};
     check(guest_midi_validate(note, sizeof(note), &error), "note on and off are complete messages");
@@ -1126,6 +1132,27 @@ static void test_queue_job(void) {
     check([safe.localizedDescription containsString:@"safe mode"], "queue gate: safe mode has its own error");
 }
 
+static void test_fault_log(void) {
+    NSDate *date = nil;
+    check(guest_fault_log_last([NSData data], &date) == nil && date == nil, "an empty fault log has no line");
+    check(guest_fault_log_last([@"\n\n" dataUsingEncoding:NSUTF8StringEncoding], &date) == nil,
+            "blank lines are no line");
+    NSData *two = [@"1700000000 Termios: unrecovered host fault: signal 11 address 0x10\n"
+            "1800000000 Termios: unrecovered host fault: signal 10 address 0x20 pc 0x1234\n"
+            dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *line = guest_fault_log_last(two, &date);
+    check([line isEqualToString:@"Termios: unrecovered host fault: signal 10 address 0x20 pc 0x1234"],
+            "the last line, without its time");
+    check(date != nil && date.timeIntervalSince1970 == 1800000000, "the time of the last line");
+    const char odd[] = "Termios: no time\x01\xff";
+    line = guest_fault_log_last([NSData dataWithBytes:odd length:sizeof(odd) - 1], &date);
+    check([line isEqualToString:@"Termios: no time??"] && date == nil, "no time; control bytes shown as ?");
+    NSMutableData *long_line = [[@"5 " dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    [long_line increaseLengthBy:1000];
+    memset((char *) long_line.mutableBytes + 2, 'a', 1000);
+    check(guest_fault_log_last(long_line, NULL).length == 300, "a line is cut to 300 characters");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
@@ -1152,6 +1179,7 @@ int main(void) {
         test_diff_page();
         test_image_queue();
         test_read_stream();
+        test_fault_log();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

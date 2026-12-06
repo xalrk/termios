@@ -47,6 +47,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [VALIDATION.md](VALIDATION.md) | Build and runtime tests, results and failure rules. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Source, test and documentation requirements for changes. |
 | [RELEASES.md](RELEASES.md) | Release versions, build numbers, tags and the release workflow. |
+| [DEVELOPER_MODE.md](DEVELOPER_MODE.md) | Developer mode: changing and testing the app's guest scripts and terminal page on the phone with `termios dev`, without a rebuild, and what turning it on means. |
 
 ## Internals
 

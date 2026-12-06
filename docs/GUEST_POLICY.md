@@ -202,7 +202,8 @@ and newer actions:
 | `busy` | `busy` | always | off | `termios keepalive job begin` (`termios busy`) |
 | `notify.ask` | `notify` | always | off | `termios notify --ask` |
 | `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
-| `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
+| `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host, and every later action on the page |
+| `web.persistent` | `web` | off | always | `termios web open --persistent` and `termios preview -p`: pages with the cookies, storage and sign-ins kept between sessions ([below](#saved-sign-ins)) |
 | `serve` | `serve` | always | off | `termios serve`; `-a` also needs `net.listen` ([Servers on the network](#servers-on-the-network)) |
 
 Inbound requests, which come from outside the guest:
@@ -232,9 +233,37 @@ exactly the canonical URL the prompt showed. Every main-frame navigation of a
 session, including the ones a page starts by itself, passes
 `decidePolicyForNavigationAction`, which lets it through only to the host the
 last `open` or `goto` was approved for or to a host already allowed (`always`,
-a session grant, or a loopback host), and never shows a prompt. The other
-`termios web` actions run on a page that is still on that approved host
-without asking; on any other host they ask for it like a navigation.
+a session grant, or a loopback host), and never shows a prompt. Every other
+`termios web` action asks again for the host of the page shown at that
+moment, like a navigation, also when it is the host `open` or `goto` was
+approved for: "Allow Once" covers one command, and only `always` or a
+session grant lets the actions that follow run without a prompt.
+
+### Saved sign-ins
+
+`termios web open --persistent` and `termios preview -p` use the app's
+persistent web data store, which keeps cookies and storage between sessions:
+whatever the owner signed in to in such a session is signed in again there,
+and scripts the program runs (`termios web eval`, `cookies`, `preview -e`)
+act as that account. Both need `web.persistent`, a switch that is off until
+the owner turns it on (with authentication, like every raise) and that safe
+mode turns off. It never prompts by itself; while it is on, the host prompt
+of such a session adds "Uses your saved sign-ins" in the app's own text, and
+the confirmation before authentication says so too. Every action of a
+persistent `termios web` session checks the switch again, so turning it off
+stops the sessions already open.
+
+### Device requests from pages
+
+A page in `termios web` or `termios preview` can ask WebKit for the camera,
+the microphone or motion sensors itself. The app answers these requests
+(`WKUIDelegate`) from the policy: denied unless `camera`, `record` or
+`sensor` is allowed now without a prompt, and never granted directly, so
+WebKit's prompt naming the page's origin still asks; a headless session
+denies them all. Refusals go in the activity log. `navigator.geolocation` has
+no such decision in WebKit's public API; unless `location` is allowed now, a
+document-start script removes it from the page's world in every frame, which
+is best effort ([web.md](guest-commands/web.md#termios-web)).
 `termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do
@@ -326,6 +355,15 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   foreground close it; when it closes, the previous key window becomes key
   again. Windows that other code adds above the main window must stay below
   alert level plus 100.
+- **Inert guest sheets.** Sheets, alerts, pickers and menus that a guest
+  command raises (the share sheet, `termios dialog`, the camera, a shown
+  `termios web` session) take no touch until 600 ms after they finished
+  appearing, restarted by every touch that begins meanwhile, so a tap meant
+  for the keyboard or the terminal cannot land on an item such as an AirDrop
+  target. A clear window at alert level plus 50 takes those touches; it is
+  never key, so the keyboard stays usable, and it goes away at once when the
+  sheet closes. Sheets the user opens from Termios's own interface are not
+  delayed.
 - **One at a time.** Prompts are shown one after another. At most three
   prompts can open in a burst, then one per 10 seconds; a request beyond that
   waits for its turn up to 10 seconds, then gets status 7. Test requests take
@@ -569,8 +607,11 @@ It is `off` by default, otherwise `always`, never a prompt; turning it on
 needs authentication like any other raise, and safe mode turns it off. The
 app sets the kernel's switch, `sock_set_net_listen_allowed(bool)` in
 `fs/sock.h`, at launch and whenever the policy changes; it applies from the
-next `bind`, `listen` or group join. A server already listening on the
-network when the permission goes off keeps listening until it is restarted.
+next `bind`, `listen` or group join. A guest server already listening on the
+network when the permission goes off keeps listening until it is restarted,
+as the setting's footnote says. `termios serve -a`, whose socket is the app's
+own, checks the permission while it serves and stops within 0.2 seconds of
+it going off, with status 5.
 
 While it is off, for TCP and UDP sockets (`fs/net_policy.h`,
 `net_policy_listen`):

@@ -34,7 +34,7 @@ concurrency:
 env:
   BUNDLE_ID: dev.termios.app
   SOURCE_BRANCH: source
-  RELEASE_BRANCH: dev
+  RELEASE_BRANCH: master
 
 jobs:
   test:

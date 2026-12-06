@@ -286,6 +286,13 @@ anything is sent. `--note` plays one note instead: note on with `--velocity`
 command is interrupted, so no note is left sounding. `SOURCE` and
 `DESTINATION` are an index or a name (any case) from `list`.
 
+iOS can restart its MIDI server, which leaves the app's MIDI connection
+unusable. When `send` or a new `monitor` meets one of the errors that mean
+this, Termios makes its connection again, once per command, finds the
+instrument again by the same index or name and sends the rest, or opens the
+monitor; a monitor already running stops receiving and needs to be started
+again.
+
 ```sh
 termios midi list
 termios midi send 0 --note 60 --velocity 80 --ms 250
@@ -299,8 +306,10 @@ network sessions, MIDI 2.0 messages, and virtual endpoints for other apps.
 The self-test (a launch with `--termios-self-test`, as the simulator workflow
 makes) can create one loopback pair, "Termios Loopback", with
 `termios midi loopback`: what is sent to its destination arrives from its
-source, and using only it asks nothing. In any other launch that action exits
-5.
+source, and using only it asks nothing. The loopback is compiled only into
+the builds that contain the self-test (the simulator, and device builds that
+define `TERMIOS_DEVICE_SELF_TEST`); in any other build or launch that action
+exits 5.
 
 ## termios record, termios listen, termios voices
 

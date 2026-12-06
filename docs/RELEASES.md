@@ -43,7 +43,7 @@ writes the release notes and the AltStore/SideStore source catalogue
 (`apps.json`, from `tools/release/source-template.json`). Without `publish`
 these are uploaded as workflow artifacts and nothing else changes.
 
-With `publish` on, the run is refused unless it was started from the `dev`
+With `publish` on, the run is refused unless it was started from the `master`
 branch. It creates the release under the tag `termios-v<version>` with the
 package as its one asset, checks the published download against the package,
 and, for a full release, commits the new `apps.json` to the `source` branch.

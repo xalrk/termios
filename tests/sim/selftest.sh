@@ -1588,6 +1588,17 @@ expect jit-off-denied jit-off 'denied by policy \(jit' "the denial names the jit
 assert jit-off-no-response "no response file" test ! -e "$WORK/jit.resp"
 
 # ---------------------------------------------------------------------------
+stage dev "developer mode is off in a self-test launch and termios dev changes nothing"
+
+check dev-help 0 20 termios dev -h
+check dev-status-off 0 20 termios dev status
+expect dev-status-says-off dev-status-off '^developer mode: off$' "termios dev status says off"
+check dev-reset-off 1 20 termios dev reset --all
+check dev-frontend-off 1 20 termios dev frontend init
+assert dev-frontend-no-folder "termios dev frontend init made no folder" test ! -e /usr/local/share/termios/terminal
+check dev-direct-off 1 20 termios-dev reset termios
+
+# ---------------------------------------------------------------------------
 stage listen "servers listen on this phone only while net.listen is off (the default)"
 
 check listen-permission-off 0 20 sh -c "termios permissions | tr -d ' \\n\\t' | grep -q '\"net.listen\":{[^}]*\"level\":\"off\"'"

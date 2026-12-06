@@ -67,6 +67,7 @@ defaults:
 | `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |
 | `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
 | `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
+| `web.persistent` | off | `termios web open --persistent` and `termios preview -p`, whose pages have the sign-ins Termios keeps between sessions. |
 | `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
 | `shortcuts.run`, `shortcuts.jobs` | off | The Shortcuts actions that run Linux commands, and Queue Job, which queues a job for `termios jobd` ([Shortcuts](../SHORTCUTS.md)). |
 
@@ -89,8 +90,10 @@ asks for one of the phone's network addresses gets "Permission denied", and
 the activity list shows the refusal. `termios serve -a`, `termios sshd setup
 --listen wifi`, `vpn` or `all`, and mosh need it on. Turning it on, in
 Settings > Permissions, asks for Face ID, Touch ID or the passcode; a Linux
-program cannot turn it on, and safe mode turns it off. A server already
-listening when it is turned off keeps listening until it is restarted.
+program cannot turn it on, and safe mode turns it off. Turning it off stops
+`termios serve -a` at once; a server a Linux program started itself and that
+already listens on the network keeps listening until it is restarted, as the
+setting's footnote says.
 
 ## The consent prompt
 
@@ -133,6 +136,16 @@ uses, at once. While it is on, the policy denies every request except
 `info` and `haptic`. Turning it
 off needs Face ID, Touch ID or the passcode. A Linux program cannot turn it
 off; the switch is not in the iOS Settings app either.
+
+## Developer mode
+
+The last section of Settings > Permissions holds the switches of
+[developer mode](../DEVELOPER_MODE.md), for working on Termios from the
+phone: **Developer Mode** keeps edits to the app's own guest scripts, and
+**Terminal Page from the Guest** loads the terminal page from a folder Linux
+programs can change. Both are off by default, each needs Face ID, Touch ID
+or the passcode to turn on, and safe mode turns both off. **Use the Bundled
+Terminal Page** goes back to the app's own terminal page at once.
 
 ## What the policy cannot do
 

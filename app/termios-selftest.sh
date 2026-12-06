@@ -365,6 +365,38 @@ c_help_format() {
         fail "$lines entries; selftest listed: $(grep -c '^  selftest' "$W/help")"
     fi
 }
+# Developer mode is off in a self-test (docs/DEVELOPER_MODE.md): termios dev
+# status says so, and its other actions exit 1 and change no file.
+devmode_files() {
+    ls -la /usr/local/share/termios /usr/local/bin 2>/dev/null
+    cksum /etc/motd /usr/local/bin/termios /usr/local/bin/termios-setup /usr/local/share/termios/selftest.sh \
+        2>/dev/null
+}
+c_devmode_off() {
+    out=$(termios dev status 2> "$W/cmd.err")
+    got=$?
+    if [ "$got" -ne 0 ] || [ "$out" != 'developer mode: off' ]; then
+        fail "termios dev status: exit $got, printed '$(one_line "$out")' $(head -c 120 "$W/cmd.err")"; return
+    fi
+    devmode_files > "$W/devmode.before"
+    for action in reset frontend export; do
+        case $action in
+        reset) termios dev reset --all > "$W/cmd.out" 2>&1 ;;
+        frontend) termios dev frontend init > "$W/cmd.out" 2>&1 ;;
+        export) termios dev export "$W" > "$W/cmd.out" 2>&1 ;;
+        esac
+        got=$?
+        if [ "$got" -ne 1 ]; then fail "termios dev $action: exit $got, expected 1: $(head -c 120 "$W/cmd.out")"; return; fi
+    done
+    devmode_files > "$W/devmode.after"
+    if ! cmp -s "$W/devmode.before" "$W/devmode.after"; then
+        fail "files changed while developer mode is off: $(diff "$W/devmode.before" "$W/devmode.after" | head -c 160)"
+    elif [ -e /usr/local/share/termios/terminal ] || [ -e "$W/app" ]; then
+        fail "termios dev wrote files while developer mode is off"
+    else
+        pass "status says off; reset, frontend init and export exit 1 and change nothing"
+    fi
+}
 c_clipboard() {
     f=$(termios facts) || { fail "termios facts failed"; return; }
     has=$(echo "$f" | json_value has_text)
@@ -660,6 +692,7 @@ automatic() {
     check commands.sensor 75 c_sensor
     check commands.clipboard 30 c_clipboard
     check commands.features 15 expect_text 0 '"features"' termios info
+    check commands.dev-off 30 c_devmode_off
 
     check policy.open-needs-url 15 expect 2 termios open
     check policy.open-refuses-shortcuts 15 expect 2 termios open -a 'shortcuts://run-shortcut?name=x'

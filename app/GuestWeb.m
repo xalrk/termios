@@ -248,6 +248,7 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
                    inContentWorld:driver_world()]];
         if (local_rules != nil)
             [content addContentRuleList:local_rules];
+        guest_web_limit_geolocation(content);
         self.contentMode = WKContentModeRecommended;
         self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, viewport.width, viewport.height)
                                           configuration:configuration];
@@ -566,18 +567,20 @@ static NSNumber *number_value(id value) {
     decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel, preferences);
 }
 
-// Camera, microphone and motion requests from the page: WebKit asks the user
-// in a shown session; a headless page has nobody to answer, so it is denied.
+// Camera, microphone and motion requests from the page: denied unless the
+// app's own capability allows them now, and then WebKit's prompt still asks
+// in a shown session; a headless page has nobody to answer, so it is denied
+// (guest_web_device_decision).
 - (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
         decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
-    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
+    decisionHandler(guest_web_capture_decision(self.shown, type, origin));
 }
 
 - (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame
         decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
-    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
+    decisionHandler(guest_web_device_decision(self.shown, false, false, true, origin));
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
@@ -1178,7 +1181,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
             return web_fail(stdout_fd, @"usage", @"open takes one URL", GUEST_EXIT_USAGE);
         // The canonical URL the consent showed is the one loaded.
         NSURL *url = nil;
-        int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String, &url);
+        int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String,
+                args.values[@"--persistent"] != nil, &url);
         if (denied)
             return web_fail(stdout_fd, denied == GUEST_EXIT_USAGE ? @"usage" : @"policy",
                     denied == GUEST_EXIT_USAGE ? @"an http or https URL is required" : @(guest_policy_last_denial()), denied);
@@ -1300,16 +1304,18 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
     if (session == nil)
         return web_fail(stdout_fd, @"no-such-session",
                 [NSString stringWithFormat:@"no web session named %@; start one with open", session_name], 1);
-    __block NSString *page = nil, *approved = nil;
+    __block NSString *page = nil;
     guest_on_main(5, ^{
         page = session.webView.URL.absoluteString;
-        approved = session.approvedHost;
     });
-    // A page still on the host its open or goto was approved for needs no
-    // new answer; anywhere else the broker decides again.
-    NSString *page_host = [NSURL URLWithString:page ?: @""].host.lowercaseString;
-    int page_status = page_host != nil && [page_host isEqualToString:approved] ? 0 :
-            guest_policy_request_web_page(page.UTF8String);
+    // Every action asks the broker for the page shown now, also on the host
+    // its open or goto was approved for: "Allow Once" covers one command, and
+    // only "always" or a session grant lets later actions go without a
+    // prompt. In a persistent session the page has the owner's saved
+    // sign-ins, which the prompt says. goto leaves the page, and asks for its
+    // destination instead.
+    int page_status = [sub isEqualToString:@"goto"] ? 0 :
+            guest_policy_request_web_page(page.UTF8String, session.persistent);
     if (page_status != 0)
         return web_fail(stdout_fd, page_status == GUEST_EXIT_DENIED ? @"denied" : @"not-now",
                 @(guest_policy_last_denial()), page_status);
@@ -1345,7 +1351,8 @@ static int web_command(NSString *sub, TermiosWebArguments *args, int stdout_fd, 
         NSURL *url = nil;
         if ([sub isEqualToString:@"goto"]) {
             if (positional.count == 1) {
-                int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String, &url);
+                int denied = guest_policy_check_web_url(stderr_fd, name, positional[0].UTF8String,
+                        session.persistent, &url);
                 if (denied)
                     return web_fail(stdout_fd, denied == GUEST_EXIT_USAGE ? @"usage" : @"policy",
                             denied == GUEST_EXIT_USAGE ? @"goto takes one http or https URL" :

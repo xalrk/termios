@@ -5,6 +5,8 @@
 //  Created by Theodore Dubois on 9/23/18.
 //
 
+#include <errno.h>
+#include <string.h>
 #include <unistd.h>
 #import "AboutViewController.h"
 #import "AppDelegate.h"
@@ -16,6 +18,9 @@
 #import "TerminalKeyBar.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP) && !ISH_LINUX
 #import "GuestPolicyViewController.h"
+#import "GuestPure.h"
+// The row for the host fault log, after Send Feedback.
+#define FAULT_ROW 1
 #endif
 #import "UIApplication+OpenURL.h"
 #import "NSObject+SaneKVO.h"
@@ -43,6 +48,13 @@
 @property (weak, nonatomic) IBOutlet UILabel *versionLabel;
 // The temporary folder that holds the copy Export container hands over.
 @property (nonatomic) NSURL *exportFolder;
+#ifdef FAULT_ROW
+// The last line of host-faults.log, or nil, and its row.
+@property (nonatomic, copy) NSString *faultLine;
+@property (nonatomic) NSDate *faultDate;
+@property (nonatomic) UITableViewCell *faultCell;
+@property (nonatomic) NSInteger feedbackSection;
+#endif
 
 @end
 
@@ -93,9 +105,149 @@
     self.sharedPhotosLocationSwitch.on = UserPreferences.shared.removeLocationFromSharedPhotos;
     self.launchCommandField.text = [UserPreferences.shared.launchCommand componentsJoinedByString:@" "];
     self.bootCommandField.text = [UserPreferences.shared.bootCommand componentsJoinedByString:@" "];
+#ifdef FAULT_ROW
+    [self loadFault];
+#endif
 
     [self.tableView reloadData];
 }
+
+#ifdef FAULT_ROW
+// --- Last fault ---
+//
+// An unrecovered host fault ends the app; its line is appended to
+// host-faults.log in Library/Caches (platform/native_fault_app.c, opened in
+// AppDelegate.m), which neither the guest nor the Files app can see: the line
+// holds addresses of the app's own code. Only this row shows it, to the
+// owner, and only while the file holds a line. It is never part of termios
+// info or anything else a guest program can read.
+
+static NSString *fault_log_path(void) {
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    return [caches stringByAppendingPathComponent:@"host-faults.log"];
+}
+
+- (void)loadFault {
+    NSString *path = fault_log_path();
+    NSFileHandle *file = path != nil ? [NSFileHandle fileHandleForReadingAtPath:path] : nil;
+    NSData *tail = nil;
+    if (file != nil) {
+        // The last line is all that is shown; the file is kept small anyway.
+        unsigned long long size = [file seekToEndOfFile];
+        [file seekToFileOffset:size > 4096 ? size - 4096 : 0];
+        tail = [file readDataToEndOfFile];
+        [file closeFile];
+    }
+    NSDate *date = nil;
+    self.faultLine = tail != nil ? guest_fault_log_last(tail, &date) : nil;
+    self.faultDate = date;
+    self.faultCell = nil;
+    if (self.faultLine != nil && self.feedbackSection == 0)
+        self.feedbackSection = [self sectionOfCell:self.sendFeedback];
+}
+
+- (NSInteger)sectionOfCell:(UITableViewCell *)cell {
+    NSInteger sections = [super numberOfSectionsInTableView:self.tableView];
+    for (NSInteger section = 0; section < sections; section++) {
+        NSInteger rows = [super tableView:self.tableView numberOfRowsInSection:section];
+        for (NSInteger row = 0; row < rows; row++) {
+            if ([super tableView:self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:row
+                    inSection:section]] == cell)
+                return section;
+        }
+    }
+    return -1;
+}
+
+- (NSString *)faultText {
+    NSString *when = self.faultDate != nil ? [NSDateFormatter localizedStringFromDate:self.faultDate
+            dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterMediumStyle] : @"unknown time";
+    return [NSString stringWithFormat:@"%@\n%@", when, self.faultLine];
+}
+
+- (BOOL)isFaultRow:(NSIndexPath *)indexPath {
+    return self.faultLine != nil && indexPath.section == self.feedbackSection && self.feedbackSection >= 0 &&
+            indexPath.row == [super tableView:self.tableView numberOfRowsInSection:indexPath.section];
+}
+
+- (UITableViewCell *)makeFaultCell {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UILabel *title = [UILabel new];
+    title.text = @"Last Fault";
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    UILabel *detail = [UILabel new];
+    detail.text = self.faultText;
+    detail.numberOfLines = 0;
+    detail.lineBreakMode = NSLineBreakByCharWrapping;
+    detail.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote]
+            scaledFontForFont:[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]];
+    detail.textColor = UIColor.secondaryLabelColor;
+    UIButton *copy = [UIButton buttonWithType:UIButtonTypeSystem];
+    [copy setTitle:@"Copy" forState:UIControlStateNormal];
+    [copy addTarget:self action:@selector(copyFault) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *clear = [UIButton buttonWithType:UIButtonTypeSystem];
+    [clear setTitle:@"Clear" forState:UIControlStateNormal];
+    [clear setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
+    [clear addTarget:self action:@selector(clearFault) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[copy, clear]];
+    buttons.spacing = 24;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, detail, buttons]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentLeading;
+    stack.spacing = 4;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:stack];
+    UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:margins.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+        [detail.widthAnchor constraintEqualToAnchor:stack.widthAnchor],
+    ]];
+    return cell;
+}
+
+- (void)copyFault {
+    if (self.faultLine != nil)
+        UIPasteboard.generalPasteboard.string = self.faultText;
+}
+
+// Emptied, not removed: the fault handler keeps the file open for appending.
+- (void)clearFault {
+    NSString *path = fault_log_path();
+    if (path != nil && truncate(path.fileSystemRepresentation, 0) != 0 && errno != ENOENT)
+        NSLog(@"cannot clear the host fault log: %s", strerror(errno));
+    [self loadFault];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    NSInteger rows = [super tableView:tableView numberOfRowsInSection:section];
+    return rows + (self.faultLine != nil && section == self.feedbackSection ? 1 : 0);
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (![self isFaultRow:indexPath])
+        return [super tableView:tableView cellForRowAtIndexPath:indexPath];
+    if (self.faultCell == nil)
+        self.faultCell = [self makeFaultCell];
+    return self.faultCell;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if ([self isFaultRow:indexPath])
+        return UITableViewAutomaticDimension;
+    return [super tableView:tableView heightForRowAtIndexPath:indexPath];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView indentationLevelForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if ([self isFaultRow:indexPath])
+        return 0;
+    return [super tableView:tableView indentationLevelForRowAtIndexPath:indexPath];
+}
+#endif
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
