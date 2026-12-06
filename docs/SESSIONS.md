@@ -127,7 +127,11 @@ itself. Before the app or the command shows them, and in the JSON report:
   types;
 - on the screen, guest text inside the app's own sentences sits between
   directional isolates, so its direction cannot reorder the words around
-  it, and the buttons' words and colours are always the app's.
+  it, and the buttons' words and colours are always the app's;
+- a question opens under the app's title "Question from a Program", with
+  its text after "A Linux program asks:", and a reply is typed into a
+  field titled "Reply to the Program", so a program cannot pass its
+  question off as one from the app or the system.
 
 The screen reads the report back from the guest with the same checks, as a
 guest program could replace any of the tools it runs.

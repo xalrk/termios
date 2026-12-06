@@ -925,8 +925,15 @@ static NSString *join(NSArray<NSString *> *parts) {
     NSArray *options = [question[@"options"] isKindOfClass:NSArray.class] ? question[@"options"] : @[];
     NSString *title = sessions_clean_text(question[@"title"], SESSIONS_TITLE_CHARS);
     NSString *body = sessions_clean_text(question[@"body"], 600);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title.length > 0 ? title :
-            @"Question from a program" message:body.length > 0 ? body : nil preferredStyle:UIAlertControllerStyleAlert];
+    // The app's words frame the program's, so the question cannot pass for
+    // one the app asks.
+    NSMutableArray<NSString *> *asked = [NSMutableArray arrayWithObject:@"A Linux program asks:"];
+    if (title.length > 0)
+        [asked addObject:sessions_isolate(title)];
+    if (body.length > 0)
+        [asked addObject:sessions_isolate(body)];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Question from a Program"
+            message:[asked componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
     __weak SessionsDashboardViewController *weakSelf = self;
     void (^send)(NSString *, NSString *) = ^(NSString *kind, NSString *value) {
         if (!guest_notify_answer(identifier, nonce, kind, value))
@@ -945,8 +952,8 @@ static NSString *join(NSArray<NSString *> *parts) {
     if ([question[@"reply"] boolValue]) {
         [alert addAction:[UIAlertAction actionWithTitle:@"Reply…" style:UIAlertActionStyleDefault
                 handler:^(UIAlertAction *chosen) {
-            UIAlertController *reply = [UIAlertController alertControllerWithTitle:@"Reply" message:nil
-                    preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *reply = [UIAlertController alertControllerWithTitle:@"Reply to the Program"
+                    message:@"The text goes to the Linux program that asked." preferredStyle:UIAlertControllerStyleAlert];
             [reply addTextFieldWithConfigurationHandler:nil];
             __weak UIAlertController *weakReply = reply;
             [reply addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
