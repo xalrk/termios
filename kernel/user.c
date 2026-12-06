@@ -81,10 +81,10 @@ static size_t user_chunk(addr_t p, size_t left) {
 }
 
 // Whether the page holding addr is mapped with no access at all (PROT_NONE).
-// mem_ptr hands out reads from any mapped page (the translator fetches code
-// from execute-only pages, and translated code is checked by the TLB), so
-// the system-call side checks here: Linux's copy_from_user faults on such a
-// page, and the call fails with EFAULT. Writes need P_WRITE in mem_ptr.
+// mem_ptr hands out a read pointer for any mapped page (the translator goes
+// through it too), so the system-call side checks here: Linux's
+// copy_from_user faults on such a page, and the call fails with EFAULT.
+// Writes need P_WRITE in mem_ptr.
 static bool page_no_access(struct mem *mem, addr_t addr) {
     struct pt_entry *entry = mem_pt(mem, PAGE(addr));
     return entry != NULL && !(__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_RWX);
