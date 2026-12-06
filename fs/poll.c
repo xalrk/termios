@@ -15,6 +15,7 @@
 #include "fs/fd.h"
 #include "fs/poll.h"
 #include "fs/real.h"
+#include "fs/sock.h"
 
 #include "fs/sockrestart.h"
 
@@ -372,6 +373,19 @@ void poll_wakeup(struct fd *fd, int events) {
     unlock(&fd->poll_lock);
 }
 
+// A listener shut down for reading (fs/sock.c) as Linux reports it: a TCP
+// one is a closed socket, POLLOUT and POLLHUP; a Unix one keeps listening
+// with nothing left to accept, POLLIN, and POLLHUP after SHUT_RDWR. The host
+// socket that replaced it says otherwise (Darwin: nothing at all).
+static int poll_shut_listener_types(struct fd *fd) {
+    if (fd->socket.domain != AF_LOCAL_)
+        return POLL_WRITE | POLL_HUP;
+    int types = POLL_READ;
+    if (fd->socket.listen_shut == 2 + 1) // SHUT_RDWR
+        types |= POLL_HUP;
+    return types;
+}
+
 static uint64_t poll_now_ns(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -499,6 +513,8 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
             int poll_types = 0;
             if (poll_fd->always_ready)
                 poll_types = POLL_READ | POLL_WRITE;
+            else if (fd->ops == &socket_fdops && fd->socket.listen_shut)
+                poll_types = poll_shut_listener_types(fd);
             else if (fd->ops->poll)
                 poll_types = fd->ops->poll(fd);
             poll_types &= poll_fd->types | POLL_HUP | POLL_ERR;

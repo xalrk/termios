@@ -66,6 +66,9 @@ struct fd {
             // A bind to the wildcard address that net.listen narrowed to
             // loopback (fs/sock.c): 1 for 0.0.0.0 or ::, 2 for ::ffff:0.0.0.0.
             uint8_t listen_narrowed;
+            // shutdown(SHUT_RD or SHUT_RDWR) of a listener (fs/sock.c): how
+            // plus 1, so fs/poll.c reports what Linux does for it; else 0.
+            uint8_t listen_shut;
 
             // These are only used as strong references, to keep the inode
             // alive while there is a listener.

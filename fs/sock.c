@@ -1062,6 +1062,7 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     if (err < 0)
         return errno_map();
     sockrestart_begin_listen(sock);
+    sock->socket.listen_shut = 0;
     return err;
 }
 
@@ -1654,7 +1655,7 @@ int_t sys_recv(fd_t sock_fd, addr_t buf, dword_t len, int_t flags) {
 // are interrupted: they wait again on the fresh socket, which accept()
 // refuses with EINVAL. A later listen() needs a new bind, where Linux keeps
 // the old one.
-static int sock_shutdown_listener(struct fd *sock) {
+static int sock_shutdown_listener(struct fd *sock, dword_t how) {
     struct sockaddr_storage name;
     socklen_t len = sizeof(name);
     int type = 0;
@@ -1679,8 +1680,10 @@ static int sock_shutdown_listener(struct fd *sock) {
     if (fd_flags >= 0)
         fcntl(sock->real_fd, F_SETFD, fd_flags);
     sock->socket.listen_narrowed = 0;
+    sock->socket.listen_shut = how + 1;
     sockrestart_end_listen(sock);
     poll_real_reattach(sock);
+    poll_wakeup(sock, POLL_READ | POLL_WRITE | POLL_HUP);
     sockrestart_wake_listen_waiters();
     return 0;
 }
@@ -1696,7 +1699,7 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
         // SHUT_WR alone leaves a listener as it is on Linux.
         if (how == 1)
             return 0;
-        return sock_shutdown_listener(sock);
+        return sock_shutdown_listener(sock, how);
     }
     int err = shutdown(sock->real_fd, how);
     if (err < 0)
