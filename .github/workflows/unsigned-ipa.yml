@@ -210,7 +210,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos clang --version | head -n 1
           echo "meson $(meson --version), ninja $(ninja --version)"
-          brew --version | head -n 1
+          brew --version | sed -n 1p
           brew info --json=v2 meson ninja | python3 -I -c 'import json, sys
           for f in json.load(sys.stdin)["formulae"]:
               print("formula", f["name"], f["versions"]["stable"], "revision", f["revision"],
