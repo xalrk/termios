@@ -700,6 +700,13 @@ static NSString *const content_policy = @"default-src 'none'; "
 }
 
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    // Every terminal web view has the scheme; only a page from the guest,
+    // while it may load, gets an answer.
+    if (!dev_mode_is_active() || !dev_mode_frontend_setting()) {
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable
+                userInfo:@{NSLocalizedDescriptionKey: @"developer mode or the terminal page from the guest is off"}]];
+        return;
+    }
     if (snapshot_state == DEV_SNAPSHOT_NOT_YET) {
         [self.waiting addObject:task];
         [self readSnapshot];
