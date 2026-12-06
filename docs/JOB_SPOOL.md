@@ -158,7 +158,10 @@ have passed since the last one it handled, `catch_up` decides what happens:
 | `all` | Run once per missed slot, at most `max_catch_up` times (default 10). |
 
 Missed slots are counted in the schedule state. A slot whose previous run is
-still waiting or running is skipped and counted as missed. Each run is an
+still waiting or running is skipped and counted as missed. After more than
+three days away, `once` and `skip` count the missed `cron` slots of all but the
+last two days per day from the expression, without adjusting for
+daylight-saving changes. Each run is an
 ordinary job with ID `NAME.YYYYMMDDTHHMMSSZ` and idempotency key
 `schedule:NAME:YYYYMMDDTHHMMSSZ`, so two daemons cannot both create it.
 

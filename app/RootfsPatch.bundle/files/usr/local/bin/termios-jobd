@@ -915,20 +915,39 @@ class Cron:
             return calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
         return time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
 
-    def next_after(self, t):
-        """First matching time strictly after t, or None within five years."""
+    def day_of(self, t):
+        tm = time.gmtime(t) if self.utc else time.localtime(t)
+        return datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
+
+    def day_slots(self, d):
+        """Matching times on day d, ignoring daylight-saving shifts."""
+        if d.month in self.sets[3] and self._day_matches(d):
+            return len(self.hours) * len(self.minutes)
+        return 0
+
+    def times_after(self, t):
+        """Matching times strictly after t, in order, for up to five years.
+        An hour whose last matching minute lies well before the start is
+        skipped with a single conversion."""
         start = (int(t) // 60 + 1) * 60
-        tm = time.gmtime(start) if self.utc else time.localtime(start)
-        day = datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday) - datetime.timedelta(days=1)
+        day = self.day_of(start) - datetime.timedelta(days=1)
+        last_minute = self.minutes[-1]
         for _ in range(5 * 366 + 2):
-            if day.month in self.sets[3] and self._day_matches(day):
+            if (day.month in self.sets[3] and self._day_matches(day) and
+                    self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start):
                 for h in self.hours:
+                    if self._timestamp(day, h, last_minute) + 3600 < start:
+                        continue
                     for m in self.minutes:
                         ts = self._timestamp(day, h, m)
                         if ts >= start:
-                            return float(ts)
+                            yield float(ts)
+                            start = ts + 60
             day += datetime.timedelta(days=1)
-        return None
+
+    def next_after(self, t):
+        """First matching time strictly after t, or None within five years."""
+        return next(self.times_after(t), None)
 
 
 def schedule_due(sched, state, now, limit):
@@ -947,17 +966,36 @@ def schedule_due(sched, state, now, limit):
     slots = []
     count = 0
     t = last
+    if limit <= 1 and now - last > 3 * 86400:
+        # Only the latest slot is used. Whole days before the last two are
+        # counted from the expression instead of one slot at a time, so a
+        # long absence costs a few conversions per day.
+        first_day = cron.day_of(last) + datetime.timedelta(days=1)
+        cut_day = cron.day_of(now - 2 * 86400)
+        midnight = cron._timestamp(first_day, 0, 0)
+        for ts in cron.times_after(last):
+            if ts >= midnight:
+                break
+            count += 1
+        day = first_day
+        while day < cut_day:
+            count += cron.day_slots(day)
+            day += datetime.timedelta(days=1)
+        t = cron._timestamp(cut_day, 0, 0) - 60
+    times = cron.times_after(t)
+    walked = 0
     while True:
-        t = cron.next_after(t)
+        t = next(times, None)
         if t is None:
             return count, slots, None
         if t > now:
             return count, slots, t
         count += 1
+        walked += 1
         slots.append(t)
         if len(slots) > limit:
             slots.pop(0)
-        if count >= 100000:
+        if walked >= 100000:
             return count, slots, cron.next_after(now)
 
 
@@ -1563,6 +1601,7 @@ class Daemon:
         self.gap_count = 0
         self.log_path = spool.p("logs", "jobd.log")
         self.schedules = {}
+        self.schedule_next = {}
         self.cycle_end = None
         self.launch_cache = None
 
@@ -2070,7 +2109,13 @@ class Daemon:
             sched = spec["schedule"]
             if now < st["last_slot"]:
                 continue
+            # The next slot is known while the schedule and its last slot are
+            # unchanged; nothing is due before it.
+            memo = self.schedule_next.get(name)
+            if memo is not None and memo[:2] == (mt, st["last_slot"]) and memo[2] is not None and now < memo[2]:
+                continue
             count, slots, nxt = schedule_due(sched, st, now, sched["max_catch_up"] if sched["catch_up"] == "all" else 1)
+            self.schedule_next[name] = (mt, st["last_slot"], nxt)
             st["next_slot"] = nxt
             if count == 0:
                 if st.get("next_slot_written") != nxt:
