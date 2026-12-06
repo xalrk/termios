@@ -299,8 +299,10 @@ network sessions, MIDI 2.0 messages, and virtual endpoints for other apps.
 The self-test (a launch with `--termios-self-test`, as the simulator workflow
 makes) can create one loopback pair, "Termios Loopback", with
 `termios midi loopback`: what is sent to its destination arrives from its
-source, and using only it asks nothing. In any other launch that action exits
-5.
+source, and using only it asks nothing. The loopback is compiled only into
+the builds that contain the self-test (the simulator, and device builds that
+define `TERMIOS_DEVICE_SELF_TEST`); in any other build or launch that action
+exits 5.
 
 ## termios record, termios listen, termios voices
 

@@ -21,8 +21,14 @@
 #define MIDI_QUEUE_MAX 10000
 #define MIDI_NOTE_DEFAULT_MS 500
 #define MIDI_NOTE_MAX_MS 10000
-// The argument the simulator workflow launches the app with (SelfTest.m).
+// The loopback exists only in builds with the self-test (SelfTest.m: the
+// simulator, and device builds that define TERMIOS_DEVICE_SELF_TEST), and
+// there only in a launch with its argument, which only development tools
+// pass.
+#if TARGET_OS_SIMULATOR || defined(TERMIOS_DEVICE_SELF_TEST)
+#define MIDI_LOOPBACK 1
 #define MIDI_SELF_TEST_ARGUMENT @"--termios-self-test"
+#endif
 
 // Main thread: the app's one CoreMIDI client and output port, created on
 // first use and kept for the life of the app, and the loopback pair that
@@ -449,6 +455,13 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
 
 // --- loopback (self-test launches only) ---
 
+#ifndef MIDI_LOOPBACK
+static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
+    (void) stdout_fd;
+    dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
+    return GUEST_EXIT_DENIED;
+}
+#else
 static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
     if (![NSProcessInfo.processInfo.arguments containsObject:MIDI_SELF_TEST_ARGUMENT]) {
         dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
@@ -479,6 +492,7 @@ static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
             @"destination": destination == NSNotFound ? [NSNull null] : @(destination)});
     return 0;
 }
+#endif
 
 int guest_midi_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     (void) stdin_fd;
