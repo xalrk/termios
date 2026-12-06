@@ -345,6 +345,8 @@ TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
+# chdir, fchdir and chroot release the old directory after fs->lock.
+host_check host_chdir_release chdir-release-ok fd_close
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free

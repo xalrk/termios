@@ -882,11 +882,15 @@ static struct fd *open_dir(const char *path) {
     return generic_open(path, O_RDONLY_, 0);
 }
 
+// The old directory is released after fs->lock: its last close can run
+// file-system code that takes other locks.
 void fs_chdir(struct fs_info *fs, struct fd *fd) {
     lock(&fs->lock);
-    fd_close(fs->pwd);
+    struct fd *old = fs->pwd;
     fs->pwd = fd;
     unlock(&fs->lock);
+    if (old != NULL)
+        fd_close(old);
 }
 
 dword_t sys_chdir(addr_t path_addr) {
@@ -925,9 +929,11 @@ dword_t sys_chroot(addr_t path_addr) {
     if (IS_ERR(dir))
         return PTR_ERR(dir);
     lock(&current->fs->lock);
-    fd_close(current->fs->root);
+    struct fd *old = current->fs->root;
     current->fs->root = dir;
     unlock(&current->fs->lock);
+    if (old != NULL)
+        fd_close(old); // after the lock, as in fs_chdir
     return 0;
 }
 
