@@ -46,6 +46,7 @@ int fd_close(struct fd *fd) {
         // The last reference to the open file description: its OFD locks go.
         if (fd->inode)
             file_lock_remove_owned_by(fd, fd);
+        flock_emulated_release(fd);
         if (fd->ops->close)
             err = fd->ops->close(fd);
         // see comment in close in kernel/fs.h

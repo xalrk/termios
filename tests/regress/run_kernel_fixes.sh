@@ -208,6 +208,10 @@ LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify 
 build regress_efault_prot_none
 LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
 
+# flock on pipes, sockets, /proc files and device nodes, as on Linux.
+build regress_flock_kinds
+LANES='native guest guest-fakefs' check regress_flock_kinds 'flock-kinds: 0 failure(s)'
+
 build regress_parent_write
 LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 failure(s)'
 

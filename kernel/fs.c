@@ -8,6 +8,7 @@
 #include "kernel/fs.h"
 #include "kernel/fsnotify.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/path.h"
 #include "fs/dev.h"
 #include "fs/real.h"
@@ -1098,10 +1099,15 @@ dword_t sys_flock(fd_t f, dword_t operation) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
-    // TODO: POSIX doesn't allow flock to fail in this way. The check is here
-    // because a segfault is worse.
-    if (fd->mount->fs->flock == NULL)
+    STRACE("flock(%d, %#x)", f, operation);
+    // O_PATH names a file without opening it: Linux refuses it.
+    if (fd->flags & O_PATH_)
         return _EBADF;
+    // A device node is the device, not the file holding its node; pipes,
+    // sockets, /proc files and the like have no flock of their own.
+    if (fd->mount == NULL || fd->mount->fs->flock == NULL || S_ISCHR(fd->type) || S_ISBLK(fd->type) ||
+            S_ISFIFO(fd->type))
+        return flock_emulated(fd, operation);
     return fd->mount->fs->flock(fd, operation);
 }
 
