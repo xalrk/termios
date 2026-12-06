@@ -23,6 +23,7 @@ What this fork adds to ios-linuxkit:
 - [Shortcuts](docs/SHORTCUTS.md) in both directions: `termios shortcut` runs a shortcut from Linux, and the Run Command, Run Script File and Open Terminal with Command actions let shortcuts and automations run Linux commands (off until allowed in Settings);
 - [background work](docs/BACKGROUND.md): keep-alive, busy jobs and notifications that ask;
 - [kept programs](docs/KEEP.md): `termios keep` keeps a long-lived terminal program running between visits and starts it again where it left off after the app was stopped;
+- a [sessions dashboard](docs/SESSIONS.md): one screen with the terminal sessions, kept programs, jobs, busy work and questions from programs, with actions on each, and `termios sessions` for programs;
 - [logging in from another computer](docs/INBOUND_ACCESS.md): `termios sshd` sets up an SSH server with keys only, on the phone alone until allowed further, and `termios session` shares terminal sessions;
 - [FUSE](docs/FUSE.md) in the emulated kernel, for `sshfs`, `rclone mount` and other unmodified FUSE daemons;
 - a [job spool](docs/JOB_SPOOL.md): `termios job` queues commands for the `termios jobd` daemon to run later, and `termios service` keeps it running and, once enabled, starts it with Linux; installed with the app, and the Shortcuts action Queue Job lets an automation queue a job that runs a template defined in Linux (off until allowed in Settings > Permissions);
@@ -104,6 +105,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [Files](docs/FILES.md) | Mounting folders from the Files app, importing, exporting and the Inbox. |
 | [Background work](docs/BACKGROUND.md) | Keeping programs running in the background, busy jobs and notifications that ask. |
 | [Kept programs](docs/KEEP.md) | Returning to a running program at once, and resuming it after the app was stopped. |
+| [Sessions dashboard](docs/SESSIONS.md) | Seeing and steering everything running in the guest from one screen, and `termios sessions`. |
 | [Logging in from another computer](docs/INBOUND_ACCESS.md) | SSH into the guest, shared terminal sessions, tmux, screen and mosh. |
 | [Guest permission policy](docs/GUEST_POLICY.md) | What Linux programs may do on the phone, and the prompts that ask before they do it. |
 | [Remote execution](docs/REMOTE_EXECUTION.md) | Remote execution: run heavy commands on a faster machine over SSH (`tools/remote-run`). |

@@ -25,6 +25,7 @@ Latest Linux experiment: [fresh AOT phase profiles and capacity-neutral block ha
 | [SHORTCUTS.md](SHORTCUTS.md) | Shortcuts in both directions: `termios shortcut`, and the Run Command, Run Script File and Open Terminal with Command actions. |
 | [BACKGROUND.md](BACKGROUND.md) | Background work: keep-alive modes, busy jobs, suspensions, the event log, notifications that ask, memory and scheduled launches. |
 | [KEEP.md](KEEP.md) | Kept programs: `termios keep` returns to a running program at once and resumes it after the app was stopped. |
+| [SESSIONS.md](SESSIONS.md) | Sessions dashboard: terminal sessions, kept programs, jobs, busy work and questions on one screen, and `termios sessions`. |
 | [INBOUND_ACCESS.md](INBOUND_ACCESS.md) | Logging in from another computer: `termios sshd`, shared sessions with `termios session`, tmux, screen and mosh. |
 | [GUEST_POLICY.md](GUEST_POLICY.md) | The permission policy for Linux programs: capabilities, prompts, Keychain storage, safe mode and `termios permissions`. |
 | [TERMUX_COMPAT.md](TERMUX_COMPAT.md) | `termux-*` commands and `pkg` for scripts written for Termux: what works, what differs, what iOS does not allow. |

@@ -193,6 +193,10 @@ List MIDI instruments, watch incoming messages and send notes or raw bytes. See 
 
 Developer mode: list, compare, restore and export edited copies of the app's guest files, and load the terminal page from the guest. Off unless turned on in Settings. See [Developer mode](DEVELOPER_MODE.md).
 
+## termios sessions
+
+List the terminal sessions, kept programs, queued and running jobs and busy work, as a table or as JSON (`--json`). Read-only and always allowed. See [Sessions dashboard](SESSIONS.md#termios-sessions).
+
 ## termios torch, termios brightness, termios audio
 
 `torch`: switch the torch on or off; `brightness`: print or set the screen brightness; `audio`: print the output volume and audio route. See [the termios torch section](guest-commands/device.md#termios-torch-termios-brightness-termios-audio).
