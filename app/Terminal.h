@@ -109,6 +109,9 @@ BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail);
 
 // Make this terminal no longer be the singleton terminal with its type and number. Will happen eventually if all references go away, but sometimes you want it to happen now.
 - (void)destroy;
+// The terminal's foreground process group, or 0 when it has none or is
+// gone. Any thread.
+- (int)foregroundProcessGroup;
 
 @property (readonly) WKWebView *webView;
 // Whether a view shows this terminal. While not, the web view may be

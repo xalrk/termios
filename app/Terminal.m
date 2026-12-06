@@ -1106,6 +1106,25 @@ static CFAbsoluteTime spareCreated;
     }
 }
 
+- (int)foregroundProcessGroup {
+#if !ISH_LINUX
+    // ttys_lock first, as fs/tty.c takes them: the tty's cleanup clears
+    // self.tty while holding it, so the tty cannot go away meanwhile.
+    lock(&ttys_lock);
+    tty_t tty = self.tty;
+    int group = 0;
+    if (tty != NULL) {
+        lock(&tty->lock);
+        group = tty->fg_group;
+        unlock(&tty->lock);
+    }
+    unlock(&ttys_lock);
+    return group;
+#else
+    return 0;
+#endif
+}
+
 - (void)destroy {
     tty_t tty = self.tty;
     if (tty != NULL) {

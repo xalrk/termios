@@ -577,6 +577,20 @@ static int write_session_file(NSString *path, NSData *data, int uid, int gid) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+// For the sessions screen (SessionsDashboard.m), which asks first itself.
+- (NSArray<TerminalSession *> *)currentSessions {
+    return [self.sessions copy];
+}
+
+- (TerminalSession *)currentActiveSession {
+    return self.activeSession;
+}
+
+- (void)closeSessionWithoutAsking:(TerminalSession *)session {
+    [session.terminal destroy];
+    [self removeSession:session];
+}
+
 - (void)renameSession:(TerminalSession *)session {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Rename Session"
                                                                    message:@"Leave empty to use the program's title."

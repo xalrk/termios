@@ -215,6 +215,22 @@ static BOOL is_text(id value) {
                 .fileSystemRepresentation);
 }
 
+- (NSArray<NSDictionary *> *)unansweredQuestions:(NSUInteger)limit {
+    NSMutableArray<NSDictionary *> *questions = [NSMutableArray array];
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.directory error:nil]) {
+        if (![name hasSuffix:@".question.json"])
+            continue;
+        NSDictionary *question = [self question:[name substringToIndex:name.length - @".question.json".length]];
+        if (question != nil && [self answer:question[@"id"] nonce:question[@"nonce"]] == nil)
+            [questions addObject:question];
+    }
+    [questions sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"time" ascending:YES],
+            [NSSortDescriptor sortDescriptorWithKey:@"id" ascending:YES]]];
+    if (questions.count > limit)
+        [questions removeObjectsInRange:NSMakeRange(limit, questions.count - limit)];
+    return questions;
+}
+
 - (NSSet<NSString *> *)categoriesInUse {
     NSMutableSet *categories = [NSMutableSet set];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.directory error:nil]) {

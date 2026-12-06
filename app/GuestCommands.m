@@ -19,6 +19,7 @@
 #include "NativeProgram.h"
 #import "GuestImage.h"
 #import "DevMode.h"
+#import "SessionsDashboard.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
@@ -88,7 +89,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1, @"ssh-key": @1, @"jit-exec": @1,
-        @"media": @1, @"midi": @1, @"dev": @1,
+        @"media": @1, @"midi": @1, @"dev": @1, @"sessions": @1,
     };
 }
 
@@ -151,6 +152,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"ssh-key": @[@"create", @"list", @"public", @"policy", @"delete", @"forget-host", @"--biometry-only", @"--json"],
         @"jit-exec": @[@"-T", @"--"],
         @"dev": @[@"status", @"diff", @"reset", @"export", @"bundled", @"frontend", @"--all"],
+        @"sessions": @[@"--json", @"--timeout"],
     };
 }
 
@@ -223,6 +225,7 @@ static const struct {
     {"ssh-key", guest_ssh_key_main, "create, list or delete SSH keys kept in the Secure Enclave"},
     {"jit-exec", guest_jit_exec_main, "run a JIT lane job file for termios jit (TypeScript, esbuild)"},
     {"dev", dev_mode_command_main, "list, compare, reset or export edits to the app's guest files (developer mode)"},
+    {"sessions", guest_sessions_main, "list terminal sessions, kept programs, jobs and busy work (--json)"},
 };
 
 // Reached only for the app's own subcommands: termios_accept declines every
@@ -271,6 +274,7 @@ static const struct guest_command guest_commands[] = {
     {"termios-diff", guest_diff_main},
     {"termios-install-ipa", guest_install_ipa_main},
     {"termios-dev", dev_mode_command_main},
+    {"termios-sessions", guest_sessions_main},
 };
 
 static int guest_command_main(void *context, const char *guest_file, int argc, char **argv,
@@ -310,8 +314,9 @@ static bool termios_accept(void *context, const char *first) {
     (void) context;
     // termios diff runs git in the guest first; the script hands the output
     // to termios-diff. termios dev runs in the script too (its diff uses the
-    // guest's diff), which hands the rest to termios-dev.
-    if (first == NULL || strcmp(first, "diff") == 0 || strcmp(first, "dev") == 0)
+    // guest's diff), which hands the rest to termios-dev. termios sessions
+    // runs termios keep and termios job in the script, then termios-sessions.
+    if (first == NULL || strcmp(first, "diff") == 0 || strcmp(first, "dev") == 0 || strcmp(first, "sessions") == 0)
         return false;
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
         if (strcmp(first, subcommands[i].name) == 0)

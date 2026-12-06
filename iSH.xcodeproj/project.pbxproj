@@ -166,6 +166,8 @@
 		AA000122AF96D90D00FFB7A4 /* ArrowBarButton.m in Sources */ = {isa = PBXBuildFile; fileRef = BBFB557F21587B6800DFE6DE /* ArrowBarButton.m */; };
 		AA000130AF96D90D00FFB7A4 /* DebugServer.c in Sources */ = {isa = PBXBuildFile; fileRef = AA000131AF96D90D00FFB7A4 /* DebugServer.c */; };
 		C0DEF0030000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
+		5E5510020000000000000001 /* SessionsDashboard.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5510010000000000000001 /* SessionsDashboard.m */; };
+		5E5510020000000000000002 /* SessionsPure.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5510010000000000000002 /* SessionsPure.m */; };
 		7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
 		7E4B00070000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
 		7E4B000B0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
@@ -206,6 +208,8 @@
 		BB28C7BC268975B000BDC834 /* PasteboardDevice.m in Sources */ = {isa = PBXBuildFile; fileRef = 650B337322EA235C00B4C03E /* PasteboardDevice.m */; };
 		BB28C7BF2689799800BDC834 /* Roots.m in Sources */ = {isa = PBXBuildFile; fileRef = BB10E5CD248DBE66009C7A74 /* Roots.m */; };
 		C0DEF0040000000000000001 /* MountsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = C0DEF0020000000000000001 /* MountsViewController.m */; };
+		5E5510030000000000000001 /* SessionsDashboard.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5510010000000000000001 /* SessionsDashboard.m */; };
+		5E5510030000000000000002 /* SessionsPure.m in Sources */ = {isa = PBXBuildFile; fileRef = 5E5510010000000000000002 /* SessionsPure.m */; };
 		7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00020000000000000001 /* TerminalKeyBar.m */; };
 		7E4B00080000000000000001 /* TerminalCompose.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B00060000000000000001 /* TerminalCompose.m */; };
 		7E4B000C0000000000000001 /* TerminalSessions.m in Sources */ = {isa = PBXBuildFile; fileRef = 7E4B000A0000000000000001 /* TerminalSessions.m */; };
@@ -528,6 +532,8 @@
 		408A263B23644102008A4E81 /* iOSFS.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = iOSFS.h; sourceTree = "<group>"; };
 		C0DEF0010000000000000001 /* MountsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MountsViewController.h; sourceTree = "<group>"; };
 		C0DEF0020000000000000001 /* MountsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MountsViewController.m; sourceTree = "<group>"; };
+		5E5510010000000000000001 /* SessionsDashboard.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionsDashboard.m; sourceTree = "<group>"; };
+		5E5510010000000000000002 /* SessionsPure.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionsPure.m; sourceTree = "<group>"; };
 		7E4B00010000000000000001 /* TerminalKeyBar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalKeyBar.h; sourceTree = "<group>"; };
 		7E4B00020000000000000001 /* TerminalKeyBar.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TerminalKeyBar.m; sourceTree = "<group>"; };
 		7E4B00050000000000000001 /* TerminalCompose.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TerminalCompose.h; sourceTree = "<group>"; };
@@ -1582,6 +1588,8 @@
 				BB101B372364CF57000A93BC /* FontPickerViewController.m */,
 				C0DEF0010000000000000001 /* MountsViewController.h */,
 				C0DEF0020000000000000001 /* MountsViewController.m */,
+				5E5510010000000000000001 /* SessionsDashboard.m */,
+				5E5510010000000000000002 /* SessionsPure.m */,
 				7E4B00010000000000000001 /* TerminalKeyBar.h */,
 				7E4B00020000000000000001 /* TerminalKeyBar.m */,
 				7E4B00050000000000000001 /* TerminalCompose.h */,
@@ -2580,6 +2588,8 @@
 				AA00011CAF96D90D00FFB7A4 /* AccessibilityFixes.m in Sources */,
 				AA00011DAF96D90D00FFB7A4 /* AboutViewController.m in Sources */,
 				C0DEF0030000000000000001 /* MountsViewController.m in Sources */,
+				5E5510020000000000000001 /* SessionsDashboard.m in Sources */,
+				5E5510020000000000000002 /* SessionsPure.m in Sources */,
 				7E4B00030000000000000001 /* TerminalKeyBar.m in Sources */,
 				7E4B00070000000000000001 /* TerminalCompose.m in Sources */,
 				7E4B000B0000000000000001 /* TerminalSessions.m in Sources */,
@@ -2741,6 +2751,8 @@
 				497A08C12963401100B323CF /* AccessibilityFixes.m in Sources */,
 				BB28C7A626896B1F00BDC834 /* AboutViewController.m in Sources */,
 				C0DEF0040000000000000001 /* MountsViewController.m in Sources */,
+				5E5510030000000000000001 /* SessionsDashboard.m in Sources */,
+				5E5510030000000000000002 /* SessionsPure.m in Sources */,
 				7E4B00040000000000000001 /* TerminalKeyBar.m in Sources */,
 				7E4B00080000000000000001 /* TerminalCompose.m in Sources */,
 				7E4B000C0000000000000001 /* TerminalSessions.m in Sources */,

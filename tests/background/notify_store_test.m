@@ -126,6 +126,20 @@ static void test_store(void) {
     [store remove:@"q1" nonce:nil];
     CHECK([store question:@"q1"] == nil);
 
+    // Questions still waiting for an answer, oldest first.
+    NSString *nonce_a = [NotifyStore newNonce], *nonce_b = [NotifyStore newNonce];
+    CHECK([store recordQuestion:@"wait-a" nonce:nonce_a options:@[@"yes"] reply:NO category:nil error:&error]);
+    CHECK([store recordQuestion:@"wait-b" nonce:nonce_b options:@[] reply:YES category:nil error:&error]);
+    NSArray<NSDictionary *> *waiting = [store unansweredQuestions:10];
+    CHECK(waiting.count == 2 && [waiting[0][@"nonce"] isEqual:nonce_a] && [waiting[1][@"id"] isEqual:@"wait-b"]);
+    CHECK([store unansweredQuestions:1].count == 1);
+    CHECK([store recordAnswer:@"wait-a" nonce:nonce_a kind:NotifyAnswerOption value:@"yes" error:&error]);
+    waiting = [store unansweredQuestions:10];
+    CHECK(waiting.count == 1 && [waiting[0][@"id"] isEqual:@"wait-b"]);
+    [store remove:@"wait-a" nonce:nil];
+    [store remove:@"wait-b" nonce:nil];
+    CHECK([store unansweredQuestions:10].count == 0);
+
     // Pruning by age, and of anything that is not a regular file.
     CHECK([store recordQuestion:@"q2" nonce:second options:@[] reply:YES category:nil error:&error]);
     CHECK(symlink("/tmp", [directory stringByAppendingPathComponent:@"planted.json"].fileSystemRepresentation) == 0);

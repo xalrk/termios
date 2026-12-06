@@ -215,6 +215,81 @@ check "help lists dev" 0 help
 out_lacks "help leaves out the termios-dev stub" "$WORK/bin/termios-dev"
 rm "$WORK/bin/termios-dev"
 
+# termios sessions: termios keep and termios job (stand-ins here) run within
+# a time limit; the app's termios-sessions (a stand-in that keeps what it
+# was given) gets their output on stdin in frames, and the other arguments.
+mkdir -p "$WORK/sessions" "$WORK/tmp"
+cat > "$WORK/bin/termios-sessions" <<'SH'
+#!/bin/sh
+if [ "${1-}" = --help ]; then echo "sessions help"; exit 0; fi
+printf '[%s]' "$@" > "$WORK_SESSIONS/args"
+cat > "$WORK_SESSIONS/input"
+exit "${SESSIONS_STATUS:-0}"
+SH
+cat > "$WORK/bin/termios-keep" <<'SH'
+#!/bin/sh
+printf '%s ' "$@" > "$WORK_SESSIONS/keep-args"
+[ -n "${KEEP_HANG-}" ] && exec sleep 60
+echo 'keep warning' >&2
+printf '[{"name":"agent"}]\n'
+SH
+cat > "$WORK/bin/termios-job" <<'SH'
+#!/bin/sh
+printf '%s ' "$@" > "$WORK_SESSIONS/job-args"
+[ -n "${JOB_FAIL-}" ] && { echo 'termios job: no spool' >&2; exit 3; }
+printf '[]'
+SH
+chmod +x "$WORK/bin/termios-sessions" "$WORK/bin/termios-keep" "$WORK/bin/termios-job"
+WORK_SESSIONS=$WORK/sessions
+export WORK_SESSIONS
+check "sessions runs" 0 sessions --json
+if [ "$(cat "$WORK_SESSIONS/args")" = '[--sources][-][--json]' ]; then pass "sessions passes --sources - and the arguments"
+else fail "sessions passes --sources - and the arguments" "$(cat "$WORK_SESSIONS/args")"; fi
+if [ "$(cat "$WORK_SESSIONS/keep-args")" = 'list --json ' ]; then pass "sessions asks termios keep list --json"
+else fail "sessions asks termios keep list --json" "$(cat "$WORK_SESSIONS/keep-args")"; fi
+if [ "$(cat "$WORK_SESSIONS/job-args")" = 'list --state incoming,running --json ' ]; then
+    pass "sessions asks termios job for queued and running jobs"
+else fail "sessions asks termios job for queued and running jobs" "$(cat "$WORK_SESSIONS/job-args")"; fi
+printf 'termios-sessions-sources/1\nkeep 0 19 13\n[{"name":"agent"}]\nkeep warning\njobs 0 2 0\n[]' > "$WORK/expected"
+if cmp -s "$WORK/expected" "$WORK_SESSIONS/input"; then pass "sessions frames each source's output and errors"
+else fail "sessions frames each source's output and errors" "$(od -c "$WORK_SESSIONS/input" | head -n 8)"; fi
+export JOB_FAIL=1
+check "sessions reports a failing source" 0 sessions
+if grep -q '^jobs 3 0 22$' "$WORK_SESSIONS/input" && grep -q 'termios job: no spool' "$WORK_SESSIONS/input"; then
+    pass "a failing source's status and message are passed on"
+else fail "a failing source's status and message are passed on" "$(head -c 300 "$WORK_SESSIONS/input")"; fi
+unset JOB_FAIL
+export KEEP_HANG=1
+start=$(date +%s)
+TMPDIR=$WORK/tmp sh "$SCRIPT" sessions --timeout 2 > "$WORK/out" 2> "$WORK/err"
+status=$?
+took=$(( $(date +%s) - start ))
+if [ "$status" -eq 0 ] && [ "$took" -le 4 ]; then pass "a hanging source is cut off at the time limit (${took}s)"
+else fail "a hanging source is cut off at the time limit" "status $status after ${took}s"; fi
+if grep -q '^keep timeout 0 0$' "$WORK_SESSIONS/input" && grep -q '^jobs 0 2 0$' "$WORK_SESSIONS/input"; then
+    pass "the hanging source is reported as timed out, the other one answers"
+else fail "the hanging source is reported as timed out, the other one answers" "$(head -c 300 "$WORK_SESSIONS/input")"; fi
+if [ -z "$(ls "$WORK/tmp")" ]; then pass "sessions leaves no temporary files"
+else fail "sessions leaves no temporary files" "$(ls "$WORK/tmp")"; fi
+unset KEEP_HANG
+rm "$WORK/bin/termios-job"
+saved_path=$PATH
+PATH=$WORK/bin:/usr/bin:/bin
+check "sessions without termios job" 0 sessions
+PATH=$saved_path
+if grep -q '^jobs 127 0 0$' "$WORK_SESSIONS/input"; then pass "a missing source is reported with status 127"
+else fail "a missing source is reported with status 127" "$(head -c 300 "$WORK_SESSIONS/input")"; fi
+export SESSIONS_STATUS=5
+check "sessions keeps termios-sessions' status" 5 sessions
+unset SESSIONS_STATUS
+check "sessions --timeout without a value exits 2" 2 sessions --timeout
+check "sessions --timeout 0 exits 2" 2 sessions --timeout 0
+check "sessions --timeout 121 exits 2" 2 sessions --timeout=121
+check "sessions --timeout x exits 2" 2 sessions --timeout x
+check "sessions -h shows termios-sessions' help" 0 sessions -h
+out_is "sessions help text" "sessions help"
+rm "$WORK/bin/termios-sessions" "$WORK/bin/termios-keep"
+
 # The self-test script from this checkout in place of the installed one.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 sed "s#/usr/local/share/termios/selftest.sh#$ROOT/app/termios-selftest.sh#" "$SCRIPT" > "$WORK/termios"
