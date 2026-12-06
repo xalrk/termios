@@ -8,6 +8,7 @@
 #include "kernel/fs.h"
 #include "kernel/fsnotify.h"
 #include "fs/fd.h"
+#include "fs/inode.h"
 #include "fs/path.h"
 #include "fs/dev.h"
 #include "fs/real.h"
@@ -282,7 +283,7 @@ dword_t sys_mknodat(fd_t at_f, addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
-    return generic_mknodat(at, path, mode, dev);
+    return generic_mknodat_excl(at, path, mode, dev);
 }
 
 dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {
@@ -881,11 +882,15 @@ static struct fd *open_dir(const char *path) {
     return generic_open(path, O_RDONLY_, 0);
 }
 
+// The old directory is released after fs->lock: its last close can run
+// file-system code that takes other locks.
 void fs_chdir(struct fs_info *fs, struct fd *fd) {
     lock(&fs->lock);
-    fd_close(fs->pwd);
+    struct fd *old = fs->pwd;
     fs->pwd = fd;
     unlock(&fs->lock);
+    if (old != NULL)
+        fd_close(old);
 }
 
 dword_t sys_chdir(addr_t path_addr) {
@@ -924,9 +929,11 @@ dword_t sys_chroot(addr_t path_addr) {
     if (IS_ERR(dir))
         return PTR_ERR(dir);
     lock(&current->fs->lock);
-    fd_close(current->fs->root);
+    struct fd *old = current->fs->root;
     current->fs->root = dir;
     unlock(&current->fs->lock);
+    if (old != NULL)
+        fd_close(old); // after the lock, as in fs_chdir
     return 0;
 }
 
@@ -1098,10 +1105,15 @@ dword_t sys_flock(fd_t f, dword_t operation) {
     struct fd *fd FD_REF = f_get_retained(f);
     if (fd == NULL)
         return _EBADF;
-    // TODO: POSIX doesn't allow flock to fail in this way. The check is here
-    // because a segfault is worse.
-    if (fd->mount->fs->flock == NULL)
+    STRACE("flock(%d, %#x)", f, operation);
+    // O_PATH names a file without opening it: Linux refuses it.
+    if (fd->flags & O_PATH_)
         return _EBADF;
+    // A device node is the device, not the file holding its node; pipes,
+    // sockets, /proc files and the like have no flock of their own.
+    if (fd->mount == NULL || fd->mount->fs->flock == NULL || S_ISCHR(fd->type) || S_ISBLK(fd->type) ||
+            S_ISFIFO(fd->type))
+        return flock_emulated(fd, operation);
     return fd->mount->fs->flock(fd, operation);
 }
 

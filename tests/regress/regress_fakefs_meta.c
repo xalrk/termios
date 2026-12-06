@@ -220,14 +220,7 @@ static int run_diff(long steps) {
                 break;
             }
             default: {
-                // fakefs_mknod rewrites the metadata of an entry that is
-                // already there (device nodes are re-created at start-up), so
-                // a FIFO goes only where nothing is.
-                struct stat there;
-                if (lstat(pa, &there) == 0) {
-                    printf("%ld mkfifo %s skipped: exists\n", step, a);
-                    break;
-                }
+                // Over an existing entry: EEXIST, the entry unchanged.
                 ret = mkfifo(pa, mode & 0777);
                 printf("%ld mkfifo %s = %s\n", step, a, err_name(ret));
                 break;

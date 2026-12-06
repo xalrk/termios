@@ -135,6 +135,10 @@ struct fd {
     DIR *dir;
     struct inode_data *inode;
     ino_t fake_inode;
+    // The flock(2) lock fs/lock.c keeps for this open file description
+    // (flock_emulated), if any; under its lock.
+    struct emul_flock *emul_flock;
+    bool emul_flock_exclusive;
     struct statbuf stat; // for adhoc fs
     struct fd_sockrestart sockrestart; // argh
     // FSNOTIFY_FD_* bits and the cached parent entry (kernel/fsnotify.h)

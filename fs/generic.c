@@ -369,7 +369,7 @@ int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
     return err;
 }
 
-int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ dev) {
+int generic_mknodat_excl(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ dev) {
     if (S_ISDIR(mode) || S_ISLNK(mode))
         return _EINVAL;
     if (!superuser() && (S_ISBLK(mode) || S_ISCHR(mode)))
@@ -387,6 +387,26 @@ int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ de
         fsnotify_created(mount, path);
     mount_release(mount);
     return err;
+}
+
+int generic_mknodat(struct fd *at, const char *path, mode_t_ mode, dev_t_ dev) {
+    int err = generic_mknodat_excl(at, path, mode, dev);
+    if (err != _EEXIST)
+        return err;
+    struct statbuf stat;
+    bool is_dir = false;
+    if (generic_statat(at, path, &stat, false) == 0) {
+        bool is_dev = S_ISCHR(mode) || S_ISBLK(mode);
+        if ((stat.mode & S_IFMT) == (mode & S_IFMT) && (!is_dev || stat.rdev == dev))
+            return 0;
+        is_dir = S_ISDIR(stat.mode);
+    }
+    // Something else holds the name: only the app's own start-up code
+    // comes here, and it wants its node there.
+    err = is_dir ? generic_rmdirat(at, path) : generic_unlinkat(at, path);
+    if (err < 0 && err != _ENOENT)
+        return err;
+    return generic_mknodat_excl(at, path, mode, dev);
 }
 
 int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, bool follow_links) {

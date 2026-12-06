@@ -150,6 +150,10 @@ LANES='guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)' tmp
 build regress_lock_close
 LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
 
+# The same with a SEEK_END or SEEK_CUR range whose base moves during the wait.
+build regress_lock_undo_range
+LANES='native guest guest-fakefs' check regress_lock_undo_range 'lock-undo-range: 0 failure(s)'
+
 # Open file description locks: shared by dup and fork, released on the last
 # close of the description, in conflict with every other owner.
 build regress_ofd_lock
@@ -192,6 +196,25 @@ LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=$EINTR_TIMEOUT_S check re
 
 build regress_unlink_dir
 LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
+
+# mknod and mkfifo over an existing name fail with EEXIST and leave the entry
+# as it was. Each tree is checked again from a new process with the fakefs
+# metadata cache in the other state, then removed.
+build regress_mknod_exist
+mknod_dir="/tmp/regress-mknod-exist-$$"
+LANES='native guest guest-fakefs' check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir"
+ISH_FAKEFS_CACHE=0 LANES='native guest guest-fakefs' \
+    check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir"
+ISH_FAKEFS_CACHE=0 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir-nocache"
+LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir-nocache"
+
+# Buffers on PROT_NONE and read-only pages: EFAULT, not SIGSEGV.
+build regress_efault_prot_none
+LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
+
+# flock on pipes, sockets, /proc files and device nodes, as on Linux.
+build regress_flock_kinds
+LANES='native guest guest-fakefs' check regress_flock_kinds 'flock-kinds: 0 failure(s)'
 
 build regress_parent_write
 LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 failure(s)'
@@ -322,6 +345,8 @@ TIMEOUT_S=600 check regress_stop_exit 'stop-exit: 0 failure(s)'
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
+# chdir, fchdir and chroot release the old directory after fs->lock.
+host_check host_chdir_release chdir-release-ok fd_close
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free

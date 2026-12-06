@@ -939,11 +939,14 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
         real_mode |= S_IFREG;
     else
         real_mode |= mode & S_IFMT;
+    // An existing name fails with EEXIST and keeps its entry, as on Linux
+    // (the app's start-up nodes go through generic_mknodat).
+    db_begin_write(fs);
     int err = realfs.mknod(mount, path, real_mode, 0);
-    if (err < 0 && err != _EEXIST) {
+    if (err < 0) {
+        db_rollback(fs);
         return err;
     }
-    db_begin_write(fs);
     struct ish_stat stat;
     stat.mode = mode;
     stat.uid = current->euid;
@@ -951,12 +954,7 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
-    ino_t inode = path_get_inode(fs, path);
-    if (inode == 0) {
-        path_create(fs, path, &stat);
-    } else {
-        inode_write_stat(fs, inode, &stat);
-    }
+    path_create(fs, path, &stat);
     db_commit(fs);
     return 0;
 }

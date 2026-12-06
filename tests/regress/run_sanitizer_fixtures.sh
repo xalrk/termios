@@ -2,7 +2,8 @@
 # Guest fixtures for bounds and lifetime fixes, run in a fakefs under an
 # emulator built with a sanitizer (sanitizer-tests.yml): out-of-range device
 # numbers, wrapping guest ranges, a socket listened on twice, unterminated guest strings, and descriptors used by several threads
-# while another closes them. Without the fixes these read or write past
+# while another closes them; also the emulated flock and mknod over existing
+# entries. Without the fixes these read or write past
 # tables or use freed memory, which only a sanitizer reliably reports; the
 # sanitizer's own log files (ASAN_OPTIONS=log_path=...) decide the job. Each
 # fixture must also exit 0 and print its marker line.
@@ -49,6 +50,8 @@ build "$HERE/regress_user_range.c"
 build "$HERE/regress_fd_close_race.c"
 build "$HERE/regress_listen_twice.c"
 build "$HERE/regress_long_strings.c"
+build "$HERE/regress_flock_kinds.c"
+build "$HERE/regress_mknod_exist.c"
 build "$PROJECT/tests/arm64/fuse/fusetest.c"
 tar -C "$TMP/bin" -cf - . | guest /bin/sh -c 'mkdir -p /tmp/sanitizer-fixtures && tar -xf - -C /tmp/sanitizer-fixtures'
 
@@ -58,6 +61,10 @@ check fusetest 'fusetest-summary: 4 passed, 0 failed' races /mnt/sanitizer-races
 check regress_fd_close_race 'fd-close-race: 0 failure(s)'
 check regress_listen_twice 'listen-twice: 0 failure(s)'
 check regress_long_strings 'long-strings: 0 failure(s)'
+# The emulated flock's lock table, and mknod over existing entries.
+check regress_flock_kinds 'flock-kinds: 0 failure(s)'
+check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup /tmp/sanitizer-mknod-exist
+check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify /tmp/sanitizer-mknod-exist
 
 # Host-linked checks against the sanitizer build's own libraries.
 host() {

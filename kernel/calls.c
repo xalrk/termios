@@ -302,6 +302,8 @@ void handle_interrupt(int interrupt) {
         read_wrlock(&current->mem->lock);
         void *ptr = mem_ptr(current->mem, cpu->segfault_addr, cpu->segfault_was_write ? MEM_WRITE : MEM_READ);
         bool charge_refused = ptr == NULL && mem_take_charge_refusal();
+        struct pt_entry *fault_entry = mem_pt(current->mem, PAGE(cpu->segfault_addr));
+        bool no_access = fault_entry != NULL && !(fault_entry->flags & P_RWX);
         read_wrunlock(&current->mem->lock);
         if (charge_refused) {
             // The first write to a mapped anonymous page found the anonymous
@@ -324,6 +326,16 @@ void handle_interrupt(int interrupt) {
         // end, or a file truncated (by this or another program) while
         // mapped. A guest access there, or the translator's fetch of code
         // there, faults on the host every time; Linux answers SIGBUS.
+        // A page mapped without access (PROT_NONE) has host backing without
+        // access too, so the probe below would fail; Linux answers SIGSEGV.
+        if (ptr != NULL && no_access) {
+            struct siginfo_ info = {
+                .code = SEGV_ACCERR_,
+                .fault.addr = cpu->segfault_addr,
+            };
+            deliver_signal(current, SIGSEGV_, info);
+            goto gpf_handled;
+        }
         if (ptr != NULL) {
             uint32_t probe;
             if (!ish_fetch_u32((const void *) ((uintptr_t) ptr & ~(uintptr_t) 3), &probe)) {

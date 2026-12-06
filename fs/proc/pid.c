@@ -550,7 +550,7 @@ static ssize_t proc_pid_mem_pread(struct proc_entry *entry, struct proc_data *bu
         return _ESRCH;
     lock(&task->general_lock);
     int result = task->mem == NULL ? -1 :
-        user_read_task(task, (addr_t)offset, buf->data, buf->size);
+        user_read_task_ptrace(task, (addr_t)offset, buf->data, buf->size);
     unlock(&task->general_lock);
     proc_put_task(task);
     return result ? -1 : buf->size;

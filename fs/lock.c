@@ -1,4 +1,5 @@
 #include <limits.h>
+#include <sys/stat.h>
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/inode.h"
@@ -298,7 +299,7 @@ out:
     return err;
 }
 
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd, struct flock_ *range) {
     if (flock->type != F_RDLCK_ && flock->type != F_WRLCK_ && flock->type != F_UNLCK_)
         return _EINVAL;
     int fd_mode = fd_getflags(fd) & O_ACCMODE_;
@@ -316,6 +317,11 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
     int err = file_lock_from_flock(fd, flock, &request, ofd);
     if (err < 0)
         goto out;
+    // The range as it stands now: a SEEK_CUR or SEEK_END range read again
+    // later could name other bytes (file_lock_acquire also widens request
+    // when it merges).
+    if (range != NULL)
+        flock_from_file_lock(&request, range);
     struct lock_waiter me = {.owner = request.owner, .inode = inode};
     while ((err = file_lock_acquire(inode, &request)) == _EAGAIN) {
         if (!blocking)
@@ -353,4 +359,141 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     if (removed)
         posix_unlock_notify(inode);
     unlock(&inode->lock);
+}
+
+// --- flock(2) where the file system has none ---
+//
+// Linux allows flock on any open file. Pipes, sockets, /proc files, device
+// nodes and the like get an advisory lock kept here, with the semantics of
+// tmpfs's: the lock belongs to the open file description (shared by dup and
+// fork, released by its last close), a conflicting request waits or fails
+// with EWOULDBLOCK, and a signal ends the wait with EINTR. Locks conflict
+// when their files are the same: the same inode for a file opened by path,
+// the same host pipe for the two ends of a pipe, else the same open file
+// description (a socket, or an epoll, event or timer descriptor).
+struct emul_flock_key {
+    const void *object;
+    uint64_t dev, ino;
+};
+
+struct emul_flock {
+    struct emul_flock_key key;
+    unsigned shared;
+    bool exclusive;
+    unsigned users; // descriptions holding it or waiting for it
+    cond_t released;
+    struct list link;
+};
+
+static lock_t emul_flocks_lock = LOCK_INITIALIZER;
+static struct list emul_flocks = LIST_INITIALIZER(emul_flocks);
+
+static struct emul_flock_key emul_flock_key(struct fd *fd) {
+    struct emul_flock_key key = {0};
+    struct stat host;
+    if (fd->inode != NULL)
+        key.object = fd->inode;
+    else if (S_ISFIFO(fd->stat.mode) && fd->real_fd >= 0 && fstat(fd->real_fd, &host) == 0)
+        key.dev = host.st_dev, key.ino = host.st_ino;
+    else
+        key.object = fd;
+    return key;
+}
+
+static struct emul_flock *emul_flock_get(struct emul_flock_key key) {
+    struct emul_flock *entry;
+    list_for_each_entry(&emul_flocks, entry, link) {
+        if (entry->key.object == key.object && entry->key.dev == key.dev && entry->key.ino == key.ino) {
+            entry->users++;
+            return entry;
+        }
+    }
+    entry = calloc(1, sizeof(*entry));
+    if (entry == NULL)
+        return NULL;
+    entry->key = key;
+    entry->users = 1;
+    cond_init(&entry->released);
+    list_add(&emul_flocks, &entry->link);
+    return entry;
+}
+
+static void emul_flock_put(struct emul_flock *entry) {
+    if (--entry->users > 0)
+        return;
+    list_remove(&entry->link);
+    cond_destroy(&entry->released);
+    free(entry);
+}
+
+// Drops the lock fd holds, if any. Holds emul_flocks_lock.
+static void emul_flock_drop(struct fd *fd) {
+    struct emul_flock *entry = fd->emul_flock;
+    if (entry == NULL)
+        return;
+    if (fd->emul_flock_exclusive)
+        entry->exclusive = false;
+    else
+        entry->shared--;
+    fd->emul_flock = NULL;
+    fd->emul_flock_exclusive = false;
+    notify(&entry->released);
+    emul_flock_put(entry);
+}
+
+int flock_emulated(struct fd *fd, int operation) {
+    int want = operation & ~LOCK_NB_;
+    if (want != LOCK_SH_ && want != LOCK_EX_ && want != LOCK_UN_)
+        return _EINVAL;
+    lock(&emul_flocks_lock);
+    if (want == LOCK_UN_) {
+        emul_flock_drop(fd);
+        unlock(&emul_flocks_lock);
+        return 0;
+    }
+    bool exclusive = want == LOCK_EX_;
+    if (fd->emul_flock != NULL && fd->emul_flock_exclusive == exclusive) {
+        unlock(&emul_flocks_lock);
+        return 0;
+    }
+    struct emul_flock *entry = emul_flock_get(emul_flock_key(fd));
+    if (entry == NULL) {
+        unlock(&emul_flocks_lock);
+        return _ENOMEM;
+    }
+    int err = 0;
+    for (;;) {
+        // Converting drops the old lock first, as Linux does; this also
+        // converts one another thread took on the description meanwhile.
+        emul_flock_drop(fd);
+        if (!entry->exclusive && !(exclusive && entry->shared > 0))
+            break;
+        if (operation & LOCK_NB_) {
+            err = _EAGAIN; // EWOULDBLOCK
+            break;
+        }
+        err = wait_for(&entry->released, &emul_flocks_lock, NULL);
+        if (err < 0)
+            break;
+    }
+    if (err == 0) {
+        if (exclusive)
+            entry->exclusive = true;
+        else
+            entry->shared++;
+        fd->emul_flock = entry;
+        fd->emul_flock_exclusive = exclusive;
+    } else {
+        emul_flock_put(entry);
+    }
+    unlock(&emul_flocks_lock);
+    return err;
+}
+
+void flock_emulated_release(struct fd *fd) {
+    if (fd->emul_flock == NULL)
+        return;
+    lock(&emul_flocks_lock);
+    emul_flock_drop(fd);
+    unlock(&emul_flocks_lock);
 }
