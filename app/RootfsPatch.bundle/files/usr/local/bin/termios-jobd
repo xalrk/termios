@@ -1397,7 +1397,15 @@ def spawn(path, argv, env, cwd, stdin_path, limits=None, nice=0, capture=True):
     """fork and execve without a shell, in a new session. Returns (pid,
     stdout read fd, stderr read fd). Raises SpawnError before returning when
     the child could not start."""
-    stdin_fd = os.open(stdin_path or os.devnull, os.O_RDONLY | os.O_CLOEXEC)
+    # Without blocking: a FIFO that has no writer, or a device, would hold up
+    # the whole daemon. The job's own reads block again (and its timeout
+    # applies).
+    stdin_fd = os.open(stdin_path or os.devnull, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        fcntl.fcntl(stdin_fd, fcntl.F_SETFL, fcntl.fcntl(stdin_fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+    except OSError:
+        os.close(stdin_fd)
+        raise
     if capture:
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()

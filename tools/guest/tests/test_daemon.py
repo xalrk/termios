@@ -73,6 +73,15 @@ class Basics(SpoolTest):
         self.assertNotIn("TERMIOS_SPOOL=", out)
         self.assertEqual(self.read_log(j2), b"typed text")
 
+    def test_fifo_as_stdin_does_not_block_the_daemon(self):
+        fifo = os.path.join(self.dir, "fifo")
+        os.mkfifo(fifo)
+        j1 = self.add("--stdin-file", fifo, "--", "cat")
+        j2 = self.add("--", "echo", "after")
+        self.once(timeout=scaled(60))
+        self.assertEqual(self.result(j1)["state"], "succeeded")
+        self.assertEqual(self.read_log(j2), b"after\n")
+
     def test_missing_command_fails_without_retry(self):
         jid = self.add("--retry", "3", "--", "no-such-command-anywhere")
         self.once()
