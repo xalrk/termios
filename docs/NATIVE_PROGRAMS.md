@@ -119,13 +119,21 @@ status 128 plus the signal number. The program's threads cannot be stopped
 safely, so they keep running: from then on their standard output and error
 are a pipe that nobody reads and their standard input is at its end. A
 program that ends on a failed write, as ripgrep does, ends at its next
-write; one that does not write runs until it is done. Until it has ended
-the app's descriptors 0 to 2 stay redirected and the next native program
-waits for it, so the program can run again in the same session, without
-restarting Termios. When it has not ended 300 ms after the interrupt (a long
-search that finds nothing), the next command runs the guest's own program
-instead, or ends with status 125 without one, as described under
-[One at a time](#one-at-a-time). The next run starts only after the program's main
+write. A program that writes nothing (a search that finds nothing) is
+stopped through its file calls instead: from the interrupt on, its `read`,
+`open`, `openat`, `stat`, `opendir` and the other path calls fail with
+`ECANCELED`, its directory reads end, and it maps no more files, so a
+directory walk ends within a few files. A file the program mapped into
+memory before the interrupt is searched to its end without any call that
+could fail (ripgrep maps the files named on its command line when there are
+at most ten), and the threads cannot be stopped safely, so such a run goes
+on until that file is done. Until the run has ended the app's descriptors 0
+to 2 stay redirected and the next native program waits for it, so the
+program can run again in the same session, without restarting Termios. When
+it has not ended 300 ms after the interrupt, the next command runs the
+guest's own program instead, or ends with status 125 without one, as
+described under [One at a time](#one-at-a-time), and the turn passes as soon
+as the run ends. The next run starts only after the program's main
 thread has left the image (its thread-local destructors included), since
 that run puts the image's writable data back, or 2 seconds after the run
 ended when that thread does not end (a program that called `exit` on

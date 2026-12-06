@@ -37,6 +37,7 @@
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
+#include <sys/mman.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <time.h>
@@ -170,6 +171,21 @@ static __thread struct native_run *entry_thread_run;
 // Since when (now_ms) the running program waits in a read of its standard
 // input, or 0.
 static _Atomic long long stdin_wait_since;
+// The run holding the turn was cancelled and has not ended yet: its file
+// calls fail and its directory reads end (cancelled_call), so that a search
+// that writes nothing, and so never finds its output gone, still stops within
+// a few files. Only that run's program can be in those calls: the turn is
+// not passed on before the run has ended and this has been cleared.
+static atomic_bool run_cancelled;
+
+// Whether a rebound call is made by a cancelled run; sets errno for it.
+// ECANCELED, not EINTR, which Rust's standard library retries.
+static bool cancelled_call(void) {
+    if (!atomic_load_explicit(&run_cancelled, memory_order_relaxed))
+        return false;
+    errno = ECANCELED;
+    return true;
+}
 
 // The clock of the turn's time limits. CLOCK_UPTIME_RAW (mach_absolute_time)
 // stops while the phone sleeps; CLOCK_MONOTONIC would go on, so that a
@@ -262,6 +278,7 @@ static void pass_turn_after_entry(struct native_run *run) {
 // start once the entry thread has gone (reap_entry_thread), within
 // NATIVE_JOIN_LIMIT_MS.
 static void release_abandoned(struct native_run *run) {
+    atomic_store(&run_cancelled, false);
     restore_stdio(run->saved, STREAMS_DISCARD);
     if (run->null_fd >= 0)
         close(run->null_fd);
@@ -498,6 +515,8 @@ static char *native_getenv(const char *name) {
 // Notes when the program waits for its standard input, which a command
 // waiting to start may be the writer of.
 static ssize_t native_read(int fd, void *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     if (fd != 0)
         return read(fd, buffer, size);
     atomic_store(&stdin_wait_since, now_ms());
@@ -506,6 +525,15 @@ static ssize_t native_read(int fd, void *buffer, size_t size) {
     atomic_store(&stdin_wait_since, 0);
     errno = error;
     return n;
+}
+
+// A file mapped once the run is cancelled could be searched to its end
+// without a call that could fail, so a cancelled run maps no more files. A
+// file mapped before is read to its end (see docs/NATIVE_PROGRAMS.md).
+static void *native_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset) {
+    if (fd >= 0 && !(flags & MAP_ANON) && cancelled_call())
+        return MAP_FAILED;
+    return mmap(address, length, protection, flags, fd, offset);
 }
 
 // --- Directory walks as the guest sees them ---
@@ -564,6 +592,8 @@ static void native_dir_note(DIR *dir) {
 }
 
 static DIR *native_opendir(const char *path) {
+    if (cancelled_call())
+        return NULL;
     int fd = native_contain_openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
     if (dir == NULL && fd >= 0)
@@ -577,6 +607,8 @@ static DIR *native_opendir(const char *path) {
 }
 
 static DIR *native_fdopendir(int fd) {
+    if (cancelled_call())
+        return NULL;
     if (fd >= 0 && !native_contain_fd_allowed(fd)) {
         errno = ENOENT;
         return NULL;
@@ -591,6 +623,9 @@ static DIR *native_fdopendir(int fd) {
 }
 
 static struct dirent *native_readdir(DIR *dir) {
+    // A cancelled run's directories end here (errno left alone: no error).
+    if (atomic_load_explicit(&run_cancelled, memory_order_relaxed))
+        return NULL;
     struct native_dir *info = native_dir_find(dir);
     for (;;) {
         struct dirent *entry = readdir(dir);
@@ -640,6 +675,8 @@ static int native_open(const char *path, int flags, ...) {
         mode = (mode_t) va_arg(args, int);
         va_end(args);
     }
+    if (cancelled_call())
+        return -1;
     return native_contain_openat(AT_FDCWD, path, flags, mode);
 }
 
@@ -651,38 +688,56 @@ static int native_openat(int dirfd, const char *path, int flags, ...) {
         mode = (mode_t) va_arg(args, int);
         va_end(args);
     }
+    if (cancelled_call())
+        return -1;
     return native_contain_openat(dirfd, path, flags, mode);
 }
 
 static int native_stat(const char *path, struct stat *st) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(AT_FDCWD, path, st, 0);
 }
 
 static int native_lstat(const char *path, struct stat *st) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
 }
 
 static int native_fstatat(int dirfd, const char *path, struct stat *st, int flag) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(dirfd, path, st, flag);
 }
 
 static char *native_realpath(const char *path, char *resolved) {
+    if (cancelled_call())
+        return NULL;
     return native_contain_realpath(path, resolved);
 }
 
 static ssize_t native_readlink(const char *path, char *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     return native_contain_readlinkat(AT_FDCWD, path, buffer, size);
 }
 
 static ssize_t native_readlinkat(int dirfd, const char *path, char *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     return native_contain_readlinkat(dirfd, path, buffer, size);
 }
 
 static int native_access(const char *path, int mode) {
+    if (cancelled_call())
+        return -1;
     return native_contain_faccessat(AT_FDCWD, path, mode, 0);
 }
 
 static int native_faccessat(int dirfd, const char *path, int mode, int flag) {
+    if (cancelled_call())
+        return -1;
     return native_contain_faccessat(dirfd, path, mode, flag);
 }
 
@@ -1404,6 +1459,7 @@ static int run_program(struct native_program *program, const char *command,
         {"isatty", (void *) native_isatty, NULL, 0},
         {"getenv", (void *) native_getenv, NULL, 0},
         {"read", (void *) native_read, NULL, 0},
+        {"mmap", (void *) native_mmap, NULL, 0},
         {"opendir", (void *) native_opendir, NULL, 0},
         {"fdopendir", (void *) native_fdopendir, NULL, 0},
         {"readdir", (void *) native_readdir, NULL, 0},
@@ -1546,6 +1602,7 @@ static int run_program(struct native_program *program, const char *command,
         run->abandoned = true;
         program->abandoned = true;
         native_turn_abandon(&turn, run->generation, now_ms());
+        atomic_store(&run_cancelled, true);
         run->null_fd = null_fd;
         int dead[2];
         int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
