@@ -640,7 +640,6 @@ each:
 | Difference | Effect and handling |
 |---|---|
 | inotify is a stub: watches are accepted and never report. | The `inotifyd` self-test fails and the daemon uses the wake FIFO. |
-| A contended non-blocking `flock` fails with `EPERM` instead of `EWOULDBLOCK`, because `realfs_flock` in `fs/real.c` returns the host's `-1` rather than a negative error number. | The daemon treats `EPERM` from a non-blocking `flock` as "held by another process"; Linux never returns `EPERM` there. |
 | Field 22 of `/proc/PID/stat` (process start time) is 0 for every process. | Before killing a leftover process group, the daemon compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
 | `RLIMIT_FSIZE` and `RLIMIT_CPU` are accepted and not enforced; `RLIMIT_NOFILE` is. | The job fields `limits.fsize` and `limits.cpu` have no effect in the guest; timeouts still apply. |
 
