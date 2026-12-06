@@ -109,7 +109,7 @@ not count as a use. The prompt says this next to the button.
 guest program without a prompt, by the same rule: until Termios goes to the
 background or 15 minutes pass with no request for it (each refused request
 starts the 15 minutes again, so a program that keeps asking keeps the hold).
-A refused request gets the usual denial status (2) at once. The activity list
+A refused request gets the usual denial status (5) at once. The activity list
 shows the answer and the first refused request of each hold, not every one.
 The hold changes no stored level, is never offered or applied at `always`,
 ends at the first allowed use (after the level was raised to `always`, for
