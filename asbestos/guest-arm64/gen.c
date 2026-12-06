@@ -1034,6 +1034,7 @@ void gen_start(addr_t addr, struct gen_state *state) {
     state->ip = addr;
     state->last_insn = 0;
     state->b_follow_depth = 0;
+    state->rec = NULL;
     for (int i = 0; i <= 1; i++) {
         state->jump_ip[i] = 0;
     }
@@ -1117,13 +1118,38 @@ static void gen_trace_highbits(struct gen_state *state) {
     gen(state, (uint64_t)state->orig_ip);  // guest PC for this instruction
 }
 
+// Note one instruction fetch in the shared-cache record (gen.h).
+static void gen_record_fetch(struct gen_state *state, addr_t addr, bool ok, uint32_t insn) {
+    struct gen_record *rec = state->rec;
+    if (rec == NULL)
+        return;
+    addr_t off = addr - rec->base;
+    if (!ok || (off & 3) != 0 || off / 4 >= GEN_REC_WORDS) {
+        rec->unusable = true;
+        return;
+    }
+    unsigned i = (unsigned) (off / 4);
+    uint64_t bit = UINT64_C(1) << (i % 64);
+    if (rec->mask[i / 64] & bit) {
+        if (rec->words[i] != insn)
+            rec->unusable = true;
+        return;
+    }
+    rec->mask[i / 64] |= bit;
+    rec->words[i] = insn;
+    if (i + 1 > rec->end)
+        rec->end = i + 1;
+}
+
 int gen_step(struct gen_state *state, struct tlb *tlb) {
     state->orig_ip = state->ip;
     state->orig_ip_extra = 0;
     state->tlb = tlb;
 
-    uint32_t insn;
-    if (!arm64_read_insn(&state->ip, tlb, &insn)) {
+    uint32_t insn = 0;
+    bool fetched = arm64_read_insn(&state->ip, tlb, &insn);
+    gen_record_fetch(state, state->orig_ip, fetched, insn);
+    if (!fetched) {
         gen_interrupt(state, INT_GPF);
         return 0;
     }
@@ -1279,7 +1305,9 @@ static bool simd_modimm_pattern(uint32_t cmode, uint8_t imm8, uint64_t *pattern)
  * Returns true if successful, false if read fails.
  */
 static bool gen_peek_next_insn(struct gen_state *state, uint32_t *next_insn) {
-    return tlb_read_insn(state->tlb, state->ip, next_insn);
+    bool ok = tlb_read_insn(state->tlb, state->ip, next_insn);
+    gen_record_fetch(state, state->ip, ok, ok ? *next_insn : 0);
+    return ok;
 }
 
 /*

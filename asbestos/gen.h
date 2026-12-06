@@ -9,6 +9,20 @@
 #define GEN_INTERNAL_CONTINUE_MAX 6
 #define GEN_INTERNAL_CONTINUE_BUDGET_INSNS 2
 
+// Record of the guest instruction words one translation fetched, for the
+// shared translation cache (asbestos/shared-cache.c). Every fetch of the
+// generator (gen_step and its look-ahead) is recorded when gen_state.rec is
+// set. A block reads at most a page plus a few words of look-ahead, all at
+// base + 4 * n; anything else makes the record unusable.
+#define GEN_REC_WORDS (PAGE_SIZE / 4 + 8)
+struct gen_record {
+    addr_t base;
+    unsigned end;  // one past the highest word fetched
+    bool unusable; // a fetch failed, fell outside the window, or saw two values
+    uint64_t mask[(GEN_REC_WORDS + 63) / 64]; // words fetched
+    uint32_t words[GEN_REC_WORDS];
+};
+
 struct gen_state {
     addr_t ip;
     addr_t orig_ip;
@@ -32,6 +46,7 @@ struct gen_state {
     uint32_t last_insn;
     struct tlb *tlb; // for peephole optimization (peek at next instruction)
     unsigned b_follow_depth; // how many unconditional B's we've followed inline
+    struct gen_record *rec; // NULL unless the shared translation cache records this block
 };
 
 void gen_start(addr_t addr, struct gen_state *state);
