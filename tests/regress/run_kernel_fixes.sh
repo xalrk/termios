@@ -359,6 +359,8 @@ host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 # chdir, fchdir and chroot release the old directory after fs->lock.
 host_check host_chdir_release chdir-release-ok fd_close
+# A copy of the file-system information retains pwd and root under fs->lock.
+host_check host_fs_copy_lock fs-copy-lock-ok fd_retain
 # munmap closes a file it held the last reference to after mem->lock.
 host_check host_unmap_close unmap-close-ok fd_close
 # Reads in a folder with a host watch cost no host stat; new names are
