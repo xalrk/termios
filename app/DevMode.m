@@ -569,6 +569,9 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
     NSMutableDictionary<NSString *, NSData *> *files = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *pending = [NSMutableArray arrayWithObject:@""];
     size_t total = 0;
+    // Entries read and directories found count against limits too, so an
+    // empty or unservable tree cannot make the walk long.
+    size_t entries = 0, directories = 0;
     while (pending.count > 0) {
         NSString *relative = pending.lastObject;
         [pending removeLastObject];
@@ -589,6 +592,12 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
             memset(&entry, 0, sizeof(entry));
             if (fd->ops->readdir(fd, &entry) <= 0)
                 break;
+            if (++entries > 4 * DEV_PAGE_FILE_COUNT) {
+                fd_close(fd);
+                *error = [NSString stringWithFormat:@"%s holds more than %d entries", DEV_FRONTEND_DIR,
+                        4 * DEV_PAGE_FILE_COUNT];
+                return nil;
+            }
             // A name that is not UTF-8 (a guest tmpfs or FUSE mount allows
             // any bytes) cannot be served: skip it.
             NSString *found = entry.name[0] != '.' ? [NSString stringWithUTF8String:entry.name] : nil;
@@ -606,6 +615,11 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
             if (generic_statat(AT_PWD, path.UTF8String, &stat, false) < 0)
                 continue;
             if ((stat.mode & S_IFMT) == S_IFDIR) {
+                if (++directories > DEV_PAGE_FILE_COUNT) {
+                    *error = [NSString stringWithFormat:@"%s holds more than %d folders", DEV_FRONTEND_DIR,
+                            DEV_PAGE_FILE_COUNT];
+                    return nil;
+                }
                 [pending addObject:child];
                 continue;
             }
