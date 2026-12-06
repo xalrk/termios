@@ -1043,10 +1043,47 @@ out:
     return err;
 }
 
+// Runs of pages without access in [start, end) whose host pages may have
+// lost their access (host_protect_none): with open, those with a written
+// page get read-write access back, one host call per run; without, every
+// run is closed again where it can be.
+static void host_runs_no_access(struct mem *mem, page_t start, page_t end, bool open) {
+    for (page_t page = start; page < end; ) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        if (entry == NULL || !host_protectable(entry) || (entry->flags & P_RWX)) {
+            mem_next_page(mem, &page);
+            continue;
+        }
+        bool written = anon_page_is_charged(entry->flags);
+        page_t run_end = page + 1;
+        struct pt_entry *last = entry;
+        while (run_end < end) {
+            struct pt_entry *next = mem_pt(mem, run_end);
+            if (next == NULL || next->data != entry->data ||
+                    next->offset != entry->offset + ((size_t) (run_end - page) << PAGE_BITS) ||
+                    !host_protectable(next) || (next->flags & P_RWX))
+                break;
+            written |= anon_page_is_charged(next->flags);
+            last = next;
+            run_end++;
+        }
+        if (open && written) {
+            uintptr_t lo = host_page_of(entry), hi = host_page_of(last) + real_page_size;
+            mprotect((void *) lo, hi - lo, PROT_READ | PROT_WRITE);
+        } else if (!open) {
+            host_protect_none(mem, page, run_end);
+        }
+        page = run_end;
+    }
+}
+
 int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
     int err = 0;
     bool changed = false;
     page_t end = page_range_end(start, pages);
+    // Written pages without access are zeroed below through their host
+    // pages, which may have no access (host_protect_none): opened first.
+    host_runs_no_access(mem, start, end, true);
     for (page_t page = start; page < end; mem_next_page(mem, &page)) {
         struct pt_entry *entry = mem_pt(mem, page);
         if (entry == NULL)
@@ -1071,17 +1108,10 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
             changed = true;
             continue;
         }
-        // A written page has read-write host backing, unless it has no guest
-        // access either: then its host page may have none (host_protect_none),
-        // and is opened for the zeroing and closed again after.
+        // A written page has read-write host backing here (pages without
+        // access were opened by host_runs_no_access above).
         asbestos_invalidate_page(mem->mmu.asbestos, page);
-        bool closed = !(flags & P_RWX) && host_protectable(entry);
-        uintptr_t host_page = host_page_of(entry);
-        if (closed)
-            mprotect((void *) host_page, real_page_size, PROT_READ | PROT_WRITE);
         memset((char *)entry->data->data + entry->offset, 0, PAGE_SIZE);
-        if (closed && host_page_no_access(mem, page))
-            mprotect((void *) host_page, real_page_size, PROT_NONE);
         if (flags & P_ANONYMOUS) {
             entry->flags = flags & ~P_CHARGED;
 #if ANON_MMAP_LIMIT_PAGES > 0
@@ -1090,6 +1120,8 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
         }
         changed = true;
     }
+    // Close them again (zeroed pages count as unwritten now: every run).
+    host_runs_no_access(mem, start, end, false);
     // Under the write lock no other thread is inside a quantum; publishing
     // before it is released drops every TLB entry that could still write a
     // page that is uncharged again.
