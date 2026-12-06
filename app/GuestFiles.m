@@ -684,16 +684,20 @@ int guest_export_main(int argc, char **argv, int stdin_fd, int stdout_fd, int st
 @end
 
 // Quick Look picks a viewer by file name extension, so a temporary copy of
-// text without one is named NAME.txt.
+// text without one is named NAME.txt. So is a copy of a web page or SVG
+// (guest_quicklook_as_text): its source is shown, and nothing it refers to
+// is loaded.
 static NSURL *name_text_copy(NSURL *copy) {
-    if (copy.pathExtension.length > 0)
-        return copy;
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:copy error:nil];
-    NSData *head = [handle readDataUpToLength:TEXT_SNIFF_BYTES error:nil];
-    [handle closeAndReturnError:nil];
-    if (head == nil || memchr(head.bytes, 0, head.length) != NULL ||
-            [[NSString alloc] initWithData:head encoding:NSUTF8StringEncoding] == nil)
-        return copy;
+    if (!guest_quicklook_as_text(copy.lastPathComponent)) {
+        if (copy.pathExtension.length > 0)
+            return copy;
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:copy error:nil];
+        NSData *head = [handle readDataUpToLength:TEXT_SNIFF_BYTES error:nil];
+        [handle closeAndReturnError:nil];
+        if (head == nil || memchr(head.bytes, 0, head.length) != NULL ||
+                [[NSString alloc] initWithData:head encoding:NSUTF8StringEncoding] == nil)
+            return copy;
+    }
     NSURL *renamed = [copy URLByAppendingPathExtension:@"txt"];
     return [NSFileManager.defaultManager moveItemAtURL:copy toURL:renamed error:nil] ? renamed : copy;
 }
@@ -733,8 +737,10 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             NSURL *direct = mounted ? [NSURL fileURLWithPath:guest_string(host)] : nil;
             // Only a regular file is shown in place: a host link would be
             // followed by Quick Look to wherever it points on the device.
+            // Web content is copied, to be shown as text.
             struct stat st;
-            if (mounted && direct.pathExtension.length > 0 && lstat(host, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (mounted && direct.pathExtension.length > 0 && !guest_quicklook_as_text(direct.lastPathComponent) &&
+                    lstat(host, &st) == 0 && S_ISREG(st.st_mode)) {
                 [items addObject:direct];
                 continue;
             }
@@ -748,7 +754,9 @@ int guest_quicklook_main(int argc, char **argv, int stdin_fd, int stdout_fd, int
             }
             copy = name_text_copy(copy);
             [copies addObject:copy];
-            [items addObject:copy];
+            // Web content whose copy could not be renamed is left out.
+            if (!guest_quicklook_as_text(copy.lastPathComponent))
+                [items addObject:copy];
         }
         __block BOOL unsupported = NO;
         TermiosQuickLookSession *session = [TermiosQuickLookSession new];

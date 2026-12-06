@@ -6,7 +6,8 @@
 
 #import <Foundation/Foundation.h>
 
-// Per kind: denials and prompt answers, and routine allowed requests.
+// Per kind: the user's answers, refusals made without asking, and routine
+// allowed requests.
 #define GUEST_ACTIVITY_LIMIT 200
 
 @interface GuestActivityEntry : NSObject

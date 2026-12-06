@@ -24,6 +24,7 @@
 #import "LocationDevice.h"
 #import "NSObject+SaneKVO.h"
 #import "Roots.h"
+#import "TerminalSessions.h"
 #import "TerminalViewController.h"
 #import "UserPreferences.h"
 #import "UIApplication+OpenURL.h"
@@ -514,7 +515,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
 - (void)application:(UIApplication *)application didDiscardSceneSessions:(NSSet<UISceneSession *> *)sceneSessions API_AVAILABLE(ios(13.0)) {
     for (UISceneSession *sceneSession in sceneSessions) {
         NSString *terminalUUID = sceneSession.stateRestorationActivity.userInfo[@"TerminalUUID"];
-        [[Terminal terminalWithUUID:[[NSUUID alloc] initWithUUIDString:terminalUUID]] destroy];
+        [TerminalSessionRegistry endWindowWithTerminalUUID:[[NSUUID alloc] initWithUUIDString:terminalUUID]];
     }
 }
 

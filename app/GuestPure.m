@@ -731,6 +731,16 @@ NSString *guest_image_output_name(NSString *name, enum guest_image_format format
     return [stem stringByAppendingString:format == GUEST_IMAGE_JPEG ? @".jpg" : @".png"];
 }
 
+bool guest_quicklook_as_text(NSString *name) {
+    static NSSet<NSString *> *web;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        web = [NSSet setWithArray:@[@"htm", @"html", @"shtml", @"xht", @"xhtml", @"svg", @"svgz", @"webarchive",
+                @"mht", @"mhtml"]];
+    });
+    return [web containsObject:name.pathExtension.lowercaseString];
+}
+
 NSDictionary *guest_image_safe_properties(NSDictionary *properties, bool keep_location) {
     // Camera settings and capture times; nothing that names a person, a
     // place or a device serial number.

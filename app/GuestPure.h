@@ -169,6 +169,11 @@ enum guest_image_format guest_image_format_for_name(NSString *name);
 // name with the extension of format (".jpg" or ".png"); KEEP returns name.
 // An empty name becomes "image".
 NSString *guest_image_output_name(NSString *name, enum guest_image_format format);
+// Whether termios quicklook shows a file of this name as its source text:
+// web pages, SVG and web archives, which Quick Look would render as web
+// content that can load remote resources (no permission prompt covers that).
+// Case does not matter.
+bool guest_quicklook_as_text(NSString *name);
 // The metadata to write with a re-encoded image, from the source's
 // properties (as CGImageSourceCopyPropertiesAtIndex gives them): only the
 // listed camera and time fields of {Exif} and {TIFF}, the orientation set to

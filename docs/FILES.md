@@ -355,7 +355,15 @@ preview is closed. Quick Look shows images, PDFs, text, audio, video, Office
 and iWork documents, 3D models and other types iOS recognises. Files in the
 guest filesystem are copied to a temporary file first and removed afterwards;
 a copy of a text file without an extension is named with `.txt` so Quick Look
-shows it as text. Files in a mounted folder are shown in place. The command
+shows it as text. Files in a mounted folder are shown in place. Web pages
+(`.html`, `.htm`, `.shtml`, `.xhtml`, `.xht`), SVG images (`.svg`, `.svgz`) and
+web archives (`.webarchive`, `.mht`, `.mhtml`) are copied and shown as their
+source text: Quick Look would render them as web content, which can load
+remote resources with no permission prompt. To see such a page rendered, serve
+it from the guest and open it with
+[`termios preview`](guest-commands/web.md#termios-preview), for example
+`termios preview http://127.0.0.1:8000/page.html`, which asks before loading
+from other hosts. The command
 exits 0 when the preview is closed, 1 when Quick Look cannot show any of the
 files, 2 for a missing file, 3 when Termios was not in the foreground, 4
 after `-T SECONDS` (default 600) and 6 while another command shows a sheet.

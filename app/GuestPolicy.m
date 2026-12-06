@@ -130,9 +130,25 @@ static NSString *const kPolicyAccount = @"policy";
 // Tests replace the Keychain with this.
 static NSData *memory_item;
 static OSStatus memory_status = errSecItemNotFound;
+static bool memory_saved;
+// A missing item here stands for a fresh install: nothing was saved before.
 void guest_policy_test_store(NSData *data, OSStatus status) {
     memory_item = data;
     memory_status = status;
+    if (status == errSecItemNotFound)
+        memory_saved = false;
+}
+// The item disappears but the record that one was saved stays, as after
+// signing the app again under another team.
+void guest_policy_test_lose_item(void) {
+    memory_item = nil;
+    memory_status = errSecItemNotFound;
+}
+static bool store_saved_before(void) {
+    return memory_saved;
+}
+static void store_mark_saved(void) {
+    memory_saved = true;
 }
 NSData *guest_policy_test_stored(void) {
     return memory_item;
@@ -223,6 +239,20 @@ static OSStatus store_write(NSData *data) {
 static NSString *store_group(void) {
     return access_group ?: @"the app's default group";
 }
+
+// Whether a policy was ever saved or read on this installation. Kept beside
+// the app's other settings, which go with the app's data (a guest program
+// cannot change it), while the item itself is in the Keychain.
+static NSString *const kPolicySavedKey = @"GuestPolicySaved";
+
+static bool store_saved_before(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kPolicySavedKey];
+}
+
+static void store_mark_saved(void) {
+    if (!store_saved_before())
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:kPolicySavedKey];
+}
 #endif
 
 static void describe_storage_locked(void) {
@@ -251,6 +281,11 @@ static void describe_storage_locked(void) {
                     "The latest change could not be saved (error %d); it applies until Termios quits.",
                     (int) storage_status);
             break;
+        case GUEST_POLICY_MISSING:
+            snprintf(storage_text, sizeof(storage_text), "The saved policy is gone from the Keychain (Termios may "
+                    "have been signed again or moved to another device); safe mode is on until the settings are "
+                    "saved again.");
+            break;
     }
 }
 
@@ -261,8 +296,11 @@ static void apply_switches_locked(void) {
     sock_set_net_listen_allowed(guest_policy_effective_level(&policy, GUEST_CAP_NET_LISTEN) == GUEST_LEVEL_ALWAYS);
 }
 
-// A missing item means defaults. An item that exists but cannot be read or
-// parsed means safe mode, since it may have held stricter settings.
+// A missing item means defaults on a new installation. An item that exists
+// but cannot be read or parsed means safe mode, since it may have held
+// stricter settings, and so does an item that is missing although one was
+// saved before (the Keychain group changed when the app was signed again
+// under another team, or the app's data was restored to another device).
 static void load_locked(void) {
     last_load = now();
     NSData *data = nil;
@@ -272,9 +310,14 @@ static void load_locked(void) {
     if (status == errSecSuccess && decoded != NULL && guest_policy_decode(data, decoded)) {
         policy = *decoded;
         storage = GUEST_POLICY_STORED;
-    } else if (status == errSecItemNotFound) {
+        store_mark_saved();
+    } else if (status == errSecItemNotFound && !store_saved_before()) {
         guest_policy_defaults(&policy);
         storage = GUEST_POLICY_DEFAULTS;
+    } else if (status == errSecItemNotFound) {
+        guest_policy_defaults(&policy);
+        policy.safe_mode = true;
+        storage = GUEST_POLICY_MISSING;
     } else {
         guest_policy_defaults(&policy);
         policy.safe_mode = true;
@@ -287,7 +330,8 @@ static void load_locked(void) {
 }
 
 static void ensure_loaded_locked(void) {
-    if (!loaded || (storage == GUEST_POLICY_UNREADABLE && now() - last_load > RELOAD_INTERVAL))
+    if (!loaded || ((storage == GUEST_POLICY_UNREADABLE || storage == GUEST_POLICY_MISSING) &&
+            now() - last_load > RELOAD_INTERVAL))
         load_locked();
 }
 
@@ -299,7 +343,7 @@ static void post_changed(void) {
 
 void guest_policy_reload_if_unreadable(void) {
     pthread_mutex_lock(&policy_lock);
-    bool reload = !loaded || storage == GUEST_POLICY_UNREADABLE;
+    bool reload = !loaded || storage == GUEST_POLICY_UNREADABLE || storage == GUEST_POLICY_MISSING;
     if (reload)
         load_locked();
     pthread_mutex_unlock(&policy_lock);
@@ -1013,6 +1057,8 @@ bool guest_policy_apply(const struct guest_policy *value) {
     OSStatus status = data != nil ? store_write(data) : errSecParam;
     storage_status = status;
     storage = status == errSecSuccess ? GUEST_POLICY_STORED : GUEST_POLICY_UNSAVED;
+    if (status == errSecSuccess)
+        store_mark_saved();
     describe_storage_locked();
     pthread_mutex_unlock(&policy_lock);
     post_changed();
@@ -1128,6 +1174,7 @@ NSDictionary *guest_policy_status(void) {
     static NSString *const storage_names[] = {
         [GUEST_POLICY_STORED] = @"keychain", [GUEST_POLICY_DEFAULTS] = @"defaults",
         [GUEST_POLICY_UNREADABLE] = @"unreadable", [GUEST_POLICY_UNSAVED] = @"unsaved",
+        [GUEST_POLICY_MISSING] = @"missing",
     };
     NSDictionary *result = @{
         @"schema": @(STATUS_SCHEMA),

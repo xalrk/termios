@@ -14,6 +14,7 @@
 #import "GuestActivity.h"
 
 void guest_policy_test_store(NSData *data, OSStatus status);
+void guest_policy_test_lose_item(void);
 NSData *guest_policy_test_stored(void);
 void guest_policy_test_reload(void);
 bool guest_policy_test_device_services(void);
@@ -186,6 +187,40 @@ static void test_storage(void) {
     guest_policy_test_store(nil, errSecItemNotFound);
     guest_policy_test_reload();
     CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS);
+
+    // An item that disappears after one was saved (signed again under
+    // another team) means safe mode, not the defaults, and settings say so.
+    guest_policy_defaults(policy);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_OPEN_WEB, GUEST_LEVEL_OFF));
+    CHECK(guest_policy_apply(policy));
+    guest_policy_test_lose_item();
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_MISSING);
+    guest_policy_copy(stored);
+    CHECK(stored->safe_mode);
+    CHECK(guest_policy_level_now(GUEST_CAP_OPEN_WEB) == GUEST_LEVEL_OFF);
+    CHECK(strstr(guest_policy_storage_description(), "safe mode") != NULL);
+    CHECK([guest_policy_status()[@"storage"] isEqual:@"missing"]);
+    // It is read again like an unreadable item, and saving stores a new one.
+    guest_policy_test_store(guest_policy_encode(policy), errSecSuccess);
+    guest_policy_reload_if_unreadable();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_STORED && !guest_policy_safe_mode());
+    guest_policy_test_lose_item();
+    guest_policy_test_reload();
+    CHECK(guest_policy_safe_mode());
+    stored->safe_mode = false;
+    CHECK(guest_policy_apply(stored));
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_STORED && !guest_policy_safe_mode());
+    // A policy that was only read (saved by an older version) counts too.
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_store(guest_policy_encode(policy), errSecSuccess);
+    guest_policy_test_reload();
+    guest_policy_test_lose_item();
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_MISSING);
+    guest_policy_test_store(nil, errSecItemNotFound);
+    guest_policy_test_reload();
+    CHECK(guest_policy_storage_state() == GUEST_POLICY_DEFAULTS && !guest_policy_safe_mode());
     free(policy);
     free(stored);
 }
@@ -524,6 +559,27 @@ static void test_activity(void) {
     CHECK(entries.count == GUEST_ACTIVITY_LIMIT + 1);
     CHECK([entries.lastObject.capability isEqualToString:@"Location data"]);
     CHECK([entries[0].capability isEqualToString:@"Photos"] && entries[0].allowed);
+    // A flood of refusals made without asking cannot push the user's answers
+    // out, whether they allowed or denied.
+    guest_activity_clear();
+    guest_activity_record(@"Camera", @"", @"allowed once by the user", @"p", YES);
+    guest_activity_record(@"Microphone", @"", @"denied by the user", @"p", NO);
+    usleep(2000);
+    for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 50; i++)
+        guest_activity_record(@"Location data", @"", @"denied: turned off", @"p", NO);
+    entries = guest_activity_entries();
+    CHECK(entries.count == GUEST_ACTIVITY_LIMIT + 2);
+    CHECK([entries[entries.count - 2].capability isEqualToString:@"Microphone"]);
+    CHECK([entries.lastObject.capability isEqualToString:@"Camera"] && entries.lastObject.allowed);
+    // Through the broker: an Off capability refused in a loop leaves a
+    // prompt's answer in place.
+    guest_activity_clear();
+    guest_activity_record(@"Shortcuts", @"x", @"denied for now by the user", @"p", NO);
+    usleep(2000);
+    for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 10; i++)
+        ask(GUEST_CAP_LOCATION, "");
+    entries = guest_activity_entries();
+    CHECK([entries.lastObject.capability isEqualToString:@"Shortcuts"]);
     // Guest text in the log is escaped.
     CHECK([guest_activity_escape(@"a\u202Eb\nc") rangeOfString:@"\u202E"].location == NSNotFound);
 }
