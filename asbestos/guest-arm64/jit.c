@@ -1765,6 +1765,8 @@ static void store_ret_cache(struct em *e, int h, uint64_t ret, int base) {
 // x9 = the block cached for guest address x10 (tlb->block_cache, as
 // fiber_ret's lookup keeps it); the four branches go to a miss. A retired
 // block is a miss (asbestos.h, rule 2): retiring does not wipe the cache.
+// Unlike indirect_lookup in control.S it does not check tlb->dirty_page:
+// code changed without ic ivau is not supported (docs/ARCHITECTURE.md).
 static void emit_block_cache_lookup(struct em *e, unsigned *miss1, unsigned *miss2, unsigned *miss3,
                                     unsigned *miss4) {
     // stale cache? tlb->block_cache_gen != mmu->asbestos->invalidate_gen
