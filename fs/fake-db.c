@@ -1,4 +1,7 @@
+#include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "kernel/errno.h"
@@ -23,11 +26,13 @@ static void db_check_error(struct fakefs_db *fs) {
 #define DB_RETRY_MAX 50
 #define DB_RETRY_DELAY_US 20000  /* 20ms between retries = up to 1s total */
 
-static bool db_exec_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+// Returns SQLITE_ROW or SQLITE_DONE, or SQLITE_BUSY once the retries are
+// used up. A result the cache may keep needs ROW or DONE.
+static int db_step_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
     for (int attempt = 0; attempt < DB_RETRY_MAX; attempt++) {
         int err = sqlite3_step(stmt);
         if (err == SQLITE_ROW || err == SQLITE_DONE || err == SQLITE_OK)
-            return err == SQLITE_ROW;
+            return err == SQLITE_ROW ? SQLITE_ROW : SQLITE_DONE;
         int errcode = sqlite3_errcode(fs->db);
         if (errcode == SQLITE_BUSY || errcode == SQLITE_LOCKED) {
             sqlite3_reset(stmt);
@@ -35,10 +40,14 @@ static bool db_exec_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
             continue;
         }
         db_check_error(fs);
-        return false;
+        return errcode;
     }
     printk("WARNING: db_exec_retry exhausted %d attempts, proceeding\n", DB_RETRY_MAX);
-    return false;
+    return SQLITE_BUSY;
+}
+
+static bool db_exec_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+    return db_step_retry(fs, stmt) == SQLITE_ROW;
 }
 
 static void db_reset_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
@@ -140,20 +149,302 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
     db_reset(fs, stmt);
 }
 
+/* ===== Metadata cache =====
+ *
+ * Every stat, open, readlink and directory entry of a fakefs reads its
+ * metadata here, and path resolution reads it once or twice per component.
+ * The cache keeps the answers in memory so that repeated lookups skip SQLite.
+ *
+ * What is cached: exactly the two tables the answers come from.
+ *   - paths: path -> inode, keyed by the path bytes as the database keys them
+ *     (the same string the primitives get). inode 0 is a negative entry: the
+ *     database has no row for the path. Paths longer than CACHE_KEY_MAX bytes
+ *     are not cached.
+ *   - inodes: inode -> struct ish_stat (mode, uid, gid, rdev: all the
+ *     database stores). Size, times and link counts come from the host file
+ *     on every call and are not cached, so truncate and utimes change nothing
+ *     here.
+ * Hard links are two path entries naming one inode entry, so a chmod or chown
+ * through one name is seen through every other.
+ *
+ * Bounds: 8192 sets of two path entries (the less recently used of the two is
+ * replaced) and 16384 direct-mapped inode entries, about 1 MiB plus the path
+ * strings. One cache per struct fakefs_db, that is per mounted fakefs
+ * instance (each fakefs mount opens its own database connection), so two
+ * roots never share entries.
+ *
+ * Lock: the database lock (fs->lock). Every primitive runs inside a locked
+ * section (db_begin_read/db_begin_write ... db_commit/db_rollback), and the
+ * cache is read and changed only there, so a change and its invalidation are
+ * in one critical section: once the section that changed a row ends, no
+ * thread can see the old value.
+ *
+ * What the cache holds: only values this connection read from the database.
+ * Every primitive that writes drops the entries of the rows it touches before
+ * its section ends, and the next lookup reads the database again:
+ *   path_create     the path, and the inode of the new stats row (row ids can
+ *                   be reused after a delete)
+ *   inode_write_stat the inode (chmod, chown, mknod over an entry, and the
+ *                   type corrections of bind mounts)
+ *   path_link       the new name
+ *   path_unlink     the name (unlink, rmdir, rename-over in bind mounts)
+ *   path_rename     every path: a directory rename moves every row beneath
+ *                   it and replaces rows at the destination
+ *   inode_try_cleanup the inode (the stats row of an orphan is deleted)
+ *   fake_db_cache_forget_paths every path, for SQL outside the primitives
+ *                   (the bind unmount in fs/fake.c deletes a subtree)
+ * The rebuild and migration (fs/fake-rebuild.c, fs/fake-migrate.c) and the
+ * orphan sweep run in fake_db_init before the cache exists. The bind_meta
+ * table (host identities) is not cached here.
+ *
+ * Sections that wrote and then roll back, and commits that do not finish,
+ * forget everything: values read inside such a section may describe rows that
+ * were never committed.
+ *
+ * Other connections (the iOS file provider extension, a second runtime or a
+ * second mount of the same database) change the database without this
+ * process seeing the statements. Every locked section first reads
+ * PRAGMA data_version, which changes when another connection has committed;
+ * a change forgets everything. A commit by another connection that ends
+ * before a section starts is therefore always seen.
+ *
+ * ISH_FAKEFS_CACHE=0 turns the cache off for the process: sections then run
+ * exactly the SQL they ran before the cache existed. */
+
+#define CACHE_PATH_SETS 8192
+#define CACHE_INODES 16384
+#define CACHE_KEY_MAX 255
+
+struct cache_path {
+    uint64_t hash;
+    uint32_t gen; // valid while equal to the cache's path_gen
+    uint16_t len, cap;
+    inode_t inode; // 0: the database has no row for the path
+    char *key;
+};
+
+struct cache_inode {
+    inode_t inode;
+    uint32_t gen; // valid while equal to the cache's inode_gen
+    struct ish_stat stat;
+};
+
+struct fakefs_cache {
+    uint32_t path_gen, inode_gen;
+    int64_t data_version;
+    struct fakefs_cache_stats stats;
+    uint8_t mru[CACHE_PATH_SETS];
+    struct cache_path paths[CACHE_PATH_SETS][2];
+    struct cache_inode inodes[CACHE_INODES];
+};
+
+static pthread_once_t cache_env_once = PTHREAD_ONCE_INIT;
+static bool cache_env_on = true;
+
+static void cache_read_env(void) {
+    const char *value = getenv("ISH_FAKEFS_CACHE");
+    if (value != NULL && (strcmp(value, "0") == 0 || strcasecmp(value, "off") == 0 || strcasecmp(value, "no") == 0))
+        cache_env_on = false;
+}
+
+bool fake_db_cache_enabled(void) {
+    pthread_once(&cache_env_once, cache_read_env);
+    return cache_env_on;
+}
+
+static uint64_t cache_hash(const char *path, size_t len) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < len; i++) {
+        hash ^= (unsigned char) path[i];
+        hash *= 0x100000001b3ull;
+    }
+    return hash;
+}
+
+static void cache_forget_paths(struct fakefs_cache *c) {
+    c->stats.flushes++;
+    if (++c->path_gen == 0) {
+        for (size_t s = 0; s < CACHE_PATH_SETS; s++)
+            c->paths[s][0].gen = c->paths[s][1].gen = 0;
+        c->path_gen = 1;
+    }
+}
+
+static void cache_forget_all(struct fakefs_cache *c) {
+    cache_forget_paths(c);
+    if (++c->inode_gen == 0) {
+        for (size_t i = 0; i < CACHE_INODES; i++)
+            c->inodes[i].gen = 0;
+        c->inode_gen = 1;
+    }
+}
+
+static struct cache_path *cache_path_find(struct fakefs_cache *c, const char *path, size_t len, uint64_t hash) {
+    size_t set = hash & (CACHE_PATH_SETS - 1);
+    for (int way = 0; way < 2; way++) {
+        struct cache_path *e = &c->paths[set][way];
+        if (e->gen == c->path_gen && e->hash == hash && e->len == len && memcmp(e->key, path, len) == 0) {
+            c->mru[set] = way;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+static void cache_path_put(struct fakefs_cache *c, const char *path, inode_t inode) {
+    size_t len = strlen(path);
+    if (len > CACHE_KEY_MAX)
+        return;
+    uint64_t hash = cache_hash(path, len);
+    struct cache_path *e = cache_path_find(c, path, len, hash);
+    size_t set = hash & (CACHE_PATH_SETS - 1);
+    if (e == NULL) {
+        int way = c->paths[set][0].gen != c->path_gen ? 0 :
+                c->paths[set][1].gen != c->path_gen ? 1 : !c->mru[set];
+        e = &c->paths[set][way];
+        e->gen = 0;
+        if (e->cap < len || e->key == NULL) {
+            size_t cap = len < 32 ? 32 : len;
+            char *key = realloc(e->key, cap);
+            if (key == NULL)
+                return;
+            e->key = key;
+            e->cap = (uint16_t) cap;
+        }
+        memcpy(e->key, path, len);
+        e->len = (uint16_t) len;
+        e->hash = hash;
+        c->mru[set] = way;
+    }
+    e->inode = inode;
+    e->gen = c->path_gen;
+}
+
+static void cache_path_drop(struct fakefs_cache *c, const char *path) {
+    size_t len = strlen(path);
+    if (len > CACHE_KEY_MAX)
+        return;
+    struct cache_path *e = cache_path_find(c, path, len, cache_hash(path, len));
+    if (e != NULL) {
+        e->gen = 0;
+        c->stats.invalidations++;
+    }
+}
+
+static struct cache_inode *cache_inode_find(struct fakefs_cache *c, inode_t inode) {
+    struct cache_inode *e = &c->inodes[inode & (CACHE_INODES - 1)];
+    return e->inode == inode && e->gen == c->inode_gen ? e : NULL;
+}
+
+static void cache_inode_put(struct fakefs_cache *c, inode_t inode, const struct ish_stat *stat) {
+    struct cache_inode *e = &c->inodes[inode & (CACHE_INODES - 1)];
+    e->inode = inode;
+    e->stat = *stat;
+    e->gen = c->inode_gen;
+}
+
+static void cache_inode_drop(struct fakefs_cache *c, inode_t inode) {
+    struct cache_inode *e = cache_inode_find(c, inode);
+    if (e != NULL) {
+        e->gen = 0;
+        c->stats.invalidations++;
+    }
+}
+
+static struct fakefs_cache *cache_new(void) {
+    struct fakefs_cache *c = calloc(1, sizeof(*c));
+    if (c == NULL)
+        return NULL;
+    c->path_gen = c->inode_gen = 1;
+    c->data_version = -1;
+    return c;
+}
+
+static void cache_free(struct fakefs_cache *c) {
+    if (c == NULL)
+        return;
+    for (size_t s = 0; s < CACHE_PATH_SETS; s++) {
+        free(c->paths[s][0].key);
+        free(c->paths[s][1].key);
+    }
+    free(c);
+}
+
+// Forgets everything when another connection has committed since the last
+// section. Runs first in every section, with the lock held.
+static void cache_check_version(struct fakefs_db *fs) {
+    struct fakefs_cache *c = fs->cache;
+    sqlite3_stmt *stmt = fs->stmt.data_version;
+    int64_t version = -1;
+    if (db_step_retry(fs, stmt) == SQLITE_ROW)
+        version = sqlite3_column_int64(stmt, 0);
+    db_reset(fs, stmt);
+    if (version < 0 || version != c->data_version)
+        cache_forget_all(c);
+    c->data_version = version;
+}
+
+// Marks the section as one that changed the database.
+static struct fakefs_cache *cache_for_write(struct fakefs_db *fs) {
+    fs->txn_dirty = true;
+    return fs->cache;
+}
+
+void fake_db_cache_forget_paths(struct fakefs_db *fs) {
+    struct fakefs_cache *c = cache_for_write(fs);
+    if (c != NULL)
+        cache_forget_paths(c);
+}
+
+void fake_db_cache_stats(struct fakefs_db *fs, struct fakefs_cache_stats *out) {
+    memset(out, 0, sizeof(*out));
+    if (fs->cache == NULL)
+        return;
+    sqlite3_mutex_enter(fs->lock);
+    *out = fs->cache->stats;
+    sqlite3_mutex_leave(fs->lock);
+}
+
+void db_ensure_txn(struct fakefs_db *fs) {
+    if (!fs->txn_open) {
+        db_exec_reset(fs, fs->stmt.begin_deferred);
+        fs->txn_open = true;
+    }
+}
+
 void db_begin_read(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
-    db_exec_reset(fs, fs->stmt.begin_deferred);
+    fs->txn_dirty = false;
+    fs->txn_open = false;
+    if (fs->cache == NULL)
+        db_ensure_txn(fs);
+    else
+        cache_check_version(fs);
 }
 void db_begin_write(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
+    fs->txn_dirty = false;
     db_exec_reset(fs, fs->stmt.begin_immediate);
+    fs->txn_open = true;
+    if (fs->cache != NULL)
+        cache_check_version(fs);
 }
 void db_commit(struct fakefs_db *fs) {
-    db_exec_reset(fs, fs->stmt.commit);
+    if (fs->txn_open)
+        db_exec_reset(fs, fs->stmt.commit);
+    // A commit that did not finish leaves the transaction open; what it
+    // read and wrote may never reach the database.
+    if (fs->cache != NULL && !sqlite3_get_autocommit(fs->db))
+        cache_forget_all(fs->cache);
+    fs->txn_open = false;
     sqlite3_mutex_leave(fs->lock);
 }
 void db_rollback(struct fakefs_db *fs) {
-    db_exec_reset(fs, fs->stmt.rollback);
+    if (fs->txn_open)
+        db_exec_reset(fs, fs->stmt.rollback);
+    if (fs->cache != NULL && (fs->txn_dirty || !sqlite3_get_autocommit(fs->db)))
+        cache_forget_all(fs->cache);
+    fs->txn_open = false;
     sqlite3_mutex_leave(fs->lock);
 }
 
@@ -161,16 +452,65 @@ static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
     sqlite3_bind_blob(stmt, i, path, strlen(path), SQLITE_TRANSIENT);
 }
 
-inode_t path_get_inode(struct fakefs_db *fs, const char *path) {
+// The SQL lookups. *rc is SQLITE_ROW, SQLITE_DONE or an error; only ROW and
+// DONE are answers the cache may keep.
+static inode_t sql_path_get_inode(struct fakefs_db *fs, const char *path, int *rc) {
     // select inode from paths where path = ?
     bind_path(fs->stmt.path_get_inode, 1, path);
     inode_t inode = 0;
-    if (db_exec(fs, fs->stmt.path_get_inode))
+    *rc = db_step_retry(fs, fs->stmt.path_get_inode);
+    if (*rc == SQLITE_ROW)
         inode = sqlite3_column_int64(fs->stmt.path_get_inode, 0);
     db_reset(fs, fs->stmt.path_get_inode);
     return inode;
 }
+static bool sql_inode_read_stat(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat, int *rc) {
+    // select stat from stats where inode = ?
+    sqlite3_bind_int64(fs->stmt.inode_read_stat, 1, inode);
+    *rc = db_step_retry(fs, fs->stmt.inode_read_stat);
+    bool exist = *rc == SQLITE_ROW;
+    if (exist)
+        *stat = *(struct ish_stat *) sqlite3_column_blob(fs->stmt.inode_read_stat, 0);
+    db_reset(fs, fs->stmt.inode_read_stat);
+    return exist;
+}
+
+inode_t path_get_inode(struct fakefs_db *fs, const char *path) {
+    struct fakefs_cache *c = fs->cache;
+    if (c != NULL) {
+        size_t len = strlen(path);
+        struct cache_path *e = len <= CACHE_KEY_MAX ? cache_path_find(c, path, len, cache_hash(path, len)) : NULL;
+        if (e != NULL) {
+            c->stats.hits++;
+            return e->inode;
+        }
+        c->stats.misses++;
+        db_ensure_txn(fs);
+    }
+    int rc;
+    inode_t inode = sql_path_get_inode(fs, path, &rc);
+    if (c != NULL && (rc == SQLITE_ROW || rc == SQLITE_DONE))
+        cache_path_put(c, path, inode);
+    return inode;
+}
+
 bool path_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *stat, inode_t *inode) {
+    struct fakefs_cache *c = fs->cache;
+    if (c != NULL) {
+        // The two tables separately: a missing path row and a path row
+        // without a stats row both answer false, as the join does.
+        inode_t found = path_get_inode(fs, path);
+        if (found == 0)
+            return false;
+        struct ish_stat found_stat;
+        if (!inode_read_stat_if_exist(fs, found, &found_stat))
+            return false;
+        if (inode)
+            *inode = found;
+        if (stat)
+            *stat = found_stat;
+        return true;
+    }
     // select inode, stat from stats natural join paths where path = ?
     bind_path(fs->stmt.path_read_stat, 1, path);
     bool exists = db_exec(fs, fs->stmt.path_read_stat);
@@ -184,6 +524,7 @@ bool path_read_stat(struct fakefs_db *fs, const char *path, struct ish_stat *sta
     return exists;
 }
 inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *stat) {
+    struct fakefs_cache *c = cache_for_write(fs);
     // insert into stats (stat) values (?)
     sqlite3_bind_blob(fs->stmt.path_create_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
     db_exec_reset(fs, fs->stmt.path_create_stat);
@@ -191,6 +532,10 @@ inode_t path_create(struct fakefs_db *fs, const char *path, struct ish_stat *sta
     // insert or replace into paths values (?, last_insert_rowid())
     bind_path(fs->stmt.path_create_path, 1, path);
     db_exec_reset(fs, fs->stmt.path_create_path);
+    if (c != NULL) {
+        cache_path_drop(c, path);
+        cache_inode_drop(c, inode);
+    }
     return inode;
 }
 
@@ -199,40 +544,59 @@ void inode_read_stat_or_die(struct fakefs_db *fs, inode_t inode, struct ish_stat
         die("inode_read_stat(%llu): missing inode", (unsigned long long) inode);
 }
 bool inode_read_stat_if_exist(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat) {
-    // select stat from stats where inode = ?
-    sqlite3_bind_int64(fs->stmt.inode_read_stat, 1, inode);
-    bool exist = db_exec(fs, fs->stmt.inode_read_stat);
-    if (exist)
-        *stat = *(struct ish_stat *) sqlite3_column_blob(fs->stmt.inode_read_stat, 0);
-    db_reset(fs, fs->stmt.inode_read_stat);
+    struct fakefs_cache *c = fs->cache;
+    if (c != NULL) {
+        struct cache_inode *e = cache_inode_find(c, inode);
+        if (e != NULL) {
+            c->stats.hits++;
+            *stat = e->stat;
+            return true;
+        }
+        c->stats.misses++;
+        db_ensure_txn(fs);
+    }
+    int rc;
+    bool exist = sql_inode_read_stat(fs, inode, stat, &rc);
+    if (c != NULL && exist)
+        cache_inode_put(c, inode, stat);
     return exist;
 }
 void inode_write_stat(struct fakefs_db *fs, inode_t inode, struct ish_stat *stat) {
+    struct fakefs_cache *c = cache_for_write(fs);
     // update stats set stat = ? where inode = ?
     sqlite3_bind_blob(fs->stmt.inode_write_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
     sqlite3_bind_int64(fs->stmt.inode_write_stat, 2, inode);
     db_exec_reset(fs, fs->stmt.inode_write_stat);
+    if (c != NULL)
+        cache_inode_drop(c, inode);
 }
 
 void path_link(struct fakefs_db *fs, const char *src, const char *dst) {
     inode_t inode = path_get_inode(fs, src);
     if (inode == 0)
         die("fakefs link(%s, %s): nonexistent src path", src, dst);
+    struct fakefs_cache *c = cache_for_write(fs);
     // insert or replace into paths (path, inode) values (?, ?)
     bind_path(fs->stmt.path_link, 1, dst);
     sqlite3_bind_int64(fs->stmt.path_link, 2, inode);
     db_exec_reset(fs, fs->stmt.path_link);
+    if (c != NULL)
+        cache_path_drop(c, dst);
 }
 inode_t path_unlink(struct fakefs_db *fs, const char *path) {
     inode_t inode = path_get_inode(fs, path);
     if (inode == 0)
         return 0;  // Path not in meta.db — already gone or never tracked
+    struct fakefs_cache *c = cache_for_write(fs);
     // delete from paths where path = ?
     bind_path(fs->stmt.path_unlink, 1, path);
     db_exec_reset(fs, fs->stmt.path_unlink);
+    if (c != NULL)
+        cache_path_drop(c, path);
     return inode;
 }
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
+    struct fakefs_cache *c = cache_for_write(fs);
     // update or replace paths set path = change_prefix(path, ? [len(src)], ? [dst])
     //  where (path >= ? [src plus /] and path < [src plus 0]) or path = ? [src]
     // arguments:
@@ -252,6 +616,17 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     sqlite3_bind_blob(fs->stmt.path_rename, 4, src_extra, src_len + 1, SQLITE_TRANSIENT);
     sqlite3_bind_blob(fs->stmt.path_rename, 5, src_extra, src_len, SQLITE_TRANSIENT);
     db_exec_reset(fs, fs->stmt.path_rename);
+    // Every row beneath src moved, and rows at dst may have been replaced.
+    if (c != NULL)
+        cache_forget_paths(c);
+}
+void inode_try_cleanup(struct fakefs_db *fs, inode_t inode) {
+    struct fakefs_cache *c = cache_for_write(fs);
+    // delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)
+    sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, inode);
+    db_exec_reset(fs, fs->stmt.try_cleanup_inode);
+    if (c != NULL)
+        cache_inode_drop(c, inode);
 }
 
 #if DEBUG_sql
@@ -280,6 +655,9 @@ extern int fakefs_rebuild(struct fakefs_db *fs, int root_fd);
 extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
+    fs->cache = NULL;
+    fs->txn_open = false;
+    fs->txn_dirty = false;
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
     if (err != SQLITE_OK) {
         printk("error opening database: %s\n", sqlite3_errmsg(fs->db));
@@ -387,7 +765,11 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
             "where (path >= ? and path < ?) or path = ?");
     PREPARE_OR_FAIL(path_from_inode, "select path from paths where inode = ?");
     PREPARE_OR_FAIL(try_cleanup_inode, "delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)");
+    PREPARE_OR_FAIL(data_version, "pragma data_version");
 #undef PREPARE_OR_FAIL
+    // Without memory for the cache the mount works as it did without one.
+    if (fake_db_cache_enabled())
+        fs->cache = cache_new();
     return 0;
 
 init_fail:
@@ -419,6 +801,9 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_rename);
         sqlite3_finalize(fs->stmt.path_from_inode);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);
+        sqlite3_finalize(fs->stmt.data_version);
+        cache_free(fs->cache);
+        fs->cache = NULL;
         return sqlite3_close(fs->db);
     }
     return SQLITE_OK;

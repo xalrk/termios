@@ -533,6 +533,7 @@ static enum bind_meta_verdict bind_meta_verdict_locked(struct fakefs_db *fs, ino
         const struct host_identity *id) {
     if (!bind_meta_ready_locked(fs))
         return BIND_META_SAME;
+    db_ensure_txn(fs);
     sqlite3_stmt *get = g_bind_meta.get;
     sqlite3_bind_int64(get, 1, (sqlite3_int64) inode);
     enum bind_meta_verdict verdict = BIND_META_RECORD;
@@ -558,6 +559,7 @@ static inode_t bind_meta_moved_from_locked(struct fakefs_db *fs, inode_t inode, 
         char *old_path, size_t size) {
     if (!bind_meta_ready_locked(fs))
         return 0;
+    db_ensure_txn(fs);
     sqlite3_stmt *by_host = g_bind_meta.by_host;
     sqlite3_bind_int64(by_host, 1, id->dev);
     sqlite3_bind_int64(by_host, 2, id->ino);
@@ -774,6 +776,7 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
 struct fd *fakefs_open_inode(struct mount *mount, ino_t inode) {
     struct fakefs_db *fs = &mount->fakefs;
     db_begin_read(fs);
+    db_ensure_txn(fs);
     sqlite3_stmt *stmt = fs->stmt.path_from_inode;
     sqlite3_bind_int64(stmt, 1, inode);
 step:
@@ -1434,6 +1437,8 @@ static void bind_mount_forget_metadata(const char *linux_path) {
         }
         sqlite3_finalize(stmt);
     }
+    // The delete above bypasses the primitives: no cached path may survive it.
+    fake_db_cache_forget_paths(fs);
     db_commit(fs);
     for (size_t i = 0; i < count; i++)
         inode_check_orphaned(g_fakefs_mount, inodes[i]);
@@ -1514,8 +1519,7 @@ static int fakefs_umount(struct mount *mount) {
 static void fakefs_inode_orphaned(struct mount *mount, ino_t inode) {
     struct fakefs_db *fs = &mount->fakefs;
     db_begin_write(fs);
-    sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, inode);
-    db_exec_reset(fs, fs->stmt.try_cleanup_inode);
+    inode_try_cleanup(fs, inode);
     db_commit(fs);
 }
 

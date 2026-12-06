@@ -328,6 +328,18 @@ host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
+host_check host_fakefs_cache fakefs-cache-ok
+
+# The fakefs metadata cache in a guest fakefs (needs ROOTFS).
+if [ -d "${ROOTFS:-}" ]; then
+    if ISH_BIN="$ISH_BIN" ROOTFS="$ROOTFS" GUEST_CC="$GUEST_CC" bash "$HERE/run_fakefs_meta.sh"; then
+        result fakefs_meta guest-fakefs ok
+    else
+        echo "FAIL run_fakefs_meta.sh"
+        result fakefs_meta guest-fakefs FAIL
+        failed=1
+    fi
+fi
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
