@@ -102,9 +102,12 @@ When the guest has its own program of the same name in `/usr/bin` or `/bin`,
 the command runs that program instead (through the placeholder) when waiting
 looks like a deadlock: the running program's output has waited 300 ms for its
 reader, or the running program has waited 300 ms for its standard input
-(the two commands may be joined by a pipe, as in `rg a | rg b`), or the wait
-has lasted 60 seconds. Without such a program the command ends at that
-point with status 125 and a message that another native program is running.
+(the two commands may be joined by a pipe, as in `rg a | rg b`), or the
+running program was interrupted 300 ms ago and has not ended (see
+[Interrupting a program](#interrupting-a-program)), or the wait has lasted
+60 seconds. Without such a program the command waits for an interrupted
+program to end, and otherwise ends at the same point, with status 125 and a
+message that another native program is running.
 A command the app accepts keeps the turn from then until its program starts
 (at most 2 seconds), so the two commands of a pipeline such as `rg a | rg b`
 cannot both be accepted and then wait for each other.
@@ -117,10 +120,21 @@ status 128 plus the signal number. The program's threads cannot be stopped
 safely, so they keep running: from then on their standard output and error
 are a pipe that nobody reads and their standard input is at its end. A
 program that ends on a failed write, as ripgrep does, ends at its next
-write; one that does not write runs until it is done. Until it has ended
-the app's descriptors 0 to 2 stay redirected and the next native program
-waits for it, so the program can run again in the same session, without
-restarting Termios. The next run starts only after the program's main
+write. A program that writes nothing (a search that finds nothing) is
+stopped through its file calls instead: from the interrupt on, its `read`,
+`open`, `openat`, `stat`, `opendir` and the other path calls fail with
+`ECANCELED`, its directory reads end, and it maps no more files, so a
+directory walk ends within a few files. A file the program mapped into
+memory before the interrupt is searched to its end without any call that
+could fail (ripgrep maps the files named on its command line when there are
+at most ten), and the threads cannot be stopped safely, so such a run goes
+on until that file is done. Until the run has ended the app's descriptors 0
+to 2 stay redirected and the next native program waits for it, so the
+program can run again in the same session, without restarting Termios. When
+it has not ended 300 ms after the interrupt, the next command runs the
+guest's own program instead; a command without one waits for the run to end,
+for at most 60 seconds, as described under [One at a time](#one-at-a-time).
+The turn passes as soon as the run ends. The next run starts only after the program's main
 thread has left the image (its thread-local destructors included), since
 that run puts the image's writable data back, or 2 seconds after the run
 ended when that thread does not end (a program that called `exit` on

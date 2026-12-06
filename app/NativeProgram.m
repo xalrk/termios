@@ -37,6 +37,7 @@
 #include <mach-o/ldsyms.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
+#include <sys/mman.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <time.h>
@@ -61,7 +62,12 @@
 // A command started while another native program runs waits for it, until
 // the running program's output has waited this long for its reader, or it
 // has waited this long for its input (the two may be joined by a pipe, each
-// waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all.
+// waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all
+// (time the app spent suspended not counted).
+// Likewise, for a command that can still run the guest's own program, when
+// the running program was cancelled this long ago and has not ended. A
+// command without that way out waits for the cancelled run to end, within
+// NATIVE_WAIT_LIMIT_MS.
 // Then a command the guest also has as its own program runs that instead,
 // and any other ends with NATIVE_EXIT_BUSY and a message.
 #define NATIVE_STALL_MS 300
@@ -70,6 +76,8 @@
 // may wait for good.
 #define NATIVE_JOIN_LIMIT_MS 2000
 #define NATIVE_WAIT_LIMIT_MS 60000
+// The most one pass of wait_for_turn counts towards NATIVE_WAIT_LIMIT_MS.
+#define NATIVE_PASS_MAX_MS 1000
 
 typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
 
@@ -162,14 +170,32 @@ static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
 static struct native_turn turn;
 static struct native_run *latest_run;
 static __thread struct native_run *entry_thread_run;
-// Since when (monotonic ms) the running program waits in a read of its
-// standard input, or 0.
+// Since when (now_ms) the running program waits in a read of its standard
+// input, or 0.
 static _Atomic long long stdin_wait_since;
+// The run holding the turn was cancelled and has not ended yet: its file
+// calls fail and its directory reads end (cancelled_call), so that a search
+// that writes nothing, and so never finds its output gone, still stops within
+// a few files. Only that run's program can be in those calls: the turn is
+// not passed on before the run has ended and this has been cleared.
+static atomic_bool run_cancelled;
 
+// Whether a rebound call is made by a cancelled run; sets errno for it.
+// ECANCELED, not EINTR, which Rust's standard library retries.
+static bool cancelled_call(void) {
+    if (!atomic_load_explicit(&run_cancelled, memory_order_relaxed))
+        return false;
+    errno = ECANCELED;
+    return true;
+}
+
+// The clock of the turn's time limits. CLOCK_UPTIME_RAW (mach_absolute_time)
+// stops while the phone sleeps; CLOCK_MONOTONIC would go on, so that a
+// lease, a join limit or a stall would be over at once when the app runs
+// again. No clock stops while only the app is suspended: wait_for_turn
+// counts its own waiting time for that.
 static long long now_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    return (long long) (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
 }
 
 // --- Run lookup and completion ---
@@ -221,6 +247,15 @@ static void *reap_entry_thread(void *arg) {
 // The run has ended: the turn passes once its entry thread, which must still
 // be joinable, has been joined, or after NATIVE_JOIN_LIMIT_MS. Without a
 // joiner thread the entry thread is detached and the turn passes at once.
+//
+// Invariant: the turn is handed on (here, by native_turn_end, or by the
+// limit this sets) only after the ended run's restore_stdio has put the
+// app's descriptors 0-2 back and its null_fd is closed. The next run's
+// redirect_stdio saves descriptors 0-2 as the app's: handed on earlier, it
+// would save this run's pipe ends, and this run's restore would then put
+// the app's descriptors over the next run's pipes. Every caller of this
+// function, and native_program_main's native_turn_end, comes after that
+// restore.
 static void pass_turn_after_entry(struct native_run *run) {
     pthread_mutex_lock(&run_lock);
     native_turn_ending(&turn, run->generation, now_ms(), NATIVE_JOIN_LIMIT_MS);
@@ -240,10 +275,12 @@ static void pass_turn_after_entry(struct native_run *run) {
     }
 }
 
-// A cancelled run has ended, on its entry thread: the app gets descriptors
-// 0-2 back, and the next native program may start once this thread has
-// gone (reap_entry_thread).
+// A cancelled run has ended, on its entry thread or through exit on another
+// thread: the app gets descriptors 0-2 back, and the next native program may
+// start once the entry thread has gone (reap_entry_thread), within
+// NATIVE_JOIN_LIMIT_MS.
 static void release_abandoned(struct native_run *run) {
+    atomic_store(&run_cancelled, false);
     restore_stdio(run->saved, STREAMS_DISCARD);
     if (run->null_fd >= 0)
         close(run->null_fd);
@@ -262,11 +299,12 @@ static void finish_run(struct native_run *run, int status, bool from_entry) {
         run->done = true;
         run->status = status;
     }
-    if (from_entry) {
+    if (from_entry)
         run->entry_finished = true;
-        release = run->abandoned && !run->released;
-        run->released = run->released || release;
-    }
+    // A cancelled run is released once, by whichever thread ends it: after
+    // exit on another thread its entry thread may never finish.
+    release = run->abandoned && !run->released;
+    run->released = run->released || release;
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
     if (release)
@@ -479,6 +517,8 @@ static char *native_getenv(const char *name) {
 // Notes when the program waits for its standard input, which a command
 // waiting to start may be the writer of.
 static ssize_t native_read(int fd, void *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     if (fd != 0)
         return read(fd, buffer, size);
     atomic_store(&stdin_wait_since, now_ms());
@@ -487,6 +527,15 @@ static ssize_t native_read(int fd, void *buffer, size_t size) {
     atomic_store(&stdin_wait_since, 0);
     errno = error;
     return n;
+}
+
+// A file mapped once the run is cancelled could be searched to its end
+// without a call that could fail, so a cancelled run maps no more files. A
+// file mapped before is read to its end (see docs/NATIVE_PROGRAMS.md).
+static void *native_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset) {
+    if (fd >= 0 && !(flags & MAP_ANON) && cancelled_call())
+        return MAP_FAILED;
+    return mmap(address, length, protection, flags, fd, offset);
 }
 
 // --- Directory walks as the guest sees them ---
@@ -545,6 +594,8 @@ static void native_dir_note(DIR *dir) {
 }
 
 static DIR *native_opendir(const char *path) {
+    if (cancelled_call())
+        return NULL;
     int fd = native_contain_openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
     if (dir == NULL && fd >= 0)
@@ -558,6 +609,8 @@ static DIR *native_opendir(const char *path) {
 }
 
 static DIR *native_fdopendir(int fd) {
+    if (cancelled_call())
+        return NULL;
     if (fd >= 0 && !native_contain_fd_allowed(fd)) {
         errno = ENOENT;
         return NULL;
@@ -572,6 +625,9 @@ static DIR *native_fdopendir(int fd) {
 }
 
 static struct dirent *native_readdir(DIR *dir) {
+    // A cancelled run's directories end here (errno left alone: no error).
+    if (atomic_load_explicit(&run_cancelled, memory_order_relaxed))
+        return NULL;
     struct native_dir *info = native_dir_find(dir);
     for (;;) {
         struct dirent *entry = readdir(dir);
@@ -621,6 +677,8 @@ static int native_open(const char *path, int flags, ...) {
         mode = (mode_t) va_arg(args, int);
         va_end(args);
     }
+    if (cancelled_call())
+        return -1;
     return native_contain_openat(AT_FDCWD, path, flags, mode);
 }
 
@@ -632,38 +690,56 @@ static int native_openat(int dirfd, const char *path, int flags, ...) {
         mode = (mode_t) va_arg(args, int);
         va_end(args);
     }
+    if (cancelled_call())
+        return -1;
     return native_contain_openat(dirfd, path, flags, mode);
 }
 
 static int native_stat(const char *path, struct stat *st) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(AT_FDCWD, path, st, 0);
 }
 
 static int native_lstat(const char *path, struct stat *st) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
 }
 
 static int native_fstatat(int dirfd, const char *path, struct stat *st, int flag) {
+    if (cancelled_call())
+        return -1;
     return native_contain_fstatat(dirfd, path, st, flag);
 }
 
 static char *native_realpath(const char *path, char *resolved) {
+    if (cancelled_call())
+        return NULL;
     return native_contain_realpath(path, resolved);
 }
 
 static ssize_t native_readlink(const char *path, char *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     return native_contain_readlinkat(AT_FDCWD, path, buffer, size);
 }
 
 static ssize_t native_readlinkat(int dirfd, const char *path, char *buffer, size_t size) {
+    if (cancelled_call())
+        return -1;
     return native_contain_readlinkat(dirfd, path, buffer, size);
 }
 
 static int native_access(const char *path, int mode) {
+    if (cancelled_call())
+        return -1;
     return native_contain_faccessat(AT_FDCWD, path, mode, 0);
 }
 
 static int native_faccessat(int dirfd, const char *path, int mode, int flag) {
+    if (cancelled_call())
+        return -1;
     return native_contain_faccessat(dirfd, path, mode, flag);
 }
 
@@ -1385,6 +1461,7 @@ static int run_program(struct native_program *program, const char *command,
         {"isatty", (void *) native_isatty, NULL, 0},
         {"getenv", (void *) native_getenv, NULL, 0},
         {"read", (void *) native_read, NULL, 0},
+        {"mmap", (void *) native_mmap, NULL, 0},
         {"opendir", (void *) native_opendir, NULL, 0},
         {"fdopendir", (void *) native_fdopendir, NULL, 0},
         {"readdir", (void *) native_readdir, NULL, 0},
@@ -1501,7 +1578,9 @@ static int run_program(struct native_program *program, const char *command,
     // gone (a pipe with no reader) and their input at its end, so a program
     // that ends on a failed write stops at its next one. Until it has ended
     // the app's descriptors 0-2 stay redirected, and the next native program
-    // waits until its entry thread has been joined (release_abandoned).
+    // waits until its entry thread has been joined (release_abandoned), or,
+    // when the run has not ended within NATIVE_STALL_MS, runs the guest's own
+    // program instead if it can (wait_for_turn).
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     int signo = 0;
@@ -1524,6 +1603,8 @@ static int run_program(struct native_program *program, const char *command,
         // descriptors back before they point at the dead ends.
         run->abandoned = true;
         program->abandoned = true;
+        native_turn_abandon(&turn, run->generation, now_ms());
+        atomic_store(&run_cancelled, true);
         run->null_fd = null_fd;
         int dead[2];
         int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -1540,26 +1621,19 @@ static int run_program(struct native_program *program, const char *command,
     }
     // From here an abandoned run, its descriptors included, is the entry
     // thread's (release_abandoned): this thread reads nothing of it.
-    bool joinable = run->entry_finished;
     int status = run->status;
     bool discard = run->discard_output;
-    pthread_t thread = run->thread;
     pthread_mutex_unlock(&run_lock);
     if (cancellable)
         signo = native_cancel_finish(current, &cancel);
     // An entry thread that has finished is past the program's code but its
-    // exit: joined here. An abandoned run's thread stays joinable, and
-    // release_abandoned passes the turn on when it ends. A run ended by exit
-    // on another thread leaves its entry thread in the image, maybe for good:
-    // the turn waits for it within a limit (pass_turn_after_entry). exit on
-    // the entry thread itself is joinable; other threads of the program stay
-    // behind, as they always did.
-    if (joinable) {
-        pthread_join(thread, NULL);
-    } else if (!abandoned) {
-        pass_turn_after_entry(run);
-        *still_running = true;
-    }
+    // exit (its thread-local destructors may still block). A run ended by
+    // exit on another thread leaves its entry thread in the image, maybe for
+    // good. Either way the turn waits for the join within a limit
+    // (pass_turn_after_entry), and the guest task, which a signal cannot get
+    // out of pthread_join, does not join. An abandoned run's thread stays
+    // joinable, and release_abandoned passes the turn on when it ends. Other
+    // threads of the program stay behind, as they always did.
     if (abandoned) {
         *still_running = true;
         NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
@@ -1568,6 +1642,9 @@ static int run_program(struct native_program *program, const char *command,
     restore_stdio(saved, discard ? STREAMS_DISCARD : STREAMS_FLUSH);
     if (null_fd >= 0)
         close(null_fd);
+    // Only now may the turn pass (see pass_turn_after_entry).
+    pass_turn_after_entry(run);
+    *still_running = true;
     return status & 0xff;
 }
 
@@ -1598,19 +1675,21 @@ static bool guest_has_own(const struct native_program *program) {
 // signal that cancelled the wait, or -1 when waiting looks like a deadlock
 // or has lasted too long (see NATIVE_STALL_MS). The predicate is checked
 // again after every wake-up; nothing is handed to a waiter, so one that
-// gives up takes nothing with it.
-static int wait_for_turn(void) {
+// gives up takes nothing with it. fallback: the caller can still run the
+// guest's own program, so a cancelled run is waited for only NATIVE_STALL_MS.
+static int wait_for_turn(bool fallback) {
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
-    long long start = now_ms();
+    long long last = now_ms(), waited = 0;
     int result = 0;
     while (!native_turn_free_for(&turn, current, now_ms())) {
         if (cancellable && (result = native_cancel_signal(&cancel)) != 0)
             break;
         long long reading = atomic_load(&stdin_wait_since);
         if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
+                (fallback && native_turn_abandoned_ms(&turn, now_ms()) >= NATIVE_STALL_MS) ||
                 (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
-                now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
+                waited >= NATIVE_WAIT_LIMIT_MS) {
             result = -1;
             break;
         }
@@ -1622,6 +1701,11 @@ static int wait_for_turn(void) {
             deadline.tv_nsec -= 1000000000L;
         }
         pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+        // A pass takes about NATIVE_CANCEL_POLL_NS: a much longer one spent
+        // its time suspended, which does not count.
+        long long now = now_ms();
+        waited += now - last < NATIVE_PASS_MAX_MS ? now - last : NATIVE_PASS_MAX_MS;
+        last = now;
     }
     if (cancellable) {
         // native_cancel_finish takes the task's signal lock, never held
@@ -1650,11 +1734,22 @@ static bool native_program_accept(void *context, const char *first_argument) {
     if (reserved || !guest_has_own(program))
         return true;
     pthread_mutex_lock(&run_lock);
-    int result = wait_for_turn();
+    int result = wait_for_turn(true);
     if (result == 0)
         native_turn_reserve(&turn, current, now_ms());
     pthread_mutex_unlock(&run_lock);
     return result == 0;
+}
+
+// Exec failed after native_program_accept (a refused argument, a working
+// directory without a host directory): the reservation is given back at once
+// instead of lapsing after NATIVE_TURN_LEASE_MS, which stays the backstop.
+static void native_program_decline(void *context) {
+    (void) context;
+    pthread_mutex_lock(&run_lock);
+    native_turn_unreserve(&turn, current);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
 }
 
 // The start of a regular guest file, for the git configuration: opened
@@ -1757,7 +1852,7 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     // waits for the turn; it cannot run the guest's program any more, so it
     // ends with an error when waiting looks like a deadlock or lasts too long.
     pthread_mutex_lock(&run_lock);
-    int waited = native_turn_free_for(&turn, current, now_ms()) ? 0 : wait_for_turn();
+    int waited = native_turn_free_for(&turn, current, now_ms()) ? 0 : wait_for_turn(false);
     const char *refusal = NULL;
     if (waited == 0 && program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";
@@ -1787,8 +1882,9 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     bool still_running = false;
     int status = environment == NULL ? NATIVE_EXIT_CANNOT_RUN :
         run_program(program, command, argc, argv, environment, stdin_fd, stdout_fd, stderr_fd, &still_running);
-    // A cancelled run that has not ended, or a run whose entry thread is
-    // still going, keeps the turn until that thread has been joined.
+    // A run whose thread was started keeps the turn until that thread has
+    // been joined (within NATIVE_JOIN_LIMIT_MS once the run has ended); one
+    // that never started gives it up here.
     if (!still_running) {
         pthread_mutex_lock(&run_lock);
         native_turn_end(&turn, generation);
@@ -2127,7 +2223,8 @@ void native_programs_init(void) {
                     if (native_offload_set_path_args(command, &spec) != 0)
                         NSLog(@"native program %@: cannot declare the path arguments of %@", framework, name);
                 }
-                if (native_offload_set_context_accept(command, native_program_accept) != 0)
+                if (native_offload_set_context_accept(command, native_program_accept) != 0 ||
+                        native_offload_set_context_decline(command, native_program_decline) != 0)
                     NSLog(@"native program %@: cannot set the start check of %@", framework, name);
                 if (program->command == NULL)
                     program->command = command;

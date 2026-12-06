@@ -74,12 +74,26 @@ static void test_states(void) {
     native_turn_ending(&turn, gen, 300, 2000);
     native_turn_end(&turn, gen);
     CHECK(native_turn_free_for(&turn, &b, 301));
+    // A cancelled run: how long ago, while it holds the turn and until it
+    // ends; not while its ended thread is being joined; not a stale one.
+    CHECK(START(&turn, &a, 400) && native_turn_abandoned_ms(&turn, 400) == -1);
+    native_turn_abandon(&turn, gen - 1, 410);
+    CHECK(native_turn_abandoned_ms(&turn, 410) == -1);
+    native_turn_abandon(&turn, gen, 410);
+    CHECK(native_turn_abandoned_ms(&turn, 710) == 300 && !native_turn_free_for(&turn, &b, 710));
+    native_turn_ending(&turn, gen, 800, 2000);
+    CHECK(native_turn_abandoned_ms(&turn, 900) == -1 && !native_turn_free_for(&turn, &b, 900));
+    native_turn_end(&turn, gen);
+    CHECK(native_turn_abandoned_ms(&turn, 901) == -1 && native_turn_free_for(&turn, &b, 901));
+    CHECK(START(&turn, &b, 1000) && native_turn_abandoned_ms(&turn, 1000) == -1);
+    native_turn_end(&turn, gen);
 }
 
 // --- The model: run_lock, run_cond and wait_for_turn as in the app ---
 
 #define STALL_MS 300
 #define WAIT_LIMIT_MS 60000
+#define PASS_MAX_MS 1000
 
 static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
@@ -88,11 +102,12 @@ static atomic_int running_now, most_at_once;
 static _Atomic long long stdin_wait_since;
 
 // 0 with the turn free for task, or -1 when waiting looks like a deadlock.
-static int wait_for_turn(const void *task) {
-    long long start = now_ms();
+static int wait_for_turn(const void *task, bool fallback) {
+    long long last = now_ms(), waited = 0;
     while (!native_turn_free_for(&turn, task, now_ms())) {
         long long reading = atomic_load(&stdin_wait_since);
-        if ((reading != 0 && now_ms() - reading >= STALL_MS) || now_ms() - start >= WAIT_LIMIT_MS)
+        if ((reading != 0 && now_ms() - reading >= STALL_MS) ||
+                (fallback && native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS) || waited >= WAIT_LIMIT_MS)
             return -1;
         struct timespec deadline;
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -102,6 +117,10 @@ static int wait_for_turn(const void *task) {
             deadline.tv_nsec -= 1000000000L;
         }
         pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+        // Only time spent waiting counts, at most PASS_MAX_MS a pass.
+        long long now = now_ms();
+        waited += now - last < PASS_MAX_MS ? now - last : PASS_MAX_MS;
+        last = now;
     }
     return 0;
 }
@@ -110,7 +129,7 @@ static int wait_for_turn(const void *task) {
 // reserved, false to run the guest's own program.
 static bool accept(const void *task) {
     pthread_mutex_lock(&run_lock);
-    bool ok = native_turn_reserve(&turn, task, now_ms()) || (wait_for_turn(task) == 0 &&
+    bool ok = native_turn_reserve(&turn, task, now_ms()) || (wait_for_turn(task, true) == 0 &&
             native_turn_reserve(&turn, task, now_ms()));
     pthread_mutex_unlock(&run_lock);
     return ok;
@@ -120,7 +139,7 @@ static bool accept(const void *task) {
 static __thread unsigned long my_generation;
 static bool start(const void *task) {
     pthread_mutex_lock(&run_lock);
-    bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task) == 0;
+    bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task, false) == 0;
     if (ok)
         CHECK(native_turn_start(&turn, task, now_ms(), &my_generation, &(bool) {false}));
     else
@@ -134,6 +153,14 @@ static bool start(const void *task) {
         }
     }
     return ok;
+}
+
+// Exec failed after accepting: native_program_decline.
+static void decline(const void *task) {
+    pthread_mutex_lock(&run_lock);
+    native_turn_unreserve(&turn, task);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
 }
 
 // The run has ended and its thread has been joined (reap_entry_thread).
@@ -286,12 +313,98 @@ static void test_entry_never_returns(void) {
     CHECK(!turn.running);
 }
 
+// A cancelled run that does not end (a search that writes nothing): a
+// command that can run the guest's program instead gives up after the
+// grace, not after the wait limit; one that cannot waits for the cancelled
+// run to end. When the cancelled
+// run then ends through exit on another thread, whose entry thread never
+// returns, it is released there, and the next command gets the turn within
+// the join limit.
+static void abandon_current(void) {
+    pthread_mutex_lock(&run_lock);
+    native_turn_abandon(&turn, my_generation, now_ms());
+    pthread_mutex_unlock(&run_lock);
+    atomic_fetch_sub(&running_now, 1);
+}
+
+static unsigned long abandoned_generation;
+
+static void *end_later(void *arg) {
+    (void) arg;
+    usleep(500000);
+    pthread_mutex_lock(&run_lock);
+    native_turn_end(&turn, abandoned_generation);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+    return NULL;
+}
+
+static void test_abandoned(void) {
+    int first = 0, next = 0;
+    CHECK(accept(&first) && start(&first));
+    abandon_current();
+    long long begun = now_ms();
+    CHECK(!accept(&next)); // runs the guest's own program
+    long long waited = now_ms() - begun;
+    CHECK(waited >= STALL_MS - 50 && waited < 1500);
+    // No guest program: waits for the cancelled run, which ends 500 ms on.
+    abandoned_generation = my_generation;
+    pthread_t later;
+    CHECK(pthread_create(&later, NULL, end_later, NULL) == 0 && pthread_detach(later) == 0);
+    begun = now_ms();
+    CHECK(start(&next));
+    waited = now_ms() - begun;
+    CHECK(waited >= 400 && waited < 2000);
+    end();
+    CHECK(accept(&first) && start(&first));
+    abandon_current();
+    // finish_run on a thread other than the entry thread releases the
+    // cancelled run: the turn passes when the entry thread is joined, or
+    // after the limit.
+    static struct joiner j;
+    j.generation = my_generation;
+    CHECK(pthread_create(&j.entry, NULL, stuck_entry, NULL) == 0);
+    pthread_t reaper;
+    pthread_mutex_lock(&run_lock);
+    native_turn_ending(&turn, j.generation, now_ms(), 200);
+    pthread_mutex_unlock(&run_lock);
+    CHECK(pthread_create(&reaper, NULL, joiner, &j) == 0 && pthread_detach(reaper) == 0);
+    begun = now_ms();
+    CHECK(accept(&next) && start(&next));
+    waited = now_ms() - begun;
+    CHECK(waited >= 150 && waited < 2000);
+    end();
+    CHECK(!turn.running);
+}
+
+// An exec refused after its command was accepted gives the reservation back,
+// so the next command takes the turn at once, natively, without waiting for
+// the lease to lapse; a reservation not given back still lapses.
+static void test_declined(void) {
+    int first = 0, next = 0;
+    CHECK(accept(&first));
+    decline(&first);
+    long long begun = now_ms();
+    CHECK(accept(&next) && now_ms() - begun < 100);
+    CHECK(start(&next));
+    end();
+    CHECK(accept(&first)); // not given back: the lease is the backstop
+    begun = now_ms();
+    CHECK(accept(&next) && start(&next));
+    long long waited = now_ms() - begun;
+    CHECK(waited >= NATIVE_TURN_LEASE_MS - 50 && waited < NATIVE_TURN_LEASE_MS + 1000);
+    end();
+    CHECK(!turn.running && turn.reserved_by == NULL);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
     test_many_threads();
     test_pipelines();
     test_entry_never_returns();
+    test_abandoned();
+    test_declined();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;

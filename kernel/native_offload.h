@@ -92,6 +92,12 @@ int native_offload_add_context_handler(const char *guest_name,
 // registered. Returns 0 on success, -1 if the name is not a context handler.
 typedef bool (*native_context_accept_func)(void *context, const char *first_argument);
 int native_offload_set_context_accept(const char *guest_name, native_context_accept_func accept);
+// Optional, with an accept function: called when exec fails after accepting
+// (the guest file runs instead), so that the handler can give back what
+// accepting took. Returns 0 on success, -1 if the name is not a context
+// handler.
+typedef void (*native_context_decline_func)(void *context);
+int native_offload_set_context_decline(const char *guest_name, native_context_decline_func decline);
 
 // Optional, for a legacy handler without NATIVE_HANDLER_GUEST_ARGS: which
 // arguments are paths. Without it, every argument that could be a path is
