@@ -263,6 +263,7 @@ void mem_destroy(struct mem *mem) {
     mem->pgdir = NULL;
     write_wrunlock(&mem->lock);
     wrlock_destroy(&mem->lock);
+    mem_close_unmapped_files();
 #ifdef GUEST_ARM64
     // All guest quanta/cleanup detach before their final mm_release.
     assert(list_empty(&mem->mmu.tlbs));
@@ -643,6 +644,38 @@ struct unmap_state {
     uintptr_t run_page, free_lo, free_hi;
 };
 
+// Mapped files whose last mapping an unmap under mem->lock removed. Their
+// close may be the file's last: it generates IN_CLOSE (path lookups, stats,
+// the fsnotify locks) and runs the file system's close, which must not happen
+// while every other thread of the process waits on the lock. They are closed
+// by mem_close_unmapped_files once the lock is released.
+static __thread struct fd **unmapped_files;
+static __thread unsigned unmapped_count, unmapped_capacity;
+
+static void defer_unmapped_close(struct fd *fd) {
+    if (unmapped_count == unmapped_capacity) {
+        unsigned grown = unmapped_capacity ? unmapped_capacity * 2 : 8;
+        struct fd **more = realloc(unmapped_files, grown * sizeof(*more));
+        if (more == NULL) {
+            fd_close(fd); // no room: close it now, as before
+            return;
+        }
+        unmapped_files = more;
+        unmapped_capacity = grown;
+    }
+    unmapped_files[unmapped_count++] = fd;
+}
+
+void mem_close_unmapped_files(void) {
+    if (unmapped_files == NULL)
+        return;
+    while (unmapped_count > 0)
+        fd_close(unmapped_files[--unmapped_count]);
+    free(unmapped_files);
+    unmapped_files = NULL;
+    unmapped_capacity = 0;
+}
+
 // Gives back count page references of a backing at once, and destroys it
 // when they were the last. A destroyed backing's host pages are not released
 // separately: the munmap gives them all back.
@@ -662,9 +695,8 @@ static void unmap_put_backing(struct unmap_state *st, struct data *data, unsigne
         if (munmap(data->data, data->size) == 0)
             ish_memory_policy_release(atomic_load(&data->policy_bytes));
     }
-    if (data->fd != NULL) {
-        fd_close(data->fd);
-    }
+    if (data->fd != NULL)
+        defer_unmapped_close(data->fd);
     free(data);
 }
 

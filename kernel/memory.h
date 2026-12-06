@@ -70,6 +70,10 @@ struct mem {
 void mem_init(struct mem *mem);
 // Uninitialize the address space
 void mem_destroy(struct mem *mem);
+// Closes the files whose last mapping this thread removed while it held
+// mem->lock (pt_unmap_always defers those closes). Call with no mem->lock
+// held: after each system call or fault, and after an unmap.
+void mem_close_unmapped_files(void);
 // Bump the memory-change generation (for page-backing mutations that bypass
 // pt_map/pt_unmap, e.g. madvise MADV_DONTNEED in-place zeroing).
 void mem_changed_pub(struct mem *mem);

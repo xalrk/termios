@@ -359,6 +359,8 @@ host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
 # chdir, fchdir and chroot release the old directory after fs->lock.
 host_check host_chdir_release chdir-release-ok fd_close
+# munmap closes a file it held the last reference to after mem->lock.
+host_check host_unmap_close unmap-close-ok fd_close
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
