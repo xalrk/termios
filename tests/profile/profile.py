@@ -110,6 +110,9 @@ OPTIONAL_WORKLOADS = [
     ("meta-rg-files", "meta", "rg --files /usr </dev/null >/tmp/rgf.out 2>&1; wc -l < /tmp/rgf.out", None, 300),
     ("meta-find", "meta", "find /usr -type f | wc -l", None, 300),
     ("meta-ls-lR", "meta", "ls -lR /usr/lib > /dev/null; echo done", None, 300),
+    ("meta-rg-files-repo", "meta", "rg --files /bench </dev/null >/tmp/rgf.out 2>&1; wc -l < /tmp/rgf.out", None, 300),
+    ("meta-find-repo", "meta", "find /bench -type f | wc -l", None, 300),
+    ("meta-ls-lR-repo", "meta", "ls -lR /bench > /dev/null; echo done", None, 300),
     ("meta-compute", "meta", "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i", None, 300),
 ]
 ALL_WORKLOADS = WORKLOADS + OPTIONAL_WORKLOADS
