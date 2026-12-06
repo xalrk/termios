@@ -172,6 +172,7 @@ enum guest_policy_storage {
     GUEST_POLICY_DEFAULTS,   // nothing stored yet: the table defaults
     GUEST_POLICY_UNREADABLE, // the Keychain item could not be read: safe mode
     GUEST_POLICY_UNSAVED,    // the latest change could not be saved
+    GUEST_POLICY_MISSING,    // gone from the Keychain although saved before: safe mode
 };
 
 // Copies the current policy.
@@ -188,8 +189,9 @@ bool guest_policy_apply(const struct guest_policy *policy);
 enum guest_policy_storage guest_policy_storage_state(void);
 // A sentence about where the policy is stored, for settings.
 const char *guest_policy_storage_description(void);
-// Reads the stored policy again if it could not be read before (safe mode
-// until then), and applies it, kernel switches included.
+// Reads the stored policy again if it could not be read before or was
+// missing although saved before (safe mode until then), and applies it,
+// kernel switches included.
 void guest_policy_reload_if_unreadable(void);
 // Forgets session grants, cooldowns and rate-limit state.
 void guest_policy_clear_session(void);

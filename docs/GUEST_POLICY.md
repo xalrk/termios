@@ -398,19 +398,24 @@ never in an alert titled by a Linux program.
 The policy is one Keychain generic-password item (service `guest-policy`,
 account `policy`) holding JSON, with
 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, in the app's own access
-group (its `application-identifier` entitlement). Nothing about the policy is
-stored in `NSUserDefaults` or in any file.
+group (its `application-identifier` entitlement). The only thing kept outside
+the item is one flag in `NSUserDefaults`, `GuestPolicySaved`, set once a
+policy has been saved or read; guest programs cannot change it.
 
-- No item: the table defaults.
+- No item and no flag (a new installation): the table defaults.
+- No item although the flag is set: safe mode, since the lost item may have
+  held stricter settings. Settings say that the saved policy is gone; saving
+  any change there (turning safe mode off, for one) stores a new item. It is
+  read again like an unreadable item.
 - An item that exists but cannot be read or parsed: safe mode, since the
   item may have held stricter settings. It is read again at the next request
   after 30 seconds, and as soon as protected data becomes available (the
   first unlock after a restart), which also sets the device services switch.
 - A change that cannot be saved applies until Termios quits, and settings say
   so.
-- Re-signing Termios under another team changes its access group, so the
-  policy returns to the defaults, safe mode included; settings show the
-  storage state.
+- Re-signing Termios under another team changes its access group, and the
+  Keychain item does not move with a restore to another device, so in both
+  cases the item is missing although the flag is set: safe mode, as above.
 - When the signed app has no usable access group (error -34018), the item is
   kept in the app's default group and settings warn about it: some signers
   make that group shared by every app of the team.
@@ -504,7 +509,7 @@ phone features to offer:
   level among their capabilities that are not `off`, or `off` when all of
   them are. A client that sees `off` can leave the
   feature out entirely.
-- `storage` is `keychain`, `defaults`, `unreadable` or `unsaved`.
+- `storage` is `keychain`, `defaults`, `unreadable`, `unsaved` or `missing`.
 - New fields and names may be added within schema 1; a change of meaning
   raises `schema`.
 
@@ -704,7 +709,7 @@ and `termios sshd setup --listen wifi|vpn|all|ADDRESS` and `start`
 
 The core and the broker are tested on Linux and macOS, and the app builds in
 CI; nothing here has run on an iPhone yet. Still to check: that the Keychain
-item persists across launches and returns to the defaults after re-signing
+item persists across launches and that safe mode comes on after re-signing
 under another team; the access group the signed app actually gets; Face ID,
 Touch ID and passcode prompts under development signing; the consent window
 above an open guest sheet and above the keyboard; Return and Escape on a
