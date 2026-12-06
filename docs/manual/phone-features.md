@@ -73,8 +73,11 @@ The other way round, Shortcuts and automations run Linux commands with the
 Run Command, Run Script File and Open Terminal with Command actions that
 Termios adds to the Shortcuts app, once "Allow Shortcuts to run commands" is
 on in Settings > Permissions. A command run in the background is stopped
-after at most 15 seconds. [Shortcuts](../SHORTCUTS.md) has both directions
-and worked examples.
+after at most 15 seconds. For longer work, the Queue Job action queues a job
+for the guest's job daemon, `termios jobd`, which runs a template defined in
+Linux once "Allow Shortcuts to queue jobs" is on
+([Keeping work alive](background.md#scheduled-launches-and-shortcuts)).
+[Shortcuts](../SHORTCUTS.md) has both directions and worked examples.
 
 ## Files
 

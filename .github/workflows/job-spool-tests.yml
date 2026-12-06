@@ -15,6 +15,7 @@ on:
       - 'tools/guest/termios-jobd'
       - 'tools/guest/termios-service'
       - 'tools/guest/tests/**'
+      - 'app/RootfsPatch.bundle/**'
       - '.github/workflows/job-spool-tests.yml'
 
 permissions:
@@ -42,9 +43,15 @@ jobs:
           # than busybox; fall back to the latter.
           sudo apt-get install -y -qq --no-install-recommends busybox-static ||
             sudo apt-get install -y -qq --no-install-recommends busybox
+          sudo apt-get install -y -qq --no-install-recommends shellcheck
           python3 --version
           busybox | head -1
           busybox --list | grep -x inotifyd || echo "this BusyBox has no inotifyd"
+
+      - name: Lint, and check the copies the app installs
+        run: |
+          shellcheck -s sh tools/guest/termios-service
+          python3 -I tools/setup/sync-overlay.py --check
 
       - name: Probe the platform
         run: python3 -I tools/guest/tests/probe_platform.py

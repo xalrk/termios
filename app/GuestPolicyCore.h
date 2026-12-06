@@ -68,6 +68,8 @@ enum guest_capability {
     // while the phone is locked.
     GUEST_CAP_SHORTCUTS_RUN,
     GUEST_CAP_SHORTCUTS_LOCKED,
+    // Inbound: the Queue Job action, which queues a job for termios jobd.
+    GUEST_CAP_SHORTCUTS_JOBS,
     // A switch for the kernel's socket policy: guest connections to the
     // phone's own device services (fs/net_policy.h). Never asked at a request.
     GUEST_CAP_DEVICE_SERVICES,

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Copy termios-setup into the app's guest overlay (app/RootfsPatch.bundle)
-and list the copies in its manifest, so a new installation has the tool.
+"""Copy termios-setup and the job spool tools (tools/guest: termios-job,
+termios-jobd, termios-service) into the app's guest overlay
+(app/RootfsPatch.bundle) and list the copies in its manifest, so a new
+installation has them.
 
   sync-overlay.py          update the bundle files and manifest entries
-  sync-overlay.py --check  exit 1 if the bundle differs from tools/setup
+  sync-overlay.py --check  exit 1 if the bundle differs from the sources
 
 The manifest's version is left alone; raise it when releasing so installed
 guests receive the new files.
@@ -18,22 +20,27 @@ SETUP = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(SETUP))
 BUNDLE = os.path.join(ROOT, 'app', 'RootfsPatch.bundle')
 MANIFEST = os.path.join(BUNDLE, 'manifest.plist')
+GUEST = os.path.join(ROOT, 'tools', 'guest')
 SHARE = '/usr/local/share/termios/setup'
+GUEST_TOOLS = ('termios-job', 'termios-jobd', 'termios-service')
 
 
 def wanted():
-    """(source in tools/setup, guest destination, mode or None)"""
-    files = [('termios-setup', '/usr/local/bin/termios-setup', 0o755),
-             ('doctor.sh', f'{SHARE}/doctor.sh', None)]
+    """(source path, guest destination, mode or None)"""
+    files = [(os.path.join(SETUP, 'termios-setup'), '/usr/local/bin/termios-setup', 0o755),
+             (os.path.join(SETUP, 'doctor.sh'), f'{SHARE}/doctor.sh', None)]
     for name in sorted(os.listdir(os.path.join(SETUP, 'profiles'))):
         if name.endswith('.sh'):
-            files.append((f'profiles/{name}', f'{SHARE}/profiles/{name}', None))
-    files.append(('overlay/termios-setup.sh', '/etc/profile.d/termios-setup.sh', None))
+            files.append((os.path.join(SETUP, 'profiles', name), f'{SHARE}/profiles/{name}', None))
+    files.append((os.path.join(SETUP, 'overlay', 'termios-setup.sh'), '/etc/profile.d/termios-setup.sh', None))
+    for name in GUEST_TOOLS:
+        files.append((os.path.join(GUEST, name), f'/usr/local/bin/{name}', 0o755))
     return files
 
 
 def ours(dst):
-    return dst == '/usr/local/bin/termios-setup' or dst.startswith(SHARE + '/') or dst == '/etc/profile.d/termios-setup.sh'
+    return (dst == '/usr/local/bin/termios-setup' or dst.startswith(SHARE + '/') or
+            dst == '/etc/profile.d/termios-setup.sh' or dst in {f'/usr/local/bin/{n}' for n in GUEST_TOOLS})
 
 
 def entry(dst, mode):
@@ -64,11 +71,11 @@ def main():
     for src, dst, _ in files:
         target = os.path.join(BUNDLE, 'files', dst.lstrip('/'))
         keep.add(target)
-        if not os.path.exists(target) or not filecmp.cmp(os.path.join(SETUP, src), target, shallow=False):
+        if not os.path.exists(target) or not filecmp.cmp(src, target, shallow=False):
             stale.append(dst)
             if not check:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copyfile(os.path.join(SETUP, src), target)
+                shutil.copyfile(src, target)
     share_dir = os.path.join(BUNDLE, 'files', SHARE.lstrip('/'))
     for d, _, names in os.walk(share_dir):
         for n in names:

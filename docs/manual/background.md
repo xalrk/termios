@@ -152,5 +152,14 @@ background now and then, for about 30 seconds. iOS chooses the time, which
 can be hours later or never; Background App Refresh must be on for Termios.
 A Shortcuts personal automation can open Termios at a time or place; a
 program waiting in `termios keepalive wait-event` then sees a `foreground`
-event and can start work. No link or Shortcut can run a Linux command
-directly.
+event and can start work. No link can run a Linux command directly.
+
+An automation can also queue work without opening Termios, with the Queue
+Job action. The job names a template defined in Linux (`termios job template
+add`) and runs under `termios jobd`, the [job spool](../JOB_SPOOL.md) daemon,
+for as long as it needs while Termios runs. The action needs "Allow Shortcuts
+to queue jobs" in Settings > Permissions, which is off until turned on. Nothing
+starts the daemon by itself: `termios service enable jobd` makes it start
+whenever Linux starts, including the launches iOS makes in the background for
+an automation; otherwise a queued job waits until the daemon is started.
+With Notify on the action, the end of the job posts a notification.

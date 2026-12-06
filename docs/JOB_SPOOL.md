@@ -94,6 +94,7 @@ The spool is a directory, by default `~/.termios/spool`, with mode 0700:
 | `logs/audit.log` | One JSON line per accepted, rejected, started, finished, cancelled or removed job; kept in ten generations and never removed by `clean`. |
 | `wake` | A FIFO. Writing a byte wakes the daemon. |
 | `jobd.lock` | Held by the running daemon (single instance). |
+| `jobd.pid` | Only where `flock` is not supported: the running daemon's process ID, created with a hard link so that exactly one starting daemon claims it. |
 | `spool.lock` | Held briefly around every claim and state change. |
 | `jobd.json` | The running daemon's process ID, start time and watch method. The daemon writes the same record to `pointer_file` for the app (see [Finding the spool](#finding-the-spool)). |
 
@@ -183,21 +184,47 @@ alone every `fallback_poll_interval` seconds (default 5). In the Termios guest
 inotify is a stub that never reports events, so the FIFO is the wake source
 there.
 
-## Installing
+## Starting the daemon
 
-The programs are in `tools/guest/` of this repository. In the guest:
+The app installs `termios-job`, `termios-jobd` and `termios-service` in
+`/usr/local/bin` with its guest overlay, so `termios job`, `termios jobd` and
+`termios service` work in a new installation and after an app update.
+`termios job` and `termios jobd` need Python 3 (`apk add python3`); `termios
+service` needs only the shell. `termios-job` loads `termios-jobd` from its own
+directory or from `/usr/local/bin`.
+
+Nothing starts by itself. The daemon runs when the user starts it:
 
 ```sh
 apk add python3
-install -m 755 termios-jobd termios-job termios-service /usr/local/bin/
 termios service add jobd -- /usr/local/bin/termios-jobd
-termios service enable jobd      # start it whenever a session opens
-termios service start jobd
+termios service start jobd        # now
+termios service enable jobd       # also whenever Linux starts and a session opens
 termios job doctor
 ```
 
-`termios-job` loads `termios-jobd` from its own directory or from
-`/usr/local/bin`, so the two are installed together.
+`termios service enable NAME` marks the service and adds two lines, each once:
+a profile hook that starts enabled services when a login shell opens (see
+[Services](#services)), and, as `termios keep`'s warm start does
+([Keep programs running](KEEP.md#warm-start)), a line in `/etc/inittab` that
+starts them when Linux starts:
+
+```text
+# termios service: start the enabled services (termios service disable removes this with the last one)
+::once:/usr/local/bin/termios-service _boot /root/.termios/services /root
+```
+
+The inittab line matters when iOS launches Termios in the background, for a
+Shortcuts automation or a background refresh: no terminal session opens then,
+so without it a job queued by the app waits until the user next opens
+Termios. `termios service disable NAME` for the last enabled service removes
+the line again. Changing `/etc/inittab` needs root, the default guest user;
+for another user `enable` says that the service starts only with a session.
+The line takes effect at the next start of Linux; `termios service hook
+status` shows both. A daemon started at every launch costs its start-up
+under the interpreter and the memory of one Python process at every launch,
+background launches included; idle, it costs almost no processor time (see
+[In the Termios guest](#in-the-termios-guest)).
 
 ## Job file reference
 
@@ -238,7 +265,7 @@ termios job doctor
 | `class` | `[a-z0-9][a-z0-9_-]{0,31}` | Concurrency class; default `default`. |
 | `origin` | text, 200 bytes, no control characters | Who asked for the job. Logged; never trusted. |
 | `source` | `guest` or `app` | `app` marks a job written by the Termios app (see [App-side contract](#app-side-contract)). |
-| `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. |
+| `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. A job refused on arrival, such as one from the app naming a template that does not exist, counts as a failure, and its notification gives the reason. The notification names the job by its `label`, else its template, else its ID. |
 | `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. |
 | `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
 | `limits` | `cpu`, `as`, `data`, `stack`, `fsize`, `nofile`, `nproc`, `core` | Soft resource limits, set with `setrlimit`. |
@@ -392,8 +419,9 @@ validates the file.
 
 This section specifies what the Termios app writes when an iOS trigger (a
 Shortcuts automation, an App Intent, a notification action, a background task)
-asks for guest work, and what the daemon then guarantees. The app side is
-separate work; it should sit behind the app's own permission settings.
+asks for guest work, and what the daemon then guarantees. The Shortcuts action
+Queue Job implements it ([Queue Job from Shortcuts](#queue-job-from-shortcuts)),
+behind the permission "Allow Shortcuts to queue jobs".
 
 ### Finding the spool
 
@@ -484,6 +512,31 @@ To cancel, the app creates `running/ID.cancel` for a running job, or runs
   wants finished in the background needs the app to stay awake, which the
   daemon requests through `termios-busy` when that command exists.
 
+### Queue Job from Shortcuts
+
+The Shortcuts action Queue Job ([Shortcuts](SHORTCUTS.md#queue-job)) is the
+app's writer. Its parameters are the template name, optional input text, an
+optional idempotency key, and Notify (never, on failure or always). It:
+
+1. refuses the request unless Settings > Permissions > Allow Shortcuts to queue
+   jobs (`shortcuts.jobs`) is Always, which is off by default, needs Face ID,
+   Touch ID or the passcode to raise, and is refused in safe mode; on a locked
+   phone it also needs Allow Shortcuts to run commands while the phone is
+   locked (`shortcuts.locked`). The message names the setting;
+2. waits up to 15 seconds for Linux when iOS launched Termios in the background
+   for the action;
+3. finds the spool as above, for the user the terminal logs in as, creating
+   `~/.termios/spool/incoming` when it is missing;
+4. writes `incoming/.app-ID.tmp` with mode 0600, owned by the spool's user,
+   renames it to `incoming/ID.job`, and writes one byte to `wake`;
+5. returns the job ID, and says whether the job waits because no daemon runs.
+
+The job has `"source": "app"` and `"origin": "intent:Queue Job"`; it never has
+`argv`, `script` or `cwd`. Under the default `app_jobs = templates` the daemon
+runs it only when `~/.termios/jobs.d/NAME.json` exists, and otherwise records
+it as `rejected`. The action does not wait for the job: `termios job status ID`
+in the guest, or a notification when Notify asks for one, gives the outcome.
+
 ### Marking the origin
 
 The `source` field is a claim: any guest program can write the same bytes. It
@@ -546,14 +599,20 @@ restarts.
 
 `enable` marks a service for `autostart` and installs a profile hook (in
 `/etc/profile.d/termios-service.sh` when writable, otherwise in
-`~/.profile`) that runs `termios service autostart` when a login shell starts.
-Termios opens login shells, so enabled services start with the first session
+`~/.profile`) that runs `termios service autostart` when a login shell starts,
+and the `/etc/inittab` line described in
+[Starting the daemon](#starting-the-daemon). Termios opens login shells, so
+enabled services start with Linux and, at the latest, with the first session
 after the app launches. Concurrent sessions start each service once: a
 supervisor holds an exclusive `flock` on the service's `run.lock` for as long as
 it runs, and a second supervisor exits at once. The kernel releases the lock
 when the supervisor exits or is killed, so a crash never leaves a service
 unable to start. Without a `flock` program (BusyBox and util-linux both have
-one) a lock directory around the start is used instead.
+one) a lock directory, created with `mkdir`, is held from the check until the
+new supervisor has written its process ID; a lock left by a starter that is
+gone is removed only under a second lock directory, so two starters that find
+it at the same moment cannot both proceed. Two starts close together, of the
+service or of `termios jobd` itself, leave exactly one daemon.
 
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at

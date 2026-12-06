@@ -187,8 +187,9 @@ macOS runner. Two hooks let it drive the app without a person:
   guest program running at the same time can still do: use the grants
   while the script runs (they belong to the app's one session), change the
   script's copy, output and status in `/var/tmp/termios-selftest`, and ask
-  for screenshots, which the app writes only to `Library/SelfTest`. The
-  results are copied back to `Library/SelfTest`:
+  for screenshots, which the app writes only to `Library/SelfTest`, and
+  have the app queue job-spool jobs (below), which can only name templates
+  defined in the guest. The results are copied back to `Library/SelfTest`:
 
 | File | Contents |
 |---|---|
@@ -197,6 +198,15 @@ macOS runner. Two hooks let it drive the app without a person:
 | `status` | The script's exit status. |
 | `done` | Written last: `status N`, or `error ...` when the script could not run. |
 | `screens/NAME.png` | The app's windows, captured when the script creates the file `shots/NAME` in the guest directory. |
+
+For each file `jobs/NAME` that the script creates in the guest directory,
+holding `checked TEMPLATE` or `unchecked TEMPLATE`, the app queues a job the
+way the Shortcuts action Queue Job does ([Shortcuts](SHORTCUTS.md#queue-job))
+and answers in `jobs/NAME.result` with `queued ID running`, `queued ID
+waiting` or `error MESSAGE`. `checked` goes through the `shortcuts.jobs`
+permission, which this mode leaves as it is (off), so it tests the refusal;
+`unchecked` skips that check and the locked-phone check, and tests the
+writing of the job.
 
 With `--termios-self-test-exit-after SECONDS` the app exits that many
 seconds after writing `done`. The workflow uses this mode to run

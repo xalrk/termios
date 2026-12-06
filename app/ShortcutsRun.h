@@ -158,6 +158,82 @@ static inline int termios_exit_report_pid(int leader_pid, int parent_pid, int gr
 NSString *termios_run_event(TermiosRunAction action, NSInteger status, BOOL timed_out, double seconds);
 NSString *termios_run_action_name(TermiosRunAction action);
 
+// --- Queue Job (docs/JOB_SPOOL.md, section "App-side contract") ---
+//
+// The action writes a job file into the spool of termios jobd and returns
+// its ID without waiting for the job. The job names a template the guest user
+// defined (~/.termios/jobs.d/NAME.json); the action never carries a command.
+// It needs the shortcuts.jobs capability, off until the user turns it on.
+
+// The job file's limit (MAX_JOB_BYTES in tools/guest/termios-jobd), and the
+// input text's limit within it.
+#define TERMIOS_JOB_FILE_LIMIT ((NSUInteger) 64 << 10)
+#define TERMIOS_JOB_INPUT_LIMIT ((NSUInteger) 60 << 10)
+// How long the action waits for Linux after a launch in the background.
+#define TERMIOS_JOB_BOOT_WAIT 15.0
+
+typedef NS_ENUM(NSInteger, TermiosJobNotify) {
+    TermiosJobNotifyNever,
+    TermiosJobNotifyFailure,
+    TermiosJobNotifyAlways,
+};
+
+@interface TermiosJobRequest : NSObject
+// A template name: up to 40 letters, digits, - and _, starting with a letter or digit.
+@property (nonatomic, copy, nullable) NSString *templateName;
+// Text given to the job (TERMIOS_JOB_INPUT, and standard input unless the
+// template sets one).
+@property (nonatomic, copy, nullable) NSString *input;
+@property (nonatomic, copy, nullable) NSString *idempotencyKey;
+@property (nonatomic) TermiosJobNotify notify;
+// KIND:NAME as the contract describes; nil: intent:Queue Job.
+@property (nonatomic, copy, nullable) NSString *origin;
+// When the action started, in NSProcessInfo.systemUptime seconds.
+@property (nonatomic) double startTime;
+@end
+
+@interface TermiosJobQueued : NSObject
+@property (nonatomic, copy) NSString *jobID;
+// A daemon was running on the spool when the job was written; otherwise the
+// job waits until termios jobd starts.
+@property (nonatomic) BOOL daemonRunning;
+// One sentence for the user: queued, and whether it waits for the daemon.
+@property (nonatomic, copy) NSString *message;
+@end
+
+@interface TermiosShortcutRunner (QueueJob)
+// Writes the job and calls the handler on another queue.
++ (void)queueJob:(TermiosJobRequest *)request
+        completionHandler:(void (^)(TermiosJobQueued *_Nullable queued, NSError *_Nullable error))completionHandler
+        NS_SWIFT_NAME(queueJob(_:completionHandler:));
+@end
+
+#if TARGET_OS_SIMULATOR || defined(TERMIOS_DEVICE_SELF_TEST)
+// The app's self-test mode (app/SelfTest.m) queues jobs the way the action
+// does. With checked NO it skips the shortcuts.jobs and locked-phone checks,
+// which no unattended run can raise, and exercises only the writing of the
+// job; self-test builds only.
+void termios_self_test_queue_job(TermiosJobRequest *request, BOOL checked,
+        void (^handler)(TermiosJobQueued *_Nullable queued, NSError *_Nullable error));
+#endif
+
+// Pure helpers for Queue Job (app/ShortcutsRunPure.m).
+BOOL termios_job_check(TermiosJobRequest *request, NSError *_Nullable *_Nullable error);
+// app-YYYYMMDDTHHMMSSZ-XXXXXXXX: UTC time and eight hexadecimal digits.
+NSString *termios_job_id(NSDate *date, uint32_t random);
+NSString *termios_job_notify_name(TermiosJobNotify notify);
+// The job file's content for a checked request, or nil when it would exceed
+// TERMIOS_JOB_FILE_LIMIT.
+NSData *_Nullable termios_job_content(TermiosJobRequest *request, NSString *jobID, NSDate *date);
+// What the daemon's status file (~/.termios/jobd.json) says, when it is a
+// termios-jobd-status/1 record with an absolute spool and wake path: keys
+// pid, uid (NSNumber), spool and wake (NSString). nil otherwise.
+NSDictionary *_Nullable termios_job_pointer(NSData *_Nullable data);
+// The message of a queued job.
+NSString *termios_job_queued_message(NSString *jobID, BOOL daemon_running);
+// The error for a refused Queue Job: off, or safe mode.
+NSError *termios_job_denied_error(BOOL safe_mode);
+
 // Reads a host file descriptor on its own thread until end of file or stop,
 // keeping the first limit bytes. Owns the descriptor and closes it.
 @interface TermiosOutputCollector : NSObject

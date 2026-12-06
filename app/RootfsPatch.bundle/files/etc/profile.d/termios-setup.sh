@@ -14,7 +14,7 @@ case $- in
     *i*)
         termios_keep_state=${XDG_STATE_HOME:-${HOME:-/root}/.local/state}/termios/keep
         if [ -d "$termios_keep_state" ] && [ -x /usr/local/bin/termios-keep ]; then
-            termios_keep_launch= termios_keep_hinted=
+            termios_keep_launch='' termios_keep_hinted=''
             { read -r termios_keep_launch < /run/termios/launch-id; } 2>/dev/null
             if [ -n "$termios_keep_launch" ]; then
                 { read -r termios_keep_hinted < "$termios_keep_state/.hinted"; } 2>/dev/null

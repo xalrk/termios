@@ -25,7 +25,7 @@ What this fork adds to ios-linuxkit:
 - [kept programs](docs/KEEP.md): `termios keep` keeps a long-lived terminal program running between visits and starts it again where it left off after the app was stopped;
 - [logging in from another computer](docs/INBOUND_ACCESS.md): `termios sshd` sets up an SSH server with keys only, on the phone alone until allowed further, and `termios session` shares terminal sessions;
 - [FUSE](docs/FUSE.md) in the emulated kernel, for `sshfs`, `rclone mount` and other unmodified FUSE daemons;
-- a [job spool](docs/JOB_SPOOL.md): `termios job` queues commands for the `termios jobd` daemon to run later, and `termios service` keeps it running; guest tools installed by hand, the app side is not built yet;
+- a [job spool](docs/JOB_SPOOL.md): `termios job` queues commands for the `termios jobd` daemon to run later, and `termios service` keeps it running and, once enabled, starts it with Linux; installed with the app, and the Shortcuts action Queue Job lets an automation queue a job that runs a template defined in Linux (off until allowed in Settings > Permissions);
 - [inotify](docs/FSNOTIFY.md) in the emulated kernel, with an optional backend for changes made outside the emulator;
 - [terminal changes](docs/manual/getting-started.md#the-terminal): key bar, hardware keyboard, compose box, sessions and tabs, search, copy and paste;
 - [Termux compatibility](docs/TERMUX_COMPAT.md): `termux-*` commands and `pkg` for scripts written for Termux;

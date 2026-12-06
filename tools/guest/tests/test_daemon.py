@@ -271,6 +271,40 @@ class Recovery(SpoolTest):
         from helpers import JOBD
         return JOBD
 
+    def simultaneous_starts(self, env):
+        # Two daemons started together: exactly one keeps running, the other
+        # exits with status 3, whichever wins.
+        procs = [subprocess.Popen([PY, "-I", self.jobd_path()], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE) for _ in range(2)]
+        try:
+            self.wait_until(lambda: any(p.poll() is not None for p in procs), scaled(60), "neither daemon exited")
+            time.sleep(scaled(2))
+            ended = [p for p in procs if p.poll() is not None]
+            self.assertEqual(len(ended), 1, "both daemons exited, or both kept running")
+            self.assertEqual(ended[0].returncode, 3, ended[0].stderr.read())
+            alive = [p for p in procs if p.poll() is None][0]
+            self.wait_until(lambda: (self.status_file() or {}).get("pid") == alive.pid, scaled(30),
+                            "the running daemon did not publish its status")
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(scaled(30))
+                p.stderr.close()
+
+    def test_simultaneous_starts_leave_one_daemon(self):
+        self.simultaneous_starts(self.env)
+
+    def test_simultaneous_starts_without_flock(self):
+        # Where flock is unsupported the daemons claim jobd.pid instead.
+        env = dict(self.env, TERMIOS_JOBD_TEST_NO_FLOCK="1")
+        self.simultaneous_starts(env)
+        self.assertFalse(os.path.exists(os.path.join(self.spool, "jobd.pid")), "jobd.pid left after a stop")
+        # A pid file left by a daemon that is gone does not block the next.
+        with open(os.path.join(self.spool, "jobd.pid"), "w") as f:
+            f.write("999999\n")
+        self.simultaneous_starts(env)
+
 
 class Concurrency(SpoolTest):
     base_config = "max_running = 3\n"
@@ -695,6 +729,29 @@ class Hooks(SpoolTest):
         self.assertTrue(self.result(ok)["attempts"][0].get("keepalive_wrapper"))
         self.assertFalse(self.result(bad)["attempts"][0].get("keepalive_wrapper"))
         self.assertEqual(self.result(quiet)["state"], "succeeded")
+
+    def test_app_job_notifications(self):
+        # The result path of a job queued by the app: a notification through
+        # termios notify when its notify setting asks for one, also when the
+        # daemon refuses the job on arrival.
+        calls = os.path.join(self.dir, "calls")
+        self.fake_command("termios", 'echo "termios $*" >> %s; exit 0' % calls)
+        os.makedirs(os.path.join(self.dir, ".termios", "jobs.d"), 0o700)
+        self.job("template", "add", "greet", "--", "true")
+        self.drop("app-ok.job", self.job_json("app-ok", template="greet", source="app", notify="always",
+                                              origin="intent:Queue Job"))
+        self.drop("app-missing.job", self.job_json("app-missing", template="missing", source="app",
+                                                   notify="failure", origin="intent:Queue Job"))
+        self.drop("app-quiet.job", self.job_json("app-quiet", template="missing", source="app", notify="never"))
+        self.once()
+        self.wait_until(lambda: os.path.exists(calls) and read_text(calls).count("notify -t") == 2, scaled(10),
+                        "notifications not sent")
+        time.sleep(scaled(1))
+        text = read_text(calls)
+        self.assertEqual(text.count("notify -t"), 2, text)
+        self.assertIn("greet finished", text)
+        self.assertIn("missing was refused: template missing does not exist", text)
+        self.assertEqual(self.result("app-quiet")["state"], "rejected")
 
     def test_hooks_absent_or_refusing(self):
         self.fake_command("termios", "exit 2")

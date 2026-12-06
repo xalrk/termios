@@ -805,6 +805,20 @@ def pointer_path(config):
     return path
 
 
+def makedirs_private(path):
+    """os.makedirs with mode 0700 for every directory it creates, not only the
+    last: ~/.termios, made on the way to the spool or the templates, must be
+    closed to other users for the app pointer (write_pointer)."""
+    parent = os.path.dirname(path)
+    if parent and parent != path and not os.path.isdir(parent):
+        makedirs_private(parent)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        if not os.path.isdir(path):
+            raise
+
+
 def write_pointer(path, info):
     """Write the app pointer into a directory the user owns and others cannot
     write (created with mode 0700 when missing); the file gets mode 0600. The
@@ -945,7 +959,7 @@ class Spool:
         """Create the layout, or check it. Raises JobError when the spool is
         unsafe (owned by someone else or writable by others)."""
         if create:
-            os.makedirs(self.root, mode=0o700, exist_ok=True)
+            makedirs_private(self.root)
         st = os.lstat(self.root)
         if not stat.S_ISDIR(st.st_mode):
             raise JobError("spool %s is not a directory" % self.root)
@@ -974,6 +988,9 @@ class Spool:
     def lock_fd(self, name, blocking=True):
         fd = os.open(self.p(name), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         try:
+            if os.environ.get("TERMIOS_JOBD_TEST_NO_FLOCK"):
+                # Tests: behave as on a filesystem without flock.
+                raise OSError(errno.ENOLCK, "flock disabled for a test")
             fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:
             os.close(fd)
@@ -1099,6 +1116,58 @@ class Spool:
             os.close(fd)
             if self.flock_ok:
                 return None
+        return pid
+
+    def claim_pid_file(self):
+        """Where flock is not supported: claim jobd.pid for this process.
+        Returns None when claimed, or the process ID of the daemon holding
+        it. Creating the file with a hard link is the atomic claim; a stale
+        file is removed only while holding jobd.pid.break, created with
+        O_EXCL, and after checking again, so two starters that both find it
+        stale cannot both claim it."""
+        path = self.p("jobd.pid")
+        mine = self.p(".jobd.pid.%d" % os.getpid())
+        atomic_write(mine, "%d\n" % os.getpid(), 0o600)
+        try:
+            for _ in range(50):
+                try:
+                    os.link(mine, path)
+                    return None
+                except FileExistsError:
+                    pass
+                other = self._pid_file_owner(path)
+                if other:
+                    return other
+                try:
+                    fd = os.open(self.p("jobd.pid.break"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                except FileExistsError:
+                    try:
+                        if time.time() - os.lstat(self.p("jobd.pid.break")).st_mtime > 10:
+                            unlink_quiet(self.p("jobd.pid.break"))
+                    except OSError:
+                        pass
+                    time.sleep(0.1)
+                    continue
+                os.close(fd)
+                try:
+                    if self._pid_file_owner(path) is None:
+                        unlink_quiet(path)
+                finally:
+                    unlink_quiet(self.p("jobd.pid.break"))
+            raise JobError("cannot claim %s" % path, EXIT_RUNNING)
+        finally:
+            unlink_quiet(mine)
+
+    def _pid_file_owner(self, path):
+        """The live termios jobd named in a pid file, or None when the file
+        is missing, unreadable or names a process that is not one."""
+        try:
+            with open(path) as f:
+                pid = int(f.read().strip() or "0")
+        except (OSError, ValueError):
+            return None
+        if pid <= 0 or pid == os.getpid() or not pid_alive(pid) or b"termios-jobd" not in proc_cmdline(pid):
+            return None
         return pid
 
     def pending_count(self):
@@ -1498,12 +1567,19 @@ class Daemon:
         self.spool.ensure(create=True)
         if self.instance_lock:
             fd = self.spool.lock_fd("jobd.lock", blocking=False)
+            # termios job doctor and status take jobd.lock for an instant to
+            # see whether a daemon holds it; a start that falls in that
+            # instant must not give up. A daemon holds it for good.
+            deadline = time.monotonic() + 2.0
+            while fd is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+                fd = self.spool.lock_fd("jobd.lock", blocking=False)
             if fd is None:
                 info = self.spool.status_info() or {}
                 raise JobError("another termios jobd (pid %s) is running on %s" % (info.get("pid", "?"), self.spool.root), EXIT_RUNNING)
             if not self.spool.flock_ok:
-                other = self.spool.daemon_pid()
-                if other and other != os.getpid():
+                other = self.spool.claim_pid_file()
+                if other:
                     os.close(fd)
                     raise JobError("another termios jobd (pid %d) is running on %s" % (other, self.spool.root), EXIT_RUNNING)
             self.lock_fd = fd
@@ -1918,6 +1994,12 @@ class Daemon:
         self.pending.pop(jid, None)
         self.spool.audit(state, id=tid, origin=origin, source=source, reason=reason)
         self.log("%s %s: %s" % (state, tid, reason))
+        # A job refused on arrival, such as one from the app that names a
+        # template that does not exist, ends here and not in finalize; its
+        # notify setting still applies. Duplicates ran, or run, as the first.
+        if state == "rejected" and isinstance(obj, dict) and isinstance(obj.get("notify"), str):
+            spec = dict((k, obj[k]) for k in ("notify", "label", "template") if isinstance(obj.get(k), str))
+            self.notify(tid, spec, state, {"reason": reason})
 
     def write_final(self, jid, place, fields):
         res = {"format": RESULT_FORMAT, "id": jid, "finished": iso(self.clock.wall())}
@@ -2385,21 +2467,23 @@ class Daemon:
         self.spool.audit("finished", id=run.id, state=state, reason=reason, exit_code=rec.get("exit_code"),
                          origin=spec.get("origin"), attempts=len(attempts))
         self.log("%s %s%s" % (run.id, state, ": " + reason if reason else ""))
-        self.notify(run, state, rec)
+        self.notify(run.id, run.spec, state, rec)
 
-    def notify(self, run, state, rec):
-        when = run.spec.get("notify", "never")
-        if when == "never" or not self.notify_cmd:
+    def notify(self, jid, spec, state, rec):
+        when = spec.get("notify", "never")
+        if when not in NOTIFY_WHEN or when == "never" or not self.notify_cmd:
             return
         if when == "success" and state != "succeeded" or when == "failure" and state == "succeeded":
             return
         now = time.monotonic()
         self.notify_times = [t for t in self.notify_times if now - t < 3600]
         if len(self.notify_times) >= self.config["notify_per_hour"]:
-            self.log("notification for %s dropped: notify_per_hour reached" % run.id)
+            self.log("notification for %s dropped: notify_per_hour reached" % jid)
             return
         self.notify_times.append(now)
-        name = clean_text(run.spec.get("label") or run.id, 80)
+        # A job from the app has no label unless its template gives one; its
+        # template's name says more than its ID.
+        name = clean_text(spec.get("label") or spec.get("template") or jid, 80)
         text = {"succeeded": "finished", "failed": "failed", "timed_out": "timed out", "cancelled": "was cancelled",
                 "interrupted": "was interrupted", "rejected": "was refused"}.get(state, state)
         msg = "%s %s" % (name, text)
@@ -2407,6 +2491,8 @@ class Daemon:
             msg += " after %s" % human_seconds(rec["active_s"])
         if state == "failed" and rec.get("exit_code") is not None:
             msg += " (exit status %d)" % rec["exit_code"]
+        if state == "rejected" and rec.get("reason"):
+            msg += ": %s" % clean_text(rec["reason"], 120)
         argv = self.notify_cmd + ["-t", "Job " + text, msg]
         try:
             pid, _, _ = spawn(argv[0], argv, self.base_env(), "/", None, capture=False)
@@ -2753,6 +2839,13 @@ class Daemon:
             kill_group(pgid, signal.SIGKILL)
         self.log("stopped")
         if self.lock_fd is not None:
+            if not self.spool.flock_ok:
+                try:
+                    with open(self.spool.p("jobd.pid")) as f:
+                        if f.read().strip() == str(os.getpid()):
+                            unlink_quiet(self.spool.p("jobd.pid"))
+                except OSError:
+                    pass
             os.close(self.lock_fd)
 
 
@@ -3590,7 +3683,7 @@ class Cli:
             job = validate_job(job_from_options(o, rest, self.clock, template=True), template=True)
             if os.path.exists(path) and "--replace" not in o:
                 raise JobError("template %s exists; use --replace" % name, EXIT_STATE)
-            os.makedirs(d, 0o700, exist_ok=True)
+            makedirs_private(d)
             write_json(path, job)
             self.out(name)
             return EXIT_OK

@@ -6,7 +6,8 @@ Termios and the Shortcuts app work in both directions:
   and receives its text result;
 - a shortcut, and so an automation (time of day, an NFC tag, a Focus change,
   the Action button, Siri), runs a Linux command with the actions Termios
-  adds to Shortcuts and receives its output.
+  adds to Shortcuts and receives its output, or queues a job that runs later,
+  for as long as it needs.
 
 ## From Linux to Shortcuts
 
@@ -25,7 +26,7 @@ Each run asks for the `shortcut` permission, per shortcut name
 
 ## From Shortcuts to Linux
 
-Termios adds three actions to the Shortcuts app, under Termios and in the
+Termios adds four actions to the Shortcuts app, under Termios and in the
 Linux category. They need iOS 16 or later.
 
 | Action | What it does | Parameters | Result |
@@ -33,6 +34,7 @@ Linux category. They need iOS 16 or later.
 | Run Command | Runs a command line or a shell script with `/bin/sh -c`, without opening Termios. | Command; Working Directory, Input, Input File, Timeout, Keep Running After Timeout | Command Result |
 | Run Script File | Runs a file in the guest, such as `/root/bin/backup.sh`, without opening Termios. An executable file runs by itself, so its `#!` line counts; any other file runs with `/bin/sh`. | Script, Arguments; the same options as Run Command | Command Result |
 | Open Terminal with Command | Brings Termios to the front and runs the command in a new terminal session, which stays open when the command ends. | Command; Working Directory | none |
+| Queue Job | Queues a job for the guest's job daemon, `termios jobd`, without opening Termios and without waiting for it. The job runs a template defined in Linux; the action carries no command. See [Queue Job](#queue-job). | Template; Input, Idempotency Key, Notify | Queued Job |
 
 Command Result is the command's standard output when it is passed on as text,
 for example to Show Result or Text. Get Details of Command Result gives its
@@ -61,12 +63,13 @@ soon as they exit.
 
 A shortcut or an automation can run while nobody watches the phone, so the
 actions are refused until the user allows them: in Termios, Settings >
-Permissions > Allow Shortcuts to run commands > Always. Turning it on needs a
+Permissions > Allow Shortcuts to run commands > Always, and for Queue Job,
+Allow Shortcuts to queue jobs > Always; each one allows only its own actions. Turning it on needs a
 confirmation and Face ID, Touch ID or the passcode, like every permission that
 allows more. While it is off, or while safe mode is on, every action fails
 with a message that says so. Turning it Off again takes effect at once.
 
-Run Command and Run Script File also need the phone unlocked. Siri and some
+Run Command, Run Script File and Queue Job also need the phone unlocked. Siri and some
 automations can start a shortcut on a locked phone; such a run fails with a
 message that asks to unlock the phone and run the shortcut again. To let them
 run on a locked phone too, for example from an automation at night, turn on
@@ -151,6 +154,43 @@ needs. Use it for anything interactive or longer than 15 seconds.
 
 `termios shortcut`, the other direction, needs Termios in the foreground.
 
+### Queue Job
+
+Queue Job writes a job file into the spool of `termios jobd`
+([Job spool](JOB_SPOOL.md)) and returns at once; the job runs while Linux
+runs, also long after the shortcut has ended, with no 15-second limit. It is
+the way for an automation to start long work, such as a test run or a sync.
+
+The job can only name a template that the guest user created with
+`termios job template add NAME [OPTIONS] -- PROGRAM [ARG...]`, which fixes the
+program, its directory, timeout and the other settings
+([App-side contract](JOB_SPOOL.md#app-side-contract)). The command never comes
+from the shortcut, so text from another app or a web page can only arrive as
+Input, which the job reads as data: from the file named by
+`TERMIOS_JOB_INPUT`, and on its standard input unless the template sets one.
+A template that does not exist is refused by the daemon when it picks the job
+up, and the job ends as `rejected`.
+
+| Parameter | Meaning |
+|---|---|
+| Template | The template's name: up to 40 letters, digits, `-` and `_`. |
+| Input | Text for the job, up to 60 KiB. |
+| Idempotency Key | Optional. A job with the same key as one queued in the last 24 hours is recorded as a duplicate and not run, so an automation that fires twice runs the work once. Derive it from the trigger and the date, such as `charger-tests-2026-11-30`. |
+| Notify | Never (default), On Failure or Always: when the job ends, `termios jobd` posts a notification with `termios notify`. |
+
+The result, Queued Job, is the job's ID when passed on as text, such as
+`app-20261130T210405Z-3f2a9c1d`; its properties are Job ID, Waiting for
+termios jobd and Message. When no daemon runs, the job waits in the spool
+and Waiting for termios jobd is on; it runs once `termios jobd` starts, for
+example when Linux next starts after `termios service enable jobd`
+([Starting the daemon](JOB_SPOOL.md#starting-the-daemon)). In Linux,
+`termios job status ID` and `termios job logs ID` show the job.
+
+When Termios is not running, iOS starts it in the background for the action
+and Linux boots; the action waits up to 15 seconds for that, then writes the
+job. Whether the job then runs before iOS suspends Termios again depends on
+how long iOS lets Termios run; it runs at the latest when Termios next runs.
+
 ### The log
 
 Each run is recorded without the command and without its output: in
@@ -159,6 +199,10 @@ action's name, and in the session journal's `events.log`
 (`/run/termios/events.log` in the guest) as a `shortcuts` event whose detail
 names the action, the exit status and the duration, such as
 `run-script exit 0 after 3.4 s` or `run-command timeout, stopped after 15.1 s`.
+Queue Job is recorded as a request for `shortcuts.jobs` and as a `shortcuts`
+event such as `queue-job app-20261130T210405Z-3f2a9c1d, daemon running`; the
+daemon's own audit log (`~/.termios/spool/logs/audit.log`) records the job
+with its origin, `intent:Queue Job`.
 
 ## Examples
 
@@ -231,7 +275,12 @@ file only declares them and calls `TermiosShortcutRunner` in
 `app/ShortcutsRun.m`. The worker's checks, argument and environment
 construction, exit statuses, text decoding and output limits are in
 `app/ShortcutsRunPure.m` and are tested on a Mac without the simulator by the
-"Guest command tests" workflow (`tests/guest-commands/unit.m`); the default
-of `shortcuts.run` is tested with the permission core in `tests/policy`. The
-actions themselves can only be tried in the Shortcuts app, in the simulator
-or on a phone.
+"Guest command tests" workflow (`tests/guest-commands/unit.m`), as are Queue
+Job's checks, job ID and job file; the defaults of `shortcuts.run` and
+`shortcuts.jobs` are tested with the permission core in `tests/policy`. The
+simulator self-test (`tests/sim/selftest.sh`) has the app queue jobs the way
+Queue Job does, through the self-test mode in `app/SelfTest.m`, and checks
+that a job for a template defined in the guest runs, that one for an
+undefined template is refused, and that the request is refused while Allow
+Shortcuts to queue jobs is off. The actions themselves can only be tried in
+the Shortcuts app, in the simulator or on a phone.

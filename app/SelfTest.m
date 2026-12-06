@@ -36,6 +36,13 @@
 //  any guest program running meanwhile has them too; they are cleared when
 //  the script finishes.
 //
+//  For each file NAME the script creates in the guest directory "jobs",
+//  holding "checked TEMPLATE" or "unchecked TEMPLATE", the app queues a job
+//  for termios jobd as the Shortcuts action Queue Job does and answers in
+//  jobs/NAME.result (serveJobRequests below). "unchecked" skips the
+//  shortcuts.jobs permission, which an unattended run cannot turn on; the job
+//  can still only name a template defined in the guest.
+//
 //  While the script runs, its files are in the guest directory
 //  /var/tmp/termios-selftest, which the host can read at the path given in
 //  "started". With --termios-self-test-exit-after SECONDS, the app exits that
@@ -48,6 +55,7 @@
 #import "UserPreferences.h"
 #if defined(GUEST_ARM64) && !defined(ISH_AOT_BOOTSTRAP)
 #import "GuestPolicy.h"
+#import "ShortcutsRun.h"
 #define SELF_TEST_POLICY 1
 // The session grants of a self-test launch, as "capability target" text.
 #define SELF_TEST_GRANTS_TEXT "clipboard.read, sensor, download 127.0.0.1"
@@ -263,8 +271,76 @@ static void captureRequestedScreens(void) {
     }
 }
 
+#ifdef SELF_TEST_POLICY
+// Writes GUEST_DIR/jobs/NAME.result through the guest filesystem, by way of
+// a temporary name, so the script never reads half an answer.
+static void writeJobResult(NSString *name, NSString *text) {
+    struct task *saved = current;
+    lock(&pids_lock);
+    current = pid_get_task(1);
+    unlock(&pids_lock);
+    if (current == NULL) {
+        current = saved;
+        return;
+    }
+    NSString *path = [NSString stringWithFormat:@GUEST_DIR "/jobs/%@.result", name];
+    NSString *temporary = [path stringByAppendingString:@".tmp"];
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (writeGuestFile(temporary.fileSystemRepresentation, data.bytes, data.length) == 0)
+        generic_renameat(AT_PWD, temporary.fileSystemRepresentation, AT_PWD, path.fileSystemRepresentation);
+    current = saved;
+}
+
+// Queue Job requests: for each file NAME (letters, digits, - and _) that the
+// script puts in GUEST_DIR/jobs, holding "checked TEMPLATE" or "unchecked
+// TEMPLATE", the app queues a job as the Queue Job action does and answers
+// in NAME.result: "queued ID running|waiting" or "error MESSAGE". checked
+// goes through the shortcuts.jobs permission, which self-test mode leaves as
+// it is (off); unchecked writes the job below that check.
+static void serveJobRequests(void) {
+    static NSMutableSet<NSString *> *served;
+    if (served == nil)
+        served = [NSMutableSet new];
+    NSURL *directory = [guestDirectory URLByAppendingPathComponent:@"jobs" isDirectory:YES];
+    NSArray<NSString *> *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory.path error:nil];
+    NSCharacterSet *other = [[NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"] invertedSet];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        if (name.length == 0 || name.length > 64 || [name rangeOfCharacterFromSet:other].location != NSNotFound ||
+                [served containsObject:name])
+            continue;
+        [served addObject:name];
+        NSString *text = [NSString stringWithContentsOfURL:[directory URLByAppendingPathComponent:name]
+                                                  encoding:NSUTF8StringEncoding error:nil];
+        NSArray<NSString *> *words = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                componentsSeparatedByString:@" "];
+        if (words.count != 2 || !([words[0] isEqualToString:@"checked"] || [words[0] isEqualToString:@"unchecked"])) {
+            writeJobResult(name, @"error the request is not \"checked TEMPLATE\" or \"unchecked TEMPLATE\"\n");
+            continue;
+        }
+        TermiosJobRequest *request = [TermiosJobRequest new];
+        request.templateName = words[1];
+        request.origin = @"intent:Termios self-test";
+        BOOL checked = [words[0] isEqualToString:@"checked"];
+        NSLog(@"SELFTEST: Queue Job %@ (%@)", words[1], words[0]);
+        termios_self_test_queue_job(request, checked, ^(TermiosJobQueued *queued, NSError *error) {
+            NSString *answer = queued != nil ?
+                    [NSString stringWithFormat:@"queued %@ %@\n", queued.jobID, queued.daemonRunning ? @"running" : @"waiting"] :
+                    [NSString stringWithFormat:@"error %@\n", [error.localizedDescription
+                            stringByReplacingOccurrencesOfString:@"\n" withString:@" "] ?: @"unknown"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                writeJobResult(name, answer);
+            });
+        });
+    }
+}
+#endif
+
 static void checkForStatus(void) {
     captureRequestedScreens();
+#ifdef SELF_TEST_POLICY
+    serveJobRequests();
+#endif
     NSURL *status = [guestDirectory URLByAppendingPathComponent:@"status"];
     if (![NSFileManager.defaultManager fileExistsAtPath:status.path])
         return;

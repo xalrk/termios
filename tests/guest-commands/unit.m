@@ -1033,11 +1033,105 @@ static void test_midi(void) {
     free(reader);
 }
 
+static TermiosJobRequest *job_request(NSString *name) {
+    TermiosJobRequest *request = [TermiosJobRequest new];
+    request.templateName = name;
+    return request;
+}
+
+static void test_queue_job(void) {
+    NSError *error = nil;
+    check(termios_job_check(job_request(@"charger-tests"), &error), "job: a template name");
+    check(termios_job_check(job_request(@"a_1-B"), &error), "job: letters, digits, - and _");
+    check(!termios_job_check(job_request(nil), &error) && error.code == TermiosRunErrorInvalid &&
+            [error.localizedDescription containsString:@"template"], "job: a template is required");
+    check(!termios_job_check(job_request(@"-x"), &error), "job: a name cannot start with -");
+    check(!termios_job_check(job_request(@"../x"), &error), "job: a name is never a path");
+    check(!termios_job_check(job_request(@"a b"), &error), "job: no spaces");
+    check(!termios_job_check(job_request(@"x\n"), &error), "job: no line break at the end");
+    check(!termios_job_check(job_request([@"" stringByPaddingToLength:41 withString:@"a" startingAtIndex:0]), &error) &&
+            termios_job_check(job_request([@"" stringByPaddingToLength:40 withString:@"a" startingAtIndex:0]), &error),
+            "job: at most 40 characters");
+    TermiosJobRequest *request = job_request(@"t");
+    request.idempotencyKey = @"app.charger-tests.2026-11-30";
+    check(termios_job_check(request, &error), "job: an idempotency key");
+    request.idempotencyKey = @"has space";
+    check(!termios_job_check(request, &error) && [error.localizedDescription containsString:@"idempotency"],
+            "job: an invalid key is refused");
+    request.idempotencyKey = nil;
+    request.input = @"a\0b";
+    check(!termios_job_check(request, &error), "job: NUL in the input");
+    request.input = [@"" stringByPaddingToLength:TERMIOS_JOB_INPUT_LIMIT + 1 withString:@"x" startingAtIndex:0];
+    check(!termios_job_check(request, &error), "job: input over 60 KiB");
+    request.input = @"text with \"quotes\", é and a\nline break";
+    request.notify = (TermiosJobNotify) 7;
+    check(!termios_job_check(request, &error), "job: an unknown notify value");
+    request.notify = TermiosJobNotifyFailure;
+    check(termios_job_check(request, &error), "job: input with quotes and line breaks");
+
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:1796072645]; // 2026-11-30T21:04:05Z
+    NSString *jobID = termios_job_id(date, 0x3f2a9c1d);
+    check([jobID isEqualToString:@"app-20261130T210405Z-3f2a9c1d"], "job: the ID format of the contract");
+    check([termios_job_id(date, 0x1) hasSuffix:@"-00000001"], "job: eight hexadecimal digits");
+
+    request.idempotencyKey = @"k1";
+    NSData *content = termios_job_content(request, jobID, date);
+    NSDictionary *job = content != nil ? [NSJSONSerialization JSONObjectWithData:content options:0 error:nil] : nil;
+    NSSet *keys = [NSSet setWithArray:@[@"format", @"id", @"source", @"template", @"origin", @"input",
+            @"idempotency_key", @"notify", @"created"]];
+    check([[NSSet setWithArray:job.allKeys] isEqualToSet:keys], "job content: exactly the contract's fields");
+    check([job[@"format"] isEqual:@"termios-job/1"] && [job[@"id"] isEqual:jobID] && [job[@"source"] isEqual:@"app"] &&
+            [job[@"template"] isEqual:@"t"] && [job[@"notify"] isEqual:@"failure"] &&
+            [job[@"created"] isEqual:@"2026-11-30T21:04:05Z"] && [job[@"origin"] isEqual:@"intent:Queue Job"] &&
+            [job[@"input"] isEqual:request.input] && [job[@"idempotency_key"] isEqual:@"k1"],
+            "job content: values");
+    check(job[@"argv"] == nil && job[@"script"] == nil && job[@"cwd"] == nil, "job content: never a command");
+    TermiosJobRequest *plain = job_request(@"t");
+    plain.origin = @"shortcut:a\x1b[31mb\u202e";
+    job = [NSJSONSerialization JSONObjectWithData:termios_job_content(plain, jobID, date) options:0 error:nil];
+    check(job[@"input"] == nil && job[@"idempotency_key"] == nil && [job[@"notify"] isEqual:@"never"],
+            "job content: empty parameters are left out");
+    check([job[@"origin"] isEqual:@"shortcut:a?[31mb?"], "job content: control characters in origin are replaced");
+    plain.input = [@"" stringByPaddingToLength:TERMIOS_JOB_INPUT_LIMIT withString:@"\x01" startingAtIndex:0];
+    check(termios_job_content(plain, jobID, date) == nil, "job content: refused above 64 KiB once escaped");
+
+    NSData *(^json)(NSString *) = ^NSData *(NSString *text) {
+        return [text dataUsingEncoding:NSUTF8StringEncoding];
+    };
+    NSDictionary *pointer = termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": 42, "
+            "\"uid\": 0, \"spool\": \"/root/.termios/spool\", \"wake\": \"/root/.termios/spool/wake\", "
+            "\"watch\": \"fifo\"}"));
+    check([pointer[@"pid"] isEqual:@42] && [pointer[@"uid"] isEqual:@0] &&
+            [pointer[@"spool"] isEqual:@"/root/.termios/spool"] && [pointer[@"wake"] isEqual:@"/root/.termios/spool/wake"],
+            "pointer: the daemon's status record");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/2\", \"pid\": 42, \"uid\": 0, "
+            "\"spool\": \"/s\", \"wake\": \"/s/wake\"}")) == nil, "pointer: another format");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": \"42\", \"uid\": 0, "
+            "\"spool\": \"/s\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a pid that is not a number");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": 4.5, \"uid\": 0, "
+            "\"spool\": \"/s\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a fractional pid");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": true, \"uid\": 0, "
+            "\"spool\": \"/s\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a boolean pid");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": 42, \"uid\": 0, "
+            "\"spool\": \"spool\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a relative spool");
+    check(termios_job_pointer(json(@"[1]")) == nil && termios_job_pointer(nil) == nil &&
+            termios_job_pointer(json(@"{")) == nil, "pointer: not a record");
+
+    check([termios_job_queued_message(jobID, YES) isEqualToString:@"Queued as app-20261130T210405Z-3f2a9c1d."],
+            "queued: the message names the job");
+    check([termios_job_queued_message(jobID, NO) containsString:@"waits"], "queued: says when it waits for the daemon");
+    NSError *off = termios_job_denied_error(NO), *safe = termios_job_denied_error(YES);
+    check(off.code == TermiosRunErrorNotAllowed && [off.localizedDescription containsString:
+            @"Allow Shortcuts to queue jobs"], "queue gate: the error names the switch");
+    check([safe.localizedDescription containsString:@"safe mode"], "queue gate: safe mode has its own error");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     @autoreleasepool {
         test_shortcut_command();
         test_run_requests();
+        test_queue_job();
         test_output_collector();
         test_options();
         test_long_options();

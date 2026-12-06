@@ -68,6 +68,7 @@ defaults:
 | `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
 | `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
 | `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
+| `shortcuts.run`, `shortcuts.jobs` | off | The Shortcuts actions that run Linux commands, and Queue Job, which queues a job for `termios jobd` ([Shortcuts](../SHORTCUTS.md)). |
 
 The full table, with rate limits, is in the
 [reference](../GUEST_POLICY.md#capabilities). Raising a capability to

@@ -339,3 +339,150 @@ struct OpenTerminalIntent: AppIntent {
         return .result()
     }
 }
+
+// Queue Job: writes a job for termios jobd naming a template the user defined
+// in Linux, and returns the job's ID without waiting for it
+// (docs/JOB_SPOOL.md, section "App-side contract").
+@available(iOS 16.0, *)
+enum JobNotifyOption: String, AppEnum {
+    case never
+    case failure
+    case always
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Notify"
+    static var caseDisplayRepresentations: [JobNotifyOption: DisplayRepresentation] = [
+        .never: "Never",
+        .failure: "On Failure",
+        .always: "Always",
+    ]
+
+    var value: TermiosJobNotify {
+        switch self {
+        case .never: return .never
+        case .failure: return .failure
+        case .always: return .always
+        }
+    }
+}
+
+// The result of Queue Job. Passed on as text, it is the job's ID.
+@available(iOS 16.0, *)
+struct QueuedJobEntity: AppEntity {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Queued Job"
+    static var defaultQuery = QueuedJobQuery()
+
+    var id: String
+
+    @Property(title: "Job ID")
+    var jobID: String
+
+    @Property(title: "Waiting for termios jobd")
+    var waitingForDaemon: Bool
+
+    @Property(title: "Message")
+    var message: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(jobID)", subtitle: "\(message)")
+    }
+
+    init(_ queued: TermiosJobQueued) {
+        id = queued.jobID
+        jobID = queued.jobID
+        waitingForDaemon = !queued.daemonRunning
+        message = queued.message
+    }
+}
+
+@available(iOS 16.0, *)
+final class QueuedJobStore {
+    static let shared = QueuedJobStore()
+    private let lock = NSLock()
+    private var jobs: [QueuedJobEntity] = []
+
+    func add(_ job: QueuedJobEntity) {
+        lock.lock()
+        jobs.append(job)
+        if jobs.count > 8 {
+            jobs.removeFirst(jobs.count - 8)
+        }
+        lock.unlock()
+    }
+
+    func find(_ identifiers: [String]) -> [QueuedJobEntity] {
+        lock.lock()
+        defer { lock.unlock() }
+        return jobs.filter { identifiers.contains($0.id) }
+    }
+}
+
+@available(iOS 16.0, *)
+struct QueuedJobQuery: EntityQuery {
+    func entities(for identifiers: [String]) async throws -> [QueuedJobEntity] {
+        QueuedJobStore.shared.find(identifiers)
+    }
+}
+
+@available(iOS 16.0, *)
+struct QueueJobIntent: AppIntent {
+    static var title: LocalizedStringResource = "Queue Job"
+    static var description = IntentDescription(
+        """
+        Queues a job for termios jobd in Termios without opening it, and passes on the job's ID. The job \
+        runs a template defined in Linux with termios job template add; the action cannot carry a command. \
+        It runs while Linux runs, also after this action has ended; if termios jobd is not running, it waits \
+        until it starts. Needs \"Allow Shortcuts to queue jobs\" in Termios: Settings > Permissions.
+        """,
+        categoryName: "Linux")
+    static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @Parameter(title: "Template", description: "The name of a job template in Linux, as termios job template list shows it.",
+               inputOptions: String.IntentInputOptions(capitalizationType: .none, autocorrect: false,
+                                                       smartQuotes: false, smartDashes: false))
+    var templateName: String
+
+    @Parameter(title: "Input", description: "Text given to the job, in the file named by TERMIOS_JOB_INPUT and as its standard input unless the template sets one.",
+               inputOptions: String.IntentInputOptions(capitalizationType: .none, multiline: true,
+                                                       autocorrect: false, smartQuotes: false, smartDashes: false))
+    var input: String?
+
+    @Parameter(title: "Idempotency Key",
+               description: "A job with the same key as one queued in the last 24 hours is not run again; derive it from the trigger and the date.",
+               inputOptions: String.IntentInputOptions(capitalizationType: .none, autocorrect: false,
+                                                       smartQuotes: false, smartDashes: false))
+    var idempotencyKey: String?
+
+    @Parameter(title: "Notify", description: "When to post a notification as the job ends.", default: .never)
+    var notify: JobNotifyOption
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Queue the job \(\.$templateName) in Linux") {
+            \.$input
+            \.$idempotencyKey
+            \.$notify
+        }
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<QueuedJobEntity> {
+        let request = TermiosJobRequest()
+        request.startTime = ProcessInfo.processInfo.systemUptime
+        request.templateName = templateName
+        request.input = input
+        request.idempotencyKey = idempotencyKey
+        request.notify = notify.value
+        let queued: TermiosJobQueued = try await withCheckedThrowingContinuation { continuation in
+            TermiosShortcutRunner.queueJob(request) { queued, error in
+                if let queued = queued {
+                    continuation.resume(returning: queued)
+                } else {
+                    continuation.resume(throwing: TermiosIntentError(
+                        message: error?.localizedDescription ?? "The job could not be queued."))
+                }
+            }
+        }
+        let entity = QueuedJobEntity(queued)
+        QueuedJobStore.shared.add(entity)
+        return .result(value: entity)
+    }
+}

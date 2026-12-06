@@ -141,6 +141,40 @@ class Service(SpoolTest):
         with open(profile) as f:
             self.assertEqual(f.read(), "export EDITOR=vi\n")
 
+    def test_enable_adds_the_boot_line_until_the_last_is_disabled(self):
+        inittab = os.path.join(self.dir, "inittab")
+        with open(inittab, "w") as f:
+            f.write("::sysinit:/sbin/openrc sysinit\n::wait:/sbin/openrc default\n")
+        self.svc("add", "first", "--", "sleep", "300")
+        self.svc("add", "second", "--", "sleep", "300")
+        self.assertIn("when Linux starts", self.svc("enable", "first"))
+        self.svc("enable", "first")
+        self.svc("enable", "second")
+        lines = read_text(inittab).splitlines()
+        boot = [l for l in lines if l.startswith("::once:")]
+        self.assertEqual(len(boot), 1, lines)
+        self.assertEqual(boot[0], "::once:%s _boot %s %s" % (SERVICE, os.path.join(self.dir, "services"), self.dir))
+        self.assertIn("started when Linux starts", self.svc("hook", "status"))
+        self.svc("disable", "first")
+        self.assertIn(boot[0], read_text(inittab).splitlines())
+        # What init runs at the next start: HOME=/ and nothing else set.
+        env = {"PATH": self.env["PATH"], "HOME": "/", "TERMIOS_SERVICE_SHELL": SH}
+        args = boot[0][len("::once:"):].split()
+        p = subprocess.run([SH] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=scaled(120))
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.wait_until(lambda: self.pid_of("second") is not None, scaled(30), "the boot line did not start second")
+        self.svc("status", "second")
+        self.svc("status", "first", expect=3)
+        self.svc("disable", "second")
+        self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n::wait:/sbin/openrc default\n")
+        self.assertIn("not started when Linux starts", self.svc("hook", "status", expect=None))
+
+    def test_enable_without_a_writable_inittab(self):
+        self.env["TERMIOS_SERVICE_INITTAB"] = os.path.join(self.dir, "missing", "inittab")
+        self.svc("add", "daemon", "--", "sleep", "300")
+        self.assertIn("not writable", self.svc("enable", "daemon"))
+        self.svc("disable", "daemon", expect=0)
+
     def test_concurrent_autostart_starts_once(self):
         self.svc("add", "single", "--", "sleep", "300")
         self.svc("enable", "single")
@@ -204,6 +238,63 @@ class Service(SpoolTest):
         self.assertLess(time.monotonic() - began, scaled(20), "start waited for a stale lock")
         self.assertNotEqual(self.pid_of("crashy"), spid)
         self.svc("stop", "crashy")
+
+    def path_without_flock(self):
+        """A PATH directory with every program of PATH except flock."""
+        nolock = os.path.join(self.dir, "noflock")
+        os.mkdir(nolock)
+        for d in reversed(self.env.get("PATH", "/usr/bin:/bin").split(":")):
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                if n != "flock" and not n.startswith("."):
+                    link = os.path.join(nolock, n)
+                    if os.path.lexists(link):
+                        os.unlink(link)
+                    os.symlink(os.path.join(d, n), link)
+        return nolock
+
+    def jobd_pids(self):
+        """Process IDs of termios jobd running on this test's spool."""
+        found = []
+        for name in os.listdir("/proc"):
+            if name.isdigit() and not gone(int(name)):
+                try:
+                    with open("/proc/%s/cmdline" % name, "rb") as f:
+                        cmd = f.read().split(b"\0")
+                except OSError:
+                    continue
+                if any(a.endswith(b"termios-jobd") for a in cmd) and self.spool.encode() in cmd:
+                    found.append(int(name))
+        return found
+
+    def concurrent_starts(self, env):
+        from helpers import JOBD, PY
+        self.svc("add", "jobd", "--", PY, "-I", JOBD, "--spool", self.spool)
+        starts = [subprocess.Popen([SH, SERVICE, "start", "jobd"], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL) for _ in range(2)]
+        for p in starts:
+            self.assertEqual(p.wait(scaled(120)), 0)
+        self.wait_until(lambda: self.status_file() is not None, scaled(30), "termios jobd did not start")
+        time.sleep(scaled(3))
+        self.assertEqual(len(self.jobd_pids()), 1, "two starts close together left %d daemons" % len(self.jobd_pids()))
+        self.assertEqual(read_text(os.path.join(self.sdir("jobd"), "log")).count("jobd starting"), 1)
+        self.svc("stop", "jobd")
+        self.wait_until(lambda: not self.jobd_pids(), scaled(30), "termios jobd did not stop")
+
+    def test_concurrent_starts_leave_one_daemon(self):
+        self.concurrent_starts(self.env)
+
+    def test_concurrent_starts_without_flock(self):
+        env = dict(self.env, PATH=self.path_without_flock())
+        # A lock directory left by a starter that is gone: both starters see
+        # it stale, only one may remove it and start the service.
+        os.makedirs(os.path.join(self.sdir("jobd"), "lock"))
+        with open(os.path.join(self.sdir("jobd"), "lock", "pid"), "w") as f:
+            f.write("999999\n")
+        self.concurrent_starts(env)
 
     def test_manages_the_job_daemon(self):
         from helpers import JOBD, PY

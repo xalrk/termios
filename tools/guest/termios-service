@@ -18,18 +18,21 @@ usage: termios service COMMAND [NAME] [OPTIONS]
   remove NAME                                  stop it and delete its definition
   start NAME | stop NAME | restart NAME
   status [NAME]                                exit 0 running, 3 stopped
-  enable NAME | disable NAME                   start it when a session opens
+  enable NAME | disable NAME                   start it when Linux starts and when a session opens
   list                                         every service and its state
   logs NAME [-f]                               print (or follow) its log
   autostart                                    start every enabled service (from the profile)
   hook install | hook remove | hook status     the profile line that runs autostart
 
 Services live in ~/.termios/services/NAME/ (TERMIOS_SERVICE_DIR overrides).
+While a service is enabled, /etc/inittab has a line that runs autostart when
+Linux starts; disabling the last one removes it.
 Exit status: 0 success, 1 failure, 2 usage error, 3 not running, 4 no such service.
 EOF
 }
 
 base=${TERMIOS_SERVICE_DIR:-${HOME:-/root}/.termios/services}
+inittab=${TERMIOS_SERVICE_INITTAB:-/etc/inittab}
 shell=${TERMIOS_SERVICE_SHELL:-/bin/sh}
 nl='
 '
@@ -149,6 +152,10 @@ supervise() {
     if have_flock; then
         exec 9>>"$dir/run.lock"
         flock -n 9 || exit 0
+    elif supervisor_pid "$name" && [ "$pid" != $$ ]; then
+        # Without flock(1) the starter's lock directory serialises starts up
+        # to the moment the supervisor has written its pid file.
+        exit 0
     fi
     load_conf
     echo $$ >"$dir/supervisor.pid.tmp" && mv -f "$dir/supervisor.pid.tmp" "$dir/supervisor.pid"
@@ -226,22 +233,53 @@ supervise() {
 
 have_flock() { command -v flock >/dev/null 2>&1; }
 
+# Seconds since the file was last modified, or nothing.
+age() {
+    m=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    is_uint "$m" || return 1
+    echo $(($(now) - m))
+}
+
+# The lock directory $dir/lock is left behind by a starter that is gone: its
+# pid file names a process that has exited, or it never got a pid file and
+# is older than a start can take.
+lock_stale() {
+    if read_pid "$dir/lock/pid"; then
+        kill -0 "$pid" 2>/dev/null || return 0
+        # Process IDs are reused after the app restarts.
+        [ -r "/proc/$pid/cmdline" ] || return 1
+        case $(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null) in
+            *termios-service*) return 1 ;;
+        esac
+        return 0
+    fi
+    a=$(age "$dir/lock") || return 1
+    [ "$a" -gt 60 ]
+}
+
 # Without flock(1) only: a lock directory around starting the supervisor.
+# mkdir is the atomic claim. Removing a stale lock is a check and an action,
+# so it is done only while holding a second lock directory (lock.break): two
+# starters that both see the same stale lock cannot both remove it, and
+# neither can remove the lock that the other has just taken. A live holder is
+# never broken; the start gives up after 120 seconds instead.
 take_lock() {
     i=0
     while ! mkdir "$dir/lock" 2>/dev/null; do
-        if read_pid "$dir/lock/pid" && ! kill -0 "$pid" 2>/dev/null; then
-            rm -rf "$dir/lock"
-            continue
+        if lock_stale; then
+            if mkdir "$dir/lock.break" 2>/dev/null; then
+                lock_stale && rm -rf "$dir/lock"
+                rmdir "$dir/lock.break"
+                continue
+            fi
+            # A breaker that died between its two mkdirs leaves lock.break.
+            a=$(age "$dir/lock.break") && [ "$a" -gt 10 ] && rmdir "$dir/lock.break" 2>/dev/null
         fi
         i=$((i + 1))
-        [ "$i" -ge 50 ] && {
-            rm -rf "$dir/lock"
-            continue
-        }
+        [ "$i" -ge 120 ] && die 1 "another start of $name has held $dir/lock for 120 s"
         sleep 1
     done
-    echo $$ >"$dir/lock/pid"
+    echo $$ >"$dir/lock/pid.tmp" && mv -f "$dir/lock/pid.tmp" "$dir/lock/pid"
 }
 
 drop_lock() { rm -rf "$dir/lock"; }
@@ -271,9 +309,13 @@ cmd_start() {
     else
         "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
     fi
+    spawned=$!
     # A shell under the guest's interpreter can take seconds to start.
+    # Without flock(1) the lock is held until the new supervisor has written
+    # its pid file or has exited, however long that takes, so that no other
+    # starter can start a second one meanwhile.
     deadline=$(($(now) + 30))
-    while [ "$(now)" -le "$deadline" ]; do
+    while [ "$(now)" -le "$deadline" ] || { ! have_flock && kill -0 "$spawned" 2>/dev/null; }; do
         supervisor_pid "$name" && break
         sleep 0.1 2>/dev/null || sleep 1
     done
@@ -394,7 +436,7 @@ cmd_add() {
                 shift 2
                 ;;
             --backoff-min | --backoff-max | --stop-timeout | --log-max)
-                [ $# -ge 2 ] && is_uint "$2" || die 2 "$1 needs a whole number"
+                if [ $# -lt 2 ] || ! is_uint "$2"; then die 2 "$1 needs a whole number"; fi
                 case $1 in
                     --backoff-min) backoff_min=$2 ;;
                     --backoff-max) backoff_max=$2 ;;
@@ -435,8 +477,9 @@ cmd_add() {
         say "stop_timeout=$stop_timeout"
         say "log_max=$log_max"
     } >"$dir/conf.tmp"
-    mv -f "$dir/argv.tmp" "$dir/argv" && mv -f "$dir/env.tmp" "$dir/env" && mv -f "$dir/conf.tmp" "$dir/conf" ||
+    if ! { mv -f "$dir/argv.tmp" "$dir/argv" && mv -f "$dir/env.tmp" "$dir/env" && mv -f "$dir/conf.tmp" "$dir/conf"; }; then
         die 1 "cannot write the definition of $name"
+    fi
     say "$name defined"
 }
 
@@ -493,6 +536,11 @@ cmd_hook() {
             say "hook removed from $target"
             ;;
         status)
+            if [ -f "$inittab" ] && grep -Fqx -- "$(boot_line)" "$inittab"; then
+                say "started when Linux starts, from $inittab"
+            else
+                say "not started when Linux starts (no line in $inittab)"
+            fi
             if [ -f "$target" ] && grep -q '^# >>> termios-service >>>$' "$target"; then
                 say "hook installed in $target"
                 return 0
@@ -504,24 +552,81 @@ cmd_hook() {
     esac
 }
 
+# The line in /etc/inittab that starts the enabled services of this
+# services directory when Linux starts, as termios keep's warm start does.
+# BusyBox init sets HOME=/, so the line names the directory and the home.
+boot_comment='# termios service: start the enabled services (termios service disable removes this with the last one)'
+
+boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
+
+# boot_entry on|off. Returns 1 when /etc/inittab cannot be changed, 2 when a
+# path holds characters that init would split or interpret.
+boot_entry() {
+    for p in "$self" "$base" "${HOME:-/root}"; do
+        case $p in /*) ;; *) return 2 ;; esac
+        case $p in *[!A-Za-z0-9/._-]*) return 2 ;; esac
+    done
+    line=$(boot_line)
+    have=0
+    [ -f "$inittab" ] && grep -Fqx -- "$line" "$inittab" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    tmp=$inittab.termios-service.$$
+    if [ "$1" = on ]; then
+        { [ -f "$inittab" ] && cat "$inittab"
+          printf '%s\n%s\n' "$boot_comment" "$line"
+        } >"$tmp" 2>/dev/null
+    else
+        grep -Fvx -e "$line" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
+        found=$?
+        [ "$found" -le 1 ]
+    fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$inittab" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+any_enabled() {
+    for d in "$base"/*/; do
+        [ -f "$d/argv" ] && [ -f "$d/enabled" ] && return 0
+    done
+    return 1
+}
+
 cmd_enable() {
     need_service "$@"
     : >"$dir/enabled"
     cmd_hook install >/dev/null
-    say "$1 enabled (started when a session opens)"
+    boot_entry on
+    case $? in
+        0) say "$1 enabled (started when Linux starts and when a session opens)" ;;
+        2) say "$1 enabled (started when a session opens; a path holds characters $inittab cannot hold)" ;;
+        *) say "$1 enabled (started when a session opens; $inittab is not writable, so not when Linux starts)" ;;
+    esac
 }
 
 cmd_disable() {
     need_service "$@"
     rm -f "$dir/enabled"
+    any_enabled || boot_entry off || err "cannot remove the line from $inittab"
     say "$1 disabled"
+}
+
+# From /etc/inittab when Linux starts: autostart for a services directory.
+cmd_boot() {
+    [ $# -eq 2 ] || die 2 "usage: termios service _boot DIR HOME"
+    base=$1
+    HOME=$2
+    TERMIOS_SERVICE_DIR=$base
+    export HOME TERMIOS_SERVICE_DIR
+    cd / || exit 1
+    cmd_autostart
 }
 
 cmd_autostart() {
     [ -d "$base" ] || return 0
     rc=0
     for d in "$base"/*/; do
-        [ -f "$d/argv" ] && [ -f "$d/enabled" ] || continue
+        if [ ! -f "$d/argv" ] || [ ! -f "$d/enabled" ]; then continue; fi
         n=${d%/}
         n=${n##*/}
         supervisor_pid "$n" && continue
@@ -547,6 +652,7 @@ case $command in
     disable) cmd_disable "$@" ;;
     logs) cmd_logs "$@" ;;
     autostart) cmd_autostart ;;
+    _boot) cmd_boot "$@" ;;
     hook) cmd_hook "$@" ;;
     *) err "unknown command $command"; usage >&2; exit 2 ;;
 esac
