@@ -87,6 +87,12 @@ static void test_states(void) {
     CHECK(native_turn_abandoned_ms(&turn, 901) == -1 && native_turn_free_for(&turn, &b, 901));
     CHECK(START(&turn, &b, 1000) && native_turn_abandoned_ms(&turn, 1000) == -1);
     native_turn_end(&turn, gen);
+    // Exec's path setup between accepting and starting can take seconds:
+    // the reservation is still in force after five.
+    CHECK(native_turn_reserve(&turn, &a, 2000));
+    CHECK(!native_turn_reserve(&turn, &b, 7000) && !START(&turn, &b, 7000));
+    CHECK(START(&turn, &a, 7000));
+    native_turn_end(&turn, gen);
 }
 
 // --- The model: run_lock, run_cond and wait_for_turn as in the app ---
@@ -397,6 +403,36 @@ static void test_declined(void) {
     CHECK(!turn.running && turn.reserved_by == NULL);
 }
 
+// A command whose exec takes a few seconds to set up its path arguments
+// keeps the turn it was accepted with: a command accepted meanwhile waits for
+// that run, and neither ends up without a way to run.
+static atomic_bool slow_started;
+
+static void *slow_setup(void *arg) {
+    (void) arg;
+    int task = 0;
+    CHECK(accept(&task));
+    usleep(2500000); // longer than a lease of the old length
+    CHECK(start(&task));
+    atomic_store(&slow_started, true);
+    usleep(100000);
+    end();
+    return NULL;
+}
+
+static void test_slow_setup(void) {
+    pthread_t slow;
+    atomic_store(&slow_started, false);
+    CHECK(pthread_create(&slow, NULL, slow_setup, NULL) == 0);
+    usleep(100000);
+    int next = 0;
+    CHECK(accept(&next) && atomic_load(&slow_started));
+    CHECK(start(&next));
+    end();
+    pthread_join(slow, NULL);
+    CHECK(!turn.running && turn.reserved_by == NULL);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
@@ -405,6 +441,7 @@ int main(void) {
     test_entry_never_returns();
     test_abandoned();
     test_declined();
+    test_slow_setup();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;

@@ -10,7 +10,11 @@
 // for the first, which waits for its input. An exec that fails after the
 // first step never starts its run: it gives the reservation back
 // (native_turn_unreserve), and a reservation lapses after
-// NATIVE_TURN_LEASE_MS in any case.
+// NATIVE_TURN_LEASE_MS in any case. Between the two steps exec resolves every
+// path argument with host calls, which in a mounted folder of a file provider
+// can take seconds: the lease is long enough for that, since every failure
+// after the first step gives the reservation back at once and the lease is
+// only the backstop.
 //
 // A run keeps the turn after it has ended until its entry thread has been
 // joined (the thread still executes the image, which the next run's
@@ -34,7 +38,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define NATIVE_TURN_LEASE_MS 2000
+#define NATIVE_TURN_LEASE_MS 10000
 
 struct native_turn {
     bool running;             // a run owns the turn, until its thread has been joined
