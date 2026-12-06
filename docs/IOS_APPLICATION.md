@@ -149,11 +149,9 @@ Darwin builds can also map a guest command to a host executable through the `-n 
 
 ## Fastlane status
 
-`fastlane/Fastfile` is inherited from upstream iSH. Its `build` lane selects scheme `iSH`, and `upload_build` publishes to upstream identifiers and `ish-app/ish`. Those lanes do not target the `iSH-ARM64` schemes without modification.
+The Fastlane lanes and configuration inherited from upstream iSH were removed, with the `Gemfile` that pinned their Ruby dependencies: they built scheme `iSH` and published to upstream's identifiers and repository, and nothing in this fork ran them. Builds come from the `IPA build` workflow (`.github/workflows/unsigned-ipa.yml`).
 
-Do not use the inherited upload lane for this fork until its scheme, bundle identifiers, signing repository, TestFlight groups and GitHub repository are changed and reviewed. The generated `fastlane/README.md` only lists lane names; it is not a release runbook for `ios-linuxkit`.
-
-The `Gemfile` and `Gemfile.lock` that pinned Fastlane's Ruby dependencies were removed: nothing in this fork runs them, and their pinned versions had known vulnerabilities. Recreate them with current versions before using any lane.
+`fastlane/SnapshotHelper.swift` remains because the inherited `iSHUITests` target compiles it for its screenshot test (`app/UITests/Screenshots.m`). No shared scheme or workflow builds that target.
 
 ## Device checks
 
