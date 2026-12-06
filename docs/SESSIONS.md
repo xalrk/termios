@@ -131,7 +131,10 @@ itself. Before the app or the command shows them, and in the JSON report:
 - a question opens under the app's title "Question from a Program", with
   its text after "A Linux program asks:", and a reply is typed into a
   field titled "Reply to the Program", so a program cannot pass its
-  question off as one from the app or the system.
+  question off as one from the app or the system;
+- undecodable bytes in what a tool prints, and JSON escapes of lone
+  surrogates (as Python writes for a file name that is not UTF-8), become
+  U+FFFD; the rest of the list is still read.
 
 The screen reads the report back from the guest with the same checks, as a
 guest program could replace any of the tools it runs.
