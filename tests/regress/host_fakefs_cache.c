@@ -13,6 +13,7 @@
 //      ended. Run on one connection and across two.
 // With "bench" as the first argument it also times cached and uncached reads.
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,8 +179,10 @@ static void apply_op(struct fakefs_db *db, const struct op *op) {
             break;
         case 4:
             // A directory rename moves everything beneath it. Renaming a
-            // path into itself is refused by the VFS above.
-            if (strncmp(op->b, op->a, strlen(op->a)) != 0)
+            // path into itself is refused by the VFS above. Moving to a
+            // shallower or equal depth keeps every path within three
+            // components, so the tree stays small.
+            if (strncmp(op->b, op->a, strlen(op->a)) != 0 && strlen(op->b) <= strlen(op->a))
                 path_rename(db, op->a, op->b);
             break;
         case 5: {
@@ -318,6 +321,8 @@ static void *race_writer(void *arg) {
         inode_write_stat(r->writer, r->inode, &s);
         db_commit(r->writer);
         atomic_store(&r->done, i);
+        // Let the reader in: the lock does not queue its waiters.
+        sched_yield();
     }
     atomic_store(&r->stop, true);
     return NULL;
