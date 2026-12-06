@@ -71,7 +71,10 @@ also counts as edited. Developer mode never follows a link or reads a large
 file when it compares.
 
 Restoring at the next launch covers every edited file, including one edited
-before developer mode was turned on.
+before developer mode was turned on. A file that cannot be restored (a
+directory in its place, for example) is tried again at the next launches,
+three in all; then the line on the terminal screen names it and it is left
+alone.
 
 ### Commands
 

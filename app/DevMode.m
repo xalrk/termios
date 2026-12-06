@@ -90,6 +90,11 @@ static NSString *const was_on_key = @"Termios Developer Mode Was On";
 // SHA-256 digests: a file that still has that content is an older version,
 // not an edit.
 static NSString *const installed_key = @"Termios Developer Mode Installed";
+// Launches in a row whose restore left a file as it was (a guest directory
+// where the file was, say). After DEV_RESTORE_ATTEMPTS of them the app stops
+// trying and says which files it left.
+static NSString *const restore_attempts_key = @"Termios Developer Mode Restore Attempts";
+#define DEV_RESTORE_ATTEMPTS 3
 
 #define DEV_FILE_LIMIT ((size_t) 4 << 20)
 #define DEV_PAGE_FILE_LIMIT ((size_t) 16 << 20)
@@ -191,6 +196,7 @@ void dev_mode_set(BOOL on) {
     [defaults() setBool:on forKey:setting_key];
     if (on) {
         [defaults() setBool:YES forKey:was_on_key];
+        [defaults() removeObjectForKey:restore_attempts_key];
     } else {
         [defaults() setBool:NO forKey:frontend_key];
         reload_pages();
@@ -452,6 +458,7 @@ static bool run_overlay(enum dev_edits_policy policy) {
     }
     bool newer = installed < version;
     unsigned kept = 0, restored = 0, failed = 0;
+    NSMutableArray<NSString *> *unrestored = [NSMutableArray array];
     if (dev_launch_needs_pass(policy, newer)) {
         for (DevTrackedFile *file in overlay_files(manifest)) {
             NSData *data = [NSData dataWithContentsOfURL:[bundle.bundleURL URLByAppendingPathComponent:file.bundlePath]];
@@ -474,6 +481,7 @@ static bool run_overlay(enum dev_edits_policy policy) {
                     int err = put_guest_file(file.path.UTF8String, data, file.mode);
                     if (err < 0) {
                         failed++;
+                        [unrestored addObject:file.path];
                         NSLog(@"[RootfsPatch] FAIL %@ (error %d)", file.path, err);
                         break;
                     }
@@ -502,10 +510,12 @@ static bool run_overlay(enum dev_edits_policy policy) {
         if (action == DEV_ACTION_KEEP) {
             kept++;
         } else if (action == DEV_ACTION_RESTORE) {
-            if (state == DEV_FILE_MISSING || put_guest_file(managed_paths[i], data, 0755) == 0)
+            if (state == DEV_FILE_MISSING || put_guest_file(managed_paths[i], data, 0755) == 0) {
                 restored++;
-            else
+            } else {
                 failed++;
+                [unrestored addObject:@(managed_paths[i])];
+            }
         }
     }
     NSLog(@"[RootfsPatch] developer mode: v%d (installed v%d), %u kept, %u restored, %u failed", version, installed,
@@ -513,14 +523,26 @@ static bool run_overlay(enum dev_edits_policy policy) {
     if (policy == DEV_EDITS_KEEP && kept > 0 && newer)
         set_notice([NSString stringWithFormat:@"Developer mode kept %u edited Termios file%s over the new bundled "
                 "copies; termios dev status lists them.", kept, kept == 1 ? "" : "s"]);
-    if (policy == DEV_EDITS_RESTORE && restored + failed > 0)
+    bool give_up = false;
+    if (policy == DEV_EDITS_RESTORE && failed > 0) {
+        NSInteger attempts = [defaults() integerForKey:restore_attempts_key] + 1;
+        give_up = attempts >= DEV_RESTORE_ATTEMPTS;
+        [defaults() setInteger:attempts forKey:restore_attempts_key];
+    }
+    if (give_up)
+        set_notice([NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s could not be restored "
+                "in %d launches and %s now left alone: %@. Remove what is there; the app writes its copy again with "
+                "a later update.", failed, failed == 1 ? "" : "s", DEV_RESTORE_ATTEMPTS, failed == 1 ? "is" : "are",
+                [unrestored componentsJoinedByString:@", "]]);
+    else if (policy == DEV_EDITS_RESTORE && restored + failed > 0)
         set_notice(failed == 0 ?
                 [NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s restored to the "
                     "bundled cop%s.", restored, restored == 1 ? " was" : "s were", restored == 1 ? "y" : "ies"] :
                 [NSString stringWithFormat:@"Developer mode is off: %u edited Termios file%s restored, %u could not "
                     "be; they are tried again at the next launch.", restored, restored == 1 ? " was" : "s were", failed]);
-    if (dev_launch_clears_was_on(policy, failed)) {
+    if (dev_launch_clears_was_on(policy, failed) || give_up) {
         [defaults() setBool:NO forKey:was_on_key];
+        [defaults() removeObjectForKey:restore_attempts_key];
         @synchronized (records_lock()) {
             [defaults() removeObjectForKey:installed_key];
         }
