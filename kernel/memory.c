@@ -869,6 +869,69 @@ static uintptr_t host_page_of(struct pt_entry *entry) {
     return ((uintptr_t) entry->data->data + entry->offset) & ~(uintptr_t) (real_page_size - 1);
 }
 
+// --- Host protection of pages without access ---
+//
+// mprotect(PROT_NONE) takes the host page's access away too, so that
+// translated code, which checks guest write permission but reads through any
+// mapped page, faults on the host; the fault becomes SIGSEGV (handle_interrupt,
+// SEGV_ACCERR). Only where nothing else can see the host page: every guest
+// page on it is a private anonymous page of this address space (not shared,
+// not copy-on-write after a fork, no file) and has no access. A host page
+// larger than a guest page (16 KiB host pages) that also holds an accessible
+// guest page keeps its access, and translated code can still read the
+// guest PROT_NONE pages on it, as before.
+
+static bool host_protectable(const struct pt_entry *entry) {
+    return entry != NULL && (entry->flags & (P_ANONYMOUS | P_COW | P_SHARED)) == P_ANONYMOUS &&
+        entry->data->fd == NULL && entry->data->data != vdso_data;
+}
+
+// Whether every guest page on the host page under page is protectable and
+// without access. Offsets of the backing mapped at no guest page (unmapped
+// since) are unreachable; one inside a reservation may be mapped later.
+static bool host_page_no_access(struct mem *mem, page_t page) {
+    struct pt_entry *entry = mem_pt(mem, page);
+    if (!host_protectable(entry) || (entry->flags & P_RWX) || real_page_size < PAGE_SIZE)
+        return false;
+    struct data *data = entry->data;
+    size_t first = entry->offset & ~(size_t) (real_page_size - 1);
+    for (size_t offset = first; offset < first + real_page_size && offset < data->size; offset += PAGE_SIZE) {
+        if (offset == entry->offset)
+            continue;
+        // A private anonymous backing is mapped at one place, in order.
+        page_t other = page + (offset > entry->offset ? (offset - entry->offset) >> PAGE_BITS :
+            -(page_t) ((entry->offset - offset) >> PAGE_BITS));
+        if (other >= MEM_PAGES)
+            return false;
+        struct pt_entry *e = mem_pt(mem, other);
+        if (e == NULL || e->data != data || e->offset != offset) {
+            if (mem_find_reservation(mem, other) != NULL)
+                return false;
+            continue;
+        }
+        if (!host_protectable(e) || (e->flags & P_RWX))
+            return false;
+    }
+    return true;
+}
+
+// After pages [start, end) of one run (one backing, consecutive offsets,
+// the same flags) lost all access: the host pages that may lose theirs.
+static void host_protect_none(struct mem *mem, page_t start, page_t end) {
+    struct pt_entry *first = mem_pt(mem, start), *last = mem_pt(mem, end - 1);
+    if (!host_protectable(first) || last == NULL || real_page_size < PAGE_SIZE)
+        return;
+    uintptr_t lo = host_page_of(first), hi = host_page_of(last) + real_page_size;
+    // Host pages inside the run hold only its pages; the two at its ends may
+    // hold others.
+    if (!host_page_no_access(mem, start))
+        lo += real_page_size;
+    if (hi > lo && !host_page_no_access(mem, end - 1))
+        hi -= real_page_size;
+    if (hi > lo)
+        mprotect((void *) lo, hi - lo, PROT_NONE);
+}
+
 int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
     int err = 0;
     bool changed = false;
@@ -904,7 +967,11 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         // when first written); an anonymous page becoming accessible still
         // admits its host backing.
         bool upgrade = (old_flags & P_ANONYMOUS) && !(old_flags & P_RWX) && (new_flags & P_RWX);
-        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0;
+        // Also a page without access becoming executable only: its host
+        // page may have lost its access (host_protect_none), and the
+        // translator reads the code through it.
+        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0 ||
+            (!(old_flags & P_RWX) && (flags & P_RWX));
         int prot = PROT_READ;
         // A host page can back several guest pages (16 KiB host pages,
         // one host mapping per 64 KiB lazy window), and the guest flags
@@ -964,6 +1031,8 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
             if (step < (pages_t) 1 << 30)
                 step *= 2;
         }
+        if (!(flags & P_RWX) && (old_flags & P_RWX))
+            host_protect_none(mem, page, run_end);
         page = run_end;
     }
     err = set_reservation_flags(mem, start, pages, flags, &changed);
@@ -1002,10 +1071,17 @@ int mem_discard_pages(struct mem *mem, page_t start, pages_t pages) {
             changed = true;
             continue;
         }
-        // A written page has read-write host backing whatever its guest
-        // protection (pt_set_flags never removes host access).
+        // A written page has read-write host backing, unless it has no guest
+        // access either: then its host page may have none (host_protect_none),
+        // and is opened for the zeroing and closed again after.
         asbestos_invalidate_page(mem->mmu.asbestos, page);
+        bool closed = !(flags & P_RWX) && host_protectable(entry);
+        uintptr_t host_page = host_page_of(entry);
+        if (closed)
+            mprotect((void *) host_page, real_page_size, PROT_READ | PROT_WRITE);
         memset((char *)entry->data->data + entry->offset, 0, PAGE_SIZE);
+        if (closed && host_page_no_access(mem, page))
+            mprotect((void *) host_page, real_page_size, PROT_NONE);
         if (flags & P_ANONYMOUS) {
             entry->flags = flags & ~P_CHARGED;
 #if ANON_MMAP_LIMIT_PAGES > 0

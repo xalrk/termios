@@ -212,6 +212,10 @@ LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify 
 build regress_efault_prot_none
 LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
 
+# A page made PROT_NONE by mprotect faults on a read.
+build regress_mprotect_none
+check regress_mprotect_none 'mprotect-none: 0 failure(s)'
+
 # flock on pipes, sockets, /proc files and device nodes, as on Linux.
 build regress_flock_kinds
 LANES='native guest guest-fakefs' check regress_flock_kinds 'flock-kinds: 0 failure(s)'
