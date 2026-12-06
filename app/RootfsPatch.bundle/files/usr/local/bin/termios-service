@@ -218,7 +218,9 @@ supervise() {
     last_exit=
     last_exit_time=
     backoff=$backoff_min
-    watch_log $$ </dev/null >/dev/null 2>&1 9>&- &
+    # exec closes the lock for good: dash keeps a copy of a descriptor that
+    # a redirection on a function call closes, which would hold the lock.
+    (exec 9>&-; watch_log $$) </dev/null >/dev/null 2>&1 &
     watcher=$!
     while :; do
         rotate_log
