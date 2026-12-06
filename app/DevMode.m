@@ -180,8 +180,14 @@ static BOOL page_failed;
 static NSString *page_failure;
 static NSMapTable<WKWebView *, NSURL *> *expected_pages;
 static void reload_pages(void);
+static void note_bundled_versions(void);
 
 void dev_mode_set(BOOL on) {
+    // Turning it on records this version's bundled copies as installed, so
+    // a guest file that still equals one counts as an older version after
+    // the next update, not as an edit.
+    if (on && !dev_mode_setting())
+        note_bundled_versions();
     [defaults() setBool:on forKey:setting_key];
     if (on) {
         [defaults() setBool:YES forKey:was_on_key];
@@ -416,6 +422,14 @@ static NSData *bundled_copy(DevTrackedFile *file) {
     NSBundle *bundle = overlay_bundle();
     return bundle != nil ? [NSData dataWithContentsOfURL:[bundle.bundleURL URLByAppendingPathComponent:file.bundlePath]] :
             nil;
+}
+
+static void note_bundled_versions(void) {
+    for (DevTrackedFile *file in tracked_files()) {
+        NSData *data = bundled_copy(file);
+        if (data != nil)
+            note_installed(file.path.UTF8String, data);
+    }
 }
 
 // --- Launch ---
