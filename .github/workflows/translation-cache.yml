@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: Comma-separated jobs (smoke, census, timing, verify)
+        description: Comma-separated jobs (smoke, census, perf, timing, verify)
         required: false
         default: census
       only:
@@ -143,6 +143,83 @@ jobs:
         with:
           name: translation-census
           path: cache-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  perf:
+    # perf profiles of a few workloads with the cache off and on, and the
+    # cache's counters in each mode.
+    if: contains(inputs.jobs, 'perf')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils musl-tools linux-tools-common
+          sudo apt-get install -y -qq --no-install-recommends "linux-tools-$(uname -r)" ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-azure ||
+            sudo apt-get install -y -qq --no-install-recommends linux-tools-generic
+          perf_bin="$(command -v perf || true)"
+          if ! "${perf_bin:-false}" --version >/dev/null 2>&1; then
+            perf_bin="$(ls /usr/lib/linux-tools/*/perf 2>/dev/null | sort -V | tail -1)"
+          fi
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$perf_bin" "$RUNNER_TEMP/bin/perf"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+
+      - name: Build
+        run: |
+          meson setup build -Dguest_arch=arm64 --buildtype=release -Dc_args='-g -fno-omit-frame-pointer'
+          ninja -C build
+          mkdir -p "$OUT"
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Profiles
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          for w in ${ONLY//,/ }; do
+            cmd=$(python3 -I -c 'import importlib.util as u, sys
+          s = u.spec_from_file_location("wl", "tests/profile/profile.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
+          print({w[0]: w[2] for w in m.ALL_WORKLOADS}[sys.argv[1]])' "$w")
+            for mode in 0 1 0 1; do
+              start=$(date +%s.%N)
+              ISH_ARM64_SHARED_CACHE=$mode ISH_ARM64_SHARED_CACHE_STATS="$OUT/$w-$mode.stats" \
+                perf record -q -F 999 -g -o "$OUT/$w-$mode.data" -- build/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+                "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root; cd /bench && { $cmd; }" >/dev/null 2>&1
+              echo "$w mode=$mode wall $(echo "$(date +%s.%N) - $start" | bc)" | tee -a "$OUT/perf.txt"
+            done
+            for mode in 0 1; do
+              { echo "== $w mode=$mode"; cat "$OUT/$w-$mode.stats";
+                perf report -i "$OUT/$w-$mode.data" --no-children --sort sym --stdio 2>/dev/null | grep -v '^#' | grep '%' | head -40;
+              } | tee -a "$OUT/perf.txt"
+            done
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## perf"; echo '```'; cat "$OUT/perf.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: translation-perf
+          path: cache-out/perf.txt
           if-no-files-found: warn
           retention-days: 30
 
