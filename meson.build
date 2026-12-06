@@ -78,6 +78,7 @@ gadgets = 'asbestos/guest-arm64/gadgets-' + host_machine.cpu_family()
 emu_src += [
     'emu/arch/arm64/fpu.c',
     'asbestos/asbestos.c',
+    'asbestos/shared-cache.c',
     'asbestos/guest-arm64/gen.c',
     'asbestos/guest-arm64/crypto_helpers.c',
     'asbestos/helpers.c',

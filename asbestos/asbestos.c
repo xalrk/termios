@@ -11,6 +11,7 @@
 #include "asbestos/asbestos.h"
 #include "asbestos/gen.h"
 #include "asbestos/frame.h"
+#include "asbestos/shared-cache.h"
 #ifdef ISH_JIT
 #include "asbestos/guest-arm64/jit.h"
 __thread struct fiber_frame *jit_active_frame;
@@ -213,6 +214,9 @@ static __thread struct {
 } blk_prof_mapping;
 static void blk_prof_init(void);
 void dump_block_prof(void) {
+    // Called when init exits (main.c), so the shared-cache statistics cover
+    // every process of the run.
+    xcache_stats_dump();
     pthread_once(&blk_prof_once, blk_prof_init);
     if (!blk_prof) return;
     pthread_mutex_lock(&blk_prof_lock);
@@ -1209,10 +1213,20 @@ static unsigned char prof_block_exit_kind(struct fiber_block *block, unsigned si
 }
 #endif
 
-static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
+// rec, when not NULL, receives every guest word fetched and layout the
+// words that gen_end pointed into the block (shared-cache.h).
+static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb, struct gen_record *rec,
+                                               struct xcache_layout *layout) {
     struct gen_state state;
     TRACE("%d %08x --- compiling:\n", current_pid(), ip);
     gen_start(ip, &state);
+    if (rec != NULL) {
+        rec->base = ip;
+        rec->end = 0;
+        rec->unusable = false;
+        memset(rec->mask, 0, sizeof(rec->mask));
+        state.rec = rec;
+    }
 #ifdef ISH_JIT
     struct jit_units *units = jit_units_begin();
 #endif
@@ -1248,6 +1262,17 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
     }
     gen_end(&state);
     assert(state.ip - ip <= PAGE_SIZE);
+    if (layout != NULL) {
+        layout->size = state.size;
+        layout->jump_ip[0] = state.jump_ip[0];
+        layout->jump_ip[1] = state.jump_ip[1];
+        layout->block_patch_ip = state.block_patch_ip;
+        layout->ic_count = state.internal_continue_count;
+        for (unsigned i = 0; i < state.internal_continue_count; i++) {
+            layout->ic_patch[i] = state.internal_continue_patch_ip[i];
+            layout->ic_target[i] = state.internal_continue_target_ip[i];
+        }
+    }
 #ifdef GUEST_ARM64
     ARM64_BLOCK_STAT_INC(arm64_block_stats_compiled);
     ARM64_BLOCK_STAT_ADD(arm64_block_stats_code_words, state.size);
@@ -1270,6 +1295,106 @@ static struct fiber_block *fiber_block_compile(addr_t ip, struct tlb *tlb) {
         jit_block(state.block, units);
 #endif
     return state.block;
+}
+
+// Record of the guest words of the block being compiled; one compile at a
+// time per thread.
+static __thread struct gen_record xc_rec;
+
+// Translate the block at ip, or take it from the shared translation cache
+// (shared-cache.c). Called where a compile would be: asbestos->lock held,
+// compiling raised for ip's page, mem_upgrade_no_wait set.
+static struct fiber_block *fiber_translate(struct asbestos *asbestos, addr_t ip, struct tlb *tlb) {
+    enum xcache_mode mode = xcache_mode();
+    if (mode == XCACHE_OFF)
+        return fiber_block_compile(ip, tlb, NULL, NULL);
+    bool stats = xcache_stats_enabled();
+    if (!xcache_file_backed(tlb, ip)) {
+        uint64_t start = stats ? xcache_now_ns() : 0;
+        struct xcache_layout layout = {0};
+        struct fiber_block *block = fiber_block_compile(ip, tlb, NULL, stats ? &layout : NULL);
+        if (stats && block != NULL) {
+            xcache_stat_add(XS_NOT_FILE, 1);
+            xcache_stat_add(XS_COMPILED, 1);
+            xcache_stat_add(XS_COMPILE_NS, xcache_now_ns() - start);
+            xcache_stat_add(XS_CODE_WORDS, layout.size);
+        }
+        return block;
+    }
+    uint64_t t0 = stats ? xcache_now_ns() : 0;
+    bool other_space = false;
+    struct fiber_block *copy = xcache_lookup(ip, tlb, asbestos->serial, &other_space);
+    uint64_t t1 = stats ? xcache_now_ns() : 0;
+    xcache_stat_add(XS_LOOKUPS, 1);
+    if (copy != NULL && mem_upgrade_refused) {
+        // Not expected (every word compared was fetched); translate instead.
+        fiber_block_free(NULL, copy);
+        copy = NULL;
+    }
+    if (copy != NULL) {
+        xcache_stat_add(XS_HITS, 1);
+        xcache_stat_add(XS_HITS_OTHER_SPACE, other_space);
+        xcache_stat_add(XS_LOOKUP_HIT_NS, t1 - t0);
+        xcache_stat_add(XS_HIT_CODE_WORDS, copy->used);
+#ifdef ISH_PROFILE_COUNTERS
+        copy->exit_kind = prof_block_exit_kind(copy, (unsigned) copy->used);
+#endif
+        if (mode == XCACHE_ON)
+            return copy;
+    } else {
+        xcache_stat_add(XS_MISSES, 1);
+        xcache_stat_add(XS_LOOKUP_MISS_NS, t1 - t0);
+        // A refused fetch of the comparison is not the compile's.
+        mem_upgrade_refused = false;
+    }
+
+    struct xcache_layout layout;
+    struct fiber_block *block = fiber_block_compile(ip, tlb, &xc_rec, &layout);
+    uint64_t t2 = stats ? xcache_now_ns() : 0;
+    if (block == NULL) {
+        if (copy != NULL)
+            fiber_block_free(NULL, copy);
+        return NULL;
+    }
+    xcache_stat_add(XS_COMPILED, 1);
+    xcache_stat_add(XS_COMPILE_NS, t2 - t1);
+    xcache_stat_add(XS_CODE_WORDS, layout.size);
+    xcache_stat_add(XS_GUEST_WORDS, xc_rec.end);
+    if (copy != NULL && mem_upgrade_refused) {
+        // The caller drops this translation and compiles again.
+        fiber_block_free(NULL, copy);
+        return block;
+    }
+    if (copy != NULL) {
+        xcache_stat_add(XS_HIT_COMPILE_NS, t2 - t1);
+        bool same = xcache_same(block, &layout, copy);
+        xcache_stat_add(same ? XS_SAME : XS_DIFFERENT, 1);
+        if (!same && mode == XCACHE_VERIFY) {
+            fprintf(stderr, "ARM64_SHARED_CACHE verify: cached translation of %#llx differs from a fresh one\n",
+                    (unsigned long long) ip);
+            abort();
+        }
+        // Verify runs the copy, as the cache would; census the fresh block.
+        if (mode == XCACHE_VERIFY) {
+            fiber_block_free(NULL, block);
+            return copy;
+        }
+        fiber_block_free(NULL, copy);
+        return block;
+    }
+    if (xc_rec.unusable || xc_rec.end == 0 || mem_upgrade_refused) {
+        xcache_stat_add(XS_UNUSABLE, 1);
+        return block;
+    }
+    // Both ends of the words read must be file-backed.
+    if (!xcache_file_backed(tlb, ip + 4 * (addr_t) (xc_rec.end - 1))) {
+        xcache_stat_add(XS_NOT_FILE, 1);
+        return block;
+    }
+    xcache_insert(block, &layout, &xc_rec, asbestos->serial);
+    if (stats)
+        xcache_stat_add(XS_INSERT_NS, xcache_now_ns() - t2);
+    return block;
 }
 
 // Remove all pointers to the block. It can't be freed yet because another
@@ -1478,11 +1603,11 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 mem_upgrade_no_wait = true;
 #ifdef ISH_PROFILE_COUNTERS
                 uint64_t compile_start = prof_now_ns();
-                block = fiber_block_compile(ip, tlb);
+                block = fiber_translate(asbestos, ip, tlb);
                 prof_add(PROF_BLOCK_COMPILE, 1);
                 prof_add(PROF_BLOCK_COMPILE_NS, prof_now_ns() - compile_start);
 #else
-                block = fiber_block_compile(ip, tlb);
+                block = fiber_translate(asbestos, ip, tlb);
 #endif
                 mem_upgrade_no_wait = false;
                 // A page that the blocking attempt below could not make
