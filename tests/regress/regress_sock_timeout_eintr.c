@@ -55,6 +55,7 @@ static long now_ms(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     alarm(60);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
