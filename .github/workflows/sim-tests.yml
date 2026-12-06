@@ -273,10 +273,22 @@ jobs:
           else echo "relaunch: app NOT running after relaunch" | tee -a "$OUT/launch/.termios-launch-results.txt"; echo "::error::app not running 25 s after the relaunch"; exit 1; fi
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
 
+      # ripgrep's .crate archives are kept between runs; build.sh checks each
+      # one against the release's Cargo.lock, kept or downloaded.
+      - name: Restore ripgrep crates
+        id: rg-crates
+        if: env.SELFTEST == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: rg-crates-${{ hashFiles('harness/tools/native/rg/pin.sh') }}
+
       - name: Build and embed the probe framework
         id: probe
         if: env.SELFTEST == '1'
         continue-on-error: ${{ env.SELFTEST_BLOCKING != 'true' }}
+        env:
+          RG_CRATES: ${{ runner.temp }}/termios-rg-crates
         run: |
           fw=build/probe/NativeProbe.framework
           rm -rf build/probe
@@ -332,6 +344,13 @@ jobs:
           codesign -d --entitlements - --xml "$app" 2>/dev/null || true
           echo
           ls -la "$app/root.tar.gz"
+
+      - name: Save ripgrep crates
+        if: steps.probe.outcome == 'success' && steps.rg-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: ${{ steps.rg-crates.outputs.cache-primary-key }}
 
       - name: Reinstall the app and prepare the self-test
         id: prepare

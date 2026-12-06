@@ -157,9 +157,28 @@ jobs:
           echo "--- exported main"
           nm -gU "$fw/NativeProbe" | grep ' _main$'
 
+      # ripgrep's .crate archives are kept between runs; build.sh checks each
+      # one against the release's Cargo.lock, kept or downloaded.
+      - name: Restore ripgrep crates
+        id: rg-crates
+        if: github.event_name != 'workflow_dispatch' || inputs.native_rg
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: rg-crates-${{ hashFiles('tools/native/rg/pin.sh') }}
+
       - name: Build Rg framework
         if: github.event_name != 'workflow_dispatch' || inputs.native_rg
+        env:
+          RG_CRATES: ${{ runner.temp }}/termios-rg-crates
         run: bash tools/native/rg/build.sh ios build/rg "$BUNDLE_ID"
+
+      - name: Save ripgrep crates
+        if: steps.rg-crates.outcome == 'success' && steps.rg-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/termios-rg-crates
+          key: ${{ steps.rg-crates.outputs.cache-primary-key }}
 
       - name: Package IPAs
         run: |

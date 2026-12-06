@@ -7,9 +7,17 @@
 # Fetches the release archive into a work directory outside any Git
 # checkout, checks its SHA-256 and the commit it was made from, installs the
 # pinned toolchain with the runner's rustup, and builds ripgrep's own binary
-# target with `cargo build --locked` from the release's Cargo.lock. The
-# binary is linked as a dynamic library that exports `main`; ripgrep's source
-# is not changed.
+# target with `cargo build --locked --offline` from the release's Cargo.lock.
+# The binary is linked as a dynamic library that exports `main`; ripgrep's
+# source is not changed.
+#
+# The crates come from the .crate archives in RG_CRATES (default
+# $RUNNER_TEMP/termios-rg-crates), which CI keeps between runs with
+# actions/cache. Every archive the lock file lists, kept or freshly
+# downloaded from static.crates.io, is checked against the lock file's
+# SHA-256 before it is unpacked into a vendored source directory; a kept
+# archive that does not match is downloaded again. Only checked archives are
+# left in RG_CRATES.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/pin.sh"
@@ -51,8 +59,38 @@ export IPHONEOS_DEPLOYMENT_TARGET=15.0
 export CARGO_PROFILE_RELEASE_DEBUG=0
 # build.rs runs `git rev-parse`; outside a checkout it finds nothing.
 export GIT_CEILING_DIRECTORIES=$work
-(cd "$src" && cargo fetch --locked --target "$target" &&
-    cargo build --locked --offline --release --target "$target" --bin rg)
+
+crates=${RG_CRATES:-${RUNNER_TEMP:-/tmp}/termios-rg-crates}
+vendor="$work/vendor"
+mkdir -p "$crates" "$vendor"
+python3 -I "$HERE/lock.py" "$src/Cargo.lock" >"$work/crates.txt"
+kept=0 fetched=0
+while read -r name version sum; do
+    file="$crates/$name-$version.crate"
+    if [ -f "$file" ]; then
+        if echo "$sum  $file" | shasum -a 256 -c - >/dev/null; then
+            kept=$((kept + 1))
+        else
+            echo "kept $name-$version.crate does not match Cargo.lock, downloading it again" >&2
+            rm -f "$file"
+        fi
+    fi
+    if [ ! -f "$file" ]; then
+        curl -sSfL --proto '=https' --retry 3 -o "$file.part" \
+            "https://static.crates.io/crates/$name/$name-$version.crate"
+        echo "$sum  $file.part" | shasum -a 256 -c - >/dev/null ||
+            { echo "$name-$version.crate does not match Cargo.lock" >&2; rm -f "$file.part"; exit 1; }
+        mv "$file.part" "$file"
+        fetched=$((fetched + 1))
+    fi
+    tar -xzf "$file" -C "$vendor"
+    [ -f "$vendor/$name-$version/Cargo.toml" ] || { echo "$name-$version.crate has no Cargo.toml" >&2; exit 1; }
+    printf '{"files":{},"package":"%s"}\n' "$sum" >"$vendor/$name-$version/.cargo-checksum.json"
+done <"$work/crates.txt"
+echo "crates checked against Cargo.lock: $((kept + fetched)) ($kept kept, $fetched downloaded)"
+vendored=(--config 'source.crates-io.replace-with="vendored"' --config "source.vendored.directory=\"$vendor\"")
+
+(cd "$src" && cargo build "${vendored[@]}" --locked --offline --release --target "$target" --bin rg)
 
 fw="$out/Rg.framework"
 rm -rf "$fw"
@@ -64,5 +102,5 @@ plutil -lint "$fw/Info.plist"
 file "$fw/Rg"
 nm -gU "$fw/Rg" | grep ' _main$'
 ls -l "$fw/Rg"
-(cd "$src" && cargo metadata --locked --offline --format-version 1 --filter-platform "$target") >"$out/rg-metadata.json"
+(cd "$src" && cargo metadata "${vendored[@]}" --locked --offline --format-version 1 --filter-platform "$target") >"$out/rg-metadata.json"
 python3 -I "$HERE/crates.py" "$out/rg-metadata.json"
