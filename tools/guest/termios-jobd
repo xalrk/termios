@@ -1702,11 +1702,20 @@ class Daemon:
                 self.log("cannot write %s: %s (the app will look in the default spool)" % (pointer, e.strerror))
 
     def unpublish(self):
-        for path in (self.spool.p("jobd.json"), pointer_path(self.config)):
-            if path:
-                info = read_json(path)
-                if info and info.get("pid") == os.getpid():
-                    unlink_quiet(path)
+        info = read_json(self.spool.p("jobd.json"))
+        if info and info.get("pid") == os.getpid():
+            unlink_quiet(self.spool.p("jobd.json"))
+        # The app pointer stays, marked stopped, so that jobs queued while the
+        # daemon is down still go to this spool and run when it starts again.
+        pointer = pointer_path(self.config)
+        if pointer:
+            info = read_json(pointer)
+            if info and info.get("pid") == os.getpid():
+                info["stopped"] = iso(time.time())
+                try:
+                    write_pointer(pointer, info)
+                except OSError:
+                    unlink_quiet(pointer)
 
     def probe(self, argv, seconds=5.0):
         """Run a short helper synchronously; returns its exit status or None."""

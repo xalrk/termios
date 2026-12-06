@@ -1714,10 +1714,11 @@ if command -v python3 >/dev/null 2>&1; then
     check job-template-add 0 120 termios job template add selftest-app -- sh -c 'echo "app job: $(cat)"'
     mkdir -p "$D/jobs"
     # The action writes to the spool the daemon announces in ~/.termios/jobd.json
-    # (the default pointer_file): a second daemon on the login user's default
-    # spool for this part.
+    # (the default pointer_file): a second daemon for this part, on a spool
+    # other than the default one, which the action must also use while that
+    # daemon is stopped.
     check service-stop-jobd 0 120 termios service stop jobd
-    TERMIOS_SPOOL=$HOME/.termios/spool
+    TERMIOS_SPOOL=$HOME/.termios/selftest-spool
     TERMIOS_JOBS_CONF=$JOBS_HOME/default.conf
     : >"$TERMIOS_JOBS_CONF"
     check service-add-jobd-default 0 60 termios service add jobd-selftest -- /usr/local/bin/termios-jobd --spool "$TERMIOS_SPOOL"

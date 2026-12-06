@@ -572,20 +572,30 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
     NSString *base = [home stringByAppendingPathComponent:@".termios"];
     NSString *spool = [base stringByAppendingPathComponent:@"spool"];
     NSString *wake = [spool stringByAppendingPathComponent:@"wake"];
-    BOOL running = NO;
+    BOOL running = NO, from_pointer = NO;
+    struct statbuf info;
     NSDictionary *pointer = termios_job_pointer(read_guest([base stringByAppendingPathComponent:@"jobd.json"],
             JOB_POINTER_LIMIT));
-    if (pointer != nil && jobd_alive([pointer[@"pid"] intValue])) {
-        spool = pointer[@"spool"];
-        wake = pointer[@"wake"];
-        uid = [pointer[@"uid"] intValue];
-        running = YES;
+    // The pointer outlives the daemon (a clean stop marks it stopped, a kill
+    // or the app's end leaves it as it was). Its spool is still where the
+    // daemon looks when it starts again, so it is used whenever it is a
+    // directory of the pointer's user.
+    if (pointer != nil) {
+        int pointer_uid = [pointer[@"uid"] intValue];
+        NSString *pointer_spool = pointer[@"spool"];
+        if (generic_statat(AT_PWD, pointer_spool.fileSystemRepresentation, &info, false) == 0 &&
+                (info.mode & S_IFMT) == S_IFDIR && (int) info.uid == pointer_uid) {
+            spool = pointer_spool;
+            wake = pointer[@"wake"];
+            uid = pointer_uid;
+            from_pointer = YES;
+            running = jobd_alive([pointer[@"pid"] intValue]);
+        }
     }
-    // The spool and its incoming directory may not exist before the daemon
-    // first starts; the job then waits for it.
-    struct statbuf info;
+    // The default spool and its incoming directory may not exist before the
+    // daemon first starts; the job then waits for it.
     int err = 0;
-    if (!running) {
+    if (!from_pointer) {
         err = make_owned_dir(base, uid, gid);
         if (err == 0)
             err = make_owned_dir(spool, uid, gid);

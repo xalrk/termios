@@ -843,7 +843,11 @@ class Pointer(SpoolTest):
         self.assertEqual(os.stat(state).st_uid, os.geteuid())
         p.send_signal(signal.SIGTERM)
         p.wait(scaled(30))
-        self.assertFalse(os.path.exists(path), "pointer left behind after a clean stop")
+        # A clean stop keeps the spool's location for jobs queued meanwhile.
+        info = load_json(path)
+        self.assertEqual(info["spool"], self.spool)
+        self.assertIn("stopped", info)
+        self.assertIsNone(self.status_file())
 
     def test_pointer_refused_where_others_can_write(self):
         self.use_default_pointer()

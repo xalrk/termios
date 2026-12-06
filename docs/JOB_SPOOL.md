@@ -419,7 +419,7 @@ validates the file.
 | `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. |
 | `app_gap_log` | `/run/termios/gaps.log` | The app's suspension log, read when present. |
 | `app_launch_id` | `/run/termios/launch-id` | The app's per-launch ID, stored with each running job; leftover processes are killed only within the same launch. |
-| `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
+| `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. A clean stop keeps the file and adds `stopped`. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | `PATH` for jobs and for finding programs. |
 | `spool`, `templates` | `~/.termios/spool`, `~/.termios/jobs.d` | Locations. |
 
@@ -435,10 +435,12 @@ behind the permission "Allow Shortcuts to queue jobs".
 
 1. Read `/root/.termios/jobd.json` (for sessions that run as another user,
    `.termios/jobd.json` in that user's home) through the guest filesystem. When
-   it parses, has `"format": "termios-jobd-status/1"` and its `pid` is a live
-   guest process whose command line contains `termios-jobd` (the file outlives
-   a daemon that was killed, and process IDs are reused after the app
-   restarts), use its `spool`, `wake` and `uid`.
+   it parses, has `"format": "termios-jobd-status/1"` and its `spool` is a
+   directory owned by its `uid`, use its `spool`, `wake` and `uid`. The daemon
+   runs only when its `pid` is a live guest process whose command line
+   contains `termios-jobd`: the file outlives a daemon that was killed (a clean
+   stop adds `stopped` with the time), and process IDs are reused after the app
+   restarts. Otherwise the job waits in that spool until the daemon starts.
 2. Otherwise use `/root/.termios/spool` with uid 0. If that directory does not
    exist, the app may create it and its `incoming` directory with mode 0700 and
    owner uid 0; the job then waits until the daemon first starts.
