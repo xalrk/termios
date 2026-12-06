@@ -1724,6 +1724,20 @@ if command -v python3 >/dev/null 2>&1; then
     check service-start-default 0 300 termios service start jobd-selftest
     _deadline=$(( $(date +%s) + 120 ))
     while [ ! -s "$TERMIOS_SPOOL/jobd.json" ] && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    # Ready for the app once the pointer it reads names this spool and a live
+    # termios-jobd (the app's own check in app/ShortcutsRun.m). The daemon
+    # writes the pointer just after the spool's jobd.json.
+    jobd_ready() {
+        python3 -I -c 'import json, sys
+p = json.load(open(sys.argv[1]))
+c = open("/proc/%d/cmdline" % int(p["pid"]), "rb").read()
+sys.exit(0 if p.get("spool") == sys.argv[2] and b"termios-jobd" in c else 1)' \
+            "$HOME/.termios/jobd.json" "$TERMIOS_SPOOL" 2>/dev/null
+    }
+    _deadline=$(( $(date +%s) + 10 ))
+    until jobd_ready || [ "$(date +%s)" -ge "$_deadline" ]; do sleep 1; done
+    if jobd_ready; then _state=running; result PASS jobd-ready "the pointer names a live daemon on this spool"
+    else _state=waiting; result FAIL jobd-ready "no pointer to a live daemon on $TERMIOS_SPOOL within 10 s"; fi
     # ask NAME MODE TEMPLATE: one request, written under a hidden name first.
     ask() { printf '%s %s\n' "$2" "$3" >"$D/jobs/.$1" && mv "$D/jobs/.$1" "$D/jobs/$1"; }
     ask app-denied checked selftest-app
@@ -1736,7 +1750,7 @@ if command -v python3 >/dev/null 2>&1; then
         cp "$D/jobs/$_r.result" "$LOGS/$_r.out" 2>/dev/null || echo "no answer from the app" >"$LOGS/$_r.out"
     done
     expect queue-job-refused-while-off app-denied '^error .*Allow Shortcuts to queue jobs' "refused, naming the setting"
-    expect queue-job-written app-ok '^queued app-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} running$' "queued with the contract's ID"
+    expect queue-job-written app-ok "^queued app-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} $_state\$" "queued with the contract's ID"
     _id=$(sed -n 's/^queued \([^ ]*\) .*/\1/p' "$D/jobs/app-ok.result" 2>/dev/null)
     if [ -n "$_id" ]; then
         check app-job-runs 0 300 termios job wait "$_id" --timeout 240
@@ -1752,6 +1766,23 @@ if command -v python3 >/dev/null 2>&1; then
         expect app-job-refused app-job-refused-status '"state": "rejected"' "refused by the daemon"
     else
         result FAIL app-job-undefined-template "no job ID from the app"
+    fi
+    # With the daemon stopped the action says the job waits, and the job runs
+    # once the daemon starts.
+    check service-stop-default 0 120 termios service stop jobd-selftest
+    _deadline=$(( $(date +%s) + 30 ))
+    while jobd_ready && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    ask app-waiting unchecked selftest-app
+    _deadline=$(( $(date +%s) + 60 ))
+    while [ ! -e "$D/jobs/app-waiting.result" ] && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    cp "$D/jobs/app-waiting.result" "$LOGS/app-waiting.out" 2>/dev/null || echo "no answer from the app" >"$LOGS/app-waiting.out"
+    expect queue-job-waiting app-waiting '^queued app-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} waiting$' "waiting while the daemon is stopped"
+    _id=$(sed -n 's/^queued \([^ ]*\) .*/\1/p' "$D/jobs/app-waiting.result" 2>/dev/null)
+    check service-restart-default 0 300 termios service start jobd-selftest
+    if [ -n "$_id" ]; then
+        check app-job-runs-after-start 0 300 termios job wait "$_id" --timeout 240
+    else
+        result FAIL app-job-runs-after-start "no job ID from the app"
     fi
     termios service stop jobd-selftest >/dev/null 2>&1
 else
