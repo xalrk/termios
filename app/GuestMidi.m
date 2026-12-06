@@ -242,8 +242,11 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         if (denied)
             return denied;
     }
-    // Allowed only "for now": the monitor ends when that permission does.
-    bool for_now = outside && !guest_policy_allowed_always(GUEST_CAP_MIDI, "");
+    // Allowed by a session grant: the monitor ends when that grant does.
+    // Allowed once (the answer at "Ask every time") or always, it runs until
+    // it is interrupted: an "Allow" covers the whole run.
+    bool for_now = outside && !guest_policy_allowed_always(GUEST_CAP_MIDI, "") &&
+            guest_policy_allowed_now(GUEST_CAP_MIDI, "");
 
     // The read block runs on a CoreMIDI thread: it parses into the readers
     // and queues lines; this thread writes them. Both hold the queue's lock.
