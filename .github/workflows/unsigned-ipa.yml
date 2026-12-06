@@ -180,6 +180,25 @@ jobs:
           path: ${{ runner.temp }}/termios-rg-crates
           key: ${{ steps.rg-crates.outputs.cache-primary-key }}
 
+      # The tools this build used. meson and ninja come unpinned from
+      # Homebrew: their formula versions, revisions and homebrew-core commit.
+      - name: Record tool versions
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version | head -n 1
+          echo "meson $(meson --version), ninja $(ninja --version)"
+          brew --version | head -n 1
+          brew info --json=v2 meson ninja | python3 -I -c 'import json, sys
+          for f in json.load(sys.stdin)["formulae"]:
+              print("formula", f["name"], f["versions"]["stable"], "revision", f["revision"],
+                    "installed", " ".join(i["version"] for i in f["installed"]) or "none",
+                    "homebrew-core", f.get("tap_git_head") or "?")'
+          . tools/native/rg/pin.sh
+          rustup run "$RUST_TOOLCHAIN" rustc --version || echo "rustc $RUST_TOOLCHAIN not installed"
+          rustup run "$RUST_TOOLCHAIN" cargo --version || echo "cargo $RUST_TOOLCHAIN not installed"
+
       - name: Package IPAs
         run: |
           package() {
