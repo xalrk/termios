@@ -2088,6 +2088,7 @@ class Daemon:
             result["submitted_id"] = jid
         self.write_final(tid, "failed", result)
         unlink_quiet(self.spool.state_path(jid))
+        unlink_quiet(self.spool.p("state", jid + ".slot"))
         self.pending.pop(jid, None)
         self.spool.audit(state, id=tid, origin=origin, source=source, reason=reason)
         self.log("%s %s: %s" % (state, tid, reason))

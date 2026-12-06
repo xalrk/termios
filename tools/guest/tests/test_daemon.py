@@ -755,6 +755,20 @@ class Schedules(SpoolTest):
         self.assertIsNone(self.place("nightly"))
         self.job("schedule", "remove", "nightly", expect=7)
 
+    def test_refused_run_leaves_no_slot_file(self):
+        # The queue is full (one job that never starts), so the run is refused.
+        self.config("max_pending = 1\nmax_running = 0\n")
+        self.add("--", "true")
+        self.job("schedule", "add", "ticker", "--every", "1m", "--", "true")
+        p = self.start_daemon()
+        self.wait_until(lambda: self.place("ticker") == "scheduled", scaled(15), "not installed")
+        self.jump(61)
+        failed = os.path.join(self.spool, "failed")
+        self.wait_until(lambda: any(n.startswith("ticker.") and n.endswith(".result") for n in os.listdir(failed)),
+                        scaled(15), "the run was not refused")
+        state = os.path.join(self.spool, "state")
+        self.assertEqual([n for n in os.listdir(state) if n.endswith(".slot")], [], self.daemon_output(p))
+
     def test_overlap_skip(self):
         self.job("schedule", "add", "slow", "--every", "1m", "--", "sleep", "3")
         self.start_daemon()
