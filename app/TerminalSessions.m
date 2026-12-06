@@ -91,6 +91,19 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     return nil;
 }
 
++ (void)endWindowWithTerminalUUID:(NSUUID *)uuid {
+    if (uuid == nil)
+        return;
+    NSMutableArray<TerminalSession *> *group = [self groupContainingTerminalUUID:uuid];
+    if (group == nil) {
+        [[Terminal terminalWithUUID:uuid] destroy];
+        return;
+    }
+    for (TerminalSession *session in [group copy])
+        [session.terminal destroy];
+    [self unregisterGroup:group];
+}
+
 + (NSArray<TerminalSession *> *)allSessions {
     NSMutableArray<TerminalSession *> *all = [NSMutableArray new];
     for (NSMutableArray<TerminalSession *> *group in groups)

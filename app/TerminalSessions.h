@@ -45,6 +45,10 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)registerGroup:(NSMutableArray<TerminalSession *> *)group;
 + (void)unregisterGroup:(NSMutableArray<TerminalSession *> *)group;
 + (nullable NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid;
+// A window was discarded: hangs up every session of its group (as closing
+// a session does) and forgets the group. Without a group, only the terminal
+// with that UUID.
++ (void)endWindowWithTerminalUUID:(nullable NSUUID *)uuid;
 // Every session of every window, in window order.
 + (NSArray<TerminalSession *> *)allSessions;
 @end
