@@ -14,8 +14,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-NS_ASSUME_NONNULL_BEGIN
-
 // Posted on the main thread when a setting or the state of the terminal
 // page changes, and when there is a new notice to show.
 extern NSString *const DevModeChangedNotification;
@@ -49,7 +47,7 @@ void dev_mode_install_managed(const char *path, const void *content, size_t leng
 // From GuestCommands.m: the content the app installs at one of its managed
 // paths (the termios command, the self-test, the compatibility scripts), or
 // nil for any other path.
-NSData *_Nullable guest_commands_managed_file(const char *path);
+NSData *guest_commands_managed_file(const char *path);
 
 // --- The termios dev command ---
 
@@ -75,8 +73,6 @@ BOOL dev_frontend_navigation_allowed(WKWebView *webView, WKNavigationAction *act
 // Adds the developer mode marker and notice line to a terminal screen, above
 // terminalView. They stay outside the terminal page.
 void dev_mode_attach(UIViewController *controller, UIView *terminalView);
-
-NS_ASSUME_NONNULL_END
 
 #endif
 #endif

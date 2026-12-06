@@ -120,11 +120,14 @@ static bool self_test_launch(void) {
     return [NSProcessInfo.processInfo.arguments containsObject:@"--termios-self-test"];
 }
 
+// The policy is read only when the setting is on, so a launch without
+// developer mode does exactly what it did before.
 static struct dev_mode_state current_state(void) {
+    bool setting = [defaults() boolForKey:setting_key];
     return (struct dev_mode_state) {
-        .setting = [defaults() boolForKey:setting_key],
+        .setting = setting,
         .frontend_setting = [defaults() boolForKey:frontend_key],
-        .safe_mode = guest_policy_safe_mode(),
+        .safe_mode = setting && guest_policy_safe_mode(),
         .self_test = self_test_launch(),
     };
 }
