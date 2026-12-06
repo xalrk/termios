@@ -22,7 +22,10 @@ bool sock_device_services_allowed(void);
 // sets it from its policy; in the command-line runtime true, unless the
 // environment has ISH_NET_LISTEN=0. Any thread, any time; it applies to the
 // next bind, listen or multicast join. While false, a wildcard bind listens
-// on loopback, and a bind to another address fails with EACCES.
+// on loopback, and a bind to another address fails with EACCES. Switching it
+// to false also cuts off the sockets it let reach the network: listeners
+// there stop listening, UDP sockets bound there and connections accepted
+// there fail every later call with ENETDOWN (fs/sock.c sock_revoke).
 void sock_set_net_listen_allowed(bool allowed);
 bool sock_net_listen_allowed(void);
 // Called for each refusal while net.listen is off, on the guest thread that

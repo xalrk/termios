@@ -372,6 +372,8 @@ host_check host_unmap_close unmap-close-ok fd_close
 host_check host_fsnotify_refresh fsnotify-refresh-ok fstatat fstatat64 qsort
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
+# Switching net.listen off cuts off the sockets it let reach the network.
+host_check host_net_listen_revoke net-listen-revoke-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
