@@ -621,14 +621,13 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
 
     // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set
     bool raise = !current->no_new_privs;
-    if (raise && (stat.mode & S_ISUID)) {
-        current->suid = current->euid;
+    if (raise && (stat.mode & S_ISUID))
         current->euid = stat.uid;
-    }
-    if (raise && (stat.mode & S_ISGID)) {
-        current->sgid = current->egid;
+    if (raise && (stat.mode & S_ISGID))
         current->egid = stat.gid;
-    }
+    // Every execve copies the effective ids to the saved ones, as on Linux.
+    current->suid = current->euid;
+    current->sgid = current->egid;
     current->fsuid = current->euid;
     current->fsgid = current->egid;
     // A new program is dumpable again, as on Linux, unless it raised its ids.
@@ -722,8 +721,9 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
 
 dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
     char filename[MAX_PATH];
-    if (user_read_string(filename_addr, filename, sizeof(filename)))
-        return _EFAULT;
+    int path_err = user_read_path(filename_addr, filename, sizeof(filename));
+    if (path_err < 0)
+        return path_err;
 
     int err = _ENOMEM;
     char *argv = malloc(ARGV_MAX);

@@ -5,7 +5,9 @@
 // continue, does not end the wait: Linux restarts it. On AArch64 the emulator passed F_SETLKW as a non-blocking
 // request, so the wait failed at once with EAGAIN. Byte ranges away from
 // offset 0 check that struct flock is read with the AArch64 layout. OFD
-// locks are checked only where F_OFD_SETLK is supported.
+// locks are checked only where F_OFD_SETLK is supported. With the argument
+// "tmpfs" the file is on a tmpfs the fixture mounts (root only), where flock
+// failed with EBADF.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -288,8 +293,21 @@ static void wait_for_exit(const char *kind) {
     close(p[0]);
 }
 
-int main(void) {
-    snprintf(path, sizeof(path), "/tmp/regress_lock_wait.%d", (int) getpid());
+int main(int argc, char **argv) {
+    char mnt[64] = "";
+    if (argc > 1 && strcmp(argv[1], "tmpfs") == 0) {
+        snprintf(mnt, sizeof(mnt), "/tmp/regress_lock_wait.mnt.%d", (int) getpid());
+        if (mkdir(mnt, 0700) != 0 || mount("none", mnt, "tmpfs", 0, NULL) != 0) {
+            printf("mount tmpfs at %s: %s\n", mnt, strerror(errno));
+            rmdir(mnt);
+            return 1;
+        }
+        struct statfs sf;
+        check(statfs(mnt, &sf) == 0 && sf.f_type == 0x01021994, "the file is on a tmpfs");
+        snprintf(path, sizeof(path), "%s/file", mnt);
+    } else {
+        snprintf(path, sizeof(path), "/tmp/regress_lock_wait.%d", (int) getpid());
+    }
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
         printf("open %s: %s\n", path, strerror(errno));
@@ -312,6 +330,10 @@ int main(void) {
         wait_for_exit(kinds[i]);
     }
     unlink(path);
+    if (mnt[0] != '\0') {
+        umount(mnt);
+        rmdir(mnt);
+    }
     printf("lock-wait: %d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

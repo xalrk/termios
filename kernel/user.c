@@ -193,6 +193,14 @@ int user_read_string(addr_t addr, char *buf, size_t max) {
     return 0;
 }
 
+int user_read_path(addr_t addr, char *buf, size_t max) {
+    switch (user_read_string(addr, buf, max)) {
+        case 0: return 0;
+        case 2: return _ENAMETOOLONG;
+        default: return _EFAULT;
+    }
+}
+
 int user_write_string(addr_t addr, const char *buf) {
     if (addr == 0)
         return 1;

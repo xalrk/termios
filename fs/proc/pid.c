@@ -284,8 +284,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     pid_t_ ppid = task->parent != NULL ? task->parent->tgid : 0;
     pid_t_ tracer = task->ptrace.traced ? ppid : 0;
     pid_t_ pgid = task->group->pgid, sid = task->group->sid;
-    uid_t_ uid = task->uid, euid = task->euid, suid = task->suid;
-    uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid;
+    uid_t_ uid = task->uid, euid = task->euid, suid = task->suid, fsuid = task->fsuid;
+    uid_t_ gid = task->gid, egid = task->egid, sgid = task->sgid, fsgid = task->fsgid;
     unsigned ngroups = task->ngroups < MAX_GROUPS ? task->ngroups : MAX_GROUPS;
     uid_t_ groups[MAX_GROUPS];
     memcpy(groups, task->groups, ngroups * sizeof(groups[0]));
@@ -326,9 +326,8 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "Pid:\t%d\n", pid);
     proc_printf(buf, "PPid:\t%d\n", ppid);
     proc_printf(buf, "TracerPid:\t%d\n", tracer);
-    // There is no file-system id separate from the effective one.
-    proc_printf(buf, "Uid:\t%u\t%u\t%u\t%u\n", uid, euid, suid, euid);
-    proc_printf(buf, "Gid:\t%u\t%u\t%u\t%u\n", gid, egid, sgid, egid);
+    proc_printf(buf, "Uid:\t%u\t%u\t%u\t%u\n", uid, euid, suid, fsuid);
+    proc_printf(buf, "Gid:\t%u\t%u\t%u\t%u\n", gid, egid, sgid, fsgid);
     proc_printf(buf, "FDSize:\t%u\n", fdsize);
     proc_printf(buf, "Groups:\t");
     for (unsigned i = 0; i < ngroups; i++)

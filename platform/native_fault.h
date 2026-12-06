@@ -47,4 +47,10 @@ static inline void ish_copy_recovery_set(sigjmp_buf *env) {
 // gadget code while a block runs are recovered (gadget replay, as in the
 // CLI); with it, only exact native checkpoints, as before.
 int ish_app_native_fault_install(void);
+// Also append the line written for each unrecovered fault (with the time
+// in seconds since 1970 in front) to dir/host-faults.log, which is created
+// with mode 0600 and emptied first once past 64 KiB. stderr is /dev/null for
+// an app started from the Home Screen. Call at start with a directory the
+// owner can read later; a later call replaces the file. 0, or -1 and errno.
+int ish_app_native_fault_log_open(const char *dir);
 #endif

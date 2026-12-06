@@ -1,9 +1,13 @@
 #include "platform/native_fault.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include "platform/host_context_aarch64.h"
 #if defined(__APPLE__)
 #include <os/log.h>
@@ -33,6 +37,22 @@ static int install_error;
 // the app's (a native program holds 0-2 during its run).
 static int fault_log_fd = -1;
 
+// The file of ish_app_native_fault_log_open, or -1: an app started from the
+// Home Screen has /dev/null as stderr.
+static _Atomic int fault_file_fd = -1;
+
+static char *put_dec(char *out, uint64_t value) {
+    char digits[20];
+    int n = 0;
+    do {
+        digits[n++] = (char) ('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    while (n > 0)
+        *out++ = digits[--n];
+    return out;
+}
+
 static char *put_hex(char *out, uint64_t value) {
     *out++ = '0';
     *out++ = 'x';
@@ -48,9 +68,11 @@ static char *put_hex(char *out, uint64_t value) {
 // previous handler or the default action: the signal, the faulting address,
 // the PC and the thread. Only async-signal-safe calls.
 static void note_fault(int sig, const siginfo_t *info, void *context) {
-    if (fault_log_fd < 0)
+    int file_fd = atomic_load(&fault_file_fd);
+    if (fault_log_fd < 0 && file_fd < 0)
         return;
-    char line[160], *p = line;
+    // The file's copy starts with the time, in seconds since 1970.
+    char line[192], *stamp = line, *p = line + 24;
     static const char head[] = "Termios: unrecovered host fault: signal ";
     memcpy(p, head, sizeof(head) - 1);
     p += sizeof(head) - 1;
@@ -67,7 +89,18 @@ static void note_fault(int sig, const siginfo_t *info, void *context) {
     memcpy(p, " thread ", 8);
     p = put_hex(p + 8, thread);
     *p++ = '\n';
-    ssize_t ignored = write(fault_log_fd, line, (size_t) (p - line));
+    ssize_t ignored = 0;
+    if (fault_log_fd >= 0)
+        ignored = write(fault_log_fd, line + 24, (size_t) (p - line - 24));
+    if (file_fd >= 0) {
+        struct timespec now = {0};
+        clock_gettime(CLOCK_REALTIME, &now);
+        char when[24], *end = put_dec(when, (uint64_t) now.tv_sec);
+        *end++ = ' ';
+        stamp = line + 24 - (end - when);
+        memcpy(stamp, when, (size_t) (end - when));
+        ignored = write(file_fd, stamp, (size_t) (p - stamp));
+    }
     (void) ignored;
 }
 
@@ -167,6 +200,39 @@ static void install_handler(void) {
     log_fault_layout();
 }
 #endif
+
+#define FAULT_LOG_NAME "host-faults.log"
+#define FAULT_LOG_MAX (64 * 1024)
+
+int ish_app_native_fault_log_open(const char *dir) {
+#if defined(__aarch64__)
+    char path[1024];
+    if (dir == NULL || (size_t) snprintf(path, sizeof(path), "%s/" FAULT_LOG_NAME, dir) >= sizeof(path)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return -1;
+    // Faults are rare and each ends the app; a file that grew this large
+    // anyway starts over.
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size > FAULT_LOG_MAX && ftruncate(fd, 0) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    int old = atomic_exchange(&fault_file_fd, fd);
+    if (old >= 0)
+        close(old);
+    return 0;
+#else
+    (void) dir;
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
 
 int ish_app_native_fault_install(void) {
 #if defined(__aarch64__)

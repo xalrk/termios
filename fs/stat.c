@@ -58,8 +58,9 @@ static dword_t sys_stat_path(fd_t at_f, addr_t path_addr, addr_t statbuf_addr, b
         bool empty_path) {
     int err;
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("stat(at=%d, path=\"%s\", statbuf=0x%x, follow_links=%d)", at_f, path, statbuf_addr, follow_links);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -109,8 +110,9 @@ dword_t sys_fstat64(fd_t fd_no, addr_t statbuf_addr) {
 
 dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t statx_addr) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;

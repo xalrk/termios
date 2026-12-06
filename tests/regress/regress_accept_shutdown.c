@@ -3,9 +3,12 @@
 // calls shutdown(SHUT_RDWR) or shutdown(SHUT_RD) on it, later accepts fail
 // the same way, and new connections are refused; SHUT_WR alone leaves a
 // listener as it is. A thread blocked in recv() or read() on a connected
-// socket returns 0 after shutdown(SHUT_RD). Darwin refuses shutdown() on a
-// listener with ENOTCONN and wakes nothing, so the emulator does it itself;
-// this checks that it does on any host.
+// socket returns 0 after shutdown(SHUT_RD). A thread blocked in poll(),
+// epoll_wait() or select() on the listener wakes with what Linux reports: a
+// TCP listener becomes a closed socket (POLLHUP, and POLLOUT), a Unix one
+// is readable (POLLIN, and POLLHUP after SHUT_RDWR). Darwin refuses
+// shutdown() on a listener with ENOTCONN and wakes nothing, so the emulator
+// does it itself; this checks that it does on any host.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -13,8 +16,11 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -202,8 +208,90 @@ static void connected_shut_rd(int use_read) {
     close(s);
 }
 
+static int unix_listener(char *path, size_t size) {
+    struct sockaddr_un un = {.sun_family = AF_UNIX};
+    snprintf(un.sun_path, sizeof(un.sun_path), "/tmp/regress-accept-shutdown-%d.poll.sock", (int) getpid());
+    snprintf(path, size, "%s", un.sun_path);
+    unlink(un.sun_path);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s < 0 || bind(s, (struct sockaddr *) &un, sizeof(un)) < 0 || listen(s, 4) < 0) {
+        printf("  FAIL  Unix listener: %s\n", strerror(errno));
+        exit(1);
+    }
+    return s;
+}
+
+// A waiter in poll, epoll_wait or select on the listener, for events.
+struct poller {
+    int fd;
+    const char *how; // "poll", "epoll" or "select"
+    short events;
+    int result;
+    int revents;
+    long ended;
+};
+
+static void *poll_thread(void *arg) {
+    struct poller *p = arg;
+    if (strcmp(p->how, "poll") == 0) {
+        struct pollfd pfd = {.fd = p->fd, .events = p->events};
+        p->result = poll(&pfd, 1, -1);
+        p->revents = pfd.revents;
+    } else if (strcmp(p->how, "epoll") == 0) {
+        int ep = epoll_create1(EPOLL_CLOEXEC);
+        struct epoll_event ev = {.events = (uint32_t) p->events};
+        epoll_ctl(ep, EPOLL_CTL_ADD, p->fd, &ev);
+        p->result = epoll_wait(ep, &ev, 1, -1);
+        p->revents = p->result > 0 ? (int) ev.events : 0;
+        close(ep);
+    } else {
+        fd_set rd, wr;
+        FD_ZERO(&rd);
+        FD_ZERO(&wr);
+        if (p->events & POLLIN)
+            FD_SET(p->fd, &rd);
+        if (p->events & POLLOUT)
+            FD_SET(p->fd, &wr);
+        p->result = select(p->fd + 1, &rd, &wr, NULL, NULL);
+        p->revents = (FD_ISSET(p->fd, &rd) ? POLLIN : 0) | (FD_ISSET(p->fd, &wr) ? POLLOUT : 0);
+    }
+    p->ended = now_ms();
+    return NULL;
+}
+
+// A thread waits on a listener of the kind; shutdown(how) ends the wait
+// with revents want (for select, the sets as bits POLLIN and POLLOUT).
+static void poll_shutdown(int unix_kind, const char *wait, int how, const char *how_name, short events, int want) {
+    char what[200], path[108] = "";
+    struct sockaddr_in at;
+    int s = unix_kind ? unix_listener(path, sizeof(path)) : tcp_listener(&at);
+    struct poller p = {.fd = s, .how = wait, .events = events};
+    pthread_t t;
+    pthread_create(&t, NULL, poll_thread, &p);
+    sleep_ms(200);
+    long t0 = now_ms();
+    int r = shutdown(s, how);
+    alarm(5);
+    pthread_join(t, NULL);
+    alarm(0);
+    snprintf(what, sizeof(what), "%s listener: shutdown(%s) (%d) ends a %s wait for %#x with %#x (got %d, %#x, after %ld ms)",
+        unix_kind ? "Unix" : "TCP", how_name, r, wait, events, want, p.result, p.revents, p.ended - t0);
+    check(r == 0 && p.result == 1 && p.revents == want && p.ended - t0 < WAKE_MS, what);
+    close(s);
+    if (unix_kind)
+        unlink(path);
+}
+
 int main(void) {
     signal(SIGALRM, on_alarm);
+    poll_shutdown(0, "poll", SHUT_RDWR, "SHUT_RDWR", POLLIN, POLLHUP);
+    poll_shutdown(0, "poll", SHUT_RD, "SHUT_RD", POLLIN | POLLOUT, POLLOUT | POLLHUP);
+    poll_shutdown(0, "epoll", SHUT_RDWR, "SHUT_RDWR", EPOLLIN, EPOLLHUP);
+    poll_shutdown(0, "select", SHUT_RDWR, "SHUT_RDWR", POLLIN, POLLIN);
+    poll_shutdown(1, "poll", SHUT_RDWR, "SHUT_RDWR", POLLIN, POLLIN | POLLHUP);
+    poll_shutdown(1, "poll", SHUT_RD, "SHUT_RD", POLLIN | POLLOUT, POLLIN);
+    poll_shutdown(1, "epoll", SHUT_RD, "SHUT_RD", EPOLLIN, EPOLLIN);
+    poll_shutdown(1, "select", SHUT_RDWR, "SHUT_RDWR", POLLIN, POLLIN);
     listener_shutdown(SHUT_RDWR, "SHUT_RDWR");
     listener_shutdown(SHUT_RD, "SHUT_RD");
     listener_shut_wr();

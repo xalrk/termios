@@ -68,8 +68,9 @@ static bool host_path_for(struct mount *mount, const char *path, char *out, size
 
 int_t sys_inotify_add_watch(fd_t inotify_f, addr_t path_addr, uint_t mask) {
     char raw[MAX_PATH];
-    if (user_read_string(path_addr, raw, sizeof(raw)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, raw, sizeof(raw));
+    if (path_err < 0)
+        return path_err;
     STRACE("inotify_add_watch(%d, \"%s\", %#x)", inotify_f, raw, mask);
     if ((mask & IN_MASK_ADD_) && (mask & IN_MASK_CREATE_))
         return _EINVAL;

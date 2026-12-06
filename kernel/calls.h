@@ -26,6 +26,9 @@ int must_check user_write_task(struct task *task, addr_t addr, const void *buf, 
 size_t user_accessible(addr_t addr, size_t count, bool write);
 int must_check user_write_task_ptrace(struct task *task, addr_t addr, const void *buf, size_t count);
 int must_check user_read_string(addr_t addr, char *buf, size_t max);
+// A path argument, as Linux's getname reads it: 0, _EFAULT, or
+// _ENAMETOOLONG when no terminator comes within max bytes.
+int must_check user_read_path(addr_t addr, char *buf, size_t max);
 int must_check user_write_string(addr_t addr, const char *buf);
 #define user_get(addr, var) user_read(addr, &(var), sizeof(var))
 #define user_put(addr, var) user_write(addr, &(var), sizeof(var))

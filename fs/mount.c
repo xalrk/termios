@@ -254,8 +254,9 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
     if (user_read_string(source_addr, source, sizeof(source)))
         return _EFAULT;
     char point_raw[MAX_PATH];
-    if (user_read_string(point_addr, point_raw, sizeof(point_raw)))
-        return _EFAULT;
+    int path_err = user_read_path(point_addr, point_raw, sizeof(point_raw));
+    if (path_err < 0)
+        return path_err;
     char data[MAX_PATH] = "";
     if (data_addr != 0) {
         if (user_read_string(data_addr, data, sizeof(data)))
@@ -315,8 +316,9 @@ dword_t sys_mount(addr_t source_addr, addr_t point_addr, addr_t type_addr, dword
 
 dword_t sys_umount2(addr_t target_addr, dword_t flags) {
     char target_raw[MAX_PATH];
-    if (user_read_string(target_addr, target_raw, sizeof(target_raw)))
-        return _EFAULT;
+    int path_err = user_read_path(target_addr, target_raw, sizeof(target_raw));
+    if (path_err < 0)
+        return path_err;
     STRACE("umount2(\"%s\", %#x)", target_raw, flags);
     // MNT_EXPIRE (unmount only after two calls with no use between) is not
     // supported.

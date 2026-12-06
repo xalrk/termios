@@ -143,10 +143,21 @@ check regress_fcntl_lock_noinode 'fcntl-lock-noinode: 0 failure(s)'
 # F_SETLKW and flock wait for the holder, and a signal ends the wait.
 build regress_lock_wait
 LANES='native guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)'
+# The same on a tmpfs the fixture mounts (guest root only).
+LANES='guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)' tmpfs
 
 # A lock granted after another thread closed the descriptor is taken back.
 build regress_lock_close
 LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
+
+# Open file description locks: shared by dup and fork, released on the last
+# close of the description, in conflict with every other owner.
+build regress_ofd_lock
+LANES='native guest guest-fakefs' check regress_ofd_lock 'ofd-lock: 0 failure(s)'
+
+# F_SETLKW that would close a circle of waiting processes fails with EDEADLK.
+build regress_lock_deadlock
+LANES='native guest guest-fakefs' check regress_lock_deadlock 'lock-deadlock: 0 failure(s)'
 
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
@@ -248,12 +259,21 @@ LANES='native guest guest-sigusr1-blocked' check regress_accept_shutdown 'accept
 build regress_long_strings
 LANES='native guest guest-fakefs' check regress_long_strings 'long-strings: 0 failure(s)'
 
+# execve copies the effective ids to the saved ones (set-ID part on the
+# fakefs only, where the guest can own files as another user).
+build regress_exec_suid
+LANES='native guest guest-fakefs' check regress_exec_suid 'exec-suid: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 
 # select and poll after root raised RLIMIT_NOFILE far past fs.nr_open.
 build regress_select_nofile
 check regress_select_nofile 'select-nofile: 0 failure(s)'
+
+# /proc/sys/kernel/random/boot_id and uuid.
+build regress_proc_random
+check regress_proc_random 'proc-random: 0 failure(s)'
 
 build regress_statx_cwd
 check regress_statx_cwd 'statx-cwd: 0 failure(s)'
@@ -305,6 +325,8 @@ host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
+# The app's line for an unrecovered host fault also goes to a file.
+host_check host_fault_log fault-log-ok
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
