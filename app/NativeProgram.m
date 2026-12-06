@@ -1556,35 +1556,30 @@ static int run_program(struct native_program *program, const char *command,
     }
     // From here an abandoned run, its descriptors included, is the entry
     // thread's (release_abandoned): this thread reads nothing of it.
-    bool joinable = run->entry_finished;
     int status = run->status;
     bool discard = run->discard_output;
-    pthread_t thread = run->thread;
     pthread_mutex_unlock(&run_lock);
     if (cancellable)
         signo = native_cancel_finish(current, &cancel);
     // An entry thread that has finished is past the program's code but its
-    // exit: joined here. An abandoned run's thread stays joinable, and
-    // release_abandoned passes the turn on when it ends. A run ended by exit
-    // on another thread leaves its entry thread in the image, maybe for good:
-    // the turn waits for it within a limit (pass_turn_after_entry). exit on
-    // the entry thread itself is joinable; other threads of the program stay
-    // behind, as they always did.
+    // exit (its thread-local destructors may still block). A run ended by
+    // exit on another thread leaves its entry thread in the image, maybe for
+    // good. Either way the turn waits for the join within a limit
+    // (pass_turn_after_entry), and the guest task, which a signal cannot get
+    // out of pthread_join, does not join. An abandoned run's thread stays
+    // joinable, and release_abandoned passes the turn on when it ends. Other
+    // threads of the program stay behind, as they always did.
     if (abandoned) {
         *still_running = true;
         NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
         return 128 + (signo != 0 ? signo : SIGINT_);
     }
-    if (joinable)
-        pthread_join(thread, NULL);
     restore_stdio(saved, discard ? STREAMS_DISCARD : STREAMS_FLUSH);
     if (null_fd >= 0)
         close(null_fd);
     // Only now may the turn pass (see pass_turn_after_entry).
-    if (!joinable) {
-        pass_turn_after_entry(run);
-        *still_running = true;
-    }
+    pass_turn_after_entry(run);
+    *still_running = true;
     return status & 0xff;
 }
 
@@ -1816,8 +1811,9 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     bool still_running = false;
     int status = environment == NULL ? NATIVE_EXIT_CANNOT_RUN :
         run_program(program, command, argc, argv, environment, stdin_fd, stdout_fd, stderr_fd, &still_running);
-    // A cancelled run that has not ended, or a run whose entry thread is
-    // still going, keeps the turn until that thread has been joined.
+    // A run whose thread was started keeps the turn until that thread has
+    // been joined (within NATIVE_JOIN_LIMIT_MS once the run has ended); one
+    // that never started gives it up here.
     if (!still_running) {
         pthread_mutex_lock(&run_lock);
         native_turn_end(&turn, generation);
