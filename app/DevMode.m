@@ -758,10 +758,41 @@ static NSURL *guest_page_url(void) {
     return [NSURL URLWithString:[NSString stringWithFormat:@"%s://%s/%@", DEV_SCHEME, DEV_SCHEME_HOST, page_name()]];
 }
 
+// Whether any terminal web view has the page from the guest loaded.
+static bool any_guest_page(void) {
+    for (NSURL *url in expected_pages.objectEnumerator) {
+        if ([url.scheme isEqualToString:@DEV_SCHEME])
+            return true;
+    }
+    return false;
+}
+
 static void expect_page(WKWebView *webView, NSURL *url) {
     if (expected_pages == nil)
         expected_pages = [NSMapTable weakToStrongObjectsMapTable];
     [expected_pages setObject:url forKey:webView];
+}
+
+// After a policy change (safe mode turns developer mode off, or back on),
+// reloads the terminal pages when what they show is no longer the page to
+// use, so no page from the guest stays loaded while the mode is off.
+static void pages_follow_policy(void) {
+    struct dev_mode_state state = current_state();
+    bool guest = dev_page_choice(dev_mode_active(&state), state.frontend_setting, snapshot_state, page_failed) ==
+            DEV_PAGE_GUEST;
+    bool stale = false;
+    for (NSURL *url in expected_pages.objectEnumerator)
+        stale = stale || [url.scheme isEqualToString:@DEV_SCHEME] != guest;
+    if (!stale)
+        return;
+    reload_pages();
+    // A web view the reload did not reach (a dropped spare page) is no
+    // longer used: forget it, so it does not cause a reload at every change.
+    for (WKWebView *webView in [expected_pages.keyEnumerator allObjects]) {
+        if ([[expected_pages objectForKey:webView].scheme isEqualToString:@DEV_SCHEME] != guest)
+            [expected_pages removeObjectForKey:webView];
+    }
+    post_changed();
 }
 
 BOOL dev_frontend_load(WKWebView *webView, NSURL *bundledURL) {
@@ -1232,6 +1263,13 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 @end
 
 void dev_mode_attach(UIViewController *controller, UIView *terminalView) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:GuestPolicyChangedNotification object:nil
+                queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            pages_follow_policy();
+        }];
+    });
     DevModeMarker *marker = [DevModeMarker new];
     marker.controller = controller;
     UIButton *badge = [UIButton buttonWithType:UIButtonTypeSystem];
