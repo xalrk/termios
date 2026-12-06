@@ -76,6 +76,8 @@ is the full checklist for a new phone or build.
 | The terminal went blank and reloaded | iOS ended the terminal's web view; Termios reloads it and replays the last output. Programs keep running. |
 | `ip addr` prints nothing | Interface listing is not available in the app; use `termios network`. |
 | `/run/termios` is empty | OpenRC (or another program) mounted a new `/run` over it. |
+| A change to one of Termios's own guest scripts was undone at launch, or a line says edited Termios files were restored | Termios puts its bundled copies back when its manifest is newer, and once after developer mode is turned off. To keep such changes while working on Termios, turn on [developer mode](../DEVELOPER_MODE.md). |
+| The terminal page from the guest is broken, or a line says it did not load | Tap the **DEV** marker and choose **Use the Bundled Terminal Page**, or tap that row in Settings > Permissions ([developer mode](../DEVELOPER_MODE.md#when-the-page-does-not-load)). |
 | Everything is broken | Settings > Reset Rootfs replaces the Linux system with a fresh one. Everything in the guest is lost, so export it first in Settings > Filesystems if it still starts. |
 
 ## Limits and known problems

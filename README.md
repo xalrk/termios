@@ -37,6 +37,7 @@ What this fork adds to ios-linuxkit:
 - the [JIT lane](docs/JIT_LANE.md): `termios jit` runs `tsc` and esbuild in a web view with a JIT, off until allowed;
 - [building iOS apps in the guest](docs/BUILDING_IOS_APPS.md) from Objective-C, C and C++ sources, and wrapping static web apps as iOS apps;
 - a [self-test](docs/SELFTEST.md), `termios selftest`, that checks what works on a device;
+- [developer mode](docs/DEVELOPER_MODE.md): change and test the app's own guest scripts and its terminal page on the phone, with no rebuild, and export the changes for a commit (off by default; turning it on needs Face ID, Touch ID or the passcode);
 - runtime fixes that let more programs run, with the results per tool in [Tool compatibility](docs/TOOL_COMPATIBILITY.md);
 - [release tooling](docs/RELEASES.md): a workflow that builds release packages and an AltStore/SideStore source.
 
@@ -123,6 +124,7 @@ New users start with the [manual](docs/manual/README.md); the [documentation ind
 | [JIT lane](docs/JIT_LANE.md) | Running JavaScript tools such as `tsc` and esbuild in a web view with a JIT. |
 | [Native programs](docs/NATIVE_PROGRAMS.md) | Running iOS programs bundled with the app as guest commands. |
 | [Releases](docs/RELEASES.md) | Version numbers and the release workflow. |
+| [Developer mode](docs/DEVELOPER_MODE.md) | Changing the app's guest scripts and terminal page on the phone, without a rebuild. |
 | [Validation](docs/VALIDATION.md) | Test checks, reports and failure rules. |
 | [Contributing](docs/CONTRIBUTING.md) | Change and documentation requirements. |
 

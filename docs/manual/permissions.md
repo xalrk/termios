@@ -134,6 +134,16 @@ uses, at once. While it is on, the policy denies every request except
 off needs Face ID, Touch ID or the passcode. A Linux program cannot turn it
 off; the switch is not in the iOS Settings app either.
 
+## Developer mode
+
+The last section of Settings > Permissions holds the switches of
+[developer mode](../DEVELOPER_MODE.md), for working on Termios from the
+phone: **Developer Mode** keeps edits to the app's own guest scripts, and
+**Terminal Page from the Guest** loads the terminal page from a folder Linux
+programs can change. Both are off by default, each needs Face ID, Touch ID
+or the passcode to turn on, and safe mode turns both off. **Use the Bundled
+Terminal Page** goes back to the app's own terminal page at once.
+
 ## What the policy cannot do
 
 - Linux programs run in Termios's own process. A bug in the interpreter or
