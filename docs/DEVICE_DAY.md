@@ -463,10 +463,10 @@ meta() { for f in "$@"; do echo "== $f"; exiftool -a -G1 -s "$f" | grep -iE 'gps
 | M12 | `termios dialog checkbox "Run which checks?" lint unit e2e` (switch on `unit` and `e2e`); `termios dialog date -d 2027-01-15 "Start date"`; `termios dialog time -d 09:30 "Alarm"`; `termios dialog counter -r 1,20 -d 2 "Copies"` (hold **+** for a moment) | Each is a sheet titled "A Linux program asks" that cannot be swiped away, and whose OK takes taps only a moment after it appears. They print `unit` and `e2e` on two lines, `2027-01-15`, `09:30`, and the number shown; holding **+** repeats. Cancel exits 1. |
 | M13 | Optional: Settings > General > Language & Region > Calendar to Japanese or Buddhist, then the `date` dialog of M12 again; set the calendar back | Still `2027-01-15`: dates are printed in the Gregorian calendar. |
 
-A sound file for `termios media`, a 440 Hz tone of 20 seconds:
+A sound file for `termios media`, a 440 Hz tone of two minutes:
 
 ```sh
-python3 -c 'import math, struct, wave; w = wave.open("/root/tone.wav", "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 22050))) for i in range(22050 * 20))); w.close()'
+python3 -c 'import math, struct, wave; w = wave.open("/root/tone.wav", "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 22050))) for i in range(22050)) * 120); w.close()'
 ```
 
 | Id | Do | Expected |
