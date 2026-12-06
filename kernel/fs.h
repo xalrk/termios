@@ -70,6 +70,11 @@ int generic_unlinkat(struct fd *at, const char *path);
 int generic_rmdirat(struct fd *at, const char *path);
 int generic_renameat(struct fd *src_at, const char *src, struct fd *dst_at, const char *dst);
 int generic_symlinkat(const char *target, struct fd *at, const char *link);
+// mknod as the system call does it: EEXIST when the name exists.
+int generic_mknodat_excl(struct fd *at, const char *path, mode_t_ mode, dev_t_ dev);
+// For the app's own start-up code only, never for a guest system call: makes
+// sure the node is there. An existing node of the same type (and device
+// number) is left as it is; anything else at the name is removed first.
 int generic_mknodat(struct fd *at, const char *path, mode_t_ mode, dev_t_ dev);
 int generic_seek(struct fd *fd, off_t_ off, int whence, size_t size);
 #define AC_R 4

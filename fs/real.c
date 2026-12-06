@@ -832,12 +832,17 @@ int realfs_symlink(struct mount *mount, const char *target, const char *link) {
 }
 
 int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNUSED(dev)) {
-    if (!S_ISFIFO(mode) && !S_ISREG(mode) && !S_ISSOCK(mode))
-        return _EPERM;
     struct realfs_at at;
     int err = realfs_at(mount, path, &at);
     if (err < 0)
         return err;
+    if (!S_ISFIFO(mode) && !S_ISREG(mode) && !S_ISSOCK(mode)) {
+        // Linux answers EEXIST for a name that exists before anything else.
+        struct stat existing;
+        err = fstatat(at.dirfd, at.leaf, &existing, AT_SYMLINK_NOFOLLOW) == 0 ? _EEXIST : _EPERM;
+        realfs_at_done(&at);
+        return err;
+    }
     if (S_ISFIFO(mode)) {
         // Only this thread's working directory moves (util/fchdir.h).
         err = lock_fchdir(at.dirfd);
@@ -893,7 +898,8 @@ int realfs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev_t_ UNU
             int saved = errno;
             unlock_fchdir();
             close(sock);
-            errno = saved;
+            // bind() names an existing name EADDRINUSE; mknod says EEXIST.
+            errno = saved == EADDRINUSE ? EEXIST : saved;
         }
     }
     if (err < 0)

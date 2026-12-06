@@ -282,7 +282,7 @@ dword_t sys_mknodat(fd_t at_f, addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
-    return generic_mknodat(at, path, mode, dev);
+    return generic_mknodat_excl(at, path, mode, dev);
 }
 
 dword_t sys_mknod(addr_t path_addr, mode_t_ mode, dev_t_ dev) {

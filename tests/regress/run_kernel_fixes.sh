@@ -193,6 +193,17 @@ LANES='native guest-fakefs' SAME_AS_NATIVE=1 TIMEOUT_S=$EINTR_TIMEOUT_S check re
 build regress_unlink_dir
 LANES='native guest guest-fakefs' check regress_unlink_dir 'unlink-dir: 0 failure(s)'
 
+# mknod and mkfifo over an existing name fail with EEXIST and leave the entry
+# as it was. Each tree is checked again from a new process with the fakefs
+# metadata cache in the other state, then removed.
+build regress_mknod_exist
+mknod_dir="/tmp/regress-mknod-exist-$$"
+LANES='native guest guest-fakefs' check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir"
+ISH_FAKEFS_CACHE=0 LANES='native guest guest-fakefs' \
+    check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir"
+ISH_FAKEFS_CACHE=0 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir-nocache"
+LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir-nocache"
+
 build regress_parent_write
 LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 failure(s)'
 
