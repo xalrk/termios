@@ -64,8 +64,10 @@
 // has waited this long for its input (the two may be joined by a pipe, each
 // waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all
 // (time the app spent suspended not counted).
-// Likewise when the running program was cancelled this long ago and has not
-// ended (it ends only at its next write or read, which may never come).
+// Likewise, for a command that can still run the guest's own program, when
+// the running program was cancelled this long ago and has not ended. A
+// command without that way out waits for the cancelled run to end, within
+// NATIVE_WAIT_LIMIT_MS.
 // Then a command the guest also has as its own program runs that instead,
 // and any other ends with NATIVE_EXIT_BUSY and a message.
 #define NATIVE_STALL_MS 300
@@ -1577,8 +1579,8 @@ static int run_program(struct native_program *program, const char *command,
     // that ends on a failed write stops at its next one. Until it has ended
     // the app's descriptors 0-2 stay redirected, and the next native program
     // waits until its entry thread has been joined (release_abandoned), or,
-    // when the run has not ended within NATIVE_STALL_MS, does not run
-    // (wait_for_turn).
+    // when the run has not ended within NATIVE_STALL_MS, runs the guest's own
+    // program instead if it can (wait_for_turn).
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     int signo = 0;
@@ -1673,8 +1675,9 @@ static bool guest_has_own(const struct native_program *program) {
 // signal that cancelled the wait, or -1 when waiting looks like a deadlock
 // or has lasted too long (see NATIVE_STALL_MS). The predicate is checked
 // again after every wake-up; nothing is handed to a waiter, so one that
-// gives up takes nothing with it.
-static int wait_for_turn(void) {
+// gives up takes nothing with it. fallback: the caller can still run the
+// guest's own program, so a cancelled run is waited for only NATIVE_STALL_MS.
+static int wait_for_turn(bool fallback) {
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     long long last = now_ms(), waited = 0;
@@ -1684,7 +1687,7 @@ static int wait_for_turn(void) {
             break;
         long long reading = atomic_load(&stdin_wait_since);
         if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
-                native_turn_abandoned_ms(&turn, now_ms()) >= NATIVE_STALL_MS ||
+                (fallback && native_turn_abandoned_ms(&turn, now_ms()) >= NATIVE_STALL_MS) ||
                 (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
                 waited >= NATIVE_WAIT_LIMIT_MS) {
             result = -1;
@@ -1731,7 +1734,7 @@ static bool native_program_accept(void *context, const char *first_argument) {
     if (reserved || !guest_has_own(program))
         return true;
     pthread_mutex_lock(&run_lock);
-    int result = wait_for_turn();
+    int result = wait_for_turn(true);
     if (result == 0)
         native_turn_reserve(&turn, current, now_ms());
     pthread_mutex_unlock(&run_lock);
@@ -1849,7 +1852,7 @@ static int native_program_main(void *context, const char *guest_file, int argc, 
     // waits for the turn; it cannot run the guest's program any more, so it
     // ends with an error when waiting looks like a deadlock or lasts too long.
     pthread_mutex_lock(&run_lock);
-    int waited = native_turn_free_for(&turn, current, now_ms()) ? 0 : wait_for_turn();
+    int waited = native_turn_free_for(&turn, current, now_ms()) ? 0 : wait_for_turn(false);
     const char *refusal = NULL;
     if (waited == 0 && program->started && !program->repeatable)
         refusal = "this native program already ran; restart the app to run it again";

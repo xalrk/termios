@@ -1166,7 +1166,7 @@ else
     # 2000 small files and 80 sparse 64 MB files (NUL lines with --null-data),
     # with a pattern that never matches. The next rg must not wait for the
     # cancelled one: it runs at once, as the guest's rg while the cancelled
-    # one goes on (exit 125 when the guest has none), or as the native build.
+    # one goes on, or as the native build (a guest without rg waits for it).
     # The cancelled run's file calls fail from the interrupt on, so it ends
     # within a few files and the native build is back within 10 s.
     _q=$WORK/rg-quiet
@@ -1185,7 +1185,6 @@ else
     check rg-quiet-interrupted 130 60 timeout -s INT 1 rg -j1 -c --null-data zzqqxx-no-match "$_q"
     _q0=$(now)
     _want=0
-    [ -x /usr/bin/rg ] || _want="0 125"
     check rg-next-after-quiet "$_want" 30 rg --version
     _t=$elapsed
     if awk -v t="$_t" 'BEGIN { exit !(t < 5) }'; then

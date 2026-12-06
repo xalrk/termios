@@ -105,8 +105,9 @@ reader, or the running program has waited 300 ms for its standard input
 (the two commands may be joined by a pipe, as in `rg a | rg b`), or the
 running program was interrupted 300 ms ago and has not ended (see
 [Interrupting a program](#interrupting-a-program)), or the wait has lasted
-60 seconds. Without such a program the command ends at that
-point with status 125 and a message that another native program is running.
+60 seconds. Without such a program the command waits for an interrupted
+program to end, and otherwise ends at the same point, with status 125 and a
+message that another native program is running.
 A command the app accepts keeps the turn from then until its program starts
 (at most 2 seconds), so the two commands of a pipeline such as `rg a | rg b`
 cannot both be accepted and then wait for each other.
@@ -131,9 +132,9 @@ on until that file is done. Until the run has ended the app's descriptors 0
 to 2 stay redirected and the next native program waits for it, so the
 program can run again in the same session, without restarting Termios. When
 it has not ended 300 ms after the interrupt, the next command runs the
-guest's own program instead, or ends with status 125 without one, as
-described under [One at a time](#one-at-a-time), and the turn passes as soon
-as the run ends. The next run starts only after the program's main
+guest's own program instead; a command without one waits for the run to end,
+for at most 60 seconds, as described under [One at a time](#one-at-a-time).
+The turn passes as soon as the run ends. The next run starts only after the program's main
 thread has left the image (its thread-local destructors included), since
 that run puts the image's writable data back, or 2 seconds after the run
 ended when that thread does not end (a program that called `exit` on

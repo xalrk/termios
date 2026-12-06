@@ -102,12 +102,12 @@ static atomic_int running_now, most_at_once;
 static _Atomic long long stdin_wait_since;
 
 // 0 with the turn free for task, or -1 when waiting looks like a deadlock.
-static int wait_for_turn(const void *task) {
+static int wait_for_turn(const void *task, bool fallback) {
     long long last = now_ms(), waited = 0;
     while (!native_turn_free_for(&turn, task, now_ms())) {
         long long reading = atomic_load(&stdin_wait_since);
         if ((reading != 0 && now_ms() - reading >= STALL_MS) ||
-                native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS || waited >= WAIT_LIMIT_MS)
+                (fallback && native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS) || waited >= WAIT_LIMIT_MS)
             return -1;
         struct timespec deadline;
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -129,7 +129,7 @@ static int wait_for_turn(const void *task) {
 // reserved, false to run the guest's own program.
 static bool accept(const void *task) {
     pthread_mutex_lock(&run_lock);
-    bool ok = native_turn_reserve(&turn, task, now_ms()) || (wait_for_turn(task) == 0 &&
+    bool ok = native_turn_reserve(&turn, task, now_ms()) || (wait_for_turn(task, true) == 0 &&
             native_turn_reserve(&turn, task, now_ms()));
     pthread_mutex_unlock(&run_lock);
     return ok;
@@ -139,7 +139,7 @@ static bool accept(const void *task) {
 static __thread unsigned long my_generation;
 static bool start(const void *task) {
     pthread_mutex_lock(&run_lock);
-    bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task) == 0;
+    bool ok = native_turn_free_for(&turn, task, now_ms()) || wait_for_turn(task, false) == 0;
     if (ok)
         CHECK(native_turn_start(&turn, task, now_ms(), &my_generation, &(bool) {false}));
     else
@@ -314,8 +314,9 @@ static void test_entry_never_returns(void) {
 }
 
 // A cancelled run that does not end (a search that writes nothing): a
-// command that waits for it gives up after the grace, not after the wait
-// limit, with or without a guest program to run instead. When the cancelled
+// command that can run the guest's program instead gives up after the
+// grace, not after the wait limit; one that cannot waits for the cancelled
+// run to end. When the cancelled
 // run then ends through exit on another thread, whose entry thread never
 // returns, it is released there, and the next command gets the turn within
 // the join limit.
@@ -326,6 +327,18 @@ static void abandon_current(void) {
     atomic_fetch_sub(&running_now, 1);
 }
 
+static unsigned long abandoned_generation;
+
+static void *end_later(void *arg) {
+    (void) arg;
+    usleep(500000);
+    pthread_mutex_lock(&run_lock);
+    native_turn_end(&turn, abandoned_generation);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+    return NULL;
+}
+
 static void test_abandoned(void) {
     int first = 0, next = 0;
     CHECK(accept(&first) && start(&first));
@@ -334,9 +347,17 @@ static void test_abandoned(void) {
     CHECK(!accept(&next)); // runs the guest's own program
     long long waited = now_ms() - begun;
     CHECK(waited >= STALL_MS - 50 && waited < 1500);
+    // No guest program: waits for the cancelled run, which ends 500 ms on.
+    abandoned_generation = my_generation;
+    pthread_t later;
+    CHECK(pthread_create(&later, NULL, end_later, NULL) == 0 && pthread_detach(later) == 0);
     begun = now_ms();
-    CHECK(!start(&next)); // no guest program: ends with a message
-    CHECK(now_ms() - begun < 500 && turn.reserved_by == NULL);
+    CHECK(start(&next));
+    waited = now_ms() - begun;
+    CHECK(waited >= 400 && waited < 2000);
+    end();
+    CHECK(accept(&first) && start(&first));
+    abandon_current();
     // finish_run on a thread other than the entry thread releases the
     // cancelled run: the turn passes when the entry thread is joined, or
     // after the limit.
