@@ -21,23 +21,25 @@ TIMEOUT_S="${TIMEOUT_S:-900}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 failed=0
+# A directory of its own per run: a run that fails may leave files behind.
+W="/tmp/fakefs-meta-$$-$RANDOM"
 
 guest() { timeout -k 10 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" "$@" < /dev/null; }
 
 mkdir -p "$TMP/bin"
 "$GUEST_CC" -O1 -static -pthread -Wall "$HERE/regress_fakefs_meta.c" -o "$TMP/bin/regress_fakefs_meta" || exit 1
 tar -C "$TMP/bin" -cf - . | timeout -k 10 "$TIMEOUT_S" "$ISH_BIN" -f "$ROOTFS" \
-    /bin/sh -c 'rm -rf /tmp/fakefs-meta && mkdir -p /tmp/fakefs-meta/bin && tar -xf - -C /tmp/fakefs-meta/bin'
+    /bin/sh -c "mkdir -p $W/bin && tar -xf - -C $W/bin"
 
 for seed in $SEEDS; do
     for mode in off on; do
         status=0
         if [ "$mode" = off ]; then
-            ISH_FAKEFS_CACHE=0 guest /tmp/fakefs-meta/bin/regress_fakefs_meta diff "/tmp/fakefs-meta/$mode-$seed" \
+            ISH_FAKEFS_CACHE=0 guest $W/bin/regress_fakefs_meta diff "$W/$mode-$seed" \
                 "$seed" "$STEPS" > "$TMP/$mode-$seed.txt" 2> "$TMP/$mode-$seed.err" || status=$?
         else
-            env -u ISH_FAKEFS_CACHE "$ISH_BIN" -f "$ROOTFS" /tmp/fakefs-meta/bin/regress_fakefs_meta diff \
-                "/tmp/fakefs-meta/$mode-$seed" "$seed" "$STEPS" < /dev/null > "$TMP/$mode-$seed.txt" \
+            env -u ISH_FAKEFS_CACHE "$ISH_BIN" -f "$ROOTFS" $W/bin/regress_fakefs_meta diff \
+                "$W/$mode-$seed" "$seed" "$STEPS" < /dev/null > "$TMP/$mode-$seed.txt" \
                 2> "$TMP/$mode-$seed.err" || status=$?
         fi
         if [ "$status" != 0 ] || ! grep -Fxq fakefs-meta-diff-done "$TMP/$mode-$seed.txt"; then
@@ -58,7 +60,7 @@ for seed in $SEEDS; do
 done
 
 status=0
-env -u ISH_FAKEFS_CACHE "$ISH_BIN" -f "$ROOTFS" /tmp/fakefs-meta/bin/regress_fakefs_meta race /tmp/fakefs-meta/race \
+env -u ISH_FAKEFS_CACHE "$ISH_BIN" -f "$ROOTFS" $W/bin/regress_fakefs_meta race $W/race \
     "$RACE_ROUNDS" < /dev/null > "$TMP/race.txt" 2>&1 || status=$?
 cat "$TMP/race.txt"
 if [ "$status" != 0 ] || ! grep -Fxq 'fakefs-meta-race: 0 failure(s)' "$TMP/race.txt"; then
@@ -66,7 +68,14 @@ if [ "$status" != 0 ] || ! grep -Fxq 'fakefs-meta-race: 0 failure(s)' "$TMP/race
     failed=1
 fi
 
-guest /bin/rm -rf /tmp/fakefs-meta > /dev/null 2>&1 || true
+# rm -rf trusts the types stat and readdir report; a type that does not match
+# the host file leaves entries behind.
+guest /bin/rm -rf "$W" > "$TMP/rm.txt" 2>&1 || true
+if guest /bin/sh -c "test -e $W"; then
+    echo "FAIL cleanup: rm -rf left entries"
+    head -5 "$TMP/rm.txt"
+    failed=1
+fi
 if [ "$failed" != 0 ]; then
     echo 'fakefs-meta: FAILED'
     exit 1

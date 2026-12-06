@@ -219,10 +219,19 @@ static int run_diff(long steps) {
                 printf("%ld %s %s %u %u = %s\n", step, follow ? "chown" : "lchown", a, uid, gid, err_name(ret));
                 break;
             }
-            default:
+            default: {
+                // fakefs_mknod rewrites the metadata of an entry that is
+                // already there (device nodes are re-created at start-up), so
+                // a FIFO goes only where nothing is.
+                struct stat there;
+                if (lstat(pa, &there) == 0) {
+                    printf("%ld mkfifo %s skipped: exists\n", step, a);
+                    break;
+                }
                 ret = mkfifo(pa, mode & 0777);
                 printf("%ld mkfifo %s = %s\n", step, a, err_name(ret));
                 break;
+            }
         }
         // The names just used, and two others.
         probe(a);
