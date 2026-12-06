@@ -102,7 +102,9 @@ void pidfd_notify_exit(pid_t_ pid) {
 // signalled through it.
 int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flags) {
     STRACE("pidfd_send_signal(%d, %d, %#llx, %#x)", pidfd, sig, (unsigned long long) info_addr, flags);
-    if (flags != 0)
+    // PIDFD_SIGNAL_THREAD_GROUP is what no flag means; the thread and
+    // process-group targets (Linux 6.9) are not supported.
+    if (flags & ~2u)
         return _EINVAL;
     // A caller-made siginfo is not supported.
     if (info_addr != 0)
