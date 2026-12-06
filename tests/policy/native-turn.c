@@ -150,6 +150,14 @@ static bool start(const void *task) {
     return ok;
 }
 
+// Exec failed after accepting: native_program_decline.
+static void decline(const void *task) {
+    pthread_mutex_lock(&run_lock);
+    native_turn_unreserve(&turn, task);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+}
+
 // The run has ended and its thread has been joined (reap_entry_thread).
 static void end(void) {
     atomic_fetch_sub(&running_now, 1);
@@ -343,6 +351,26 @@ static void test_abandoned(void) {
     CHECK(!turn.running);
 }
 
+// An exec refused after its command was accepted gives the reservation back,
+// so the next command takes the turn at once, natively, without waiting for
+// the lease to lapse; a reservation not given back still lapses.
+static void test_declined(void) {
+    int first = 0, next = 0;
+    CHECK(accept(&first));
+    decline(&first);
+    long long begun = now_ms();
+    CHECK(accept(&next) && now_ms() - begun < 100);
+    CHECK(start(&next));
+    end();
+    CHECK(accept(&first)); // not given back: the lease is the backstop
+    begun = now_ms();
+    CHECK(accept(&next) && start(&next));
+    long long waited = now_ms() - begun;
+    CHECK(waited >= NATIVE_TURN_LEASE_MS - 50 && waited < NATIVE_TURN_LEASE_MS + 1000);
+    end();
+    CHECK(!turn.running && turn.reserved_by == NULL);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
@@ -350,6 +378,7 @@ int main(void) {
     test_pipelines();
     test_entry_never_returns();
     test_abandoned();
+    test_declined();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;

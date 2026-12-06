@@ -1675,6 +1675,17 @@ static bool native_program_accept(void *context, const char *first_argument) {
     return result == 0;
 }
 
+// Exec failed after native_program_accept (a refused argument, a working
+// directory without a host directory): the reservation is given back at once
+// instead of lapsing after NATIVE_TURN_LEASE_MS, which stays the backstop.
+static void native_program_decline(void *context) {
+    (void) context;
+    pthread_mutex_lock(&run_lock);
+    native_turn_unreserve(&turn, current);
+    pthread_cond_broadcast(&run_cond);
+    pthread_mutex_unlock(&run_lock);
+}
+
 // The start of a regular guest file, for the git configuration: opened
 // without waiting (a FIFO cannot hold the run) and following guest links, as
 // the guest's rg would open it.
@@ -2145,7 +2156,8 @@ void native_programs_init(void) {
                     if (native_offload_set_path_args(command, &spec) != 0)
                         NSLog(@"native program %@: cannot declare the path arguments of %@", framework, name);
                 }
-                if (native_offload_set_context_accept(command, native_program_accept) != 0)
+                if (native_offload_set_context_accept(command, native_program_accept) != 0 ||
+                        native_offload_set_context_decline(command, native_program_decline) != 0)
                     NSLog(@"native program %@: cannot set the start check of %@", framework, name);
                 if (program->command == NULL)
                     program->command = command;

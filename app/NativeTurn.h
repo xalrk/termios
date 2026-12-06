@@ -8,8 +8,9 @@
 // one pipeline accepted together would otherwise both pass the first step,
 // and the second could only wait, without a way back to the guest's program,
 // for the first, which waits for its input. An exec that fails after the
-// first step never starts its run, so a reservation lapses after
-// NATIVE_TURN_LEASE_MS.
+// first step never starts its run: it gives the reservation back
+// (native_turn_unreserve), and a reservation lapses after
+// NATIVE_TURN_LEASE_MS in any case.
 //
 // A run keeps the turn after it has ended until its entry thread has been
 // joined (the thread still executes the image, which the next run's

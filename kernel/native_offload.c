@@ -81,6 +81,9 @@ int native_offload_add_context_handler(const char *name,
 int native_offload_set_context_accept(const char *name, native_context_accept_func accept) {
     (void)name; (void)accept; return -1;
 }
+int native_offload_set_context_decline(const char *name, native_context_decline_func decline) {
+    (void)name; (void)decline; return -1;
+}
 int native_offload_set_path_args(const char *name, const struct native_path_args *spec) {
     (void)name; (void)spec; return -1;
 }
@@ -121,6 +124,7 @@ struct offload_entry {
     native_cooperative_handler_func cooperative;
     native_context_handler_func context_handler; // legacy, with context
     native_context_accept_func context_accept;   // optional pre-commit decline
+    native_context_decline_func context_decline; // gives back an accept on rollback
     void *context;
     unsigned flags;              // NATIVE_HANDLER_* for context handlers
     // native_offload_set_path_args: only these arguments are paths.
@@ -283,6 +287,16 @@ int native_offload_set_context_accept(const char *guest_name, native_context_acc
     if (!e || !e->context_handler)
         return -1;
     e->context_accept = accept;
+    return 0;
+}
+
+int native_offload_set_context_decline(const char *guest_name, native_context_decline_func decline) {
+    if (atomic_load_explicit(&registry_frozen, memory_order_acquire) || !guest_name)
+        return -1;
+    struct offload_entry *e = offload_find(guest_name);
+    if (!e || !e->context_handler)
+        return -1;
+    e->context_decline = decline;
     return 0;
 }
 
@@ -1436,6 +1450,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         {.ends = {-1, -1}, .exact = exact}, {.ends = {-1, -1}, .exact = exact},
     };
     int cwd_fd = -1, saved_cwd = -1;
+    bool accepted = false;
     int err = _ENOMEM;
     if (!handler_argv || !args || (grammar && (!roles || !prefixes)) || (map && !pairs)) goto rollback;
     const char *p = argv;
@@ -1468,6 +1483,7 @@ static int exec_handler(const struct offload_entry *entry, const char *guest_fil
         err = _ENOEXEC;
         goto rollback;
     }
+    accepted = entry->context_accept != NULL;
     // The program runs with the guest working directory's host directory as
     // the working directory of its thread, never the process's: a name it
     // opens as it is resolves where the guest's would. No host directory
@@ -1557,6 +1573,10 @@ rollback:
     finish_offload_pipe(&output[1]);
     for (unsigned i = 0; i < 3; i++) if (stdio[i]) fd_close(stdio[i]);
     if (cwd_fd >= 0) close(cwd_fd);
+    // What accepting took (a native program's reservation of its turn) is
+    // given back now, not when it lapses.
+    if (accepted && entry->context_decline)
+        entry->context_decline(entry->context);
     native_free_string_array(handler_argv);
     free(args);
     free(roles);
