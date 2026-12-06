@@ -321,6 +321,8 @@ host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
+# The app's line for an unrecovered host fault also goes to a file.
+host_check host_fault_log fault-log-ok
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'
