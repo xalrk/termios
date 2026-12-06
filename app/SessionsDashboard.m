@@ -43,11 +43,6 @@
 
 // --- Gathering ---
 
-static NSString *text_of(const char *bytes) {
-    NSString *text = [NSString stringWithUTF8String:bytes];
-    return text ?: [NSString stringWithCString:bytes encoding:NSISOLatin1StringEncoding] ?: @"";
-}
-
 // The app's sessions as report rows, with the TerminalSession under
 // "session" and the Terminal under "terminal" (dropped from the report).
 // Main thread.
@@ -84,6 +79,13 @@ static NSArray<NSMutableDictionary *> *session_snapshots(NSArray<TerminalSession
 // The program in the foreground of a session's terminal, as the guest's
 // /proc would show it: the command name and working directory of the
 // foreground process group's leader. Any thread but the main thread.
+#if SESSIONS_GUEST
+static NSString *text_of(const char *bytes) {
+    NSString *text = [NSString stringWithUTF8String:bytes];
+    return text ?: [NSString stringWithCString:bytes encoding:NSISOLatin1StringEncoding] ?: @"";
+}
+#endif
+
 static void add_foreground(NSMutableDictionary *row) {
 #if SESSIONS_GUEST
     Terminal *terminal = row[@"terminal"];
@@ -714,11 +716,12 @@ static NSString *join(NSArray<NSString *> *parts) {
     };
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
     switch (kind) {
-        case SessionsSectionQuestions:
+        case SessionsSectionQuestions: {
             [items addObject:item(@"Answer…", @"bubble.left", NO, ^{
                 [weakSelf answer:row];
             })];
             break;
+        }
         case SessionsSectionSessions: {
             TerminalSession *session = row[@"session"];
             [items addObject:item(@"Switch to Session", @"arrow.right.square", NO, ^{
