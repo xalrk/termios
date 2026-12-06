@@ -43,6 +43,9 @@ int fd_close(struct fd *fd) {
         if ((fd->fsnotify_flags & FSNOTIFY_FD_OPENED) && fsnotify_active())
             fsnotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
         poll_cleanup_fd(fd);
+        // The last reference to the open file description: its OFD locks go.
+        if (fd->inode)
+            file_lock_remove_owned_by(fd, fd);
         if (fd->ops->close)
             err = fd->ops->close(fd);
         // see comment in close in kernel/fs.h
@@ -290,10 +293,14 @@ fd_t f_install_owned(struct fd *fd, int flags, struct fd_install_token *token) {
 // exit. Linux takes such a lock back and fails with EBADF, and so does this.
 // The check runs under the table lock, which fdtable_close holds while it
 // removes locks, so a close either comes first and is seen, or comes after
-// and removes the lock itself.
-static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking) {
-    int err = fcntl_setlk(fd, flock, blocking);
-    if (err < 0 || flock->type == F_UNLCK_)
+// and removes the lock itself. An OFD lock belongs to the open file
+// description, which this call holds a reference to: Linux keeps it, and
+// the last close of the description removes it.
+static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
+    if (ofd && flock->pid != 0)
+        return _EINVAL;
+    int err = fcntl_setlk(fd, flock, blocking, ofd);
+    if (err < 0 || flock->type == F_UNLCK_ || ofd)
         return err;
     struct fdtable *table = current->files;
     lock(&table->lock);
@@ -302,7 +309,7 @@ static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking) 
     if (closed) {
         struct flock_ undo = *flock;
         undo.type = F_UNLCK_;
-        fcntl_setlk(fd, &undo, false);
+        fcntl_setlk(fd, &undo, false, false);
         return _EBADF;
     }
     return err;
@@ -393,6 +400,10 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_GETLK64_ 12
 #define F_SETLK64_ 13
 #define F_SETLKW64_ 14
+
+#define F_OFD_GETLK_ 36
+#define F_OFD_SETLK_ 37
+#define F_OFD_SETLKW_ 38
 
 #define F_DUPFD_CLOEXEC_ 1030
 
@@ -544,8 +555,16 @@ dup_out:
 #ifdef GUEST_ARM64
         case F_GETLK_:
         case F_SETLK_:
-        case F_SETLKW_: {
-            STRACE("fcntl(%d, %s, %#x)", f, cmd == F_GETLK_ ? "F_GETLK" : cmd == F_SETLK_ ? "F_SETLK" : "F_SETLKW", arg);
+        case F_SETLKW_:
+        case F_OFD_GETLK_:
+        case F_OFD_SETLK_:
+        case F_OFD_SETLKW_: {
+            static const char *const names[] = {
+                [F_GETLK_] = "F_GETLK", [F_SETLK_] = "F_SETLK", [F_SETLKW_] = "F_SETLKW",
+                [F_OFD_GETLK_] = "F_OFD_GETLK", [F_OFD_SETLK_] = "F_OFD_SETLK", [F_OFD_SETLKW_] = "F_OFD_SETLKW",
+            };
+            STRACE("fcntl(%d, %s, %#x)", f, names[cmd], arg);
+            bool ofd = cmd >= F_OFD_GETLK_;
             struct flock_arm64_ fl;
             if (user_get(arg, fl))
                 return _EFAULT;
@@ -554,9 +573,11 @@ dup_out:
             flock.start = fl.start;
             flock.len = fl.len;
             flock.pid = fl.pid;
-            if (cmd != F_GETLK_)
-                return fd_setlk(f, fd, &flock, cmd == F_SETLKW_);
-            err = fcntl_getlk(fd, &flock);
+            if (cmd != F_GETLK_ && cmd != F_OFD_GETLK_)
+                return fd_setlk(f, fd, &flock, cmd == F_SETLKW_ || cmd == F_OFD_SETLKW_, ofd);
+            if (ofd && flock.pid != 0)
+                return _EINVAL;
+            err = fcntl_getlk(fd, &flock, ofd);
             if (err >= 0) {
                 fl.type = flock.type;
                 fl.whence = flock.whence;
@@ -578,7 +599,7 @@ dup_out:
             flock.start = flock32.start;
             flock.len = flock32.len;
             flock.pid = flock32.pid;
-            err = fcntl_getlk(fd, &flock);
+            err = fcntl_getlk(fd, &flock, false);
             if (err >= 0) {
                 flock32.type = flock.type;
                 flock32.whence = flock.whence;
@@ -600,25 +621,36 @@ dup_out:
             flock.start = flock32.start;
             flock.len = flock32.len;
             flock.pid = flock32.pid;
-            return fd_setlk(f, fd, &flock, cmd == F_SETLKW_);
+            return fd_setlk(f, fd, &flock, cmd == F_SETLKW_, false);
 #endif
 
+#ifndef GUEST_ARM64
+        // 32-bit guests pass struct flock64 to the OFD commands.
+        case F_OFD_GETLK_:
+#endif
         case F_GETLK64_:
             STRACE("fcntl(%d, F_GETLK64, %#x)", f, arg);
             if (user_read(arg, &flock, sizeof(flock)))
                 return _EFAULT;
-            err = fcntl_getlk(fd, &flock);
+            if (cmd == F_OFD_GETLK_ && flock.pid != 0)
+                return _EINVAL;
+            err = fcntl_getlk(fd, &flock, cmd == F_OFD_GETLK_);
             if (err >= 0)
                 if (user_write(arg, &flock, sizeof(flock)))
                     return _EFAULT;
             return err;
 
+#ifndef GUEST_ARM64
+        case F_OFD_SETLK_:
+        case F_OFD_SETLKW_:
+#endif
         case F_SETLK64_:
         case F_SETLKW64_:
             STRACE("fcntl(%d, F_SETLK%*s64, %#x)", f, cmd == F_SETLKW64_, "W", arg);
             if (user_read(arg, &flock, sizeof(flock)))
                 return _EFAULT;
-            return fd_setlk(f, fd, &flock, cmd == F_SETLKW64_);
+            return fd_setlk(f, fd, &flock, cmd == F_SETLKW64_ || cmd == F_OFD_SETLKW_,
+                cmd == F_OFD_SETLK_ || cmd == F_OFD_SETLKW_);
 
         default:
             STRACE("fcntl(%d, %d)", f, cmd);

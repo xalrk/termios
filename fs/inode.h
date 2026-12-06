@@ -79,9 +79,10 @@ struct flock32_ {
     pid_t_ pid;
 } __attribute__((packed));
 
-int fcntl_getlk(struct fd *fd, struct flock_ *flock);
-// cmd should be either F_SETLK or F_SETLKW
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block);
+// With ofd, the lock belongs to the open file description (F_OFD_GETLK,
+// F_OFD_SETLK, F_OFD_SETLKW) instead of the process's descriptor table.
+int fcntl_getlk(struct fd *fd, struct flock_ *flock, bool ofd);
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block, bool ofd);
 
 // locks the inode internally
 void file_lock_remove_owned_by(struct fd *fd, void *owner);

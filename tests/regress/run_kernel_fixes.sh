@@ -150,6 +150,11 @@ LANES='guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)' tmp
 build regress_lock_close
 LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
 
+# Open file description locks: shared by dup and fork, released on the last
+# close of the description, in conflict with every other owner.
+build regress_ofd_lock
+LANES='native guest guest-fakefs' check regress_ofd_lock 'ofd-lock: 0 failure(s)'
+
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 
