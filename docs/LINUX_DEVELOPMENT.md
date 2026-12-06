@@ -201,6 +201,7 @@ Diagnostics are disabled unless named below or enabled by a debug build.
 
 | Variable | Effect |
 |---|---|
+| `ISH_FAKEFS_CACHE=0` | Turn off fakefs's in-memory metadata cache, so every lookup goes to the database; for ruling the cache out when a mode, owner or name looks stale. |
 | `ISH_TRACE_FAULTS=1` | Print guest fault and translated-block diagnostics. |
 | `ISH_TRACE_HIGHBITS=1` | Trace high-bit general-register values used during earlier fault investigations. |
 | `ISH_TRACE_PCS=...` | Trace selected guest program counters. |
