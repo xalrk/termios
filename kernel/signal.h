@@ -167,6 +167,9 @@ int send_group_signal_locked(dword_t pgid, int sig, struct siginfo_ info);
 // Sends to the process of task, through a thread that has not exited, as
 // kill(2) does. Call with pids_lock held.
 void send_process_signal_locked(struct task *task, int sig, struct siginfo_ info);
+// kill() of the process task belongs to (permission checked), with pids_lock
+// held.
+int kill_process_locked(struct task *task, int sig);
 // check for and deliver pending signals on current
 // must be called without pids_lock, current->group->lock, or current->sighand->lock
 void receive_signals(void);
