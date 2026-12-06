@@ -117,14 +117,20 @@ int_t sys_pidfd_send_signal(fd_t pidfd, int_t sig, addr_t info_addr, uint_t flag
     if (sig < 0 || sig >= NUM_SIGS)
         return _EINVAL;
     pid_t_ pid = fd->pidfd.pid;
+    // Checked and sent under pids_lock, under which the exit is published
+    // (pidfd_notify_exit) and the pid is freed: the process cannot be reaped
+    // and its number given to another between the check and the signal.
+    int err;
+    lock(&pids_lock);
     if (atomic_load_explicit(&fd->pidfd.exited, memory_order_acquire)) {
-        lock(&pids_lock);
         struct task *task = pid_get_task_zombie(pid);
-        bool zombie = task != NULL && task->zombie;
-        unlock(&pids_lock);
-        return zombie ? 0 : _ESRCH;
+        err = task != NULL && task->zombie ? 0 : _ESRCH;
+    } else {
+        struct task *task = pid_get_task(pid);
+        err = task == NULL ? _ESRCH : kill_process_locked(task, sig);
     }
-    return sys_kill(pid, sig);
+    unlock(&pids_lock);
+    return err;
 }
 
 static struct fd_ops pidfd_ops = {

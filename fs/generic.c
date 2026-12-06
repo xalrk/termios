@@ -397,8 +397,18 @@ int generic_mknodat(struct fd *at, const char *path, mode_t_ mode, dev_t_ dev) {
     bool is_dir = false;
     if (generic_statat(at, path, &stat, false) == 0) {
         bool is_dev = S_ISCHR(mode) || S_ISBLK(mode);
-        if ((stat.mode & S_IFMT) == (mode & S_IFMT) && (!is_dev || stat.rdev == dev))
+        if ((stat.mode & S_IFMT) == (mode & S_IFMT) && (!is_dev || stat.rdev == dev)) {
+            // The node stays, with the mode and owner asked for: a chmod or
+            // chown of it in the guest lasts until the next start only.
+            // Best effort: the node is there either way.
+            if ((stat.mode & 07777) != (mode & 07777))
+                generic_setattrat(at, path, make_attr(mode, mode & 07777), false);
+            if (stat.uid != 0)
+                generic_setattrat(at, path, make_attr(uid, 0), false);
+            if (stat.gid != 0)
+                generic_setattrat(at, path, make_attr(gid, 0), false);
             return 0;
+        }
         is_dir = S_ISDIR(stat.mode);
     }
     // Something else holds the name: only the app's own start-up code

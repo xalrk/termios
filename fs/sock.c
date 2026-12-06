@@ -42,6 +42,7 @@ static struct list netlink_sockets = LIST_INITIALIZER(netlink_sockets);
 static uint32_t netlink_next_port = 0x80000000;
 static int sock_wait_readable(struct fd *sock);
 static void sock_note_exposed(struct fd *sock, const void *sockaddr, size_t len, uint8_t how);
+static void sock_revoke(struct fd *sock);
 static void sock_forget_exposed(struct fd *sock);
 
 // Cut off when net.listen was switched off (sock_revoke_exposed).
@@ -733,11 +734,18 @@ static bool net_listen_default(void) {
 }
 
 static void sock_revoke_exposed(void);
+// Guards the list of sockets reachable from the network and the switch.
+static lock_t exposed_lock = LOCK_INITIALIZER;
 
 // Switching the permission off also cuts off the sockets that it let reach
 // the network while it was on (sock_revoke_exposed).
 void sock_set_net_listen_allowed(bool allowed) {
+    // Under exposed_lock: a socket noted before the change is on the list
+    // for the pass below, one noted after it sees the change
+    // (sock_note_exposed).
+    lock(&exposed_lock);
     int old = atomic_exchange(&net_listen_state, allowed ? 1 : 2);
+    unlock(&exposed_lock);
     if (!allowed && old != 2)
         sock_revoke_exposed();
 }
@@ -1033,6 +1041,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             return err;
     }
 
+    // A listener shut down before (sys_shutdown) is a socket that connects
+    // now: poll reports the connection's own state from here on.
+    sock->socket.listen_shut = 0;
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
         int ce = errno;
@@ -1739,7 +1750,6 @@ static int sock_shutdown_listener(struct fd *sock, dword_t how) {
 
 // --- Sockets reachable from the network (net.listen) ---
 
-static lock_t exposed_lock = LOCK_INITIALIZER;
 static struct list exposed_sockets = LIST_INITIALIZER(exposed_sockets);
 
 // Records a TCP or UDP socket bound, listening (how 1) or accepted (how 2)
@@ -1758,9 +1768,17 @@ static void sock_note_exposed(struct fd *sock, const void *sockaddr, size_t len,
     lock(&exposed_lock);
     if (sock->socket.listen_exposed < how)
         sock->socket.listen_exposed = how;
-    if (list_null(&sock->socket.exposed_link))
+    // net.listen may have been switched off since the caller's check, and
+    // the switch's pass over the list may be over: then this socket is cut
+    // off here (the caller holds a reference), as the pass would have.
+    bool off = !sock_net_listen_allowed();
+    if (off)
+        list_remove_safe(&sock->socket.exposed_link);
+    else if (list_null(&sock->socket.exposed_link))
         list_add(&exposed_sockets, &sock->socket.exposed_link);
     unlock(&exposed_lock);
+    if (off)
+        sock_revoke(sock);
 }
 
 static void sock_forget_exposed(struct fd *sock) {

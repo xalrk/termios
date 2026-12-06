@@ -113,6 +113,9 @@ static struct task *find_new_parent(struct task *task) {
 }
 
 noreturn void do_exit(int status) {
+    // Files whose last mapping went in the call or fault that ends here:
+    // this thread never returns to task_run_current, which closes them.
+    mem_close_unmapped_files();
 #ifdef GUEST_ARM64
     arm64_fusion_stats_dump_if_enabled();
     arm64_block_stats_dump_if_enabled();

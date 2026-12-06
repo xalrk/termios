@@ -1433,6 +1433,11 @@ static int kill_process(struct task *task, dword_t sig, int code) {
     return kill_task(sig == 0 ? task : process_signal_target(task, sig), sig, code);
 }
 
+// kill(pid, sig) of the process task belongs to, with pids_lock held.
+int kill_process_locked(struct task *task, int sig) {
+    return kill_process(task, sig, SI_USER_);
+}
+
 // Called with pids_lock held; the caller releases it.
 static int kill_group(pid_t_ pgid, dword_t sig, int code) {
     struct pid *pid = pid_get(pgid);

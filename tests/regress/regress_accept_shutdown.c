@@ -8,7 +8,8 @@
 // TCP listener becomes a closed socket (POLLHUP, and POLLOUT), a Unix one
 // is readable (POLLIN, and POLLHUP after SHUT_RDWR). Darwin refuses
 // shutdown() on a listener with ENOTCONN and wakes nothing, so the emulator
-// does it itself; this checks that it does on any host.
+// does it itself; this checks that it does on any host. A listener shut down
+// and then connected polls as the connection it has become.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -130,6 +131,28 @@ static void listener_shutdown(int how, const char *name) {
     snprintf(what, sizeof(what), "TCP listener: new connections are refused (got %s)", strerror(r));
     check(r == ECONNREFUSED, what);
     close(s);
+}
+
+// A TCP listener shut down, then connected with the same descriptor: poll
+// reports the connection (writable, no hang-up), no longer a closed socket.
+static void listener_then_connect(void) {
+    char what[160];
+    struct sockaddr_in at, other_at;
+    int s = tcp_listener(&at);
+    int other = tcp_listener(&other_at);
+    check(shutdown(s, SHUT_RDWR) == 0, "TCP listener then connect: shutdown(SHUT_RDWR) succeeds");
+    int r = connect(s, (struct sockaddr *) &other_at, sizeof(other_at));
+    snprintf(what, sizeof(what), "TCP listener then connect: connect succeeds (got %d, %s)", r, strerror(errno));
+    check(r == 0, what);
+    int peer = accept(other, NULL, NULL);
+    struct pollfd p = {.fd = s, .events = POLLIN | POLLOUT};
+    r = poll(&p, 1, 1000);
+    snprintf(what, sizeof(what), "TCP listener then connect: poll reports POLLOUT alone (got %d, %#x)", r, p.revents);
+    check(r == 1 && p.revents == POLLOUT, what);
+    if (peer >= 0)
+        close(peer);
+    close(s);
+    close(other);
 }
 
 static void listener_shut_wr(void) {
@@ -295,6 +318,7 @@ int main(void) {
     listener_shutdown(SHUT_RDWR, "SHUT_RDWR");
     listener_shutdown(SHUT_RD, "SHUT_RD");
     listener_shut_wr();
+    listener_then_connect();
     unix_listener_shutdown();
     connected_shut_rd(0);
     connected_shut_rd(1);

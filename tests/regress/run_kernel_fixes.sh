@@ -208,6 +208,12 @@ ISH_FAKEFS_CACHE=0 LANES='native guest guest-fakefs' \
 ISH_FAKEFS_CACHE=0 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir-nocache"
 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir-nocache"
 
+# A start-up device node changed by the guest is reset at the next start
+# (the fakefs only, where the runtime makes the nodes).
+build regress_dev_node_reset
+LANES=guest-fakefs check regress_dev_node_reset 'dev-node-reset: 0 failure(s)' change
+LANES=guest-fakefs check regress_dev_node_reset 'dev-node-reset: 0 failure(s)' verify
+
 # Buffers on PROT_NONE and read-only pages: EFAULT, not SIGSEGV.
 build regress_efault_prot_none
 LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
@@ -215,6 +221,11 @@ LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-no
 # A page made PROT_NONE by mprotect faults on a read.
 build regress_mprotect_none
 check regress_mprotect_none 'mprotect-none: 0 failure(s)'
+
+# A write to the vDSO made writable stays in the writing process (and its
+# forks); taking its access away and giving it back leaves iSH running.
+build regress_vdso_private
+LANES='native guest guest-fakefs' check regress_vdso_private 'vdso-private: 0 failure(s)'
 
 # flock on pipes, sockets, /proc files and device nodes, as on Linux.
 build regress_flock_kinds
@@ -386,11 +397,16 @@ host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 # Switching net.listen off cuts off the sockets it let reach the network.
 host_check host_net_listen_revoke net-listen-revoke-ok
+# A socket that reaches the network just after the switch is cut off too.
+host_check host_net_listen_late net-listen-late-ok bind accept
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
 host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# Guest writes to the vDSO never reach the app's copy, and its host pages
+# keep their protection.
+host_check host_vdso_private vdso-private-ok
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then
