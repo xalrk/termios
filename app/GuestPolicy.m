@@ -709,6 +709,24 @@ int guest_policy_request_web_page(const char *text, bool persistent) {
     return status;
 }
 
+bool guest_policy_web_page_device_allowed(bool camera, bool microphone, bool motion, const char *origin) {
+    const enum guest_capability wanted[] = {GUEST_CAP_CAMERA, GUEST_CAP_RECORD, GUEST_CAP_SENSOR};
+    const bool asked[] = {camera, microphone, motion};
+    bool allowed = camera || microphone || motion;
+    for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++) {
+        if (!asked[i] || guest_policy_allowed_now(wanted[i], ""))
+            continue;
+        allowed = false;
+        @autoreleasepool {
+            NSString *page = [@"web page " stringByAppendingString:display(origin != NULL ? origin : "", 120)];
+            record_activity(guest_capability_get(wanted[i]), "", page.UTF8String,
+                    @"denied: a web page asked; allowed only while this is allowed without a prompt",
+                    @"web page", false, false);
+        }
+    }
+    return allowed;
+}
+
 #define COMMAND_DETAIL_LIMIT 400
 
 int guest_policy_command_gate(const char *command, int argc, char **argv, int fd) {

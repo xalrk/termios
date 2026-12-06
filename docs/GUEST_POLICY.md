@@ -252,6 +252,18 @@ of such a session adds "Uses your saved sign-ins" in the app's own text, and
 the confirmation before authentication says so too. Every action of a
 persistent `termios web` session checks the switch again, so turning it off
 stops the sessions already open.
+
+### Device requests from pages
+
+A page in `termios web` or `termios preview` can ask WebKit for the camera,
+the microphone or motion sensors itself. The app answers these requests
+(`WKUIDelegate`) from the policy: denied unless `camera`, `record` or
+`sensor` is allowed now without a prompt, and never granted directly, so
+WebKit's prompt naming the page's origin still asks; a headless session
+denies them all. Refusals go in the activity log. `navigator.geolocation` has
+no such decision in WebKit's public API; unless `location` is allowed now, a
+document-start script removes it from the page's world in every frame, which
+is best effort ([web.md](guest-commands/web.md#termios-web)).
 `termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do

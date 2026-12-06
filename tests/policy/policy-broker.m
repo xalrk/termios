@@ -848,6 +848,47 @@ static void test_web_sessions(void) {
     free(policy);
 }
 
+// A page's own requests for the camera, the microphone and motion (WebKit's
+// WKUIDelegate) are allowed to reach WebKit's prompt only while the covering
+// capability is allowed without a prompt; refusals are logged.
+static void test_web_page_devices(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    guest_activity_clear();
+    prompts = 0;
+    // Defaults: camera always, record ask, sensor once per session.
+    CHECK(guest_policy_web_page_device_allowed(true, false, false, "example.com"));
+    CHECK(!guest_policy_web_page_device_allowed(false, true, false, "example.com"));
+    CHECK(!guest_policy_web_page_device_allowed(true, true, false, "example.com"));
+    CHECK(!guest_policy_web_page_device_allowed(false, false, true, "example.com"));
+    CHECK(!guest_policy_web_page_device_allowed(false, false, false, "example.com"));
+    CHECK(prompts == 0);
+    NSArray<GuestActivityEntry *> *entries = guest_activity_entries();
+    CHECK(entries.count == 3);
+    CHECK([entries.firstObject.target containsString:@"web page example.com"] && !entries.firstObject.allowed);
+    // A session grant covers motion; safe mode and off refuse everything.
+    next_answer = GUEST_ANSWER_SESSION;
+    CHECK(ask(GUEST_CAP_SENSOR, "") == 0 && prompts == 1);
+    CHECK(guest_policy_web_page_device_allowed(false, false, true, "example.com"));
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_CAMERA, GUEST_LEVEL_OFF));
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_web_page_device_allowed(true, false, false, "example.com"));
+    guest_policy_defaults(policy);
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_RECORD, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(guest_policy_web_page_device_allowed(true, true, false, "example.com"));
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(!guest_policy_web_page_device_allowed(true, false, false, "example.com"));
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    guest_policy_clear_session();
+    next_answer = GUEST_ANSWER_DENY;
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -923,6 +964,7 @@ int main(void) {
         test_host_bus_requests();
         test_jit_requests();
         test_web_sessions();
+        test_web_page_devices();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);

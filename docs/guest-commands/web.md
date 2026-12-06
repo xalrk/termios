@@ -212,9 +212,20 @@ Behaviour and limits:
 - Everything typed into a page, passwords included, is readable by guest
   programs through `eval`, `query` (field values) and `html`; sign in only
   in a session you are driving yourself.
-- In a shown session, the page's requests for the camera, microphone or
-  motion are answered by WebKit's own prompt; a headless session denies them,
-  since nobody could answer. Location requests are WebKit's own prompt.
+- A page's own requests for the camera, the microphone or motion sensors
+  (`getUserMedia`, `DeviceMotionEvent.requestPermission`) follow the app's
+  permissions: they are denied unless `camera`, `record` or `sensor`
+  respectively is allowed now without a prompt (`always`, or a session
+  grant), and even then WebKit's own prompt, which names the page's origin,
+  asks before anything is shared. A headless session denies them, since
+  nobody could answer. Refusals are listed in the activity log. The same
+  applies to `termios preview`.
+- WebKit offers apps no decision for `navigator.geolocation`. Unless
+  `location` is allowed now when the session or preview is created, a script
+  at document start takes `navigator.geolocation` away from the page in
+  every frame. This is best effort: a frame WebKit runs no user script in
+  can still reach it, and then WebKit asks with its own prompt naming the
+  origin, after iOS has asked whether Termios may use the location at all.
 - Clicks, typing and key presses are synthetic events. Pages see them as
   untrusted, so features that need a real user gesture (pop-ups, full screen,
   clipboard access, autoplay with sound) may not react.

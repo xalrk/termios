@@ -86,6 +86,12 @@ int guest_policy_request_web_page(const char *url, bool persistent);
 bool guest_policy_web_navigation_allowed(const char *url);
 // The same for termios preview, with preview.local and preview.remote.
 bool guest_policy_preview_navigation_allowed(const char *url);
+// A page in a content web view asks for the camera, the microphone or motion
+// sensors (WebKit's WKUIDelegate requests): whether every capability that
+// covers what it asks for (camera, record, sensor) is allowed now without a
+// prompt. Asks nothing; a refusal goes in the activity log with the page's
+// origin host. Main thread or any.
+bool guest_policy_web_page_device_allowed(bool camera, bool microphone, bool motion, const char *origin);
 // Whether termios download may follow a redirect from the URL it was
 // approved for to another: http or https, and the same host or a host the
 // download capability allows now without a prompt. Asks nothing.

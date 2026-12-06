@@ -248,6 +248,7 @@ static NSMutableDictionary<NSString *, TermiosWebSession *> *web_sessions;
                    inContentWorld:driver_world()]];
         if (local_rules != nil)
             [content addContentRuleList:local_rules];
+        guest_web_limit_geolocation(content);
         self.contentMode = WKContentModeRecommended;
         self.webView = [[WKWebView alloc] initWithFrame:CGRectMake(0, 0, viewport.width, viewport.height)
                                           configuration:configuration];
@@ -566,18 +567,20 @@ static NSNumber *number_value(id value) {
     decisionHandler(allowed ? GuestNavigationActionPolicyAllowHere : WKNavigationActionPolicyCancel, preferences);
 }
 
-// Camera, microphone and motion requests from the page: WebKit asks the user
-// in a shown session; a headless page has nobody to answer, so it is denied.
+// Camera, microphone and motion requests from the page: denied unless the
+// app's own capability allows them now, and then WebKit's prompt still asks
+// in a shown session; a headless page has nobody to answer, so it is denied
+// (guest_web_device_decision).
 - (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
         decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
-    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
+    decisionHandler(guest_web_capture_decision(self.shown, type, origin));
 }
 
 - (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame
         decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(ios(15.0)) {
-    decisionHandler(self.shown ? WKPermissionDecisionPrompt : WKPermissionDecisionDeny);
+    decisionHandler(guest_web_device_decision(self.shown, false, false, true, origin));
 }
 
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration

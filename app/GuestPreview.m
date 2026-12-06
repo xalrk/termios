@@ -167,6 +167,7 @@ static NSString *const console_script =
         [configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:console_script
                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     }
+    guest_web_limit_geolocation(configuration.userContentController);
     self.webView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:configuration];
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.webView.navigationDelegate = self;
@@ -265,6 +266,19 @@ static NSString *const console_script =
     if (action.request.URL != nil)
         [webView loadRequest:action.request];
     return nil;
+}
+
+// The camera, the microphone and motion: denied unless the app's capability
+// allows them now; then WebKit's own prompt, naming the origin, still asks.
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
+    decisionHandler(guest_web_capture_decision(YES, type, origin));
+}
+
+- (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
+    decisionHandler(guest_web_device_decision(YES, false, false, true, origin));
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response
@@ -626,6 +640,18 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
         forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
     return nil;
+}
+
+// The diff page is the app's own and needs no devices.
+- (void)webView:(WKWebView *)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+        decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
+    decisionHandler(WKPermissionDecisionDeny);
+}
+
+- (void)webView:(WKWebView *)webView requestDeviceOrientationAndMotionPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame decisionHandler:(void (^)(WKPermissionDecision))decisionHandler {
+    decisionHandler(WKPermissionDecisionDeny);
 }
 
 // iOS ended the page's process, usually for memory: say so instead of a
