@@ -70,9 +70,11 @@ static NSUInteger utf8_length(NSString *text) {
     return [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
 }
 
-// An absolute guest path on one line, without NUL bytes.
+// An absolute guest path on one line, without NUL bytes, that has a UTF-8
+// form (a lone surrogate from JSON has none: its length is then 0).
 static BOOL usable_guest_path(NSString *path) {
-    return [path hasPrefix:@"/"] && !has_nul(path) && !has_line_break(path) && utf8_length(path) < 4096;
+    NSUInteger length = utf8_length(path);
+    return [path hasPrefix:@"/"] && !has_nul(path) && !has_line_break(path) && length > 0 && length < 4096;
 }
 
 static BOOL fail(NSError **error, NSString *message) {
