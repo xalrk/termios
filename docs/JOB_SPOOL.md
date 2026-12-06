@@ -633,7 +633,9 @@ a daemon started at boot follow the phone's time zone.
 
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at
-`--log-max` bytes (1 MiB) when the program starts or restarts.
+`--log-max` bytes (1 MiB) when the program starts or restarts, and checked
+once a minute while it runs: a larger log is then copied to `log.1` and
+emptied in place, so the program keeps writing to it.
 
 ## In the Termios guest
 

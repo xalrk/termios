@@ -89,6 +89,23 @@ class Service(SpoolTest):
         self.wait_until(lambda: self.svc("status", "oneshot", expect=None).find("stopped") >= 0, scaled(10),
                         "supervisor kept running")
 
+    def test_log_of_a_running_service_is_kept_small(self):
+        self.env["TERMIOS_SERVICE_LOG_CHECK"] = "1"
+        self.svc("add", "chatty", "--log-max", "4096", "--", "sh", "-c",
+                 'i=0; while :; do i=$((i + 1)); echo "line $i of a service that keeps writing"; sleep 0.01; done')
+        self.svc("start", "chatty")
+        log = os.path.join(self.sdir("chatty"), "log")
+        self.wait_until(lambda: os.path.exists(log + ".1"), scaled(30), "the log was not rotated while running")
+        child = self.pid_of("chatty", "child")
+        deadline = time.monotonic() + scaled(4)
+        while time.monotonic() < deadline:
+            # The check runs every second; the program writes about 4 KiB in that time.
+            self.assertLess(os.path.getsize(log), 4096 * 4)
+            time.sleep(0.2)
+        self.assertEqual(self.pid_of("chatty", "child"), child, "the program was restarted")
+        self.assertIn("of a service that keeps writing", read_text(log))
+        self.svc("stop", "chatty")
+
     def test_restart_always(self):
         count = os.path.join(self.dir, "count")
         self.svc("add", "always", "--restart", "always", "--backoff-min", "1", "--", "sh", "-c",

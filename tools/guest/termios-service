@@ -166,6 +166,22 @@ rotate_log() {
     fi
 }
 
+# While the program runs: every TERMIOS_SERVICE_LOG_CHECK seconds (60), a log
+# above log_max is copied to log.1 and emptied in place. The program appends
+# (>>), so its next write lands at the new end; only lines written between
+# the copy and the truncation are lost. Ends with the supervisor ($1).
+watch_log() {
+    every=${TERMIOS_SERVICE_LOG_CHECK:-60}
+    is_uint "$every" && [ "$every" -ge 1 ] || every=60
+    while kill -0 "$1" 2>/dev/null; do
+        sleep "$every"
+        size=$(wc -c <"$dir/log" 2>/dev/null | tr -d ' ')
+        if is_uint "$size" && [ "$size" -gt "$log_max" ]; then
+            cp -f "$dir/log" "$dir/log.1" && : >"$dir/log"
+        fi
+    done
+}
+
 write_state() {
     {
         say "restarts=$restarts"
@@ -202,6 +218,8 @@ supervise() {
     last_exit=
     last_exit_time=
     backoff=$backoff_min
+    watch_log $$ </dev/null >/dev/null 2>&1 9>&- &
+    watcher=$!
     while :; do
         rotate_log
         set --
@@ -259,6 +277,7 @@ supervise() {
         backoff=$((backoff * 2))
         [ "$backoff" -gt "$backoff_max" ] && backoff=$backoff_max
     done
+    kill "$watcher" 2>/dev/null
     rm -f "$dir/supervisor.pid"
     say "termios service: $name supervisor stopped at $(stamp)" >>"$dir/log"
     exit 0
