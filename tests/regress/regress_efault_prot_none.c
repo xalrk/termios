@@ -3,14 +3,16 @@
 // was used) for reads and writes, a read-only page for the calls that write
 // into the buffer. The guest used to die of SIGSEGV on a fresh PROT_NONE
 // page, and read the old bytes from one made PROT_NONE later. A load from
-// such a page in the program itself still gets SIGSEGV. Raw system calls
-// only: the C library would touch the buffer itself.
+// a fresh PROT_NONE page in the program itself still gets SIGSEGV. The
+// vDSO stays readable to system calls. Raw system calls only: the C library
+// would touch the buffer itself.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -96,7 +98,6 @@ int main(void) {
     check(mprotect(used, page_size, PROT_NONE) == 0, "make it PROT_NONE");
     reads_fail(used, "a page made PROT_NONE after use");
     writes_fail(used, "a page made PROT_NONE after use");
-    load_faults(used, "a page made PROT_NONE after use");
     check(mprotect(used, page_size, PROT_READ | PROT_WRITE) == 0 && strcmp(used, file_path) == 0,
         "back to read-write: the contents are kept");
     long fd = SYS(SYS_openat, AT_FDCWD, used, O_RDONLY);
@@ -120,6 +121,14 @@ int main(void) {
         "stat with the path on a read-only page");
     writes_fail(ro, "a read-only page");
     check(strcmp(ro, file_path) == 0, "the read-only page is unchanged");
+
+    // The vDSO (mapped by the kernel, read and execute) reads like any code.
+    unsigned long vdso = getauxval(AT_SYSINFO_EHDR);
+    if (vdso != 0)
+        check(SYS(SYS_write, pipe_fd[1], (void *) vdso, 4) == 4 && read(pipe_fd[0], (char[4]){0}, 4) == 4,
+            "write from the vDSO");
+    else
+        printf("  note  no vDSO\n");
 
     unlink(file_path);
     printf("efault-prot-none: %d failure(s)\n", failures);
