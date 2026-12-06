@@ -138,6 +138,45 @@ int main(int argc, char **argv) {
         return failures != 0;
     }
 
+    // A new process makes its vDSO writable and stores into it (argv[2]: the
+    // original bytes, in hex).
+    if (argc == 3 && strcmp(argv[1], "writer") == 0) {
+        const char *self = argv[0], *hex = argv[2];
+        for (size_t i = 0; i < pages; i++)
+            sscanf(hex + 2 * i, "%2hhx", &original[i]);
+        // Writable, then written: the first byte of each page.
+        if (mprotect(vdso, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            printf("  FAIL  mprotect of the vDSO to read-write (errno %d)\n", errno);
+            failures++;
+        } else {
+            for (size_t i = 0; i < pages; i++)
+                vdso[i * page_size] = (unsigned char) ~original[i];
+            sample(vdso, len, now);
+            int written = 1;
+            for (size_t i = 0; i < pages; i++)
+                written &= now[i] == (unsigned char) ~original[i];
+            check(written, "stores into the writable vDSO read back here");
+
+            pid_t pid = fork();
+            if (pid == 0)
+                _exit(vdso[0] == (unsigned char) ~original[0] ? 0 : 1);
+            int status = -1;
+            check(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                "a forked child sees this process's copy");
+
+            check(run_self(self, "fresh", hex) == 0, "a process started afterwards sees the original vDSO bytes");
+
+            // The first page holds the ELF header, not code: it stays changed.
+            // The others are put back, since they may hold the signal return.
+            for (size_t i = 1; i < pages; i++)
+                vdso[i * page_size] = original[i];
+            check(mprotect(vdso, len, PROT_READ | PROT_EXEC) == 0, "the vDSO is made read-execute again");
+            check(signal_round_trip(), "signals are delivered and return here after the write");
+            check(vdso[0] == (unsigned char) ~original[0], "the written byte stays in this process's copy");
+        }
+        return failures != 0;
+    }
+
     const char *self = argv[0];
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts); // the C library may look up the vDSO once
@@ -152,36 +191,10 @@ int main(int argc, char **argv) {
     check(run_self(self, "protect", hex) == 0, "a process can take the vDSO's access away and give it back");
     check(run_self(self, "fresh", hex) == 0, "a process started after that runs, with the original vDSO");
 
-    // Writable, then written: the first byte of each page.
-    if (mprotect(vdso, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        printf("  FAIL  mprotect of the vDSO to read-write (errno %d)\n", errno);
-        failures++;
-    } else {
-        for (size_t i = 0; i < pages; i++)
-            vdso[i * page_size] = (unsigned char) ~original[i];
-        sample(vdso, len, now);
-        int written = 1;
-        for (size_t i = 0; i < pages; i++)
-            written &= now[i] == (unsigned char) ~original[i];
-        check(written, "stores into the writable vDSO read back here");
-
-        pid_t pid = fork();
-        if (pid == 0)
-            _exit(vdso[0] == (unsigned char) ~original[0] ? 0 : 1);
-        int status = -1;
-        check(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0,
-            "a forked child sees this process's copy");
-
-        check(run_self(self, "fresh", hex) == 0, "a process started afterwards sees the original vDSO bytes");
-
-        // The first page holds the ELF header, not code: it stays changed.
-        // The others are put back, since they may hold the signal return.
-        for (size_t i = 1; i < pages; i++)
-            vdso[i * page_size] = original[i];
-        check(mprotect(vdso, len, PROT_READ | PROT_EXEC) == 0, "the vDSO is made read-execute again");
-        check(signal_round_trip(), "signals are delivered and return here after the write");
-        check(vdso[0] == (unsigned char) ~original[0], "the written byte stays in this process's copy");
-    }
+    // Written by a process that has not forked since its exec (a fork
+    // marks every page copy-on-write in both processes).
+    check(run_self(self, "writer", hex) == 0, "a process can write its vDSO");
+    check(run_self(self, "fresh", hex) == 0, "a process started after the writer sees the original vDSO bytes");
 
     check(mprotect(vdso, len, PROT_NONE) == 0 && mprotect(vdso, len, PROT_READ | PROT_EXEC) == 0,
         "this process can take the vDSO's access away and give it back");
