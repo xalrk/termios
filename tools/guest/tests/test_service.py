@@ -205,6 +205,63 @@ class Service(SpoolTest):
         self.assertNotEqual(self.pid_of("crashy"), spid)
         self.svc("stop", "crashy")
 
+    def path_without_flock(self):
+        """A PATH directory with every program of PATH except flock."""
+        nolock = os.path.join(self.dir, "noflock")
+        os.mkdir(nolock)
+        for d in reversed(self.env.get("PATH", "/usr/bin:/bin").split(":")):
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                if n != "flock" and not n.startswith("."):
+                    link = os.path.join(nolock, n)
+                    if os.path.lexists(link):
+                        os.unlink(link)
+                    os.symlink(os.path.join(d, n), link)
+        return nolock
+
+    def jobd_pids(self):
+        """Process IDs of termios jobd running on this test's spool."""
+        found = []
+        for name in os.listdir("/proc"):
+            if name.isdigit() and not gone(int(name)):
+                try:
+                    with open("/proc/%s/cmdline" % name, "rb") as f:
+                        cmd = f.read().split(b"\0")
+                except OSError:
+                    continue
+                if any(a.endswith(b"termios-jobd") for a in cmd) and self.spool.encode() in cmd:
+                    found.append(int(name))
+        return found
+
+    def concurrent_starts(self, env):
+        from helpers import JOBD, PY
+        self.svc("add", "jobd", "--", PY, "-I", JOBD, "--spool", self.spool)
+        starts = [subprocess.Popen([SH, SERVICE, "start", "jobd"], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL) for _ in range(2)]
+        for p in starts:
+            self.assertEqual(p.wait(scaled(120)), 0)
+        self.wait_until(lambda: self.status_file() is not None, scaled(30), "termios jobd did not start")
+        time.sleep(scaled(3))
+        self.assertEqual(len(self.jobd_pids()), 1, "two starts close together left %d daemons" % len(self.jobd_pids()))
+        self.assertEqual(read_text(os.path.join(self.sdir("jobd"), "log")).count("jobd starting"), 1)
+        self.svc("stop", "jobd")
+        self.wait_until(lambda: not self.jobd_pids(), scaled(30), "termios jobd did not stop")
+
+    def test_concurrent_starts_leave_one_daemon(self):
+        self.concurrent_starts(self.env)
+
+    def test_concurrent_starts_without_flock(self):
+        env = dict(self.env, PATH=self.path_without_flock())
+        # A lock directory left by a starter that is gone: both starters see
+        # it stale, only one may remove it and start the service.
+        os.makedirs(os.path.join(self.sdir("jobd"), "lock"))
+        with open(os.path.join(self.sdir("jobd"), "lock", "pid"), "w") as f:
+            f.write("999999\n")
+        self.concurrent_starts(env)
+
     def test_manages_the_job_daemon(self):
         from helpers import JOBD, PY
         self.svc("add", "jobd", "--", PY, "-I", JOBD)

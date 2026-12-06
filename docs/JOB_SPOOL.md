@@ -94,6 +94,7 @@ The spool is a directory, by default `~/.termios/spool`, with mode 0700:
 | `logs/audit.log` | One JSON line per accepted, rejected, started, finished, cancelled or removed job; kept in ten generations and never removed by `clean`. |
 | `wake` | A FIFO. Writing a byte wakes the daemon. |
 | `jobd.lock` | Held by the running daemon (single instance). |
+| `jobd.pid` | Only where `flock` is not supported: the running daemon's process ID, created with a hard link so that exactly one starting daemon claims it. |
 | `spool.lock` | Held briefly around every claim and state change. |
 | `jobd.json` | The running daemon's process ID, start time and watch method. The daemon writes the same record to `pointer_file` for the app (see [Finding the spool](#finding-the-spool)). |
 
@@ -553,7 +554,11 @@ supervisor holds an exclusive `flock` on the service's `run.lock` for as long as
 it runs, and a second supervisor exits at once. The kernel releases the lock
 when the supervisor exits or is killed, so a crash never leaves a service
 unable to start. Without a `flock` program (BusyBox and util-linux both have
-one) a lock directory around the start is used instead.
+one) a lock directory, created with `mkdir`, is held from the check until the
+new supervisor has written its process ID; a lock left by a starter that is
+gone is removed only under a second lock directory, so two starters that find
+it at the same moment cannot both proceed. Two starts close together, of the
+service or of `termios jobd` itself, leave exactly one daemon.
 
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at

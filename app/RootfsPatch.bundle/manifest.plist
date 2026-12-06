@@ -146,6 +146,30 @@
 		</dict>
 		<dict>
 			<key>dst</key>
+			<string>/usr/local/bin/termios-job</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-job</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-jobd</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-jobd</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
+			<string>/usr/local/bin/termios-service</string>
+			<key>src</key>
+			<string>files/usr/local/bin/termios-service</string>
+			<key>mode</key>
+			<integer>493</integer>
+		</dict>
+		<dict>
+			<key>dst</key>
 			<string>/lib/wasm-polyfill.js</string>
 			<key>src</key>
 			<string>files/lib/wasm-polyfill.js</string>
@@ -296,6 +320,6 @@
 		</dict>
 	</array>
 	<key>version</key>
-	<integer>21</integer>
+	<integer>22</integer>
 </dict>
 </plist>

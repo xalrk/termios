@@ -149,6 +149,10 @@ supervise() {
     if have_flock; then
         exec 9>>"$dir/run.lock"
         flock -n 9 || exit 0
+    elif supervisor_pid "$name" && [ "$pid" != $$ ]; then
+        # Without flock(1) the starter's lock directory serialises starts up
+        # to the moment the supervisor has written its pid file.
+        exit 0
     fi
     load_conf
     echo $$ >"$dir/supervisor.pid.tmp" && mv -f "$dir/supervisor.pid.tmp" "$dir/supervisor.pid"
@@ -226,22 +230,53 @@ supervise() {
 
 have_flock() { command -v flock >/dev/null 2>&1; }
 
+# Seconds since the file was last modified, or nothing.
+age() {
+    m=$(stat -c %Y "$1" 2>/dev/null) || return 1
+    is_uint "$m" || return 1
+    echo $(($(now) - m))
+}
+
+# The lock directory $dir/lock is left behind by a starter that is gone: its
+# pid file names a process that has exited, or it never got a pid file and
+# is older than a start can take.
+lock_stale() {
+    if read_pid "$dir/lock/pid"; then
+        kill -0 "$pid" 2>/dev/null || return 0
+        # Process IDs are reused after the app restarts.
+        [ -r "/proc/$pid/cmdline" ] || return 1
+        case $(tr '\000' ' ' <"/proc/$pid/cmdline" 2>/dev/null) in
+            *termios-service*) return 1 ;;
+        esac
+        return 0
+    fi
+    a=$(age "$dir/lock") || return 1
+    [ "$a" -gt 60 ]
+}
+
 # Without flock(1) only: a lock directory around starting the supervisor.
+# mkdir is the atomic claim. Removing a stale lock is a check and an action,
+# so it is done only while holding a second lock directory (lock.break): two
+# starters that both see the same stale lock cannot both remove it, and
+# neither can remove the lock that the other has just taken. A live holder is
+# never broken; the start gives up after 120 seconds instead.
 take_lock() {
     i=0
     while ! mkdir "$dir/lock" 2>/dev/null; do
-        if read_pid "$dir/lock/pid" && ! kill -0 "$pid" 2>/dev/null; then
-            rm -rf "$dir/lock"
-            continue
+        if lock_stale; then
+            if mkdir "$dir/lock.break" 2>/dev/null; then
+                lock_stale && rm -rf "$dir/lock"
+                rmdir "$dir/lock.break"
+                continue
+            fi
+            # A breaker that died between its two mkdirs leaves lock.break.
+            a=$(age "$dir/lock.break") && [ "$a" -gt 10 ] && rmdir "$dir/lock.break" 2>/dev/null
         fi
         i=$((i + 1))
-        [ "$i" -ge 50 ] && {
-            rm -rf "$dir/lock"
-            continue
-        }
+        [ "$i" -ge 120 ] && die 1 "another start of $name has held $dir/lock for 120 s"
         sleep 1
     done
-    echo $$ >"$dir/lock/pid"
+    echo $$ >"$dir/lock/pid.tmp" && mv -f "$dir/lock/pid.tmp" "$dir/lock/pid"
 }
 
 drop_lock() { rm -rf "$dir/lock"; }
@@ -271,9 +306,13 @@ cmd_start() {
     else
         "$shell" "$self" __supervise "$name" </dev/null >>"$dir/log" 2>&1 &
     fi
+    spawned=$!
     # A shell under the guest's interpreter can take seconds to start.
+    # Without flock(1) the lock is held until the new supervisor has written
+    # its pid file or has exited, however long that takes, so that no other
+    # starter can start a second one meanwhile.
     deadline=$(($(now) + 30))
-    while [ "$(now)" -le "$deadline" ]; do
+    while [ "$(now)" -le "$deadline" ] || { ! have_flock && kill -0 "$spawned" 2>/dev/null; }; do
         supervisor_pid "$name" && break
         sleep 0.1 2>/dev/null || sleep 1
     done

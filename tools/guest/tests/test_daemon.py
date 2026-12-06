@@ -271,6 +271,40 @@ class Recovery(SpoolTest):
         from helpers import JOBD
         return JOBD
 
+    def simultaneous_starts(self, env):
+        # Two daemons started together: exactly one keeps running, the other
+        # exits with status 3, whichever wins.
+        procs = [subprocess.Popen([PY, "-I", self.jobd_path()], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE) for _ in range(2)]
+        try:
+            self.wait_until(lambda: any(p.poll() is not None for p in procs), scaled(60), "neither daemon exited")
+            time.sleep(scaled(2))
+            ended = [p for p in procs if p.poll() is not None]
+            self.assertEqual(len(ended), 1, "both daemons exited, or both kept running")
+            self.assertEqual(ended[0].returncode, 3, ended[0].stderr.read())
+            alive = [p for p in procs if p.poll() is None][0]
+            self.wait_until(lambda: (self.status_file() or {}).get("pid") == alive.pid, scaled(30),
+                            "the running daemon did not publish its status")
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(scaled(30))
+                p.stderr.close()
+
+    def test_simultaneous_starts_leave_one_daemon(self):
+        self.simultaneous_starts(self.env)
+
+    def test_simultaneous_starts_without_flock(self):
+        # Where flock is unsupported the daemons claim jobd.pid instead.
+        env = dict(self.env, TERMIOS_JOBD_TEST_NO_FLOCK="1")
+        self.simultaneous_starts(env)
+        self.assertFalse(os.path.exists(os.path.join(self.spool, "jobd.pid")), "jobd.pid left after a stop")
+        # A pid file left by a daemon that is gone does not block the next.
+        with open(os.path.join(self.spool, "jobd.pid"), "w") as f:
+            f.write("999999\n")
+        self.simultaneous_starts(env)
+
 
 class Concurrency(SpoolTest):
     base_config = "max_running = 3\n"
