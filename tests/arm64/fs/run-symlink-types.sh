@@ -15,6 +15,9 @@ timeout -k 3 20 "$TMP/symlink-types" "$TMP/native-base" > "$TMP/native.log" 2>&1
 grep -qx symlink-types-done "$TMP/native.log"
 tar -C "$TMP" -cf - symlink-types | timeout -k 3 20 "$ISH_BIN" -f "$ROOTFS" /bin/tar -xf - -C /tmp
 # The same on a realfs root: the runner's own directories, links and FIFOs.
+# Its O_PATH rows match only because realfs_open passes O_PATH on to a Linux
+# host, which opens a link itself; Darwin has no O_PATH, so they say nothing
+# about a realfs mount on the device. The fakefs lane does not depend on it.
 mkdir -p "$TMP/realfs-root/tmp" "$TMP/realfs-root/proc"
 cp "$TMP/symlink-types" "$TMP/realfs-root/symlink-types"
 failed=0
