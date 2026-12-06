@@ -170,6 +170,11 @@ static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
 static struct native_turn turn;
 static struct native_run *latest_run;
 static __thread struct native_run *entry_thread_run;
+// The run the calling thread belongs to: set on the entry thread and passed
+// on to every thread the program creates, so that a thread left over from an
+// earlier run answers for that run, not for the program's latest one (which
+// its exit would otherwise end).
+static __thread struct native_run *thread_run;
 // Since when (now_ms) the running program waits in a read of its standard
 // input, or 0.
 static _Atomic long long stdin_wait_since;
@@ -200,9 +205,12 @@ static long long now_ms(void) {
 
 // --- Run lookup and completion ---
 
-// Rebound functions are called from the program image, so the caller's image
+// A thread of the program knows its run (thread_run). Otherwise rebound
+// functions are called from the program image, so the caller's image
 // identifies the run. Fall back to the most recent run for other callers.
 static struct native_run *run_for_caller(const void *caller) {
+    if (thread_run != NULL)
+        return thread_run;
     Dl_info info = {0};
     struct native_run *run = NULL;
     bool found = caller != NULL && dladdr(caller, &info) != 0;
@@ -1097,6 +1105,7 @@ struct native_thread_start {
     void *(*routine)(void *);
     void *arg;
     int cwd;
+    struct native_run *run; // the creator's
 };
 
 static void *native_thread_trampoline(void *pointer) {
@@ -1112,6 +1121,7 @@ static void *native_thread_trampoline(void *pointer) {
         return NULL;
     }
     native_thread = true;
+    thread_run = start.run;
     return start.routine(start.arg);
 }
 
@@ -1120,7 +1130,8 @@ static int native_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     struct native_thread_start *start = malloc(sizeof(*start));
     if (start == NULL)
         return EAGAIN;
-    *start = (struct native_thread_start) {routine, arg, open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    *start = (struct native_thread_start) {routine, arg, open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC),
+            run_for_caller(__builtin_return_address(0))};
     if (start->cwd < 0) {
         free(start);
         return EAGAIN;
@@ -1177,6 +1188,7 @@ static char **copy_strings(char *const *strings, size_t count) {
 static void *entry_thread(void *arg) {
     struct native_run *run = arg;
     entry_thread_run = run;
+    thread_run = run;
     pthread_setname_np(run->program->name);
     // The program resolves relative names in the guest's working directory,
     // as this thread's own; the app's stays where it is.
