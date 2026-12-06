@@ -19,6 +19,11 @@
 // (native_turn_ending), and a late join must not end a later run's turn:
 // each run has a generation.
 //
+// A cancelled run (native_turn_abandon) also keeps the turn until it ends,
+// which may take long (a search that writes nothing, so never finds its
+// output gone): a command that waits for such a run gives up after a short
+// grace (native_turn_abandoned_ms) and runs the guest's own program instead.
+//
 // Header-only and portable, so that tests/policy/native-turn.c runs the same
 // code as the app on Linux.
 
@@ -36,6 +41,8 @@ struct native_turn {
     long long ending_until;   // the run has ended: the turn passes at this time at the latest (0: no limit)
     const void *reserved_by;  // the task whose command was accepted, or NULL
     long long reserved_until; // the end of the reservation, in the caller's milliseconds
+    bool abandoned;           // the run was cancelled and has not ended
+    long long abandoned_at;   // since when
 };
 
 static inline bool native_turn_run_holds(const struct native_turn *turn, long long now) {
@@ -70,6 +77,7 @@ static inline bool native_turn_start(struct native_turn *turn, const void *task,
     turn->generation++;
     turn->ending_until = 0;
     turn->reserved_by = NULL;
+    turn->abandoned = false;
     *generation = turn->generation;
     return true;
 }
@@ -80,6 +88,22 @@ static inline void native_turn_ending(struct native_turn *turn, unsigned long ge
         long long limit_ms) {
     if (turn->running && turn->generation == generation)
         turn->ending_until = now + limit_ms;
+}
+
+// The run of this generation was cancelled and goes on until it ends.
+static inline void native_turn_abandon(struct native_turn *turn, unsigned long generation, long long now) {
+    if (turn->running && turn->generation == generation && turn->ending_until == 0) {
+        turn->abandoned = true;
+        turn->abandoned_at = now;
+    }
+}
+
+// How long the run holding the turn has been cancelled without ending, or -1
+// when the turn is not held by such a run (an ended one being joined is not).
+static inline long long native_turn_abandoned_ms(const struct native_turn *turn, long long now) {
+    if (!turn->running || !turn->abandoned || turn->ending_until != 0)
+        return -1;
+    return now > turn->abandoned_at ? now - turn->abandoned_at : 0;
 }
 
 // Gives back task's reservation without a run (refused, or interrupted).
@@ -94,6 +118,7 @@ static inline void native_turn_end(struct native_turn *turn, unsigned long gener
     if (turn->generation == generation) {
         turn->running = false;
         turn->ending_until = 0;
+        turn->abandoned = false;
     }
 }
 

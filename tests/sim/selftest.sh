@@ -1161,6 +1161,47 @@ else
         [ $rc = 124 ] && elapsed="more than 300"
         result INFO rg-speed "search of /usr: native ${_nt}s, guest ${elapsed}s"
     fi
+
+    # Ctrl-C in the middle of a long search that writes nothing (a large
+    # sparse file of NUL lines, no match): the cancelled run goes on until the
+    # search ends, and the next rg must not wait for it. It runs at once, as
+    # the guest's rg while the cancelled one goes on (exit 125 when the guest
+    # has none), or as the native build once it has ended.
+    _big=$WORK/rg-sparse.bin
+    if truncate -s 128G "$_big" 2>/dev/null; then
+        check rg-quiet-interrupted 130 60 timeout -s INT 1 rg -c --no-mmap --null-data zzqqxx-no-match "$_big"
+        _want=0
+        [ -x /usr/bin/rg ] || _want=125
+        check rg-next-after-quiet "$_want" 30 rg --version
+        _t=$elapsed
+        if awk -v t="$_t" 'BEGIN { exit !(t < 5) }'; then
+            result PASS rg-next-after-quiet-time "rg --version after a cancelled quiet search returned in ${_t}s"
+        else
+            result FAIL rg-next-after-quiet-time "rg --version after a cancelled quiet search took ${_t}s, limit 5 s"
+        fi
+        if cmp -s "$LOGS/rg-next-after-quiet.out" "$LOGS/rg-version.out"; then
+            result INFO rg-next-after-quiet-build "native: the cancelled search had already ended"
+        else
+            result INFO rg-next-after-quiet-build "guest's build or none: the cancelled search was still going"
+        fi
+        # The native build again once the cancelled search has ended, so that
+        # later stages find the turn free.
+        _wi=0
+        while [ $_wi -lt 150 ]; do
+            run rg-native-again 30 rg --version
+            cmp -s "$LOGS/rg-native-again.out" "$LOGS/rg-version.out" && break
+            sleep 2
+            _wi=$((_wi + 1))
+        done
+        if [ $_wi -lt 150 ]; then
+            result PASS rg-native-after-quiet "native rg again after the cancelled search ended (${_wi} retries)"
+        else
+            result FAIL rg-native-after-quiet "native rg did not come back within 300 s of the cancelled search"
+        fi
+        rm -f "$_big"
+    else
+        result SKIP rg-quiet-interrupted "cannot make a 128 GB sparse file here"
+    fi
     cd "$WORK" || exit 1
 fi
 

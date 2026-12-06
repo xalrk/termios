@@ -62,6 +62,8 @@
 // the running program's output has waited this long for its reader, or it
 // has waited this long for its input (the two may be joined by a pipe, each
 // waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all.
+// Likewise when the running program was cancelled this long ago and has not
+// ended (it ends only at its next write or read, which may never come).
 // Then a command the guest also has as its own program runs that instead,
 // and any other ends with NATIVE_EXIT_BUSY and a message.
 #define NATIVE_STALL_MS 300
@@ -240,9 +242,10 @@ static void pass_turn_after_entry(struct native_run *run) {
     }
 }
 
-// A cancelled run has ended, on its entry thread: the app gets descriptors
-// 0-2 back, and the next native program may start once this thread has
-// gone (reap_entry_thread).
+// A cancelled run has ended, on its entry thread or through exit on another
+// thread: the app gets descriptors 0-2 back, and the next native program may
+// start once the entry thread has gone (reap_entry_thread), within
+// NATIVE_JOIN_LIMIT_MS.
 static void release_abandoned(struct native_run *run) {
     restore_stdio(run->saved, STREAMS_DISCARD);
     if (run->null_fd >= 0)
@@ -262,11 +265,12 @@ static void finish_run(struct native_run *run, int status, bool from_entry) {
         run->done = true;
         run->status = status;
     }
-    if (from_entry) {
+    if (from_entry)
         run->entry_finished = true;
-        release = run->abandoned && !run->released;
-        run->released = run->released || release;
-    }
+    // A cancelled run is released once, by whichever thread ends it: after
+    // exit on another thread its entry thread may never finish.
+    release = run->abandoned && !run->released;
+    run->released = run->released || release;
     pthread_cond_broadcast(&run_cond);
     pthread_mutex_unlock(&run_lock);
     if (release)
@@ -1501,7 +1505,9 @@ static int run_program(struct native_program *program, const char *command,
     // gone (a pipe with no reader) and their input at its end, so a program
     // that ends on a failed write stops at its next one. Until it has ended
     // the app's descriptors 0-2 stay redirected, and the next native program
-    // waits until its entry thread has been joined (release_abandoned).
+    // waits until its entry thread has been joined (release_abandoned), or,
+    // when the run has not ended within NATIVE_STALL_MS, does not run
+    // (wait_for_turn).
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
     int signo = 0;
@@ -1524,6 +1530,7 @@ static int run_program(struct native_program *program, const char *command,
         // descriptors back before they point at the dead ends.
         run->abandoned = true;
         program->abandoned = true;
+        native_turn_abandon(&turn, run->generation, now_ms());
         run->null_fd = null_fd;
         int dead[2];
         int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -1609,6 +1616,7 @@ static int wait_for_turn(void) {
             break;
         long long reading = atomic_load(&stdin_wait_since);
         if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
+                native_turn_abandoned_ms(&turn, now_ms()) >= NATIVE_STALL_MS ||
                 (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
                 now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
             result = -1;

@@ -74,6 +74,19 @@ static void test_states(void) {
     native_turn_ending(&turn, gen, 300, 2000);
     native_turn_end(&turn, gen);
     CHECK(native_turn_free_for(&turn, &b, 301));
+    // A cancelled run: how long ago, while it holds the turn and until it
+    // ends; not while its ended thread is being joined; not a stale one.
+    CHECK(START(&turn, &a, 400) && native_turn_abandoned_ms(&turn, 400) == -1);
+    native_turn_abandon(&turn, gen - 1, 410);
+    CHECK(native_turn_abandoned_ms(&turn, 410) == -1);
+    native_turn_abandon(&turn, gen, 410);
+    CHECK(native_turn_abandoned_ms(&turn, 710) == 300 && !native_turn_free_for(&turn, &b, 710));
+    native_turn_ending(&turn, gen, 800, 2000);
+    CHECK(native_turn_abandoned_ms(&turn, 900) == -1 && !native_turn_free_for(&turn, &b, 900));
+    native_turn_end(&turn, gen);
+    CHECK(native_turn_abandoned_ms(&turn, 901) == -1 && native_turn_free_for(&turn, &b, 901));
+    CHECK(START(&turn, &b, 1000) && native_turn_abandoned_ms(&turn, 1000) == -1);
+    native_turn_end(&turn, gen);
 }
 
 // --- The model: run_lock, run_cond and wait_for_turn as in the app ---
@@ -92,7 +105,8 @@ static int wait_for_turn(const void *task) {
     long long start = now_ms();
     while (!native_turn_free_for(&turn, task, now_ms())) {
         long long reading = atomic_load(&stdin_wait_since);
-        if ((reading != 0 && now_ms() - reading >= STALL_MS) || now_ms() - start >= WAIT_LIMIT_MS)
+        if ((reading != 0 && now_ms() - reading >= STALL_MS) ||
+                native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS || now_ms() - start >= WAIT_LIMIT_MS)
             return -1;
         struct timespec deadline;
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -286,12 +300,56 @@ static void test_entry_never_returns(void) {
     CHECK(!turn.running);
 }
 
+// A cancelled run that does not end (a search that writes nothing): a
+// command that waits for it gives up after the grace, not after the wait
+// limit, with or without a guest program to run instead. When the cancelled
+// run then ends through exit on another thread, whose entry thread never
+// returns, it is released there, and the next command gets the turn within
+// the join limit.
+static void abandon_current(void) {
+    pthread_mutex_lock(&run_lock);
+    native_turn_abandon(&turn, my_generation, now_ms());
+    pthread_mutex_unlock(&run_lock);
+    atomic_fetch_sub(&running_now, 1);
+}
+
+static void test_abandoned(void) {
+    int first = 0, next = 0;
+    CHECK(accept(&first) && start(&first));
+    abandon_current();
+    long long begun = now_ms();
+    CHECK(!accept(&next)); // runs the guest's own program
+    long long waited = now_ms() - begun;
+    CHECK(waited >= STALL_MS - 50 && waited < 1500);
+    begun = now_ms();
+    CHECK(!start(&next)); // no guest program: ends with a message
+    CHECK(now_ms() - begun < 500 && turn.reserved_by == NULL);
+    // finish_run on a thread other than the entry thread releases the
+    // cancelled run: the turn passes when the entry thread is joined, or
+    // after the limit.
+    static struct joiner j;
+    j.generation = my_generation;
+    CHECK(pthread_create(&j.entry, NULL, stuck_entry, NULL) == 0);
+    pthread_t reaper;
+    pthread_mutex_lock(&run_lock);
+    native_turn_ending(&turn, j.generation, now_ms(), 200);
+    pthread_mutex_unlock(&run_lock);
+    CHECK(pthread_create(&reaper, NULL, joiner, &j) == 0 && pthread_detach(reaper) == 0);
+    begun = now_ms();
+    CHECK(accept(&next) && start(&next));
+    waited = now_ms() - begun;
+    CHECK(waited >= 150 && waited < 2000);
+    end();
+    CHECK(!turn.running);
+}
+
 int main(void) {
     alarm(120); // a deadlock fails the test instead of hanging it
     test_states();
     test_many_threads();
     test_pipelines();
     test_entry_never_returns();
+    test_abandoned();
     printf("native-turn: %u checks passed (%d native runs, %d fell back)\n", checks,
             atomic_load(&native_runs), atomic_load(&guest_runs));
     return 0;
