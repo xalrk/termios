@@ -407,6 +407,9 @@ host_check host_fakefs_cache fakefs-cache-ok
 # Guest writes to the vDSO never reach the app's copy, and its host pages
 # keep their protection.
 host_check host_vdso_private vdso-private-ok
+# A reader behind a retrying writer waits about a millisecond of time, not a
+# number of pauses that timer coalescing stretches.
+host_check host_reader_pause reader-pause-ok
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then
