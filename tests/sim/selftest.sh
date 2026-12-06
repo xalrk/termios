@@ -1162,45 +1162,79 @@ else
         result INFO rg-speed "search of /usr: native ${_nt}s, guest ${elapsed}s"
     fi
 
-    # Ctrl-C in the middle of a long search that writes nothing (a large
-    # sparse file of NUL lines, no match): the cancelled run goes on until the
-    # search ends, and the next rg must not wait for it. It runs at once, as
-    # the guest's rg while the cancelled one goes on (exit 125 when the guest
-    # has none), or as the native build once it has ended.
-    _big=$WORK/rg-sparse.bin
-    if truncate -s 128G "$_big" 2>/dev/null; then
-        check rg-quiet-interrupted 130 60 timeout -s INT 1 rg -c --no-mmap --null-data zzqqxx-no-match "$_big"
-        _want=0
-        [ -x /usr/bin/rg ] || _want="0 125"
-        check rg-next-after-quiet "$_want" 30 rg --version
-        _t=$elapsed
-        if awk -v t="$_t" 'BEGIN { exit !(t < 5) }'; then
-            result PASS rg-next-after-quiet-time "rg --version after a cancelled quiet search returned in ${_t}s"
-        else
-            result FAIL rg-next-after-quiet-time "rg --version after a cancelled quiet search took ${_t}s, limit 5 s"
-        fi
-        if cmp -s "$LOGS/rg-next-after-quiet.out" "$LOGS/rg-version.out"; then
-            result INFO rg-next-after-quiet-build "native: the cancelled search had already ended"
-        else
-            result INFO rg-next-after-quiet-build "guest's build or none: the cancelled search was still going"
-        fi
-        # The native build again once the cancelled search has ended, so that
-        # later stages find the turn free.
-        _wi=0
-        while [ $_wi -lt 150 ]; do
-            run rg-native-again 30 rg --version
-            cmp -s "$LOGS/rg-native-again.out" "$LOGS/rg-version.out" && break
-            sleep 2
-            _wi=$((_wi + 1))
+    # Ctrl-C in the middle of a long search that writes nothing: a tree of
+    # 2000 small files and 80 sparse 64 MB files (NUL lines with --null-data),
+    # with a pattern that never matches. The next rg must not wait for the
+    # cancelled one: it runs at once, as the guest's rg while the cancelled
+    # one goes on (exit 125 when the guest has none), or as the native build.
+    # The cancelled run's file calls fail from the interrupt on, so it ends
+    # within a few files and the native build is back within 10 s.
+    _q=$WORK/rg-quiet
+    _d=0
+    while [ $_d -lt 40 ]; do
+        mkdir -p "$_q/d$_d"
+        _f=0
+        while [ $_f -lt 50 ]; do
+            printf 'line one\nline two\n' >"$_q/d$_d/f$_f.txt"
+            _f=$((_f + 1))
         done
-        if [ $_wi -lt 150 ]; then
-            result PASS rg-native-after-quiet "native rg again after the cancelled search ended (${_wi} retries)"
-        else
-            result FAIL rg-native-after-quiet "native rg did not come back within 300 s of the cancelled search"
-        fi
-        rm -f "$_big"
+        truncate -s 64M "$_q/d$_d/big-a.bin" 2>/dev/null
+        truncate -s 64M "$_q/d$_d/big-b.bin" 2>/dev/null
+        _d=$((_d + 1))
+    done
+    check rg-quiet-interrupted 130 60 timeout -s INT 1 rg -j1 -c --null-data zzqqxx-no-match "$_q"
+    _q0=$(now)
+    _want=0
+    [ -x /usr/bin/rg ] || _want="0 125"
+    check rg-next-after-quiet "$_want" 30 rg --version
+    _t=$elapsed
+    if awk -v t="$_t" 'BEGIN { exit !(t < 5) }'; then
+        result PASS rg-next-after-quiet-time "rg --version after a cancelled quiet search returned in ${_t}s"
     else
-        result SKIP rg-quiet-interrupted "cannot make a 128 GB sparse file here"
+        result FAIL rg-next-after-quiet-time "rg --version after a cancelled quiet search took ${_t}s, limit 5 s"
+    fi
+    if cmp -s "$LOGS/rg-next-after-quiet.out" "$LOGS/rg-version.out"; then
+        result INFO rg-next-after-quiet-build "native: the cancelled search had already ended"
+    else
+        result INFO rg-next-after-quiet-build "guest's build or none: the cancelled search was still going"
+    fi
+    # The native build again within 10 s of the interrupt.
+    _back=no
+    while awk -v a="$_q0" -v b="$(now)" 'BEGIN { exit !(b - a < 10) }'; do
+        run rg-native-again 10 rg --version
+        if cmp -s "$LOGS/rg-native-again.out" "$LOGS/rg-version.out"; then
+            _back=yes
+            break
+        fi
+        sleep 0.5
+    done
+    _t=$(awk -v a="$_q0" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }')
+    if [ $_back = yes ]; then
+        result PASS rg-native-after-quiet "native rg back ${_t}s after the cancelled quiet search"
+    else
+        result FAIL rg-native-after-quiet "native rg not back within 10 s of the cancelled quiet search"
+    fi
+    if [ -f /usr/local/bin/native-probe ]; then
+        check rg-probe-after-quiet 3 180 native-probe --return
+    fi
+    rm -rf "$_q"
+
+    # Nothing native may still hold the turn when the stage ends: rg is the
+    # native build again within 60 s, or later stages would fail with 125.
+    _q0=$(now)
+    _back=no
+    while awk -v a="$_q0" -v b="$(now)" 'BEGIN { exit !(b - a < 60) }'; do
+        run rg-turn-free 30 rg --version
+        if cmp -s "$LOGS/rg-turn-free.out" "$LOGS/rg-version.out"; then
+            _back=yes
+            break
+        fi
+        sleep 1
+    done
+    if [ $_back = yes ]; then
+        result PASS rg-turn-free-at-end "the native turn is free at the end of the rg stage"
+    else
+        result FAIL rg-turn-free-at-end "a native program still holds the turn 60 s after the rg stage's last check"
     fi
     cd "$WORK" || exit 1
 fi
