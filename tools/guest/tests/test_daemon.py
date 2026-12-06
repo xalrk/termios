@@ -825,6 +825,25 @@ class Hooks(SpoolTest):
         self.assertFalse(self.result(bad)["attempts"][0].get("keepalive_wrapper"))
         self.assertEqual(self.result(quiet)["state"], "succeeded")
 
+    def test_signal_under_the_keepalive_wrapper(self):
+        # A wrapper that runs the command as a shell does, so a signal comes
+        # back as exit status 128 + N.
+        self.fake_command("termios-busy", (
+            'if [ "$1" = -h ]; then exit 0; fi\n'
+            'while [ "$1" != -- ]; do shift; done; shift; "$@"; exit $?'))
+        killed = self.add("--retry", "1", "--retry-on", "signal", "--retry-delay", "1", "--",
+                          "sh", "-c", 'kill -9 $$')
+        exited = self.add("--", "sh", "-c", "exit 3")
+        self.once()
+        first = self.status(killed)["attempts"][0]
+        self.assertTrue(first.get("keepalive_wrapper"))
+        self.assertEqual(first["signal"], 9)
+        self.assertIsNone(first["exit_code"])
+        self.assertEqual(self.place(killed), "incoming", "a signal should be retried")
+        res = self.result(exited)
+        self.assertEqual(res["attempts"][0]["exit_code"], 3)
+        self.assertIsNone(res["attempts"][0]["signal"])
+
     def test_app_job_notifications(self):
         # The result path of a job queued by the app: a notification through
         # termios notify when its notify setting asks for one, also when the
