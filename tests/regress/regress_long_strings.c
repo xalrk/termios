@@ -95,12 +95,10 @@ int main(void) {
         path_calls(s, ok, n, ENAMETOOLONG);
         free(s);
     }
-    // A path the process cannot read: EFAULT.
-    char *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (bad != MAP_FAILED) {
+    // A path at an address with nothing mapped: EFAULT.
+    char *bad = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (bad != MAP_FAILED && munmap(bad, 4096) == 0)
         path_calls(bad, ok, 0, EFAULT);
-        munmap(bad, 4096);
-    }
     unlink(ok);
 
     char name[32] = "";
