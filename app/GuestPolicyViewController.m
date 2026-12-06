@@ -147,6 +147,9 @@ static NSString *key_prompt(enum guest_capability capability) {
         [text appendString:@" Choosing Always needs Face ID, Touch ID or the passcode."];
     if (info->auth_every_use)
         [text appendString:@" Every grant needs Face ID, Touch ID or the passcode."];
+    if (_capability == GUEST_CAP_NET_LISTEN)
+        [text appendString:@" Turning it off stops termios serve -a at once. Servers that Linux programs started "
+                "themselves and that already listen on the network keep running until they are restarted."];
     return text;
 }
 

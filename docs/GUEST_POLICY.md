@@ -607,8 +607,11 @@ It is `off` by default, otherwise `always`, never a prompt; turning it on
 needs authentication like any other raise, and safe mode turns it off. The
 app sets the kernel's switch, `sock_set_net_listen_allowed(bool)` in
 `fs/sock.h`, at launch and whenever the policy changes; it applies from the
-next `bind`, `listen` or group join. A server already listening on the
-network when the permission goes off keeps listening until it is restarted.
+next `bind`, `listen` or group join. A guest server already listening on the
+network when the permission goes off keeps listening until it is restarted,
+as the setting's footnote says. `termios serve -a`, whose socket is the app's
+own, checks the permission while it serves and stops within 0.2 seconds of
+it going off, with status 5.
 
 While it is off, for TCP and UDP sockets (`fs/net_policy.h`,
 `net_policy_listen`):

@@ -90,8 +90,10 @@ asks for one of the phone's network addresses gets "Permission denied", and
 the activity list shows the refusal. `termios serve -a`, `termios sshd setup
 --listen wifi`, `vpn` or `all`, and mosh need it on. Turning it on, in
 Settings > Permissions, asks for Face ID, Touch ID or the passcode; a Linux
-program cannot turn it on, and safe mode turns it off. A server already
-listening when it is turned off keeps listening until it is restarted.
+program cannot turn it on, and safe mode turns it off. Turning it off stops
+`termios serve -a` at once; a server a Linux program started itself and that
+already listens on the network keeps listening until it is restarted, as the
+setting's footnote says.
 
 ## The consent prompt
 

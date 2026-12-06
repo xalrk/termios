@@ -281,7 +281,9 @@ which makes the files reachable from other devices on the network. It needs
 **Allow servers on the local network** (`net.listen`) in Settings >
 Permissions, off by default: while that is off, `-a` stops before listening
 with exit status 5 and one line naming the setting and `termios permissions
-open`. Without `-a` nothing changes
+open`. Turned off while `-a` serves (in Settings, by safe mode or with
+`termios permissions`), it stops the server within 0.2 seconds, also with
+status 5. Without `-a` nothing changes
 ([Servers on the network](../GUEST_POLICY.md#servers-on-the-network)).
 
 It answers `GET` and `HEAD` only, maps a path ending in `/` or naming a

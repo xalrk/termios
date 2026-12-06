@@ -127,7 +127,17 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
     }
     guest_print_json(stdout_fd, @{@"serving": root, @"url": [NSString stringWithFormat:@"http://127.0.0.1:%ld/", port],
             @"all_interfaces": @(all)});
+    int status = 0;
     while (!guest_cancelled()) {
+        // Turning net.listen off (in Settings, by safe mode or with termios
+        // permissions) ends a server on every interface at once; its socket
+        // is the app's, so the kernel's switch does not reach it.
+        if (all && !guest_policy_allowed_always(GUEST_CAP_NET_LISTEN, "")) {
+            dprintf(stderr_fd, "%s: stopped: Allow servers on the local network (net.listen) was turned off\n",
+                    name);
+            status = GUEST_EXIT_DENIED;
+            break;
+        }
         struct pollfd ready = {.fd = listener, .events = POLLIN};
         if (poll(&ready, 1, 200) <= 0)
             continue;
@@ -171,7 +181,7 @@ int guest_serve_main(int argc, char **argv, int stdin_fd, int stdout_fd, int std
         close(client);
     }
     close(listener);
-    return 0;
+    return status;
 }
 
 #endif
