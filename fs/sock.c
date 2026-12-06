@@ -1041,6 +1041,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
             return err;
     }
 
+    // A listener shut down before (sys_shutdown) is a socket that connects
+    // now: poll reports the connection's own state from here on.
+    sock->socket.listen_shut = 0;
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
         int ce = errno;
