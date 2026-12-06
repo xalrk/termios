@@ -436,7 +436,7 @@ cmd_add() {
                 shift 2
                 ;;
             --backoff-min | --backoff-max | --stop-timeout | --log-max)
-                [ $# -ge 2 ] && is_uint "$2" || die 2 "$1 needs a whole number"
+                if [ $# -lt 2 ] || ! is_uint "$2"; then die 2 "$1 needs a whole number"; fi
                 case $1 in
                     --backoff-min) backoff_min=$2 ;;
                     --backoff-max) backoff_max=$2 ;;
@@ -477,8 +477,9 @@ cmd_add() {
         say "stop_timeout=$stop_timeout"
         say "log_max=$log_max"
     } >"$dir/conf.tmp"
-    mv -f "$dir/argv.tmp" "$dir/argv" && mv -f "$dir/env.tmp" "$dir/env" && mv -f "$dir/conf.tmp" "$dir/conf" ||
+    if ! { mv -f "$dir/argv.tmp" "$dir/argv" && mv -f "$dir/env.tmp" "$dir/env" && mv -f "$dir/conf.tmp" "$dir/conf"; }; then
         die 1 "cannot write the definition of $name"
+    fi
     say "$name defined"
 }
 
@@ -577,7 +578,8 @@ boot_entry() {
         } >"$tmp" 2>/dev/null
     else
         grep -Fvx -e "$line" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
-        [ $? -le 1 ]
+        found=$?
+        [ "$found" -le 1 ]
     fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$inittab" 2>/dev/null && return 0
     rm -f "$tmp" 2>/dev/null
     return 1
@@ -624,7 +626,7 @@ cmd_autostart() {
     [ -d "$base" ] || return 0
     rc=0
     for d in "$base"/*/; do
-        [ -f "$d/argv" ] && [ -f "$d/enabled" ] || continue
+        if [ ! -f "$d/argv" ] || [ ! -f "$d/enabled" ]; then continue; fi
         n=${d%/}
         n=${n##*/}
         supervisor_pid "$n" && continue
