@@ -300,4 +300,14 @@ bool guest_image_queue_take(struct guest_image_queue *queue, unsigned long ticke
 void guest_image_queue_leave(struct guest_image_queue *queue, unsigned long ticket);
 void guest_image_queue_release(struct guest_image_queue *queue);
 
+// --- The host fault log, for the About screen (AboutViewController.m) ---
+
+// The last line of host-faults.log (platform/native_fault_app.c: seconds
+// since 1970, a space, the fault's line), without the time, with control
+// characters shown as "?" and cut to 300 characters; *date is the time, or
+// nil when the line does not start with one. nil when the text holds no line.
+// Only the app's own interface shows it: the line holds addresses of the
+// app's code, which guest programs must not read.
+NSString *guest_fault_log_last(NSData *data, NSDate **date);
+
 #endif
