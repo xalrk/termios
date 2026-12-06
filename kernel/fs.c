@@ -52,8 +52,9 @@ dword_t sys_access(addr_t path_addr, dword_t mode) {
 }
 dword_t sys_faccessat(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
         return _EBADF;
@@ -74,8 +75,9 @@ dword_t sys_faccessat(fd_t at_f, addr_t path_addr, mode_t_ mode, dword_t flags) 
 
 fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("openat(%d, \"%s\", 0x%x, 0x%x)", at_f, path, flags, mode);
 
     if (flags & O_CREAT_)
@@ -151,8 +153,9 @@ int_t sys_memfd_create(addr_t name_addr, uint_t flags) {
 
 dword_t sys_readlinkat(fd_t at_f, addr_t path_addr, addr_t buf_addr, dword_t bufsize) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("readlinkat(%d, \"%s\", %#x, %#x)", at_f, path, buf_addr, bufsize);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -179,11 +182,13 @@ dword_t sys_readlink(addr_t path_addr, addr_t buf_addr, dword_t bufsize) {
 
 dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr) {
     char src[MAX_PATH];
-    if (user_read_string(src_addr, src, sizeof(src)))
-        return _EFAULT;
+    int path_err = user_read_path(src_addr, src, sizeof(src));
+    if (path_err < 0)
+        return path_err;
     char dst[MAX_PATH];
-    if (user_read_string(dst_addr, dst, sizeof(dst)))
-        return _EFAULT;
+    path_err = user_read_path(dst_addr, dst, sizeof(dst));
+    if (path_err < 0)
+        return path_err;
     STRACE("linkat(%d, \"%s\", %d, \"%s\")", src_at_f, src, dst_at_f, dst);
     struct fd *src_at FD_REF = at_fd(src_at_f);
     if (src_at == NULL)
@@ -201,8 +206,9 @@ dword_t sys_link(addr_t src_addr, addr_t dst_addr) {
 #define AT_REMOVEDIR_ 0x200
 dword_t sys_unlinkat(fd_t at_f, addr_t path_addr, int_t flags) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("unlinkat(%d, \"%s\", %d)", at_f, path, flags);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -221,11 +227,13 @@ dword_t sys_renameat2(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_
     if (flags != 0)
         return _EINVAL;
     char src[MAX_PATH];
-    if (user_read_string(src_addr, src, sizeof(src)))
-        return _EFAULT;
+    int path_err = user_read_path(src_addr, src, sizeof(src));
+    if (path_err < 0)
+        return path_err;
     char dst[MAX_PATH];
-    if (user_read_string(dst_addr, dst, sizeof(dst)))
-        return _EFAULT;
+    path_err = user_read_path(dst_addr, dst, sizeof(dst));
+    if (path_err < 0)
+        return path_err;
     STRACE("renameat(%d, \"%s\", %d, \"%s\")", src_at_f, src, dst_at_f, dst);
     struct fd *src_at FD_REF = at_fd(src_at_f);
     if (src_at == NULL)
@@ -246,11 +254,13 @@ dword_t sys_rename(addr_t src_addr, addr_t dst_addr) {
 
 dword_t sys_symlinkat(addr_t target_addr, fd_t at_f, addr_t link_addr) {
     char target[MAX_PATH];
-    if (user_read_string(target_addr, target, sizeof(target)))
-        return _EFAULT;
+    int path_err = user_read_path(target_addr, target, sizeof(target));
+    if (path_err < 0)
+        return path_err;
     char link[MAX_PATH];
-    if (user_read_string(link_addr, link, sizeof(link)))
-        return _EFAULT;
+    path_err = user_read_path(link_addr, link, sizeof(link));
+    if (path_err < 0)
+        return path_err;
     STRACE("symlinkat(\"%s\", %d, \"%s\")", target, at_f, link);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -264,8 +274,9 @@ dword_t sys_symlink(addr_t target_addr, addr_t link_addr) {
 
 dword_t sys_mknodat(fd_t at_f, addr_t path_addr, mode_t_ mode, dev_t_ dev) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("mknodat(%d, \"%s\", %#x, %#x)", at_f, path, mode, dev);
     apply_umask(&mode);
     struct fd *at FD_REF = at_fd(at_f);
@@ -879,8 +890,9 @@ void fs_chdir(struct fs_info *fs, struct fd *fd) {
 
 dword_t sys_chdir(addr_t path_addr) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("chdir(\"%s\")", path);
 
     struct fd *dir = open_dir(path);
@@ -903,8 +915,9 @@ dword_t sys_fchdir(fd_t f) {
 
 dword_t sys_chroot(addr_t path_addr) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("chroot(\"%s\")", path);
 
     struct fd *dir = open_dir(path);
@@ -984,8 +997,9 @@ static int_t statfs64_mount(struct mount *mount, addr_t buf_addr) {
 
 dword_t sys_statfs(addr_t path_addr, addr_t buf_addr) {
     char path_raw[MAX_PATH];
-    if (user_read_string(path_addr, path_raw, sizeof(path_raw)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path_raw, sizeof(path_raw));
+    if (path_err < 0)
+        return path_err;
     STRACE("statfs(\"%s\", %#x)", path_raw, buf_addr);
     char path[MAX_PATH];
     int err = path_normalize(AT_PWD, path_raw, path, N_SYMLINK_NOFOLLOW);
@@ -999,8 +1013,9 @@ dword_t sys_statfs(addr_t path_addr, addr_t buf_addr) {
 
 dword_t sys_statfs64(addr_t path_addr, dword_t buf_size, addr_t buf_addr) {
     char path_raw[MAX_PATH];
-    if (user_read_string(path_addr, path_raw, sizeof(path_raw)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path_raw, sizeof(path_raw));
+    if (path_err < 0)
+        return path_err;
     STRACE("statfs64(\"%s\", %d, %#x)", path_raw, buf_size, buf_addr);
     if (buf_size != sizeof(struct statfs64_))
         return _EINVAL;
@@ -1056,8 +1071,9 @@ static int_t statfs_arm64_mount(struct mount *mount, addr_t buf_addr) {
 
 dword_t sys_statfs_arm64(addr_t path_addr, addr_t buf_addr) {
     char path_raw[MAX_PATH];
-    if (user_read_string(path_addr, path_raw, sizeof(path_raw)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path_raw, sizeof(path_raw));
+    if (path_err < 0)
+        return path_err;
     STRACE("statfs(\"%s\", %#llx)", path_raw, (unsigned long long)buf_addr);
     char path[MAX_PATH];
     int err = path_normalize(AT_PWD, path_raw, path, N_SYMLINK_NOFOLLOW);
@@ -1091,9 +1107,11 @@ dword_t sys_flock(fd_t f, dword_t operation) {
 
 static dword_t sys_utime_common(fd_t at_f, addr_t path_addr, struct timespec atime, struct timespec mtime, dword_t flags) {
     char path[MAX_PATH];
-    if (path_addr != 0)
-        if (user_read_string(path_addr, path, sizeof(path)))
-            return _EFAULT;
+    if (path_addr != 0) {
+        int path_err = user_read_path(path_addr, path, sizeof(path));
+        if (path_err < 0)
+            return path_err;
+    }
     STRACE("utimensat(%d, %s, {{%lld, %lld}, {%lld, %lld}}, %d)", at_f, path,
             (long long)atime.tv_sec, (long long)atime.tv_nsec,
             (long long)mtime.tv_sec, (long long)mtime.tv_nsec, flags);
@@ -1177,8 +1195,9 @@ dword_t sys_fchmod(fd_t f, dword_t mode) {
 
 static dword_t do_fchmodat(fd_t at_f, addr_t path_addr, dword_t mode, dword_t flags) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("fchmodat(%d, \"%s\", %o, %#x)", at_f, path, mode, flags);
     if (flags & ~(AT_SYMLINK_NOFOLLOW_ | AT_EMPTY_PATH_))
         return _EINVAL;
@@ -1235,8 +1254,9 @@ dword_t sys_fchown32(fd_t f, uid_t_ owner, uid_t_ group) {
 
 dword_t sys_fchownat(fd_t at_f, addr_t path_addr, dword_t owner, dword_t group, int flags) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("fchownat(%d, \"%s\", %d, %d, %d)", at_f, path, owner, group, flags);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -1271,8 +1291,9 @@ dword_t sys_lchown(addr_t path_addr, uid_t_ owner, uid_t_ group) {
 dword_t sys_truncate64(addr_t path_addr, off_t_ size) {
     STRACE("truncate64(%#x, %lld [0x%llx])", path_addr, (long long)size, (unsigned long long)size);
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     return generic_setattrat(NULL, path, make_attr(size, size), true);
 }
 
@@ -1301,8 +1322,9 @@ dword_t sys_fallocate(fd_t f, dword_t UNUSED(mode), off_t_ offset, off_t_ len) {
 
 dword_t sys_mkdirat(fd_t at_f, addr_t path_addr, mode_t_ mode) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("mkdirat(%d, %s, 0%o)", at_f, path, mode);
     struct fd *at FD_REF = at_fd(at_f);
     if (at == NULL)
@@ -1318,8 +1340,9 @@ dword_t sys_mkdir(addr_t path_addr, mode_t_ mode) {
 
 dword_t sys_rmdir(addr_t path_addr) {
     char path[MAX_PATH];
-    if (user_read_string(path_addr, path, sizeof(path)))
-        return _EFAULT;
+    int path_err = user_read_path(path_addr, path, sizeof(path));
+    if (path_err < 0)
+        return path_err;
     STRACE("rmdir(%s)", path);
     return generic_rmdirat(AT_PWD, path);
 }

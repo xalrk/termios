@@ -721,8 +721,9 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
 
 dword_t sys_execve(addr_t filename_addr, addr_t argv_addr, addr_t envp_addr) {
     char filename[MAX_PATH];
-    if (user_read_string(filename_addr, filename, sizeof(filename)))
-        return _EFAULT;
+    int path_err = user_read_path(filename_addr, filename, sizeof(filename));
+    if (path_err < 0)
+        return path_err;
 
     int err = _ENOMEM;
     char *argv = malloc(ARGV_MAX);

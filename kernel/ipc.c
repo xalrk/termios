@@ -388,8 +388,9 @@ static ssize_t mqfd_write(struct fd *fd, const void *buf, size_t bufsize) {
 
 int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr) {
     char name[256];
-    if (user_read_string(name_addr, name, sizeof(name)))
-        return _EFAULT;
+    int path_err = user_read_path(name_addr, name, sizeof(name));
+    if (path_err < 0)
+        return path_err;
     STRACE("mq_open(\"%s\", %#x, %#x, %#llx)", name, oflag, mode, (unsigned long long)attr_addr);
     if (name[0] == '\0')
         return _EINVAL;
@@ -454,8 +455,9 @@ int_t sys_mq_open(addr_t name_addr, int_t oflag, mode_t_ mode, addr_t attr_addr)
 
 int_t sys_mq_unlink(addr_t name_addr) {
     char name[256];
-    if (user_read_string(name_addr, name, sizeof(name)))
-        return _EFAULT;
+    int path_err = user_read_path(name_addr, name, sizeof(name));
+    if (path_err < 0)
+        return path_err;
     STRACE("mq_unlink(\"%s\")", name);
     lock(&shm_lock);
     struct mq_queue *queue = mq_find_name(name);
