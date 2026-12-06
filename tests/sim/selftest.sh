@@ -1591,6 +1591,90 @@ fi
 check listen-dmesg 0 20 sh -c 'dmesg | grep -q "NETPOLICY .*net.listen"'
 
 # ---------------------------------------------------------------------------
+stage jobs "the job spool: termios job, jobd and service from the overlay, and Queue Job"
+
+for tool in termios-job termios-jobd termios-service; do
+    assert "$tool-installed" "/usr/local/bin/$tool from the overlay" test -x "/usr/local/bin/$tool"
+done
+check service-help 0 30 termios service -h
+JOBS_HOME=$WORK/jobs-home
+# A spool of its own, so the user's spool and services are left alone.
+export TERMIOS_SPOOL=$JOBS_HOME/spool TERMIOS_JOBS_CONF=$JOBS_HOME/jobs.conf TERMIOS_SERVICE_DIR=$JOBS_HOME/services
+mkdir -p "$JOBS_HOME" && chmod 700 "$JOBS_HOME"
+printf 'pointer_file =\n' >"$TERMIOS_JOBS_CONF"
+# The number of termios jobd processes on this spool.
+jobd_count() {
+    for _p in /proc/[0-9]*; do
+        tr '\000' ' ' <"$_p/cmdline" 2>/dev/null | grep -q "termios-jobd --spool $TERMIOS_SPOOL" && echo "${_p#/proc/}"
+    done | wc -l | tr -d ' '
+}
+if command -v python3 >/dev/null 2>&1; then
+    check job-version 0 120 termios job --version
+    check service-add-jobd 0 60 termios service add jobd -- /usr/local/bin/termios-jobd --spool "$TERMIOS_SPOOL"
+    # Two starts close together leave one daemon.
+    run service-start-twice 300 sh -c 'termios service start jobd & termios service start jobd & wait'
+    _deadline=$(( $(date +%s) + 120 ))
+    while [ ! -s "$TERMIOS_SPOOL/jobd.json" ] && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    sleep 10
+    _n=$(jobd_count)
+    if [ "$_n" = 1 ]; then result PASS jobd-started-once "one daemon after two starts"
+    else result FAIL jobd-started-once "$_n daemons after two starts"; show service-start-twice; fi
+    run guest-job-add 120 termios job add --label selftest -- sh -c 'echo ran from the guest'
+    _id=$(tail -n 1 "$LOGS/guest-job-add.out")
+    check guest-job-runs 0 300 termios job wait "$_id" --timeout 240
+    # Queue Job, through the app's self-test mode (app/SelfTest.m): a request
+    # file names the template; the app writes the job as the action does and
+    # answers in NAME.result. "checked" goes through the permission, which is
+    # off; "unchecked" writes the job below that check.
+    check job-template-add 0 120 termios job template add selftest-app -- sh -c 'echo "app job: $(cat)"'
+    mkdir -p "$D/jobs"
+    # The action writes to the spool the daemon announces in ~/.termios/jobd.json
+    # (the default pointer_file): a second daemon on the login user's default
+    # spool for this part.
+    check service-stop-jobd 0 120 termios service stop jobd
+    TERMIOS_SPOOL=$HOME/.termios/spool
+    TERMIOS_JOBS_CONF=$JOBS_HOME/default.conf
+    : >"$TERMIOS_JOBS_CONF"
+    check service-add-jobd-default 0 60 termios service add jobd-selftest -- /usr/local/bin/termios-jobd --spool "$TERMIOS_SPOOL"
+    check service-start-default 0 300 termios service start jobd-selftest
+    _deadline=$(( $(date +%s) + 120 ))
+    while [ ! -s "$TERMIOS_SPOOL/jobd.json" ] && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    # ask NAME MODE TEMPLATE: one request, written under a hidden name first.
+    ask() { printf '%s %s\n' "$2" "$3" >"$D/jobs/.$1" && mv "$D/jobs/.$1" "$D/jobs/$1"; }
+    ask app-denied checked selftest-app
+    ask app-ok unchecked selftest-app
+    ask app-missing unchecked no-such-template
+    _deadline=$(( $(date +%s) + 60 ))
+    while { [ ! -e "$D/jobs/app-denied.result" ] || [ ! -e "$D/jobs/app-ok.result" ] ||
+            [ ! -e "$D/jobs/app-missing.result" ]; } && [ "$(date +%s)" -lt "$_deadline" ]; do sleep 1; done
+    for _r in app-denied app-ok app-missing; do
+        cp "$D/jobs/$_r.result" "$LOGS/$_r.out" 2>/dev/null || echo "no answer from the app" >"$LOGS/$_r.out"
+    done
+    expect queue-job-refused-while-off app-denied '^error .*Allow Shortcuts to queue jobs' "refused, naming the setting"
+    expect queue-job-written app-ok '^queued app-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8} running$' "queued with the contract's ID"
+    _id=$(sed -n 's/^queued \([^ ]*\) .*/\1/p' "$D/jobs/app-ok.result" 2>/dev/null)
+    if [ -n "$_id" ]; then
+        check app-job-runs 0 300 termios job wait "$_id" --timeout 240
+        check app-job-status 0 60 termios job status "$_id" --json
+        expect app-job-from-app app-job-status '"source": "app"' "marked as coming from the app"
+    else
+        result FAIL app-job-runs "no job ID from the app"
+    fi
+    _id=$(sed -n 's/^queued \([^ ]*\) .*/\1/p' "$D/jobs/app-missing.result" 2>/dev/null)
+    if [ -n "$_id" ]; then
+        check app-job-undefined-template 1 300 termios job wait "$_id" --timeout 240
+        check app-job-refused-status 0 60 termios job status "$_id" --json
+        expect app-job-refused app-job-refused-status '"state": "rejected"' "refused by the daemon"
+    else
+        result FAIL app-job-undefined-template "no job ID from the app"
+    fi
+    termios service stop jobd-selftest >/dev/null 2>&1
+else
+    result SKIP job-spool "needs python3 from the network stage"
+fi
+unset TERMIOS_SPOOL TERMIOS_JOBS_CONF TERMIOS_SERVICE_DIR
+
+# ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
 # A command with 60,000 arguments is refused with exit 2. If the app ends
