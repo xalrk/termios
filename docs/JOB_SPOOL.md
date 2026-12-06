@@ -416,7 +416,7 @@ validates the file.
 | `kill_leftovers` | `yes` | Stop processes a job left behind in its process group. |
 | `notify` | `auto` | `auto` uses `termios notify` when it answers `-h`; `off` never notifies. |
 | `notify_per_hour` | 30 | Notifications posted per hour at most. |
-| `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. |
+| `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. A helper that does not answer `-h` within 5 seconds at start-up is asked again a minute later, up to five times. |
 | `app_gap_log` | `/run/termios/gaps.log` | The app's suspension log, read when present. |
 | `app_launch_id` | `/run/termios/launch-id` | The app's per-launch ID, stored with each running job; leftover processes are killed only within the same launch. |
 | `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. A clean stop keeps the file and adds `stopped`. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |

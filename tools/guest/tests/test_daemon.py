@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -824,6 +825,22 @@ class Hooks(SpoolTest):
         self.assertTrue(self.result(ok)["attempts"][0].get("keepalive_wrapper"))
         self.assertFalse(self.result(bad)["attempts"][0].get("keepalive_wrapper"))
         self.assertEqual(self.result(quiet)["state"], "succeeded")
+
+    def test_slow_helper_is_asked_again(self):
+        # The first answer comes too late (after the 5 s limit), later ones at once.
+        first = os.path.join(self.dir, "first")
+        self.fake_command("termios-busy", (
+            'if [ "$1" = -h ]; then [ -e %s ] && exit 0; touch %s; sleep 8; exit 0; fi\n'
+            'while [ "$1" != -- ]; do shift; done; shift; exec "$@"') % (first, first))
+        p = self.start_daemon()
+        self.assertIn("busy no", self.daemon_output(p))
+        self.assertIn("checking the helpers again", self.daemon_output(p))
+        self.jump(61)
+        self.wait_until(lambda: re.search(r"helpers checked again: notify \w+, busy yes", self.daemon_output(p)),
+                        scaled(30),
+                        "the helper was not asked again")
+        jid = self.add("--", "true")
+        self.assertTrue(self.wait_finished(jid)["attempts"][0].get("keepalive_wrapper"))
 
     def test_signal_under_the_keepalive_wrapper(self):
         # A wrapper that runs the command as a shell does, so a signal comes

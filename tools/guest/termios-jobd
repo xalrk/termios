@@ -1623,6 +1623,9 @@ class Daemon:
         self.schedules = {}
         self.schedule_next = {}
         self.cycle_end = None
+        self.probe_timeouts = 0
+        self.hook_checks = 0
+        self.hook_check_at = None
         self.launch_cache = None
 
     def launch_id(self):
@@ -1757,13 +1760,30 @@ class Daemon:
                     os.waitpid(pid, 0)
                 except ChildProcessError:
                     pass
+                self.probe_timeouts += 1
                 return None
             time.sleep(0.05)
 
     def detect_hooks(self):
         path = self.config["path"]
+        # A later check only adds a helper; one found earlier is kept.
+        found = (self.notify_cmd, self.busy_cmd)
         self.notify_cmd = None
         self.busy_cmd = None
+        self.probe_timeouts = 0
+        self.hook_checks += 1
+        self.detect_hooks_now(path)
+        self.notify_cmd = self.notify_cmd or found[0]
+        self.busy_cmd = self.busy_cmd or found[1]
+        # A helper that did not answer in time (a slow start under the
+        # emulator, right after boot) is asked again a minute later, up to
+        # five times, instead of going without it for the daemon's life.
+        self.hook_check_at = None
+        if self.probe_timeouts and self.hook_checks < 6 and not self.once:
+            self.hook_check_at = self.clock.mono() + 60
+            self.log("a helper did not answer within 5 s; checking the helpers again in a minute")
+
+    def detect_hooks_now(self, path):
         if self.config["notify"] == "auto":
             t = which("termios", path)
             if t and self.probe([t, "notify", "-h"]) == 0:
@@ -2929,6 +2949,10 @@ class Daemon:
                 break
             if now_m - self.last_recover >= 60:
                 self.recover()
+            if self.hook_check_at is not None and now_m >= self.hook_check_at:
+                self.detect_hooks()
+                self.log("helpers checked again: notify %s, busy %s" % (
+                    "yes" if self.notify_cmd else "no", "yes" if self.busy_cmd else "no"))
             if not self.stopping:
                 if self.scan_needed or now_m - self.last_scan >= self.poll_interval():
                     self.scan()
