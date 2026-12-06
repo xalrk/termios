@@ -2,9 +2,9 @@
 //
 // All guest processes of one emulator are threads of one host process, and
 // each address space has its own block cache (struct asbestos). A process
-// that runs code another process already ran translates it again: a shell,
-// git or a coreutil started for each command spends a large part of its
-// short life in the generator. This table keeps the gadget stream of each
+// that runs code another process already ran translates it again, for
+// example a shell or a coreutil started for each command. This table keeps
+// the gadget stream of each
 // block translated from a file mapping and gives a private copy to the next
 // address space that needs a block at the same guest address with the same
 // guest instruction words.
@@ -49,6 +49,30 @@
 // raised for the page), so the guest words they compare or record are
 // covered by the same handshake with asbestos_invalidate_page as a compile's
 // own fetches.
+//
+// Modes (ISH_ARM64_SHARED_CACHE, read once): unset or 0 off; 1 reuse; verify
+// reuse after comparing each copy with a fresh translation, aborting on a
+// difference; census translate always, compare and count. Counters with
+// ISH_ARM64_SHARED_CACHE_STATS=1 (printk's descriptor) or =PATH.
+//
+// Status: a measurement tool, off by default, not a speed-up. Measured on
+// GitHub's ubuntu-24.04-arm runners (Neoverse-N2) with the profile guest of
+// tests/profile, runs 47679674607 (census, timing) and 47680112197 (perf):
+//  - Translation is 22-33 % of the wall time of shell and coreutils loops and
+//    of `bun -e`, but 2-5 % of git, rg and `node -e`, which spend their time
+//    in system calls and compute. A process translates 1.9 k (sh) to 73 k
+//    (node) blocks of about 6 guest instructions and 14 stream words each.
+//  - 52-99 % of those blocks had been translated before by another process
+//    at the same address from the same words; 1.5 M cached translations
+//    compared with fresh ones were all identical.
+//  - The generator is fast: 370-550 ns per block. A hit costs 220-640 ns:
+//    the entry, its guest words and its stream are cold in the host's caches,
+//    and the copy still needs its own allocation, header and links. With the
+//    cache on, the same binary was 3-7 % slower on shell, coreutils, git and
+//    rg loops and 23-38 % slower on `bun -e` and `node -e`.
+// Copies are needed because chain slots and the self pointers live inside
+// the stream; sharing streams read-only between address spaces would need
+// them moved out of the stream, a change to every branch gadget.
 
 #include <fcntl.h>
 #include <stdatomic.h>
