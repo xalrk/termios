@@ -210,13 +210,16 @@ Inbound requests, which come from outside the guest:
 | Capability | Coarse name | Default | Other levels | Uses |
 |---|---|---|---|---|
 | `shortcuts.run` | `shortcuts.run` | off | always | The Run Command, Run Script File and Open Terminal with Command actions in Shortcuts ([Shortcuts](SHORTCUTS.md)). Shown in settings as "Allow Shortcuts to run commands". |
-| `shortcuts.locked` | `shortcuts.locked` | off | always | Run Command and Run Script File while the phone is locked ([Shortcuts](SHORTCUTS.md#turning-it-on)). Shown in settings as "Allow Shortcuts to run commands while the phone is locked". |
+| `shortcuts.locked` | `shortcuts.locked` | off | always | Run Command, Run Script File and Queue Job while the phone is locked ([Shortcuts](SHORTCUTS.md#turning-it-on)). Shown in settings as "Allow Shortcuts to run commands while the phone is locked". |
+| `shortcuts.jobs` | `shortcuts.jobs` | off | always | The Queue Job action in Shortcuts, which queues a job for `termios jobd` naming a template defined in the guest ([Job spool](JOB_SPOOL.md#queue-job-from-shortcuts)). Shown in settings as "Allow Shortcuts to queue jobs". |
 
 A Shortcut or an automation can run while nobody watches the phone, so
 `shortcuts.run` is off until the user turns it on, which needs
 authentication like every other raise, and it never prompts. Safe mode
 refuses it. `shortcuts.locked` works the same way and is asked only for a run
-that arrives while the phone is locked, after `shortcuts.run`. A command started this way runs as an ordinary guest process of
+that arrives while the phone is locked, after `shortcuts.run`. `shortcuts.jobs`
+works the same way as `shortcuts.run`, for Queue Job only; it does not allow
+Run Command, and `shortcuts.run` does not allow Queue Job. A command started this way runs as an ordinary guest process of
 the user the terminal logs in as, and every phone feature it asks for goes
 through this broker like a command typed in the terminal; since a prompt needs
 Termios in the foreground, requests at `ask`, and at `session` without a

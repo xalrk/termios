@@ -154,9 +154,16 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     // unlocked unless the user allows this as well.
     [GUEST_CAP_SHORTCUTS_LOCKED] = {"shortcuts.locked", "shortcuts.locked",
         "Allow Shortcuts to run commands while the phone is locked",
-        "Run Command and Run Script File also run while the phone is locked, for example from Siri or an "
-        "automation; otherwise they first ask for the phone to be unlocked.",
+        "Run Command, Run Script File and Queue Job also run while the phone is locked, for example from Siri or "
+        "an automation; otherwise they first ask for the phone to be unlocked.",
         GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true},
+    // The job runs later, when nobody watches, and only a template the guest
+    // user defined; the action carries no command. Off until turned on, with
+    // authentication, and never a prompt, as for shortcuts.run.
+    [GUEST_CAP_SHORTCUTS_JOBS] = {"shortcuts.jobs", "shortcuts.jobs", "Allow Shortcuts to queue jobs",
+        "The Queue Job action in Shortcuts and automations queues a job for termios jobd; it can only name a "
+        "job template defined in Linux (termios job template add), never a command. Each job is logged.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
     // Refused by the kernel unless this is on (fs/net_policy.h); the app sets
     // the kernel's switch from it at launch and whenever the policy changes.
     [GUEST_CAP_DEVICE_SERVICES] = {"net.device-services", "net.device-services",

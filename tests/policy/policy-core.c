@@ -59,6 +59,7 @@ static void test_table(void) {
         {"web.local", "web", GUEST_LEVEL_ALWAYS}, {"web.remote", "web", GUEST_LEVEL_SESSION},
         {"serve", "serve", GUEST_LEVEL_ALWAYS}, {"shortcuts.run", "shortcuts.run", GUEST_LEVEL_OFF},
         {"shortcuts.locked", "shortcuts.locked", GUEST_LEVEL_OFF},
+        {"shortcuts.jobs", "shortcuts.jobs", GUEST_LEVEL_OFF},
         {"net.device-services", "net.device-services", GUEST_LEVEL_OFF},
         {"net.listen", "net.listen", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
@@ -142,6 +143,16 @@ static void test_defaults(void) {
     expect(GUEST_CAP_SHORTCUTS_LOCKED, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
     policy.safe_mode = true;
     CHECK(decide(GUEST_CAP_SHORTCUTS_LOCKED, "", 0).verdict == GUEST_VERDICT_DENY);
+    reset();
+    // Queue Job: off by default, off or always only, never a prompt, refused
+    // in safe mode.
+    expect(GUEST_CAP_SHORTCUTS_JOBS, "", 0, GUEST_VERDICT_DENY, GUEST_REASON_OFF);
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_JOBS, GUEST_LEVEL_ASK));
+    CHECK(!guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_JOBS, GUEST_LEVEL_SESSION));
+    CHECK(guest_policy_set_level(&policy, GUEST_CAP_SHORTCUTS_JOBS, GUEST_LEVEL_ALWAYS));
+    expect(GUEST_CAP_SHORTCUTS_JOBS, "", 0, GUEST_VERDICT_ALLOW, GUEST_REASON_ALWAYS);
+    policy.safe_mode = true;
+    CHECK(decide(GUEST_CAP_SHORTCUTS_JOBS, "", 0).verdict == GUEST_VERDICT_DENY);
     reset();
     // The kernel's switches, the phone's device services and servers on the
     // network: off by default, off or always only, raising one needs
@@ -682,6 +693,10 @@ static void test_auth(void) {
     CHECK(!guest_policy_change_needs_auth(after, before));
     *after = *before;
     CHECK(guest_policy_set_level(after, GUEST_CAP_SHORTCUTS_LOCKED, GUEST_LEVEL_ALWAYS));
+    CHECK(guest_policy_change_needs_auth(before, after));
+    CHECK(!guest_policy_change_needs_auth(after, before));
+    *after = *before;
+    CHECK(guest_policy_set_level(after, GUEST_CAP_SHORTCUTS_JOBS, GUEST_LEVEL_ALWAYS));
     CHECK(guest_policy_change_needs_auth(before, after));
     CHECK(!guest_policy_change_needs_auth(after, before));
     *after = *before;
