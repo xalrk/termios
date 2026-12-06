@@ -106,6 +106,9 @@ static void xc_init(void) {
     }
     const char *stats = getenv("ISH_ARM64_SHARED_CACHE_STATS");
     xc_stats = stats != NULL && stats[0] != '\0' && strcmp(stats, "0") != 0;
+    // Also from exit(), in case init's exit hook did not print them.
+    if (xc_stats)
+        atexit(xcache_stats_dump);
     size_t mib = XC_DEFAULT_MIB;
     const char *cap = getenv("ISH_ARM64_SHARED_CACHE_MIB");
     if (cap != NULL && cap[0] != '\0')
@@ -364,7 +367,8 @@ bool xcache_same(const struct fiber_block *fresh, const struct xcache_layout *l,
 }
 
 void xcache_stats_dump(void) {
-    if (!xcache_stats_enabled())
+    static atomic_bool dumped;
+    if (!xcache_stats_enabled() || atomic_exchange(&dumped, true))
         return;
     static const char *names[XS_COUNT] = {
         [XS_LOOKUPS] = "lookups", [XS_HITS] = "hits", [XS_HITS_OTHER_SPACE] = "hits_other_space",

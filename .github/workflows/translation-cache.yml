@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: Comma-separated jobs (census, timing, verify)
+        description: Comma-separated jobs (smoke, census, timing, verify)
         required: false
         default: census
       only:
@@ -45,7 +45,6 @@ env:
     nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
   BUNDLE_MIB: '20'
   OUT: ${{ github.workspace }}/cache-out
-  JOBS: ${{ inputs.jobs || 'census' }}
   REPS: ${{ inputs.reps || '3' }}
   CENSUS_ONLY: >-
     agent-sh-true,agent-coreutils,fork-exec,agent-git,git-status,agent-rg-files,agent-bun-eval,startup-bun-eval,agent-node-eval
@@ -53,8 +52,50 @@ env:
     agent-sh-true,agent-coreutils,fork-exec,agent-git,git-status,agent-rg-files,agent-bun-eval,agent-node-eval,meta-compute,cpu-bun-jit,threads-bun,threads-node,cpu-node-jitless
 
 jobs:
+  smoke:
+    # Quick check on the plain Alpine guest: each mode runs a few short
+    # processes and prints its counters.
+    if: contains(inputs.jobs || 'smoke', 'smoke')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils libsqlite3-dev libarchive-dev
+
+      - name: Build
+        run: |
+          meson setup build -Dguest_arch=arm64 --buildtype=release
+          ninja -C build
+
+      - name: Runs
+        run: |
+          url="$(sed -n 's/^ROOTFS_URL = //p' app/GuestARM64.xcconfig)"
+          sha="$(sed -n 's/^ROOTFS_SHA256 = //p' app/GuestARM64.xcconfig)"
+          curl --fail --location --retry 3 --silent --show-error -o "$RUNNER_TEMP/rootfs.tar.gz" "https://$url"
+          echo "$sha  $RUNNER_TEMP/rootfs.tar.gz" | sha256sum -c -
+          build/tools/fakefsify "$RUNNER_TEMP/rootfs.tar.gz" "$RUNNER_TEMP/fakefs"
+          script='for i in 1 2 3 4 5; do ls / | wc -l; sh -c true; cat /etc/os-release | grep -c ID; done; echo done'
+          status=0
+          for mode in 0 census on verify; do
+            echo "== $mode"
+            start=$(date +%s.%N)
+            ISH_ARM64_SHARED_CACHE=$mode ISH_ARM64_SHARED_CACHE_STATS=1 timeout 300 \
+              build/ish -f "$RUNNER_TEMP/fakefs" /bin/sh -c "$script" 2>&1 | tail -4 || status=1
+            echo "wall $(echo "$(date +%s.%N) - $start" | bc)"
+          done
+          exit $status
+
   census:
-    if: contains(inputs.jobs || 'census', 'census')
+    if: contains(inputs.jobs, 'census')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -106,7 +147,7 @@ jobs:
           retention-days: 30
 
   timing:
-    if: contains(inputs.jobs || 'census', 'timing')
+    if: contains(inputs.jobs, 'timing')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -158,7 +199,7 @@ jobs:
           retention-days: 30
 
   verify:
-    if: contains(inputs.jobs || 'census', 'verify')
+    if: contains(inputs.jobs, 'verify')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
