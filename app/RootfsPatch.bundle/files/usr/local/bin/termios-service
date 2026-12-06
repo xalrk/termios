@@ -18,18 +18,21 @@ usage: termios service COMMAND [NAME] [OPTIONS]
   remove NAME                                  stop it and delete its definition
   start NAME | stop NAME | restart NAME
   status [NAME]                                exit 0 running, 3 stopped
-  enable NAME | disable NAME                   start it when a session opens
+  enable NAME | disable NAME                   start it when Linux starts and when a session opens
   list                                         every service and its state
   logs NAME [-f]                               print (or follow) its log
   autostart                                    start every enabled service (from the profile)
   hook install | hook remove | hook status     the profile line that runs autostart
 
 Services live in ~/.termios/services/NAME/ (TERMIOS_SERVICE_DIR overrides).
+While a service is enabled, /etc/inittab has a line that runs autostart when
+Linux starts; disabling the last one removes it.
 Exit status: 0 success, 1 failure, 2 usage error, 3 not running, 4 no such service.
 EOF
 }
 
 base=${TERMIOS_SERVICE_DIR:-${HOME:-/root}/.termios/services}
+inittab=${TERMIOS_SERVICE_INITTAB:-/etc/inittab}
 shell=${TERMIOS_SERVICE_SHELL:-/bin/sh}
 nl='
 '
@@ -532,6 +535,11 @@ cmd_hook() {
             say "hook removed from $target"
             ;;
         status)
+            if [ -f "$inittab" ] && grep -Fqx -- "$(boot_line)" "$inittab"; then
+                say "started when Linux starts, from $inittab"
+            else
+                say "not started when Linux starts (no line in $inittab)"
+            fi
             if [ -f "$target" ] && grep -q '^# >>> termios-service >>>$' "$target"; then
                 say "hook installed in $target"
                 return 0
@@ -543,17 +551,73 @@ cmd_hook() {
     esac
 }
 
+# The line in /etc/inittab that starts the enabled services of this
+# services directory when Linux starts, as termios keep's warm start does.
+# BusyBox init sets HOME=/, so the line names the directory and the home.
+boot_comment='# termios service: start the enabled services (termios service disable removes this with the last one)'
+
+boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
+
+# boot_entry on|off. Returns 1 when /etc/inittab cannot be changed, 2 when a
+# path holds characters that init would split or interpret.
+boot_entry() {
+    for p in "$self" "$base" "${HOME:-/root}"; do
+        case $p in /*) ;; *) return 2 ;; esac
+        case $p in *[!A-Za-z0-9/._-]*) return 2 ;; esac
+    done
+    line=$(boot_line)
+    have=0
+    [ -f "$inittab" ] && grep -Fqx -- "$line" "$inittab" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    tmp=$inittab.termios-service.$$
+    if [ "$1" = on ]; then
+        { [ -f "$inittab" ] && cat "$inittab"
+          printf '%s\n%s\n' "$boot_comment" "$line"
+        } >"$tmp" 2>/dev/null
+    else
+        grep -Fvx -e "$line" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
+        [ $? -le 1 ]
+    fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$inittab" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null
+    return 1
+}
+
+any_enabled() {
+    for d in "$base"/*/; do
+        [ -f "$d/argv" ] && [ -f "$d/enabled" ] && return 0
+    done
+    return 1
+}
+
 cmd_enable() {
     need_service "$@"
     : >"$dir/enabled"
     cmd_hook install >/dev/null
-    say "$1 enabled (started when a session opens)"
+    boot_entry on
+    case $? in
+        0) say "$1 enabled (started when Linux starts and when a session opens)" ;;
+        2) say "$1 enabled (started when a session opens; a path holds characters $inittab cannot hold)" ;;
+        *) say "$1 enabled (started when a session opens; $inittab is not writable, so not when Linux starts)" ;;
+    esac
 }
 
 cmd_disable() {
     need_service "$@"
     rm -f "$dir/enabled"
+    any_enabled || boot_entry off || err "cannot remove the line from $inittab"
     say "$1 disabled"
+}
+
+# From /etc/inittab when Linux starts: autostart for a services directory.
+cmd_boot() {
+    [ $# -eq 2 ] || die 2 "usage: termios service _boot DIR HOME"
+    base=$1
+    HOME=$2
+    TERMIOS_SERVICE_DIR=$base
+    export HOME TERMIOS_SERVICE_DIR
+    cd / || exit 1
+    cmd_autostart
 }
 
 cmd_autostart() {
@@ -586,6 +650,7 @@ case $command in
     disable) cmd_disable "$@" ;;
     logs) cmd_logs "$@" ;;
     autostart) cmd_autostart ;;
+    _boot) cmd_boot "$@" ;;
     hook) cmd_hook "$@" ;;
     *) err "unknown command $command"; usage >&2; exit 2 ;;
 esac

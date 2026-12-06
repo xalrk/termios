@@ -184,21 +184,47 @@ alone every `fallback_poll_interval` seconds (default 5). In the Termios guest
 inotify is a stub that never reports events, so the FIFO is the wake source
 there.
 
-## Installing
+## Starting the daemon
 
-The programs are in `tools/guest/` of this repository. In the guest:
+The app installs `termios-job`, `termios-jobd` and `termios-service` in
+`/usr/local/bin` with its guest overlay, so `termios job`, `termios jobd` and
+`termios service` work in a new installation and after an app update.
+`termios job` and `termios jobd` need Python 3 (`apk add python3`); `termios
+service` needs only the shell. `termios-job` loads `termios-jobd` from its own
+directory or from `/usr/local/bin`.
+
+Nothing starts by itself. The daemon runs when the user starts it:
 
 ```sh
 apk add python3
-install -m 755 termios-jobd termios-job termios-service /usr/local/bin/
 termios service add jobd -- /usr/local/bin/termios-jobd
-termios service enable jobd      # start it whenever a session opens
-termios service start jobd
+termios service start jobd        # now
+termios service enable jobd       # also whenever Linux starts and a session opens
 termios job doctor
 ```
 
-`termios-job` loads `termios-jobd` from its own directory or from
-`/usr/local/bin`, so the two are installed together.
+`termios service enable NAME` marks the service and adds two lines, each once:
+a profile hook that starts enabled services when a login shell opens (see
+[Services](#services)), and, as `termios keep`'s warm start does
+([Keep programs running](KEEP.md#warm-start)), a line in `/etc/inittab` that
+starts them when Linux starts:
+
+```text
+# termios service: start the enabled services (termios service disable removes this with the last one)
+::once:/usr/local/bin/termios-service _boot /root/.termios/services /root
+```
+
+The inittab line matters when iOS launches Termios in the background, for a
+Shortcuts automation or a background refresh: no terminal session opens then,
+so without it a job queued by the app waits until the user next opens
+Termios. `termios service disable NAME` for the last enabled service removes
+the line again. Changing `/etc/inittab` needs root, the default guest user;
+for another user `enable` says that the service starts only with a session.
+The line takes effect at the next start of Linux; `termios service hook
+status` shows both. A daemon started at every launch costs its start-up
+under the interpreter and the memory of one Python process at every launch,
+background launches included; idle, it costs almost no processor time (see
+[In the Termios guest](#in-the-termios-guest)).
 
 ## Job file reference
 
@@ -573,8 +599,10 @@ restarts.
 
 `enable` marks a service for `autostart` and installs a profile hook (in
 `/etc/profile.d/termios-service.sh` when writable, otherwise in
-`~/.profile`) that runs `termios service autostart` when a login shell starts.
-Termios opens login shells, so enabled services start with the first session
+`~/.profile`) that runs `termios service autostart` when a login shell starts,
+and the `/etc/inittab` line described in
+[Starting the daemon](#starting-the-daemon). Termios opens login shells, so
+enabled services start with Linux and, at the latest, with the first session
 after the app launches. Concurrent sessions start each service once: a
 supervisor holds an exclusive `flock` on the service's `run.lock` for as long as
 it runs, and a second supervisor exits at once. The kernel releases the lock

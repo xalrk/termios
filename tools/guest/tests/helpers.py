@@ -76,6 +76,7 @@ class SpoolTest(unittest.TestCase):
             "TERMIOS_JOBD_TEST_CLOCK": self.clock_file, "HOME": self.dir,
             "TERMIOS_SERVICE_DIR": os.path.join(self.dir, "services"),
             "TERMIOS_SERVICE_PROFILE": os.path.join(self.dir, "profile"),
+            "TERMIOS_SERVICE_INITTAB": os.path.join(self.dir, "inittab"),
         })
         self.daemons = []
         self.config()

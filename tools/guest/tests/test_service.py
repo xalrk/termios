@@ -141,6 +141,40 @@ class Service(SpoolTest):
         with open(profile) as f:
             self.assertEqual(f.read(), "export EDITOR=vi\n")
 
+    def test_enable_adds_the_boot_line_until_the_last_is_disabled(self):
+        inittab = os.path.join(self.dir, "inittab")
+        with open(inittab, "w") as f:
+            f.write("::sysinit:/sbin/openrc sysinit\n::wait:/sbin/openrc default\n")
+        self.svc("add", "first", "--", "sleep", "300")
+        self.svc("add", "second", "--", "sleep", "300")
+        self.assertIn("when Linux starts", self.svc("enable", "first"))
+        self.svc("enable", "first")
+        self.svc("enable", "second")
+        lines = read_text(inittab).splitlines()
+        boot = [l for l in lines if l.startswith("::once:")]
+        self.assertEqual(len(boot), 1, lines)
+        self.assertEqual(boot[0], "::once:%s _boot %s %s" % (SERVICE, os.path.join(self.dir, "services"), self.dir))
+        self.assertIn("started when Linux starts", self.svc("hook", "status"))
+        self.svc("disable", "first")
+        self.assertIn(boot[0], read_text(inittab).splitlines())
+        # What init runs at the next start: HOME=/ and nothing else set.
+        env = {"PATH": self.env["PATH"], "HOME": "/", "TERMIOS_SERVICE_SHELL": SH}
+        args = boot[0][len("::once:"):].split()
+        p = subprocess.run([SH] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=scaled(120))
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.wait_until(lambda: self.pid_of("second") is not None, scaled(30), "the boot line did not start second")
+        self.svc("status", "second")
+        self.svc("status", "first", expect=3)
+        self.svc("disable", "second")
+        self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n::wait:/sbin/openrc default\n")
+        self.assertIn("not started when Linux starts", self.svc("hook", "status", expect=None))
+
+    def test_enable_without_a_writable_inittab(self):
+        self.env["TERMIOS_SERVICE_INITTAB"] = os.path.join(self.dir, "missing", "inittab")
+        self.svc("add", "daemon", "--", "sleep", "300")
+        self.assertIn("not writable", self.svc("enable", "daemon"))
+        self.svc("disable", "daemon", expect=0)
+
     def test_concurrent_autostart_starts_once(self):
         self.svc("add", "single", "--", "sleep", "300")
         self.svc("enable", "single")
