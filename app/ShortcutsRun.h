@@ -236,6 +236,10 @@ NSData *_Nullable termios_job_content(TermiosJobRequest *request, NSString *jobI
 // termios-jobd-status/1 record with an absolute spool and wake path: keys
 // pid, uid (NSNumber), spool and wake (NSString). nil otherwise.
 NSDictionary *_Nullable termios_job_pointer(NSData *_Nullable data);
+// Whether a /proc/PID/cmdline (NUL-separated arguments) is a termios-jobd's:
+// the contract's check, a command line containing "termios-jobd", as the
+// daemon's python3 -I /usr/local/bin/termios-jobd ... has.
+BOOL termios_jobd_cmdline(NSData *_Nullable cmdline);
 // The message of a queued job.
 NSString *termios_job_queued_message(NSString *jobID, BOOL daemon_running);
 // The error for a refused Queue Job: off, or safe mode.

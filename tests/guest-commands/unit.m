@@ -1336,6 +1336,19 @@ static void test_queue_job(void) {
             "\"spool\": \"spool\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a relative spool");
     check(termios_job_pointer(json(@"[1]")) == nil && termios_job_pointer(nil) == nil &&
             termios_job_pointer(json(@"{")) == nil, "pointer: not a record");
+    NSData *(^argv)(const char *, size_t) = ^NSData *(const char *bytes, size_t size) {
+        return [NSData dataWithBytes:bytes length:size];
+    };
+    static const char python_jobd[] = "/usr/bin/python3\0-I\0/usr/local/bin/termios-jobd\0--spool\0/root/.termios/spool";
+    static const char dispatched_jobd[] = "termios\0jobd";
+    static const char other[] = "/bin/sh\0-c\0sleep 60";
+    check(termios_jobd_cmdline(argv(python_jobd, sizeof(python_jobd))),
+            "jobd check: python3 running /usr/local/bin/termios-jobd with arguments");
+    check(termios_jobd_cmdline(argv("termios-jobd", 12)), "jobd check: a bare name without a final NUL");
+    check(!termios_jobd_cmdline(argv(dispatched_jobd, sizeof(dispatched_jobd))) &&
+            !termios_jobd_cmdline(argv(other, sizeof(other))), "jobd check: another program");
+    check(!termios_jobd_cmdline(nil) && !termios_jobd_cmdline([NSData data]),
+            "jobd check: an empty or unreadable command line");
 
     check([termios_job_queued_message(jobID, YES) isEqualToString:@"Queued as app-20261130T210405Z-3f2a9c1d."],
             "queued: the message names the job");

@@ -463,7 +463,8 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 #define JOB_POINTER_LIMIT ((size_t) 64 << 10)
 
 // The text of a guest file of at most limit bytes, or nil. current must be a
-// guest task.
+// guest task. Files with only pread, such as those under /proc, are read as
+// read(2) reads them (sys_read in kernel/fs.c), from a running offset.
 static NSData *read_guest(NSString *path, size_t limit) {
     struct fd *fd = generic_open(path.fileSystemRepresentation, O_RDONLY_ | O_NONBLOCK_, 0);
     if (IS_ERR(fd))
@@ -471,8 +472,17 @@ static NSData *read_guest(NSString *path, size_t limit) {
     NSMutableData *data = [NSMutableData data];
     char buffer[4096];
     ssize_t n = 0;
-    while (fd->ops->read != NULL && (n = fd->ops->read(fd, buffer, sizeof(buffer))) > 0 && data.length <= limit)
+    while (data.length <= limit) {
+        if (fd->ops->read != NULL)
+            n = fd->ops->read(fd, buffer, sizeof(buffer));
+        else if (fd->ops->pread != NULL)
+            n = fd->ops->pread(fd, buffer, sizeof(buffer), (off_t) data.length);
+        else
+            n = _EINVAL;
+        if (n <= 0)
+            break;
         [data appendBytes:buffer length:(NSUInteger) n];
+    }
     fd_close(fd);
     return n < 0 || data.length > limit ? nil : data;
 }
@@ -481,11 +491,7 @@ static NSData *read_guest(NSString *path, size_t limit) {
 // status file outlives a daemon that was killed, and process IDs are reused
 // after the app restarts.
 static BOOL jobd_alive(int pid) {
-    NSData *cmdline = read_guest([NSString stringWithFormat:@"/proc/%d/cmdline", pid], 64 << 10);
-    if (cmdline.length == 0)
-        return NO;
-    static const char needle[] = "termios-jobd";
-    return memmem(cmdline.bytes, cmdline.length, needle, sizeof(needle) - 1) != NULL;
+    return termios_jobd_cmdline(read_guest([NSString stringWithFormat:@"/proc/%d/cmdline", pid], 64 << 10));
 }
 
 static int make_owned_dir(NSString *path, int uid, int gid) {

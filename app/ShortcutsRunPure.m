@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <stdatomic.h>
+#include <string.h>
 #include <unistd.h>
 
 NSErrorDomain const TermiosRunErrorDomain = @"dev.termios.shortcuts";
@@ -423,6 +424,11 @@ NSDictionary *termios_job_pointer(NSData *data) {
     if (!usable_guest_path(spool) || !usable_guest_path(wake) || [spool isEqualToString:@"/"])
         return nil;
     return @{@"pid": @(pid_value), @"uid": @(uid_value), @"spool": spool, @"wake": wake};
+}
+
+BOOL termios_jobd_cmdline(NSData *cmdline) {
+    static const char needle[] = "termios-jobd";
+    return cmdline.length > 0 && memmem(cmdline.bytes, cmdline.length, needle, sizeof(needle) - 1) != NULL;
 }
 
 NSString *termios_job_queued_message(NSString *jobID, BOOL daemon_running) {
