@@ -237,6 +237,64 @@ class Recovery(SpoolTest):
         self.assertIn(b"second", self.read_log(jid))
         self.wait_until(lambda: zombie_or_gone(owner["pid"]), scaled(10), "orphan was not killed")
 
+    def set_launch(self, text):
+        with open(self.launch_file, "w") as f:
+            f.write(text + "\n")
+
+    def test_same_launch_leftover_is_killed(self):
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
+        self.assertEqual(owner["launch"], "1700000000-41")
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        self.start_daemon()
+        self.assertEqual(self.wait_finished(jid)["state"], "succeeded")
+        self.wait_until(lambda: zombie_or_gone(owner["pid"]), scaled(10), "orphan was not killed")
+
+    def test_process_of_an_earlier_launch_is_left_alone(self):
+        # After a relaunch the recorded process ID belongs to some other
+        # program (here: the old job, still alive only because this is Linux).
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        self.set_launch("1700000100-42")
+        d = self.start_daemon()
+        res = self.wait_finished(jid)
+        self.assertEqual(res["state"], "succeeded")
+        self.assertEqual([a["outcome"] for a in res["attempts"]], ["interrupted", "succeeded"])
+        time.sleep(scaled(1))
+        self.assertTrue(alive(owner["pid"]) and not zombie_or_gone(owner["pid"]),
+                        "a process recorded in an earlier launch was killed")
+        self.assertIn("before the app was relaunched", self.daemon_output(d))
+        os.killpg(owner["pgid"], signal.SIGKILL)
+
+    def test_owner_without_launch_is_left_alone(self):
+        # An owner record written before launches were recorded.
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        path = os.path.join(self.spool, "running", jid + ".owner")
+        owner = load_json(path)
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        del owner["launch"]
+        with open(path, "w") as f:
+            json.dump(owner, f)
+        self.once()
+        self.assertTrue(alive(owner["pid"]) and not zombie_or_gone(owner["pid"]))
+        os.killpg(owner["pgid"], signal.SIGKILL)
+
     def test_interrupted_job_fails_when_asked(self):
         p = self.start_daemon()
         jid = self.add("--on-interrupt", "fail", "--", "sleep", "300")

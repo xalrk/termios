@@ -327,6 +327,27 @@ def same_process(pid, start_ticks, cmd_hex, orphan=False):
     return False
 
 
+def read_launch_id(path):
+    """The first line of the app's per-launch file, or None. The app writes a
+    new value at each launch, and every guest process of an earlier launch is
+    gone, so a process ID recorded in another launch names a different
+    process now."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        data = os.read(fd, 256)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    line = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
+    return line or None
+
+
 def proc_cmdline(pid):
     try:
         with open("/proc/%d/cmdline" % pid, "rb") as f:
@@ -686,6 +707,7 @@ CONFIG_DEFAULTS = {
     "idempotency_window": 86400.0,
     "max_interrupts": 3,
     "app_gap_log": "/run/termios/gaps.log",
+    "app_launch_id": "/run/termios/launch-id",
     "pointer_file": "~/.termios/jobd.json",
     "audit_max": 256 * 1024,
     "audit_keep": 10,
@@ -1542,6 +1564,13 @@ class Daemon:
         self.log_path = spool.p("logs", "jobd.log")
         self.schedules = {}
         self.cycle_end = None
+        self.launch_cache = None
+
+    def launch_id(self):
+        path = self.config["app_launch_id"]
+        if self.launch_cache is None or self.launch_cache[0] != path:
+            self.launch_cache = (path, read_launch_id(path))
+        return self.launch_cache[1]
 
     # ---- logging
 
@@ -2169,6 +2198,7 @@ class Daemon:
             "class": run.cls, "pid": run.pid, "pgid": run.pgid, "start_ticks": run.start_ticks,
             "cmdline": run.cmd_hex,
             "started": iso(run.start_wall) if run.start_wall else None, "phase": run.phase,
+            "launch": self.launch_id(),
         }
         data = (json.dumps(info) + "\n").encode()
         if run.owner_fd is None:
@@ -2539,7 +2569,8 @@ class Daemon:
                 except OSError:
                     owner = read_json(owner_path) or {}
                     dpid = owner.get("daemon_pid")
-                    dead = not (pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
+                    dead = not (owner.get("launch") == self.launch_id() and
+                                pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
                                 (not owner.get("daemon_start") or proc_start_time(dpid) == owner.get("daemon_start")))
                 if not dead:
                     os.close(fd)
@@ -2549,7 +2580,13 @@ class Daemon:
 
     def interrupted(self, jid, owner, fd):
         pgid = owner.get("pgid")
-        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
+        if owner.get("launch") != self.launch_id():
+            # Started in an earlier app launch: its processes ended with that
+            # launch, and the process ID may now belong to another program.
+            if is_int(pgid):
+                self.log("not stopping process group %d of %s: it was started before the app was relaunched" % (
+                    pgid, jid))
+        elif same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
             self.log("killing leftover process group %d of %s" % (pgid, jid))
             kill_group(pgid, signal.SIGKILL)
         with self.spool.locked():

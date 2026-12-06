@@ -171,6 +171,10 @@ minute afterwards the daemon tries to take that lock for every job in
 and the job was interrupted. Leftover processes of the job's process group are
 killed (their process start time is checked first, so a reused process ID is
 left alone), and the job is retried or failed according to `on_interrupt`.
+The owner record also holds the app's launch ID (`app_launch_id`). When it
+differs from the current one, or is missing while the current one is known,
+the job ran before the app was relaunched: its processes ended with that
+launch, so nothing is killed.
 Interrupted runs are counted separately from failures and limited by
 `max_interrupts` (default 3).
 
@@ -411,6 +415,7 @@ validates the file.
 | `notify_per_hour` | 30 | Notifications posted per hour at most. |
 | `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. |
 | `app_gap_log` | `/run/termios/gaps.log` | The app's suspension log, read when present. |
+| `app_launch_id` | `/run/termios/launch-id` | The app's per-launch ID, stored with each running job; leftover processes are killed only within the same launch. |
 | `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | `PATH` for jobs and for finding programs. |
 | `spool`, `templates` | `~/.termios/spool`, `~/.termios/jobs.d` | Locations. |
@@ -565,7 +570,7 @@ confusion:
 | Notifications are used for spam or deception. | Notifications are opt-in per job, rate-limited, and carry the app's "From a Linux program" subtitle; the text is the job's label and state, without control characters. |
 | Another guest user writes into the spool. | The daemon refuses a spool that is not owned by its user or is writable by others, and rejects files owned by other users. |
 | The audit trail is lost. | `audit.log` is rotated in ten generations, separately from job logs and from `clean`. A user who controls the spool can still edit it; it is a record, not evidence. |
-| A crashed daemon leaves a job running twice. | Before rerunning an interrupted job, the leftover process group is killed, after checking its process start time so that a reused process ID is left alone. |
+| A crashed daemon leaves a job running twice. | Before rerunning an interrupted job, the leftover process group is killed, after checking its process start time so that a reused process ID is left alone. Nothing is killed for a job of an earlier app launch. |
 
 Out of scope: protection against the guest user (who owns the spool), and
 against code running in the app itself.
@@ -640,7 +645,7 @@ each:
 | Difference | Effect and handling |
 |---|---|
 | inotify is a stub: watches are accepted and never report. | The `inotifyd` self-test fails and the daemon uses the wake FIFO. |
-| Field 22 of `/proc/PID/stat` (process start time) is 0 for every process. | Before killing a leftover process group, the daemon compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
+| Field 22 of `/proc/PID/stat` (process start time) is 0 for every process, and process IDs start again from 1 at each app launch. | A leftover process group is killed only when the job's owner record has the current launch ID. Within a launch, the daemon first compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
 | `RLIMIT_FSIZE` and `RLIMIT_CPU` are accepted and not enforced; `RLIMIT_NOFILE` is. | The job fields `limits.fsize` and `limits.cpu` have no effect in the guest; timeouts still apply. |
 
 ## Examples
