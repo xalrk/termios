@@ -904,6 +904,18 @@ static void test_sessions_rows(void) {
     rows = sessions_kept_rows(invalid, &problem);
     check(rows.count == 1 && [rows[0][@"directory"] isEqual:@"/a��b"],
             "sessions: invalid UTF-8 in a directory is replaced, not fatal");
+    // Bytes some decoders let through (an encoded surrogate, an overlong
+    // form, a code point past U+10FFFF), and the escape of a lone surrogate
+    // that Python writes for such a name: each one is replaced, and the
+    // other rows are still read.
+    invalid = [bytes_of(@"[{\"name\":\"a\",\"directory\":\"/x") mutableCopy];
+    [invalid appendBytes:"\xed\xa0\x80" "\xc0\xaf" "\xf4\x90\x80\x80" length:9];
+    [invalid appendData:bytes_of(@"\"},{\"name\":\"b\",\"directory\":\"/y\\udcff\\ud83d\\ude00\"},"
+            "{\"name\":\"c\",\"command\":\"\\\\udcff\"}]")];
+    rows = sessions_kept_rows(invalid, &problem);
+    check(rows.count == 3 && [rows[0][@"directory"] hasPrefix:@"/x�"] && ![rows[0][@"directory"] containsString:@"\\"] &&
+            [rows[1][@"directory"] isEqual:@"/y�\U0001F600"] && [rows[2][@"command"] isEqual:@"\\udcff"],
+            "sessions: undecodable bytes and lone surrogate escapes are replaced, not fatal to the list");
     NSString *jobs = @"[{\"id\":\"app-1\",\"state\":\"running\",\"label\":\"nightly\\u001b[2J build\","
             "\"command\":\"template nightly\",\"started\":\"2026-12-05T03:15:00Z\",\"cancel_requested\":false},"
             "{\"id\":\"../escape\",\"state\":\"queued\"}]";

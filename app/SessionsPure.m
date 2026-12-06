@@ -213,21 +213,66 @@ NSDictionary<NSString *, NSDictionary *> *sessions_parse_sources(NSData *data, N
     return sources;
 }
 
-// UTF-8 with every invalid sequence replaced by U+FFFD.
-static NSData *valid_utf8(NSData *data) {
-    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (text != nil)
-        return data;
+static int hex_digit(unsigned char c) {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 :
+            -1;
+}
+
+// The code unit of the escape \uXXXX at p (length n from p), or -1.
+static long json_escape_unit(const unsigned char *p, NSUInteger n) {
+    if (n < 6 || p[0] != '\\' || p[1] != 'u')
+        return -1;
+    long unit = 0;
+    for (int k = 2; k < 6; k++) {
+        int digit = hex_digit(p[k]);
+        if (digit < 0)
+            return -1;
+        unit = unit * 16 + digit;
+    }
+    return unit;
+}
+
+// JSON text with every \u escape of a lone surrogate (as Python writes for a
+// file name that is not UTF-8) replaced by �, which has the same length:
+// the parser refuses the whole text over one of them.
+static NSData *paired_escapes(NSData *data) {
     const unsigned char *p = data.bytes;
     NSUInteger n = data.length;
-    NSMutableData *fixed = [NSMutableData dataWithCapacity:n];
+    NSMutableData *fixed = nil;
+    for (NSUInteger i = 0; i < n; i++) {
+        if (p[i] != '\\')
+            continue;
+        long unit = json_escape_unit(p + i, n - i);
+        if (unit < 0xD800 || unit > 0xDFFF) {
+            i++; // the escaped character, a backslash among them
+            continue;
+        }
+        long next = unit <= 0xDBFF ? json_escape_unit(p + i + 6, n - i - 6) : -1;
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+            i += 11; // a pair
+            continue;
+        }
+        if (fixed == nil)
+            fixed = [data mutableCopy];
+        [fixed replaceBytesInRange:NSMakeRange(i, 6) withBytes:"\\uFFFD"];
+        i += 5;
+    }
+    return fixed ?: data;
+}
+
+// UTF-8 with every invalid sequence replaced by U+FFFD, checked byte by byte
+// (overlong forms, encoded surrogates and code points past U+10FFFF are
+// invalid), then with lone surrogate escapes replaced too.
+static NSData *valid_utf8(NSData *data) {
+    const unsigned char *p = data.bytes;
+    NSUInteger n = data.length, run = 0; // valid bytes from run on are not copied yet
+    NSMutableData *fixed = nil;
     static const unsigned char replacement[] = {0xEF, 0xBF, 0xBD};
     for (NSUInteger i = 0; i < n;) {
         unsigned char c = p[i];
         NSUInteger need = 0;
         unsigned char low = 0x80, high = 0xBF;
         if (c < 0x80) {
-            [fixed appendBytes:p + i length:1];
             i++;
             continue;
         } else if (c >= 0xC2 && c <= 0xDF) {
@@ -256,14 +301,19 @@ static NSData *valid_utf8(NSData *data) {
                 ok = NO;
         }
         if (ok) {
-            [fixed appendBytes:p + i length:need + 1];
             i += need + 1;
-        } else {
-            [fixed appendBytes:replacement length:sizeof(replacement)];
-            i++;
+            continue;
         }
+        if (fixed == nil)
+            fixed = [NSMutableData dataWithCapacity:n + 16];
+        [fixed appendBytes:p + run length:i - run];
+        [fixed appendBytes:replacement length:sizeof(replacement)];
+        i++;
+        run = i;
     }
-    return fixed;
+    if (fixed != nil)
+        [fixed appendBytes:p + run length:n - run];
+    return paired_escapes(fixed ?: data);
 }
 
 // Whether arrays and objects nest at most limit deep (strings skipped).
