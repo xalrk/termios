@@ -309,8 +309,9 @@ static BOOL is_text(id value) {
     return [value isKindOfClass:NSString.class];
 }
 
+// true and false in JSON, and @YES and @NO.
 static BOOL is_bool(id value) {
-    return [value isKindOfClass:NSNumber.class] && strcmp([value objCType], @encode(char)) == 0;
+    return value != nil && CFGetTypeID((__bridge CFTypeRef) value) == CFBooleanGetTypeID();
 }
 
 static NSNumber *time_value(id value) {
@@ -352,7 +353,7 @@ NSArray<NSDictionary *> *sessions_kept_list(id list) {
         NSMutableDictionary *row = [@{
             @"name": entry[@"name"],
             @"state": state,
-            @"warm": @(is_bool(entry[@"warm"]) && [entry[@"warm"] boolValue]),
+            @"warm": @((BOOL) (is_bool(entry[@"warm"]) && [entry[@"warm"] boolValue])),
             @"directory": sessions_clean_path(entry[@"directory"], SESSIONS_PATH_CHARS),
             @"command": sessions_clean_text(entry[@"command"], SESSIONS_COMMAND_CHARS),
         } mutableCopy];
@@ -432,7 +433,7 @@ NSArray<NSDictionary *> *sessions_session_rows(id sessions) {
         NSMutableDictionary *row = [@{
             @"id": count_value(entry[@"id"]),
             @"title": sessions_clean_text(entry[@"title"], SESSIONS_TITLE_CHARS),
-            @"active": @(is_bool(entry[@"active"]) && [entry[@"active"] boolValue]),
+            @"active": @((BOOL) (is_bool(entry[@"active"]) && [entry[@"active"] boolValue])),
         } mutableCopy];
         if (is_text(entry[@"program"]) && [entry[@"program"] length] > 0)
             row[@"program"] = sessions_clean_text(entry[@"program"], 32);
@@ -486,7 +487,7 @@ NSDictionary *sessions_source_result(NSString *kind, NSDictionary *frame, NSArra
 
 NSDictionary *sessions_report(NSArray *sessions, NSArray *busy, NSDictionary<NSString *, NSDictionary *> *sources,
         NSTimeInterval now) {
-    NSArray *kept = nil, *jobs = nil;
+    NSArray<NSDictionary *> *kept = nil, *jobs = nil;
     NSDictionary *keep_state = sessions_source_result(@"keep", sources[@"keep"], &kept);
     NSDictionary *job_state = sessions_source_result(@"jobs", sources[@"jobs"], &jobs);
     return @{
@@ -553,9 +554,13 @@ static NSString *cell(id text, NSUInteger width) {
             startingAtIndex:0];
 }
 
+// The cells of one line, without the padding at its end.
 static void line(NSMutableString *out, NSArray *cells) {
     NSString *text = [cells componentsJoinedByString:@" "];
-    [out appendFormat:@"%@\n", [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
+    NSUInteger end = text.length;
+    while (end > 0 && [text characterAtIndex:end - 1] == ' ')
+        end--;
+    [out appendFormat:@"%@\n", [text substringToIndex:end]];
 }
 
 static NSString *age_since(NSDictionary *report, id when) {
