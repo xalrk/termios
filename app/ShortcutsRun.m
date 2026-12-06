@@ -574,8 +574,15 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
     NSString *wake = [spool stringByAppendingPathComponent:@"wake"];
     BOOL running = NO, from_pointer = NO;
     struct statbuf info;
-    NSDictionary *pointer = termios_job_pointer(read_guest([base stringByAppendingPathComponent:@"jobd.json"],
-            JOB_POINTER_LIMIT));
+    NSString *pointer_path = [base stringByAppendingPathComponent:@"jobd.json"];
+    NSDictionary *pointer = termios_job_pointer(read_guest(pointer_path, JOB_POINTER_LIMIT));
+    // The app writes as root. A default user other than root can write their
+    // own pointer, so it is followed only when it is that user's own file and
+    // names that user's spool: never into a directory of another user.
+    if (pointer != nil && uid != 0 &&
+            (generic_statat(AT_PWD, pointer_path.fileSystemRepresentation, &info, false) != 0 ||
+             (info.mode & S_IFMT) != S_IFREG || (int) info.uid != uid || [pointer[@"uid"] intValue] != uid))
+        pointer = nil;
     // The pointer outlives the daemon (a clean stop marks it stopped, a kill
     // or the app's end leaves it as it was). Its spool is still where the
     // daemon looks when it starts again, so it is used whenever it is a

@@ -441,6 +441,9 @@ behind the permission "Allow Shortcuts to queue jobs".
    contains `termios-jobd`: the file outlives a daemon that was killed (a clean
    stop adds `stopped` with the time), and process IDs are reused after the app
    restarts. Otherwise the job waits in that spool until the daemon starts.
+   When the session user is not root, the file must be a regular file of that
+   user and its `uid` that user's; the app writes with root's rights and never
+   follows such a user into another user's directory.
 2. Otherwise use `/root/.termios/spool` with uid 0. If that directory does not
    exist, the app may create it and its `incoming` directory with mode 0700 and
    owner uid 0; the job then waits until the daemon first starts.
