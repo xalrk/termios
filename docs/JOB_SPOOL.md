@@ -553,6 +553,12 @@ runs it only when `~/.termios/jobs.d/NAME.json` exists, and otherwise records
 it as `rejected`. The action does not wait for the job: `termios job status ID`
 in the guest, or a notification when Notify asks for one, gives the outcome.
 
+A template decides what its input can do. One that runs the input through a
+shell, such as `sh -c "$(cat)"`, lets every shortcut that can use Queue Job run
+any command as the spool's user; such a template turns the permission into
+Allow Shortcuts to run commands. Templates that treat the input as data (a
+file name to look up, text to append) keep it narrow.
+
 ### Marking the origin
 
 The `source` field is a claim: any guest program can write the same bytes. It
