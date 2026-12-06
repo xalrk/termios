@@ -619,6 +619,13 @@ gone is removed only under a second lock directory, so two starters that find
 it at the same moment cannot both proceed. Two starts close together, of the
 service or of `termios jobd` itself, leave exactly one daemon.
 
+BusyBox init runs the `/etc/inittab` line without `TZ` and with a `PATH` that
+lacks `/usr/local`. The boot start sets `PATH` as a login session has it, and
+`TZ` to the zone of a session the app has opened in this launch or, when there
+is none yet, to the zone recorded in `~/.termios/services/.tz`. `start`,
+`enable` and `autostart` record the session's `TZ` there, so scheduled jobs of
+a daemon started at boot follow the phone's time zone.
+
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at
 `--log-max` bytes (1 MiB) when the program starts or restarts.

@@ -169,6 +169,35 @@ class Service(SpoolTest):
         self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n::wait:/sbin/openrc default\n")
         self.assertIn("not started when Linux starts", self.svc("hook", "status", expect=None))
 
+    def boot(self, extra=None):
+        line = [l for l in read_text(os.path.join(self.dir, "inittab")).splitlines() if l.startswith("::once:")][0]
+        # What BusyBox init passes: HOME=/ and its own PATH, without TZ.
+        env = {"PATH": "/sbin:/usr/sbin:/bin:/usr/bin", "HOME": "/", "TERMIOS_SERVICE_SHELL": SH,
+               "TERMIOS_SESSION_DIR": os.path.join(self.dir, "sessions")}
+        env.update(extra or {})
+        p = subprocess.run([SH] + line[len("::once:"):].split(), env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=scaled(120))
+        self.assertEqual(p.returncode, 0, p.stdout)
+
+    def test_boot_start_gets_the_session_zone_and_path(self):
+        self.svc("add", "clock", "--", "sh", "-c", 'echo "zone=$TZ path=$PATH"; exec sleep 300')
+        self.env["TZ"] = "Europe/Berlin"
+        self.svc("enable", "clock")
+        del self.env["TZ"]
+        self.boot()
+        self.wait_until(lambda: "zone=" in self.svc("logs", "clock"), scaled(30), "the boot line did not start it")
+        log = self.svc("logs", "clock")
+        self.assertIn("zone=Europe/Berlin ", log)
+        self.assertIn("/usr/local/bin", log.split("path=", 1)[1].split()[0])
+        self.svc("stop", "clock")
+        # A session of the current launch has a newer zone: it wins.
+        os.mkdir(os.path.join(self.dir, "sessions"))
+        with open(os.path.join(self.dir, "sessions", "session-4242"), "w") as f:
+            f.write("TZ=Asia/Tokyo\nTERM_PROGRAM_VERSION=1.0\n")
+        self.boot()
+        self.wait_until(lambda: "zone=Asia/Tokyo " in self.svc("logs", "clock"), scaled(30), "session zone not used")
+        self.assertEqual(read_text(os.path.join(self.dir, "services", ".tz")), "Asia/Tokyo\n")
+
     def test_enable_without_a_writable_inittab(self):
         self.env["TERMIOS_SERVICE_INITTAB"] = os.path.join(self.dir, "missing", "inittab")
         self.svc("add", "daemon", "--", "sleep", "300")
