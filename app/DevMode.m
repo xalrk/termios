@@ -575,8 +575,11 @@ static NSDictionary<NSString *, NSData *> *read_frontend(NSString **error) {
             memset(&entry, 0, sizeof(entry));
             if (fd->ops->readdir(fd, &entry) <= 0)
                 break;
-            if (entry.name[0] != '.')
-                [names addObject:@(entry.name)];
+            // A name that is not UTF-8 (a guest tmpfs or FUSE mount allows
+            // any bytes) cannot be served: skip it.
+            NSString *found = entry.name[0] != '.' ? [NSString stringWithUTF8String:entry.name] : nil;
+            if (found.length > 0)
+                [names addObject:found];
         }
         fd_close(fd);
         for (NSString *name in names) {
