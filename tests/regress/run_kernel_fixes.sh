@@ -155,6 +155,10 @@ LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failur
 build regress_ofd_lock
 LANES='native guest guest-fakefs' check regress_ofd_lock 'ofd-lock: 0 failure(s)'
 
+# F_SETLKW that would close a circle of waiting processes fails with EDEADLK.
+build regress_lock_deadlock
+LANES='native guest guest-fakefs' check regress_lock_deadlock 'lock-deadlock: 0 failure(s)'
+
 build regress_pipe_pollhup
 check regress_pipe_pollhup 'pipe-pollhup: 0 failure(s)'
 
