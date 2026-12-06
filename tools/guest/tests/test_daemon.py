@@ -73,6 +73,20 @@ class Basics(SpoolTest):
         self.assertNotIn("TERMIOS_SPOOL=", out)
         self.assertEqual(self.read_log(j2), b"typed text")
 
+    def test_file_name_that_is_not_utf8_is_rejected(self):
+        self.once()
+        fd = os.open(os.path.join(self.spool, "incoming").encode() + b"/bad\xff.job", os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(fd, b"{}")
+        os.close(fd)
+        jid = self.add("--", "echo", "next")
+        self.once()
+        self.once()
+        self.assertEqual(self.read_log(jid), b"next\n")
+        failed = os.path.join(self.spool, "failed")
+        files = [load_json(os.path.join(failed, n)).get("file") for n in os.listdir(failed) if n.endswith(".result")]
+        self.assertIn("bad\ufffd.job", files)
+        self.assertEqual(os.listdir(os.path.join(self.spool, "incoming")), [])
+
     def test_fifo_as_stdin_does_not_block_the_daemon(self):
         fifo = os.path.join(self.dir, "fifo")
         os.mkfifo(fifo)

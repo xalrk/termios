@@ -185,13 +185,25 @@ def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def safe_text(text):
+    """text as valid UTF-8 without unsafe characters. File names that are not
+    UTF-8 arrive with surrogate escapes, which JSON output cannot encode: the
+    undecodable bytes become U+FFFD."""
+    text = str(text)
+    try:
+        text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        text = re.sub("[\ud800-\udfff]", "?", text)
+    return UNSAFE_TEXT_RE.sub("?", text)
+
+
 def shorten(text, limit=60):
-    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    text = safe_text(text)
     return repr(text if len(text) <= limit else text[:limit] + "...")
 
 
 def clean_text(text, limit=200):
-    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    text = safe_text(text)
     return text if len(text) <= limit else text[:limit]
 
 
