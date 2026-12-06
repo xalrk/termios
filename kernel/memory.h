@@ -34,6 +34,11 @@ struct mem_reservation {
     struct mem_reservation *next;
 };
 
+// Sizes of an address space in pages, as /proc reports them.
+struct mem_vm_counts {
+    uint64_t size, data, stack;
+};
+
 struct mem {
     struct pt_node *pgdir;  // L0 node (512 entries)
     int pgdir_used;
@@ -50,6 +55,14 @@ struct mem {
 
     wrlock_t lock;
     lock_t cow_lock;
+
+    // The size counts /proc/PID/stat, statm and status last made (fs/proc/
+    // pid.c), good while mmu.changes still equals vm_counts_changes - 1
+    // (0: none made yet). Every change these counts follow bumps mmu.changes,
+    // as the TLBs need it to. Under vm_counts_lock, taken with lock held.
+    lock_t vm_counts_lock;
+    uint64_t vm_counts_changes;
+    struct mem_vm_counts vm_counts;
 };
 
 // Address space layout for ARM64 guest.

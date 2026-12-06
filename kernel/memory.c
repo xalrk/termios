@@ -60,6 +60,8 @@ void mem_init(struct mem *mem) {
 #endif
     wrlock_init(&mem->lock);
     lock_init(&mem->cow_lock);
+    lock_init(&mem->vm_counts_lock);
+    mem->vm_counts_changes = 0;
 }
 
 static page_t page_range_end(page_t start, pages_t pages) {
@@ -116,6 +118,7 @@ void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages) {
         return;
     struct mem_reservation **pp = &mem->reservations;
     page_t u_end = page_range_end(start, pages);
+    bool changed = false;
     while (*pp) {
         struct mem_reservation *r = *pp;
         page_t r_end = page_range_end(r->start, r->pages);
@@ -123,6 +126,7 @@ void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages) {
             pp = &r->next;
             continue;
         }
+        changed = true;
         if (r->start >= start && r_end <= u_end) {
             *pp = r->next;
             free(r);
@@ -149,6 +153,10 @@ void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages) {
         }
         pp = &r->next;
     }
+    // A caller whose mapping then fails publishes nothing else (a MAP_FIXED
+    // file mapping, kernel/mmap.c), and /proc's counts follow this.
+    if (changed)
+        mem_changed(mem);
 }
 
 static int set_reservation_flags(struct mem *mem, page_t start, pages_t pages,

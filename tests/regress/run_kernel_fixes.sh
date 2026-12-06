@@ -376,6 +376,10 @@ check regress_sock_timeout_eintr 'sock-timeout-eintr: 0 failure(s)'
 # stat vsize and statm agree with status; NoNewPrivs follows prctl.
 build regress_proc_vm_fields
 check regress_proc_vm_fields 'proc-vm-fields: 0 failure(s)'
+# statm follows mmap, mprotect, a no-reserve arena and munmap, also when
+# the counts of an unchanged address space are reused.
+build regress_proc_vm_follow
+check regress_proc_vm_follow 'proc-vm-follow: 0 failure(s)'
 
 # pidfd_send_signal signals the process the pidfd names.
 build regress_pidfd_signal

@@ -49,9 +49,6 @@ static struct task *proc_get_task_or_zombie(struct proc_entry *entry, bool *zomb
 // not (Linux counts MAP_NORESERVE mappings the same way). Written anonymous
 // pages are known (P_CHARGED) but resident file pages and the peak size are
 // not, so there is no VmRSS, VmHWM or VmPeak.
-struct proc_vm_pages {
-    uint64_t size, data, stack;
-};
 
 static bool proc_vm_data_flags(unsigned flags) {
     return (flags & P_WRITE) && !(flags & (P_SHARED | P_GROWSDOWN));
@@ -75,10 +72,8 @@ static page_t proc_vm_stretch_end(struct mem *mem, page_t page, bool *reserved) 
     return end;
 }
 
-// Called without pids_lock, with a reference on the mm. The reservation
-// list is searched once per stretch of pages, not once per page.
-static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
-    read_wrlock(&mem->lock);
+// Counts them page by page, with mem->lock held for reading.
+static void proc_vm_walk(struct mem *mem, struct mem_vm_counts *vm) {
     for (struct mem_reservation *r = mem->reservations; r != NULL; r = r->next) {
         vm->size += r->pages;
         if (proc_vm_data_flags(r->flags))
@@ -103,13 +98,37 @@ static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
         }
         mem_next_page(mem, &page);
     }
+}
+
+// Called without pids_lock, with a reference on the mm. The reservation
+// list is searched once per stretch of pages, not once per page. The walk
+// takes a while in a big address space, and ps and top read stat, statm and
+// status of every process again and again, so the last counts are kept and
+// used again while mmu.changes has not moved: every change they follow is
+// made under the write lock and moves it (struct mem).
+static void proc_vm_count(struct mem *mem, struct mem_vm_counts *vm) {
+    read_wrlock(&mem->lock);
+    uint64_t changes = __atomic_load_n(&mem->mmu.changes, __ATOMIC_ACQUIRE);
+    lock(&mem->vm_counts_lock);
+    bool known = mem->vm_counts_changes == changes + 1;
+    if (known)
+        *vm = mem->vm_counts;
+    unlock(&mem->vm_counts_lock);
+    if (!known) {
+        *vm = (struct mem_vm_counts) {0};
+        proc_vm_walk(mem, vm);
+        lock(&mem->vm_counts_lock);
+        mem->vm_counts = *vm;
+        mem->vm_counts_changes = changes + 1;
+        unlock(&mem->vm_counts_lock);
+    }
     read_wrunlock(&mem->lock);
 }
 
 // The address-space counts of a process, for stat and statm: the mm is
 // taken under pids_lock and walked after it is dropped, as in status.
 // Returns false for a process that is gone or has no address space.
-static bool proc_task_vm(struct proc_entry *entry, struct proc_vm_pages *vm) {
+static bool proc_task_vm(struct proc_entry *entry, struct mem_vm_counts *vm) {
     bool zombie;
     struct task *task = proc_get_task_or_zombie(entry, &zombie);
     if (task == NULL)
@@ -142,7 +161,7 @@ static const char *proc_task_state(struct task *task) {
 }
 
 static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct proc_vm_pages vm = {0};
+    struct mem_vm_counts vm = {0};
     proc_task_vm(entry, &vm);
     bool zombie;
     struct task *task = proc_get_task_or_zombie(entry, &zombie);
@@ -286,7 +305,7 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     }
 
     char comm[sizeof(task->comm)];
-    struct proc_vm_pages vm = {0};
+    struct mem_vm_counts vm = {0};
     lock(&task->general_lock);
     memcpy(comm, task->comm, sizeof(comm));
     comm[sizeof(comm) - 1] = '\0';
@@ -425,7 +444,7 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     if (task == NULL)
         return _ESRCH;
     proc_put_task(task);
-    struct proc_vm_pages vm = {0};
+    struct mem_vm_counts vm = {0};
     proc_task_vm(entry, &vm);
 
     proc_printf(buf, "%llu ", (unsigned long long) vm.size); // total vm size
