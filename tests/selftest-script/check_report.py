@@ -46,8 +46,9 @@ need(counts.get("probe.default") == 1, "probe.default was not run again on resum
 # Checks that must pass against the stubs, from every group.
 for name in ["app.version", "signature.signed", "signature.app-group", "state.data-protection",
              "commands.help-format", "commands.alias", "commands.unknown", "commands.info",
-             "commands.clipboard", "commands.features", "policy.open-refuses-file", "policy.no-offload",
-             "policy.clipboard-usage", "io.pipe-exact", "io.stdin-devnull", "io.cancel-command",
+             "commands.clipboard", "commands.features", "commands.dev-off", "policy.open-refuses-file",
+             "policy.no-offload", "policy.clipboard-usage", "io.pipe-exact", "io.stdin-devnull",
+             "io.cancel-command",
              "probe.return", "probe.exit", "probe.stdin-pipe", "probe.stdin-devnull", "probe.cancel",
              "web.serve", "web.open", "web.snapshot", "web.console", "fs.rename", "fs.hardlink",
              "fs.symlink", "fs.fsync", "fs.case", "ask.dialog", "ask.shortcut", "ask.keepalive",
