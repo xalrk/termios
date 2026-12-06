@@ -740,6 +740,13 @@ static void test_image_options(void) {
             guest_image_format_for_name(@"x.Png") == GUEST_IMAGE_PNG &&
             guest_image_format_for_name(@"x.heic") == GUEST_IMAGE_KEEP &&
             guest_image_format_for_name(@"x") == GUEST_IMAGE_KEEP, "image names: format from the extension");
+    check(guest_quicklook_as_text(@"page.html") && guest_quicklook_as_text(@"a/b.HTM") &&
+            guest_quicklook_as_text(@"logo.Svg") && guest_quicklook_as_text(@"x.xhtml") &&
+            guest_quicklook_as_text(@"saved.webarchive") && guest_quicklook_as_text(@"mail.mhtml"),
+            "quicklook: web content is shown as text");
+    check(!guest_quicklook_as_text(@"photo.jpg") && !guest_quicklook_as_text(@"notes.txt") &&
+            !guest_quicklook_as_text(@"report.pdf") && !guest_quicklook_as_text(@"html") &&
+            !guest_quicklook_as_text(@"page.html.txt"), "quicklook: other types are shown as they are");
 
     NSDictionary *source = @{
         @"Orientation": @6, @"PixelWidth": @4032, @"ProfileName": @"Display P3",
