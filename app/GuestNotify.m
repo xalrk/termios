@@ -58,6 +58,22 @@ static NSCondition *answers(void) {
     return condition;
 }
 
+// Records an answer only while the question has none: the notification and
+// the sessions screen can answer the same question at the same moment, and
+// the program may already have read the first answer. The check and the
+// write are one step for both.
+static bool record_first_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    @synchronized (lock) {
+        return [store() answer:identifier nonce:nonce] == nil &&
+                [store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil];
+    }
+}
+
 // --- Delegate ---
 
 @interface GuestNotifyDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -106,7 +122,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     // of an older question with the same id is answered into nothing.
     NSString *nonce = info[UserInfoNonce];
     if ([nonce isKindOfClass:NSString.class])
-        [store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil];
+        record_first_answer(identifier, nonce, kind, value);
     journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@", identifier, kind]);
     // Launched or woken in the background for this answer: stay up briefly,
     // so a waiting program can act on it.
@@ -789,8 +805,7 @@ void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)
 }
 
 bool guest_notify_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
-    if ([store() answer:identifier nonce:nonce] != nil ||
-            ![store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil])
+    if (!record_first_answer(identifier, nonce, kind, value))
         return false;
     journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@ (sessions screen)", identifier, kind]);
     remove_notification(identifier);
