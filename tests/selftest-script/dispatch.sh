@@ -224,6 +224,7 @@ cat > "$WORK/bin/termios-sessions" <<'SH'
 if [ "${1-}" = --help ]; then echo "sessions help"; exit 0; fi
 printf '[%s]' "$@" > "$WORK_SESSIONS/args"
 cat > "$WORK_SESSIONS/input"
+case " $* " in *" --json "*) printf '{"format":"termios-sessions/1","sessions":[]}\n' ;; esac
 exit "${SESSIONS_STATUS:-0}"
 SH
 cat > "$WORK/bin/termios-keep" <<'SH'
@@ -261,11 +262,18 @@ else fail "a failing source's status and message are passed on" "$(head -c 300 "
 unset JOB_FAIL
 export KEEP_HANG=1
 start=$(date +%s)
-TMPDIR=$WORK/tmp sh "$SCRIPT" sessions --timeout 2 > "$WORK/out" 2> "$WORK/err"
+TMPDIR=$WORK/tmp sh "$SCRIPT" sessions --json --timeout 2 > "$WORK/out" 2> "$WORK/err"
 status=$?
 took=$(( $(date +%s) - start ))
 if [ "$status" -eq 0 ] && [ "$took" -le 4 ]; then pass "a hanging source is cut off at the time limit (${took}s)"
 else fail "a hanging source is cut off at the time limit" "status $status after ${took}s"; fi
+# The kill of the stuck source is silent: no job message from the shell on
+# either stream, so --json output stays one JSON document.
+printf '{"format":"termios-sessions/1","sessions":[]}\n' > "$WORK/expected"
+if cmp -s "$WORK/expected" "$WORK/out"; then pass "with a hanging source, stdout is exactly the JSON"
+else fail "with a hanging source, stdout is exactly the JSON" "$(od -c "$WORK/out" | head -n 8)"; fi
+if [ ! -s "$WORK/err" ]; then pass "with a hanging source, stderr is empty"
+else fail "with a hanging source, stderr is empty" "$(od -c "$WORK/err" | head -n 8)"; fi
 if grep -q '^keep timeout 0 0$' "$WORK_SESSIONS/input" && grep -q '^jobs 0 2 0$' "$WORK_SESSIONS/input"; then
     pass "the hanging source is reported as timed out, the other one answers"
 else fail "the hanging source is reported as timed out, the other one answers" "$(head -c 300 "$WORK_SESSIONS/input")"; fi
