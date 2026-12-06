@@ -805,6 +805,20 @@ def pointer_path(config):
     return path
 
 
+def makedirs_private(path):
+    """os.makedirs with mode 0700 for every directory it creates, not only the
+    last: ~/.termios, made on the way to the spool or the templates, must be
+    closed to other users for the app pointer (write_pointer)."""
+    parent = os.path.dirname(path)
+    if parent and parent != path and not os.path.isdir(parent):
+        makedirs_private(parent)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        if not os.path.isdir(path):
+            raise
+
+
 def write_pointer(path, info):
     """Write the app pointer into a directory the user owns and others cannot
     write (created with mode 0700 when missing); the file gets mode 0600. The
@@ -945,7 +959,7 @@ class Spool:
         """Create the layout, or check it. Raises JobError when the spool is
         unsafe (owned by someone else or writable by others)."""
         if create:
-            os.makedirs(self.root, mode=0o700, exist_ok=True)
+            makedirs_private(self.root)
         st = os.lstat(self.root)
         if not stat.S_ISDIR(st.st_mode):
             raise JobError("spool %s is not a directory" % self.root)
@@ -1980,6 +1994,12 @@ class Daemon:
         self.pending.pop(jid, None)
         self.spool.audit(state, id=tid, origin=origin, source=source, reason=reason)
         self.log("%s %s: %s" % (state, tid, reason))
+        # A job refused on arrival, such as one from the app that names a
+        # template that does not exist, ends here and not in finalize; its
+        # notify setting still applies. Duplicates ran, or run, as the first.
+        if state == "rejected" and isinstance(obj, dict) and isinstance(obj.get("notify"), str):
+            spec = dict((k, obj[k]) for k in ("notify", "label", "template") if isinstance(obj.get(k), str))
+            self.notify(tid, spec, state, {"reason": reason})
 
     def write_final(self, jid, place, fields):
         res = {"format": RESULT_FORMAT, "id": jid, "finished": iso(self.clock.wall())}
@@ -2447,21 +2467,23 @@ class Daemon:
         self.spool.audit("finished", id=run.id, state=state, reason=reason, exit_code=rec.get("exit_code"),
                          origin=spec.get("origin"), attempts=len(attempts))
         self.log("%s %s%s" % (run.id, state, ": " + reason if reason else ""))
-        self.notify(run, state, rec)
+        self.notify(run.id, run.spec, state, rec)
 
-    def notify(self, run, state, rec):
-        when = run.spec.get("notify", "never")
-        if when == "never" or not self.notify_cmd:
+    def notify(self, jid, spec, state, rec):
+        when = spec.get("notify", "never")
+        if when not in NOTIFY_WHEN or when == "never" or not self.notify_cmd:
             return
         if when == "success" and state != "succeeded" or when == "failure" and state == "succeeded":
             return
         now = time.monotonic()
         self.notify_times = [t for t in self.notify_times if now - t < 3600]
         if len(self.notify_times) >= self.config["notify_per_hour"]:
-            self.log("notification for %s dropped: notify_per_hour reached" % run.id)
+            self.log("notification for %s dropped: notify_per_hour reached" % jid)
             return
         self.notify_times.append(now)
-        name = clean_text(run.spec.get("label") or run.id, 80)
+        # A job from the app has no label unless its template gives one; its
+        # template's name says more than its ID.
+        name = clean_text(spec.get("label") or spec.get("template") or jid, 80)
         text = {"succeeded": "finished", "failed": "failed", "timed_out": "timed out", "cancelled": "was cancelled",
                 "interrupted": "was interrupted", "rejected": "was refused"}.get(state, state)
         msg = "%s %s" % (name, text)
@@ -2469,6 +2491,8 @@ class Daemon:
             msg += " after %s" % human_seconds(rec["active_s"])
         if state == "failed" and rec.get("exit_code") is not None:
             msg += " (exit status %d)" % rec["exit_code"]
+        if state == "rejected" and rec.get("reason"):
+            msg += ": %s" % clean_text(rec["reason"], 120)
         argv = self.notify_cmd + ["-t", "Job " + text, msg]
         try:
             pid, _, _ = spawn(argv[0], argv, self.base_env(), "/", None, capture=False)
@@ -3659,7 +3683,7 @@ class Cli:
             job = validate_job(job_from_options(o, rest, self.clock, template=True), template=True)
             if os.path.exists(path) and "--replace" not in o:
                 raise JobError("template %s exists; use --replace" % name, EXIT_STATE)
-            os.makedirs(d, 0o700, exist_ok=True)
+            makedirs_private(d)
             write_json(path, job)
             self.out(name)
             return EXIT_OK

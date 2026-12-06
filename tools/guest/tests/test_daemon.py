@@ -730,6 +730,29 @@ class Hooks(SpoolTest):
         self.assertFalse(self.result(bad)["attempts"][0].get("keepalive_wrapper"))
         self.assertEqual(self.result(quiet)["state"], "succeeded")
 
+    def test_app_job_notifications(self):
+        # The result path of a job queued by the app: a notification through
+        # termios notify when its notify setting asks for one, also when the
+        # daemon refuses the job on arrival.
+        calls = os.path.join(self.dir, "calls")
+        self.fake_command("termios", 'echo "termios $*" >> %s; exit 0' % calls)
+        os.makedirs(os.path.join(self.dir, ".termios", "jobs.d"), 0o700)
+        self.job("template", "add", "greet", "--", "true")
+        self.drop("app-ok.job", self.job_json("app-ok", template="greet", source="app", notify="always",
+                                              origin="intent:Queue Job"))
+        self.drop("app-missing.job", self.job_json("app-missing", template="missing", source="app",
+                                                   notify="failure", origin="intent:Queue Job"))
+        self.drop("app-quiet.job", self.job_json("app-quiet", template="missing", source="app", notify="never"))
+        self.once()
+        self.wait_until(lambda: os.path.exists(calls) and read_text(calls).count("notify -t") == 2, scaled(10),
+                        "notifications not sent")
+        time.sleep(scaled(1))
+        text = read_text(calls)
+        self.assertEqual(text.count("notify -t"), 2, text)
+        self.assertIn("greet finished", text)
+        self.assertIn("missing was refused: template missing does not exist", text)
+        self.assertEqual(self.result("app-quiet")["state"], "rejected")
+
     def test_hooks_absent_or_refusing(self):
         self.fake_command("termios", "exit 2")
         jid = self.add("--notify", "always", "--", "true")

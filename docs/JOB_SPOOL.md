@@ -265,7 +265,7 @@ background launches included; idle, it costs almost no processor time (see
 | `class` | `[a-z0-9][a-z0-9_-]{0,31}` | Concurrency class; default `default`. |
 | `origin` | text, 200 bytes, no control characters | Who asked for the job. Logged; never trusted. |
 | `source` | `guest` or `app` | `app` marks a job written by the Termios app (see [App-side contract](#app-side-contract)). |
-| `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. |
+| `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. A job refused on arrival, such as one from the app naming a template that does not exist, counts as a failure, and its notification gives the reason. The notification names the job by its `label`, else its template, else its ID. |
 | `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. |
 | `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
 | `limits` | `cpu`, `as`, `data`, `stack`, `fsize`, `nofile`, `nproc`, `core` | Soft resource limits, set with `setrlimit`. |
