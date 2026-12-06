@@ -1528,8 +1528,13 @@ have_entry:
                         failed = true;
                         charge_refused = true;
                     }
+                    // The copy keeps the mapping's name in /proc/PID/maps
+                    // ([vdso], [vvar]), as on Linux.
+                    const char *name = entry->data->name;
                     if (!failed)
                         failed = pt_map_accounted(mem, page, 1, copy, 0, flags, precharged, true) < 0;
+                    if (!failed)
+                        mem_pt(mem, page)->data->name = name;
                 }
                 bool orphaned = failed && copy != MAP_FAILED && munmap(copy, PAGE_SIZE) < 0;
                 if (ticket.active) {
