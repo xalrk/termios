@@ -93,6 +93,7 @@ static void test_states(void) {
 
 #define STALL_MS 300
 #define WAIT_LIMIT_MS 60000
+#define PASS_MAX_MS 1000
 
 static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
@@ -102,11 +103,11 @@ static _Atomic long long stdin_wait_since;
 
 // 0 with the turn free for task, or -1 when waiting looks like a deadlock.
 static int wait_for_turn(const void *task) {
-    long long start = now_ms();
+    long long last = now_ms(), waited = 0;
     while (!native_turn_free_for(&turn, task, now_ms())) {
         long long reading = atomic_load(&stdin_wait_since);
         if ((reading != 0 && now_ms() - reading >= STALL_MS) ||
-                native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS || now_ms() - start >= WAIT_LIMIT_MS)
+                native_turn_abandoned_ms(&turn, now_ms()) >= STALL_MS || waited >= WAIT_LIMIT_MS)
             return -1;
         struct timespec deadline;
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -116,6 +117,10 @@ static int wait_for_turn(const void *task) {
             deadline.tv_nsec -= 1000000000L;
         }
         pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+        // Only time spent waiting counts, at most PASS_MAX_MS a pass.
+        long long now = now_ms();
+        waited += now - last < PASS_MAX_MS ? now - last : PASS_MAX_MS;
+        last = now;
     }
     return 0;
 }

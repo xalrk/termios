@@ -794,10 +794,17 @@ struct pipe_fwd {
 #define EXACT_DRAIN_MS 2000
 #define EXACT_POLL_MS 100
 
+// On Darwin a clock that stops while the phone sleeps (CLOCK_UPTIME_RAW, as
+// mach_absolute_time), so that a stall or a drain deadline does not count
+// that time; CLOCK_MONOTONIC there goes on during sleep.
 static long long monotonic_ms(void) {
+#ifdef __APPLE__
+    return (long long) (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
+#else
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+#endif
 }
 
 // Forwarders inside a guest write, and since when the first of them is.

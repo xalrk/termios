@@ -61,7 +61,8 @@
 // A command started while another native program runs waits for it, until
 // the running program's output has waited this long for its reader, or it
 // has waited this long for its input (the two may be joined by a pipe, each
-// waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all.
+// waiting for the other), or the wait has taken NATIVE_WAIT_LIMIT_MS in all
+// (time the app spent suspended not counted).
 // Likewise when the running program was cancelled this long ago and has not
 // ended (it ends only at its next write or read, which may never come).
 // Then a command the guest also has as its own program runs that instead,
@@ -72,6 +73,8 @@
 // may wait for good.
 #define NATIVE_JOIN_LIMIT_MS 2000
 #define NATIVE_WAIT_LIMIT_MS 60000
+// The most one pass of wait_for_turn counts towards NATIVE_WAIT_LIMIT_MS.
+#define NATIVE_PASS_MAX_MS 1000
 
 typedef int (*native_entry_func)(int argc, char **argv, char **envp, char **apple);
 
@@ -164,14 +167,17 @@ static pthread_cond_t run_cond = PTHREAD_COND_INITIALIZER;
 static struct native_turn turn;
 static struct native_run *latest_run;
 static __thread struct native_run *entry_thread_run;
-// Since when (monotonic ms) the running program waits in a read of its
-// standard input, or 0.
+// Since when (now_ms) the running program waits in a read of its standard
+// input, or 0.
 static _Atomic long long stdin_wait_since;
 
+// The clock of the turn's time limits. CLOCK_UPTIME_RAW (mach_absolute_time)
+// stops while the phone sleeps; CLOCK_MONOTONIC would go on, so that a
+// lease, a join limit or a stall would be over at once when the app runs
+// again. No clock stops while only the app is suspended: wait_for_turn
+// counts its own waiting time for that.
 static long long now_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (long long) now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    return (long long) (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
 }
 
 // --- Run lookup and completion ---
@@ -1614,7 +1620,7 @@ static bool guest_has_own(const struct native_program *program) {
 static int wait_for_turn(void) {
     struct native_cancel cancel;
     bool cancellable = native_cancel_begin(current, &cancel);
-    long long start = now_ms();
+    long long last = now_ms(), waited = 0;
     int result = 0;
     while (!native_turn_free_for(&turn, current, now_ms())) {
         if (cancellable && (result = native_cancel_signal(&cancel)) != 0)
@@ -1623,7 +1629,7 @@ static int wait_for_turn(void) {
         if (native_offload_output_stalled_ms() >= NATIVE_STALL_MS ||
                 native_turn_abandoned_ms(&turn, now_ms()) >= NATIVE_STALL_MS ||
                 (reading != 0 && now_ms() - reading >= NATIVE_STALL_MS) ||
-                now_ms() - start >= NATIVE_WAIT_LIMIT_MS) {
+                waited >= NATIVE_WAIT_LIMIT_MS) {
             result = -1;
             break;
         }
@@ -1635,6 +1641,11 @@ static int wait_for_turn(void) {
             deadline.tv_nsec -= 1000000000L;
         }
         pthread_cond_timedwait(&run_cond, &run_lock, &deadline);
+        // A pass takes about NATIVE_CANCEL_POLL_NS: a much longer one spent
+        // its time suspended, which does not count.
+        long long now = now_ms();
+        waited += now - last < NATIVE_PASS_MAX_MS ? now - last : NATIVE_PASS_MAX_MS;
+        last = now;
     }
     if (cancellable) {
         // native_cancel_finish takes the task's signal lock, never held
