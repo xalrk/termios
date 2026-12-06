@@ -484,8 +484,9 @@ dword_t sys_madvise(addr_t addr, dword_t len, dword_t advice) {
     // (untouched reservations) are stepped over.
     for (page_t page = start; page < end && !written; mem_next_page(current->mem, &page)) {
         struct pt_entry *pt = mem_pt(current->mem, page);
-        if (pt != NULL && (anon_page_is_charged(pt->flags) ||
-                (!(pt->flags & P_ANONYMOUS) && pt->data->fd == NULL)))
+        unsigned flags = pt != NULL ? pt_entry_flags(pt) : 0;
+        if (pt != NULL && (anon_page_is_charged(flags) ||
+                (!(flags & P_ANONYMOUS) && pt->data->fd == NULL)))
             written = true;
     }
     read_wrunlock(&current->mem->lock);

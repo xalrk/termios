@@ -117,6 +117,13 @@ struct pt_entry {
     unsigned flags;
     struct list blocks[2];
 };
+// An entry's flags as read under mem->lock held for reading: a thread taking
+// a first write in mem_ptr may set P_CHARGED or P_FILE_TOUCHED meanwhile with
+// an atomic or, so a plain load would be a data race. Under the write lock a
+// plain load is fine.
+static inline unsigned pt_entry_flags(const struct pt_entry *entry) {
+    return __atomic_load_n(&entry->flags, __ATOMIC_RELAXED);
+}
 // page flags
 // P_READ and P_EXEC are ignored for now
 #define P_READ (1 << 0)

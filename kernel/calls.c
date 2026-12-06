@@ -314,7 +314,7 @@ void handle_interrupt(int interrupt) {
         void *ptr = mem_ptr(current->mem, cpu->segfault_addr, cpu->segfault_was_write ? MEM_WRITE : MEM_READ);
         bool charge_refused = ptr == NULL && mem_take_charge_refusal();
         struct pt_entry *fault_entry = mem_pt(current->mem, PAGE(cpu->segfault_addr));
-        bool no_access = fault_entry != NULL && !(fault_entry->flags & P_RWX);
+        bool no_access = fault_entry != NULL && !(pt_entry_flags(fault_entry) & P_RWX);
         read_wrunlock(&current->mem->lock);
         if (charge_refused) {
             // The first write to a mapped anonymous page found the anonymous
@@ -656,7 +656,7 @@ void handle_interrupt(int interrupt) {
                     struct pt_entry *diag_pt = mem_pt(current->mem, PAGE(cpu->segfault_addr));
                     struct mem_reservation *diag_res = mem_find_reservation(current->mem, PAGE(cpu->segfault_addr));
                     printk("  LAZYDIAG pt=%s pt_flags=%#x res=%s res_flags=%#x anon_pages=%ld\n",
-                        diag_pt ? "yes" : "no", diag_pt ? diag_pt->flags : 0,
+                        diag_pt ? "yes" : "no", diag_pt ? pt_entry_flags(diag_pt) : 0,
                         diag_res ? "yes" : "no", diag_res ? diag_res->flags : 0,
                         lazydiag_anon_pages());
                     read_wrunlock(&current->mem->lock);

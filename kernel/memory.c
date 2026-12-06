@@ -883,7 +883,7 @@ static uintptr_t host_page_of(struct pt_entry *entry) {
 // forked process still shares the page.
 
 static bool host_protectable(const struct pt_entry *entry) {
-    return entry != NULL && (entry->flags & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
+    return entry != NULL && (pt_entry_flags(entry) & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
         entry->data->fd == NULL && entry->data->data != vdso_data;
 }
 
@@ -893,7 +893,7 @@ static bool host_protectable(const struct pt_entry *entry) {
 // (a private anonymous backing is mapped at one place). Called with the
 // memory lock held: no fork of this address space adds references meanwhile.
 static bool backing_private(struct mem *mem, page_t page, const struct pt_entry *entry) {
-    if (!(entry->flags & P_COW))
+    if (!(pt_entry_flags(entry) & P_COW))
         return true;
     struct data *data = entry->data;
     page_t below = entry->offset >> PAGE_BITS;
@@ -1349,7 +1349,7 @@ void *mem_ptr(struct mem *mem, addr_t addr, int type) {
             mem_next_page(mem, &p);
         if (p >= MEM_PAGES)
             goto check_reservation;
-        if ((mem_pt(mem, p)->flags & (P_GROWSDOWN | P_WRITE)) != (P_GROWSDOWN | P_WRITE))
+        if ((pt_entry_flags(mem_pt(mem, p)) & (P_GROWSDOWN | P_WRITE)) != (P_GROWSDOWN | P_WRITE))
             goto check_reservation;
 
         // Enforce RLIMIT_STACK: don't grow stack beyond the limit.
@@ -1479,9 +1479,9 @@ check_reservation: ;
 have_entry:
     if (entry != NULL && (type == MEM_WRITE || type == MEM_WRITE_PTRACE)) {
         // if page is unwritable, well tough luck
-        if (type != MEM_WRITE_PTRACE && !(entry->flags & P_WRITE))
+        if (type != MEM_WRITE_PTRACE && !(pt_entry_flags(entry) & P_WRITE))
             return NULL;
-        if ((entry->flags & P_COW) || type == MEM_WRITE_PTRACE) {
+        if ((pt_entry_flags(entry) & P_COW) || type == MEM_WRITE_PTRACE) {
 #ifndef NDEBUG
             remapped = true;
 #endif
@@ -1557,9 +1557,9 @@ have_entry:
         // never been written are zero and cost nothing against the cap.
         if (type == MEM_WRITE) {
             entry = mem_pt(mem, page);
-            if (entry != NULL &&
-                    anon_page_needs_charge(__atomic_load_n(&entry->flags, __ATOMIC_RELAXED)) &&
-                    P_WRITABLE(entry->flags) && !anon_charge_first_write(entry)) {
+            unsigned flags = entry != NULL ? pt_entry_flags(entry) : 0;
+            if (entry != NULL && anon_page_needs_charge(flags) && P_WRITABLE(flags) &&
+                    !anon_charge_first_write(entry)) {
                 charge_refused = true;
                 return NULL;
             }
@@ -1568,7 +1568,7 @@ have_entry:
         // (a memfd): the file charges it once, whatever maps it.
         if (type == MEM_WRITE) {
             entry = mem_pt(mem, page);
-            unsigned flags = entry != NULL ? __atomic_load_n(&entry->flags, __ATOMIC_RELAXED) : 0;
+            unsigned flags = entry != NULL ? pt_entry_flags(entry) : 0;
             if ((flags & (P_FILE_TOUCH | P_FILE_TOUCHED)) == P_FILE_TOUCH && P_WRITABLE(flags)) {
                 struct fd *file = entry->data->fd;
                 uint64_t offset = entry->offset +

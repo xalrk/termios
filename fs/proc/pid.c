@@ -94,10 +94,11 @@ static void proc_vm_count(struct mem *mem, struct proc_vm_pages *vm) {
         struct pt_entry *pt = mem_pt(mem, page);
         // Pages mapped inside a reservation are counted with it above.
         if (pt != NULL && !reserved) {
+            unsigned flags = pt_entry_flags(pt);
             vm->size++;
-            if (pt->flags & P_GROWSDOWN)
+            if (flags & P_GROWSDOWN)
                 vm->stack++;
-            else if (proc_vm_data_flags(pt->flags))
+            else if (proc_vm_data_flags(flags))
                 vm->data++;
         }
         mem_next_page(mem, &page);
@@ -507,16 +508,18 @@ static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const 
         page_t start = page;
         struct pt_entry *start_pt = mem_pt(mem, start);
         struct data *data = start_pt->data;
+        unsigned start_flags = pt_entry_flags(start_pt);
 
         // find the end of said region
         while (page < MEM_PAGES) {
             struct pt_entry *pt = mem_pt(mem, page);
             if (pt == NULL)
                 break;
-            if ((pt->flags & P_RWX) != (start_pt->flags & P_RWX))
+            unsigned flags = pt_entry_flags(pt);
+            if ((flags & P_RWX) != (start_flags & P_RWX))
                 break;
             // region continues if data is the same or both are anonymous
-            if (!(pt->data == data || (pt->flags & P_ANONYMOUS && start_pt->flags & P_ANONYMOUS)))
+            if (!(pt->data == data || (flags & P_ANONYMOUS && start_flags & P_ANONYMOUS)))
                 break;
             mem_next_page(mem, &page);
         }
@@ -524,7 +527,7 @@ static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const 
 
         // output info
         char path[MAX_PATH] = "";
-        if (start_pt->flags & P_GROWSDOWN) {
+        if (start_flags & P_GROWSDOWN) {
             strcpy(path, "[stack]");
         } else if (data->name != NULL) {
             strcpy(path, data->name);
@@ -540,10 +543,10 @@ static void proc_maps_dump_from(struct task *task, struct proc_data *buf, const 
         proc_printf(buf, "%08x-%08x %c%c%c%c %08lx 00:00 %-10d %s\n",
                 start << PAGE_BITS, end << PAGE_BITS,
 #endif
-                start_pt->flags & P_READ ? 'r' : '-',
-                start_pt->flags & P_WRITE ? 'w' : '-',
-                start_pt->flags & P_EXEC ? 'x' : '-',
-                start_pt->flags & P_SHARED ? '-' : 'p',
+                start_flags & P_READ ? 'r' : '-',
+                start_flags & P_WRITE ? 'w' : '-',
+                start_flags & P_EXEC ? 'x' : '-',
+                start_flags & P_SHARED ? '-' : 'p',
                 (unsigned long) data->file_offset, // offset
                 0, // inode
                 path);
