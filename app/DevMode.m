@@ -770,7 +770,13 @@ static bool any_guest_page(void) {
 static void expect_page(WKWebView *webView, NSURL *url) {
     if (expected_pages == nil)
         expected_pages = [NSMapTable weakToStrongObjectsMapTable];
+    bool before = any_guest_page();
     [expected_pages setObject:url forKey:webView];
+    // The marker says whether a page from the guest is loaded.
+    if (any_guest_page() != before)
+        dispatch_async(dispatch_get_main_queue(), ^{
+            post_changed();
+        });
 }
 
 // After a policy change (safe mode turns developer mode off, or back on),
@@ -1223,7 +1229,8 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
 
 - (void)update {
     BOOL on = dev_mode_is_active();
-    BOOL page = on && dev_mode_frontend_setting() && !page_failed;
+    // What is loaded, not what the setting asks for.
+    BOOL page = on && any_guest_page();
     self.badge.hidden = !on;
     [self.badge setTitle:page ? @" DEV \u00B7 PAGE FROM GUEST " : @" DEV " forState:UIControlStateNormal];
     self.badge.accessibilityLabel = page ? @"Developer mode is on; the terminal page is loaded from the guest" :
@@ -1242,7 +1249,7 @@ int dev_mode_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, in
     if (controller == nil || controller.presentedViewController != nil)
         return;
     UIAlertController *menu = [UIAlertController alertControllerWithTitle:@"Developer Mode"
-            message:dev_mode_frontend_setting() ? @"The terminal page is loaded from the guest." :
+            message:any_guest_page() ? @"The terminal page is loaded from the guest." :
                 @"Edits to the app's guest files are kept." preferredStyle:UIAlertControllerStyleActionSheet];
     if (dev_mode_frontend_setting()) {
         [menu addAction:[UIAlertAction actionWithTitle:@"Use the Bundled Terminal Page" style:UIAlertActionStyleDefault
