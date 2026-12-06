@@ -305,6 +305,18 @@ host_check host_fd_refs fd-refs-ok
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
+host_check host_fakefs_cache fakefs-cache-ok
+
+# The fakefs metadata cache in a guest fakefs (needs ROOTFS).
+if [ -d "${ROOTFS:-}" ]; then
+    if ISH_BIN="$ISH_BIN" ROOTFS="$ROOTFS" GUEST_CC="$GUEST_CC" bash "$HERE/run_fakefs_meta.sh"; then
+        result fakefs_meta guest-fakefs ok
+    else
+        echo "FAIL run_fakefs_meta.sh"
+        result fakefs_meta guest-fakefs FAIL
+        failed=1
+    fi
+fi
 
 if [ "$failed" != 0 ]; then
     echo 'kernel-fixes: FAILED'

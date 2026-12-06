@@ -81,6 +81,15 @@ host() {
 if [ -n "${BUILD_DIR:-}" ]; then
     host host_fd_refs fd-refs-ok
     host host_mount_app_only mount-app-only-ok
+    host host_fakefs_cache fakefs-cache-ok
+fi
+
+# The fakefs metadata cache: transcripts with and without it, and the
+# chmod/stat race, under the sanitizer build.
+if ! ISH_BIN="$ISH_BIN" ROOTFS="$ROOTFS" GUEST_CC="$GUEST_CC" STEPS=1500 SEEDS="1 2" \
+        bash "$HERE/run_fakefs_meta.sh"; then
+    echo "FAIL run_fakefs_meta.sh"
+    failed=1
 fi
 
 guest /bin/rm -rf /tmp/sanitizer-fixtures > /dev/null 2>&1 || true
