@@ -18,6 +18,7 @@
 #import "GuestJit.h"
 #include "NativeProgram.h"
 #import "GuestImage.h"
+#import "DevMode.h"
 #include "kernel/native_offload.h"
 
 #define OPEN_TIMEOUT_SECONDS 10
@@ -87,7 +88,7 @@ NSDictionary<NSString *, NSNumber *> *guest_command_versions(void) {
         @"brightness": @1, @"audio": @1, @"sensor": @1, @"network": @1, @"auth": @2, @"secret": @2, @"download": @1,
         @"serve": @1, @"facts": @1, @"selftest": @1, @"clipboard": @2, @"files": @1, @"mounts": @1, @"export": @1,
         @"quicklook": @1, @"permissions": @1, @"convert-image": @1, @"diff": @1, @"ssh-key": @1, @"jit-exec": @1,
-        @"media": @1, @"midi": @1,
+        @"media": @1, @"midi": @1, @"dev": @1,
     };
 }
 
@@ -149,6 +150,7 @@ NSDictionary<NSString *, NSArray<NSString *> *> *guest_command_features(void) {
         @"permissions": @[@"show", @"open", @"test"],
         @"ssh-key": @[@"create", @"list", @"public", @"policy", @"delete", @"forget-host", @"--biometry-only", @"--json"],
         @"jit-exec": @[@"-T", @"--"],
+        @"dev": @[@"status", @"diff", @"reset", @"export", @"bundled", @"frontend", @"--all"],
     };
 }
 
@@ -220,6 +222,7 @@ static const struct {
     {"permissions", guest_permissions_main, "print what programs may do, or open the permission settings"},
     {"ssh-key", guest_ssh_key_main, "create, list or delete SSH keys kept in the Secure Enclave"},
     {"jit-exec", guest_jit_exec_main, "run a JIT lane job file for termios jit (TypeScript, esbuild)"},
+    {"dev", dev_mode_command_main, "list, compare, reset or export edits to the app's guest files (developer mode)"},
 };
 
 // Reached only for the app's own subcommands: termios_accept declines every
@@ -267,6 +270,7 @@ static const struct guest_command guest_commands[] = {
     {"termios-preview", guest_preview_main},
     {"termios-diff", guest_diff_main},
     {"termios-install-ipa", guest_install_ipa_main},
+    {"termios-dev", dev_mode_command_main},
 };
 
 static int guest_command_main(void *context, const char *guest_file, int argc, char **argv,
@@ -305,8 +309,9 @@ static int guest_command_main(void *context, const char *guest_file, int argc, c
 static bool termios_accept(void *context, const char *first) {
     (void) context;
     // termios diff runs git in the guest first; the script hands the output
-    // to termios-diff.
-    if (first == NULL || strcmp(first, "diff") == 0)
+    // to termios-diff. termios dev runs in the script too (its diff uses the
+    // guest's diff), which hands the rest to termios-dev.
+    if (first == NULL || strcmp(first, "diff") == 0 || strcmp(first, "dev") == 0)
         return false;
     for (size_t i = 0; i < sizeof(subcommands) / sizeof(subcommands[0]); i++) {
         if (strcmp(first, subcommands[i].name) == 0)
@@ -315,17 +320,38 @@ static bool termios_accept(void *context, const char *first) {
     return false;
 }
 
-static void install_termios_script(void) {
+static NSData *termios_script(void) {
     struct termios_dispatch_entry entries[sizeof(subcommands) / sizeof(subcommands[0])];
     size_t count = sizeof(entries) / sizeof(entries[0]);
     for (size_t i = 0; i < count; i++)
         entries[i] = (struct termios_dispatch_entry) {subcommands[i].name, subcommands[i].summary};
     size_t length = 0;
     char *script = termios_dispatch_script(entries, count, &length);
-    if (script == NULL)
-        return;
-    native_command_install_managed("/usr/local/bin/termios", script, length, true);
-    free(script);
+    return script != NULL ? [NSData dataWithBytesNoCopy:script length:length freeWhenDone:YES] : nil;
+}
+
+static void install_termios_script(void) {
+    NSData *script = termios_script();
+    if (script != nil)
+        dev_mode_install_managed("/usr/local/bin/termios", script.bytes, script.length, true);
+}
+
+static NSData *bundled_script(NSString *name) {
+    NSString *path = [NSBundle.mainBundle pathForResource:name ofType:@"sh"];
+    return path != nil ? [NSData dataWithContentsOfFile:path] : nil;
+}
+
+// The files developer mode compares with their guest copies (app/DevMode.m).
+NSData *guest_commands_managed_file(const char *path) {
+    if (strcmp(path, "/usr/local/bin/termios") == 0)
+        return termios_script();
+    if (strcmp(path, "/usr/local/share/termios/selftest.sh") == 0)
+        return bundled_script(@"termios-selftest");
+    if (strcmp(path, "/usr/local/share/termios/termux-compat.sh") == 0)
+        return bundled_script(@"termux-compat");
+    if (strcmp(path, "/usr/local/share/termios/clipboard.sh") == 0)
+        return bundled_script(@"termios-clipboard");
+    return nil;
 }
 
 // The Termux:API compatibility commands (docs/TERMUX_COMPAT.md): one shared
@@ -363,7 +389,7 @@ static void install_clipboard_commands(void) {
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script == nil)
         return;
-    native_command_install_managed("/usr/local/share/termios/clipboard.sh", script.bytes, script.length, true);
+    dev_mode_install_managed("/usr/local/share/termios/clipboard.sh", script.bytes, script.length, true);
     static const char *const system_dirs[] = {"/usr/bin", "/bin", "/usr/sbin", "/sbin"};
     for (size_t i = 0; i < sizeof(clipboard_commands) / sizeof(clipboard_commands[0]); i++) {
         char launcher[128], other[128];
@@ -390,12 +416,12 @@ static void install_guest_files(void) {
     NSString *path = [NSBundle.mainBundle pathForResource:@"termios-selftest" ofType:@"sh"];
     NSData *script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script != nil)
-        native_command_install_managed("/usr/local/share/termios/selftest.sh", script.bytes, script.length, true);
+        dev_mode_install_managed("/usr/local/share/termios/selftest.sh", script.bytes, script.length, true);
     path = [NSBundle.mainBundle pathForResource:@"termux-compat" ofType:@"sh"];
     script = path != nil ? [NSData dataWithContentsOfFile:path] : nil;
     if (script == nil)
         return;
-    native_command_install_managed("/usr/local/share/termios/termux-compat.sh", script.bytes, script.length, true);
+    dev_mode_install_managed("/usr/local/share/termios/termux-compat.sh", script.bytes, script.length, true);
     for (size_t i = 0; i < sizeof(termux_commands) / sizeof(termux_commands[0]); i++) {
         char launcher[128];
         snprintf(launcher, sizeof(launcher), "/usr/local/bin/termux-%s", termux_commands[i]);

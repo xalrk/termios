@@ -23,6 +23,7 @@
 #include "kernel/task.h"
 #define TERMINAL_GUEST_POLICY 1
 #endif
+#import "DevMode.h"
 
 extern struct tty_driver ios_pty_driver;
 
@@ -220,7 +221,18 @@ void TerminalPostGuestNotification(NSString *title, NSString *body) {
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     self.failed = YES;
+#if TERMIOS_DEV_MODE
+    if (dev_frontend_showing_guest(webView))
+        dev_frontend_failed(error.localizedDescription ?: @"the load failed");
+#endif
 }
+#if TERMIOS_DEV_MODE
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
+        decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    decisionHandler(dev_frontend_navigation_allowed(webView, action) ? WKNavigationActionPolicyAllow :
+            WKNavigationActionPolicyCancel);
+}
+#endif
 - (void)setTarget:(Terminal *)target {
     _target = target;
     NSArray<WKScriptMessage *> *queued = self.queued;
@@ -297,6 +309,9 @@ static CFAbsoluteTime spareCreated;
     [config.userContentController addUserScript:bootstrapStyleUserScript];
     for (size_t i = 0; i < sizeof(kTerminalMessageNames) / sizeof(kTerminalMessageNames[0]); i++)
         [config.userContentController addScriptMessageHandler:relay name:kTerminalMessageNames[i]];
+#if TERMIOS_DEV_MODE
+    dev_frontend_configure(config);
+#endif
     // Make the web view really big so that if a program tries to write to the terminal before it's displayed, the text probably won't wrap too badly.
     CGRect webviewSize = CGRectMake(0, 0, 10000, 10000);
     WKWebView *webView = [[CustomWebView alloc] initWithFrame:webviewSize configuration:config];
@@ -346,8 +361,66 @@ static CFAbsoluteTime spareCreated;
         _webView.navigationDelegate = self;
         relay.target = self;
         [self watchForLoad:2];
+        [self watchGuestPage];
     }
     return _webView;
+}
+
+#if TERMIOS_DEV_MODE
+// A terminal page from the guest (developer mode) that has not said it
+// loaded within a few seconds is replaced by the bundled page.
+- (void)watchGuestPage {
+    if (!dev_frontend_showing_guest(_webView))
+        return;
+    __weak Terminal *weakSelf = self;
+    WKWebView *webView = _webView;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        Terminal *terminal = weakSelf;
+        if (terminal == nil || terminal.loaded || terminal->_webView != webView || !dev_frontend_showing_guest(webView))
+            return;
+        dev_frontend_failed(@"it did not report loading within 5 seconds");
+        [terminal reloadPage];
+    });
+}
+
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
+        decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    decisionHandler(dev_frontend_navigation_allowed(webView, action) ? WKNavigationActionPolicyAllow :
+            WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self guestPageFailed:webView error:error];
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self guestPageFailed:webView error:error];
+}
+
+- (void)guestPageFailed:(WKWebView *)webView error:(NSError *)error {
+    if (webView != _webView || self.loaded || !dev_frontend_showing_guest(webView))
+        return;
+    dev_frontend_failed(error.localizedDescription ?: @"the load failed");
+    [self reloadPage];
+}
+#else
+- (void)watchGuestPage {
+}
+#endif
+
+// Loads every terminal's page again (developer mode switched pages), with
+// its recent output replayed; a spare page is dropped.
++ (void)reloadTerminalPages {
+    spareWebView = nil;
+    spareRelay = nil;
+    NSArray<Terminal *> *all;
+    @synchronized (Terminal.class) {
+        all = terminals.objectEnumerator.allObjects;
+    }
+    for (Terminal *terminal in all) {
+        if (terminal->_webView != nil)
+            [terminal reloadPage];
+    }
 }
 
 // If the page has not said it loaded within 10 seconds (its content process
@@ -366,6 +439,7 @@ static CFAbsoluteTime spareCreated;
 
 - (void)loadTerminalPage {
     [Terminal loadTerminalPageInto:_webView];
+    [self watchGuestPage];
 }
 
 + (void)loadTerminalPageInto:(WKWebView *)webView {
@@ -373,6 +447,10 @@ static CFAbsoluteTime spareCreated;
     NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"xterm-term" withExtension:@"html"];
 #else
     NSURL *xtermHtmlFile = [NSBundle.mainBundle URLForResource:@"term" withExtension:@"html"];
+#endif
+#if TERMIOS_DEV_MODE
+    if (dev_frontend_load(webView, xtermHtmlFile))
+        return;
 #endif
     // Give WebKit access to the containing bundle directory so the
     // terminal frontend can load adjacent classic scripts and assets.
@@ -384,6 +462,10 @@ static CFAbsoluteTime spareCreated;
 // page again and replay recent output into it.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     NSLog(@"terminal web content process terminated, reloading");
+    [self reloadPage];
+}
+
+- (void)reloadPage {
     self.loaded = NO;
     self.needsReplay = YES;
     self.outputGeneration++;

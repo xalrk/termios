@@ -52,6 +52,9 @@ BOOL TerminalOutputMayUse(TerminalCapability capability, NSString *detail);
 // Starts loading a terminal page before any session exists; the first
 // Terminal that needs a web view takes it.
 + (void)prewarmWebView;
+// Loads every terminal's page again, replaying recent output (developer
+// mode switching between the bundled page and one from the guest).
++ (void)reloadTerminalPages;
 @property (readonly) NSUUID *uuid;
 
 + (void)convertCommand:(NSArray<NSString *> *)command toArgs:(char *)argv limitSize:(size_t)maxSize;

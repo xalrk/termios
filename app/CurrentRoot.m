@@ -12,6 +12,7 @@
 #ifdef ISH_LINUX
 #import "LinuxInterop.h"
 #endif
+#import "DevMode.h"
 
 #if !ISH_LINUX
 static ssize_t read_file(const char *path, char *buf, size_t size) {
@@ -48,6 +49,12 @@ static ssize_t write_file(const char *path, const char *buf, size_t size) {
 // the stock Alpine minirootfs, which has no /ish directory and already lists
 // the matching repositories, so only the overlay is applied.
 void FsInitialize(void) {
+#if TERMIOS_DEV_MODE
+    // While developer mode keeps or restores edits it applies the overlay
+    // itself (app/DevMode.m).
+    if (dev_mode_boot())
+        return;
+#endif
     FsApplyOverlay();
 }
 

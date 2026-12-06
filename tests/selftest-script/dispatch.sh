@@ -169,6 +169,52 @@ else fail "an interrupted diff leaves no temporary file" "$(ls "$WORK/tmp")"; fi
 PATH=$saved_path
 rm "$WORK/bin/termios-diff"
 
+# termios dev: the app's termios-dev (a stand-in here) gets everything but
+# diff; termios dev diff compares the bundled copy it prints with the file.
+mkdir -p "$WORK/guest"
+printf 'one\ntwo\n' > "$WORK/guest/motd"
+printf 'one\n2\n' > "$WORK/guest/edited"
+cat > "$WORK/bin/termios-dev" <<'SH'
+#!/bin/sh
+[ -n "${DEV_OFF:-}" ] && { echo "termios dev: developer mode is off" >&2; exit 1; }
+case $1 in
+path) case $2 in motd|edited|gone) echo "$WORK_GUEST/$2" ;; *) echo "not a guest file" >&2; exit 2 ;; esac ;;
+bundled) printf 'one\ntwo\n' ;;
+*) printf '[%s]' "$@"; echo ;;
+esac
+SH
+chmod +x "$WORK/bin/termios-dev"
+WORK_GUEST=$WORK/guest
+export WORK_GUEST
+check "dev passes other actions to termios-dev" 0 dev status
+out_is "dev arguments arrive unchanged" "[status]"
+check "dev reset passes its files" 0 dev reset 'a b' --all
+out_is "dev reset arguments" "[reset][a b][--all]"
+check "dev diff of an unchanged file exits 0" 0 dev diff motd
+out_is "dev diff of an unchanged file prints nothing" ""
+check "dev diff of an edited file exits 1" 1 dev diff edited
+out_has "dev diff labels the bundled copy" "^--- $WORK/guest/edited (bundled)"
+out_has "dev diff labels the file" "^+++ $WORK/guest/edited"
+out_has "dev diff shows the change" '^+2$'
+check "dev diff of a deleted file exits 1" 1 dev diff gone
+out_has "dev diff of a deleted file removes every line" '^-two$'
+check "dev diff of an unknown file keeps termios-dev's status" 2 dev diff nothing
+err_has "dev diff of an unknown file says so" "not a guest file"
+check "dev diff without a file exits 2" 2 dev diff
+check "dev diff with two files exits 2" 2 dev diff motd edited
+export DEV_OFF=1
+check "dev diff while developer mode is off exits 1" 1 dev diff motd
+err_has "dev diff says developer mode is off" "developer mode is off"
+check "dev while developer mode is off keeps termios-dev's status" 1 dev status
+unset DEV_OFF
+mkdir -p "$WORK/tmp"
+TMPDIR=$WORK/tmp sh "$SCRIPT" dev diff edited > /dev/null 2>&1
+if [ -z "$(ls "$WORK/tmp")" ]; then pass "dev diff leaves no temporary file"
+else fail "dev diff leaves no temporary file" "$(ls "$WORK/tmp")"; fi
+check "help lists dev" 0 help
+out_lacks "help leaves out the termios-dev stub" "$WORK/bin/termios-dev"
+rm "$WORK/bin/termios-dev"
+
 # The self-test script from this checkout in place of the installed one.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 sed "s#/usr/local/share/termios/selftest.sh#$ROOT/app/termios-selftest.sh#" "$SCRIPT" > "$WORK/termios"

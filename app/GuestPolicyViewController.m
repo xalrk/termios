@@ -11,6 +11,7 @@
 #import "GuestConsent.h"
 #import "GuestActivity.h"
 #import "KeepAlive.h"
+#import "DevMode.h"
 
 #define SETTINGS_INERT 0.6
 
@@ -390,6 +391,7 @@ enum {
     SECTION_LISTS,
     SECTION_ACTIVITY,
     SECTION_SESSION,
+    SECTION_DEVELOPER,
     SECTION_COUNT,
 };
 
@@ -408,6 +410,8 @@ static const enum guest_capability listed_capabilities[] = {
     NSMutableData *_policy;
     UISwitch *_safeSwitch;
     UISwitch *_testSwitch;
+    UISwitch *_devSwitch;
+    UISwitch *_pageSwitch;
 }
 
 - (instancetype)init {
@@ -421,7 +425,12 @@ static const enum guest_capability listed_capabilities[] = {
     [_safeSwitch addTarget:self action:@selector(safeModeChanged) forControlEvents:UIControlEventValueChanged];
     _testSwitch = [UISwitch new];
     [_testSwitch addTarget:self action:@selector(testChanged) forControlEvents:UIControlEventValueChanged];
+    _devSwitch = [UISwitch new];
+    [_devSwitch addTarget:self action:@selector(developerModeChanged) forControlEvents:UIControlEventValueChanged];
+    _pageSwitch = [UISwitch new];
+    [_pageSwitch addTarget:self action:@selector(terminalPageChanged) forControlEvents:UIControlEventValueChanged];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(reload) name:DevModeChangedNotification object:nil];
     [center addObserver:self selector:@selector(reload) name:GuestPolicyChangedNotification object:nil];
     [center addObserver:self selector:@selector(reload) name:GuestActivityChangedNotification object:nil];
     [self reload];
@@ -454,6 +463,9 @@ static const enum guest_capability listed_capabilities[] = {
     const struct guest_policy *value = _policy.bytes;
     _safeSwitch.on = value->safe_mode;
     _testSwitch.on = guest_policy_test_requests_enabled();
+    _devSwitch.on = dev_mode_setting();
+    _pageSwitch.on = dev_mode_frontend_setting();
+    _pageSwitch.enabled = dev_mode_is_active() || _pageSwitch.on;
     [self.tableView reloadData];
 }
 
@@ -508,6 +520,34 @@ static const enum guest_capability listed_capabilities[] = {
     });
 }
 
+// Developer mode (app/DevMode.m): each switch asks for a confirmation and
+// device owner authentication to turn on; off needs nothing.
+- (void)developerModeChanged {
+    if (!_devSwitch.on) {
+        dev_mode_set(NO);
+        return;
+    }
+    confirm_and_authenticate(self, @"Turn on developer mode: Termios keeps changes to its own Linux scripts",
+            ^(BOOL success) {
+        if (success)
+            dev_mode_set(YES);
+        [self reload];
+    });
+}
+
+- (void)terminalPageChanged {
+    if (!_pageSwitch.on) {
+        dev_mode_set_frontend(NO);
+        return;
+    }
+    confirm_and_authenticate(self, @"Load the terminal page from a folder that Linux programs can change",
+            ^(BOOL success) {
+        if (success)
+            dev_mode_set_frontend(YES);
+        [self reload];
+    });
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return SECTION_COUNT;
 }
@@ -519,6 +559,7 @@ static const enum guest_capability listed_capabilities[] = {
         case SECTION_LISTS: return (NSInteger) LISTED_COUNT;
         case SECTION_ACTIVITY: return 1;
         case SECTION_SESSION: return 2;
+        case SECTION_DEVELOPER: return 3;
     }
     return 0;
 }
@@ -528,6 +569,7 @@ static const enum guest_capability listed_capabilities[] = {
         case SECTION_CAPABILITIES: return @"What Linux programs may do";
         case SECTION_LISTS: return @"Allow-lists";
         case SECTION_SESSION: return @"This session";
+        case SECTION_DEVELOPER: return @"Developer Mode";
     }
     return nil;
 }
@@ -546,6 +588,13 @@ static const enum guest_capability listed_capabilities[] = {
                     "when Termios goes to the background or after 15 minutes without use. Test requests let "
                     "termios permissions test "
                     "show a real prompt that grants nothing; they turn off when Termios quits.";
+        case SECTION_DEVELOPER:
+            return [@"For working on Termios itself. Developer mode keeps changes to the app's own Linux scripts "
+                    "instead of replacing them; turning it off restores them at the next launch. Terminal Page from "
+                    "the Guest loads the terminal from /usr/local/share/termios/terminal, which any Linux program "
+                    "can change: a page there sees everything the terminal shows and can type into it. Safe mode "
+                    "turns both off. See docs/DEVELOPER_MODE.md." stringByAppendingString:
+                    guest_policy_safe_mode() && dev_mode_setting() ? @" Safe mode is on now." : @""];
     }
     return nil;
 }
@@ -602,6 +651,20 @@ static const enum guest_capability listed_capabilities[] = {
                 cell.selectionStyle = UITableViewCellSelectionStyleNone;
             }
             break;
+        case SECTION_DEVELOPER:
+            if (row == 0) {
+                cell.textLabel.text = @"Developer Mode";
+                cell.accessoryView = _devSwitch;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            } else if (row == 1) {
+                cell.textLabel.text = @"Terminal Page from the Guest";
+                cell.accessoryView = _pageSwitch;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            } else {
+                cell.textLabel.text = @"Use the Bundled Terminal Page";
+                cell.textLabel.textColor = cell.tintColor;
+            }
+            break;
     }
     return cell;
 }
@@ -624,6 +687,12 @@ static const enum guest_capability listed_capabilities[] = {
                 guest_policy_clear_session();
                 show_message(self, @"Session Permissions Forgotten",
                         @"Linux programs will be asked again where the settings say so.");
+            }
+            break;
+        case SECTION_DEVELOPER:
+            if (indexPath.row == 2) {
+                dev_mode_use_bundled_page();
+                show_message(self, @"Bundled Terminal Page", @"Every terminal now uses the page built into Termios.");
             }
             break;
     }
