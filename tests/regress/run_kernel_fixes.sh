@@ -362,6 +362,10 @@ check regress_sock_timeout_eintr 'sock-timeout-eintr: 0 failure(s)'
 build regress_proc_vm_fields
 check regress_proc_vm_fields 'proc-vm-fields: 0 failure(s)'
 
+# pidfd_send_signal signals the process the pidfd names.
+build regress_pidfd_signal
+check regress_pidfd_signal 'pidfd-signal: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok
