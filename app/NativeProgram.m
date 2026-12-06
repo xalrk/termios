@@ -223,6 +223,15 @@ static void *reap_entry_thread(void *arg) {
 // The run has ended: the turn passes once its entry thread, which must still
 // be joinable, has been joined, or after NATIVE_JOIN_LIMIT_MS. Without a
 // joiner thread the entry thread is detached and the turn passes at once.
+//
+// Invariant: the turn is handed on (here, by native_turn_end, or by the
+// limit this sets) only after the ended run's restore_stdio has put the
+// app's descriptors 0-2 back and its null_fd is closed. The next run's
+// redirect_stdio saves descriptors 0-2 as the app's: handed on earlier, it
+// would save this run's pipe ends, and this run's restore would then put
+// the app's descriptors over the next run's pipes. Every caller of this
+// function, and native_program_main's native_turn_end, comes after that
+// restore.
 static void pass_turn_after_entry(struct native_run *run) {
     pthread_mutex_lock(&run_lock);
     native_turn_ending(&turn, run->generation, now_ms(), NATIVE_JOIN_LIMIT_MS);
@@ -1561,20 +1570,21 @@ static int run_program(struct native_program *program, const char *command,
     // the turn waits for it within a limit (pass_turn_after_entry). exit on
     // the entry thread itself is joinable; other threads of the program stay
     // behind, as they always did.
-    if (joinable) {
-        pthread_join(thread, NULL);
-    } else if (!abandoned) {
-        pass_turn_after_entry(run);
-        *still_running = true;
-    }
     if (abandoned) {
         *still_running = true;
         NSLog(@"native program %s: run cancelled by signal %d; it ends at its next write", program->name, signo);
         return 128 + (signo != 0 ? signo : SIGINT_);
     }
+    if (joinable)
+        pthread_join(thread, NULL);
     restore_stdio(saved, discard ? STREAMS_DISCARD : STREAMS_FLUSH);
     if (null_fd >= 0)
         close(null_fd);
+    // Only now may the turn pass (see pass_turn_after_entry).
+    if (!joinable) {
+        pass_turn_after_entry(run);
+        *still_running = true;
+    }
     return status & 0xff;
 }
 
