@@ -621,14 +621,13 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
 
     // setuid/setgid, unless prctl(PR_SET_NO_NEW_PRIVS) was set
     bool raise = !current->no_new_privs;
-    if (raise && (stat.mode & S_ISUID)) {
-        current->suid = current->euid;
+    if (raise && (stat.mode & S_ISUID))
         current->euid = stat.uid;
-    }
-    if (raise && (stat.mode & S_ISGID)) {
-        current->sgid = current->egid;
+    if (raise && (stat.mode & S_ISGID))
         current->egid = stat.gid;
-    }
+    // Every execve copies the effective ids to the saved ones, as on Linux.
+    current->suid = current->euid;
+    current->sgid = current->egid;
     current->fsuid = current->euid;
     current->fsgid = current->egid;
     // A new program is dumpable again, as on Linux, unless it raised its ids.

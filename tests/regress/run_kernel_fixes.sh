@@ -255,6 +255,11 @@ LANES='native guest guest-sigusr1-blocked' check regress_accept_shutdown 'accept
 build regress_long_strings
 LANES='native guest guest-fakefs' check regress_long_strings 'long-strings: 0 failure(s)'
 
+# execve copies the effective ids to the saved ones (set-ID part on the
+# fakefs only, where the guest can own files as another user).
+build regress_exec_suid
+LANES='native guest guest-fakefs' check regress_exec_suid 'exec-suid: 0 failure(s)'
+
 build regress_setfsuid
 CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 
