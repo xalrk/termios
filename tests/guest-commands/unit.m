@@ -1,8 +1,9 @@
-// Unit tests for the pure guest-command helpers (app/GuestPure.m) and the
-// Shortcuts actions' worker (app/ShortcutsRunPure.m). Built and run on a Mac
+// Unit tests for the pure guest-command helpers (app/GuestPure.m), the
+// Shortcuts actions' worker (app/ShortcutsRunPure.m) and termios sessions
+// (app/SessionsPure.m). Built and run on a Mac
 // by .github/workflows/guest-commands-tests.yml:
 //   clang -fobjc-arc -Wno-missing-field-initializers -DGUEST_ARM64=1 -Iapp -framework Foundation \
-//       app/GuestPure.m app/GuestPolicyCore.c app/ShortcutsRunPure.m tests/guest-commands/unit.m -o unit && ./unit
+//       app/GuestPure.m app/GuestPolicyCore.c app/ShortcutsRunPure.m app/SessionsPure.m tests/guest-commands/unit.m -o unit && ./unit
 
 #import <Foundation/Foundation.h>
 #include <fcntl.h>
@@ -14,6 +15,7 @@
 #import <Security/SecBase.h>
 #import "GuestPure.h"
 #import "ShortcutsRun.h"
+#import "SessionsPure.h"
 
 static int failures, checks;
 
@@ -768,6 +770,216 @@ static NSString *utf8(NSData *data) {
     return data != nil ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
 
+// --- termios sessions and its screen (app/SessionsPure.m) ---
+
+static NSData *utf8(NSString *text) {
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static NSString *code_point_string(UTF32Char c) {
+    if (c > 0xFFFF) {
+        unichar pair[2];
+        CFStringGetSurrogatePairForLongCharacter(c, pair);
+        return [NSString stringWithCharacters:pair length:2];
+    }
+    unichar one = (unichar) c;
+    return [NSString stringWithCharacters:&one length:1];
+}
+
+static void test_sessions_text(void) {
+    check([sessions_clean_text(@"agent", 64) isEqualToString:@"agent"], "sessions: plain text is kept");
+    check([sessions_clean_text(nil, 64) isEqualToString:@""] && [sessions_clean_text(@42, 64) isEqualToString:@""],
+            "sessions: anything but a string is empty");
+    check([sessions_clean_text(@"  padded \t", 64) isEqualToString:@"padded �"],
+            "sessions: a tab is made visible and spaces trimmed");
+    NSString *escape = sessions_clean_text(@"red\x1b[31mtext\x07", 64);
+    check([escape isEqualToString:@"red�[31mtext�"], "sessions: terminal escapes cannot reach the screen");
+    // Every bidirectional control, isolate and mark becomes visible.
+    UTF32Char hidden[] = {0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200E, 0x200F,
+            0x061C, 0x200B, 0x2060, 0xFEFF, 0x00AD, 0x2028, 0x2029, 0x0085, 0xE0041, 0x0000};
+    bool all = true;
+    for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
+        NSString *text = [NSString stringWithFormat:@"a%@b", code_point_string(hidden[i])];
+        NSString *clean = sessions_clean_text(text, 64);
+        if (![clean isEqualToString:@"a�b"] || !sessions_text_has_hidden(text)) {
+            printf("  not replaced: U+%04X\n", (unsigned) hidden[i]);
+            all = false;
+        }
+    }
+    check(all, "sessions: bidirectional controls, zero-width characters and separators become U+FFFD");
+    // A right-to-left override cannot make "stop" read as something else.
+    NSString *spoof = [NSString stringWithFormat:@"%@pots", code_point_string(0x202E)];
+    check([sessions_clean_text(spoof, 64) isEqualToString:@"�pots"], "sessions: an override is shown, not obeyed");
+    check(!sessions_text_has_hidden(@"Ünïcödé 日本語 עברית"), "sessions: ordinary letters of any script are kept");
+    NSString *family = [NSString stringWithFormat:@"\U0001F469%C\U0001F4BB", (unichar) 0x200D];
+    check([sessions_clean_text(family, 64) isEqualToString:family], "sessions: a joiner inside an emoji sequence stays");
+    check([sessions_clean_text([NSString stringWithFormat:@"a%Cb", (unichar) 0x200D], 64) isEqualToString:@"a�b"], "sessions: a joiner between letters is shown");
+    check([sessions_clean_text(@"abcdefghij", 5) isEqualToString:@"abcd…"], "sessions: long text is cut with an ellipsis");
+    check([sessions_clean_path(@"/root/projects/termios", 10) isEqualToString:@"…s/termios"],
+            "sessions: a long path keeps its end");
+    NSString *flags = @"\U0001F1EB\U0001F1F7\U0001F1E9\U0001F1EA\U0001F1EE\U0001F1F9";
+    NSString *cut = sessions_clean_text(flags, 2);
+    check([cut isEqualToString:@"\U0001F1EB\U0001F1F7…"], "sessions: cutting never splits a composed character");
+    NSMutableString *huge = [NSMutableString string];
+    for (int i = 0; i < 100000; i++)
+        [huge appendString:@"x"];
+    check(sessions_clean_text(huge, 80).length == 80, "sessions: a huge text is cut to its limit");
+    NSString *isolated = sessions_isolate(@"abc");
+    check(isolated.length == 5 && [isolated characterAtIndex:0] == 0x2068 && [isolated characterAtIndex:4] == 0x2069,
+            "sessions: guest text in a sentence is isolated");
+}
+
+static void test_sessions_names(void) {
+    check(sessions_valid_keep_name(@"agent") && sessions_valid_keep_name(@"my-agent_2"), "sessions: keep names");
+    bool none = true;
+    for (NSString *name in @[@"", @"-x", @"_x", @"a b", @"a;b", @"a'b", @"a\nb", @"a/b", @"$(x)", @"a.b",
+            [@"" stringByPaddingToLength:65 withString:@"a" startingAtIndex:0], @"ägent"])
+        none = none && !sessions_valid_keep_name(name);
+    check(none && !sessions_valid_keep_name(@3), "sessions: a keep name that could reach a shell is refused");
+    check(sessions_valid_job_id(@"app-20261205T031500Z-0a1b2c3d") && sessions_valid_job_id(@"nightly.20261205T000000Z"),
+            "sessions: job IDs");
+    check(!sessions_valid_job_id(@".hidden") && !sessions_valid_job_id(@"a b") && !sessions_valid_job_id(@"a/b") &&
+            !sessions_valid_job_id(@"-x") && !sessions_valid_job_id(nil), "sessions: other job IDs are refused");
+}
+
+static void test_sessions_sources(void) {
+    NSString *problem = nil;
+    NSData *input = utf8(@"termios-sessions-sources/1\nkeep 0 19 13\n[{\"name\":\"agent\"}]\nkeep warning\n"
+            "jobs timeout 0 0\n");
+    NSDictionary *sources = sessions_parse_sources(input, &problem);
+    check(sources != nil && [sources[@"keep"][@"status"] isEqual:@"0"] &&
+            [sources[@"keep"][@"output"] isEqual:utf8(@"[{\"name\":\"agent\"}]\n")] &&
+            [sources[@"keep"][@"error"] isEqual:utf8(@"keep warning\n")] &&
+            [sources[@"jobs"][@"status"] isEqual:@"timeout"], "sessions: sources are read from their frames");
+    check(sessions_parse_sources(utf8(@"termios-sessions-sources/1\n"), &problem).count == 0,
+            "sessions: no sources at all is fine");
+    NSArray *broken = @[@"", @"other/1\n", @"termios-sessions-sources/1\nkeep 0 50 0\n[]",
+            @"termios-sessions-sources/1\nkeep 0 2 0\n[]keep 0 2 0\n[]", @"termios-sessions-sources/1\nkeep x 2 0\n[]",
+            @"termios-sessions-sources/1\nKEEP 0 2 0\n[]", @"termios-sessions-sources/1\nkeep 0 -2 0\n[]",
+            @"termios-sessions-sources/1\nkeep 0 2\n[]", @"termios-sessions-sources/1\nkeep 0 99999999 0\n",
+            @"termios-sessions-sources/1\nkeep 0 2 0"];
+    bool refused = true;
+    for (NSString *text in broken) {
+        problem = nil;
+        if (sessions_parse_sources(utf8(text), &problem) != nil || problem.length == 0) {
+            printf("  accepted: %s\n", text.UTF8String);
+            refused = false;
+        }
+    }
+    check(refused, "sessions: broken framing is refused with a reason");
+}
+
+static NSDictionary *frame(NSString *status, NSString *output, NSString *error) {
+    return @{@"status": status, @"output": utf8(output), @"error": utf8(error)};
+}
+
+static void test_sessions_rows(void) {
+    NSString *problem = nil;
+    NSString *keep = @"[\n{\"name\":\"agent\",\"state\":\"alive\",\"warm\":true,\"attached\":false,\"readable\":true,"
+            "\"last_seen\":1764537600,\"last_output\":1764537700,\"directory\":\"/root/p\\u202eq\","
+            "\"command\":\"'my-agent'\",\"resume\":\"my-agent --continue\"},\n"
+            "{\"name\":\"rm -rf /\",\"state\":\"alive\"},\n"
+            "{\"name\":\"other\",\"state\":\"exploded\",\"warm\":\"yes\",\"last_seen\":-5,\"directory\":7},\n"
+            "\"not an object\"\n]";
+    NSArray *rows = sessions_kept_rows(utf8(keep), &problem);
+    check(rows.count == 2, "sessions: kept rows with a bad name are left out");
+    NSDictionary *agent = rows.firstObject;
+    check([agent[@"name"] isEqual:@"agent"] && [agent[@"state"] isEqual:@"alive"] && [agent[@"warm"] boolValue] &&
+            [agent[@"attached"] isEqual:@NO] && [agent[@"last_output"] isEqual:@1764537700] &&
+            [agent[@"directory"] isEqual:@"/root/p�q"] && [agent[@"resume"] isEqual:@"my-agent --continue"],
+            "sessions: a kept row is read and cleaned");
+    NSDictionary *other = rows.lastObject;
+    check([other[@"state"] isEqual:@"unknown"] && [other[@"warm"] isEqual:@NO] && other[@"last_seen"] == nil &&
+            [other[@"directory"] isEqual:@""], "sessions: wrong types in a kept row become safe values");
+    check(sessions_kept_rows(utf8(@"{\"name\":\"x\"}"), &problem) == nil && problem.length > 0,
+            "sessions: a kept list that is not an array is refused");
+    check(sessions_kept_rows(utf8(@"nonsense"), &problem) == nil, "sessions: output that is not JSON is refused");
+    NSMutableString *deep = [NSMutableString string];
+    for (int i = 0; i < 5000; i++)
+        [deep appendString:@"["];
+    check(sessions_kept_rows(utf8(deep), &problem) == nil, "sessions: deep nesting is refused before parsing");
+    NSMutableData *invalid = [utf8(@"[{\"name\":\"x\",\"state\":\"alive\",\"directory\":\"/a") mutableCopy];
+    [invalid appendBytes:"\xff\xfe" length:2];
+    [invalid appendData:utf8(@"b\"}]")];
+    rows = sessions_kept_rows(invalid, &problem);
+    check(rows.count == 1 && [rows[0][@"directory"] isEqual:@"/a��b"],
+            "sessions: invalid UTF-8 in a directory is replaced, not fatal");
+    NSString *jobs = @"[{\"id\":\"app-1\",\"state\":\"running\",\"label\":\"nightly\\u001b[2J build\","
+            "\"command\":\"template nightly\",\"started\":\"2026-12-05T03:15:00Z\",\"cancel_requested\":false},"
+            "{\"id\":\"../escape\",\"state\":\"queued\"}]";
+    rows = sessions_job_rows(utf8(jobs), &problem);
+    check(rows.count == 1 && [rows[0][@"label"] isEqual:@"nightly�[2J build"] &&
+            [rows[0][@"started"] isEqual:@"2026-12-05T03:15:00Z"], "sessions: job rows are read, checked and cleaned");
+    NSArray *busy = sessions_busy_rows(@[@{@"id": @3, @"label": @"make", @"seconds": @12, @"pid": @40},
+            @{@"label": @"no id"}, @"junk"]);
+    check(busy.count == 1 && [busy[0][@"seconds"] isEqual:@12], "sessions: busy rows are checked");
+    NSArray *sessions = sessions_session_rows(@[@{@"id": @1, @"title": @"vim\x1b]0;evil\x07", @"program": @"vim",
+            @"directory": @"/root", @"idle_seconds": @3.7, @"state": @"running", @"active": @YES}]);
+    check(sessions.count == 1 && [sessions[0][@"title"] isEqual:@"vim�]0;evil�"] &&
+            [sessions[0][@"idle_seconds"] isEqual:@3], "sessions: session rows are cleaned");
+
+    NSArray *out = nil;
+    NSDictionary *state = sessions_source_result(@"keep", frame(@"timeout", @"", @""), &out);
+    check([state[@"state"] isEqual:@"timeout"] && out.count == 0, "sessions: a source that timed out says so");
+    state = sessions_source_result(@"keep", frame(@"127", @"", @"sh: termios-keep: not found\n"), &out);
+    check([state[@"state"] isEqual:@"missing"] && [state[@"detail"] isEqual:@"sh: termios-keep: not found"],
+            "sessions: a missing source names the problem");
+    state = sessions_source_result(@"jobs", frame(@"3", @"", @"warning\ntermios job: no spool\n\n"), &out);
+    check([state[@"state"] isEqual:@"failed"] && [state[@"detail"] isEqual:@"termios job: no spool"],
+            "sessions: a failing source gives its last message");
+    state = sessions_source_result(@"jobs", frame(@"0", @"garbage", @""), &out);
+    check([state[@"state"] isEqual:@"invalid"], "sessions: a source with bad output is invalid");
+    state = sessions_source_result(@"jobs", nil, &out);
+    check([state[@"state"] isEqual:@"absent"], "sessions: a source not asked is absent");
+}
+
+static void test_sessions_report(void) {
+    NSDictionary *sources = @{
+        @"keep": frame(@"0", @"[{\"name\":\"agent\",\"state\":\"alive\",\"attached\":true,\"last_output\":1000,"
+                "\"directory\":\"/root/p\",\"command\":\"'a'\"}]", @""),
+        @"jobs": frame(@"timeout", @"", @""),
+    };
+    NSDictionary *report = sessions_report(@[@{@"id": @2, @"title": @"Shell 2", @"program": @"ash",
+            @"directory": @"/root", @"idle_seconds": @75}], @[@{@"id": @1, @"label": @"make", @"seconds": @30}],
+            sources, 1060.4);
+    check([report[@"format"] isEqual:@"termios-sessions/1"] && [report[@"time"] isEqual:@1060] &&
+            [report[@"kept"] count] == 1 && [report[@"jobs"] count] == 0 &&
+            [report[@"sources"][@"jobs"][@"state"] isEqual:@"timeout"], "sessions: the report");
+    check([NSJSONSerialization isValidJSONObject:report], "sessions: the report is valid JSON");
+    NSData *json = [NSJSONSerialization dataWithJSONObject:report options:0 error:nil];
+    NSString *problem = nil;
+    NSDictionary *back = sessions_parse_report(json, &problem);
+    check([back isEqual:report], "sessions: a report reads back the same");
+    NSMutableDictionary *forged = [report mutableCopy];
+    forged[@"kept"] = @[@{@"name": @"x; rm -rf /", @"state": @"alive"}, @{@"name": @"ok", @"state": @"alive",
+            @"directory": [@"/" stringByAppendingString:code_point_string(0x202E)]}];
+    back = sessions_parse_report([NSJSONSerialization dataWithJSONObject:forged options:0 error:nil], &problem);
+    check([back[@"kept"] count] == 1 && [back[@"kept"][0][@"directory"] isEqual:@"/�"],
+            "sessions: a forged report is checked again");
+    check(sessions_parse_report(utf8(@"{\"format\":\"other\"}"), &problem) == nil,
+            "sessions: another format is refused");
+    NSString *table = sessions_table(report);
+    check([table containsString:@"SESSIONS"] && [table containsString:@"Shell 2"] && [table containsString:@"1 min"] &&
+            [table containsString:@"agent"] && [table containsString:@"yes"] &&
+            [table containsString:@"termios-job did not answer in time"] && [table containsString:@"make"],
+            "sessions: the table");
+    check(![table containsString:@"\x1b"], "sessions: the table has no escapes");
+    check([sessions_age_text(3) isEqual:@"now"] && [sessions_age_text(42) isEqual:@"42 s"] &&
+            [sessions_age_text(300) isEqual:@"5 min"] && [sessions_age_text(7200) isEqual:@"2 h"] &&
+            [sessions_age_text(3 * 86400) isEqual:@"3 d"] && [sessions_age_text(-1) isEqual:@"-"], "sessions: ages");
+}
+
+static void test_sessions_lines(void) {
+    NSArray *lines = sessions_last_lines(@"one\n\x1b[32mtwo\x1b[0m\r\nthree\tfour\nprogress 10%\rprogress 100%\n\n\n",
+            3, 200);
+    check([lines isEqual:@[@"two", @"three    four", @"progress 100%"]],
+            "sessions: last output lines without colours, tabs or redrawn parts");
+    check([sessions_last_lines(@"a\nb\nc", 10, 200) isEqual:@[@"a", @"b", @"c"]], "sessions: fewer lines than asked");
+    check([sessions_last_lines(@"\x1b]0;title\x07shown", 1, 200) isEqual:@[@"shown"]],
+            "sessions: a title sequence is removed");
+    check([sessions_last_lines(@"abcdef", 1, 4)[0] isEqual:@"abc…"], "sessions: long lines are cut");
+}
+
 static void test_diff_page(void) {
     // e2 82 is one maximal subpart (one U+FFFD); ed a0 80 is three (ed cannot
     // start a surrogate); f0 9f 99 82 is a valid emoji.
@@ -1180,6 +1392,12 @@ int main(void) {
         test_image_queue();
         test_read_stream();
         test_fault_log();
+        test_sessions_text();
+        test_sessions_names();
+        test_sessions_sources();
+        test_sessions_rows();
+        test_sessions_report();
+        test_sessions_lines();
     }
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
