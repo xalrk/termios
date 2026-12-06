@@ -524,6 +524,27 @@ static void test_activity(void) {
     CHECK(entries.count == GUEST_ACTIVITY_LIMIT + 1);
     CHECK([entries.lastObject.capability isEqualToString:@"Location data"]);
     CHECK([entries[0].capability isEqualToString:@"Photos"] && entries[0].allowed);
+    // A flood of refusals made without asking cannot push the user's answers
+    // out, whether they allowed or denied.
+    guest_activity_clear();
+    guest_activity_record(@"Camera", @"", @"allowed once by the user", @"p", YES);
+    guest_activity_record(@"Microphone", @"", @"denied by the user", @"p", NO);
+    usleep(2000);
+    for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 50; i++)
+        guest_activity_record(@"Location data", @"", @"denied: turned off", @"p", NO);
+    entries = guest_activity_entries();
+    CHECK(entries.count == GUEST_ACTIVITY_LIMIT + 2);
+    CHECK([entries[entries.count - 2].capability isEqualToString:@"Microphone"]);
+    CHECK([entries.lastObject.capability isEqualToString:@"Camera"] && entries.lastObject.allowed);
+    // Through the broker: an Off capability refused in a loop leaves a
+    // prompt's answer in place.
+    guest_activity_clear();
+    guest_activity_record(@"Shortcuts", @"x", @"denied for now by the user", @"p", NO);
+    usleep(2000);
+    for (int i = 0; i < GUEST_ACTIVITY_LIMIT + 10; i++)
+        ask(GUEST_CAP_LOCATION, "");
+    entries = guest_activity_entries();
+    CHECK([entries.lastObject.capability isEqualToString:@"Shortcuts"]);
     // Guest text in the log is escaped.
     CHECK([guest_activity_escape(@"a\u202Eb\nc") rangeOfString:@"\u202E"].location == NSNotFound);
 }

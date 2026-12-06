@@ -438,9 +438,11 @@ Safe mode is deliberately absent from the Settings app, whose values live in
 ## Activity and the indicator
 
 The broker records requests with time, capability, target, decision and the
-requesting process: the latest 200 denials and answers to prompts, and apart
-from them the latest 200 routine allowed requests, so a flood of allowed
-requests cannot push a denial out. Allowed `info` and `haptic` requests are
+requesting process, in three lists of up to 200 entries each: the user's
+answers to prompts (and files the user sent to Termios), refusals made without
+asking, and routine allowed requests. A flood of one kind cannot push another
+out: a program that sets off refusals in a loop, cheap with a capability set to
+Off, does not hide the user's answers. Allowed `info` and `haptic` requests are
 not recorded. Settings, Permissions, Activity lists them. Allowed requests that reach outside Termios flash a short strip at the
 top of the screen, outside the terminal; tapping it opens the activity list.
 Other code shows the same strip with `guest_activity_flash()`.

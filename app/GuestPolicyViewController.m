@@ -366,8 +366,9 @@ static NSString *key_prompt(enum guest_capability capability) {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return [NSString stringWithFormat:@"The latest %d requests since Termios started, newest first. Process "
-            "names are given by the programs themselves.", GUEST_ACTIVITY_LIMIT];
+    return [NSString stringWithFormat:@"Since Termios started, newest first: up to %d of your answers, %d refusals "
+            "made without asking and %d allowed requests, each kept apart. Process names are given by the programs "
+            "themselves.", GUEST_ACTIVITY_LIMIT, GUEST_ACTIVITY_LIMIT, GUEST_ACTIVITY_LIMIT];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
