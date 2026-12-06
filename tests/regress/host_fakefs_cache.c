@@ -11,6 +11,9 @@
 //      one hard link while a reader reads it through the other; the reader
 //      must never see a value older than the last change whose section had
 //      ended. Run on one connection and across two.
+//   4. snapshot: once a section of one connection misses the cache, it reads
+//      what another connection committed after the section began, also
+//      where its cache held an older answer.
 // With "bench" as the first argument it also times cached and uncached reads.
 #include <pthread.h>
 #include <sched.h>
@@ -304,6 +307,51 @@ static void test_connections(const char *base, long steps) {
     conn_close(&oracle);
 }
 
+// A section of connection a reads from the cache, connection b commits, and
+// a's next read misses: from that miss on, the section reads b's commit
+// everywhere, also where the cache held the older answer.
+static void test_snapshot(const char *base) {
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/snapshot", base);
+    make_fs(dir);
+    struct conn a, b;
+    conn_open(&a, dir, true);
+    conn_open(&b, dir, true);
+    struct ish_stat s = {.mode = S_IFREG | 01, .uid = 0, .gid = 0, .rdev = 0};
+    db_begin_write(&b.db);
+    inode_t p = path_create(&b.db, "/p", &s);
+    inode_t q = path_create(&b.db, "/q", &s);
+    db_commit(&b.db);
+    struct ish_stat out;
+    for (int i = 0; i < 2; i++) { // a caches /p only
+        db_begin_read(&a.db);
+        path_read_stat(&a.db, "/p", &out, NULL);
+        db_commit(&a.db);
+    }
+
+    db_begin_read(&a.db);
+    s.mode = S_IFREG | 02;
+    db_begin_write(&b.db);
+    inode_write_stat(&b.db, p, &s);
+    inode_write_stat(&b.db, q, &s);
+    db_commit(&b.db);
+    bool p_first = path_read_stat(&a.db, "/p", &out, NULL);
+    unsigned p_mode_first = out.mode & 07777;
+    bool q_ok = path_read_stat(&a.db, "/q", &out, NULL); // a miss
+    unsigned q_mode = out.mode & 07777;
+    bool p_again = path_read_stat(&a.db, "/p", &out, NULL);
+    unsigned p_mode_again = out.mode & 07777;
+    db_commit(&a.db);
+    printf("snapshot: /p %o, then /q %o, then /p %o\n", p_first ? p_mode_first : 0, q_ok ? q_mode : 0,
+            p_again ? p_mode_again : 0);
+    if (!p_first || !q_ok || !p_again)
+        FAIL("snapshot: a read failed");
+    else if (q_mode != 02 || p_mode_again != q_mode)
+        FAIL("snapshot: one section read /q at mode %o and then /p at mode %o", q_mode, p_mode_again);
+    conn_close(&a);
+    conn_close(&b);
+}
+
 struct race {
     struct fakefs_db *writer, *reader;
     inode_t inode;
@@ -436,6 +484,7 @@ int main(int argc, char **argv) {
         bench(base);
     test_differential(base, scale);
     test_connections(base, scale / 2);
+    test_snapshot(base);
     test_threads(base, false, scale);
     test_threads(base, true, scale / 4);
     char cmd[600];
