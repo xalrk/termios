@@ -1,0 +1,248 @@
+name: Translation cache
+
+# Measures and checks the translation cache shared across guest processes
+# (asbestos/shared-cache.c) on an AArch64 Linux runner, with the profile guest
+# of tests/profile:
+#   census  how much translation repeats between processes: each workload
+#           with the cache off (wall time), then once in census mode
+#   timing  cache off against cache on, same binary, alternating runs
+#   verify  regression targets and the workloads in verify mode: every reused
+#           block is compared word for word with a fresh translation and the
+#           emulator aborts on a difference
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: Comma-separated jobs (census, timing, verify)
+        required: false
+        default: census
+      only:
+        description: Workloads for census and timing (empty uses the defaults)
+        required: false
+        default: ''
+      reps:
+        description: Cache-off runs per workload (census) or alternating pairs (timing)
+        required: false
+        default: '3'
+  push:
+    branches:
+      - work/translation-cache
+    paths:
+      - '.github/workflows/translation-cache.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translation-cache-${{ github.ref }}-${{ inputs.jobs }}-${{ inputs.only }}
+  cancel-in-progress: true
+
+env:
+  CC: clang
+  # Same pins as linux-profile.yml (tests/profile/prepare-guest.sh).
+  APK_PACKAGES: >-
+    nodejs=24.22.3-r0 git=2.54.1-r0 ripgrep=15.1.0-r0 curl=8.23.0-r0 pigz=2.8-r1 zstd=1.6.0-r1
+  BUNDLE_MIB: '20'
+  OUT: ${{ github.workspace }}/cache-out
+  JOBS: ${{ inputs.jobs || 'census' }}
+  REPS: ${{ inputs.reps || '3' }}
+  CENSUS_ONLY: >-
+    agent-sh-true,agent-coreutils,fork-exec,agent-git,git-status,agent-rg-files,agent-bun-eval,startup-bun-eval,agent-node-eval
+  TIMING_ONLY: >-
+    agent-sh-true,agent-coreutils,fork-exec,agent-git,git-status,agent-rg-files,agent-bun-eval,agent-node-eval,meta-compute,cpu-bun-jit,threads-bun,threads-node,cpu-node-jitless
+
+jobs:
+  census:
+    if: contains(inputs.jobs || 'census', 'census')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils musl-tools
+
+      - name: Build
+        run: |
+          meson setup build -Dguest_arch=arm64 --buildtype=release
+          ninja -C build
+          mkdir -p "$OUT"
+          { echo "commit: $GITHUB_SHA"; lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1; nproc; } | tee "$OUT/host.txt"
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Census
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py census --ish build/ish --fakefs "$RUNNER_TEMP/guest/fakefs" \
+            --out "$OUT" --reps "$REPS" --only "${ONLY:-$CENSUS_ONLY}"
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Translation census"; echo; cat "$OUT/host.txt" 2>/dev/null; echo;
+            cat "$OUT/census.md" 2>/dev/null; echo; echo '```';
+            grep -h '^ARM64_SHARED_CACHE' "$OUT"/census-*.log 2>/dev/null | grep -v ' mode=off' | head -60; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: translation-census
+          path: cache-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  timing:
+    if: contains(inputs.jobs || 'census', 'timing')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils musl-tools
+
+      - name: Build
+        run: |
+          meson setup build -Dguest_arch=arm64 --buildtype=release
+          ninja -C build
+          mkdir -p "$OUT"
+          { echo "commit: $GITHUB_SHA"; lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1; nproc; } | tee "$OUT/host.txt"
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Cache off against on
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          python3 -I tests/profile/profile.py envab --ish build/ish --fakefs "$RUNNER_TEMP/guest/fakefs" \
+            --out "$OUT" --reps "$REPS" --only "${ONLY:-$TIMING_ONLY}" \
+            --env-a ISH_ARM64_SHARED_CACHE=0 --env-b ISH_ARM64_SHARED_CACHE=1
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Translation cache timing"; echo; cat "$OUT/host.txt" 2>/dev/null; echo;
+            cat "$OUT/envab.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: translation-timing
+          path: cache-out
+          if-no-files-found: warn
+          retention-days: 30
+
+  verify:
+    if: contains(inputs.jobs || 'census', 'verify')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      ISH_ARM64_SHARED_CACHE: verify
+      ISH_ARM64_SHARED_CACHE_STATS: '1'
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install host packages
+        run: |
+          git submodule update --init --recursive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang make meson ninja-build pkg-config file unzip xz-utils \
+            libsqlite3-dev libarchive-dev python3 binutils musl-tools
+
+      - name: Build
+        run: |
+          make build-arm64-linux
+          mkdir -p "$OUT"
+
+      - name: Prepare guest
+        run: bash tests/profile/prepare-guest.sh build-arm64-linux/tools/fakefsify "$RUNNER_TEMP/guest" "$GITHUB_WORKSPACE"
+
+      - name: Workloads in verify mode
+        run: |
+          status=0
+          for w in ${CENSUS_ONLY//,/ } cpu-bun-jit threads-bun threads-node; do
+            cmd=$(python3 -I -c 'import importlib.util as u, sys
+          s = u.spec_from_file_location("wl", "tests/profile/profile.py"); m = u.module_from_spec(s); s.loader.exec_module(m)
+          print({w[0]: w[2] for w in m.ALL_WORKLOADS}[sys.argv[1]])' "$w")
+            if timeout -k 10 900 build-arm64-linux/ish -f "$RUNNER_TEMP/guest/fakefs" /bin/sh -c \
+                "export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root; cd /bench && { $cmd; }; echo __STATUS:\$?" \
+                >"$OUT/verify-$w.log" 2>&1 && grep -q '__STATUS:0' "$OUT/verify-$w.log" &&
+                ! grep -q 'ARM64_SHARED_CACHE verify:' "$OUT/verify-$w.log"; then
+              r=ok
+            else
+              r=FAILED; status=1
+            fi
+            echo "$w: $r $(grep -h '^ARM64_SHARED_CACHE mode' "$OUT/verify-$w.log" | tail -1)" | tee -a "$OUT/verify.txt"
+          done
+          exit $status
+
+      - name: Regression targets in verify mode
+        if: ${{ !cancelled() }}
+        run: |
+          # The guest's static fixtures with native oracles, the code-patch
+          # (self-modifying code) tests and the interpreter's own fixtures.
+          cp -a "$RUNNER_TEMP/guest/fakefs" "$RUNNER_TEMP/regress-fakefs"
+          cat > "$RUNNER_TEMP/targets.txt" <<EOF
+          test-arm64-code-patch 900
+          test-arm64-upstream 900
+          test-arm64-internal-continue-fixtures 600 HOST_CC=clang
+          test-arm64-load64-fault-pc 300
+          test-arm64-poke-stress 300
+          test-arm64-fcvt-vector 300
+          test-arm64-proc-mem-seek 300
+          test-arm64-scalar-saturation 600
+          test-arm64-block-hash 300
+          test-arm64-proc-exit-race 600
+          test-arm64-memory-policy 300
+          test-arm64-gzip 600
+          test-arm64-anon-commit 1200
+          EOF
+          sed -i 's/^ *//' "$RUNNER_TEMP/targets.txt"
+          KNOWN_FAILURES="test-arm64-scalar-saturation" bash tests/linux-ci/run-targets.sh "$RUNNER_TEMP/targets.txt" "$OUT/targets" \
+            DEBIAN_ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" ROOTFS_DIR="$RUNNER_TEMP/regress-fakefs" REPORT_DIR="$OUT/make"
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Translation cache verify mode"; echo; echo '```'; cat "$OUT/verify.txt" 2>/dev/null; echo '```';
+            cat "$OUT/targets/summary.md" 2>/dev/null; echo; echo '```';
+            grep -rh 'ARM64_SHARED_CACHE verify\|ARM64_SHARED_CACHE difference' "$OUT" 2>/dev/null | head -20; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: translation-verify
+          path: cache-out
+          if-no-files-found: warn
+          retention-days: 30
