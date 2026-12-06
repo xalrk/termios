@@ -158,7 +158,10 @@ have passed since the last one it handled, `catch_up` decides what happens:
 | `all` | Run once per missed slot, at most `max_catch_up` times (default 10). |
 
 Missed slots are counted in the schedule state. A slot whose previous run is
-still waiting or running is skipped and counted as missed. Each run is an
+still waiting or running is skipped and counted as missed. After more than
+three days away, `once` and `skip` count the missed `cron` slots of all but the
+last two days per day from the expression, without adjusting for
+daylight-saving changes. Each run is an
 ordinary job with ID `NAME.YYYYMMDDTHHMMSSZ` and idempotency key
 `schedule:NAME:YYYYMMDDTHHMMSSZ`, so two daemons cannot both create it.
 
@@ -171,6 +174,10 @@ minute afterwards the daemon tries to take that lock for every job in
 and the job was interrupted. Leftover processes of the job's process group are
 killed (their process start time is checked first, so a reused process ID is
 left alone), and the job is retried or failed according to `on_interrupt`.
+The owner record also holds the app's launch ID (`app_launch_id`). When it
+differs from the current one, or is missing while the current one is known,
+the job ran before the app was relaunched: its processes ended with that
+launch, so nothing is killed.
 Interrupted runs are counted separately from failures and limited by
 `max_interrupts` (default 3).
 
@@ -266,7 +273,7 @@ background launches included; idle, it costs almost no processor time (see
 | `origin` | text, 200 bytes, no control characters | Who asked for the job. Logged; never trusted. |
 | `source` | `guest` or `app` | `app` marks a job written by the Termios app (see [App-side contract](#app-side-contract)). |
 | `notify` | `never`, `failure`, `success`, `always` | When to post a notification through `termios notify`; default `never`. A job refused on arrival, such as one from the app naming a template that does not exist, counts as a failure, and its notification gives the reason. The notification names the job by its `label`, else its template, else its ID. |
-| `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. |
+| `keepalive` | boolean | Run the job under `termios-busy run` when available, so the app stays awake while it runs; default `true`. The wrapper is a shell script, which reports a command killed by signal N as exit status 128 + N, so for wrapped jobs a status from 129 to 192 is recorded as that signal. |
 | `idempotency_key` | `[A-Za-z0-9][A-Za-z0-9._:@+=,-]{0,127}` | A second job with the same key within `idempotency_window` (24 hours) is not run: `termios job add` prints the first job's ID, and a dropped file is recorded as `duplicate`. |
 | `limits` | `cpu`, `as`, `data`, `stack`, `fsize`, `nofile`, `nproc`, `core` | Soft resource limits, set with `setrlimit`. |
 | `nice` | 0 to 19 | Scheduling priority. |
@@ -409,9 +416,10 @@ validates the file.
 | `kill_leftovers` | `yes` | Stop processes a job left behind in its process group. |
 | `notify` | `auto` | `auto` uses `termios notify` when it answers `-h`; `off` never notifies. |
 | `notify_per_hour` | 30 | Notifications posted per hour at most. |
-| `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. |
+| `busy`, `busy_wrapper` | `auto`, `termios-busy run --label {label} --no-notify --` | The keep-alive wrapper, used when its program answers `-h` with status 0. A helper that does not answer `-h` within 5 seconds at start-up is asked again a minute later, up to five times. |
 | `app_gap_log` | `/run/termios/gaps.log` | The app's suspension log, read when present. |
-| `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
+| `app_launch_id` | `/run/termios/launch-id` | The app's per-launch ID, stored with each running job; leftover processes are killed only within the same launch. |
+| `pointer_file` | `~/.termios/jobd.json` | Where the daemon announces its spool to the app; empty to disable. A clean stop keeps the file and adds `stopped`. Its directory must belong to the daemon's user and be closed to writes by others (it is created with mode 0700); the file has mode 0600. `/run/termios` is the app's read-only directory and cannot hold it. |
 | `path` | `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` | `PATH` for jobs and for finding programs. |
 | `spool`, `templates` | `~/.termios/spool`, `~/.termios/jobs.d` | Locations. |
 
@@ -427,10 +435,15 @@ behind the permission "Allow Shortcuts to queue jobs".
 
 1. Read `/root/.termios/jobd.json` (for sessions that run as another user,
    `.termios/jobd.json` in that user's home) through the guest filesystem. When
-   it parses, has `"format": "termios-jobd-status/1"` and its `pid` is a live
-   guest process whose command line contains `termios-jobd` (the file outlives
-   a daemon that was killed, and process IDs are reused after the app
-   restarts), use its `spool`, `wake` and `uid`.
+   it parses, has `"format": "termios-jobd-status/1"` and its `spool` is a
+   directory owned by its `uid`, use its `spool`, `wake` and `uid`. The daemon
+   runs only when its `pid` is a live guest process whose command line
+   contains `termios-jobd`: the file outlives a daemon that was killed (a clean
+   stop adds `stopped` with the time), and process IDs are reused after the app
+   restarts. Otherwise the job waits in that spool until the daemon starts.
+   When the session user is not root, the file must be a regular file of that
+   user and its `uid` that user's; the app writes with root's rights and never
+   follows such a user into another user's directory.
 2. Otherwise use `/root/.termios/spool` with uid 0. If that directory does not
    exist, the app may create it and its `incoming` directory with mode 0700 and
    owner uid 0; the job then waits until the daemon first starts.
@@ -529,13 +542,22 @@ optional idempotency key, and Notify (never, on failure or always). It:
    `~/.termios/spool/incoming` when it is missing;
 4. writes `incoming/.app-ID.tmp` with mode 0600, owned by the spool's user,
    renames it to `incoming/ID.job`, and writes one byte to `wake`;
-5. returns the job ID, and says whether the job waits because no daemon runs.
+5. returns the job ID, and says whether the job waits because no daemon runs;
+6. records the job ID, the template name and the input's length in the app's
+   own event log (`events.log` under `/run/termios`), which guest programs can
+   read and cannot change, unlike the spool's `audit.log`.
 
 The job has `"source": "app"` and `"origin": "intent:Queue Job"`; it never has
 `argv`, `script` or `cwd`. Under the default `app_jobs = templates` the daemon
 runs it only when `~/.termios/jobs.d/NAME.json` exists, and otherwise records
 it as `rejected`. The action does not wait for the job: `termios job status ID`
 in the guest, or a notification when Notify asks for one, gives the outcome.
+
+A template decides what its input can do. One that runs the input through a
+shell, such as `sh -c "$(cat)"`, lets every shortcut that can use Queue Job run
+any command as the spool's user; such a template turns the permission into
+Allow Shortcuts to run commands. Templates that treat the input as data (a
+file name to look up, text to append) keep it narrow.
 
 ### Marking the origin
 
@@ -565,7 +587,7 @@ confusion:
 | Notifications are used for spam or deception. | Notifications are opt-in per job, rate-limited, and carry the app's "From a Linux program" subtitle; the text is the job's label and state, without control characters. |
 | Another guest user writes into the spool. | The daemon refuses a spool that is not owned by its user or is writable by others, and rejects files owned by other users. |
 | The audit trail is lost. | `audit.log` is rotated in ten generations, separately from job logs and from `clean`. A user who controls the spool can still edit it; it is a record, not evidence. |
-| A crashed daemon leaves a job running twice. | Before rerunning an interrupted job, the leftover process group is killed, after checking its process start time so that a reused process ID is left alone. |
+| A crashed daemon leaves a job running twice. | Before rerunning an interrupted job, the leftover process group is killed, after checking its process start time so that a reused process ID is left alone. Nothing is killed for a job of an earlier app launch. |
 
 Out of scope: protection against the guest user (who owns the spool), and
 against code running in the app itself.
@@ -614,9 +636,18 @@ gone is removed only under a second lock directory, so two starters that find
 it at the same moment cannot both proceed. Two starts close together, of the
 service or of `termios jobd` itself, leave exactly one daemon.
 
+BusyBox init runs the `/etc/inittab` line without `TZ` and with a `PATH` that
+lacks `/usr/local`. The boot start sets `PATH` as a login session has it, and
+`TZ` to the zone of a session the app has opened in this launch or, when there
+is none yet, to the zone recorded in `~/.termios/services/.tz`. `start`,
+`enable` and `autostart` record the session's `TZ` there, so scheduled jobs of
+a daemon started at boot follow the phone's time zone.
+
 `status` exits 0 when the service runs and 3 when it does not; an unknown
 service is 4 and a usage error 2. The log is rotated to `log.1` at
-`--log-max` bytes (1 MiB) when the program starts or restarts.
+`--log-max` bytes (1 MiB) when the program starts or restarts, and checked
+once a minute while it runs: a larger log is then copied to `log.1` and
+emptied in place, so the program keeps writing to it.
 
 ## In the Termios guest
 
@@ -640,7 +671,7 @@ each:
 | Difference | Effect and handling |
 |---|---|
 | inotify is a stub: watches are accepted and never report. | The `inotifyd` self-test fails and the daemon uses the wake FIFO. |
-| Field 22 of `/proc/PID/stat` (process start time) is 0 for every process. | Before killing a leftover process group, the daemon compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
+| Field 22 of `/proc/PID/stat` (process start time) is 0 for every process, and process IDs start again from 1 at each app launch. | A leftover process group is killed only when the job's owner record has the current launch ID. Within a launch, the daemon first compares the command line, or checks that the process still leads its own session and process group and has been reparented to init. |
 | `RLIMIT_FSIZE` and `RLIMIT_CPU` are accepted and not enforced; `RLIMIT_NOFILE` is. | The job fields `limits.fsize` and `limits.cpu` have no effect in the guest; timeouts still apply. |
 
 ## Examples

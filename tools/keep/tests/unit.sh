@@ -48,7 +48,7 @@ esac
 EOF
 chmod +x "$TMP/bin/tmux"
 mkdir -p "$TMP/tools"
-for c in sh awk sed grep cat tr cut head tail mkdir mv rm ls chmod date touch sleep env setsid pwd wc; do
+for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date touch sleep env setsid pwd wc stat; do
     p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/tools/$c" ;; esac
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
@@ -262,6 +262,10 @@ mkdir -p "$TMP/home/pro\"j"
 : > "$STUB_SESS/demo"
 printf 'version=1\ndir=%s\ncommand=a\tb\033[2Jc\nresume=\nwarm=1\n' "$TMP" > "$STATE/odd.conf"
 printf 'garbage\n' > "$STATE/bad.conf"
+# Valid UTF-8 (e acute, a euro sign), then bytes that are not: a lone 0xff,
+# a cut sequence and an encoded surrogate.
+printf 'version=1\ndir=%s\ncommand=caf\303\251 \342\202\254 \377 \342\202 \355\240\200\nresume=\nwarm=0\n' "$TMP" \
+    > "$STATE/bytes.conf"
 printf '0 1700000000\n' > "$STATE/done.exit"
 record done "$TMP" "'true'" ''
 case_ 'list --json'; run list --json; expect_rc 0
@@ -277,8 +281,9 @@ if command -v python3 >/dev/null 2>&1; then
     run list --json
     cat > "$TMP/check.py" <<'PY'
 import json, sys
-rows = {row["name"]: row for row in json.load(sys.stdin)}
-assert set(rows) == {"demo", "odd", "bad", "done"}, rows
+rows = {row["name"]: row for row in json.loads(sys.stdin.buffer.read().decode("utf-8"))}
+assert set(rows) == {"demo", "odd", "bad", "done", "bytes"}, rows
+assert rows["bytes"]["command"] == "caf\u00e9 \u20ac ? ?? ???", rows["bytes"]
 assert rows["demo"]["command"] == "'prog' \"q\" \\x", rows["demo"]
 assert rows["demo"]["resume"] == "prog --continue", rows["demo"]
 assert rows["odd"]["command"] == "ab[2Jc", rows["odd"]
@@ -328,6 +333,23 @@ if case $SCRIPT$STATE in *[!A-Za-z0-9/._-]*) false ;; esac; then
     case_ '_boot resumes'; run _boot "$STATE"; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'
     case_ 'forgetting the last warm program removes the line'
     run warm demo on; rm -f "$STUB_SESS/demo"; run forget demo; expect_rc 0; expect_nofile "$INITTAB" "$LINE"
+    reset
+    record demo "$TMP/home/proj" "'prog'" ''
+    printf '::sysinit:/sbin/openrc sysinit' > "$INITTAB"
+    case_ 'warm on after a last line without a newline'; run warm demo on; expect_rc 0
+    [ "$(grep -Fxc -- "$LINE" "$INITTAB")" = 1 ] && ok || no
+    grep -Fqx '::sysinit:/sbin/openrc sysinit' "$INITTAB" && ok || no
+    run warm demo off
+    mkdir "$INITTAB.termios-lock"; touch -d '@1000000000' "$INITTAB.termios-lock"
+    case_ 'warm on breaks a stale inittab lock'; run warm demo on; expect_rc 0; expect_file "$INITTAB" "$LINE"
+    expect_gone "$INITTAB.termios-lock"
+    run warm demo off
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$INITTAB"
+        case_ 'warm on keeps an inittab it cannot read'; run warm demo on; expect_rc 1
+        chmod 644 "$INITTAB"
+        [ "$(cat "$INITTAB")" = '::sysinit:/sbin/openrc sysinit' ] && ok || no
+    fi
     chmod 500 "$TMP"
     record demo "$TMP/home/proj" "'prog'" ''
     if [ "$(id -u)" != 0 ]; then

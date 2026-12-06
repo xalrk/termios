@@ -1334,6 +1334,8 @@ static void test_queue_job(void) {
             "\"spool\": \"/s\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a boolean pid");
     check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": 42, \"uid\": 0, "
             "\"spool\": \"spool\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a relative spool");
+    check(termios_job_pointer(json(@"{\"format\": \"termios-jobd-status/1\", \"pid\": 42, \"uid\": 0, "
+            "\"spool\": \"/s\\ud800\", \"wake\": \"/s/wake\"}")) == nil, "pointer: a spool without a UTF-8 form");
     check(termios_job_pointer(json(@"[1]")) == nil && termios_job_pointer(nil) == nil &&
             termios_job_pointer(json(@"{")) == nil, "pointer: not a record");
     NSData *(^argv)(const char *, size_t) = ^NSData *(const char *bytes, size_t size) {

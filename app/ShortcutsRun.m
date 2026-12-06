@@ -54,6 +54,14 @@
 @implementation TermiosRunExit
 @end
 
+// A guest path as the guest names it: UTF-8 as written, not the host file
+// system's representation, which may decompose accented letters. A string
+// that has no UTF-8 form gives "", which no lookup finds.
+static const char *guest_path(NSString *path) {
+    const char *text = path.UTF8String;
+    return text != NULL ? text : "";
+}
+
 // Commands that are running, by pid; main thread only.
 static NSMutableDictionary<NSNumber *, TermiosRunExit *> *running;
 
@@ -225,12 +233,12 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
         }
         NSString *directory = request.workingDirectory.length > 0 ? request.workingDirectory : home;
         struct statbuf info;
-        if (ok && generic_statat(AT_PWD, directory.fileSystemRepresentation, &info, true) == 0 &&
+        if (ok && generic_statat(AT_PWD, guest_path(directory), &info, true) == 0 &&
                 (info.mode & S_IFMT) == S_IFDIR) {
             // A directory that cannot be entered is an error, never a
             // silent change to /, where the command would act on the wrong
             // files.
-            struct fd *dir = generic_open(directory.fileSystemRepresentation, O_RDONLY_, 0);
+            struct fd *dir = generic_open(guest_path(directory), O_RDONLY_, 0);
             if (!IS_ERR(dir)) {
                 fs_chdir(task->fs, dir);
             } else if (request.workingDirectory.length > 0) {
@@ -253,7 +261,7 @@ static int spawn_command(TermiosRunRequest *request, int host_fds[3], TermiosRun
         NSData *args = termios_run_pack(argv);
         NSData *environment = termios_run_pack(termios_run_environment(request, home, user,
                 NSTimeZone.localTimeZone.name));
-        err = do_execve(argv[0].fileSystemRepresentation, argv.count, args.bytes, environment.bytes);
+        err = do_execve(guest_path(argv[0]), argv.count, args.bytes, environment.bytes);
         if (err < 0) {
             message = [NSString stringWithFormat:@"/bin/sh could not be started (error %d).", err];
             task_discard_unstarted(task);
@@ -466,7 +474,7 @@ static void with_terminal(NSDate *deadline, void (^handler)(TerminalViewControll
 // guest task. Files with only pread, such as those under /proc, are read as
 // read(2) reads them (sys_read in kernel/fs.c), from a running offset.
 static NSData *read_guest(NSString *path, size_t limit) {
-    struct fd *fd = generic_open(path.fileSystemRepresentation, O_RDONLY_ | O_NONBLOCK_, 0);
+    struct fd *fd = generic_open(guest_path(path), O_RDONLY_ | O_NONBLOCK_, 0);
     if (IS_ERR(fd))
         return nil;
     NSMutableData *data = [NSMutableData data];
@@ -496,21 +504,21 @@ static BOOL jobd_alive(int pid) {
 
 static int make_owned_dir(NSString *path, int uid, int gid) {
     struct statbuf info;
-    if (generic_statat(AT_PWD, path.fileSystemRepresentation, &info, false) == 0)
+    if (generic_statat(AT_PWD, guest_path(path), &info, false) == 0)
         return (info.mode & S_IFMT) == S_IFDIR ? 0 : _ENOTDIR;
-    int err = generic_mkdirat(AT_PWD, path.fileSystemRepresentation, 0700);
+    int err = generic_mkdirat(AT_PWD, guest_path(path), 0700);
     if (err < 0 && err != _EEXIST)
         return err;
     if (err == 0 && uid != 0) {
-        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
-        generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+        generic_setattrat(AT_PWD, guest_path(path), make_attr(uid, (uid_t_) uid), false);
+        generic_setattrat(AT_PWD, guest_path(path), make_attr(gid, (uid_t_) gid), false);
     }
     return 0;
 }
 
 // Writes data to path, a new file of mode 0600 owned by uid and gid.
 static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
-    struct fd *fd = generic_open(path.fileSystemRepresentation, O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
+    struct fd *fd = generic_open(guest_path(path), O_WRONLY_ | O_CREAT_ | O_EXCL_ | O_NOFOLLOW_, 0600);
     if (IS_ERR(fd))
         return (int) PTR_ERR(fd);
     const char *bytes = data.bytes;
@@ -527,12 +535,12 @@ static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
     }
     fd_close(fd);
     if (err == 0 && uid != 0) {
-        err = generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(uid, (uid_t_) uid), false);
+        err = generic_setattrat(AT_PWD, guest_path(path), make_attr(uid, (uid_t_) uid), false);
         if (err == 0)
-            generic_setattrat(AT_PWD, path.fileSystemRepresentation, make_attr(gid, (uid_t_) gid), false);
+            generic_setattrat(AT_PWD, guest_path(path), make_attr(gid, (uid_t_) gid), false);
     }
     if (err != 0)
-        generic_unlinkat(AT_PWD, path.fileSystemRepresentation);
+        generic_unlinkat(AT_PWD, guest_path(path));
     return err;
 }
 
@@ -540,9 +548,9 @@ static int write_owned_file(NSString *path, NSData *data, int uid, int gid) {
 // (already woken) are not errors, and anything but a FIFO is left alone.
 static void wake_daemon(NSString *wake) {
     struct statbuf info;
-    if (generic_statat(AT_PWD, wake.fileSystemRepresentation, &info, false) != 0 || (info.mode & S_IFMT) != S_IFIFO)
+    if (generic_statat(AT_PWD, guest_path(wake), &info, false) != 0 || (info.mode & S_IFMT) != S_IFIFO)
         return;
-    struct fd *fd = generic_open(wake.fileSystemRepresentation, O_WRONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
+    struct fd *fd = generic_open(guest_path(wake), O_WRONLY_ | O_NONBLOCK_ | O_NOFOLLOW_, 0);
     if (IS_ERR(fd))
         return;
     if (fd->ops->write != NULL)
@@ -572,26 +580,43 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
     NSString *base = [home stringByAppendingPathComponent:@".termios"];
     NSString *spool = [base stringByAppendingPathComponent:@"spool"];
     NSString *wake = [spool stringByAppendingPathComponent:@"wake"];
-    BOOL running = NO;
-    NSDictionary *pointer = termios_job_pointer(read_guest([base stringByAppendingPathComponent:@"jobd.json"],
-            JOB_POINTER_LIMIT));
-    if (pointer != nil && jobd_alive([pointer[@"pid"] intValue])) {
-        spool = pointer[@"spool"];
-        wake = pointer[@"wake"];
-        uid = [pointer[@"uid"] intValue];
-        running = YES;
-    }
-    // The spool and its incoming directory may not exist before the daemon
-    // first starts; the job then waits for it.
+    BOOL running = NO, from_pointer = NO;
     struct statbuf info;
+    NSString *pointer_path = [base stringByAppendingPathComponent:@"jobd.json"];
+    NSDictionary *pointer = termios_job_pointer(read_guest(pointer_path, JOB_POINTER_LIMIT));
+    // The app writes as root. A default user other than root can write their
+    // own pointer, so it is followed only when it is that user's own file and
+    // names that user's spool: never into a directory of another user.
+    if (pointer != nil && uid != 0 &&
+            (generic_statat(AT_PWD, guest_path(pointer_path), &info, false) != 0 ||
+             (info.mode & S_IFMT) != S_IFREG || (int) info.uid != uid || [pointer[@"uid"] intValue] != uid))
+        pointer = nil;
+    // The pointer outlives the daemon (a clean stop marks it stopped, a kill
+    // or the app's end leaves it as it was). Its spool is still where the
+    // daemon looks when it starts again, so it is used whenever it is a
+    // directory of the pointer's user.
+    if (pointer != nil) {
+        int pointer_uid = [pointer[@"uid"] intValue];
+        NSString *pointer_spool = pointer[@"spool"];
+        if (generic_statat(AT_PWD, guest_path(pointer_spool), &info, false) == 0 &&
+                (info.mode & S_IFMT) == S_IFDIR && (int) info.uid == pointer_uid) {
+            spool = pointer_spool;
+            wake = pointer[@"wake"];
+            uid = pointer_uid;
+            from_pointer = YES;
+            running = jobd_alive([pointer[@"pid"] intValue]);
+        }
+    }
+    // The default spool and its incoming directory may not exist before the
+    // daemon first starts; the job then waits for it.
     int err = 0;
-    if (!running) {
+    if (!from_pointer) {
         err = make_owned_dir(base, uid, gid);
         if (err == 0)
             err = make_owned_dir(spool, uid, gid);
     }
     if (err == 0)
-        err = generic_statat(AT_PWD, spool.fileSystemRepresentation, &info, false);
+        err = generic_statat(AT_PWD, guest_path(spool), &info, false);
     if (err == 0 && ((info.mode & S_IFMT) != S_IFDIR || (int) info.uid != uid))
         err = _EACCES;
     if (err == 0) {
@@ -616,9 +641,9 @@ static TermiosJobQueued *write_job(TermiosJobRequest *request, NSError **error) 
     NSString *final = [incoming stringByAppendingPathComponent:[jobID stringByAppendingString:@".job"]];
     err = write_owned_file(temporary, content, uid, gid);
     if (err == 0) {
-        err = generic_renameat(AT_PWD, temporary.fileSystemRepresentation, AT_PWD, final.fileSystemRepresentation);
+        err = generic_renameat(AT_PWD, guest_path(temporary), AT_PWD, guest_path(final));
         if (err != 0)
-            generic_unlinkat(AT_PWD, temporary.fileSystemRepresentation);
+            generic_unlinkat(AT_PWD, guest_path(temporary));
     }
     if (err != 0) {
         *error = termios_run_error(TermiosRunErrorFailed, [NSString stringWithFormat:@"The job could not be written "
@@ -690,10 +715,14 @@ static TermiosJobQueued *queue_job(TermiosJobRequest *request, BOOL checked, NSE
         return nil;
     }
     TermiosJobQueued *queued = write_job_as_guest(request, error);
+    // The app's own record of what was asked: the guest's audit log can be
+    // changed by any guest program. The template name was checked above.
+    NSString *what = [NSString stringWithFormat:@"template %@, input %lu bytes", request.templateName ?: @"none",
+            (unsigned long) [request.input lengthOfBytesUsingEncoding:NSUTF8StringEncoding]];
     journal_event(@"shortcuts", queued != nil ?
-            [NSString stringWithFormat:@"queue-job %@, %@", queued.jobID, queued.daemonRunning ? @"daemon running" :
-                    @"waiting for the daemon"] :
-            @"queue-job failed");
+            [NSString stringWithFormat:@"queue-job %@ (%@), %@", queued.jobID, what,
+                    queued.daemonRunning ? @"daemon running" : @"waiting for the daemon"] :
+            [NSString stringWithFormat:@"queue-job failed (%@)", what]);
     return queued;
 }
 

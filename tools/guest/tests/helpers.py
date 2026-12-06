@@ -64,6 +64,7 @@ class SpoolTest(unittest.TestCase):
         self.clock_file = os.path.join(self.dir, "clock")
         self.bin = os.path.join(self.dir, "bin")
         self.gap_log = os.path.join(self.dir, "gaps.log")
+        self.launch_file = os.path.join(self.dir, "launch-id")
         os.mkdir(self.bin)
         with open(self.clock_file, "w") as f:
             f.write("0")
@@ -110,6 +111,7 @@ class SpoolTest(unittest.TestCase):
         text = (
             "pointer_file =\n"
             "app_gap_log = %s\n"
+            "app_launch_id = %s\n"
             "path = %s:%s\n"
             "poll_interval = %g\n"
             "fallback_poll_interval = %g\n"
@@ -117,7 +119,7 @@ class SpoolTest(unittest.TestCase):
             "accept_burst = 1000\n"
             "accept_rate = 1000\n"
             "max_running = 4\n"
-            % (self.gap_log, self.bin, DEFAULT_PATH, poll, poll, max(2.0, scaled(1.5)))
+            % (self.gap_log, self.launch_file, self.bin, DEFAULT_PATH, poll, poll, max(2.0, scaled(1.5)))
         ) + self.base_config + extra
         with open(self.conf, "w") as f:
             f.write(text)

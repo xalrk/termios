@@ -2,11 +2,13 @@
 # in process against the termios jobd module.
 
 import calendar
+import datetime
 import json
 import os
+import time
 import unittest
 
-from helpers import jobd_module
+from helpers import jobd_module, scaled
 
 m = jobd_module()
 
@@ -199,6 +201,81 @@ class Schedules(unittest.TestCase):
         self.assertEqual(count, 5)
         self.assertEqual(slots, [base + 4 * 3600, base + 5 * 3600])
         self.assertEqual(nxt, base + 6 * 3600)
+
+
+def cron_reference(expr, utc, last, now):
+    """Every matching minute in (last, now] and the next one, found by testing
+    each minute: slow, plain and independent of the daemon's arithmetic."""
+    c = m.Cron(expr, utc=utc)
+    out = []
+    t = (int(last) // 60 + 1) * 60
+    while True:
+        tm = time.gmtime(t) if utc else time.localtime(t)
+        d = datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
+        if (tm.tm_min in c.sets[0] and tm.tm_hour in c.sets[1] and tm.tm_mon in c.sets[3] and
+                c._day_matches(d)):
+            if t > now:
+                return out, float(t)
+            out.append(float(t))
+        t += 60
+
+
+class CronArithmetic(unittest.TestCase):
+    EXPRS = ("* * * * *", "*/7 * * * *", "30 3 * * *", "*/15 9-17 * * 1-5", "0 0 1 * 0", "5,35 */6 * 2-12 *")
+
+    def check(self, utc, start, spans):
+        for expr in self.EXPRS:
+            for span in spans:
+                last = start + 17
+                now = last + span
+                ref, ref_next = cron_reference(expr, utc, last, now)
+                for limit in (1, 3):
+                    count, slots, nxt = m.schedule_due({"cron": expr, "tz": "utc" if utc else "local"},
+                                                       {"last_slot": last}, now, limit)
+                    what = "%s over %d s, limit %d" % (expr, span, limit)
+                    self.assertEqual(count, len(ref), what)
+                    self.assertEqual(slots, ref[-limit:], what)
+                    self.assertEqual(nxt, ref_next, what)
+
+    def test_matches_a_minute_by_minute_walk_in_utc(self):
+        start = calendar.timegm((2026, 11, 27, 22, 50, 0, 0, 0, 0))
+        self.check(True, start, (50, 86400 + 600, 4 * 86400 + 7))
+
+    def test_matches_a_minute_by_minute_walk_in_local_time(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+        try:
+            if time.localtime(calendar.timegm((2026, 6, 1, 0, 0, 0, 0, 0, 0))).tm_gmtoff != 7200:
+                self.skipTest("no zone data for Europe/Berlin")
+            start = time.mktime((2026, 6, 10, 23, 10, 0, 0, 0, -1))
+            self.check(False, start, (3600, 4 * 86400 + 7))
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
+    def test_long_absence_is_quick(self):
+        now = calendar.timegm((2026, 12, 6, 12, 0, 30, 0, 0, 0))
+        for days in (7, 400):
+            began = time.monotonic()
+            count, slots, nxt = m.schedule_due({"cron": "* * * * *", "tz": "utc"}, {"last_slot": now - days * 86400},
+                                               now, 1)
+            self.assertLess(time.monotonic() - began, scaled(1.0), "%d days" % days)
+            self.assertEqual(count, days * 1440)
+            self.assertEqual(slots, [now - 30])
+            self.assertEqual(nxt, now + 30)
+
+    def test_next_slot_is_cheap(self):
+        c = m.Cron("* * * * *", utc=True)
+        t = calendar.timegm((2026, 12, 6, 23, 58, 0, 0, 0, 0))
+        calls = []
+        real = c._timestamp
+        c._timestamp = lambda *a: calls.append(a) or real(*a)
+        self.assertEqual(c.next_after(t), t + 60)
+        self.assertLess(len(calls), 200)  # a walk through every minute of two days: about 2900
 
 
 class Durations(unittest.TestCase):

@@ -71,6 +71,41 @@ need_service() {
     [ -f "$dir/argv" ] || die 4 "no service $1"
 }
 
+# A time zone as TZ holds it: a zone name such as Europe/Berlin or a POSIX
+# rule such as CET-1CEST.
+valid_tz() {
+    case $1 in
+        '' | *[!A-Za-z0-9/_+:.,-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 64 ]
+}
+
+# The app passes the phone's time zone to sessions (TZ), never to init, so
+# programs started when Linux starts would run in UTC. A command run from a
+# session records its zone in $base/.tz for the boot start to use.
+save_tz() {
+    valid_tz "${TZ:-}" || return 0
+    [ -d "$base" ] || return 0
+    old=
+    if [ -f "$base/.tz" ]; then IFS= read -r old <"$base/.tz" || :; fi
+    [ "$old" = "$TZ" ] && return 0
+    { printf '%s\n' "$TZ" >"$base/.tz.$$" && mv -f "$base/.tz.$$" "$base/.tz"; } 2>/dev/null || rm -f "$base/.tz.$$"
+}
+
+# The zone for the boot start: the one the app has handed a session of this
+# launch (the file the login profile reads), else the recorded one.
+boot_tz() {
+    zone=
+    for f in "${TERMIOS_SESSION_DIR:-/run/termios-session}"/session-*; do
+        [ -f "$f" ] || continue
+        zone=$(sed -n 's/^TZ=//p' "$f" 2>/dev/null | head -n 1)
+        valid_tz "$zone" && return 0
+    done
+    zone=
+    if [ -f "$base/.tz" ]; then IFS= read -r zone <"$base/.tz" || :; fi
+    valid_tz "$zone"
+}
+
 now() { date +%s; }
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -131,6 +166,22 @@ rotate_log() {
     fi
 }
 
+# While the program runs: every TERMIOS_SERVICE_LOG_CHECK seconds (60), a log
+# above log_max is copied to log.1 and emptied in place. The program appends
+# (>>), so its next write lands at the new end; only lines written between
+# the copy and the truncation are lost. Ends with the supervisor ($1).
+watch_log() {
+    every=${TERMIOS_SERVICE_LOG_CHECK:-60}
+    is_uint "$every" && [ "$every" -ge 1 ] || every=60
+    while kill -0 "$1" 2>/dev/null; do
+        sleep "$every"
+        size=$(wc -c <"$dir/log" 2>/dev/null | tr -d ' ')
+        if is_uint "$size" && [ "$size" -gt "$log_max" ]; then
+            cp -f "$dir/log" "$dir/log.1" && : >"$dir/log"
+        fi
+    done
+}
+
 write_state() {
     {
         say "restarts=$restarts"
@@ -167,6 +218,10 @@ supervise() {
     last_exit=
     last_exit_time=
     backoff=$backoff_min
+    # exec closes the lock for good: dash keeps a copy of a descriptor that
+    # a redirection on a function call closes, which would hold the lock.
+    (exec 9>&-; watch_log $$) </dev/null >/dev/null 2>&1 &
+    watcher=$!
     while :; do
         rotate_log
         set --
@@ -224,6 +279,7 @@ supervise() {
         backoff=$((backoff * 2))
         [ "$backoff" -gt "$backoff_max" ] && backoff=$backoff_max
     done
+    kill "$watcher" 2>/dev/null
     rm -f "$dir/supervisor.pid"
     say "termios service: $name supervisor stopped at $(stamp)" >>"$dir/log"
     exit 0
@@ -287,6 +343,7 @@ drop_lock() { rm -rf "$dir/lock"; }
 cmd_start() {
     need_service "$@"
     name=$1
+    save_tz
     if supervisor_pid "$name"; then
         say "$name is running (pid $pid)"
         return 0
@@ -559,6 +616,21 @@ boot_comment='# termios service: start the enabled services (termios service dis
 
 boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
 
+# A lock directory around every rewrite of /etc/inittab, shared with termios
+# keep, so that two edits at once cannot lose a line. A lock older than 30 s
+# was left by an editor that is gone.
+inittab_lock() {
+    i=0
+    until mkdir "$inittab.termios-lock" 2>/dev/null; do
+        [ -d "$inittab.termios-lock" ] && [ "$i" -lt 20 ] || return 1
+        a=$(age "$inittab.termios-lock") && [ "$a" -gt 30 ] && rmdir "$inittab.termios-lock" 2>/dev/null && continue
+        i=$((i + 1))
+        sleep 1
+    done
+}
+
+inittab_unlock() { rmdir "$inittab.termios-lock" 2>/dev/null; }
+
 # boot_entry on|off. Returns 1 when /etc/inittab cannot be changed, 2 when a
 # path holds characters that init would split or interpret.
 boot_entry() {
@@ -571,13 +643,26 @@ boot_entry() {
     [ -f "$inittab" ] && grep -Fqx -- "$line" "$inittab" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    inittab_lock || return 1
+    boot_edit "$1" "$line"
+    rc=$?
+    inittab_unlock
+    return $rc
+}
+
+boot_edit() {
+    have=0
+    [ -f "$inittab" ] && grep -Fqx -- "$2" "$inittab" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
     tmp=$inittab.termios-service.$$
     if [ "$1" = on ]; then
-        { [ -f "$inittab" ] && cat "$inittab"
-          printf '%s\n%s\n' "$boot_comment" "$line"
-        } >"$tmp" 2>/dev/null
+        # A copy that fails must not replace the file.
+        if [ -f "$inittab" ]; then cat "$inittab" >"$tmp"; else : >"$tmp"; fi 2>/dev/null &&
+            { [ ! -s "$tmp" ] || [ -z "$(tail -c 1 "$tmp")" ] || echo >>"$tmp"; } 2>/dev/null &&
+            printf '%s\n%s\n' "$boot_comment" "$2" >>"$tmp" 2>/dev/null
     else
-        grep -Fvx -e "$line" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
+        grep -Fvx -e "$2" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
         found=$?
         [ "$found" -le 1 ]
     fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$inittab" 2>/dev/null && return 0
@@ -595,6 +680,7 @@ any_enabled() {
 cmd_enable() {
     need_service "$@"
     : >"$dir/enabled"
+    save_tz
     cmd_hook install >/dev/null
     boot_entry on
     case $? in
@@ -612,18 +698,26 @@ cmd_disable() {
 }
 
 # From /etc/inittab when Linux starts: autostart for a services directory.
+# BusyBox init passes neither TZ nor a PATH with /usr/local, so both are set
+# here as a login session has them.
 cmd_boot() {
     [ $# -eq 2 ] || die 2 "usage: termios service _boot DIR HOME"
     base=$1
     HOME=$2
     TERMIOS_SERVICE_DIR=$base
-    export HOME TERMIOS_SERVICE_DIR
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export HOME TERMIOS_SERVICE_DIR PATH
+    if ! valid_tz "${TZ:-}" && boot_tz; then
+        TZ=$zone
+        export TZ
+    fi
     cd / || exit 1
     cmd_autostart
 }
 
 cmd_autostart() {
     [ -d "$base" ] || return 0
+    save_tz
     rc=0
     for d in "$base"/*/; do
         if [ ! -f "$d/argv" ] || [ ! -f "$d/enabled" ]; then continue; fi

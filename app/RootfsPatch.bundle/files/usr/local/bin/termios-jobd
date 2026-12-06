@@ -185,13 +185,25 @@ def is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def safe_text(text):
+    """text as valid UTF-8 without unsafe characters. File names that are not
+    UTF-8 arrive with surrogate escapes, which JSON output cannot encode: the
+    undecodable bytes become U+FFFD."""
+    text = str(text)
+    try:
+        text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        text = re.sub("[\ud800-\udfff]", "?", text)
+    return UNSAFE_TEXT_RE.sub("?", text)
+
+
 def shorten(text, limit=60):
-    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    text = safe_text(text)
     return repr(text if len(text) <= limit else text[:limit] + "...")
 
 
 def clean_text(text, limit=200):
-    text = UNSAFE_TEXT_RE.sub("?", str(text))
+    text = safe_text(text)
     return text if len(text) <= limit else text[:limit]
 
 
@@ -325,6 +337,27 @@ def same_process(pid, start_ticks, cmd_hex, orphan=False):
         ids = proc_stat_ids(pid)
         return ids is not None and ids[0] == 1 and ids[1] == pid and ids[2] == pid
     return False
+
+
+def read_launch_id(path):
+    """The first line of the app's per-launch file, or None. The app writes a
+    new value at each launch, and every guest process of an earlier launch is
+    gone, so a process ID recorded in another launch names a different
+    process now."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        data = os.read(fd, 256)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    line = data.decode("utf-8", "replace").split("\n", 1)[0].strip()
+    return line or None
 
 
 def proc_cmdline(pid):
@@ -686,6 +719,7 @@ CONFIG_DEFAULTS = {
     "idempotency_window": 86400.0,
     "max_interrupts": 3,
     "app_gap_log": "/run/termios/gaps.log",
+    "app_launch_id": "/run/termios/launch-id",
     "pointer_file": "~/.termios/jobd.json",
     "audit_max": 256 * 1024,
     "audit_keep": 10,
@@ -893,20 +927,39 @@ class Cron:
             return calendar.timegm((d.year, d.month, d.day, h, m, 0, 0, 0, 0))
         return time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
 
-    def next_after(self, t):
-        """First matching time strictly after t, or None within five years."""
+    def day_of(self, t):
+        tm = time.gmtime(t) if self.utc else time.localtime(t)
+        return datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday)
+
+    def day_slots(self, d):
+        """Matching times on day d, ignoring daylight-saving shifts."""
+        if d.month in self.sets[3] and self._day_matches(d):
+            return len(self.hours) * len(self.minutes)
+        return 0
+
+    def times_after(self, t):
+        """Matching times strictly after t, in order, for up to five years.
+        An hour whose last matching minute lies well before the start is
+        skipped with a single conversion."""
         start = (int(t) // 60 + 1) * 60
-        tm = time.gmtime(start) if self.utc else time.localtime(start)
-        day = datetime.date(tm.tm_year, tm.tm_mon, tm.tm_mday) - datetime.timedelta(days=1)
+        day = self.day_of(start) - datetime.timedelta(days=1)
+        last_minute = self.minutes[-1]
         for _ in range(5 * 366 + 2):
-            if day.month in self.sets[3] and self._day_matches(day):
+            if (day.month in self.sets[3] and self._day_matches(day) and
+                    self._timestamp(day, self.hours[-1], last_minute) + 3600 >= start):
                 for h in self.hours:
+                    if self._timestamp(day, h, last_minute) + 3600 < start:
+                        continue
                     for m in self.minutes:
                         ts = self._timestamp(day, h, m)
                         if ts >= start:
-                            return float(ts)
+                            yield float(ts)
+                            start = ts + 60
             day += datetime.timedelta(days=1)
-        return None
+
+    def next_after(self, t):
+        """First matching time strictly after t, or None within five years."""
+        return next(self.times_after(t), None)
 
 
 def schedule_due(sched, state, now, limit):
@@ -925,17 +978,36 @@ def schedule_due(sched, state, now, limit):
     slots = []
     count = 0
     t = last
+    if limit <= 1 and now - last > 3 * 86400:
+        # Only the latest slot is used. Whole days before the last two are
+        # counted from the expression instead of one slot at a time, so a
+        # long absence costs a few conversions per day.
+        first_day = cron.day_of(last) + datetime.timedelta(days=1)
+        cut_day = cron.day_of(now - 2 * 86400)
+        midnight = cron._timestamp(first_day, 0, 0)
+        for ts in cron.times_after(last):
+            if ts >= midnight:
+                break
+            count += 1
+        day = first_day
+        while day < cut_day:
+            count += cron.day_slots(day)
+            day += datetime.timedelta(days=1)
+        t = cron._timestamp(cut_day, 0, 0) - 60
+    times = cron.times_after(t)
+    walked = 0
     while True:
-        t = cron.next_after(t)
+        t = next(times, None)
         if t is None:
             return count, slots, None
         if t > now:
             return count, slots, t
         count += 1
+        walked += 1
         slots.append(t)
         if len(slots) > limit:
             slots.pop(0)
-        if count >= 100000:
+        if walked >= 100000:
             return count, slots, cron.next_after(now)
 
 
@@ -1337,7 +1409,15 @@ def spawn(path, argv, env, cwd, stdin_path, limits=None, nice=0, capture=True):
     """fork and execve without a shell, in a new session. Returns (pid,
     stdout read fd, stderr read fd). Raises SpawnError before returning when
     the child could not start."""
-    stdin_fd = os.open(stdin_path or os.devnull, os.O_RDONLY | os.O_CLOEXEC)
+    # Without blocking: a FIFO that has no writer, or a device, would hold up
+    # the whole daemon. The job's own reads block again (and its timeout
+    # applies).
+    stdin_fd = os.open(stdin_path or os.devnull, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        fcntl.fcntl(stdin_fd, fcntl.F_SETFL, fcntl.fcntl(stdin_fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+    except OSError:
+        os.close(stdin_fd)
+        raise
     if capture:
         out_r, out_w = os.pipe()
         err_r, err_w = os.pipe()
@@ -1541,7 +1621,18 @@ class Daemon:
         self.gap_count = 0
         self.log_path = spool.p("logs", "jobd.log")
         self.schedules = {}
+        self.schedule_next = {}
         self.cycle_end = None
+        self.probe_timeouts = 0
+        self.hook_checks = 0
+        self.hook_check_at = None
+        self.launch_cache = None
+
+    def launch_id(self):
+        path = self.config["app_launch_id"]
+        if self.launch_cache is None or self.launch_cache[0] != path:
+            self.launch_cache = (path, read_launch_id(path))
+        return self.launch_cache[1]
 
     # ---- logging
 
@@ -1634,11 +1725,20 @@ class Daemon:
                 self.log("cannot write %s: %s (the app will look in the default spool)" % (pointer, e.strerror))
 
     def unpublish(self):
-        for path in (self.spool.p("jobd.json"), pointer_path(self.config)):
-            if path:
-                info = read_json(path)
-                if info and info.get("pid") == os.getpid():
-                    unlink_quiet(path)
+        info = read_json(self.spool.p("jobd.json"))
+        if info and info.get("pid") == os.getpid():
+            unlink_quiet(self.spool.p("jobd.json"))
+        # The app pointer stays, marked stopped, so that jobs queued while the
+        # daemon is down still go to this spool and run when it starts again.
+        pointer = pointer_path(self.config)
+        if pointer:
+            info = read_json(pointer)
+            if info and info.get("pid") == os.getpid():
+                info["stopped"] = iso(time.time())
+                try:
+                    write_pointer(pointer, info)
+                except OSError:
+                    unlink_quiet(pointer)
 
     def probe(self, argv, seconds=5.0):
         """Run a short helper synchronously; returns its exit status or None."""
@@ -1660,13 +1760,30 @@ class Daemon:
                     os.waitpid(pid, 0)
                 except ChildProcessError:
                     pass
+                self.probe_timeouts += 1
                 return None
             time.sleep(0.05)
 
     def detect_hooks(self):
         path = self.config["path"]
+        # A later check only adds a helper; one found earlier is kept.
+        found = (self.notify_cmd, self.busy_cmd)
         self.notify_cmd = None
         self.busy_cmd = None
+        self.probe_timeouts = 0
+        self.hook_checks += 1
+        self.detect_hooks_now(path)
+        self.notify_cmd = self.notify_cmd or found[0]
+        self.busy_cmd = self.busy_cmd or found[1]
+        # A helper that did not answer in time (a slow start under the
+        # emulator, right after boot) is asked again a minute later, up to
+        # five times, instead of going without it for the daemon's life.
+        self.hook_check_at = None
+        if self.probe_timeouts and self.hook_checks < 6 and not self.once:
+            self.hook_check_at = self.clock.mono() + 60
+            self.log("a helper did not answer within 5 s; checking the helpers again in a minute")
+
+    def detect_hooks_now(self, path):
         if self.config["notify"] == "auto":
             t = which("termios", path)
             if t and self.probe([t, "notify", "-h"]) == 0:
@@ -1991,6 +2108,7 @@ class Daemon:
             result["submitted_id"] = jid
         self.write_final(tid, "failed", result)
         unlink_quiet(self.spool.state_path(jid))
+        unlink_quiet(self.spool.p("state", jid + ".slot"))
         self.pending.pop(jid, None)
         self.spool.audit(state, id=tid, origin=origin, source=source, reason=reason)
         self.log("%s %s: %s" % (state, tid, reason))
@@ -2041,7 +2159,13 @@ class Daemon:
             sched = spec["schedule"]
             if now < st["last_slot"]:
                 continue
+            # The next slot is known while the schedule and its last slot are
+            # unchanged; nothing is due before it.
+            memo = self.schedule_next.get(name)
+            if memo is not None and memo[:2] == (mt, st["last_slot"]) and memo[2] is not None and now < memo[2]:
+                continue
             count, slots, nxt = schedule_due(sched, st, now, sched["max_catch_up"] if sched["catch_up"] == "all" else 1)
+            self.schedule_next[name] = (mt, st["last_slot"], nxt)
             st["next_slot"] = nxt
             if count == 0:
                 if st.get("next_slot_written") != nxt:
@@ -2169,6 +2293,7 @@ class Daemon:
             "class": run.cls, "pid": run.pid, "pgid": run.pgid, "start_ticks": run.start_ticks,
             "cmdline": run.cmd_hex,
             "started": iso(run.start_wall) if run.start_wall else None, "phase": run.phase,
+            "launch": self.launch_id(),
         }
         data = (json.dumps(info) + "\n").encode()
         if run.owner_fd is None:
@@ -2342,6 +2467,10 @@ class Daemon:
             code = os.WEXITSTATUS(status)
         elif os.WIFSIGNALED(status):
             sig = os.WTERMSIG(status)
+        if run.wrapped and code is not None and 128 < code <= 128 + 64:
+            # The keep-alive wrapper is a shell script: it reports a command
+            # killed by signal N as exit status 128 + N.
+            code, sig = None, code - 128
         st = run.state
         spec = run.spec
         now_m, now_w = self.clock.both()
@@ -2539,7 +2668,8 @@ class Daemon:
                 except OSError:
                     owner = read_json(owner_path) or {}
                     dpid = owner.get("daemon_pid")
-                    dead = not (pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
+                    dead = not (owner.get("launch") == self.launch_id() and
+                                pid_alive(dpid) and b"termios-jobd" in proc_cmdline(dpid) and
                                 (not owner.get("daemon_start") or proc_start_time(dpid) == owner.get("daemon_start")))
                 if not dead:
                     os.close(fd)
@@ -2549,7 +2679,13 @@ class Daemon:
 
     def interrupted(self, jid, owner, fd):
         pgid = owner.get("pgid")
-        if same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
+        if owner.get("launch") != self.launch_id():
+            # Started in an earlier app launch: its processes ended with that
+            # launch, and the process ID may now belong to another program.
+            if is_int(pgid):
+                self.log("not stopping process group %d of %s: it was started before the app was relaunched" % (
+                    pgid, jid))
+        elif same_process(pgid, owner.get("start_ticks"), owner.get("cmdline"), orphan=True):
             self.log("killing leftover process group %d of %s" % (pgid, jid))
             kill_group(pgid, signal.SIGKILL)
         with self.spool.locked():
@@ -2813,6 +2949,10 @@ class Daemon:
                 break
             if now_m - self.last_recover >= 60:
                 self.recover()
+            if self.hook_check_at is not None and now_m >= self.hook_check_at:
+                self.detect_hooks()
+                self.log("helpers checked again: notify %s, busy %s" % (
+                    "yes" if self.notify_cmd else "no", "yes" if self.busy_cmd else "no"))
             if not self.stopping:
                 if self.scan_needed or now_m - self.last_scan >= self.poll_interval():
                     self.scan()

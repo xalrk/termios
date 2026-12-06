@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -72,6 +73,29 @@ class Basics(SpoolTest):
         self.assertNotIn("TERMIOS_JOBD_TEST_CLOCK", out)
         self.assertNotIn("TERMIOS_SPOOL=", out)
         self.assertEqual(self.read_log(j2), b"typed text")
+
+    def test_file_name_that_is_not_utf8_is_rejected(self):
+        self.once()
+        fd = os.open(os.path.join(self.spool, "incoming").encode() + b"/bad\xff.job", os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(fd, b"{}")
+        os.close(fd)
+        jid = self.add("--", "echo", "next")
+        self.once()
+        self.once()
+        self.assertEqual(self.read_log(jid), b"next\n")
+        failed = os.path.join(self.spool, "failed")
+        files = [load_json(os.path.join(failed, n)).get("file") for n in os.listdir(failed) if n.endswith(".result")]
+        self.assertIn("bad\ufffd.job", files)
+        self.assertEqual(os.listdir(os.path.join(self.spool, "incoming")), [])
+
+    def test_fifo_as_stdin_does_not_block_the_daemon(self):
+        fifo = os.path.join(self.dir, "fifo")
+        os.mkfifo(fifo)
+        j1 = self.add("--stdin-file", fifo, "--", "cat")
+        j2 = self.add("--", "echo", "after")
+        self.once(timeout=scaled(60))
+        self.assertEqual(self.result(j1)["state"], "succeeded")
+        self.assertEqual(self.read_log(j2), b"after\n")
 
     def test_missing_command_fails_without_retry(self):
         jid = self.add("--retry", "3", "--", "no-such-command-anywhere")
@@ -236,6 +260,64 @@ class Recovery(SpoolTest):
         self.assertEqual([a["outcome"] for a in res["attempts"]], ["interrupted", "succeeded"])
         self.assertIn(b"second", self.read_log(jid))
         self.wait_until(lambda: zombie_or_gone(owner["pid"]), scaled(10), "orphan was not killed")
+
+    def set_launch(self, text):
+        with open(self.launch_file, "w") as f:
+            f.write(text + "\n")
+
+    def test_same_launch_leftover_is_killed(self):
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
+        self.assertEqual(owner["launch"], "1700000000-41")
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        self.start_daemon()
+        self.assertEqual(self.wait_finished(jid)["state"], "succeeded")
+        self.wait_until(lambda: zombie_or_gone(owner["pid"]), scaled(10), "orphan was not killed")
+
+    def test_process_of_an_earlier_launch_is_left_alone(self):
+        # After a relaunch the recorded process ID belongs to some other
+        # program (here: the old job, still alive only because this is Linux).
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        owner = load_json(os.path.join(self.spool, "running", jid + ".owner"))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        self.set_launch("1700000100-42")
+        d = self.start_daemon()
+        res = self.wait_finished(jid)
+        self.assertEqual(res["state"], "succeeded")
+        self.assertEqual([a["outcome"] for a in res["attempts"]], ["interrupted", "succeeded"])
+        time.sleep(scaled(1))
+        self.assertTrue(alive(owner["pid"]) and not zombie_or_gone(owner["pid"]),
+                        "a process recorded in an earlier launch was killed")
+        self.assertIn("before the app was relaunched", self.daemon_output(d))
+        os.killpg(owner["pgid"], signal.SIGKILL)
+
+    def test_owner_without_launch_is_left_alone(self):
+        # An owner record written before launches were recorded.
+        self.set_launch("1700000000-41")
+        marker = os.path.join(self.dir, "first-run")
+        p = self.start_daemon()
+        jid = self.add("--", "sh", "-c", 'if [ -e %s ]; then exit 0; fi; touch %s; exec sleep 300' % (marker, marker))
+        self.wait_until(lambda: os.path.exists(marker), scaled(15), "job did not start")
+        path = os.path.join(self.spool, "running", jid + ".owner")
+        owner = load_json(path)
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait()
+        del owner["launch"]
+        with open(path, "w") as f:
+            json.dump(owner, f)
+        self.once()
+        self.assertTrue(alive(owner["pid"]) and not zombie_or_gone(owner["pid"]))
+        os.killpg(owner["pgid"], signal.SIGKILL)
 
     def test_interrupted_job_fails_when_asked(self):
         p = self.start_daemon()
@@ -674,6 +756,20 @@ class Schedules(SpoolTest):
         self.assertIsNone(self.place("nightly"))
         self.job("schedule", "remove", "nightly", expect=7)
 
+    def test_refused_run_leaves_no_slot_file(self):
+        # The queue is full (one job that never starts), so the run is refused.
+        self.config("max_pending = 1\nmax_running = 0\n")
+        self.add("--", "true")
+        self.job("schedule", "add", "ticker", "--every", "1m", "--", "true")
+        p = self.start_daemon()
+        self.wait_until(lambda: self.place("ticker") == "scheduled", scaled(15), "not installed")
+        self.jump(61)
+        failed = os.path.join(self.spool, "failed")
+        self.wait_until(lambda: any(n.startswith("ticker.") and n.endswith(".result") for n in os.listdir(failed)),
+                        scaled(15), "the run was not refused")
+        state = os.path.join(self.spool, "state")
+        self.assertEqual([n for n in os.listdir(state) if n.endswith(".slot")], [], self.daemon_output(p))
+
     def test_overlap_skip(self):
         self.job("schedule", "add", "slow", "--every", "1m", "--", "sleep", "3")
         self.start_daemon()
@@ -730,6 +826,41 @@ class Hooks(SpoolTest):
         self.assertFalse(self.result(bad)["attempts"][0].get("keepalive_wrapper"))
         self.assertEqual(self.result(quiet)["state"], "succeeded")
 
+    def test_slow_helper_is_asked_again(self):
+        # The first answer comes too late (after the 5 s limit), later ones at once.
+        first = os.path.join(self.dir, "first")
+        self.fake_command("termios-busy", (
+            'if [ "$1" = -h ]; then [ -e %s ] && exit 0; touch %s; sleep 8; exit 0; fi\n'
+            'while [ "$1" != -- ]; do shift; done; shift; exec "$@"') % (first, first))
+        p = self.start_daemon()
+        self.assertIn("busy no", self.daemon_output(p))
+        self.assertIn("checking the helpers again", self.daemon_output(p))
+        self.jump(61)
+        self.wait_until(lambda: re.search(r"helpers checked again: notify \w+, busy yes", self.daemon_output(p)),
+                        scaled(30),
+                        "the helper was not asked again")
+        jid = self.add("--", "true")
+        self.assertTrue(self.wait_finished(jid)["attempts"][0].get("keepalive_wrapper"))
+
+    def test_signal_under_the_keepalive_wrapper(self):
+        # A wrapper that runs the command as a shell does, so a signal comes
+        # back as exit status 128 + N.
+        self.fake_command("termios-busy", (
+            'if [ "$1" = -h ]; then exit 0; fi\n'
+            'while [ "$1" != -- ]; do shift; done; shift; "$@"; exit $?'))
+        killed = self.add("--retry", "1", "--retry-on", "signal", "--retry-delay", "1", "--",
+                          "sh", "-c", 'kill -9 $$')
+        exited = self.add("--", "sh", "-c", "exit 3")
+        self.once()
+        first = self.status(killed)["attempts"][0]
+        self.assertTrue(first.get("keepalive_wrapper"))
+        self.assertEqual(first["signal"], 9)
+        self.assertIsNone(first["exit_code"])
+        self.assertEqual(self.place(killed), "incoming", "a signal should be retried")
+        res = self.result(exited)
+        self.assertEqual(res["attempts"][0]["exit_code"], 3)
+        self.assertIsNone(res["attempts"][0]["signal"])
+
     def test_app_job_notifications(self):
         # The result path of a job queued by the app: a notification through
         # termios notify when its notify setting asks for one, also when the
@@ -785,7 +916,11 @@ class Pointer(SpoolTest):
         self.assertEqual(os.stat(state).st_uid, os.geteuid())
         p.send_signal(signal.SIGTERM)
         p.wait(scaled(30))
-        self.assertFalse(os.path.exists(path), "pointer left behind after a clean stop")
+        # A clean stop keeps the spool's location for jobs queued meanwhile.
+        info = load_json(path)
+        self.assertEqual(info["spool"], self.spool)
+        self.assertIn("stopped", info)
+        self.assertIsNone(self.status_file())
 
     def test_pointer_refused_where_others_can_write(self):
         self.use_default_pointer()

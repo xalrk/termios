@@ -179,14 +179,15 @@ jobs:
           nm -gU "$fw/NativeProbe" | grep ' _main$'
 
       # ripgrep's .crate archives are kept between runs; build.sh checks each
-      # one against the release's Cargo.lock, kept or downloaded.
+      # one against the release's Cargo.lock, kept or downloaded. The key is
+      # this workflow's own: the simulator tests run code from any ref.
       - name: Restore ripgrep crates
         id: rg-crates
         if: github.event_name != 'workflow_dispatch' || inputs.native_rg
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/termios-rg-crates
-          key: rg-crates-${{ hashFiles('tools/native/rg/pin.sh') }}
+          key: rg-crates-ipa-${{ hashFiles('tools/native/rg/pin.sh') }}
 
       - name: Build Rg framework
         if: github.event_name != 'workflow_dispatch' || inputs.native_rg

@@ -281,14 +281,16 @@ jobs:
           xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" || true
 
       # ripgrep's .crate archives are kept between runs; build.sh checks each
-      # one against the release's Cargo.lock, kept or downloaded.
+      # one against the release's Cargo.lock, kept or downloaded. This job runs
+      # code from any ref, so its cache has a key of its own, apart from the
+      # IPA build's.
       - name: Restore ripgrep crates
         id: rg-crates
         if: env.SELFTEST == '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/termios-rg-crates
-          key: rg-crates-${{ hashFiles('harness/tools/native/rg/pin.sh') }}
+          key: rg-crates-sim-${{ hashFiles('harness/tools/native/rg/pin.sh') }}
 
       - name: Build and embed the probe framework
         id: probe
