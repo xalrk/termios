@@ -66,9 +66,11 @@ on:
 permissions:
   contents: read
 
+# A run that has started is left to finish: Apple-silicon runners are scarce,
+# and a newer push only replaces a run that is still waiting.
 concurrency:
   group: sim-tests-${{ github.ref }}-${{ inputs.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   simulator:
