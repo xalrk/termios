@@ -2,7 +2,8 @@
 // runs, even one installed with SA_RESTART, as on Linux: restarting it would
 // start its timeout over, and a periodic signal (Go's preemption signal)
 // would keep the timeout from ever expiring. Without a timeout the wait is
-// still restarted after the handler.
+// still restarted after the handler. SO_RCVTIMEO itself: iSH knew only the
+// number 32-bit programs use (66), and refused arm64 programs' (20).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -68,8 +69,13 @@ int main(void) {
             perror("socketpair");
             return 1;
         }
-        struct timeval timeout = {1, 0};
-        setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        struct timeval timeout = {1, 0}, back = {0, 0};
+        socklen_t back_len = sizeof(back);
+        int set = setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        int got = getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &back, &back_len);
+        if (!use_read)
+            check(set == 0 && got == 0 && back.tv_sec == 1 && back.tv_usec == 0,
+                "setsockopt and getsockopt SO_RCVTIMEO (the number 64-bit programs use)");
         long start = now_ms();
         start_ticks();
         ssize_t n = use_read ? read(sv[0], buf, 1) : recv(sv[0], buf, 1, 0);

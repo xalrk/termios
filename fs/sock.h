@@ -282,6 +282,10 @@ static inline int sock_flags_from_real(int real) {
 #define SO_TIMESTAMP_ 29
 #define SO_PROTOCOL_ 38
 #define SO_DOMAIN_ 39
+// 64-bit guests (musl and glibc on arm64) use 20 and 21, with a 64-bit
+// struct timeval; 66 and 67 are the _NEW numbers, the same layout there.
+#define SO_RCVTIMEO_OLD_ 20
+#define SO_SNDTIMEO_OLD_ 21
 #define SO_RCVTIMEO_ 66
 #define SO_SNDTIMEO_ 67
 #define IP_TOS_ 1
@@ -319,6 +323,10 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_TIMESTAMP_: return SO_TIMESTAMP;
             case SO_RCVTIMEO_: return SO_RCVTIMEO;
             case SO_SNDTIMEO_: return SO_SNDTIMEO;
+#ifdef GUEST_ARM64
+            case SO_RCVTIMEO_OLD_: return SO_RCVTIMEO;
+            case SO_SNDTIMEO_OLD_: return SO_SNDTIMEO;
+#endif
             case SO_REUSEPORT_: return SO_REUSEPORT;
         } break;
         case IPPROTO_TCP: switch (fake) {
