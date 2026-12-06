@@ -22,6 +22,24 @@ manifests detect file changes but provide no signature or archive sandbox. Use
 trusted archives, verify separately supplied checksums and run native import/build
 tools with normal user privileges.
 
+Limits a user should know before relying on the app:
+
+- Nothing in Termios has been validated on a physical iPhone or iPad; the
+  model above is implemented and tested in CI and in the iOS simulator only.
+- Guest servers are reachable from other apps on the phone through loopback.
+  Reaching them from other devices needs **Allow servers on the local
+  network** (`net.listen`), off by default; a server that was already
+  listening when it is turned off keeps listening until it restarts, and
+  native programs' own sockets are not covered.
+- In developer mode, **Terminal Page from the Guest** loads the page that
+  draws the terminal from a folder any guest program can change; that page
+  sees all terminal output and can type into the shell.
+- `navigator.geolocation` is removed from pages in `termios web` and
+  `termios preview` by a script, on a best-effort basis: a frame WebKit runs
+  no script in can still reach it, behind WebKit's own prompt.
+
+More limits are listed in [Limitations](docs/LIMITATIONS.md#the-termios-app).
+
 ## Reporting a vulnerability
 
 Report security problems privately through GitHub: open this repository's **Security** tab and choose **Report a vulnerability**, or go to <https://github.com/xalrk/termios/security/advisories/new>. The report stays visible only to the maintainers until an advisory is published.

@@ -94,6 +94,38 @@ A test passing on the Linux host does not establish iOS behaviour for:
 
 Run the exact iOS archive on a physical device before distribution.
 
+## The Termios app
+
+Nothing in Termios has been validated on a physical iPhone or iPad. The app
+is built in CI and its self-test runs in the iOS simulator; [First session on
+a device](DEVICE_DAY.md) lists what a first device session checks. These
+limits of the app are known from its design:
+
+- **Interrupted native searches.** Ctrl-C ends a native program's command at
+  once, but its threads cannot be stopped safely. A file the program had
+  already mapped into memory, such as each of up to ten files named on an
+  `rg` command line, is searched to its end; until the run ends, the next
+  native `rg` runs the guest's own copy or waits for it
+  ([Interrupting a program](NATIVE_PROGRAMS.md#interrupting-a-program)).
+- **Servers while network listening is off.** With **Allow servers on the
+  local network** (`net.listen`) off, the default, a UDP server bound to a
+  fixed port on the wildcard address stays on loopback and cannot send to
+  other hosts; a dual-stack server bound to `::` answers on 127.0.0.1 only,
+  not on `::1`; and joining a multicast group fails with `EACCES` (with the
+  permission on, with `EINVAL`, since joins are not passed to the host). A
+  server already listening on the network when the permission goes off keeps
+  listening until it is restarted, and native programs' own sockets are not
+  covered ([Servers on the network](GUEST_POLICY.md#servers-on-the-network)).
+- **The terminal page from the guest.** In developer mode, with **Terminal
+  Page from the Guest** on, the page that draws the terminal comes from a
+  folder any Linux program can change. That page sees all terminal output
+  and can type into the shell ([Developer mode](DEVELOPER_MODE.md)).
+- **Geolocation in web views.** WebKit offers apps no decision for
+  `navigator.geolocation`. `termios web` and `termios preview` remove it with
+  a script at document start in every frame unless location is allowed; a
+  frame WebKit runs no script in can still reach it, and WebKit then asks
+  with its own prompt ([termios web](guest-commands/web.md#termios-web)).
+
 ## Rootfs and package state
 
 Most language and CLI results depend on the packaged distribution, repositories and installed versions. Test scripts can install or update packages in place. A missing class, command or shared library fails the workload. Check package contents before investigating the emulator.
@@ -129,4 +161,4 @@ memory use and performance need checking before distribution. Follow the
 
 ## Release tooling
 
-The checked-in Fastlane configuration uploads upstream iSH targets and repositories. Before using it for this fork, change and review its ARM64 schemes, bundle identifiers, signing profiles, TestFlight groups, repository targets and changelog handling.
+Releases are built by the `Release` workflow and published from the `master` branch ([Releases](RELEASES.md)); none has been published yet. The Fastlane lanes inherited from iSH were removed, and nothing uploads to TestFlight or the App Store.
