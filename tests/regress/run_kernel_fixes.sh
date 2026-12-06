@@ -216,6 +216,11 @@ LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-no
 build regress_mprotect_none
 check regress_mprotect_none 'mprotect-none: 0 failure(s)'
 
+# A write to the vDSO made writable stays in the writing process (and its
+# forks); taking its access away and giving it back leaves iSH running.
+build regress_vdso_private
+LANES='native guest guest-fakefs' check regress_vdso_private 'vdso-private: 0 failure(s)'
+
 # flock on pipes, sockets, /proc files and device nodes, as on Linux.
 build regress_flock_kinds
 LANES='native guest guest-fakefs' check regress_flock_kinds 'flock-kinds: 0 failure(s)'
@@ -391,6 +396,9 @@ host_check host_uname_long uname-long-ok
 # The app's line for an unrecovered host fault also goes to a file.
 host_check host_fault_log fault-log-ok
 host_check host_fakefs_cache fakefs-cache-ok
+# Guest writes to the vDSO never reach the app's copy, and its host pages
+# keep their protection.
+host_check host_vdso_private vdso-private-ok
 
 # The fakefs metadata cache in a guest fakefs (needs ROOTFS).
 if [ -d "${ROOTFS:-}" ]; then
