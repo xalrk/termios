@@ -3,7 +3,8 @@
 // was used) for reads and writes, a read-only page for the calls that write
 // into the buffer. The guest used to die of SIGSEGV on a fresh PROT_NONE
 // page, and read the old bytes from one made PROT_NONE later. A load from
-// a fresh PROT_NONE page in the program itself still gets SIGSEGV. The
+// a fresh PROT_NONE page in the program itself gets SIGSEGV (iSH sent
+// SIGBUS, the answer for a file page past the end of its file). The
 // vDSO stays readable to system calls. Raw system calls only: the C library
 // would touch the buffer itself.
 #define _GNU_SOURCE
@@ -74,6 +75,8 @@ static void load_faults(volatile char *page, const char *where) {
     waitpid(pid, &status, 0);
     snprintf(what, sizeof(what), "a load from %s: SIGSEGV", where);
     check(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, what);
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGSEGV)
+        printf("        status %#x\n", status);
 }
 
 int main(void) {
