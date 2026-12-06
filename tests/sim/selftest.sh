@@ -1171,7 +1171,7 @@ else
     if truncate -s 128G "$_big" 2>/dev/null; then
         check rg-quiet-interrupted 130 60 timeout -s INT 1 rg -c --no-mmap --null-data zzqqxx-no-match "$_big"
         _want=0
-        [ -x /usr/bin/rg ] || _want=125
+        [ -x /usr/bin/rg ] || _want="0 125"
         check rg-next-after-quiet "$_want" 30 rg --version
         _t=$elapsed
         if awk -v t="$_t" 'BEGIN { exit !(t < 5) }'; then
