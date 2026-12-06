@@ -267,6 +267,10 @@ CLEAN_STDERR=1 check regress_setfsuid 'setfsuid: 0 failure(s)'
 build regress_select_nofile
 check regress_select_nofile 'select-nofile: 0 failure(s)'
 
+# /proc/sys/kernel/random/boot_id and uuid.
+build regress_proc_random
+check regress_proc_random 'proc-random: 0 failure(s)'
+
 build regress_statx_cwd
 check regress_statx_cwd 'statx-cwd: 0 failure(s)'
 

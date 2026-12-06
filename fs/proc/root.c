@@ -5,6 +5,7 @@
 #include "kernel/calls.h"
 #include "fs/dev.h"
 #include "fs/proc.h"
+#include "kernel/random.h"
 #include "platform/platform.h"
 
 static int proc_show_version(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -43,11 +44,61 @@ static int proc_show_hostname(struct proc_entry *UNUSED(entry), struct proc_data
     return 0;
 }
 
+// /proc/sys/kernel/random: uuid is a new random (version 4) UUID at each
+// read; boot_id is one, fixed for the life of the emulator.
+static void proc_print_uuid(struct proc_data *buf, const unsigned char b[16]) {
+    proc_printf(buf, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
+static int proc_new_uuid(unsigned char b[16]) {
+    if (get_random((char *) b, 16) != 0)
+        return _EIO;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    return 0;
+}
+
+static int proc_show_uuid(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    unsigned char b[16];
+    int err = proc_new_uuid(b);
+    if (err < 0)
+        return err;
+    proc_print_uuid(buf, b);
+    return 0;
+}
+
+static int proc_show_boot_id(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    static lock_t boot_id_lock = LOCK_INITIALIZER;
+    static unsigned char boot_id[16];
+    static bool boot_id_set;
+    int err = 0;
+    lock(&boot_id_lock);
+    if (!boot_id_set) {
+        err = proc_new_uuid(boot_id);
+        boot_id_set = err == 0;
+    }
+    unsigned char b[16];
+    memcpy(b, boot_id, sizeof(b));
+    unlock(&boot_id_lock);
+    if (err < 0)
+        return err;
+    proc_print_uuid(buf, b);
+    return 0;
+}
+
+static struct proc_children proc_sys_kernel_random_children = PROC_CHILDREN({
+    {"boot_id", .show = proc_show_boot_id},
+    {"uuid", .show = proc_show_uuid},
+});
+
 // in alphabetical order
 static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
     {"hostname", .show = proc_show_hostname},
     {"osrelease", .show = proc_show_osrelease},
     {"ostype", .show = proc_show_ostype},
+    {"random", S_IFDIR, .children = &proc_sys_kernel_random_children},
     {"version", .show = proc_show_kernel_version},
 });
 
