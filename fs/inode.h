@@ -82,7 +82,8 @@ struct flock32_ {
 // With ofd, the lock belongs to the open file description (F_OFD_GETLK,
 // F_OFD_SETLK, F_OFD_SETLKW) instead of the process's descriptor table.
 int fcntl_getlk(struct fd *fd, struct flock_ *flock, bool ofd);
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block, bool ofd);
+// With range, the absolute range of the request (SEEK_SET) is stored there.
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block, bool ofd, struct flock_ *range);
 
 // locks the inode internally
 void file_lock_remove_owned_by(struct fd *fd, void *owner);

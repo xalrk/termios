@@ -150,6 +150,10 @@ LANES='guest guest-fakefs' check regress_lock_wait 'lock-wait: 0 failure(s)' tmp
 build regress_lock_close
 LANES='native guest guest-fakefs' check regress_lock_close 'lock-close: 0 failure(s)'
 
+# The same with a SEEK_END or SEEK_CUR range whose base moves during the wait.
+build regress_lock_undo_range
+LANES='native guest guest-fakefs' check regress_lock_undo_range 'lock-undo-range: 0 failure(s)'
+
 # Open file description locks: shared by dup and fork, released on the last
 # close of the description, in conflict with every other owner.
 build regress_ofd_lock

@@ -299,7 +299,7 @@ out:
     return err;
 }
 
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd, struct flock_ *range) {
     if (flock->type != F_RDLCK_ && flock->type != F_WRLCK_ && flock->type != F_UNLCK_)
         return _EINVAL;
     int fd_mode = fd_getflags(fd) & O_ACCMODE_;
@@ -317,6 +317,11 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
     int err = file_lock_from_flock(fd, flock, &request, ofd);
     if (err < 0)
         goto out;
+    // The range as it stands now: a SEEK_CUR or SEEK_END range read again
+    // later could name other bytes (file_lock_acquire also widens request
+    // when it merges).
+    if (range != NULL)
+        flock_from_file_lock(&request, range);
     struct lock_waiter me = {.owner = request.owner, .inode = inode};
     while ((err = file_lock_acquire(inode, &request)) == _EAGAIN) {
         if (!blocking)

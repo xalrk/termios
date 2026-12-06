@@ -300,7 +300,11 @@ fd_t f_install_owned(struct fd *fd, int flags, struct fd_install_token *token) {
 static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
     if (ofd && flock->pid != 0)
         return _EINVAL;
-    int err = fcntl_setlk(fd, flock, blocking, ofd);
+    // The range granted, as it was when the call asked for it: the offset
+    // or size a SEEK_CUR or SEEK_END range depends on may change during a
+    // wait, and the undo must take back exactly what was granted.
+    struct flock_ undo = {0};
+    int err = fcntl_setlk(fd, flock, blocking, ofd, &undo);
     if (err < 0 || flock->type == F_UNLCK_ || ofd)
         return err;
     struct fdtable *table = current->files;
@@ -308,9 +312,8 @@ static int fd_setlk(fd_t f, struct fd *fd, struct flock_ *flock, bool blocking, 
     bool closed = fdtable_get(table, f) != fd;
     unlock(&table->lock);
     if (closed) {
-        struct flock_ undo = *flock;
         undo.type = F_UNLCK_;
-        fcntl_setlk(fd, &undo, false, false);
+        fcntl_setlk(fd, &undo, false, false, NULL);
         return _EBADF;
     }
     return err;
