@@ -361,6 +361,9 @@ host_check host_fd_refs fd-refs-ok
 host_check host_chdir_release chdir-release-ok fd_close
 # munmap closes a file it held the last reference to after mem->lock.
 host_check host_unmap_close unmap-close-ok fd_close
+# Reads in a folder with a host watch cost no host stat; new names are
+# inserted into the host snapshot in order, without a sort each.
+host_check host_fsnotify_refresh fsnotify-refresh-ok fstatat fstatat64 qsort
 host_check host_tty_open_leak tty-open-leak-ok malloc free
 host_check host_listen_twice listen-twice-ok
 host_check host_setsockopt_leak setsockopt-leak-ok malloc free
