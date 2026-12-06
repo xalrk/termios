@@ -999,8 +999,12 @@ int pt_set_flags(struct mem *mem, page_t start, pages_t pages, int flags) {
         // Also a page without access becoming executable only: its host
         // page may have lost its access (host_protect_none), and the
         // translator reads the code through it.
-        bool host_change = ((flags & ~old_flags) & (P_READ | P_WRITE)) != 0 ||
-            (!(old_flags & P_RWX) && (flags & P_RWX));
+        // Never for the vDSO: its host pages are the app's own data, shared
+        // with other globals, and never lose access (host_protectable);
+        // guest flags and the TLB enforce the guest's protection there.
+        bool host_change = backing->data != vdso_data &&
+            (((flags & ~old_flags) & (P_READ | P_WRITE)) != 0 ||
+            (!(old_flags & P_RWX) && (flags & P_RWX)));
         int prot = PROT_READ;
         // A host page can back several guest pages (16 KiB host pages,
         // one host mapping per 64 KiB lazy window), and the guest flags
