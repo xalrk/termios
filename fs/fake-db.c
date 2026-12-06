@@ -409,6 +409,13 @@ void db_ensure_txn(struct fakefs_db *fs) {
     if (!fs->txn_open) {
         db_exec_reset(fs, fs->stmt.begin_deferred);
         fs->txn_open = true;
+        // The section's version check ran before this transaction began.
+        // Another connection (a second process on the same database) may
+        // have committed in between: checked again inside the transaction,
+        // so the rest of the section reads one snapshot. Entries the section
+        // took from the cache before its first miss may still be older.
+        if (fs->cache != NULL)
+            cache_check_version(fs);
     }
 }
 
