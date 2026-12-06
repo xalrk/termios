@@ -1760,6 +1760,74 @@ fi
 unset TERMIOS_SPOOL TERMIOS_JOBS_CONF TERMIOS_SERVICE_DIR
 
 # ---------------------------------------------------------------------------
+stage sessions "termios sessions: sessions, a kept program and a queued job, and a source that hangs"
+
+# A kept program and a spool of the test's own, so the user's are left alone.
+# Real tmux when the network stage could install it, else a stand-in that
+# keeps its sessions as files.
+export TERMIOS_KEEP_DIR=$WORK/sessions-keep TERMIOS_KEEP_SOCKET=termios-selftest TERMIOS_SPOOL=$WORK/sessions-spool
+if ! command -v tmux >/dev/null 2>&1 && [ "$NET" = 1 ]; then
+    soft apk-add-tmux 0 300 apk add tmux
+fi
+if ! command -v tmux >/dev/null 2>&1; then
+    mkdir -p "$WORK/sessions-tmux/s"
+    cat >"$WORK/sessions-tmux/tmux" <<'SH'
+#!/bin/sh
+d=${0%/*}/s
+[ "$1" = -L ] && shift 2
+case $1 in
+    new-session) while [ $# -gt 0 ]; do [ "$1" = -s ] && : >"$d/$2"; shift; done ;;
+    has-session) [ -e "$d/${3#=}" ] ;;
+    kill-session) rm -f "$d/${3#=}" ;;
+    list-sessions) for f in "$d"/*; do [ -e "$f" ] && echo "${f##*/} 0 $(date +%s)"; done ;;
+esac
+exit 0
+SH
+    chmod +x "$WORK/sessions-tmux/tmux"
+    export TERMIOS_KEEP_TMUX=$WORK/sessions-tmux/tmux
+    result INFO sessions-tmux "no tmux; a stand-in records the kept program"
+fi
+check sessions-keep-start 0 60 termios keep selftest-kept -- sleep 600
+_job=
+if command -v python3 >/dev/null 2>&1; then
+    check sessions-job-add 0 120 termios job add --label sessions-selftest -- true
+    _job=$(tail -n 1 "$LOGS/sessions-job-add.out")
+fi
+check sessions-json 0 120 termios sessions --json --timeout 90
+result INFO sessions-json-time "${elapsed}s"
+if json_ok "$LOGS/sessions-json.out"; then result PASS sessions-json-valid "one JSON object"
+else result FAIL sessions-json-valid "not valid JSON"; show sessions-json; fi
+expect sessions-json-format sessions-json '"format":"termios-sessions/1"'
+expect sessions-json-session sessions-json '"sessions":\[\{' "the test's own terminal session is listed"
+expect sessions-json-kept sessions-json '"name":"selftest-kept","readable":true,"state":"alive"' "the kept program, running"
+if [ -n "$_job" ]; then
+    expect sessions-json-job sessions-json "\"id\":\"$_job\"" "the queued job"
+    expect sessions-json-job-label sessions-json '"label":"sessions-selftest"' "with its label"
+else
+    result SKIP sessions-json-job "needs python3 from the network stage"
+fi
+check sessions-table 0 120 termios sessions --timeout 90
+expect sessions-table-kept sessions-table '^  selftest-kept +alive' "the table lists the kept program"
+# termios keep that never answers: the listing still comes, within the limit.
+mkdir -p "$WORK/sessions-hang"
+printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 600\n' "$WORK/sessions-hang/pid" >"$WORK/sessions-hang/termios-keep"
+chmod +x "$WORK/sessions-hang/termios-keep"
+run sessions-hang 120 env PATH="$WORK/sessions-hang:$PATH" termios sessions --json --timeout 5
+if [ "$rc" = 0 ] && awk -v e="$elapsed" 'BEGIN { exit !(e < 5 + 25) }'; then
+    result PASS sessions-hang-bounded "exit 0 in ${elapsed}s with --timeout 5"
+else
+    result FAIL sessions-hang-bounded "exit $rc in ${elapsed}s with --timeout 5"; show sessions-hang
+fi
+if json_ok "$LOGS/sessions-hang.out"; then result PASS sessions-hang-valid "still one JSON object"
+else result FAIL sessions-hang-valid "not valid JSON"; show sessions-hang; fi
+expect sessions-hang-reported sessions-hang '"keep":\{"detail":"termios-keep did not answer in time","state":"timeout"\}' \
+    "the stuck source is reported as timed out"
+kill "$(cat "$WORK/sessions-hang/pid" 2>/dev/null)" 2>/dev/null
+termios keep stop selftest-kept >/dev/null 2>&1
+[ -n "${TERMIOS_KEEP_TMUX:-}" ] || tmux -L termios-selftest kill-server >/dev/null 2>&1
+unset TERMIOS_KEEP_DIR TERMIOS_KEEP_SOCKET TERMIOS_SPOOL TERMIOS_KEEP_TMUX
+
+# ---------------------------------------------------------------------------
 stage last "a check that ends the app if the argument limit does not hold"
 
 # A command with 60,000 arguments is refused with exit 2. If the app ends
