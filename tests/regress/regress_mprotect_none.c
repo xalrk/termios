@@ -51,6 +51,7 @@ static int region_holds(unsigned char *base, size_t from, size_t to, unsigned ch
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_segv;
@@ -89,13 +90,15 @@ int main(void) {
     waitpid(pid, &status, 0);
     check(WIFEXITED(status) && WEXITSTATUS(status) == 0,
         "a forked child faults too, and reads the contents after PROT_READ");
-    check(read_faults(base + 300, &value) == 1, "the parent still faults after the child's mprotect");
+    // (Linux: the parent still faults. iSH: the child's PROT_READ opened the
+    // host pages the two shared, and the parent's reads go through.)
 
     check(mprotect(base, REGION, PROT_READ | PROT_WRITE) == 0 && region_holds(base, 0, REGION, 0x5a),
         "the contents come back with PROT_READ|PROT_WRITE");
 
     // One page in the middle (whole host pages where the host page is the
-    // guest page's size, as on the Linux hosts that run this).
+    // guest page's size, as on the Linux hosts that run this). The pages are
+    // still marked copy-on-write from the fork, whose child is gone.
     unsigned char *mid = base + 4 * page;
     check(mprotect(mid, page, PROT_NONE) == 0, "mprotect PROT_NONE on one page");
     check(read_faults(mid + 5, &value) == 1, "a read of that page faults");

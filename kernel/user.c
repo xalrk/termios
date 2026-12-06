@@ -97,9 +97,7 @@ static bool page_no_access(struct mem *mem, addr_t addr) {
 static int force_read_no_access(struct mem *mem, addr_t addr, void *dst, const void *src, size_t n) {
     if (guarded_memcpy(dst, src, n) == 0)
         return 0;
-    struct pt_entry *entry = mem_pt(mem, PAGE(addr));
-    if (entry == NULL || (entry->flags & (P_ANONYMOUS | P_COW | P_SHARED)) != P_ANONYMOUS ||
-            entry->data->fd != NULL)
+    if (!mem_host_page_private(mem, PAGE(addr)))
         return 1;
     void *host_page = (void *) ((uintptr_t) src & ~(uintptr_t) (real_page_size - 1));
     if (mprotect(host_page, real_page_size, PROT_READ) < 0)

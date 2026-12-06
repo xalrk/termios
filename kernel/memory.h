@@ -74,6 +74,10 @@ void mem_destroy(struct mem *mem);
 // mem->lock (pt_unmap_always defers those closes). Call with no mem->lock
 // held: after each system call or fault, and after an unmap.
 void mem_close_unmapped_files(void);
+// Whether the page is private anonymous memory that only this address space
+// maps, so its host page may have lost its access with the guest's
+// (mprotect PROT_NONE). Call with mem->lock held.
+bool mem_host_page_private(struct mem *mem, page_t page);
 // Bump the memory-change generation (for page-backing mutations that bypass
 // pt_map/pt_unmap, e.g. madvise MADV_DONTNEED in-place zeroing).
 void mem_changed_pub(struct mem *mem);

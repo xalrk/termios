@@ -875,20 +875,49 @@ static uintptr_t host_page_of(struct pt_entry *entry) {
 // translated code, which checks guest write permission but reads through any
 // mapped page, faults on the host; the fault becomes SIGSEGV (handle_interrupt,
 // SEGV_ACCERR). Only where nothing else can see the host page: every guest
-// page on it is a private anonymous page of this address space (not shared,
-// not copy-on-write after a fork, no file) and has no access. A host page
-// larger than a guest page (16 KiB host pages) that also holds an accessible
-// guest page keeps its access, and translated code can still read the
-// guest PROT_NONE pages on it, as before.
+// page on it is a private anonymous page that only this address space maps
+// (not shared, no file, and not copy-on-write with a live fork) and has no
+// access. A host page larger than a guest page (16 KiB host pages) that also
+// holds an accessible guest page keeps its access, and translated code can
+// still read the guest PROT_NONE pages on it, as before; so can it while a
+// forked process still shares the page.
 
 static bool host_protectable(const struct pt_entry *entry) {
-    return entry != NULL && (entry->flags & (P_ANONYMOUS | P_COW | P_SHARED)) == P_ANONYMOUS &&
+    return entry != NULL && (entry->flags & (P_ANONYMOUS | P_SHARED)) == P_ANONYMOUS &&
         entry->data->fd == NULL && entry->data->data != vdso_data;
 }
 
+// Whether only this address space maps the backing of the entry at page. A
+// copy-on-write page stays marked after the fork that shared it is gone;
+// then every reference to the backing is a page here, at its place in order
+// (a private anonymous backing is mapped at one place). Called with the
+// memory lock held: no fork of this address space adds references meanwhile.
+static bool backing_private(struct mem *mem, page_t page, const struct pt_entry *entry) {
+    if (!(entry->flags & P_COW))
+        return true;
+    struct data *data = entry->data;
+    page_t below = entry->offset >> PAGE_BITS;
+    if (below > page)
+        return false;
+    page_t base = page - below, count = data->size >> PAGE_BITS;
+    unsigned refs = atomic_load(&data->refcount), here = 0;
+    for (page_t p = base; p < base + count && p < MEM_PAGES; p++) {
+        struct pt_entry *e = mem_pt(mem, p);
+        if (e != NULL && e->data == data)
+            here++;
+    }
+    return here == refs;
+}
+
+bool mem_host_page_private(struct mem *mem, page_t page) {
+    struct pt_entry *entry = mem_pt(mem, page);
+    return host_protectable(entry) && backing_private(mem, page, entry);
+}
+
 // Whether every guest page on the host page under page is protectable and
-// without access. Offsets of the backing mapped at no guest page (unmapped
-// since) are unreachable; one inside a reservation may be mapped later.
+// without access; the backing is known to be private to this address space.
+// Offsets of the backing mapped at no guest page (unmapped since) are
+// unreachable; one inside a reservation may be mapped later.
 static bool host_page_no_access(struct mem *mem, page_t page) {
     struct pt_entry *entry = mem_pt(mem, page);
     if (!host_protectable(entry) || (entry->flags & P_RWX) || real_page_size < PAGE_SIZE)
@@ -898,7 +927,6 @@ static bool host_page_no_access(struct mem *mem, page_t page) {
     for (size_t offset = first; offset < first + real_page_size && offset < data->size; offset += PAGE_SIZE) {
         if (offset == entry->offset)
             continue;
-        // A private anonymous backing is mapped at one place, in order.
         page_t other = page + (offset > entry->offset ? (offset - entry->offset) >> PAGE_BITS :
             -(page_t) ((entry->offset - offset) >> PAGE_BITS));
         if (other >= MEM_PAGES)
@@ -919,7 +947,8 @@ static bool host_page_no_access(struct mem *mem, page_t page) {
 // the same flags) lost all access: the host pages that may lose theirs.
 static void host_protect_none(struct mem *mem, page_t start, page_t end) {
     struct pt_entry *first = mem_pt(mem, start), *last = mem_pt(mem, end - 1);
-    if (!host_protectable(first) || last == NULL || real_page_size < PAGE_SIZE)
+    if (!host_protectable(first) || last == NULL || real_page_size < PAGE_SIZE ||
+            !backing_private(mem, start, first))
         return;
     uintptr_t lo = host_page_of(first), hi = host_page_of(last) + real_page_size;
     // Host pages inside the run hold only its pages; the two at its ends may
@@ -1067,7 +1096,7 @@ static void host_runs_no_access(struct mem *mem, page_t start, page_t end, bool 
             last = next;
             run_end++;
         }
-        if (open && written) {
+        if (open && written && backing_private(mem, page, entry)) {
             uintptr_t lo = host_page_of(entry), hi = host_page_of(last) + real_page_size;
             mprotect((void *) lo, hi - lo, PROT_READ | PROT_WRITE);
         } else if (!open) {
