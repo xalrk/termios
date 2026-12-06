@@ -14,8 +14,7 @@ static unsigned checks;
 // What the backup reads: the attribute on disk (resource values are cached
 // in the process and can lag behind it).
 static BOOL excluded(NSURL *url) {
-    return getxattr(url.fileSystemRepresentation, "com.apple.metadata:com_apple_backup_excludeItem", NULL, 0, 0,
-            0) >= 0;
+    return getxattr(url.fileSystemRepresentation, ROOTS_BACKUP_XATTR, NULL, 0, 0, 0) >= 0;
 }
 
 int main(void) {
@@ -47,6 +46,26 @@ int main(void) {
         CHECK(!excluded(roots) && !excluded(first) && !excluded(second) && !excluded(third));
         CHECK(roots_apply_backup_mark(roots, NO));
         CHECK(excluded(roots) && excluded(first) && excluded(second) && excluded(third));
+
+        // Clearing reads nothing from a cache: the attribute goes even when it
+        // was written outside Foundation, after a URL had read the value.
+        CHECK(roots_apply_backup_mark(roots, YES));
+        NSURL *held = [NSURL fileURLWithPath:second.path isDirectory:YES];
+        NSNumber *value = nil;
+        CHECK([held getResourceValue:&value forKey:NSURLIsExcludedFromBackupKey error:nil] && !value.boolValue);
+        CHECK(setxattr(second.fileSystemRepresentation, ROOTS_BACKUP_XATTR, "x", 1, 0, 0) == 0 && excluded(second));
+        CHECK(roots_apply_backup_mark(roots, YES));
+        CHECK(!excluded(roots) && !excluded(first) && !excluded(second) && !excluded(third));
+
+        // Applying the same state twice keeps it.
+        CHECK(roots_apply_backup_mark(roots, NO) && roots_apply_backup_mark(roots, NO));
+        CHECK(excluded(roots) && excluded(first) && excluded(second) && excluded(third));
+        CHECK(roots_apply_backup_mark(roots, YES) && roots_apply_backup_mark(roots, YES));
+        CHECK(!excluded(roots) && !excluded(first) && !excluded(second) && !excluded(third));
+
+        // A mark that cannot be set is reported.
+        NSURL *missing = [roots URLByAppendingPathComponent:@"missing"];
+        CHECK(!roots_apply_backup_mark(missing, NO));
 
         [manager removeItemAtURL:roots error:nil];
         printf("roots-backup-ok %u checks\n", checks);
