@@ -14,7 +14,10 @@ Developer mode is off by default and is meant for working on Termios itself.
 There are two switches, in **Settings > Permissions > Developer Mode**. Each
 asks for a confirmation and then Face ID, Touch ID or the passcode before it
 turns on, as raising a permission to Always does. Turning either off needs
-nothing.
+nothing, and keeps no copy of the edits: the next launch, which iOS may
+start on its own after the app was in the background, puts the bundled
+copies back. `termios dev export` first, or turning the switch on again
+before that launch, keeps them.
 
 | Switch | What it changes | Risk |
 |---|---|---|
@@ -26,8 +29,8 @@ marker in its top right corner (**DEV · PAGE FROM GUEST** while the terminal
 page comes from the guest). The marker belongs to the app, outside the page,
 so a page cannot hide it.
 
-Safe mode turns developer mode off for as long as it is on: the bundled page
-is used and `termios dev` answers "off". So does a self-test launch in the
+Safe mode turns developer mode off for as long as it is on: open terminals
+load the bundled page again at once and `termios dev` answers "off". So does a self-test launch in the
 simulator. Neither destroys work: edited files stay as they are until a
 launch outside safe mode.
 
@@ -65,8 +68,8 @@ every launch from the phone's network settings.
 | Turned off | Restored to the bundled copy at the next launch, once, with one line on the terminal screen saying how many. After that, as "off, and never on". | Updated as usual. |
 
 A file counts as edited when it differs from the bundled copy and from what
-the app itself last wrote there, so an update of the app still updates files
-nobody touched. A deleted file, or a link or directory in a file's place,
+the app itself last wrote there (or had bundled when developer mode was
+turned on), so an update of the app still updates files nobody touched. A deleted file, or a link or directory in a file's place,
 also counts as edited. Developer mode never follows a link or reads a large
 file when it compares.
 
