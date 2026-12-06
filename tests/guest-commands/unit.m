@@ -958,6 +958,12 @@ static NSString *read_all(const uint8_t *bytes, size_t length) {
 }
 
 static void test_midi(void) {
+    check(guest_midi_server_gone(-10830) && guest_midi_server_gone(-10831) && guest_midi_server_gone(-10837) &&
+            guest_midi_server_gone(-10838) && guest_midi_server_gone(-10839),
+            "a lost MIDI server rebuilds the client and port");
+    check(!guest_midi_server_gone(0) && !guest_midi_server_gone(-10834) && !guest_midi_server_gone(-10842) &&
+            !guest_midi_server_gone(-10844) && !guest_midi_server_gone(-50),
+            "an unknown endpoint, a refusal or a bad argument does not");
     const char *error = NULL;
     const uint8_t note[] = {0x90, 0x3c, 0x64, 0x80, 0x3c, 0x00};
     check(guest_midi_validate(note, sizeof(note), &error), "note on and off are complete messages");

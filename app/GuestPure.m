@@ -1309,3 +1309,15 @@ NSString *guest_midi_line(NSDictionary *description) {
     }
     return line;
 }
+
+bool guest_midi_server_gone(int32_t status) {
+    switch (status) {
+        case -10830: // kMIDIInvalidClient
+        case -10831: // kMIDIInvalidPort
+        case -10837: // kMIDINoCurrentSetup
+        case -10838: // kMIDIMessageSendErr
+        case -10839: // kMIDIServerStartErr
+            return true;
+    }
+    return false;
+}

@@ -34,10 +34,17 @@
 // first use and kept for the life of the app, and the loopback pair that
 // only a self-test launch creates, on request. MIDISend only queues packets:
 // a port disposed right after it can take them along unsent, so commands
-// never create or dispose an output port of their own.
+// never create or dispose an output port of their own. When the MIDI server
+// restarts, both stop working; a command that meets one of the errors of
+// guest_midi_server_gone makes them again, once, and retries. The old ones
+// are left alone, since a monitor may still hold a port of the old client.
 static MIDIClientRef client;
 static MIDIPortRef output_port;
 static MIDIEndpointRef loopback_source, loopback_destination;
+
+// guest_midi_server_gone (GuestPure.m) names these by number.
+_Static_assert(kMIDIInvalidClient == -10830 && kMIDIInvalidPort == -10831 && kMIDINoCurrentSetup == -10837 &&
+        kMIDIMessageSendErr == -10838 && kMIDIServerStartErr == -10839, "CoreMIDI error numbers");
 
 static void usage(int fd, const char *name) {
     dprintf(fd, "usage: %s list [--json]\n"
@@ -46,9 +53,15 @@ static void usage(int fd, const char *name) {
             "       %s send DESTINATION --note N [--velocity V] [--channel C] [--ms D]\n", name, name, name, name);
 }
 
-static bool ensure_client(int stderr_fd, const char *name) {
+// rebuild: make a new client and port, after the server was lost.
+static bool ensure_client(int stderr_fd, const char *name, bool rebuild) {
     __block OSStatus status = noErr;
     bool answered = guest_on_main(10, ^{
+        if (rebuild) {
+            client = 0;
+            output_port = 0;
+            loopback_source = loopback_destination = 0;
+        }
         if (client == 0)
             status = MIDIClientCreateWithBlock(CFSTR("Termios"), &client, ^(const MIDINotification *message) {});
         if (client != 0 && output_port == 0)
@@ -160,7 +173,7 @@ static int list_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    if (!ensure_client(stderr_fd, name))
+    if (!ensure_client(stderr_fd, name, false))
         return 1;
     NSArray<NSNumber *> *sources = endpoints(true), *destinations = endpoints(false);
     // Nothing to reveal (no instrument, or only the self-test's loopback):
@@ -214,7 +227,7 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    if (!ensure_client(stderr_fd, name))
+    if (!ensure_client(stderr_fd, name, false))
         return 1;
     NSMutableArray<NSNumber *> *chosen = [NSMutableArray array];
     NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
@@ -259,8 +272,7 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
     dispatch_semaphore_t arrived = dispatch_semaphore_create(0);
     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     MIDIPortRef port = 0;
-    OSStatus status = MIDIInputPortCreateWithBlock(client, CFSTR("Termios monitor"), &port,
-            ^(const MIDIPacketList *list, void *context) {
+    void (^deliver)(const MIDIPacketList *, void *) = ^(const MIDIPacketList *list, void *context) {
         NSUInteger slot = (NSUInteger) (uintptr_t) context;
         if (slot >= names.count)
             return;
@@ -294,7 +306,25 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
             }
         }
         dispatch_semaphore_signal(arrived);
-    });
+    };
+    OSStatus status = MIDIInputPortCreateWithBlock(client, CFSTR("Termios monitor"), &port, deliver);
+    if (guest_midi_server_gone(status) && ensure_client(stderr_fd, name, true)) {
+        // The sources' references may have changed with the server; the
+        // same instruments, under the names the prompt showed, or none.
+        [chosen removeAllObjects];
+        all = endpoints(true);
+        for (NSUInteger i = 0; i < indexes.count; i++) {
+            NSUInteger index = indexes[i].unsignedIntegerValue;
+            if (index < all.count && [endpoint_name((MIDIEndpointRef) all[index].unsignedIntValue)
+                    isEqualToString:names[i]])
+                [chosen addObject:all[index]];
+        }
+        if (chosen.count != indexes.count) {
+            dprintf(stderr_fd, "%s: the MIDI sources changed; termios midi list shows them\n", name);
+            return 1;
+        }
+        status = MIDIInputPortCreateWithBlock(client, CFSTR("Termios monitor"), &port, deliver);
+    }
     if (status != noErr) {
         dprintf(stderr_fd, "%s: cannot open a MIDI input (%d)\n", name, (int) status);
         return 1;
@@ -337,9 +367,12 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
 
 // --- send ---
 
-static bool send_bytes(MIDIPortRef port, MIDIEndpointRef destination, const uint8_t *bytes, size_t length) {
+// *sent: the bytes sent before an error.
+static OSStatus send_bytes(MIDIPortRef port, MIDIEndpointRef destination, const uint8_t *bytes, size_t length,
+        size_t *sent) {
     // One packet per message, each list sized for its message.
     size_t i = 0;
+    *sent = 0;
     while (i < length) {
         int need = guest_midi_message_length(bytes[i]);
         size_t size = need > 0 ? (size_t) need : 0;
@@ -351,16 +384,39 @@ static bool send_bytes(MIDIPortRef port, MIDIEndpointRef destination, const uint
         size_t buffer_size = sizeof(MIDIPacketList) + sizeof(MIDIPacket) + size;
         MIDIPacketList *list = malloc(buffer_size);
         if (list == NULL)
-            return false;
+            return -1;
         MIDIPacket *packet = MIDIPacketListInit(list);
         packet = MIDIPacketListAdd(list, buffer_size, packet, 0, size, bytes + i);
         OSStatus status = packet == NULL ? -1 : MIDISend(port, destination, list);
         free(list);
         if (status != noErr)
-            return false;
+            return status;
         i += size;
+        *sent = i;
     }
-    return true;
+    return noErr;
+}
+
+// Sends through the app's port. When the server was lost, makes the client
+// and port again (once per command: *rebuilt), finds the destination again
+// by spec, since its reference may have changed, and sends the rest.
+static bool send_retrying(MIDIEndpointRef *destination, const char *spec, const uint8_t *bytes, size_t length,
+        bool *rebuilt, int stderr_fd, const char *name) {
+    size_t sent = 0;
+    OSStatus status = send_bytes(output_port, *destination, bytes, length, &sent);
+    if (status == noErr)
+        return true;
+    if (*rebuilt || !guest_midi_server_gone(status))
+        return false;
+    *rebuilt = true;
+    if (!ensure_client(stderr_fd, name, true))
+        return false;
+    MIDIEndpointRef again = find_endpoint(spec, false, stderr_fd, name);
+    if (again == 0)
+        return false;
+    *destination = again;
+    size_t rest = 0;
+    return send_bytes(output_port, again, bytes + sent, length - sent, &rest) == noErr;
 }
 
 static bool parse_number(const char *text, long low, long high, long *value) {
@@ -415,7 +471,7 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
             return GUEST_EXIT_USAGE;
         }
     }
-    if (!ensure_client(stderr_fd, name)) {
+    if (!ensure_client(stderr_fd, name, false)) {
         free(bytes);
         return 1;
     }
@@ -435,15 +491,15 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
             return denied;
         }
     }
-    MIDIPortRef port = output_port;
-    bool sent = send_bytes(port, destination, bytes, (size_t) length);
+    bool rebuilt = false;
+    bool sent = send_retrying(&destination, positional[0], bytes, (size_t) length, &rebuilt, stderr_fd, name);
     if (sent && play_note) {
         // The note ends after the time given, or at once when the command is
         // cancelled, so no note is left sounding.
         dispatch_semaphore_t never = dispatch_semaphore_create(0);
         guest_wait(never, (double) ms / 1000);
         const uint8_t off[] = {(uint8_t) (0x80 | (channel - 1)), (uint8_t) note, 0};
-        sent = send_bytes(port, destination, off, sizeof(off));
+        sent = send_retrying(&destination, positional[0], off, sizeof(off), &rebuilt, stderr_fd, name);
     }
     free(bytes);
     if (!sent) {
@@ -467,7 +523,7 @@ static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
         dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
         return GUEST_EXIT_DENIED;
     }
-    if (!ensure_client(stderr_fd, name))
+    if (!ensure_client(stderr_fd, name, false))
         return 1;
     __block OSStatus status = noErr;
     guest_on_main(10, ^{

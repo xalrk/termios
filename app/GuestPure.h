@@ -230,6 +230,12 @@ void guest_midi_read(struct guest_midi_reader *reader, const uint8_t *bytes, siz
 NSDictionary *guest_midi_describe(const uint8_t *message, size_t length);
 // The same as one line of text: "90 3c 64  note-on channel=1 note=60 velocity=100".
 NSString *guest_midi_line(NSDictionary *description);
+// Whether a CoreMIDI status says the app's client or port no longer reaches
+// the MIDI server, as after the server restarted: kMIDIInvalidClient,
+// kMIDIInvalidPort, kMIDINoCurrentSetup, kMIDIMessageSendErr (no
+// communication with the server) or kMIDIServerStartErr. The client and port
+// are then made again. Other errors (an unplugged instrument) are not.
+bool guest_midi_server_gone(int32_t status);
 
 // --- termios clipboard: types ---
 
