@@ -350,6 +350,10 @@ check regress_leader_exit_kill 'leader-exit-kill: 0 failure(s)'
 build regress_stop_cont_race
 check regress_stop_cont_race 'stop-cont-race: 0 failure(s)'
 
+# A socket wait with a timeout ends with EINTR after an SA_RESTART handler.
+build regress_sock_timeout_eintr
+check regress_sock_timeout_eintr 'sock-timeout-eintr: 0 failure(s)'
+
 host_check host_kill_group kill-group-unlock-ok pthread_mutex_lock pthread_mutex_unlock
 host_check host_mount_app_only mount-app-only-ok
 host_check host_fd_refs fd-refs-ok

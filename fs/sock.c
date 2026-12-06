@@ -1480,6 +1480,13 @@ static long monotonic_ms(void) {
     return (long)ts.tv_sec * 1000L + (long)ts.tv_nsec / 1000000L;
 }
 
+bool sock_wait_is_timed(fd_t fd_no, bool sending) {
+    struct fd *sock FD_REF = f_get_retained(fd_no);
+    if (sock == NULL || sock->ops != &socket_fdops || fd_is_netlink_stub(sock))
+        return false;
+    return sock_get_timeout_ms(sock->real_fd, sending ? SO_SNDTIMEO : SO_RCVTIMEO) > 0;
+}
+
 // Wait for a socket fd to become ready (readable or writable), with a
 // bounded per-poll timeout so guest signals can interrupt even if the host
 // thread is briefly suspended (iOS). Honors SO_RCVTIMEO / SO_SNDTIMEO as

@@ -15,6 +15,7 @@
 #include "fs/fd.h"
 #include "fs/dev.h"
 #include "fs/real.h"
+#include "fs/sock.h"
 #include "platform/platform.h"
 
 dword_t syscall_stub(void) {
@@ -200,6 +201,16 @@ void handle_interrupt(int interrupt) {
                             current->syscall_restartable = true;
                             break;
                         default:
+                            current->syscall_restartable = false;
+                    }
+                    // A socket wait with a timeout ends with EINTR on Linux.
+                    if (current->syscall_restartable) {
+                        bool sending = syscall_num == 64 || syscall_num == 66 ||
+                            syscall_num == 206 || syscall_num == 211;
+                        bool socket_call = sending || syscall_num == 63 || syscall_num == 65 ||
+                            syscall_num == 202 || syscall_num == 242 ||
+                            syscall_num == 207 || syscall_num == 212;
+                        if (socket_call && sock_wait_is_timed((fd_t) current->syscall_restart_arg0, sending))
                             current->syscall_restartable = false;
                     }
                 }

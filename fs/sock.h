@@ -36,6 +36,11 @@ bool sock_is_message_socket(struct fd *fd);
 // (fs/sock.c); fd_close calls it.
 void sock_scm_collect(void);
 extern const struct fd_ops socket_fdops;
+// Whether descriptor fd_no is a socket with a receive (or, for sending, a
+// send) timeout set. Linux ends such a socket's wait with EINTR when a
+// signal arrives, even with SA_RESTART: a restart would start the timeout
+// over, and a periodic signal would keep it from ever expiring.
+bool sock_wait_is_timed(fd_t fd_no, bool sending);
 
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol);
 int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len);
