@@ -47,7 +47,7 @@ Usage: $PROG NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=requir
                             given; --fresh ignores the record; --snapshot
                             takes a snapshot of DIR before COMMAND first
                             starts (=require: not without one)
-       $PROG list           kept programs: state, directory, last seen
+       $PROG list [--json]  kept programs: state, directory, last seen
        $PROG status NAME    exit 0 running, 1 stopped with a record, 2 unknown;
                             names the snapshot taken before its first start
        $PROG status --brief one line per kept program that was stopped
@@ -335,8 +335,63 @@ cmd_run() {
     exit "$st"
 }
 
+# json_lines TEXT...: each argument as a JSON string on a line of its own,
+# without control characters. One sed for all of them.
+json_lines() {
+    printf '%s\n' "$@" | tr -d '\000-\011\013-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&"/'
+}
+
+# list --json: the same records for programs (termios sessions, the app's
+# sessions screen), as a JSON array. Read-only: last seen is not updated.
+cmd_list_json() {
+    local info='' f n state attached activity running seen line name count readable dir cmd resume
+    if command -v "$TMUX_BIN" >/dev/null 2>&1; then
+        info=$(t list-sessions -F '#{session_name} #{session_attached} #{window_activity}' 2>/dev/null)
+    fi
+    printf '['
+    local first=1
+    for f in "$STATE"/*.conf; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        n=${n%.conf}
+        valid_name "$n" || continue
+        running=0 attached=null activity=null
+        while read -r name count line; do
+            [ "$name" = "$n" ] || continue
+            running=1
+            case $count in ''|*[!0-9]*) ;; 0) attached=false ;; *) attached=true ;; esac
+            case $line in ''|*[!0-9]*) ;; *) activity=$line ;; esac
+        done <<EOF
+$info
+EOF
+        if [ -e "$STATE/$n.exit" ]; then state=ended
+        elif [ $running = 1 ]; then state=alive
+        else state=stopped; fi
+        [ $running = 1 ] || attached=null
+        seen=null
+        if [ -e "$STATE/$n.seen" ]; then
+            seen=$(date -r "$STATE/$n.seen" +%s 2>/dev/null)
+            case $seen in ''|*[!0-9]*) seen=null ;; esac
+        fi
+        if read_record "$n"; then readable=true; else readable=false r_warm=0; fi
+        { read -r dir; read -r cmd; read -r resume; } <<EOF
+$(json_lines "$r_dir" "$r_cmd" "$r_resume")
+EOF
+        [ $first = 1 ] || printf ','
+        first=0
+        printf '\n{"name":"%s","state":"%s","warm":%s,"attached":%s,"readable":%s,"last_seen":%s,"last_output":%s,"directory":%s,"command":%s,"resume":%s}' \
+            "$n" "$state" "$([ "$r_warm" = 1 ] && echo true || echo false)" "$attached" "$readable" "$seen" \
+            "$activity" "${dir:-\"\"}" "${cmd:-\"\"}" "${resume:-\"\"}"
+    done
+    printf '\n]\n'
+}
+
 cmd_list() {
-    [ $# = 0 ] || usage_error "list takes no arguments"
+    if [ "${1:-}" = --json ] && [ $# = 1 ]; then
+        cmd_list_json
+        return
+    fi
+    [ $# = 0 ] || usage_error "list takes no arguments (or --json)"
     local running=' ' f n state any=0
     if command -v "$TMUX_BIN" >/dev/null 2>&1; then
         running=" $(t list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')"

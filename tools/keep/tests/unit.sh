@@ -251,6 +251,44 @@ case_ 'list empty'; run list; expect_rc 0; expect_out 'Nothing is kept.'
 case_ 'status needs a name'; run status; expect_rc 2
 
 # ---------------------------------------------------------------------------
+# list --json, read by termios sessions: valid JSON whatever the records
+# hold, and nothing written.
+
+reset
+case_ 'list --json with nothing kept'; run list --json; expect_rc 0
+[ "$(printf '%s' "$OUT" | tr -d '\n')" = '[]' ] && ok || no
+record demo "$TMP/home/pro\"j" "'prog' \"q\" \\x" 'prog --continue'
+mkdir -p "$TMP/home/pro\"j"
+: > "$STUB_SESS/demo"
+printf 'version=1\ndir=%s\ncommand=a\tb\033[2Jc\nresume=\nwarm=1\n' "$TMP" > "$STATE/odd.conf"
+printf 'garbage\n' > "$STATE/bad.conf"
+printf '0 1700000000\n' > "$STATE/done.exit"
+record done "$TMP" "'true'" ''
+case_ 'list --json'; run list --json; expect_rc 0
+expect_out '"name":"demo","state":"alive","warm":false'
+expect_out '"name":"odd","state":"stopped","warm":true,"attached":null'
+expect_out '"name":"bad","state":"stopped","warm":false,"attached":null,"readable":false'
+expect_out '"name":"done","state":"ended"'
+expect_out '"directory":"'"$TMP"'/home/pro\"j"'
+expect_out '"command":"ab[2Jc"'
+case_ 'list --json writes nothing'; expect_gone "$STATE/demo.seen"
+case_ 'list --json refuses other arguments'; run list --json x; expect_rc 2
+if command -v python3 >/dev/null 2>&1; then
+    run list --json
+    cat > "$TMP/check.py" <<'PY'
+import json, sys
+rows = {row["name"]: row for row in json.load(sys.stdin)}
+assert set(rows) == {"demo", "odd", "bad", "done"}, rows
+assert rows["demo"]["command"] == "'prog' \"q\" \\x", rows["demo"]
+assert rows["demo"]["resume"] == "prog --continue", rows["demo"]
+assert rows["odd"]["command"] == "ab[2Jc", rows["odd"]
+PY
+    case_ 'list --json parses'; printf '%s' "$OUT" | python3 "$TMP/check.py" && ok || no
+else
+    SKIP=$((SKIP + 1))
+fi
+
+# ---------------------------------------------------------------------------
 # The program's own end, recorded by _run.
 
 reset

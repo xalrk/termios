@@ -112,6 +112,7 @@ shown.
 | `termios keep NAME [--dir DIR] [--resume 'COMMAND'] [--fresh] [--snapshot[=require]] -- COMMAND...` | Attach to NAME when it runs; otherwise start COMMAND in DIR (default: the current directory), record it and attach. `--snapshot` first takes a snapshot of DIR (see above). |
 | `termios keep NAME` | Attach, or restart the recorded program as described above. |
 | `termios keep list` | Kept programs: state (`alive`, `stopped`, `ended`, and `warm`), last seen, directory and command. |
+| `termios keep list --json` | The same as a JSON array for programs: `name`, `state`, `warm`, `attached` (whether a terminal is attached; `null` when not running), `readable` (the record), `last_seen` and `last_output` (seconds since 1970, or `null`), `directory`, `command` and `resume`, without control characters. It changes nothing, last seen included. [`termios sessions`](SESSIONS.md) reads it. |
 | `termios keep status NAME` | For scripts: exit 0 running, 1 stopped with a record, 2 unknown. Prints the snapshot taken before the first start, when there is one. |
 | `termios keep status --brief` | One line per kept program that was stopped (not ended by itself); nothing when there is none. Starts no tmux server, and runs no tmux at all when nothing is kept. |
 | `termios keep auto on`, `off`, `status` | Auto resume at login, described above. Off by default. |
