@@ -189,6 +189,10 @@ Play an audio file from the guest: `play`, `pause`, `resume`, `stop`, `info`. Se
 
 List MIDI instruments, watch incoming messages and send notes or raw bytes. See [the termios midi section](guest-commands/media.md#termios-midi).
 
+## termios dev
+
+Developer mode: list, compare, restore and export edited copies of the app's guest files, and load the terminal page from the guest. Off unless turned on in Settings. See [Developer mode](DEVELOPER_MODE.md).
+
 ## termios torch, termios brightness, termios audio
 
 `torch`: switch the torch on or off; `brightness`: print or set the screen brightness; `audio`: print the output volume and audio route. See [the termios torch section](guest-commands/device.md#termios-torch-termios-brightness-termios-audio).
