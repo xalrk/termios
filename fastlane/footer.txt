@@ -1,1 +1,0 @@
-Send bug reports or feedback here: https://github.com/xalrk/termios/issues

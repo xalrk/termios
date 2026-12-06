@@ -83,4 +83,4 @@ Reports record a result at a named date or revision. Paths, package versions and
 - [SECURITY.md](../SECURITY.md) defines the security model and how to report a vulnerability privately.
 - [LICENSE.md](../LICENSE.md) and [LICENSE.IOS](../LICENSE.IOS) contain licence terms.
 
-Generated `fastlane/README.md` and executable `.pi/skills/*/SKILL.md` files serve their associated tools. Vendored component notes under `app/terminal/` describe only the bundled third-party assets at their named revisions.
+Executable `.pi/skills/*/SKILL.md` files serve their associated tools. Vendored component notes under `app/terminal/` describe only the bundled third-party assets at their named revisions.

@@ -59,6 +59,3 @@ Nothing in the tree checks a package on a device. Before the first release, the
 signed app needs a check on a physical device: startup, terminal input and
 scrolling, repeated workloads, background and resume, an update over an earlier
 install, and memory use. A successful build alone is insufficient.
-
-The inherited Fastlane configuration in `fastlane/` targets upstream iSH and is
-not used by any workflow.
