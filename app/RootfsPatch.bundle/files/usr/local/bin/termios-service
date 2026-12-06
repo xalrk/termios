@@ -614,6 +614,21 @@ boot_comment='# termios service: start the enabled services (termios service dis
 
 boot_line() { printf '::once:%s _boot %s %s' "$self" "$base" "${HOME:-/root}"; }
 
+# A lock directory around every rewrite of /etc/inittab, shared with termios
+# keep, so that two edits at once cannot lose a line. A lock older than 30 s
+# was left by an editor that is gone.
+inittab_lock() {
+    i=0
+    until mkdir "$inittab.termios-lock" 2>/dev/null; do
+        [ -d "$inittab.termios-lock" ] && [ "$i" -lt 20 ] || return 1
+        a=$(age "$inittab.termios-lock") && [ "$a" -gt 30 ] && rmdir "$inittab.termios-lock" 2>/dev/null && continue
+        i=$((i + 1))
+        sleep 1
+    done
+}
+
+inittab_unlock() { rmdir "$inittab.termios-lock" 2>/dev/null; }
+
 # boot_entry on|off. Returns 1 when /etc/inittab cannot be changed, 2 when a
 # path holds characters that init would split or interpret.
 boot_entry() {
@@ -626,13 +641,26 @@ boot_entry() {
     [ -f "$inittab" ] && grep -Fqx -- "$line" "$inittab" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
+    inittab_lock || return 1
+    boot_edit "$1" "$line"
+    rc=$?
+    inittab_unlock
+    return $rc
+}
+
+boot_edit() {
+    have=0
+    [ -f "$inittab" ] && grep -Fqx -- "$2" "$inittab" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
     tmp=$inittab.termios-service.$$
     if [ "$1" = on ]; then
-        { [ -f "$inittab" ] && cat "$inittab"
-          printf '%s\n%s\n' "$boot_comment" "$line"
-        } >"$tmp" 2>/dev/null
+        # A copy that fails must not replace the file.
+        if [ -f "$inittab" ]; then cat "$inittab" >"$tmp"; else : >"$tmp"; fi 2>/dev/null &&
+            { [ ! -s "$tmp" ] || [ -z "$(tail -c 1 "$tmp")" ] || echo >>"$tmp"; } 2>/dev/null &&
+            printf '%s\n%s\n' "$boot_comment" "$2" >>"$tmp" 2>/dev/null
     else
-        grep -Fvx -e "$line" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
+        grep -Fvx -e "$2" -e "$boot_comment" "$inittab" >"$tmp" 2>/dev/null
         found=$?
         [ "$found" -le 1 ]
     fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$inittab" 2>/dev/null && return 0

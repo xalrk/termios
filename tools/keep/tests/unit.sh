@@ -48,7 +48,7 @@ esac
 EOF
 chmod +x "$TMP/bin/tmux"
 mkdir -p "$TMP/tools"
-for c in sh awk sed grep cat tr cut head tail mkdir mv rm ls chmod date touch sleep env setsid pwd wc; do
+for c in sh awk sed grep cat tr cut head tail mkdir rmdir mv rm ls chmod date touch sleep env setsid pwd wc stat; do
     p=$(command -v "$c" 2>/dev/null) && case $p in /*) ln -sf "$p" "$TMP/tools/$c" ;; esac
 done
 PATH_UNDER_TEST=$TMP/bin:$TMP/tools
@@ -328,6 +328,23 @@ if case $SCRIPT$STATE in *[!A-Za-z0-9/._-]*) false ;; esac; then
     case_ '_boot resumes'; run _boot "$STATE"; expect_file "$STUB_LOG" '[_run] [demo] [prog --continue ]'
     case_ 'forgetting the last warm program removes the line'
     run warm demo on; rm -f "$STUB_SESS/demo"; run forget demo; expect_rc 0; expect_nofile "$INITTAB" "$LINE"
+    reset
+    record demo "$TMP/home/proj" "'prog'" ''
+    printf '::sysinit:/sbin/openrc sysinit' > "$INITTAB"
+    case_ 'warm on after a last line without a newline'; run warm demo on; expect_rc 0
+    [ "$(grep -Fxc -- "$LINE" "$INITTAB")" = 1 ] && ok || no
+    grep -Fqx '::sysinit:/sbin/openrc sysinit' "$INITTAB" && ok || no
+    run warm demo off
+    mkdir "$INITTAB.termios-lock"; touch -d '@1000000000' "$INITTAB.termios-lock"
+    case_ 'warm on breaks a stale inittab lock'; run warm demo on; expect_rc 0; expect_file "$INITTAB" "$LINE"
+    expect_gone "$INITTAB.termios-lock"
+    run warm demo off
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$INITTAB"
+        case_ 'warm on keeps an inittab it cannot read'; run warm demo on; expect_rc 1
+        chmod 644 "$INITTAB"
+        [ "$(cat "$INITTAB")" = '::sysinit:/sbin/openrc sysinit' ] && ok || no
+    fi
     chmod 500 "$TMP"
     record demo "$TMP/home/proj" "'prog'" ''
     if [ "$(id -u)" != 0 ]; then

@@ -215,6 +215,29 @@ class Service(SpoolTest):
         self.wait_until(lambda: "zone=Asia/Tokyo " in self.svc("logs", "clock"), scaled(30), "session zone not used")
         self.assertEqual(read_text(os.path.join(self.dir, "services", ".tz")), "Asia/Tokyo\n")
 
+    def test_inittab_edits_keep_the_file(self):
+        inittab = os.path.join(self.dir, "inittab")
+        self.svc("add", "daemon", "--", "sleep", "300")
+        # A last line without a newline stays a line of its own.
+        with open(inittab, "w") as f:
+            f.write("::sysinit:/sbin/openrc sysinit")
+        lock = inittab + ".termios-lock"
+        os.mkdir(lock)
+        os.utime(lock, (1000000000, 1000000000))
+        self.assertIn("when Linux starts", self.svc("enable", "daemon"))
+        lines = read_text(inittab).splitlines()
+        self.assertEqual(lines[0], "::sysinit:/sbin/openrc sysinit")
+        self.assertEqual(len([l for l in lines if l.startswith("::once:")]), 1)
+        self.assertFalse(os.path.exists(lock), "a stale lock was not broken")
+        self.svc("disable", "daemon")
+        self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n")
+        if os.geteuid() != 0:
+            # A copy that fails leaves the file as it was.
+            os.chmod(inittab, 0)
+            self.assertIn("not writable", self.svc("enable", "daemon"))
+            os.chmod(inittab, 0o644)
+            self.assertEqual(read_text(inittab), "::sysinit:/sbin/openrc sysinit\n")
+
     def test_enable_without_a_writable_inittab(self):
         self.env["TERMIOS_SERVICE_INITTAB"] = os.path.join(self.dir, "missing", "inittab")
         self.svc("add", "daemon", "--", "sleep", "300")

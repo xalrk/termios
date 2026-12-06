@@ -492,22 +492,50 @@ any_warm() {
     return 1
 }
 
+# A lock directory around every rewrite of /etc/inittab, shared with termios
+# service, so that two edits at once cannot lose a line. A lock older than
+# 30 s was left by an editor that is gone.
+inittab_lock() {
+    local i=0 m
+    until mkdir "$INITTAB.termios-lock" 2>/dev/null; do
+        [ -d "$INITTAB.termios-lock" ] && [ "$i" -lt 20 ] || return 1
+        m=$(stat -c %Y "$INITTAB.termios-lock" 2>/dev/null)
+        case $m in
+            '' | *[!0-9]*) ;;
+            *) [ $(($(date +%s) - m)) -gt 30 ] && rmdir "$INITTAB.termios-lock" 2>/dev/null && continue ;;
+        esac
+        i=$((i + 1))
+        sleep 1
+    done
+}
+
 # boot_line on|off: the one line in /etc/inittab that starts warm programs
 # when the guest boots. Present only while some program is warm.
 boot_line() {
-    local line="::once:$SELF _boot $STATE" have=0
+    local line="::once:$SELF _boot $STATE" have=0 rc
     [ -f "$INITTAB" ] && grep -Fqx -- "$line" "$INITTAB" && have=1
     if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
     if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
-    local tmp="$INITTAB.termios-keep.$$"
+    inittab_lock || return 1
+    boot_edit "$1" "$line"
+    rc=$?
+    rmdir "$INITTAB.termios-lock" 2>/dev/null
+    return $rc
+}
+
+boot_edit() {
+    local have=0 tmp="$INITTAB.termios-keep.$$"
+    local comment='# termios keep: start the programs set to warm (termios keep warm NAME off removes it)'
+    [ -f "$INITTAB" ] && grep -Fqx -- "$2" "$INITTAB" && have=1
+    if [ "$1" = on ] && [ $have = 1 ]; then return 0; fi
+    if [ "$1" = off ] && [ $have = 0 ]; then return 0; fi
     if [ "$1" = on ]; then
-        { [ -f "$INITTAB" ] && cat "$INITTAB"
-          printf '# termios keep: start the programs set to warm (termios keep warm NAME off removes it)\n%s\n' "$line"
-        } > "$tmp" 2>/dev/null
+        # A copy that fails must not replace the file.
+        if [ -f "$INITTAB" ]; then cat "$INITTAB" > "$tmp"; else : > "$tmp"; fi 2>/dev/null &&
+            { [ ! -s "$tmp" ] || [ -z "$(tail -c 1 "$tmp")" ] || echo >> "$tmp"; } 2>/dev/null &&
+            printf '%s\n%s\n' "$comment" "$2" >> "$tmp" 2>/dev/null
     else
-        grep -Fvx -e "$line" \
-            -e '# termios keep: start the programs set to warm (termios keep warm NAME off removes it)' \
-            "$INITTAB" > "$tmp" 2>/dev/null
+        grep -Fvx -e "$2" -e "$comment" "$INITTAB" > "$tmp" 2>/dev/null
         [ $? -le 1 ]
     fi && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$INITTAB" 2>/dev/null && return 0
     rm -f "$tmp" 2>/dev/null
