@@ -23,25 +23,30 @@ static void check(int ok, const char *what) {
         failures++;
 }
 
-// The [vdso] range from /proc/self/maps, or one page at AT_SYSINFO_EHDR.
+// The [vdso] range from /proc/self/maps, or one page at AT_SYSINFO_EHDR
+// (which iSH leaves 0: its vDSO only serves the signal return).
 static int find_vdso(unsigned char **start, size_t *len) {
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (maps != NULL) {
+        char line[512];
+        int found = 0;
+        while (!found && fgets(line, sizeof(line), maps) != NULL) {
+            unsigned long lo, hi;
+            if (strstr(line, "[vdso]") != NULL && sscanf(line, "%lx-%lx", &lo, &hi) == 2) {
+                *start = (unsigned char *) lo;
+                *len = hi - lo;
+                found = 1;
+            }
+        }
+        fclose(maps);
+        if (found)
+            return 0;
+    }
     unsigned long ehdr = getauxval(AT_SYSINFO_EHDR);
     if (ehdr == 0)
         return -1;
     *start = (unsigned char *) ehdr;
     *len = (size_t) sysconf(_SC_PAGESIZE);
-    FILE *maps = fopen("/proc/self/maps", "r");
-    if (maps == NULL)
-        return 0;
-    char line[512];
-    while (fgets(line, sizeof(line), maps) != NULL) {
-        unsigned long lo, hi;
-        if (strstr(line, "[vdso]") != NULL && sscanf(line, "%lx-%lx", &lo, &hi) == 2 && lo == ehdr) {
-            *len = hi - lo;
-            break;
-        }
-    }
-    fclose(maps);
     return 0;
 }
 
@@ -97,9 +102,9 @@ int main(int argc, char **argv) {
     unsigned char *vdso;
     size_t len;
     if (find_vdso(&vdso, &len) < 0) {
-        puts("note: no vDSO; nothing to check");
-        puts("vdso-private: 0 failure(s)");
-        return 0;
+        check(0, "the process has a vDSO ([vdso] in /proc/self/maps)");
+        puts("vdso-private: 1 failure(s)");
+        return 1;
     }
     size_t pages = (len + page_size - 1) / page_size;
     unsigned char original[64], now[64];
@@ -149,7 +154,8 @@ int main(int argc, char **argv) {
 
     // Writable, then written: the first byte of each page.
     if (mprotect(vdso, len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
-        printf("note: mprotect of the vDSO to read-write failed (errno %d); the write part did not run\n", errno);
+        printf("  FAIL  mprotect of the vDSO to read-write (errno %d)\n", errno);
+        failures++;
     } else {
         for (size_t i = 0; i < pages; i++)
             vdso[i * page_size] = (unsigned char) ~original[i];
