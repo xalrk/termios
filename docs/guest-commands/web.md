@@ -26,7 +26,7 @@ on a device.
 | `-T SECONDS` | Give up on the load after this long (default 30). |
 | `-c` | Print each `console.log`, `info`, `warn`, `error` and `debug` call and each uncaught error or unhandled rejection as a JSON line, such as `{"console":"error","message":"...","origin":"http://127.0.0.1:8000","frame":"main"}`. |
 | `-k` | Keep the sheet open after `-s`, `-e` or `-c` until Close is tapped. |
-| `-p` | Use the app's persistent web data store instead of a fresh, empty one. |
+| `-p` | Use the app's persistent web data store instead of a fresh, empty one. Needs the `web.persistent` permission, which is off by default; the prompt for the host then says that the page has the saved sign-ins. |
 
 With `-s`, `-e` or `-c` and without `-k`, the sheet closes itself once the
 work is done, so the command can run in scripts. Otherwise the command prints
@@ -154,7 +154,7 @@ code and a `message`.
 
 | Subcommand | Effect |
 |---|---|
-| `open [--headless] [--persistent] [--viewport WxH] [--user-agent UA] URL` | Start a session (or reuse it) and load `URL`. `UA` is `phone`, `desktop` or a string. Reusing a session fails with `session-options-differ` when it was opened with a different `--persistent`, `--viewport` or `--user-agent`, or is shown while `--headless` is given. |
+| `open [--headless] [--persistent] [--viewport WxH] [--user-agent UA] URL` | Start a session (or reuse it) and load `URL`. `UA` is `phone`, `desktop` or a string. `--persistent` needs the `web.persistent` permission, off by default. Reusing a session fails with `session-options-differ` when it was opened with a different `--persistent`, `--viewport` or `--user-agent`, or is shown while `--headless` is given. |
 | `goto URL`, `back`, `forward`, `reload` | Navigate and wait for the load. Same-document navigations (a `#fragment`, `history.pushState` entries) and navigations the rules block finish as soon as the view stops loading. |
 | `wait --selector CSS`, `wait --text STRING` | Wait until a visible element matches. |
 | `wait --idle` | Wait until the page has loaded and no fetch or XMLHttpRequest has been active for about a second (two checks 0.5 s apart). |
@@ -194,9 +194,16 @@ Behaviour and limits:
   `--headless`, kept in a window behind the terminal, where it still renders.
   Either way the page runs only while Termios is in the foreground: iOS
   suspends web content in the background. At most four sessions exist at once.
+- Every action is checked, as `open` was, against the permission for the
+  host of the page shown at that moment: after "Allow Once" the next command
+  asks again, and only a session grant ("Allow All Programs for Now") or
+  `always` for the host lets commands run without a prompt.
 - Each session has its own empty, non-persistent data store unless opened with
-  `--persistent`, and the navigation rules of `termios preview` apply to what
-  the page does by itself: while the last URL given to `open` or `goto` is
+  `--persistent`, which uses the data Termios keeps between sessions: sites
+  signed in to there are signed in again, and the program's scripts act as
+  that account. It needs `web.persistent`, and each prompt for such a session
+  says "Uses your saved sign-ins". The navigation rules of `termios preview`
+  apply to what the page does by itself: while the last URL given to `open` or `goto` is
   public, the page cannot move the main frame to a loopback, private,
   link-local or shared (100.64.0.0/10) address or a `.local` name, and its
   frames, `fetch`, XMLHttpRequest, WebSocket and images cannot load from such

@@ -40,7 +40,7 @@ static NSString *escaped(const char *text, size_t limit) {
 @interface GuestConsentRequest : NSObject
 @property (nonatomic) enum guest_capability capability;
 @property (nonatomic) NSString *target, *detail, *process;
-@property (nonatomic) BOOL offerSession, offerHold, needsAuth, idn, insecure, test;
+@property (nonatomic) BOOL offerSession, offerHold, needsAuth, idn, insecure, test, savedSignins;
 // Set while the user authenticates after Allow, so the timeout waits.
 @property (atomic) BOOL authenticating;
 @end
@@ -189,6 +189,10 @@ static NSString *target_kind(enum guest_capability capability) {
         [content addArrangedSubview:target];
     }
     NSMutableArray<NSString *> *notes = [NSMutableArray array];
+    if (_request.savedSignins)
+        [notes addObject:@"Uses your saved sign-ins: this page has the cookies and storage Termios keeps between "
+                "sessions. Scripts the program runs here act as whoever is signed in to this host in Termios, and "
+                "can read that account's cookies."];
     if (_request.idn)
         [notes addObject:@"International domain name, shown in its ASCII form."];
     if (_request.insecure)
@@ -427,8 +431,11 @@ static NSString *target_kind(enum guest_capability capability) {
     NSString *what = @(guest_capability_get(_request.capability)->title);
     if (_request.target.length > 0)
         what = [what stringByAppendingFormat:@": %@", _request.target];
+    NSString *message = [@"Allow a Linux program to use " stringByAppendingString:what];
+    if (_request.savedSignins)
+        message = [message stringByAppendingString:@", with your saved sign-ins"];
     UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"Confirm"
-            message:[@"Allow a Linux program to use " stringByAppendingString:what]
+            message:message
             preferredStyle:UIAlertControllerStyleAlert];
     [confirm addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
             handler:^(UIAlertAction *action) {
@@ -559,6 +566,7 @@ static enum guest_answer consent_prompt(const struct guest_prompt *prompt) {
     request.idn = prompt->idn;
     request.insecure = prompt->insecure;
     request.test = prompt->test;
+    request.savedSignins = prompt->saved_signins;
 
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // Main-thread state: the first answer wins.

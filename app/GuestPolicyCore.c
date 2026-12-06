@@ -206,6 +206,14 @@ static const struct guest_capability_info capabilities[GUEST_CAP_COUNT] = {
     [GUEST_CAP_MIDI] = {"midi", "midi", "MIDI instruments",
         "Programs list the MIDI instruments connected to the phone, send them messages and receive theirs.",
         GUEST_LEVEL_ASK, ALL_LEVELS, .offer_session = true, .auth_always = true, .flash = true},
+    // The persistent web data store holds whatever the owner signed in to in
+    // a persistent session or preview: scripts in such a page act as that
+    // account. Off until turned on, with authentication; never a prompt of
+    // its own, since the host prompt that follows names it.
+    [GUEST_CAP_WEB_PERSISTENT] = {"web.persistent", "web", "Web automation with saved sign-ins",
+        "termios web open --persistent and termios preview -p load pages with the cookies, storage and "
+        "sign-ins Termios keeps between sessions, so a program's scripts run as whoever is signed in there.",
+        GUEST_LEVEL_OFF, OFF_ALWAYS, .auth_always = true, .flash = true},
 };
 
 static const char *const level_ids[GUEST_LEVEL_COUNT] = {"off", "ask", "session", "always"};

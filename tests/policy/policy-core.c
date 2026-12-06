@@ -64,6 +64,7 @@ static void test_table(void) {
         {"net.listen", "net.listen", GUEST_LEVEL_OFF},
         {"ssh.sign", "ssh", GUEST_LEVEL_OFF}, {"ssh.key", "ssh", GUEST_LEVEL_OFF},
         {"jit", "jit", GUEST_LEVEL_OFF}, {"midi", "midi", GUEST_LEVEL_ASK},
+        {"web.persistent", "web", GUEST_LEVEL_OFF},
     };
     CHECK(sizeof(defaults) / sizeof(defaults[0]) == GUEST_CAP_COUNT);
     reset();
@@ -154,10 +155,12 @@ static void test_defaults(void) {
     policy.safe_mode = true;
     CHECK(decide(GUEST_CAP_SHORTCUTS_JOBS, "", 0).verdict == GUEST_VERDICT_DENY);
     reset();
-    // The kernel's switches, the phone's device services and servers on the
-    // network: off by default, off or always only, raising one needs
-    // authentication, and safe mode turns it off.
-    static const enum guest_capability switches[] = {GUEST_CAP_DEVICE_SERVICES, GUEST_CAP_NET_LISTEN};
+    // The switches: the phone's device services and servers on the network
+    // (the kernel's), and web pages with saved sign-ins: off by default, off
+    // or always only, raising one needs authentication, and safe mode turns
+    // it off.
+    static const enum guest_capability switches[] = {GUEST_CAP_DEVICE_SERVICES, GUEST_CAP_NET_LISTEN,
+            GUEST_CAP_WEB_PERSISTENT};
     for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
         enum guest_capability cap = switches[i];
         const struct guest_capability_info *info = guest_capability_get(cap);

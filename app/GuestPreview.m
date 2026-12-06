@@ -487,7 +487,7 @@ int guest_preview_main(int argc, char **argv, int stdin_fd, int stdout_fd, int s
             preview_usage(stderr_fd, name);
             return GUEST_EXIT_USAGE;
         }
-        int denied = guest_policy_check_preview_url(stderr_fd, name, address, &url);
+        int denied = guest_policy_check_preview_url(stderr_fd, name, address, persistent, &url);
         if (denied)
             return denied;
         TermiosPreviewRun *run = [TermiosPreviewRun new];

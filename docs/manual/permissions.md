@@ -67,6 +67,7 @@ defaults:
 | `record`, `speech`, `secret`, `auth` | ask | Recording, speech recognition, stored secrets, authentication requests. |
 | `download`, `web.remote`, `preview.remote` | session | Downloads, and pages from the network; remembered hosts need no prompt. |
 | `web.local`, `preview.local` | always | Pages served on this device, in a sheet or a scriptable web view. |
+| `web.persistent` | off | `termios web open --persistent` and `termios preview -p`, whose pages have the sign-ins Termios keeps between sessions. |
 | `net.listen` | off | Servers in Linux reachable from other devices ([below](#servers-reachable-from-other-devices)). |
 | `shortcuts.run`, `shortcuts.jobs` | off | The Shortcuts actions that run Linux commands, and Queue Job, which queues a job for `termios jobd` ([Shortcuts](../SHORTCUTS.md)). |
 

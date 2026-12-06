@@ -83,6 +83,10 @@ enum guest_capability {
     GUEST_CAP_JIT,
     // termios midi: instruments connected to the phone, both directions.
     GUEST_CAP_MIDI,
+    // termios web open --persistent and termios preview -p: pages with the
+    // web data kept between sessions, sign-ins included. A switch, off by
+    // default; the host prompts of those commands say so as well.
+    GUEST_CAP_WEB_PERSISTENT,
     GUEST_CAP_COUNT,
 };
 

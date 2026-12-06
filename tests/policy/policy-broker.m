@@ -30,7 +30,7 @@ static enum guest_answer next_answer = GUEST_ANSWER_DENY;
 static bool end_grants_in_prompt;
 static struct {
     char target[512], detail[1024], process[256];
-    bool offer_session, needs_auth, idn, insecure, test, rows;
+    bool offer_session, needs_auth, idn, insecure, test, rows, saved_signins;
 } seen;
 
 static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
@@ -47,6 +47,7 @@ static enum guest_answer scripted_prompt(const struct guest_prompt *prompt) {
     seen.insecure = prompt->insecure;
     seen.test = prompt->test;
     seen.rows = prompt->rows;
+    seen.saved_signins = prompt->saved_signins;
     snprintf(seen.process, sizeof(seen.process), "%s", prompt->process != NULL ? prompt->process : "");
     return next_answer;
 }
@@ -294,14 +295,14 @@ static void test_urls(void) {
     }) == GUEST_EXIT_DENIED);
     CHECK(prompts == 1);
     CHECK(on_thread(^int {
-        return guest_policy_check_preview_url(null_fd, "t", "http://127.0.0.1:8000/", &url);
+        return guest_policy_check_preview_url(null_fd, "t", "http://127.0.0.1:8000/", false, &url);
     }) == 0 && prompts == 1);
     CHECK([url.absoluteString isEqualToString:@"http://127.0.0.1:8000/"]);
     CHECK(on_thread(^int {
-        return guest_policy_check_preview_url(null_fd, "t", "http://Example.com/", &url);
+        return guest_policy_check_preview_url(null_fd, "t", "http://Example.com/", false, &url);
     }) == 0 && prompts == 2 && seen.insecure && strcmp(seen.target, "example.com") == 0);
     CHECK(on_thread(^int {
-        return guest_policy_check_preview_url(null_fd, "t", "ftp://example.com/", &url);
+        return guest_policy_check_preview_url(null_fd, "t", "ftp://example.com/", false, &url);
     }) == 2);
 
     guest_policy_clear_session();
@@ -457,7 +458,7 @@ static void test_commands(void) {
     // loads; the navigation delegate only reads the decision.
     __block NSURL *loaded = nil;
     CHECK(on_thread(^int {
-        return guest_policy_check_web_url(null_fd, "t", "https://Sub.Example.org/path", &loaded);
+        return guest_policy_check_web_url(null_fd, "t", "https://Sub.Example.org/path", false, &loaded);
     }) == 0);
     CHECK(prompts == 2 && strcmp(seen.target, "sub.example.org") == 0 &&
             strcmp(seen.detail, "https://sub.example.org/path") == 0);
@@ -779,6 +780,74 @@ static void test_jit_requests(void) {
     free(policy);
 }
 
+// termios web sessions: "Allow Once" covers one command, also on the host the
+// session was opened for, and a session with saved sign-ins (--persistent,
+// preview -p) needs web.persistent, which is off, and says so in its prompt.
+static void test_web_sessions(void) {
+    struct guest_policy *policy = new_policy();
+    guest_policy_apply(policy);
+    guest_policy_set_prompt_handler(scripted_prompt, never_cancelled);
+    guest_policy_clear_session();
+    prompts = 0;
+    next_answer = GUEST_ANSWER_ONCE;
+    int null_fd = open("/dev/null", O_WRONLY);
+    __block NSURL *url = nil;
+    CHECK(on_thread(^int {
+        return guest_policy_check_web_url(null_fd, "t", "https://github.com/settings", false, &url);
+    }) == 0 && prompts == 1 && !seen.saved_signins);
+    // Each later action on the same page asks again.
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/settings", false); }) == 0);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/settings", false); }) == 0);
+    CHECK(prompts == 3 && strcmp(seen.target, "github.com") == 0);
+    // A session grant covers the actions that follow.
+    next_answer = GUEST_ANSWER_SESSION;
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/x", false); }) == 0);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/y", false); }) == 0);
+    CHECK(prompts == 4);
+    guest_policy_clear_session();
+    next_answer = GUEST_ANSWER_ONCE;
+
+    // Saved sign-ins: refused without a prompt while web.persistent is off.
+    CHECK(guest_policy_level_now(GUEST_CAP_WEB_PERSISTENT) == GUEST_LEVEL_OFF);
+    CHECK(on_thread(^int {
+        int result = guest_policy_check_web_url(null_fd, "t", "https://github.com/", true, &url);
+        return result == GUEST_EXIT_DENIED && denial_contains("web.persistent") ? 0 : 1;
+    }) == 0 && prompts == 4);
+    CHECK(on_thread(^int {
+        return guest_policy_check_preview_url(null_fd, "t", "http://127.0.0.1:8000/", true, &url);
+    }) == GUEST_EXIT_DENIED && prompts == 4);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/", true); }) ==
+            GUEST_EXIT_DENIED && prompts == 4);
+    // Turned on, the host prompt names them; the prompt for a session
+    // without them does not.
+    CHECK(guest_policy_set_level(policy, GUEST_CAP_WEB_PERSISTENT, GUEST_LEVEL_ALWAYS));
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int {
+        return guest_policy_check_web_url(null_fd, "t", "https://github.com/", true, &url);
+    }) == 0 && prompts == 5 && seen.saved_signins);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/", true); }) == 0);
+    CHECK(prompts == 6 && seen.saved_signins);
+    CHECK(on_thread(^int {
+        return guest_policy_check_preview_url(null_fd, "t", "https://example.com/", true, &url);
+    }) == 0 && prompts == 7 && seen.saved_signins);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("https://github.com/", false); }) == 0);
+    CHECK(prompts == 8 && !seen.saved_signins);
+    // Loopback pages ask nothing, and still need the switch.
+    CHECK(on_thread(^int { return guest_policy_request_web_page("http://127.0.0.1:8000/", true); }) == 0);
+    CHECK(prompts == 8);
+    policy->safe_mode = true;
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("http://127.0.0.1:8000/", true); }) ==
+            GUEST_EXIT_DENIED);
+    guest_policy_defaults(policy);
+    guest_policy_apply(policy);
+    CHECK(on_thread(^int { return guest_policy_request_web_page("http://127.0.0.1:8000/", true); }) ==
+            GUEST_EXIT_DENIED && prompts == 8);
+    next_answer = GUEST_ANSWER_DENY;
+    close(null_fd);
+    free(policy);
+}
+
 static void test_decode_fuzz(void) {
     // Stored state that is damaged in any way decodes to a valid policy or
     // is refused; it never crashes. Deterministic mutations of a full policy.
@@ -853,6 +922,7 @@ int main(void) {
         test_net_listen();
         test_host_bus_requests();
         test_jit_requests();
+        test_web_sessions();
         test_decode_fuzz();
     }
     printf("policy-broker-ok %u checks\n", checks);

@@ -72,11 +72,13 @@ const char *guest_policy_last_denial(void);
 // handler-checked command that succeeded without asking, and returns status.
 int guest_policy_command_gate(const char *command, int argc, char **argv, int fd);
 int guest_policy_command_done(const char *command, int status);
-// termios web actions on an open session: the page the session shows now,
-// which may have navigated by itself, must be allowed like a navigation to
-// it (web.local or web.remote by host). Pages without an http or https URL
-// need nothing. Returns 0 or GUEST_EXIT_DENIED.
-int guest_policy_request_web_page(const char *url);
+// termios web actions on an open session: each one asks for the page the
+// session shows now, which may have navigated by itself, like a navigation to
+// it (web.local or web.remote by host), so "Allow Once" covers one command.
+// A persistent session (saved sign-ins) also needs web.persistent, and its
+// prompt says so. Pages without an http or https URL need nothing. Returns 0
+// or the status of the refusal.
+int guest_policy_request_web_page(const char *url, bool persistent);
 // For the web view's navigation delegate (main thread): whether a main-frame
 // navigation the page started (link, redirect, script) may go ahead without
 // asking. http and https need web.local or web.remote allowed now; about:
@@ -114,11 +116,14 @@ void guest_policy_dialog_end(bool cancelled);
 // shown in any prompt and the one to open.
 int guest_policy_check_open_url(int fd, const char *name, const char *text, bool allow_other_schemes, NSURL **url);
 // termios preview: http and https only; preview.local for loopback hosts,
-// preview.remote (by host) for everything else.
-int guest_policy_check_preview_url(int fd, const char *name, const char *text, NSURL **url);
+// preview.remote (by host) for everything else. persistent (-p, the web data
+// kept between sessions) also needs web.persistent, and the prompt says that
+// the page has the saved sign-ins.
+int guest_policy_check_preview_url(int fd, const char *name, const char *text, bool persistent, NSURL **url);
 // termios web open and goto: web.local for loopback hosts, web.remote (by
-// host) for the rest. Navigate to *url, the canonical URL the prompt showed.
-int guest_policy_check_web_url(int fd, const char *name, const char *text, NSURL **url);
+// host) for the rest; persistent as for preview. Navigate to *url, the
+// canonical URL the prompt showed.
+int guest_policy_check_web_url(int fd, const char *name, const char *text, bool persistent, NSURL **url);
 // termios download: download (by host). Download *url, the canonical URL.
 int guest_policy_check_download_url(int fd, const char *name, const char *text, NSURL **url);
 // termios shortcut: the prompt shows the name and the first 200 characters
@@ -143,6 +148,7 @@ struct guest_prompt {
     bool insecure;           // plain http
     bool test;               // from termios permissions test; grants nothing
     bool rows;               // detail holds labelled rows separated by GUEST_POLICY_ROW
+    bool saved_signins;      // the page uses the web data kept between sessions
 };
 
 // Separates the rows of a detail passed to guest_policy_check_rows.

@@ -202,7 +202,8 @@ and newer actions:
 | `busy` | `busy` | always | off | `termios keepalive job begin` (`termios busy`) |
 | `notify.ask` | `notify` | always | off | `termios notify --ask` |
 | `web.local` | `web` | always | off | `termios web open` and `goto` to loopback hosts |
-| `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host |
+| `web.remote` | `web` | session | off; hosts: always, off | `termios web open` and `goto` to other hosts, per host, and every later action on the page |
+| `web.persistent` | `web` | off | always | `termios web open --persistent` and `termios preview -p`: pages with the cookies, storage and sign-ins kept between sessions ([below](#saved-sign-ins)) |
 | `serve` | `serve` | always | off | `termios serve`; `-a` also needs `net.listen` ([Servers on the network](#servers-on-the-network)) |
 
 Inbound requests, which come from outside the guest:
@@ -232,9 +233,25 @@ exactly the canonical URL the prompt showed. Every main-frame navigation of a
 session, including the ones a page starts by itself, passes
 `decidePolicyForNavigationAction`, which lets it through only to the host the
 last `open` or `goto` was approved for or to a host already allowed (`always`,
-a session grant, or a loopback host), and never shows a prompt. The other
-`termios web` actions run on a page that is still on that approved host
-without asking; on any other host they ask for it like a navigation.
+a session grant, or a loopback host), and never shows a prompt. Every other
+`termios web` action asks again for the host of the page shown at that
+moment, like a navigation, also when it is the host `open` or `goto` was
+approved for: "Allow Once" covers one command, and only `always` or a
+session grant lets the actions that follow run without a prompt.
+
+### Saved sign-ins
+
+`termios web open --persistent` and `termios preview -p` use the app's
+persistent web data store, which keeps cookies and storage between sessions:
+whatever the owner signed in to in such a session is signed in again there,
+and scripts the program runs (`termios web eval`, `cookies`, `preview -e`)
+act as that account. Both need `web.persistent`, a switch that is off until
+the owner turns it on (with authentication, like every raise) and that safe
+mode turns off. It never prompts by itself; while it is on, the host prompt
+of such a session adds "Uses your saved sign-ins" in the app's own text, and
+the confirmation before authentication says so too. Every action of a
+persistent `termios web` session checks the switch again, so turning it off
+stops the sessions already open.
 `termios keepalive on`, `mode`,
 `set` and `schedule` use `keepalive`; `off`, `status` and the reports need
 nothing; `memory watch` signals a guest process, which the guest could do
