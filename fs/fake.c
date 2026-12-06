@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 #include "debug.h"
 #include "kernel/errno.h"
@@ -132,6 +133,23 @@ static pthread_rwlock_t g_bind_lock = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_bind_change_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct fakefs_bind_mount g_bind_mounts[FAKEFS_MAX_BIND_MOUNTS];
 struct mount *g_fakefs_mount = NULL;
+/* Active entries of the table, changed with g_bind_lock held for writing.
+ * With no folder mounted, the usual case outside the app, the lookups below
+ * skip the lock and the walk of the table that every fakefs operation made
+ * several times. A lookup that sees 0 while a mount is being added runs as
+ * if it had come just before it. */
+static atomic_int g_bind_active;
+
+static bool bind_none(void) {
+    return atomic_load_explicit(&g_bind_active, memory_order_acquire) == 0;
+}
+
+/* Call with g_bind_lock held for writing. */
+static void bind_set_active_locked(struct fakefs_bind_mount *entry, bool active) {
+    if (entry->active != active)
+        atomic_fetch_add_explicit(&g_bind_active, active ? 1 : -1, memory_order_release);
+    entry->active = active;
+}
 
 /* Table paths always begin with '/'; fakefs paths may not. */
 static const char *bind_compare_path(const char *path, char *buf, size_t size) {
@@ -168,6 +186,8 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
      * path, also when a mounted folder contains that directory: mapping it to
      * the mount would move every guest file under the mount point, with the
      * mount's read-only flag and metadata. */
+    if (bind_none())
+        return false;
     const char *root = g_fakefs_mount != NULL ? g_fakefs_mount->source : NULL;
     if (root != NULL && (host_path_within(resolved, root) ||
             (strncmp(resolved, "/private/var/", 13) == 0 && host_path_within(resolved + 8, root)) ||
@@ -214,6 +234,8 @@ bool fakefs_bind_mount_resolve_path(const char *resolved, char *out_path, size_t
  * MAX_PATH) comes back empty, never shortened: callers fail with
  * _ENAMETOOLONG, and an empty path names no file. */
 static bool bind_mount_translate_path(const char *path, char *out_path, size_t out_size) {
+    if (bind_none())
+        return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     pthread_rwlock_rdlock(&g_bind_lock);
@@ -228,6 +250,8 @@ static bool bind_mount_translate_path(const char *path, char *out_path, size_t o
 }
 
 bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_size) {
+    if (bind_none())
+        return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     char host_root[PATH_MAX];
@@ -273,6 +297,8 @@ bool fakefs_bind_root(const char *path, int *root_fd, char *rest, size_t rest_si
 
 /* The table slot of the mount a path is under, or -1. */
 static int bind_mount_slot(const char *path) {
+    if (bind_none())
+        return -1;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     pthread_rwlock_rdlock(&g_bind_lock);
@@ -283,6 +309,8 @@ static int bind_mount_slot(const char *path) {
 
 /* Check if a path is at or under a bind mount prefix. */
 static bool is_under_bind_mount(const char *path) {
+    if (bind_none())
+        return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     pthread_rwlock_rdlock(&g_bind_lock);
@@ -297,6 +325,8 @@ static bool is_under_bind_mount(const char *path) {
  * relying on the meta.db 0555 mode bits alone is insufficient — we enforce
  * it here instead. */
 static bool is_under_readonly_bind_mount(const char *path) {
+    if (bind_none())
+        return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     pthread_rwlock_rdlock(&g_bind_lock);
@@ -309,6 +339,8 @@ static bool is_under_readonly_bind_mount(const char *path) {
  * contains one. Such paths cannot be renamed or removed (EBUSY): the table is
  * keyed by path and would point at the wrong place. */
 static bool is_bind_mount_point(const char *path, bool ancestors) {
+    if (bind_none())
+        return false;
     char normalized[MAX_PATH];
     const char *cmp_path = bind_compare_path(path, normalized, sizeof(normalized));
     size_t len = strlen(cmp_path);
@@ -1370,7 +1402,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
         if (create_relative_symlink(g_fakefs_mount->root_fd, host_link, host_path) < 0) {
             if (slot >= 0) {
                 pthread_rwlock_wrlock(&g_bind_lock);
-                g_bind_mounts[slot].active = false;
+                bind_set_active_locked(&g_bind_mounts[slot], false);
                 pthread_rwlock_unlock(&g_bind_lock);
             }
             return _EINVAL;
@@ -1386,7 +1418,7 @@ static int bind_mount_locked(const char *requested_path, const char *host_path, 
     strlcpy(entry->host_path, host_path, sizeof(entry->host_path));
     entry->host_path_len = (int) strlen(host_path);
     entry->read_only = read_only;
-    entry->active = true;
+    bind_set_active_locked(entry, true);
     pthread_rwlock_unlock(&g_bind_lock);
 
     bind_mount_set_top_mode(linux_path, top_mode);
@@ -1465,7 +1497,7 @@ int fakefs_bind_unmount(const char *requested_path) {
     int slot = -1;
     for (int i = 0; i < FAKEFS_MAX_BIND_MOUNTS; i++) {
         if (g_bind_mounts[i].active && strcmp(g_bind_mounts[i].path, linux_path) == 0) {
-            g_bind_mounts[i].active = false;
+            bind_set_active_locked(&g_bind_mounts[i], false);
             slot = i;
         }
     }
@@ -1498,6 +1530,7 @@ static int fakefs_mount(struct mount *mount) {
     g_fakefs_mount = mount;
     pthread_rwlock_wrlock(&g_bind_lock);
     memset(g_bind_mounts, 0, sizeof(g_bind_mounts));
+    atomic_store_explicit(&g_bind_active, 0, memory_order_release);
     pthread_rwlock_unlock(&g_bind_lock);
 
     return 0;
