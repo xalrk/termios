@@ -7,6 +7,12 @@ on:
       - dev
       - integration
       - 'feature/**'
+    paths:
+      - app/**
+      - tests/selftest-script/**
+      - tests/termux-compat/**
+      - tests/terminal/**
+      - .github/workflows/selftest-script.yml
 
 permissions:
   contents: read

@@ -12,6 +12,28 @@ on:
       - dev
       - integration
       - 'feature/**'
+    # Everything the iSH-ARM64 scheme and the two IPAs are built from.
+    paths:
+      - app/**
+      - iSH.xcodeproj/**
+      - asbestos/**
+      - deps/**
+      - emu/**
+      - fs/**
+      - kernel/**
+      - platform/**
+      - util/**
+      - vdso/**
+      - '*.h'
+      - meson.build
+      - meson_options.txt
+      - tools/meson.build
+      - tools/fakefs*
+      - tools/staticdefine*
+      - tools/native/**
+      - tools/native-probe/**
+      - .gitmodules
+      - .github/workflows/unsigned-ipa.yml
 
 permissions:
   contents: read

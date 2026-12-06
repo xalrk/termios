@@ -53,7 +53,12 @@ on:
       - '*.h'
       - meson.build
       - meson_options.txt
+      - tools/meson.build
+      - tools/fakefs*
+      - tools/staticdefine*
+      - .gitmodules
       - tests/sim/**
+      - tests/guest-commands/run.sh
       - tools/native-probe/**
       - tools/native/**
       - .github/workflows/sim-tests.yml

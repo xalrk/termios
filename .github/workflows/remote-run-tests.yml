@@ -9,12 +9,10 @@ on:
       - integration
     paths:
       - 'tools/remote-run/**'
-      - 'docs/REMOTE_EXECUTION.md'
       - '.github/workflows/remote-run-tests.yml'
   pull_request:
     paths:
       - 'tools/remote-run/**'
-      - 'docs/REMOTE_EXECUTION.md'
       - '.github/workflows/remote-run-tests.yml'
 
 permissions:

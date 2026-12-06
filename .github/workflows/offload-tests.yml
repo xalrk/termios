@@ -7,6 +7,11 @@ on:
       - dev
       - integration
       - 'feature/**'
+    # The command-line runtime and its tests read nothing under app/.
+    paths-ignore:
+      - app/**
+      - docs/**
+      - '*.md'
 
 permissions:
   contents: read

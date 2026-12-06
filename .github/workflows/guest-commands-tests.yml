@@ -7,6 +7,10 @@ on:
       - dev
       - integration
       - 'feature/**'
+    paths:
+      - app/**
+      - tests/guest-commands/**
+      - .github/workflows/guest-commands-tests.yml
 
 permissions:
   contents: read
