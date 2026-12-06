@@ -355,6 +355,15 @@ A prompt is shown when the level is `ask`, or `session` without a grant yet.
   foreground close it; when it closes, the previous key window becomes key
   again. Windows that other code adds above the main window must stay below
   alert level plus 100.
+- **Inert guest sheets.** Sheets, alerts, pickers and menus that a guest
+  command raises (the share sheet, `termios dialog`, the camera, a shown
+  `termios web` session) take no touch until 600 ms after they finished
+  appearing, restarted by every touch that begins meanwhile, so a tap meant
+  for the keyboard or the terminal cannot land on an item such as an AirDrop
+  target. A clear window at alert level plus 50 takes those touches; it is
+  never key, so the keyboard stays usable, and it goes away at once when the
+  sheet closes. Sheets the user opens from Termios's own interface are not
+  delayed.
 - **One at a time.** Prompts are shown one after another. At most three
   prompts can open in a burst, then one per 10 seconds; a request beyond that
   waits for its turn up to 10 seconds, then gets status 7. Test requests take
