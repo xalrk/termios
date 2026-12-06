@@ -291,7 +291,10 @@ unusable. When `send` or a new `monitor` meets one of the errors that mean
 this, Termios makes its connection again, once per command, finds the
 instrument again by the same index or name and sends the rest, or opens the
 monitor; a monitor already running stops receiving and needs to be started
-again.
+again. The first MIDI command after Termios starts waits while iOS starts its
+MIDI server, which can take many seconds; with no answer in 30 seconds it
+says that CoreMIDI is still starting and exits 4, and the next command can
+try again.
 
 ```sh
 termios midi list

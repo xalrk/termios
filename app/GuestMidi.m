@@ -30,14 +30,15 @@
 #define MIDI_SELF_TEST_ARGUMENT @"--termios-self-test"
 #endif
 
-// Main thread: the app's one CoreMIDI client and output port, created on
-// first use and kept for the life of the app, and the loopback pair that
-// only a self-test launch creates, on request. MIDISend only queues packets:
-// a port disposed right after it can take them along unsent, so commands
-// never create or dispose an output port of their own. When the MIDI server
-// restarts, both stop working; a command that meets one of the errors of
-// guest_midi_server_gone makes them again, once, and retries. The old ones
-// are left alone, since a monitor may still hold a port of the old client.
+// Written only on the setup queue (run_setup): the app's one CoreMIDI client
+// and output port, created on first use and kept for the life of the app,
+// and the loopback pair that only a self-test launch creates, on request.
+// MIDISend only queues packets: a port disposed right after it can take them
+// along unsent, so commands never create or dispose an output port of their
+// own. When the MIDI server restarts, both stop working; a command that
+// meets one of the errors of guest_midi_server_gone makes them again, once,
+// and retries. The old ones are left alone, since a monitor may still hold a
+// port of the old client.
 static MIDIClientRef client;
 static MIDIPortRef output_port;
 static MIDIEndpointRef loopback_source, loopback_destination;
@@ -53,25 +54,78 @@ static void usage(int fd, const char *name) {
             "       %s send DESTINATION --note N [--velocity V] [--channel C] [--ms D]\n", name, name, name, name);
 }
 
-// rebuild: make a new client and port, after the server was lost.
-static bool ensure_client(int stderr_fd, const char *name, bool rebuild) {
+// The first client the app creates starts the system's MIDI server, which
+// can take many seconds on a cold start, so setup runs on its own serial
+// queue and never on the main thread. MIDIClientCreateWithBlock has no
+// thread requirement: its notification block runs on an arbitrary thread
+// (only MIDIClientCreate delivers notifications on the run loop it was
+// called on).
+#define MIDI_SETUP_WAIT 30
+
+static dispatch_queue_t setup_queue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("termios.midi.setup", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+// Runs block on the setup queue, after any setup already queued (a client
+// still being created for another command, for one), and waits for it up to
+// MIDI_SETUP_WAIT seconds or until the command is cancelled. 0 once it has
+// run; otherwise the exit status, after a message. A block the command
+// stopped waiting for still runs to its end.
+static int run_setup(int stderr_fd, const char *name, void (^block)(void)) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(setup_queue(), ^{
+        block();
+        dispatch_semaphore_signal(done);
+    });
+    if (guest_wait(done, MIDI_SETUP_WAIT))
+        return 0;
+    if (guest_cancelled())
+        return 1;
+    dprintf(stderr_fd, "%s: CoreMIDI is still starting (no answer in %d s); try again\n", name, MIDI_SETUP_WAIT);
+    return GUEST_EXIT_TIMEOUT;
+}
+
+// 0 once the client and output port exist, otherwise the exit status after a
+// message. rebuild: make them again after the server was lost, unless
+// another command already has. Both are made before either is kept: a
+// client whose port fails is disposed, so none is left half made.
+static int ensure_client(int stderr_fd, const char *name, bool rebuild) {
+    MIDIClientRef stale = rebuild ? client : 0;
     __block OSStatus status = noErr;
-    bool answered = guest_on_main(10, ^{
-        if (rebuild) {
+    __block bool ready = false;
+    int waited = run_setup(stderr_fd, name, ^{
+        if (stale != 0 && client == stale) {
             client = 0;
             output_port = 0;
             loopback_source = loopback_destination = 0;
         }
-        if (client == 0)
-            status = MIDIClientCreateWithBlock(CFSTR("Termios"), &client, ^(const MIDINotification *message) {});
-        if (client != 0 && output_port == 0)
-            status = MIDIOutputPortCreate(client, CFSTR("Termios send"), &output_port);
+        if (client == 0) {
+            MIDIClientRef made = 0;
+            MIDIPortRef port = 0;
+            status = MIDIClientCreateWithBlock(CFSTR("Termios"), &made, ^(const MIDINotification *message) {});
+            if (status == noErr && made != 0)
+                status = MIDIOutputPortCreate(made, CFSTR("Termios send"), &port);
+            if (status == noErr && made != 0 && port != 0) {
+                output_port = port;
+                client = made;
+            } else if (made != 0) {
+                MIDIClientDispose(made);
+            }
+        }
+        ready = client != 0 && output_port != 0;
     });
-    if (!answered || client == 0 || output_port == 0) {
-        dprintf(stderr_fd, "%s: CoreMIDI is not available (%d)\n", name, answered ? (int) status : -1);
-        return false;
+    if (waited != 0)
+        return waited;
+    if (!ready) {
+        dprintf(stderr_fd, "%s: CoreMIDI is not available (%d)\n", name, (int) status);
+        return 1;
     }
-    return true;
+    return 0;
 }
 
 static NSString *string_property(MIDIObjectRef object, CFStringRef property) {
@@ -173,8 +227,9 @@ static int list_main(int argc, char **argv, int stdout_fd, int stderr_fd, const 
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    if (!ensure_client(stderr_fd, name, false))
-        return 1;
+    int unavailable = ensure_client(stderr_fd, name, false);
+    if (unavailable)
+        return unavailable;
     NSArray<NSNumber *> *sources = endpoints(true), *destinations = endpoints(false);
     // Nothing to reveal (no instrument, or only the self-test's loopback):
     // no prompt.
@@ -227,8 +282,9 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         usage(stderr_fd, name);
         return GUEST_EXIT_USAGE;
     }
-    if (!ensure_client(stderr_fd, name, false))
-        return 1;
+    int unavailable = ensure_client(stderr_fd, name, false);
+    if (unavailable)
+        return unavailable;
     NSMutableArray<NSNumber *> *chosen = [NSMutableArray array];
     NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
     NSArray<NSNumber *> *all = endpoints(true);
@@ -311,7 +367,10 @@ static int monitor_main(int argc, char **argv, int stdout_fd, int stderr_fd, con
         dispatch_semaphore_signal(arrived);
     };
     OSStatus status = MIDIInputPortCreateWithBlock(client, CFSTR("Termios monitor"), &port, deliver);
-    if (guest_midi_server_gone(status) && ensure_client(stderr_fd, name, true)) {
+    if (guest_midi_server_gone(status)) {
+        unavailable = ensure_client(stderr_fd, name, true);
+        if (unavailable)
+            return unavailable;
         // The sources' references may have changed with the server; the
         // same instruments, under the names the prompt showed, or none.
         [chosen removeAllObjects];
@@ -412,7 +471,7 @@ static bool send_retrying(MIDIEndpointRef *destination, const char *spec, const 
     if (*rebuilt || !guest_midi_server_gone(status))
         return false;
     *rebuilt = true;
-    if (!ensure_client(stderr_fd, name, true))
+    if (ensure_client(stderr_fd, name, true) != 0)
         return false;
     MIDIEndpointRef again = find_endpoint(spec, false, stderr_fd, name);
     if (again == 0)
@@ -474,9 +533,10 @@ static int send_main(int argc, char **argv, int stderr_fd, const char *name) {
             return GUEST_EXIT_USAGE;
         }
     }
-    if (!ensure_client(stderr_fd, name, false)) {
+    int unavailable = ensure_client(stderr_fd, name, false);
+    if (unavailable) {
         free(bytes);
-        return 1;
+        return unavailable;
     }
     MIDIEndpointRef destination = find_endpoint(positional[0], false, stderr_fd, name);
     if (destination == 0) {
@@ -526,10 +586,12 @@ static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
         dprintf(stderr_fd, "%s: the loopback exists only in a self-test launch\n", name);
         return GUEST_EXIT_DENIED;
     }
-    if (!ensure_client(stderr_fd, name, false))
-        return 1;
+    int unavailable = ensure_client(stderr_fd, name, false);
+    if (unavailable)
+        return unavailable;
     __block OSStatus status = noErr;
-    guest_on_main(10, ^{
+    __block bool made = false;
+    unavailable = run_setup(stderr_fd, name, ^{
         if (loopback_source == 0)
             status = MIDISourceCreate(client, CFSTR("Termios Loopback"), &loopback_source);
         if (status == noErr && loopback_destination == 0) {
@@ -539,8 +601,11 @@ static int loopback_main(int stdout_fd, int stderr_fd, const char *name) {
                 MIDIReceived(source, list);
             });
         }
+        made = loopback_source != 0 && loopback_destination != 0;
     });
-    if (status != noErr || loopback_source == 0 || loopback_destination == 0) {
+    if (unavailable)
+        return unavailable;
+    if (status != noErr || !made) {
         dprintf(stderr_fd, "%s: cannot create the loopback (%d)\n", name, (int) status);
         return 1;
     }
