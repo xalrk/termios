@@ -152,6 +152,16 @@ static int bootError;
     // Host faults on guest pages: recovered, not fatal (native_fault_app.c).
     if (ish_app_native_fault_install() != 0)
         NSLog(@"host fault handler not installed: %s", strerror(errno));
+    else {
+        // A fault the handler does not recover is also written to
+        // host-faults.log, because stderr goes nowhere when the app is
+        // opened from the Home Screen. The file is kept in Library/Caches:
+        // the lines hold addresses of the app's own code, which guest
+        // programs must not read, and Documents is mounted in the guest.
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        if (caches)
+            ish_app_native_fault_log_open(caches.fileSystemRepresentation);
+    }
 #endif
     NSURL *root = [Roots.instance rootUrl:Roots.instance.defaultRoot];
 

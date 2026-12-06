@@ -23,8 +23,10 @@ void do_uname(struct uname *uts) {
 
     memset(uts, 0, sizeof(struct uname));
     strcpy(uts->system, "Linux");
-    strcpy(uts->hostname, hostname);
-    strcpy(uts->release, UNAME_RELEASE);
+    // The host's name or the user's setting can be longer than the field:
+    // cut it there, as Linux cuts a name at 64 characters.
+    snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);
+    snprintf(uts->release, sizeof(uts->release), "%s", UNAME_RELEASE);
     snprintf(uts->version, sizeof(uts->version), "%s %s %s", uname_version, __DATE__, __TIME__);
     strcpy(uts->arch, "aarch64");
     strcpy(uts->domain, "(none)");
