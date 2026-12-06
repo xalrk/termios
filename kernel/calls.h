@@ -19,6 +19,8 @@ void handle_interrupt(int interrupt);
 int must_check user_read(addr_t addr, void *buf, size_t count);
 int must_check user_write(addr_t addr, const void *buf, size_t count);
 int must_check user_read_task(struct task *task, addr_t addr, void *buf, size_t count);
+// Also from pages mapped without access, as a debugger reads them (/proc/PID/mem).
+int must_check user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count);
 int must_check user_write_task(struct task *task, addr_t addr, const void *buf, size_t count);
 // How many of the count bytes at addr the current task can write (or read),
 // counted from addr up to the first page that would fault. A write probe

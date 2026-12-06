@@ -204,6 +204,10 @@ ISH_FAKEFS_CACHE=0 LANES='native guest guest-fakefs' \
 ISH_FAKEFS_CACHE=0 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' setup "$mknod_dir-nocache"
 LANES=guest-fakefs check regress_mknod_exist 'mknod-exist: 0 failure(s)' verify "$mknod_dir-nocache"
 
+# Buffers on PROT_NONE and read-only pages: EFAULT, not SIGSEGV.
+build regress_efault_prot_none
+LANES='native guest guest-fakefs' check regress_efault_prot_none 'efault-prot-none: 0 failure(s)'
+
 build regress_parent_write
 LANES='native guest guest-fakefs' check regress_parent_write 'parent-write: 0 failure(s)'
 

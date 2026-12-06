@@ -80,7 +80,20 @@ static size_t user_chunk(addr_t p, size_t left) {
     return chunk < left ? chunk : left;
 }
 
-static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count) {
+// Whether the page holding addr is mapped with no access at all (PROT_NONE).
+// mem_ptr hands out reads from any mapped page (the translator fetches code
+// from execute-only pages, and translated code is checked by the TLB), so
+// the system-call side checks here: Linux's copy_from_user faults on such a
+// page, and the call fails with EFAULT. Writes need P_WRITE in mem_ptr.
+static bool page_no_access(struct mem *mem, addr_t addr) {
+    struct pt_entry *entry = mem_pt(mem, PAGE(addr));
+    return entry != NULL && !(__atomic_load_n(&entry->flags, __ATOMIC_RELAXED) & P_RWX);
+}
+
+// force: a read for another process's debugger (/proc/PID/mem), which on
+// Linux also reads pages without access (FOLL_FORCE). Their host backing
+// may have no access either, so that copy is guarded.
+static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count, bool force) {
     char *cbuf = (char *) buf;
     if (!user_range_ok(addr, count))
         return 1;
@@ -88,10 +101,13 @@ static int __user_read_mem(struct mem *mem, addr_t addr, void *buf, size_t count
     while (done < count) {
         addr_t p = addr + done;
         size_t chunk = user_chunk(p, count - done);
+        bool no_access = page_no_access(mem, p);
+        if (no_access && !force)
+            return 1;
         const char *ptr = mem_ptr(mem, p, MEM_READ);
         if (ptr == NULL)
             return 1;
-        if (user_memcpy(mem, p, &cbuf[done], ptr, chunk))
+        if (no_access ? guarded_memcpy(&cbuf[done], ptr, chunk) : user_memcpy(mem, p, &cbuf[done], ptr, chunk))
             return 1;
         done += chunk;
     }
@@ -119,7 +135,15 @@ static int __user_write_mem(struct mem *mem, addr_t addr, const void *buf, size_
 int user_read_task(struct task *task, addr_t addr, void *buf, size_t count) {
     struct mem *mem = USER_MEM_OR_FAULT(task);
     read_wrlock(&mem->lock);
-    int res = __user_read_mem(mem, addr, buf, count);
+    int res = __user_read_mem(mem, addr, buf, count, false);
+    read_wrunlock(&mem->lock);
+    return res;
+}
+
+int user_read_task_ptrace(struct task *task, addr_t addr, void *buf, size_t count) {
+    struct mem *mem = USER_MEM_OR_FAULT(task);
+    read_wrlock(&mem->lock);
+    int res = __user_read_mem(mem, addr, buf, count, true);
     read_wrunlock(&mem->lock);
     return res;
 }
@@ -135,7 +159,7 @@ size_t user_accessible(addr_t addr, size_t count, bool write) {
         if (p < addr || PAGE(p) >= MEM_PAGES)
             break;
         size_t chunk = user_chunk(p, count - ok);
-        if (mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
+        if ((!write && page_no_access(mem, p)) || mem_ptr(mem, p, write ? MEM_WRITE : MEM_READ) == NULL)
             break;
         ok += chunk;
     }
@@ -172,15 +196,21 @@ int user_read_string(addr_t addr, char *buf, size_t max) {
         return 1;
     struct mem *mem = USER_MEM_OR_FAULT(current);
     read_wrlock(&mem->lock);
+    // A page at a time: the bytes after the terminator on its page are read
+    // too, never a page past it.
     size_t i = 0;
     while (i < max) {
-        if (__user_read_mem(mem, addr + i, &buf[i], sizeof(buf[i]))) {
+        size_t chunk = user_chunk(addr + i, max - i);
+        if (__user_read_mem(mem, addr + i, &buf[i], chunk, false)) {
             read_wrunlock(&mem->lock);
             return 1;
         }
-        if (buf[i] == '\0')
+        const char *end = memchr(&buf[i], '\0', chunk);
+        if (end != NULL) {
+            i = end - buf;
             break;
-        i++;
+        }
+        i += chunk;
     }
     read_wrunlock(&mem->lock);
     // No terminator within max bytes: the buffer is cut and terminated, and
