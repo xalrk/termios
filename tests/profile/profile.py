@@ -114,6 +114,20 @@ OPTIONAL_WORKLOADS = [
     ("meta-find-repo", "meta", "find /bench -type f | wc -l", None, 300),
     ("meta-ls-lR-repo", "meta", "ls -lR /bench > /dev/null; echo done", None, 300),
     ("meta-compute", "meta", "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo $i", None, 300),
+    # Short processes as a coding agent starts them for each tool call (the
+    # shared translation cache), run only when named.
+    ("agent-sh-true", "agent", "i=0; while [ $i -lt 100 ]; do sh -c true; i=$((i+1)); done; echo $i", None, 300),
+    ("agent-coreutils", "agent",
+     "for i in $(seq 20); do ls -la /bench/repo | sort -k5 -n | tail -3 | wc -l; head -c 300 /bench/cpu.js | "
+     "grep -c function; basename /a/b/c; date +%s | cut -c1-3; done >/tmp/cu.out; wc -l < /tmp/cu.out", None, 300),
+    ("agent-git", "agent",
+     "cd /bench/repo && git status --porcelain >/dev/null && for i in 1 2 3 4 5; do git status --porcelain | wc -l; "
+     "git log -1 --format=%h; git diff --stat | tail -1; git rev-parse HEAD; done", None, 600),
+    ("agent-rg-files", "agent",
+     "for i in 1 2 3 4 5; do rg --files /bench/repo </dev/null >/tmp/rgf.out 2>&1; done; wc -l < /tmp/rgf.out",
+     None, 300),
+    ("agent-bun-eval", "agent", "for i in 1 2 3 4 5; do bun -e 'console.log(1)'; done", None, 300),
+    ("agent-node-eval", "agent", "for i in 1 2 3; do node -e 'console.log(1)'; done", None, 300),
 ]
 ALL_WORKLOADS = WORKLOADS + OPTIONAL_WORKLOADS
 
@@ -359,6 +373,131 @@ def cmd_ab(args):
         else:
             lines.append(f"| {wid} | - | - | failed ({r['failures']}) | | | | |")
     with open(os.path.join(out, "ab.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+CACHE_LINE = re.compile(r"^ARM64_SHARED_CACHE mode=(\S+) (.*)$", re.M)
+
+
+def parse_cache_stats(text):
+    m = None
+    for m in CACHE_LINE.finditer(text):
+        pass
+    if m is None:
+        return None
+    stats = {"mode": m.group(1)}
+    for kv in m.group(2).split():
+        k, _, v = kv.partition("=")
+        stats[k] = int(v)
+    return stats
+
+
+def cmd_census(args):
+    """Shared translation cache measurement: per workload, the median wall
+    time with the cache off, then one run in census mode (every block is
+    translated, looked up in the cache and compared, never reused), reading
+    the ARM64_SHARED_CACHE counters the emulator prints when init exits."""
+    import statistics
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    base = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+            "LANG": "C.UTF-8", "TERM": "dumb"}
+    table = {w[0]: w for w in ALL_WORKLOADS}
+    rows = {}
+    for wid in args.only.split(","):
+        _, _, cmd, _, timeout = table[wid]
+        argv = ["timeout", "-k", "10", str(timeout), args.ish, "-f", args.fakefs, "/bin/sh", "-c", guest_script(cmd)]
+        walls = []
+        for rep in range(args.reps + 1):
+            r = timed(argv, dict(base, ISH_ARM64_SHARED_CACHE="0"), os.path.join(out, f"census-{wid}-off.log"))
+            if r["ok"] and rep > 0:
+                walls.append(r["wall_s"])
+        env = dict(base, ISH_ARM64_SHARED_CACHE="census", ISH_ARM64_SHARED_CACHE_STATS="1")
+        r = timed(argv, env, os.path.join(out, f"census-{wid}.log"))
+        with open(os.path.join(out, f"census-{wid}.log"), errors="replace") as f:
+            stats = parse_cache_stats(f.read())
+        rows[wid] = {"wall_off": walls, "wall_off_median": statistics.median(walls) if walls else None,
+                     "census_wall": r["wall_s"], "census_ok": r["ok"], "stats": stats}
+        print(f"{wid}: off {walls} census {r['wall_s']}s ok={r['ok']} {stats}", flush=True)
+    with open(os.path.join(out, "census.json"), "w") as f:
+        json.dump(rows, f, indent=1)
+    cols = ["Workload", "wall s (off)", "blocks", "guest KiB", "stream KiB", "translate ms", "% of wall",
+            "hits", "% blocks hit", "from other process", "same/diff", "saved ms", "reuse ms", "miss+insert ms",
+            "net gain %"]
+    lines = ["Census: every block translated and compared with the cache, never reused; wall from cache-off runs "
+             f"(median of {args.reps}). saved = translation time of the blocks that hit; reuse = their lookup, "
+             "comparison and copy; miss+insert = lookups that missed plus keeping new entries. net gain = "
+             "(saved - reuse - miss+insert) / wall.", "",
+             "| " + " | ".join(cols) + " |", "|---|" + "---:|" * (len(cols) - 1)]
+    for wid, row in rows.items():
+        st, wall = row["stats"], row["wall_off_median"]
+        if not st or not wall:
+            lines.append(f"| {wid} | {wall} | " + " | ".join(["-"] * (len(cols) - 2)) + " |")
+            continue
+        ms = lambda k: st.get(k, 0) / 1e6
+        net = ms("hit_compile_ns") - ms("lookup_hit_ns") - ms("lookup_miss_ns") - ms("insert_ns")
+        comp = st.get("compiled", 0)
+        lines.append("| " + " | ".join([
+            wid, f"{wall:.3f}", str(st.get("compiled", 0)), f"{st.get('guest_words', 0) * 4 / 1024:.0f}",
+            f"{st.get('code_words', 0) * 8 / 1024:.0f}", f"{ms('compile_ns'):.1f}",
+            f"{ms('compile_ns') / 10 / wall:.1f}", str(st.get("hits", 0)),
+            f"{100 * st.get('hits', 0) / comp:.1f}" if comp else "-", str(st.get("hits_other_space", 0)),
+            f"{st.get('same', 0)}/{st.get('different', 0)}", f"{ms('hit_compile_ns'):.1f}",
+            f"{ms('lookup_hit_ns'):.1f}", f"{ms('lookup_miss_ns') + ms('insert_ns'):.1f}",
+            f"{net / 10 / wall:.1f}"]) + " |")
+    with open(os.path.join(out, "census.md"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+def cmd_envab(args):
+    """Alternate one binary under two environments (NAME=VALUE lists) on the
+    same workloads; report each run and the medians."""
+    import statistics
+    out = os.path.abspath(args.out)
+    os.makedirs(out, exist_ok=True)
+    base = {"PATH": os.environ.get("PATH", PATH), "HOME": os.environ.get("HOME", "/root"),
+            "LANG": "C.UTF-8", "TERM": "dumb"}
+    envs = {"a": dict(kv.split("=", 1) for kv in args.env_a.split()),
+            "b": dict(kv.split("=", 1) for kv in args.env_b.split())}
+    table = {w[0]: w for w in ALL_WORKLOADS}
+    rows = {}
+    for wid in args.only.split(","):
+        _, _, cmd, _, timeout = table[wid]
+        argv = ["timeout", "-k", "10", str(timeout), args.ish, "-f", args.fakefs, "/bin/sh", "-c", guest_script(cmd)]
+        samples = {"a": [], "b": []}
+        failures = 0
+        for rep in range(args.reps + 1):
+            for key in (("a", "b") if rep % 2 == 0 else ("b", "a")):
+                r = timed(argv, dict(base, **envs[key]), os.path.join(out, f"envab-{wid}-{key}.log"))
+                if not r["ok"]:
+                    failures += 1
+                    print(f"{wid} {key} rep {rep} FAILED: {r['tail'][-300:]}", flush=True)
+                elif rep > 0:
+                    samples[key].append(r["wall_s"])
+                print(f"{wid} {key} rep {rep}: {r['wall_s']}s ok={r['ok']}", flush=True)
+        a, b = samples["a"], samples["b"]
+        row = {"a": a, "b": b, "failures": failures}
+        if a and b:
+            ma, mb = statistics.median(a), statistics.median(b)
+            row.update({"median_a": ma, "median_b": mb, "change_pct": round((mb - ma) / ma * 100, 2),
+                        "faster_pairs": sum(1 for x, y in zip(a, b) if y < x), "pairs": min(len(a), len(b))})
+        rows[wid] = row
+    with open(os.path.join(out, "envab.json"), "w") as f:
+        json.dump(rows, f, indent=1)
+    lines = [f"A = `{args.env_a}`, B = `{args.env_b}`, same binary; {args.reps} alternating pairs after one "
+             "warm-up pair (the order alternates).", "",
+             "| Workload | A runs s | B runs s | A median | B median | Change | B faster pairs |",
+             "|---|---|---|---:|---:|---:|---:|"]
+    for wid, r in rows.items():
+        if "median_a" in r:
+            lines.append(f"| {wid} | {' '.join(f'{x:.3f}' for x in r['a'])} | {' '.join(f'{x:.3f}' for x in r['b'])} | "
+                         f"{r['median_a']:.3f} | {r['median_b']:.3f} | {r['change_pct']:+.2f}% | "
+                         f"{r['faster_pairs']}/{r['pairs']} |")
+        else:
+            lines.append(f"| {wid} | - | - | - | - | failed ({r['failures']}) | |")
+    with open(os.path.join(out, "envab.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
 
@@ -966,6 +1105,20 @@ def main():
     m.add_argument("--reps", type=int, default=2)
     m.add_argument("--only", required=True)
     m.add_argument("bins", nargs="+", help="label=path")
+    cs = sub.add_parser("census")
+    cs.add_argument("--ish", required=True)
+    cs.add_argument("--fakefs", required=True)
+    cs.add_argument("--out", required=True)
+    cs.add_argument("--reps", type=int, default=3)
+    cs.add_argument("--only", required=True)
+    ea = sub.add_parser("envab")
+    ea.add_argument("--ish", required=True)
+    ea.add_argument("--fakefs", required=True)
+    ea.add_argument("--out", required=True)
+    ea.add_argument("--reps", type=int, default=3)
+    ea.add_argument("--only", required=True)
+    ea.add_argument("--env-a", required=True)
+    ea.add_argument("--env-b", required=True)
     a = sub.add_parser("analyze")
     a.add_argument("--out", required=True)
     a.add_argument("--build-dir", required=True)
@@ -973,7 +1126,7 @@ def main():
     a.add_argument("--source", required=True)
     args = ap.parse_args()
     {"run": cmd_run, "ab": cmd_ab, "blockprof": cmd_blockprof, "reps": cmd_reps, "multi": cmd_multi,
-     "analyze": cmd_analyze}[args.cmd](args)
+     "analyze": cmd_analyze, "census": cmd_census, "envab": cmd_envab}[args.cmd](args)
 
 
 if __name__ == "__main__":
