@@ -42,6 +42,9 @@ jobs:
       - name: Policy core
         run: CC=gcc bash tests/policy/run.sh
 
+      - name: Developer mode decisions
+        run: CC=gcc bash tests/devmode/run.sh
+
       - name: Build command-line runtime
         run: make build-arm64-linux CC=clang
 
