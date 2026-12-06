@@ -11,6 +11,8 @@
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,11 +128,21 @@ static int host_connect(in_addr_t addr, uint16_t port) {
     return c;
 }
 
+static void on_usr1(int sig) {
+    (void) sig;
+}
+
 int main(void) {
     alarm(60);
+    setvbuf(stdout, NULL, _IONBF, 0);
     char root[] = "/tmp/host-net-listen-late-XXXXXX";
     assert(mkdtemp(root) != NULL);
     assert(!mount_root(&realfs, root) && !become_first_process());
+    // The switch inside the accept wakes the threads waiting in accept with
+    // SIGUSR1, this one among them, as in the app.
+    current->thread = pthread_self();
+    struct sigaction sa = {.sa_handler = on_usr1};
+    sigaction(SIGUSR1, &sa, NULL);
     // PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS
     mem = sys_mmap64(0, 1 << 16, 3, 0x22, -1, 0);
     assert(mem < (addr_t) -4096);
