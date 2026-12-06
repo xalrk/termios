@@ -1045,6 +1045,10 @@ static NSDictionary *status_dictionary(void) {
     };
 }
 
+NSDictionary *keepalive_status(void) {
+    return status_dictionary();
+}
+
 static void print_status(int fd, NSDictionary *status) {
     NSDictionary *location = status[@"mechanisms"][@"location"];
     NSDictionary *audio = status[@"mechanisms"][@"audio"];

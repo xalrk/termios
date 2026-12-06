@@ -4,6 +4,7 @@
 
 #import "TerminalSessions.h"
 #import "TerminalBarLayout.h"
+#import "SessionsDashboard.h"
 
 @implementation TerminalSession
 
@@ -88,6 +89,13 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
         }
     }
     return nil;
+}
+
++ (NSArray<TerminalSession *> *)allSessions {
+    NSMutableArray<TerminalSession *> *all = [NSMutableArray new];
+    for (NSMutableArray<TerminalSession *> *group in groups)
+        [all addObjectsFromArray:group];
+    return all;
 }
 
 @end
@@ -289,8 +297,12 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     self.title = @"Sessions";
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                                                                           target:self action:@selector(done:)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                                                                           target:self action:@selector(add:)];
+    UIBarButtonItem *dashboard = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gauge.with.dots.needle.33percent"]
+                                                                  style:UIBarButtonItemStylePlain target:self action:@selector(dashboard:)];
+    dashboard.accessibilityLabel = @"Dashboard";
+    self.navigationItem.rightBarButtonItems = @[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                                                              target:self action:@selector(add:)],
+                                                dashboard];
     for (TerminalSession *session in self.sessions) {
         __weak TerminalSessionListViewController *weakSelf = self;
         [session.terminal lastLineWithCompletion:^(NSString *line) {
@@ -311,6 +323,12 @@ static NSMutableArray<NSMutableArray<TerminalSession *> *> *groups;
     [self dismissViewControllerAnimated:YES completion:^{
         [delegate addSession];
     }];
+}
+
+// Kept programs, jobs and questions beside the sessions (SessionsDashboard.m).
+- (void)dashboard:(id)sender {
+    [self.navigationController pushViewController:[[SessionsDashboardViewController alloc] initWithDelegate:self.delegate]
+                                         animated:YES];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {

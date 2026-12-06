@@ -754,6 +754,53 @@ static int notify_run(int argc, char **argv, int stdin_fd, int stdout_fd, int st
     }
 }
 
+// --- The sessions screen ---
+
+void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions)) {
+    NSArray<NSDictionary *> *questions = [store() unansweredQuestions:20];
+    if (questions.count == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(@[]);
+        });
+        return;
+    }
+    [UNUserNotificationCenter.currentNotificationCenter getDeliveredNotificationsWithCompletionHandler:
+            ^(NSArray<UNNotification *> *delivered) {
+        NSMutableDictionary<NSString *, UNNotificationContent *> *shown = [NSMutableDictionary dictionary];
+        for (UNNotification *notification in delivered) {
+            NSString *nonce = notification.request.content.userInfo[UserInfoNonce];
+            if ([nonce isKindOfClass:NSString.class])
+                shown[nonce] = notification.request.content;
+        }
+        NSMutableArray<NSDictionary *> *list = [NSMutableArray array];
+        for (NSDictionary *question in questions) {
+            NSMutableDictionary *entry = [question mutableCopy];
+            UNNotificationContent *content = shown[question[@"nonce"]];
+            if (content != nil) {
+                entry[@"title"] = content.title ?: @"";
+                entry[@"body"] = content.body ?: @"";
+            }
+            [list addObject:entry];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(list);
+        });
+    }];
+}
+
+bool guest_notify_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value) {
+    if ([store() answer:identifier nonce:nonce] != nil ||
+            ![store() recordAnswer:identifier nonce:nonce kind:kind value:value error:nil])
+        return false;
+    journal_event(@"notify-answer", [NSString stringWithFormat:@"%@ %@ (sessions screen)", identifier, kind]);
+    remove_notification(identifier);
+    NSCondition *condition = answers();
+    [condition lock];
+    [condition broadcast];
+    [condition unlock];
+    return true;
+}
+
 int notify_command_main(int argc, char **argv, int stdin_fd, int stdout_fd, int stderr_fd) {
     return notify_run(argc, argv, stdin_fd, stdout_fd, stderr_fd);
 }

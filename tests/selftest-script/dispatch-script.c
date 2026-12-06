@@ -11,6 +11,7 @@ int main(void) {
         {"facts", "print the app's signature, entitlements, memory and permission states"},
         {"diff", "show git diff, or a diff on stdin, in a view made for the phone"},
         {"dev", "list, compare, reset or export edits to the app's guest files (developer mode)"},
+        {"sessions", "list terminal sessions, kept programs, jobs and busy work"},
     };
     size_t length = 0;
     char *script = termios_dispatch_script(entries, sizeof(entries) / sizeof(entries[0]), &length);

@@ -57,6 +57,9 @@ NSUInteger NotifyOptionIndex(NSString *actionIdentifier);
 - (NSDictionary *)answer:(NSString *)identifier nonce:(NSString *)nonce;
 // Removes the question and its answer when the nonce matches (nil: always).
 - (void)remove:(NSString *)identifier nonce:(NSString *)nonce;
+// Questions that have no answer yet, as -question: gives them, oldest first,
+// at most limit of them (the sessions screen shows them with their buttons).
+- (NSArray<NSDictionary *> *)unansweredQuestions:(NSUInteger)limit;
 // Category identifiers of recorded questions.
 - (NSSet<NSString *> *)categoriesInUse;
 // Removes records last written before now minus age; returns how many files went.

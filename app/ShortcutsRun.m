@@ -311,11 +311,13 @@ static NSError *check_unlocked(TermiosRunAction action) {
     return check_unlocked_named(termios_run_action_name(action));
 }
 
-static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
+// for_app: a run the app's own screen asked for on the owner's tap
+// (termios_run_for_app), without the Shortcuts checks and journal lines.
+static TermiosRunResult *run(TermiosRunRequest *request, bool for_app, NSError **error) {
     double timeout = 0;
     if (!termios_run_check(request, &timeout, error))
         return nil;
-    if ((*error = check_allowed(request.action)) != nil || (*error = check_unlocked(request.action)) != nil)
+    if (!for_app && ((*error = check_allowed(request.action)) != nil || (*error = check_unlocked(request.action)) != nil))
         return nil;
     if (!linux_running()) {
         *error = termios_run_error(TermiosRunErrorNotRunning, @"Linux is not running in Termios.");
@@ -376,7 +378,8 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
         [stdout_reader stop];
         [stderr_reader stop];
         *error = termios_run_error(TermiosRunErrorFailed, failure);
-        log_run(request.action, -1, NO, 0);
+        if (!for_app)
+            log_run(request.action, -1, NO, 0);
     } else {
         enum run_wait waited = wait_for_exit(ended, pid,
                 termios_run_wait_seconds(timeout, NSProcessInfo.processInfo.systemUptime - request.startTime), request);
@@ -403,13 +406,15 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
             *error = termios_run_error(TermiosRunErrorCancelled, request.keepRunning ?
                     @"The shortcut was stopped; the command was left running." :
                     @"The shortcut was stopped, and so was the command.");
-            journal_event(@"shortcuts", [NSString stringWithFormat:@"%@ cancelled, %@ after %.1f s",
-                    termios_run_action_name(request.action), request.keepRunning ? @"left running" : @"stopped",
-                    seconds]);
+            if (!for_app)
+                journal_event(@"shortcuts", [NSString stringWithFormat:@"%@ cancelled, %@ after %.1f s",
+                        termios_run_action_name(request.action), request.keepRunning ? @"left running" : @"stopped",
+                        seconds]);
         } else if (!exited && !request.keepRunning) {
             *error = termios_run_timeout_error(timeout, termios_run_text(stdout_reader.data),
                     termios_run_text(stderr_reader.data));
-            log_run(request.action, 0, YES, seconds);
+            if (!for_app)
+                log_run(request.action, 0, YES, seconds);
         } else {
             result = [TermiosRunResult new];
             result.standardOutput = termios_run_text(stdout_reader.data);
@@ -417,7 +422,8 @@ static TermiosRunResult *run(TermiosRunRequest *request, NSError **error) {
             result.exitStatus = exited && !ended.statusUnknown ? termios_run_exit_status(ended.status) : -1;
             result.timedOut = !exited;
             result.outputTruncated = stdout_reader.truncated || stderr_reader.truncated;
-            log_run(request.action, result.exitStatus, !exited, seconds);
+            if (!for_app)
+                log_run(request.action, result.exitStatus, !exited, seconds);
         }
         if (!exited)
             forget_run(pid);
@@ -704,7 +710,7 @@ void termios_self_test_queue_job(TermiosJobRequest *request, BOOL checked,
         request.startTime = NSProcessInfo.processInfo.systemUptime;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
-        TermiosRunResult *result = run(request, &error);
+        TermiosRunResult *result = run(request, false, &error);
         completionHandler(result, result != nil ? nil : error);
     });
 }
@@ -737,6 +743,16 @@ void termios_self_test_queue_job(TermiosJobRequest *request, BOOL checked,
 
 @end
 
+void termios_run_for_app(TermiosRunRequest *request, void (^completion)(TermiosRunResult *result, NSError *error)) {
+    if (request.startTime <= 0)
+        request.startTime = NSProcessInfo.processInfo.systemUptime;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        TermiosRunResult *result = run(request, true, &error);
+        completion(result, result != nil ? nil : error);
+    });
+}
+
 @implementation TermiosShortcutRunner (QueueJob)
 
 + (void)queueJob:(TermiosJobRequest *)request
@@ -753,6 +769,10 @@ void termios_self_test_queue_job(TermiosJobRequest *request, BOOL checked,
 @end
 
 #else
+
+void termios_run_for_app(TermiosRunRequest *request, void (^completion)(TermiosRunResult *result, NSError *error)) {
+    completion(nil, termios_run_error(TermiosRunErrorFailed, @"This build of Termios cannot run commands."));
+}
 
 @implementation TermiosShortcutRunner (QueueJob)
 

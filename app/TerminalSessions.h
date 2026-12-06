@@ -45,6 +45,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)registerGroup:(NSMutableArray<TerminalSession *> *)group;
 + (void)unregisterGroup:(NSMutableArray<TerminalSession *> *)group;
 + (nullable NSMutableArray<TerminalSession *> *)groupContainingTerminalUUID:(NSUUID *)uuid;
+// Every session of every window, in window order.
++ (NSArray<TerminalSession *> *)allSessions;
 @end
 
 @class TerminalSessionStrip;
@@ -56,6 +58,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)addSession;
 - (void)addSessionHere;
 - (void)showSessionList;
+@optional
+// For the sessions screen (SessionsDashboard.m): this window's sessions and
+// the one shown, closing without asking (the screen asked), and a new
+// session that runs a command first.
+- (NSArray<TerminalSession *> *)currentSessions;
+- (nullable TerminalSession *)currentActiveSession;
+- (void)closeSessionWithoutAsking:(TerminalSession *)session;
+- (BOOL)openSessionRunningCommand:(NSString *)command inDirectory:(nullable NSString *)directory;
 @end
 
 // Compact tabs above the terminal, shown when there is more than one session.

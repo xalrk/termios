@@ -1,8 +1,9 @@
 #ifndef KEEPALIVE_INTERNAL_H
 #define KEEPALIVE_INTERNAL_H
 
-// Shared between KeepAlive.m, KeepAliveAudio.m, SessionJournal.m and
-// GuestNotify.m. Not for other files.
+// Shared between KeepAlive.m, KeepAliveAudio.m, SessionJournal.m,
+// GuestNotify.m and the sessions screen (SessionsDashboard.m). Not for other
+// files.
 
 #import <Foundation/Foundation.h>
 #include <stdbool.h>
@@ -23,6 +24,9 @@ bool keepalive_busy_end(long job, int status, bool notify);
 // Main thread. In the background, keeps the app running for about ten
 // seconds, then while any job is busy, within the time iOS allows.
 void keepalive_hold_briefly(NSString *reason);
+// The keep-alive status, as termios keepalive status --json prints it
+// ("mode", "held", "busy_jobs" and more). Main thread.
+NSDictionary *keepalive_status(void);
 
 // --- Session journal (SessionJournal.m) ---
 
@@ -115,5 +119,14 @@ void guest_notify_launch(void);
 void guest_notify_post(NSString *identifier, NSString *title, NSString *body, bool quiet, bool from_guest);
 // "authorized", "denied", "not determined", "provisional" or "unknown".
 NSString *guest_notify_authorization(void);
+// Questions of termios notify --ask that have no answer yet, oldest first,
+// for the sessions screen: the fields NotifyStore -question: gives, and
+// "title" and "body" from the notification while it is still shown.
+// completion runs on the main thread.
+void guest_notify_pending(void (^completion)(NSArray<NSDictionary *> *questions));
+// Answers such a question as a button (NotifyAnswerOption, with its label)
+// or the reply field (NotifyAnswerReply) of its notification would. false
+// when it is no longer waiting. Any thread.
+bool guest_notify_answer(NSString *identifier, NSString *nonce, NSString *kind, NSString *value);
 
 #endif

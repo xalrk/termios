@@ -102,6 +102,13 @@ typedef NS_ERROR_ENUM(TermiosRunErrorDomain, TermiosRunError) {
         NS_SWIFT_NAME(openTerminal(_:completionHandler:));
 @end
 
+// For the app's own screens (the sessions screen, SessionsDashboard.m): runs
+// a command as Run Command does, on the owner's tap, so without the
+// shortcuts.run and lock checks and without a journal line. completion runs
+// on another queue.
+void termios_run_for_app(TermiosRunRequest *request,
+        void (^completion)(TermiosRunResult *_Nullable result, NSError *_Nullable error));
+
 // --- Pure helpers (app/ShortcutsRunPure.m), tested off device by
 // tests/guest-commands/unit.m ---
 
